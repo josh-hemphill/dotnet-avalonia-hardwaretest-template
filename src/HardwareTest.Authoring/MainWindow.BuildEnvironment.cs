@@ -17,6 +17,7 @@ public partial class MainWindow
     private async Task PickBuildOrImportAsync(bool import)
     {
         if (_buildPickerInFlight || _ownerClosed || !IsVisible || _viewModel.OperationBusy || _viewModel.Workspace is null) return;
+        if (!import && ReturnToPendingProcedure()) return;
         CommitFocusedEditor();
         var vm = _viewModel;
         var workspace = vm.Workspace;

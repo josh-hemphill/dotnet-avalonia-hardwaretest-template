@@ -50,6 +50,7 @@ public partial class MainWindow
     public async Task<bool> OpenWorkspaceAsync(string? path = null)
     {
         if (_transitionInFlight || _destructiveInFlight || _ownerClosed || !IsVisible) return false;
+        if (ReturnToPendingProcedure()) return false;
         _transitionInFlight = true;
         var current = OwnerContext();
         try
@@ -73,6 +74,7 @@ public partial class MainWindow
         contextIsCurrent ??= OwnerContext();
         cancellationToken.ThrowIfCancellationRequested();
         if (!contextIsCurrent()) return UnsavedChangesChoice.Cancel;
+        if (ReturnToPendingProcedure()) return UnsavedChangesChoice.Cancel;
         if (!_viewModel.HasUnsavedChanges) return UnsavedChangesChoice.Discard;
         var choice = await _lifecycleInteraction.ChooseAsync(_viewModel.DirtyPrograms, _viewModel.WorkspaceCatalogDirty);
         // A closed initiating form must not apply a late choice, including Save all.
@@ -86,6 +88,7 @@ public partial class MainWindow
     private void OnLifecycleClosing(object? sender, WindowClosingEventArgs e)
     {
         if (_closeApproved) return;
+        if (ReturnToPendingProcedure()) { e.Cancel = true; return; }
         CommitFocusedEditor();
         if (_transitionInFlight || _destructiveInFlight) { e.Cancel = true; return; }
         if (!_viewModel.HasUnsavedChanges && !_viewModel.OperationBusy && !_viewModel.OperationCleanupPending) return;

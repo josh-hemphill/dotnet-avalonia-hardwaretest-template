@@ -10,6 +10,7 @@ public partial class MainWindow
     internal async void OnPrepareBenchFiles(object? sender, RoutedEventArgs e)
     {
         if (_benchExport is not null) { _benchExport.Activate(); return; }
+        if (ReturnToPendingProcedure()) return;
         CommitFocusedEditor();
         var current = OwnerContext();
         if (!current()) return;

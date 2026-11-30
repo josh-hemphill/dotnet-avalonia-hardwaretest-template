@@ -29,7 +29,7 @@ public partial class MainWindow
 
     private async Task ShowPlanInitializationAsync()
     {
-        if (!_viewModel.CanInitializePlan) return;
+        if (!_viewModel.CanInitializePlan || ReturnToPendingProcedure()) return;
         if (_initialization is not null) { _initialization.Activate(); return; }
         if (_quickInitialization is not null) { _quickInitialization.Activate(); return; }
         if (_directInitializationForm is not null && _directInitializationSession == _viewModel.WorkspaceSessionId)

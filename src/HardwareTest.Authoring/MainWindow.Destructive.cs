@@ -95,6 +95,7 @@ public partial class MainWindow
     private bool BeginDestructiveRequest()
     {
         if (_destructiveInFlight || _transitionInFlight || _ownerClosed || !IsVisible || !ReferenceEquals(DataContext, _viewModel)) return false;
+        if (ReturnToPendingProcedure()) return false;
         _destructiveInFlight = true;
         return true;
     }

@@ -1,43 +1,53 @@
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
+using Avalonia.VisualTree;
 using HardwareTest.OpenTap.Plugins.Basic;
 
 namespace HardwareTest.Authoring;
 
-public partial class ProcedureEditorWindow : Window
+public partial class ProcedureEditorView : UserControl
 {
-    private readonly ProcedureEditorSession _session;
-    private readonly RunDataset? _recording;
-    private readonly bool _editable;
+    private readonly Action<ProgramDraft> _apply;
+    private readonly Action _discard;
+    private ProcedureEditorSession _session = null!;
+    private RunDataset? _recording;
+    private bool _editable;
     private readonly Dictionary<string, Func<string>> _fields = new(StringComparer.Ordinal);
     private readonly HashSet<string> _collapsedSteps = new(StringComparer.Ordinal);
     private readonly HashSet<string> _completedChoices = new(StringComparer.OrdinalIgnoreCase);
+    private readonly string?[] _selections = new string?[2];
+    private readonly string?[] _searches = new string?[2];
     private ProcedureEditorItem? _item;
-    private bool _updating;
-    private bool _closeAccepted;
+    private int _mode;
+    private bool _updating = true;
 
-    public ProcedureEditorWindow(ProcedureEditorSession session, string title, RunDataset? recording, bool writable)
+    internal ProcedureEditorView(Action<ProgramDraft> apply, Action discard)
     {
+        _apply = apply;
+        _discard = discard;
+        InitializeComponent();
+    }
+
+    internal void LoadSession(ProcedureEditorSession session, RunDataset? recording, bool writable)
+    {
+        _updating = true;
         _session = session;
         _recording = recording;
         _editable = writable && session.CanEdit;
-        _updating = true;
-        InitializeComponent();
-        ProcedureTitle.Text = title;
         ApplyProcedure.IsVisible = _editable;
+        DiscardProcedure.IsVisible = _editable;
+        DiscardProcedure.Content = "Discard edits";
         ReviewDraft.IsVisible = session.CanEdit;
         DataMode.IsVisible = session.CanEdit;
-        ProcedureStatus.Text = session.InspectionReason ?? (writable ? "Edits apply to the draft. Use Save all to publish them." : "This workspace is read-only.");
-        _updating = false;
-        Closing += OnWindowClosing;
-        Refresh();
+        ShowStatus(session.InspectionReason ?? (writable ? "Apply edits to the draft, then use Save all to write them to disk." : "This workspace is read-only."));
+        SwitchMode(session.CanEdit ? _mode : 0);
     }
 
     private void Refresh(string? select = null)
     {
         _updating = true;
-        var showData = DataMode.IsChecked == true;
+        var showData = _mode == 1;
         var search = ProcedureSearch.Text ?? "";
         var items = _session.Items(showData, search);
         if (!showData && string.IsNullOrWhiteSpace(search) && _collapsedSteps.Count > 0)
@@ -53,7 +63,7 @@ public partial class ProcedureEditorWindow : Window
             items = visible;
         }
         ProcedureEntries.ItemsSource = items;
-        ProcedureEntries.SelectedItem = items.FirstOrDefault(item => item.Id == (select ?? _item?.Id)) ?? items.FirstOrDefault();
+        ProcedureEntries.SelectedItem = items.FirstOrDefault(item => item.Id == (select ?? _selections[_mode])) ?? items.FirstOrDefault();
         _updating = false;
         Present(ProcedureEntries.SelectedItem as ProcedureEditorItem);
     }
@@ -64,15 +74,29 @@ public partial class ProcedureEditorWindow : Window
             _session.SetFields(_item, _fields.ToDictionary(pair => pair.Key, pair => pair.Value(), StringComparer.Ordinal));
     }
 
-    private void OnModeChanged(object? sender, RoutedEventArgs e)
+    private void OnModeChanged(object? sender, SelectionChangedEventArgs e)
     {
-        if (_updating || sender is RadioButton { IsChecked: not true }) return;
-        var old = _item;
-        if (Attempt(() => { CommitFields(); Refresh(); })) return;
+        if (_updating || !ReferenceEquals(e.Source, ProcedureMode) || ProcedureMode.SelectedIndex is not (0 or 1)) return;
+        var next = ProcedureMode.SelectedIndex;
+        if (Attempt(() => { CommitFields(); SwitchMode(next); })) return;
         _updating = true;
-        if (old?.IsStep == false) DataMode.IsChecked = true;
-        else StepsMode.IsChecked = true;
+        ProcedureMode.SelectedIndex = _mode;
         _updating = false;
+    }
+
+    private void SwitchMode(int mode, string? target = null)
+    {
+        _searches[_mode] = ProcedureSearch.Text;
+        _mode = mode;
+        _updating = true;
+        ProcedureMode.SelectedIndex = mode;
+        var listName = mode == 0 ? "Procedure" : "Data tables";
+        ProcedureSearch.PlaceholderText = mode == 0 ? "Search procedure" : "Search data tables";
+        AutomationProperties.SetName(ProcedureEntries, listName + " items");
+        ProcedureSearch.Text = target is null ? _searches[mode] : string.Empty;
+        _updating = false;
+        Refresh(target);
+        if (ProcedureEntries.SelectedItem is { } selected) ProcedureEntries.ScrollIntoView(selected);
     }
 
     private void OnSearchChanged(object? sender, TextChangedEventArgs e)
@@ -93,6 +117,7 @@ public partial class ProcedureEditorWindow : Window
     private void Present(ProcedureEditorItem? item)
     {
         _item = item;
+        if (item is not null) _selections[_mode] = item.Id;
         _fields.Clear();
         _completedChoices.Clear();
         ItemFields.Children.Clear();
@@ -127,21 +152,13 @@ public partial class ProcedureEditorWindow : Window
             button.Click += (_, _) => Attempt(() =>
             {
                 CommitFields();
-                _updating = true;
-                ProcedureSearch.Clear();
                 if (target.IsStep)
                 {
-                    StepsMode.IsChecked = true;
                     foreach (var ancestor in _session.AncestorIds(target)) _ = _collapsedSteps.Remove(ancestor);
                 }
-                else
-                {
-                    DataMode.IsChecked = true;
-                }
 
-                _updating = false;
-                Refresh(target.Id);
-                _ = ProcedureEntries.Focus();
+                SwitchMode(target.IsStep ? 0 : 1, target.Id);
+                FocusItems();
             });
             RelatedItems.Children.Add(button);
         }
@@ -214,32 +231,51 @@ public partial class ProcedureEditorWindow : Window
     private void OnApply(object? sender, RoutedEventArgs e) => Attempt(() =>
     {
         CommitFields();
-        var draft = _session.Complete();
-        _closeAccepted = true;
-        Close(draft);
+        if (!_session.HasChanges)
+        {
+            ShowStatus("No pending procedure edits.");
+            return;
+        }
+        _apply(_session.Complete());
     });
 
-    private bool HasLocalEdits() => _editable && (_session.HasChanges || (_item is { } item
-        && _session.Fields(item).Any(field => _fields.TryGetValue(field.Definition.Key, out var read) && read() != field.Value)));
+    internal bool HasLocalEdits => _editable && (_session.HasChanges || (_item is { } item
+        && _session.Fields(item).Any(input => _fields.TryGetValue(input.Definition.Key, out var read) && read() != input.Value)));
 
-    private void OnCancel(object? sender, RoutedEventArgs e)
+    private void OnDiscard(object? sender, RoutedEventArgs e) => Attempt(() =>
     {
-        if (HasLocalEdits() && !Equals(CloseProcedure.Content, "Discard changes")) { OfferDiscard(); return; }
-        _closeAccepted = true;
-        Close(null);
+        if (HasLocalEdits && !Equals(DiscardProcedure.Content, "Confirm discard"))
+        {
+            DiscardProcedure.Content = "Confirm discard";
+            ShowStatus("Discard the edits that have not been applied to the draft?");
+            return;
+        }
+        _discard();
+    });
+
+    internal void ShowStatus(string text) => ProcedureStatus.Text = text;
+
+    internal void FocusItems()
+    {
+        if (ProcedureEntries.SelectedItem is { } selected) ProcedureEntries.ScrollIntoView(selected);
+        _ = ProcedureEntries.Focus();
     }
 
-    private void OnWindowClosing(object? sender, WindowClosingEventArgs e)
+    internal void SwitchPane()
     {
-        if (_closeAccepted || !HasLocalEdits()) return;
-        e.Cancel = true;
-        OfferDiscard();
-    }
-
-    private void OfferDiscard()
-    {
-        CloseProcedure.Content = "Discard changes";
-        ProcedureStatus.Text = "This editor has changes. Apply to draft or discard them.";
+        if (TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() is Control focused &&
+            (ReferenceEquals(focused, ProcedureEntries) || focused.GetVisualAncestors().Contains(ProcedureEntries)))
+        {
+            var field = ItemFields.GetVisualDescendants().OfType<Control>()
+                .FirstOrDefault(control => control is TextBox or ComboBox or CheckBox && control.IsEffectivelyVisible && control.IsEffectivelyEnabled);
+            if (field is not null)
+            {
+                field.BringIntoView();
+                _ = field.Focus();
+                return;
+            }
+        }
+        FocusItems();
     }
 
     private void OnPreview(object? sender, RoutedEventArgs e) => Attempt(() =>

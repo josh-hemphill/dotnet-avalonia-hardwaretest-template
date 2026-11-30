@@ -58,7 +58,7 @@ internal static class ProcedureDemo
                     launch.Environment[AuthoringPreferencesStore.FilePathEnvironmentVariable] =
                         Path.Combine(demo, AuthoringPreferencesStore.FileName);
                     launch.ArgumentList.Add(workspace);
-                    Console.WriteLine("Open Sequence → Edit procedure to explore the demo.");
+                    Console.WriteLine("Open Sequence and switch between Procedure and Data tables to explore the demo.");
                 }
                 else
                 {

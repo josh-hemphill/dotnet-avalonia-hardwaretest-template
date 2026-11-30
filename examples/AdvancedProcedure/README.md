@@ -11,7 +11,7 @@ dotnet run --project examples/AdvancedProcedure/Runner -c Release -- demo author
 dotnet run --project examples/AdvancedProcedure/Runner -c Release -- demo operator
 ```
 
-- **Authoring** builds and opens the demo workspace with its plugin already installed. Go to **Sequence → Edit procedure** and search for `rail-logic` to explore a measurement, its route, and its bounds.
+- **Authoring** builds and opens the demo workspace with its plugin already installed. Go to **Sequence** and switch between **Procedure** and **Data tables**. Search for `rail-logic` to explore a measurement, its route, and its bounds.
 - **Operator** builds a separate app copy, stages the saved plan and tables, and enables simulated instruments. In **Run**, select **Advanced Fixture Procedure (Simulation)** and run the full procedure. Confirm the simulated handoffs and choose **Crossed**, **Terminated**, and **Loopback** in any order.
 
 The workspace and station evidence are kept under `artifacts/advanced-procedure-demo/<rid>/`. Save changes in Authoring and reopen the Operator demo to run the saved revision. The launcher reuses the workspace across runs.
@@ -102,7 +102,7 @@ dotnet run --no-build -c Release -r linux-x64 --project examples/AdvancedProcedu
 ```
 
 1. Open the new workspace in HardwareTest Authoring. In **Environment**, import `HardwareTest.Advanced.Fixture.0.2.0.TapPackage` from the workspace and prepare the selected OpenTAP home. Reopen the workspace if it was already loaded before the plugin was installed.
-2. Select **Advanced Fixture Procedure**, open **Sequence**, and choose **Edit procedure**. Search for `rail-logic`, then open its related route or evaluated row. The same links lead back from each data row to the cases that use it. **Data tables** includes case inputs, reference traces, station routes, and calibration corrections.
+2. Select **Advanced Fixture Procedure** and open **Sequence**. Search for `rail-logic` in **Procedure** or switch directly to **Data tables** to browse case inputs, reference traces, station routes, and calibration corrections. Related items link each measurement to its inputs and each data row to the cases that use it.
 3. Use **Review changes** to see edited fields and differences on disk. **Apply to draft** validates the procedure and tables together using the fixture plugin. **Save all** publishes the validated draft. Undo in the active Authoring session restores the previous procedure and data, which can be published with Save All.
 4. Use **Build & package** to export the procedure and its plugin package. The build includes the declared table files and records the inputs in `authoring-build-receipt.json`.
 

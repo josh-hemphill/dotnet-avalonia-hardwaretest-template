@@ -199,6 +199,11 @@ public partial class MainWindow
     private void SwitchEditingPane()
     {
         if (WorkspaceTabs.SelectedIndex != 0) return;
+        if (ProcedureEditor is { IsEffectivelyVisible: true } editor)
+        {
+            editor.SwitchPane();
+            return;
+        }
         var focused = FocusManager?.GetFocusedElement() as Control;
         var fromSequence = focused is not null && focused.GetVisualAncestors().OfType<SequenceEditorView>().Any();
         CommitFocusedEditor();

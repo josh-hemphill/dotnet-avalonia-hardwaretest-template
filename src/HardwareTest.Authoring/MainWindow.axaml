@@ -152,12 +152,8 @@
                     <TextBox Grid.Column="3" Text="{Binding DutFamily}" PlaceholderText="e.g. Controller board" AutomationProperties.Name="Sequence device family" AutomationProperties.LabeledBy="{Binding #SequenceDeviceFamilyLabel}"/>
                 </Grid>
               </Border>
-              <Border Grid.Row="1" IsVisible="{Binding HasImportedProcedure}" Classes="surface" Padding="16" VerticalAlignment="Top">
-                <StackPanel Spacing="8">
-                  <TextBlock Text="Plugin procedure" FontSize="18" FontWeight="SemiBold"/>
-                  <TextBlock Text="Open the procedure editor to inspect steps, edit their settings, and maintain the data tables they use." TextWrapping="Wrap"/>
-                  <Button Content="Open procedure editor" Click="OnEditProcedure" Classes="authoringAction" HorizontalAlignment="Left"/>
-                </StackPanel>
+              <Border Grid.Row="1" IsVisible="{Binding HasImportedProcedure}" Classes="surface" Padding="12">
+                <ContentControl x:Name="ProcedureEditorHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
               </Border>
               <Grid x:Name="ProgramLayout" Grid.Row="1" IsVisible="{Binding !HasImportedProcedure}" ColumnDefinitions="*,16,400">
                 <vm:SequenceEditorView Grid.Column="0"/>
@@ -179,8 +175,8 @@
               <vm:ProgramSettingsView IsVisible="{Binding !HasImportedProcedure}" IsEnabled="{Binding CanEditProgramSettings}"/>
               <StackPanel IsVisible="{Binding HasImportedProcedure}" Spacing="10">
                 <TextBlock Text="Procedure instruments" Classes="routeTitle"/>
-                <TextBlock Text="Use the procedure editor to edit the instruments defined by the procedure plugin." TextWrapping="Wrap"/>
-                <Button Content="Edit procedure instruments" Click="OnEditProcedure" Classes="authoringAction"/>
+                <TextBlock Text="Select a procedure step in Sequence to edit its instrument bindings." TextWrapping="Wrap"/>
+                <Button Content="Open Sequence" Click="OnShowProcedure" Classes="authoringAction" HorizontalAlignment="Left"/>
               </StackPanel>
             </Panel>
           </TabItem>
