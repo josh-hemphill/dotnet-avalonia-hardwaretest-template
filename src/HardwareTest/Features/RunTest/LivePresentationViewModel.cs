@@ -245,7 +245,7 @@ public partial class LivePresentationViewModel : ReactiveObject
 
         if (e.PropertyName == nameof(FollowLive) && FollowLive && HasCursor)
         {
-            _cursorX = null;
+            CursorX = null;
             HasCursor = false;
             PublishSelectedSnapshot();
         }
