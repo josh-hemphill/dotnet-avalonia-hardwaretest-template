@@ -8,6 +8,25 @@ namespace HardwareTest.Examples.AdvancedProcedure;
 
 internal static class ProcedureWorkspace
 {
+    internal static string Stage(string source, string app, string data)
+    {
+        var programs = Path.Combine(app, "Programs");
+        var tables = Path.Combine(programs, "tables", "advanced-procedure");
+        var plugins = Path.Combine(data, "plugins", "AdvancedProcedure");
+        _ = Directory.CreateDirectory(tables);
+        _ = Directory.CreateDirectory(plugins);
+        foreach (var file in new[] { ProcedurePlan.PlanName, "advanced-procedure.program.json" })
+            File.Copy(Path.Combine(source, file), Path.Combine(programs, file), overwrite: true);
+        foreach (var file in new[] { "station.json", "tests.json" })
+            File.Copy(Path.Combine(source, "tables", "advanced-procedure", file), Path.Combine(tables, file), overwrite: true);
+        foreach (var file in new[] { "HardwareTest.Examples.AdvancedProcedure.dll", "System.IO.Ports.dll" })
+            File.Copy(Path.Combine(AppContext.BaseDirectory, file), Path.Combine(plugins, file), overwrite: true);
+        foreach (var file in Directory.EnumerateFiles(AppContext.BaseDirectory, "*System.IO.Ports.Native*"))
+            File.Copy(file, Path.Combine(plugins, Path.GetFileName(file)), overwrite: true);
+        Console.WriteLine($"Staged {Path.GetFullPath(programs)} and {Path.GetFullPath(plugins)}");
+        return plugins;
+    }
+
     internal static void Create(string sourceDirectory, string workspace)
     {
         if (Directory.Exists(workspace) && Directory.EnumerateFileSystemEntries(workspace).Any())

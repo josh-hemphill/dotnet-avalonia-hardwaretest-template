@@ -2,7 +2,21 @@
 
 This optional OpenTAP example tests a simulated signal board. It demonstrates how a procedure engineer can organize a long test, share fixture prerequisites, maintain switch mappings and pass criteria alongside the plan, and publish both evaluated rows and multichannel capture evidence.
 
-## Run the example
+## Open the demo from source
+
+From the repository root, run either command with the .NET SDK pinned in `global.json`. Use two terminals to keep both apps open.
+
+```sh
+dotnet run --project examples/AdvancedProcedure/Runner -c Release -- demo authoring
+dotnet run --project examples/AdvancedProcedure/Runner -c Release -- demo operator
+```
+
+- **Authoring** builds and opens the demo workspace with its plugin already installed. Go to **Sequence → Edit procedure** and search for `rail-logic` to explore a measurement, its route, and its bounds.
+- **Operator** builds a separate app copy, stages the saved plan and tables, and enables simulated instruments. In **Run**, select **Advanced Fixture Procedure (Simulation)** and run the full procedure. Confirm the simulated handoffs and choose **Crossed**, **Terminated**, and **Loopback** in any order.
+
+The workspace and station evidence are kept under `artifacts/advanced-procedure-demo/<rid>/`. Save changes in Authoring and reopen the Operator demo to run the saved revision. The launcher reuses the workspace across runs.
+
+## Stage or verify manually
 
 Use a matching desktop app, Worker, and example plugin built from this checkout. The example stays outside the default program catalog until it is staged.
 

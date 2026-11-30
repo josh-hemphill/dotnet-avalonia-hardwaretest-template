@@ -23,6 +23,7 @@ public sealed class AuthoringPreferencesStore(string? filePath = null) : IAuthor
     public const string FileName = "authoring-preferences.json";
 
     public const string ProductDirectoryName = "HardwareTest";
+    public const string FilePathEnvironmentVariable = "HARDWARETEST_AUTHORING_PREFERENCES_FILE";
 
     private static readonly HashSet<string> KnownProperties = new(StringComparer.Ordinal)
     {
@@ -50,10 +51,12 @@ public sealed class AuthoringPreferencesStore(string? filePath = null) : IAuthor
             : Path.GetFullPath(filePath);
 
     public static string DefaultFilePath()
-        => Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            ProductDirectoryName,
-            FileName);
+    {
+        var overridePath = Environment.GetEnvironmentVariable(FilePathEnvironmentVariable);
+        return string.IsNullOrWhiteSpace(overridePath)
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), ProductDirectoryName, FileName)
+            : Path.GetFullPath(overridePath);
+    }
 
     public void Load()
     {
