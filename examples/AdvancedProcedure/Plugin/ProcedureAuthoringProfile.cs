@@ -25,7 +25,7 @@ public sealed partial class FixtureProcedureStep : IProcedureAuthoring
             [StepTypeId<FixtureSuiteStep>()], true, true),
         Step<FixtureChangeStep>("Operator handoff", [new("Message", "Operator instructions"),
             new("EnableSupplyAfterConfirmation", "Enable supply after confirmation", ProcedureFieldKind.Boolean)], [], true, true, true),
-        Step<FixtureShutdownStep>("Safe shutdown", [], []),
+        Step<FixtureShutdownStep>("Safe shutdown", [], []) with { IsFinalizer = true },
         Measurement<RailBringUpStep>("Rail bring-up"), Measurement<HarnessResistanceStep>("Harness resistance"),
         Measurement<DutCommunicationsStep>("DUT serial commands"), Measurement<DutSignalsStep>("DUT signal checks"),
         Measurement<DifferentialProfileStep>("Differential profile",

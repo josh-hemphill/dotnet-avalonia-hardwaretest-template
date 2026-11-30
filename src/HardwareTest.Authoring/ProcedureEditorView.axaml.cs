@@ -1,6 +1,7 @@
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
+using Avalonia.Threading;
 using Avalonia.VisualTree;
 using HardwareTest.OpenTap.Plugins.Basic;
 
@@ -14,19 +15,24 @@ public partial class ProcedureEditorView : UserControl
     private RunDataset? _recording;
     private bool _editable;
     private readonly Dictionary<string, Func<string>> _fields = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _collapsedSteps = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _collapsedBranches = new(StringComparer.Ordinal);
     private readonly HashSet<string> _completedChoices = new(StringComparer.OrdinalIgnoreCase);
     private readonly string?[] _selections = new string?[2];
     private readonly string?[] _searches = new string?[2];
     private ProcedureEditorItem? _item;
     private int _mode;
+    private string _refreshedSearch = "";
     private bool _updating = true;
+    private IReadOnlyDictionary<string, ProcedureEditorItem> _treeItems = new Dictionary<string, ProcedureEditorItem>();
+    private readonly Dictionary<string, Func<string>> _newFields = new(StringComparer.Ordinal);
+    private Action? _confirmStructure;
 
     internal ProcedureEditorView(Action<ProgramDraft> apply, Action discard)
     {
         _apply = apply;
         _discard = discard;
         InitializeComponent();
+        ProcedureEntries.AddHandler(KeyDownEvent, OnTreeKeyDown, RoutingStrategies.Tunnel);
     }
 
     internal void LoadSession(ProcedureEditorSession session, RunDataset? recording, bool writable)
@@ -47,31 +53,40 @@ public partial class ProcedureEditorView : UserControl
     private void Refresh(string? select = null)
     {
         _updating = true;
-        var showData = _mode == 1;
-        var search = ProcedureSearch.Text ?? "";
-        var items = _session.Items(showData, search);
-        if (!showData && string.IsNullOrWhiteSpace(search) && _collapsedSteps.Count > 0)
-        {
-            var visible = new List<ProcedureEditorItem>();
-            int? collapsedDepth = null;
-            foreach (var item in items)
-            {
-                if (collapsedDepth is { } depth && item.Depth > depth) continue;
-                visible.Add(item);
-                collapsedDepth = _collapsedSteps.Contains(item.Id) && item.Id != select ? item.Depth : null;
-            }
-            items = visible;
-        }
-        ProcedureEntries.ItemsSource = items;
-        ProcedureEntries.SelectedItem = items.FirstOrDefault(item => item.Id == (select ?? _selections[_mode])) ?? items.FirstOrDefault();
+        var search = _refreshedSearch = ProcedureSearch.Text ?? "";
+        var filtering = !string.IsNullOrWhiteSpace(search);
+        var all = _session.Items(_mode == 1, "");
+        _treeItems = all.ToDictionary(item => item.Id, StringComparer.Ordinal);
+        var branches = all.Select(item => item.ParentId).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        var candidates = filtering ? _session.Items(_mode == 1, search) : all;
+        var selectedId = select ?? _selections[_mode];
+        var rows = candidates.Where(item => filtering || !Parents(item).Any(parent => _collapsedBranches.Contains(parent.Id)))
+            .Select(item => new ProcedureTreeRow(item, !filtering && branches.Contains(item.Id), !_collapsedBranches.Contains(item.Id)))
+            .ToArray();
+        ProcedureEntries.ItemsSource = rows;
+        ProcedureEntries.SelectedItem = rows.FirstOrDefault(row => row.Item.Id == selectedId) ?? rows.FirstOrDefault();
         _updating = false;
-        Present(ProcedureEntries.SelectedItem as ProcedureEditorItem);
+        Present(SelectedItem);
     }
+
+    private ProcedureEditorItem? SelectedItem => (ProcedureEntries.SelectedItem as ProcedureTreeRow)?.Item;
+
+    private IEnumerable<ProcedureEditorItem> Parents(ProcedureEditorItem item)
+    {
+        var id = item.ParentId;
+        while (id is not null && _treeItems.TryGetValue(id, out var parent))
+        {
+            yield return parent;
+            id = parent.ParentId;
+        }
+    }
+
+    private string SelectionPath(ProcedureEditorItem item) => string.Join(" / ", Parents(item).Reverse().Select(parent => parent.Name));
 
     private void CommitFields()
     {
         if (_editable && _item is not null && _fields.Count > 0)
-            _session.SetFields(_item, _fields.ToDictionary(pair => pair.Key, pair => pair.Value(), StringComparer.Ordinal));
+            _session.SetFields(_item, ReadFields(_fields));
     }
 
     private void OnModeChanged(object? sender, SelectionChangedEventArgs e)
@@ -101,22 +116,25 @@ public partial class ProcedureEditorView : UserControl
 
     private void OnSearchChanged(object? sender, TextChangedEventArgs e)
     {
-        if (!_updating) _ = Attempt(() => { CommitFields(); Refresh(); });
+        if (!_updating && (ProcedureSearch.Text ?? "") != _refreshedSearch) _ = Attempt(() => { CommitFields(); Refresh(); });
     }
 
     private void OnEntryChanged(object? sender, SelectionChangedEventArgs e)
     {
         if (_updating) return;
-        var selected = ProcedureEntries.SelectedItem as ProcedureEditorItem;
+        var selected = SelectedItem;
         if (Attempt(() => { CommitFields(); Present(selected); })) return;
         _updating = true;
-        ProcedureEntries.SelectedItem = _item;
+        ProcedureEntries.SelectedItem = ProcedureEntries.Items.OfType<ProcedureTreeRow>().FirstOrDefault(row => row.Item.Id == _item?.Id);
         _updating = false;
     }
 
     private void Present(ProcedureEditorItem? item)
     {
+        var selectionChanged = _item?.Id != item?.Id;
         _item = item;
+        if (selectionChanged) DetailsScroll.Offset = default;
+        CloseStructureForm();
         if (item is not null) _selections[_mode] = item.Id;
         _fields.Clear();
         _completedChoices.Clear();
@@ -125,37 +143,40 @@ public partial class ProcedureEditorView : UserControl
         PromptPreview.IsVisible = false;
         RecordingRows.Text = null;
         ItemTitle.Text = item?.Name ?? "No matching items";
+        var path = item is null ? "" : SelectionPath(item);
+        ItemPath.Text = item is null ? "" : string.IsNullOrEmpty(path) ? item.Kind : path;
+        ItemPath.IsVisible = item is not null;
+        ToolTip.SetTip(ItemPath, ItemPath.Text);
         ItemDetail.Text = item is null ? null : _session.Describe(item);
-        var canMoveUp = item is not null && _editable && _session.CanMove(item, -1);
-        var canMoveDown = item is not null && _editable && _session.CanMove(item, 1);
-        MoveEarlier.IsVisible = canMoveUp;
-        MoveLater.IsVisible = canMoveDown;
+        ItemDetail.IsVisible = !string.IsNullOrWhiteSpace(ItemDetail.Text);
+        StructureActions.IsVisible = _editable;
+        AddItem.Content = _mode == 0 ? "Add step" : "Add row";
+        AddItem.IsEnabled = FindAddTarget(item) is not null;
+        ToolTip.SetTip(AddItem, AddItem.IsEnabled ? null : _mode == 0 ? "Select a group that can contain steps." : "Select a table or a row.");
+        MoveEarlier.IsEnabled = CanMove(item, -1);
+        MoveLater.IsEnabled = CanMove(item, 1);
+        ToolTip.SetTip(MoveEarlier, MoveEarlier.IsEnabled ? "Move up" : "No allowed move above this item.");
+        ToolTip.SetTip(MoveLater, MoveLater.IsEnabled ? "Move down" : "No allowed move below this item.");
+        MoveTo.IsVisible = _mode == 0;
+        MoveTo.IsEnabled = item is not null && _editable && _session.StepDestinations(item).Count > 0;
+        ToolTip.SetTip(MoveTo, MoveTo.IsEnabled ? null : "No compatible destination group for this step.");
+        RemoveItem.IsEnabled = item is not null && _editable && (_session.CanRemoveStep(item) || _session.CanRemoveData(item));
+        ToolTip.SetTip(RemoveItem, RemoveItem.IsEnabled ? null : item is { IsStep: true } ? "This step or one of its children is protected." : "Select a data row.");
+        DuplicateRow.IsVisible = item is not null && _editable && _session.CanDuplicateData(item);
         PreviewOperator.IsVisible = item is { IsStep: true } && _session.CanPreview(item);
-        ToggleChildren.IsVisible = item is { IsStep: true } && string.IsNullOrWhiteSpace(ProcedureSearch.Text) && _session.HasStepChildren(item);
-        ToggleChildren.Content = item is not null && _collapsedSteps.Contains(item.Id) ? "Expand children" : "Collapse children";
-        StepActions.IsVisible = canMoveUp || canMoveDown || PreviewOperator.IsVisible || ToggleChildren.IsVisible;
-        var choices = item is null || !_editable ? [] : _session.AddableChildren(item).Select(schema => new StepChoice(schema)).ToArray();
-        AddActions.IsVisible = choices.Length > 0;
-        DuplicateActions.IsVisible = item is not null && _editable && _session.CanDuplicateData(item);
-        RemoveItem.IsVisible = item is not null && _editable && (_session.CanRemoveStep(item) || _session.CanRemoveData(item));
-        RemoveItem.Content = item?.IsStep == true ? "Remove step" : "Remove row";
-        NewDataId.Clear();
-        ChildType.ItemsSource = choices;
-        ChildType.SelectedIndex = choices.Length > 0 ? 0 : -1;
         var related = item is null ? [] : _session.Related(item);
         RelatedHeading.IsVisible = related.Count > 0;
         if (item is null) return;
-        foreach (var field in _session.Fields(item)) AddField(field);
+        foreach (var field in _session.Fields(item)) AddField(field, ItemFields, _fields);
         foreach (var target in related)
         {
             var button = new Button { Content = $"{target.Kind} · {target.Name}", HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch };
             button.Click += (_, _) => Attempt(() =>
             {
                 CommitFields();
-                if (target.IsStep)
-                {
-                    foreach (var ancestor in _session.AncestorIds(target)) _ = _collapsedSteps.Remove(ancestor);
-                }
+                var targetTree = _session.Items(!target.IsStep, "").ToDictionary(entry => entry.Id, StringComparer.Ordinal);
+                for (var parentId = target.ParentId; parentId is not null && targetTree.TryGetValue(parentId, out var parent); parentId = parent.ParentId)
+                    _ = _collapsedBranches.Remove(parentId);
 
                 SwitchMode(target.IsStep ? 0 : 1, target.Id);
                 FocusItems();
@@ -165,66 +186,12 @@ public partial class ProcedureEditorView : UserControl
         RecordingRows.Text = _session.RecordedResults(item, _recording);
     }
 
-    private void OnToggleChildren(object? sender, RoutedEventArgs e) => Attempt(() =>
-    {
-        CommitFields();
-        if (_item is not { } item) return;
-        if (!_collapsedSteps.Remove(item.Id)) _ = _collapsedSteps.Add(item.Id);
-        Refresh();
-        _ = ToggleChildren.Focus();
-    });
-
-    private void OnMoveUp(object? sender, RoutedEventArgs e) => Move(-1);
-    private void OnMoveDown(object? sender, RoutedEventArgs e) => Move(1);
-    private void Move(int offset) => Attempt(() =>
-    {
-        CommitFields();
-        if (_item is { } item) { _session.Move(item, offset); Refresh(item.Id); }
-    });
-
-    private void OnAddChild(object? sender, RoutedEventArgs e) => Attempt(() =>
-    {
-        CommitFields();
-        if (_item is not { } item || ChildType.SelectedItem is not StepChoice choice) return;
-        var id = _session.AddChild(item, choice.Schema);
-        _ = _collapsedSteps.Remove(item.Id);
-        _updating = true;
-        ProcedureSearch.Clear();
-        _updating = false;
-        Refresh(id);
-    });
-
-    private void OnDuplicate(object? sender, RoutedEventArgs e) => Attempt(() =>
-    {
-        CommitFields();
-        if (_item is not { } item) return;
-        var id = _session.DuplicateData(item, NewDataId.Text ?? "");
-        _updating = true;
-        ProcedureSearch.Clear();
-        _updating = false;
-        Refresh(id);
-    });
-
-    private void OnRemove(object? sender, RoutedEventArgs e) => Attempt(() =>
-    {
-        CommitFields();
-        if (_item is not { } item) return;
-        if (!Equals(RemoveItem.Content, "Confirm removal"))
-        {
-            RemoveItem.Content = "Confirm removal";
-            ProcedureStatus.Text = $"Remove {item.Name} and any items it contains?";
-            return;
-        }
-        var id = item.IsStep ? _session.RemoveStep(item) : _session.RemoveData(item);
-        Refresh(id);
-    });
-
     private void OnReview(object? sender, RoutedEventArgs e) => Attempt(() =>
     {
         CommitFields();
         var pending = _session.ReviewChanges();
         var external = _session.ReviewExternalChanges();
-        ProcedureStatus.Text = (pending.Count == 0 ? "No pending field changes." : string.Join("\n", pending))
+        ProcedureStatus.Text = (pending.Count == 0 ? "No pending changes." : string.Join("\n", pending))
             + (external.Count == 0 ? "" : "\nChanges on disk compared with this draft\n" + string.Join("\n", external));
     });
 
@@ -257,8 +224,14 @@ public partial class ProcedureEditorView : UserControl
 
     internal void FocusItems()
     {
+        var id = SelectedItem?.Id;
         if (ProcedureEntries.SelectedItem is { } selected) ProcedureEntries.ScrollIntoView(selected);
-        _ = ProcedureEntries.Focus();
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!IsEffectivelyVisible || id != SelectedItem?.Id) return;
+            if (ProcedureEntries.SelectedItem is { } row && ProcedureEntries.ContainerFromItem(row)?.Focus() == true) return;
+            _ = ProcedureEntries.Focus();
+        }, DispatcherPriority.Background);
     }
 
     internal void SwitchPane()

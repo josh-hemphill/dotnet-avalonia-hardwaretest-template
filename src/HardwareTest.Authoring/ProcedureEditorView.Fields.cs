@@ -6,7 +6,7 @@ namespace HardwareTest.Authoring;
 
 public partial class ProcedureEditorView
 {
-    private void AddField(ProcedureEditorField field)
+    private void AddField(ProcedureEditorField field, Panel fields, Dictionary<string, Func<string>> inputs)
     {
         var label = new TextBlock { Text = field.Definition.Label, FontWeight = Avalonia.Media.FontWeight.SemiBold };
         var row = new StackPanel { Spacing = 4 };
@@ -17,7 +17,7 @@ public partial class ProcedureEditorView
             var flag = new CheckBox { Content = field.Definition.Label, IsChecked = bool.TryParse(field.Value, out var value) && value, IsEnabled = editable };
             row.Children.Clear();
             row.Children.Add(flag);
-            _fields[field.Definition.Key] = () => flag.IsChecked == true ? "true" : "false";
+            inputs[field.Definition.Key] = () => flag.IsChecked == true ? "true" : "false";
         }
         else if (field.Definition.Kind == ProcedureFieldKind.Instrument || (field.Definition.ReferenceTable is not null && field.Definition.Kind == ProcedureFieldKind.Text))
         {
@@ -31,7 +31,7 @@ public partial class ProcedureEditorView
             };
             AutomationProperties.SetName(select, field.Definition.Label);
             row.Children.Add(select);
-            _fields[field.Definition.Key] = () => (select.SelectedItem as FieldChoice)?.Value ?? field.Value;
+            inputs[field.Definition.Key] = () => (select.SelectedItem as FieldChoice)?.Value ?? field.Value;
             if (field.Definition.Kind == ProcedureFieldKind.Instrument)
             {
                 select.SelectionChanged += (_, _) => Attempt(() =>
@@ -50,7 +50,7 @@ public partial class ProcedureEditorView
                 var checks = field.Choices.Concat(current).Distinct(StringComparer.Ordinal).Select(value => (value,
                     check: new CheckBox { Content = _session.ChoiceLabel(field, value), IsChecked = current.Contains(value), IsEnabled = editable })).ToArray();
                 foreach (var (_, check) in checks) row.Children.Add(check);
-                _fields[field.Definition.Key] = () => string.Join(", ", checks.Where(entry => entry.check.IsChecked == true).Select(entry => entry.value));
+                inputs[field.Definition.Key] = () => string.Join(", ", checks.Where(entry => entry.check.IsChecked == true).Select(entry => entry.value));
             }
             else
             {
@@ -62,7 +62,7 @@ public partial class ProcedureEditorView
             AddText();
         }
 
-        ItemFields.Children.Add(row);
+        fields.Children.Add(row);
         return;
 
         void AddText()
@@ -72,7 +72,7 @@ public partial class ProcedureEditorView
             row.Children.Add(box);
             if (field.Definition.Kind is ProcedureFieldKind.TextList or ProcedureFieldKind.NumberList)
                 row.Children.Add(new TextBlock { Text = field.Choices.Count == 0 ? "Separate values with commas." : $"Enter IDs in input order. Available: {string.Join(", ", field.Choices)}", TextWrapping = Avalonia.Media.TextWrapping.Wrap });
-            _fields[field.Definition.Key] = () => box.Text ?? "";
+            inputs[field.Definition.Key] = () => box.Text ?? "";
         }
     }
 
