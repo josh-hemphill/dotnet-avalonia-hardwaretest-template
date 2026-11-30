@@ -1,4 +1,6 @@
 using System.Globalization;
+using ReactiveUI;
+using ReactiveUI.SourceGenerators;
 
 namespace HardwareTest.Features.RunTest;
 
@@ -176,10 +178,11 @@ public sealed record LiveSeriesSnapshot(
 }
 
 /// One selectable series in the Chart workspace toolbar.
-public sealed class LiveSeriesItemViewModel(LiveSeriesKey key, string? unit, bool isOutOfBand)
+public sealed partial class LiveSeriesItemViewModel(LiveSeriesKey key, string? unit, bool isOutOfBand) : ReactiveObject
 {
     public LiveSeriesKey Key { get; } = key;
     public string DisplayName { get; } = key.DisplayName;
     public string Unit { get; } = unit ?? string.Empty;
     public bool IsOutOfBand { get; } = isOutOfBand;
+    [Reactive] private LiveSeriesSnapshot? _comparison;
 }

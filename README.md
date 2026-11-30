@@ -2,7 +2,11 @@
 
 Avalonia 12 desktop shell for **OpenTAP-sequenced hardware tests**, **IVI VISA discovery**, **ScottPlot live plots**, and **Typst PDF reports**. Self-contained (non-NativeAOT) publishes target sealed Linux appliance images.
 
-**License:** [MIT](LICENSE). Distributed applications that include the AGPL iText dependency must also comply with iText's AGPL terms; see [third-party notices](THIRD-PARTY-NOTICES.md).
+**License:** [MIT](LICENSE). See [third-party notices](THIRD-PARTY-NOTICES.md) for bundled dependency licenses.
+
+## Install or start a test set
+
+Get a matching Authoring and Operator build and the test-set starter from [GitHub Releases](https://github.com/josh-hemphill/dotnet-avalonia-hardwaretest-template/releases). See [release and adoption instructions](docs/releases.md) for verification, workspace setup, and packaging.
 
 ## Layout
 

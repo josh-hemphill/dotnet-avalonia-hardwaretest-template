@@ -61,7 +61,9 @@ public sealed class Phase18TouchDensityTests
         Assert.Contains("Content=\"Steps\"", run, StringComparison.Ordinal);
         Assert.Contains("Content=\"Details\"", run, StringComparison.Ordinal);
         Assert.Contains("Content=\"Chart\"", run, StringComparison.Ordinal);
-        Assert.Contains("Content=\"Overview\"", run, StringComparison.Ordinal);
+        const string overviewToggleLabel = "Content=\"{Binding Workspace.OverviewToggleLabel}\"";
+        Assert.Contains(overviewToggleLabel, run, StringComparison.Ordinal);
+        Assert.Contains("Command=\"{Binding Workspace.ToggleOverviewCommand}\"", run, StringComparison.Ordinal);
         Assert.DoesNotContain("Content=\"Steps\"", header, StringComparison.Ordinal);
         Assert.Contains("MinHeight=\"0\"", chart, StringComparison.Ordinal); // Real viewport bounds are covered by OperatorResultsLayoutTests.
         Assert.Contains("Sample window", chart, StringComparison.Ordinal);
@@ -73,7 +75,7 @@ public sealed class Phase18TouchDensityTests
         Assert.Contains("ColumnDefinitions=\"*,Auto\"", run, StringComparison.Ordinal);
         Assert.Contains("OperatorTouchDensity.OverviewSidebarWidth", run, StringComparison.Ordinal);
         Assert.True(
-            run.IndexOf("Content=\"Overview\"", StringComparison.Ordinal)
+            run.IndexOf(overviewToggleLabel, StringComparison.Ordinal)
             < run.IndexOf("OperatorTouchDensity.OverviewSidebarWidth", StringComparison.Ordinal),
             "Overview rail must sit in the right column under the Overview toggle.");
         Assert.Contains("Plan overview", overview, StringComparison.Ordinal);

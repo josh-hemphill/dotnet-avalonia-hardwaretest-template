@@ -19,7 +19,17 @@ public partial class ResultsViewModel
     private TestRunRecord? _pendingAttestationRun;
     private CancellationTokenSource? _pendingAttestationCancellation;
     private long _pendingAttestationVersion;
-    public void CancelPendingReportAction() => DismissAttestationPrompt();
+    public void CancelPendingReportAction()
+    {
+        if (ShowAttestationPrompt)
+        {
+            CancelAttestation();
+        }
+        else
+        {
+            DismissAttestationPrompt();
+        }
+    }
 
     [Reactive] private bool _showAttestationPrompt;
     [Reactive] private bool _showAttestationPin;
@@ -71,9 +81,7 @@ public partial class ResultsViewModel
         AttestationPin = string.Empty;
         AllowPresenceFallback = _settings?.AllowPresenceInLieuOfSigning == true;
         ShowAttestationPrompt = true;
-        AttestationPromptStatus = AllowPresenceFallback
-            ? "Tap or insert a badge to sign. Presence is only a site-policy fallback."
-            : "Tap or insert a badge to sign this report.";
+        AttestationPromptStatus = ReportCaptureGate.BadgeInstructions;
         Status = "Certify this report before export or print.";
         return false;
     }
@@ -92,6 +100,12 @@ public partial class ResultsViewModel
         _pendingAttestationKind = null;
         _pendingPrintPath = null;
         AttestationPromptStatus = string.Empty;
+    }
+
+    private void CancelAttestation()
+    {
+        DismissAttestationPrompt();
+        Status = "Report signing cancelled.";
     }
 
     private Task CaptureAttestationAsync() => CompleteAttestationAsync(skipSigning: false);
@@ -119,10 +133,22 @@ public partial class ResultsViewModel
         var token = _pendingAttestationCancellation!.Token;
         var kind = _pendingAttestationKind ?? ReportKinds.Certification;
         var pending = _pendingAttestationAction;
+        var printPath = _pendingPrintPath;
         var pin = ShowAttestationPin ? AttestationPin : null;
         var credential = _capturedAttestationCredential;
         IsCapturingAttestation = true;
-        AttestationPromptStatus = skipSigning ? "Recording presence…" : ShowAttestationPin ? "Signing…" : "Waiting for chip or tap…";
+        if (skipSigning)
+        {
+            AttestationPromptStatus = "Recording presence…";
+        }
+        else if (ShowAttestationPin)
+        {
+            AttestationPromptStatus = "Signing…";
+        }
+        else
+        {
+            AttestationPromptStatus = "Reading the badge and preparing to sign…";
+        }
         try
         {
             var result = await Task.Run(async () =>
@@ -157,7 +183,7 @@ public partial class ResultsViewModel
             Status = result.Message;
             LoadReportItems(run);
             DismissAttestationPrompt();
-            ContinuePendingAction(pending, kind, run, result.Attestation?.RevisionId);
+            ContinuePendingAction(pending, printPath, kind, run, result.Attestation?.RevisionId);
         }
         catch (OperationCanceledException)
         {
@@ -173,7 +199,7 @@ public partial class ResultsViewModel
         }
     }
 
-    private void ContinuePendingAction(string? pending, string reportKind, TestRunRecord run, string? revisionId)
+    private void ContinuePendingAction(string? pending, string? printPath, string reportKind, TestRunRecord run, string? revisionId)
     {
         if (string.Equals(pending, PendingExport, StringComparison.Ordinal))
         {

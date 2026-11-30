@@ -48,7 +48,7 @@ public partial class LivePresentationViewModel
         CursorX = null;
         HasCursor = false;
         FollowLive = true;
-        PublishSelectedSnapshot(_lastSelectedStep);
+        PublishSelectedSnapshot();
     }
 
     private void EnsureCursorCommand() => ClearCursorCommand = ReactiveCommand.Create(ClearCursor);
