@@ -3,6 +3,9 @@ using HardwareTest.Examples.AdvancedProcedure;
 using HardwareTest.OpenTap.Host;
 using OpenTap;
 
+if (args is ["demo", "authoring" or "operator"])
+    return ProcedureDemo.Launch(args[1]);
+
 if (args is ["generate", var programDirectory])
 {
     _ = Directory.CreateDirectory(programDirectory);
@@ -26,20 +29,7 @@ if (args is ["authoring-workspace", var sourceDirectory, var workspace])
 
 if (args is ["stage", var source, var app, var data])
 {
-    var programs = Path.Combine(app, "Programs");
-    var tables = Path.Combine(programs, "tables", "advanced-procedure");
-    var plugins = Path.Combine(data, "plugins", "AdvancedProcedure");
-    _ = Directory.CreateDirectory(tables);
-    _ = Directory.CreateDirectory(plugins);
-    foreach (var file in new[] { ProcedurePlan.PlanName, "advanced-procedure.program.json" })
-        File.Copy(Path.Combine(source, file), Path.Combine(programs, file), overwrite: true);
-    foreach (var file in new[] { "station.json", "tests.json" })
-        File.Copy(Path.Combine(source, "tables", "advanced-procedure", file), Path.Combine(tables, file), overwrite: true);
-    foreach (var file in new[] { "HardwareTest.Examples.AdvancedProcedure.dll", "System.IO.Ports.dll" })
-        File.Copy(Path.Combine(AppContext.BaseDirectory, file), Path.Combine(plugins, file), overwrite: true);
-    foreach (var file in Directory.EnumerateFiles(AppContext.BaseDirectory, "*System.IO.Ports.Native*"))
-        File.Copy(file, Path.Combine(plugins, Path.GetFileName(file)), overwrite: true);
-    Console.WriteLine($"Staged {Path.GetFullPath(programs)} and {Path.GetFullPath(plugins)}");
+    _ = ProcedureWorkspace.Stage(source, app, data);
     return 0;
 }
 
@@ -52,5 +42,5 @@ if (args is ["verify", var applicationDirectory, var dataDirectory])
     return 0;
 }
 
-Console.Error.WriteLine("Usage: generate <program-directory> | inspect <TapPlan> | authoring-workspace <program-directory> <empty-workspace> | stage <program-directory> <app-directory> <data-directory> | simulate <app-directory> <data-directory> [response ...] | verify <app-directory> <data-directory>");
+Console.Error.WriteLine("Usage: demo <authoring|operator> | generate <program-directory> | inspect <TapPlan> | authoring-workspace <program-directory> <empty-workspace> | stage <program-directory> <app-directory> <data-directory> | simulate <app-directory> <data-directory> [response ...] | verify <app-directory> <data-directory>");
 return 2;
