@@ -135,7 +135,7 @@ public partial class LivePresentationViewModel : ReactiveObject
 
         if (PresentationRoleMap.IsRunGaugeSample(sample))
         {
-            PresentationRoleMap.UpsertRunGauge(_gaugeTiles, sample, sampleStepPath ?? fallbackStepPath);
+            _ = PresentationRoleMap.UpsertRunGauge(_gaugeTiles, sample, sampleStepPath ?? fallbackStepPath);
             RefreshPresentationTiles(selectedStep?.Path);
         }
 
@@ -245,7 +245,7 @@ public partial class LivePresentationViewModel : ReactiveObject
 
         if (e.PropertyName == nameof(FollowLive) && FollowLive && HasCursor)
         {
-            _cursorX = null;
+            CursorX = null;
             HasCursor = false;
             PublishSelectedSnapshot();
         }
@@ -296,8 +296,8 @@ public partial class LivePresentationViewModel : ReactiveObject
 
             if (drop is { } dropped && _series.ContainsKey(dropped))
             {
-                _series.Remove(dropped);
-                _seriesOrder.Remove(dropped);
+                _ = _series.Remove(dropped);
+                _ = _seriesOrder.Remove(dropped);
             }
         }
 

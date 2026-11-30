@@ -90,13 +90,10 @@ public static class PresentationRoleMap
 
             var last = ordered[^1];
             var kind = TryMapRole(last.DisplayRole);
-            if (kind is null)
-            {
-                // No role: treat multi-point as timeseries, single as text skip for widgets.
-                kind = string.IsNullOrWhiteSpace(last.DisplayRole) && ordered.Length > 1
-                    ? PresentationTileKind.Timeseries
-                    : null;
-            }
+            // No role: treat multi-point as timeseries, single as text skip for widgets.
+            kind ??= string.IsNullOrWhiteSpace(last.DisplayRole) && ordered.Length > 1
+                ? PresentationTileKind.Timeseries
+                : null;
 
             if (kind is null)
             {
@@ -105,9 +102,9 @@ public static class PresentationRoleMap
 
             if (kind == PresentationTileKind.Timeseries)
             {
-                ordered = ordered.Where(s => double.IsFinite(s.Value)
+                ordered = [.. ordered.Where(s => double.IsFinite(s.Value)
                     && (TryMapRole(s.DisplayRole) == PresentationTileKind.Timeseries
-                        || string.IsNullOrWhiteSpace(s.DisplayRole))).ToArray();
+                        || string.IsNullOrWhiteSpace(s.DisplayRole)))];
                 if (ordered.Length < 2)
                 {
                     continue;

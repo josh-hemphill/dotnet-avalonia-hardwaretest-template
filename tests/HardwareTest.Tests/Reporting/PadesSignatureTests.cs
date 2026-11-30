@@ -84,7 +84,7 @@ public sealed class PadesSignatureTests
     {
         using var certificate = SoftwareSigningCertificate.CreateRsa();
         var signed = SignWithOptions(certificate, permission);
-        AssertCryptographicSignature(signed, "HardwareTestCertification");
+        _ = AssertCryptographicSignature(signed, "HardwareTestCertification");
         Assert.False(PadesSignature.TryVerify(signed, certificate.Certificate.Thumbprint, out _));
     }
 
@@ -95,7 +95,7 @@ public sealed class PadesSignatureTests
     {
         using var certificate = SoftwareSigningCertificate.CreateRsa();
         var signed = SignWithOptions(certificate, CertificationLevel.NoChanges, field, cades);
-        AssertCryptographicSignature(signed, field);
+        _ = AssertCryptographicSignature(signed, field);
         Assert.False(PadesSignature.TryVerify(signed, certificate.Certificate.Thumbprint, out _));
     }
 
@@ -107,7 +107,7 @@ public sealed class PadesSignatureTests
         using var certificate = SoftwareSigningCertificate.CreateRsa();
         var signed = Sign(PdfTestFixture.CreateMinimalPdf(), certificate);
         var trailing = signed.Concat(Encoding.ASCII.GetBytes(suffix)).ToArray();
-        AssertCryptographicSignature(trailing, "HardwareTestCertification");
+        _ = AssertCryptographicSignature(trailing, "HardwareTestCertification");
         Assert.False(PadesSignature.TryVerify(trailing, certificate.Certificate.Thumbprint, out var error));
         Assert.Contains("whole file", error, StringComparison.OrdinalIgnoreCase);
     }
@@ -126,7 +126,7 @@ public sealed class PadesSignatureTests
         Assert.Equal("Unsigned modification after issuance", changed.Info.Subject);
         Assert.Equal(signed.Length, PdfSignatureValidator.Validate(changed).Single().SignedRevisionLength);
 
-        AssertCryptographicSignature(appended, "HardwareTestCertification");
+        _ = AssertCryptographicSignature(appended, "HardwareTestCertification");
         Assert.False(PadesSignature.TryVerify(appended, certificate.Certificate.Thumbprint, out _));
     }
 
@@ -219,7 +219,7 @@ public sealed class PadesSignatureTests
         using var original = PdfDocument.Open(pdf);
         using var issued = PdfDocument.Open(signed);
         Assert.Equal(original.PageCount, issued.PageCount);
-        AssertCryptographicSignature(signed, FieldName);
+        _ = AssertCryptographicSignature(signed, FieldName);
     }
 
     private static SoftwareSigningCertificate CreateCertificate(string algorithm) => algorithm switch
@@ -236,7 +236,7 @@ public sealed class PadesSignatureTests
             "Software Certifier", DateTimeOffset.UnixEpoch, out var signed, out var cms, out var error), error);
         using var document = PdfDocument.Open(signed);
         var contents = GetSignatureDictionary(document, FieldName).GetString(PdfName.Contents)!.Bytes;
-        AsnDecoder.ReadEncodedValue(contents, AsnEncodingRules.BER, out _, out _, out var length);
+        _ = AsnDecoder.ReadEncodedValue(contents, AsnEncodingRules.BER, out _, out _, out var length);
         Assert.Equal(cms, contents[..length]);
         return signed;
     }
@@ -255,7 +255,7 @@ public sealed class PadesSignatureTests
         var pdf = output.ToArray();
 
         Assert.True(PadesSignature.TryVerify(pdf, thumbprint, out var error), error);
-        AssertCryptographicSignature(pdf, FieldName);
+        _ = AssertCryptographicSignature(pdf, FieldName);
     }
 
     [Fact]
@@ -315,8 +315,8 @@ public sealed class PadesSignatureTests
         Convert.FromHexString("021D").CopyTo(native, 33);
         var reader = new AsnReader(native, AsnEncodingRules.DER);
         var sequence = reader.ReadSequence();
-        sequence.ReadInteger();
-        sequence.ReadInteger();
+        _ = sequence.ReadInteger();
+        _ = sequence.ReadInteger();
         sequence.ThrowIfNotEmpty();
         reader.ThrowIfNotEmpty();
 
@@ -339,7 +339,7 @@ public sealed class PadesSignatureTests
         var prepared = PrepareCertification(input);
         var cms = new SignedCms(new ContentInfo(prepared.GetSignedData()));
         var signer = new CmsSigner(certificate.Certificate);
-        signer.SignedAttributes.Add(new AsnEncodedData(SigningCertificateV2, binding));
+        _ = signer.SignedAttributes.Add(new AsnEncodedData(SigningCertificateV2, binding));
         cms.ComputeSignature(signer);
         cms.CheckSignature(verifySignatureOnly: true);
         var signed = PdfSigner.CompleteExternalSignature(prepared, cms.Encode());
@@ -383,11 +383,11 @@ public sealed class PadesSignatureTests
         var prepared = PrepareCertification(PdfTestFixture.CreateMinimalPdf());
         var cms = new SignedCms(new ContentInfo(prepared.GetSignedData()), detached: true);
         var signer = new CmsSigner(certificate.Certificate);
-        signer.SignedAttributes.Add(new Pkcs9SigningTime(DateTime.UtcNow));
+        _ = signer.SignedAttributes.Add(new Pkcs9SigningTime(DateTime.UtcNow));
         cms.ComputeSignature(signer);
         var signed = PdfSigner.CompleteExternalSignature(prepared, cms.Encode());
 
-        AssertCryptographicSignature(signed, FieldName);
+        _ = AssertCryptographicSignature(signed, FieldName);
         Assert.False(PadesSignature.TryVerify(signed, certificate.Certificate.Thumbprint, out var error));
         Assert.Contains("missing its signing-certificate attribute", error);
     }
@@ -408,7 +408,7 @@ public sealed class PadesSignatureTests
         var dictionary = GetSignatureDictionary(document, field);
         var range = dictionary.GetArray(PdfName.ByteRange)!.Select(value => Assert.IsType<PdfNumber>(value).IntValue).ToArray();
         var contents = dictionary.GetString(PdfName.Contents)!.Bytes;
-        AsnDecoder.ReadEncodedValue(contents, AsnEncodingRules.BER, out _, out _, out var length);
+        _ = AsnDecoder.ReadEncodedValue(contents, AsnEncodingRules.BER, out _, out _, out var length);
         var data = pdf.AsSpan(range[0], range[1]).ToArray().Concat(pdf.AsSpan(range[2], range[3]).ToArray()).ToArray();
         var oracle = new SignedCms(new ContentInfo(data), detached: true);
         oracle.Decode(contents.AsSpan(0, length));

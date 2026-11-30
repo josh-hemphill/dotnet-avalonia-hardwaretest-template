@@ -151,7 +151,7 @@ internal static class PadesSignature
         var end = (int)values[2];
         var contents = dictionary[PdfName.Contents] as PdfString;
         Require(contents is { IsHex: true, Bytes.Length: > 0 }
-            && end - start == 2L * contents.Bytes.Length + 2
+            && end - start == (2L * contents.Bytes.Length) + 2
             && pdf[start] == (byte)'<' && pdf[end - 1] == (byte)'>'
             && pdf.AsSpan(start + 1, end - start - 2).IndexOfAnyExcept(HexDigits) < 0,
             "PDF signature ByteRange must exclude exactly the Contents token.");
@@ -213,10 +213,10 @@ internal static class PadesSignature
         // SignedCms.Decode has validated SignedData's structure. Its public content bytes do not
         // distinguish an omitted eContent field from a present empty OCTET STRING (RFC 5652 §5.2).
         var contentInfo = new AsnReader(encoded, AsnEncodingRules.BER).ReadSequence();
-        contentInfo.ReadObjectIdentifier();
+        _ = contentInfo.ReadObjectIdentifier();
         var signedData = contentInfo.ReadSequence(new Asn1Tag(TagClass.ContextSpecific, 0)).ReadSequence();
-        signedData.ReadInteger();
-        signedData.ReadSetOf(skipSortOrderValidation: true);
+        _ = signedData.ReadInteger();
+        _ = signedData.ReadSetOf(skipSortOrderValidation: true);
         var encapsulatedContent = signedData.ReadSequence();
         Require(encapsulatedContent.ReadObjectIdentifier() == DataContentType && !encapsulatedContent.HasData,
             "PAdES certification must contain detached id-data CMS.");
