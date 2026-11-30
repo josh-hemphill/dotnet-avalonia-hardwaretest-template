@@ -88,12 +88,12 @@ public sealed class InlineProcedureEditorTests
     }
 
     [AvaloniaTheory]
-    [InlineData(900, 600, true)]
-    [InlineData(1280, 800, false)]
-    public void Sequence_keeps_orientation_and_saves_structural_edits(int width, int height, bool dark)
+    [InlineData(900, 600, true, "50.0")]
+    [InlineData(1280, 800, false, "5e1")]
+    public void Sequence_keeps_orientation_and_saves_structural_edits(int width, int height, bool dark, string importedOhms)
     {
         using var fixture = new AuthoringUiFixture(rememberWorkspace: true);
-        InstallStructureFixture(fixture.WorkspaceRoot);
+        InstallStructureFixture(fixture.WorkspaceRoot, importedOhms);
         fixture.Preferences.Current.ThemePreference = dark ? AuthoringThemePreference.Dark : AuthoringThemePreference.Light;
         var window = fixture.Show(width, height);
         window.RequestedThemeVariant = dark ? ThemeVariant.Dark : ThemeVariant.Light;
@@ -195,6 +195,7 @@ public sealed class InlineProcedureEditorTests
             Assert.Contains("already contains", status.Text, StringComparison.Ordinal);
             Assert.True(form.IsVisible);
             Assert.True(editor.HasLocalEdits);
+            Assert.Equal("50", fixture.Control<TextBox>("Ohms", structureFields).Text);
             Enter("Ohms", "200");
             Click(confirm);
             Assert.Equal("rail-A / 200", title.Text);
@@ -232,7 +233,7 @@ public sealed class InlineProcedureEditorTests
             Assert.True(saved["empty"]![0]!.AsObject().ContainsKey("optionalLabel"));
             Assert.Null(saved["empty"]![0]!["optionalLabel"]);
             Assert.Equal("new-nested", (string?)saved["cases"]![0]!["nested"]![0]!["id"]);
-            Assert.Equal([100, 50, 200], saved["corrections"]!.AsArray().Select(node => (int)node!["ohms"]!));
+            Assert.Equal([100d, 50d, 200d], saved["corrections"]!.AsArray().Select(node => (double)node!["ohms"]!));
             var plan = XDocument.Load(Path.Combine(fixture.WorkspaceRoot, "inline-fixture.TapPlan"));
             var root = plan.Descendants("TestStep").First();
             Assert.Equal("Section", (string?)root.Element("ChildTestSteps")!.Elements("TestStep").First().Element("Name"));
@@ -269,7 +270,7 @@ public sealed class InlineProcedureEditorTests
         }
     }
 
-    private static void InstallStructureFixture(string workspace)
+    private static void InstallStructureFixture(string workspace, string importedOhms)
     {
         InstallFixture(workspace);
         var plan = new global::OpenTap.TestPlan();
@@ -286,11 +287,11 @@ public sealed class InlineProcedureEditorTests
         root.ChildTestSteps.Add(new StructureCleanupStep { Name = "Fixed cleanup" });
         plan.ChildTestSteps.Add(root);
         plan.Save(Path.Combine(workspace, "inline-fixture.TapPlan"));
-        File.WriteAllText(Path.Combine(workspace, "tables", "structure.json"), """
+        File.WriteAllText(Path.Combine(workspace, "tables", "structure.json"), $$"""
             {
               "routes": [{ "id": "rail-A" }],
               "corrections": [
-                { "route": "rail-A", "ohms": 50 },
+                { "route": "rail-A", "ohms": {{importedOhms}} },
                 { "route": "rail-A", "ohms": 100 }
               ],
               "cases": [{ "id": "case-a", "route": "rail-A", "nested": [] }],
@@ -354,7 +355,7 @@ public sealed class StructureProcedureStep : global::OpenTap.TestStep, IProcedur
         [new("tables/structure.json", "Station data",
             [
                 new("routes", "Routes", ["id"], [new("id", "Route ID")]),
-                new("corrections", "Corrections", ["route", "ohms"], [new("route", "Route"), new("ohms", "Ohms", ProcedureFieldKind.Integer)]),
+                new("corrections", "Corrections", ["route", "ohms"], [new("route", "Route"), new("ohms", "Ohms", ProcedureFieldKind.Number)]),
                 new("cases", "Cases", ["id"], [new("id", "Case ID"), new("route", "Route", ReferenceTable: "routes")],
                     [new("nested", "Nested entries", ["id"], [new("id", "Nested ID")])]),
                 new("empty", "Empty table", ["id"], [new("id", "Entry ID"), new("optionalLabel", "Optional label", Optional: true)])

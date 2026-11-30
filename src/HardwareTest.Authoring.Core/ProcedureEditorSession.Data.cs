@@ -103,7 +103,8 @@ public sealed partial class ProcedureEditorSession
         var entry = FindDataTable(table);
         var schema = entry.Schema!;
         var node = new JsonObject();
-        foreach (var field in NewDataFields(table))
+        var fields = NewDataFields(table);
+        foreach (var field in fields)
         {
             var value = values.GetValueOrDefault(field.Definition.Key) ?? field.Value;
             var identity = schema.IdentityFields.Contains(field.Definition.Key);
@@ -115,9 +116,10 @@ public sealed partial class ProcedureEditorSession
         if (stored is not (null or JsonArray))
             throw new InvalidDataException($"{schema.Label} must be stored as a JSON array.");
         var rows = stored as JsonArray;
+        var identityFields = fields.Select(field => field.Definition).Where(field => schema.IdentityFields.Contains(field.Key)).ToArray();
         if (schema.IdentityFields.Any(key => string.IsNullOrWhiteSpace(Display(node[key]))))
             throw new InvalidDataException($"Enter every identity field for {schema.Label}.");
-        if (rows?.OfType<JsonObject>().Any(row => schema.IdentityFields.All(key => Display(row[key]) == Display(node[key]))) == true)
+        if (rows?.OfType<JsonObject>().Any(row => identityFields.All(field => DataIdentityEquals(field.Kind, row[field.Key], node[field.Key]))) == true)
             throw new InvalidDataException($"{schema.Label} already contains a row with that identity.");
         if (rows is null)
         {
@@ -128,6 +130,18 @@ public sealed partial class ProcedureEditorSession
         _ = _changedData.Add(entry.Path);
         return DataEntries().Single(row => ReferenceEquals(row.Node, node) && !row.Item.IsTable).Item.Id;
     }
+
+    private static bool DataIdentityEquals(ProcedureFieldKind kind, JsonNode? existing, JsonNode? added)
+        => (kind, existing, added) switch
+        {
+            (ProcedureFieldKind.Number, JsonValue left, JsonValue right)
+                when left.TryGetValue<double>(out var existingNumber) && right.TryGetValue<double>(out var addedNumber)
+                => existingNumber == addedNumber,
+            (ProcedureFieldKind.Integer, JsonValue left, JsonValue right)
+                when left.TryGetValue<int>(out var existingInteger) && right.TryGetValue<int>(out var addedInteger)
+                => existingInteger == addedInteger,
+            _ => Display(existing) == Display(added)
+        };
 
     private DataEntry FindDataTable(ProcedureEditorItem item) => DataEntries().FirstOrDefault(entry => entry.Item.Id == item.Id && entry.Schema is not null)
         ?? throw new InvalidDataException("Select a data table.");
