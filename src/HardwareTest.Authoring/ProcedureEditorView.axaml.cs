@@ -200,7 +200,7 @@ public partial class ProcedureEditorView : UserControl
         CommitFields();
         if (HasRowFormEdits)
         {
-            ResumePendingRow();
+            _ = ResumePendingRow();
             ShowStatus("Add the row or cancel its form before applying the draft.");
             return;
         }
