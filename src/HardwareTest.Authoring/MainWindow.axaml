@@ -6,7 +6,7 @@
     <Style Selector="Button.authoringAction">
       <Setter Property="ContentTemplate" Value="{x:Static vm:AuthoringActionLabels.WrappedText}"/>
     </Style>
-    <Style Selector="ScrollViewer#WelcomeViewport /template/ ScrollContentPresenter#PART_ContentPresenter">
+    <Style Selector="ScrollViewer#WelcomeViewport[HorizontalScrollBarVisibility=Disabled] /template/ ScrollContentPresenter#PART_ContentPresenter">
       <Setter Property="Margin" Value="8,0,8,0"/>
     </Style>
   </Window.Styles>
