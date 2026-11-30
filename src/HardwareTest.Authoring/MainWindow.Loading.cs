@@ -21,6 +21,7 @@ public partial class MainWindow
     internal async Task SelectProgramAsync(string planId)
     {
         if (_transitionInFlight || _destructiveInFlight || _ownerClosed || !IsVisible || _viewModel.LoadingBusy) return;
+        if (ReturnToPendingProcedure()) return;
         var current = OwnerContext();
         _transitionInFlight = true;
         try

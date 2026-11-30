@@ -30,6 +30,7 @@ public partial class MainWindow : Window
         InitializeComponent();
         DataContext = viewModel;
         InitializeShell();
+        InitializeProcedureEditor();
         InitializePlanCommands();
         InitializeGuidance();
         InitializeLifecycle(lifecycleInteraction, workspacePicker);
@@ -75,6 +76,7 @@ public partial class MainWindow : Window
 
     private void OnSaveAll(object? sender, RoutedEventArgs e)
     {
+        if (ReturnToPendingProcedure()) return;
         CommitFocusedEditor();
         TryRun(() => _viewModel.SaveAll());
         RefreshGuidance();
@@ -95,6 +97,7 @@ public partial class MainWindow : Window
 
     private void OnApply(object? sender, RoutedEventArgs e)
     {
+        if (ReturnToPendingProcedure()) return;
         CommitFocusedEditor();
         TryRun(_viewModel.Apply);
         RefreshGuidance();

@@ -13,6 +13,7 @@ public partial class MainWindow
     private async Task ShowWorkspaceCreationAsync()
     {
         if (_transitionInFlight || _destructiveInFlight || _ownerClosed || _viewModel.OperationBusy || _viewModel.OperationCleanupPending) return;
+        if (ReturnToPendingProcedure()) return;
         if (_workspaceCreation is not null) { _workspaceCreation.Activate(); return; }
         var dialog = new WorkspaceCreationWindow(this);
         _workspaceCreation = dialog;

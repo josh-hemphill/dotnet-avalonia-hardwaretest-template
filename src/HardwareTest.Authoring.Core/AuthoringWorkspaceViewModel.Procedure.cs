@@ -15,13 +15,13 @@ public sealed partial class AuthoringWorkspaceViewModel
 
     public void ApplyProcedureEdit(ProgramDraft original, ProgramDraft edited)
     {
-        if (SelectedProgram is null || original.PlanId != edited.PlanId || SelectedProgram.PlanId != original.PlanId
-            || !AuthoringDocumentSnapshot.Capture(original).ContentEquals(AuthoringDocumentSnapshot.Capture(SelectedProgram)))
+        if (SelectedProgram is not { } selected || original.PlanId != edited.PlanId || selected.PlanId != original.PlanId
+            || AuthoringDocumentSnapshot.Capture(original).PlanIdentity != AuthoringDocumentSnapshot.Capture(selected).PlanIdentity)
         {
-            throw new AuthoringWorkspaceException("The selected procedure changed. Reopen its editor before applying the edit.");
+            throw new AuthoringWorkspaceException("The procedure draft changed. Review or discard the pending editor changes.");
         }
 
-        if (CommitDocument(edited, "Edit imported procedure and data", procedureEdit: true))
+        if (CommitDocument(edited with { Sidecar = selected.Sidecar }, "Edit imported procedure and data", procedureEdit: true))
         {
             PresentSession(_documents[edited.PlanId]);
             Status = "Procedure draft updated. Use Save all to publish it.";

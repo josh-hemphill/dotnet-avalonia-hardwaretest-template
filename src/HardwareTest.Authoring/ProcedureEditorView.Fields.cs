@@ -4,7 +4,7 @@ using HardwareTest.OpenTap.Plugins.Basic;
 
 namespace HardwareTest.Authoring;
 
-public partial class ProcedureEditorWindow
+public partial class ProcedureEditorView
 {
     private void AddField(ProcedureEditorField field)
     {
