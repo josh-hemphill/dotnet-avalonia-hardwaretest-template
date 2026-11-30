@@ -25,6 +25,8 @@ public partial class ProcedureEditorView : UserControl
     private bool _updating = true;
     private IReadOnlyDictionary<string, ProcedureEditorItem> _treeItems = new Dictionary<string, ProcedureEditorItem>();
     private readonly Dictionary<string, Func<string>> _newFields = new(StringComparer.Ordinal);
+    private Dictionary<string, string>? _rowFormDefaults;
+    private string? _rowFormAnchor;
     private Action? _confirmStructure;
 
     internal ProcedureEditorView(Action<ProgramDraft> apply, Action discard)
@@ -41,6 +43,7 @@ public partial class ProcedureEditorView : UserControl
         _session = session;
         _recording = recording;
         _editable = writable && session.CanEdit;
+        CloseStructureForm();
         ApplyProcedure.IsVisible = _editable;
         DiscardProcedure.IsVisible = _editable;
         DiscardProcedure.Content = "Discard edits";
@@ -134,7 +137,7 @@ public partial class ProcedureEditorView : UserControl
         var selectionChanged = _item?.Id != item?.Id;
         _item = item;
         if (selectionChanged) DetailsScroll.Offset = default;
-        CloseStructureForm();
+        RestoreStructureForm(item);
         if (item is not null) _selections[_mode] = item.Id;
         _fields.Clear();
         _completedChoices.Clear();
@@ -174,11 +177,7 @@ public partial class ProcedureEditorView : UserControl
             button.Click += (_, _) => Attempt(() =>
             {
                 CommitFields();
-                var targetTree = _session.Items(!target.IsStep, "").ToDictionary(entry => entry.Id, StringComparer.Ordinal);
-                for (var parentId = target.ParentId; parentId is not null && targetTree.TryGetValue(parentId, out var parent); parentId = parent.ParentId)
-                    _ = _collapsedBranches.Remove(parentId);
-
-                SwitchMode(target.IsStep ? 0 : 1, target.Id);
+                RevealItem(target.IsStep ? 0 : 1, target.Id);
                 FocusItems();
             });
             RelatedItems.Children.Add(button);
@@ -191,13 +190,20 @@ public partial class ProcedureEditorView : UserControl
         CommitFields();
         var pending = _session.ReviewChanges();
         var external = _session.ReviewExternalChanges();
-        ProcedureStatus.Text = (pending.Count == 0 ? "No pending changes." : string.Join("\n", pending))
+        ProcedureStatus.Text = (pending.Count == 0 ? "No completed edits to review." : string.Join("\n", pending))
+            + (HasRowFormEdits ? "\nAn unfinished row form is open." : "")
             + (external.Count == 0 ? "" : "\nChanges on disk compared with this draft\n" + string.Join("\n", external));
     });
 
     private void OnApply(object? sender, RoutedEventArgs e) => Attempt(() =>
     {
         CommitFields();
+        if (HasRowFormEdits)
+        {
+            ResumePendingRow();
+            ShowStatus("Add the row or cancel its form before applying the draft.");
+            return;
+        }
         if (!_session.HasChanges)
         {
             ShowStatus("No pending procedure edits.");
@@ -206,7 +212,7 @@ public partial class ProcedureEditorView : UserControl
         _apply(_session.Complete());
     });
 
-    internal bool HasLocalEdits => _editable && (_session.HasChanges || (_item is { } item
+    internal bool HasLocalEdits => _editable && (HasRowFormEdits || _session.HasChanges || (_item is { } item
         && _session.Fields(item).Any(input => _fields.TryGetValue(input.Definition.Key, out var read) && read() != input.Value)));
 
     private void OnDiscard(object? sender, RoutedEventArgs e) => Attempt(() =>

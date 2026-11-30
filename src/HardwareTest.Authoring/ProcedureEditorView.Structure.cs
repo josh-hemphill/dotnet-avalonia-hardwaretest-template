@@ -30,6 +30,7 @@ public partial class ProcedureEditorView
     private void Move(int offset) => Attempt(() =>
     {
         CommitFields();
+        if (ResumePendingRow()) return;
         if (_item is not { } item) return;
         if (item.IsStep) _session.Move(item, offset);
         else _session.MoveData(item, offset);
@@ -42,6 +43,7 @@ public partial class ProcedureEditorView
     private void OnBeginAdd(object? sender, RoutedEventArgs e) => Attempt(() =>
     {
         CommitFields();
+        if (ResumePendingRow()) return;
         if (FindAddTarget(_item) is not { } parent) return;
         OpenStructureForm($"Add to {parent.Name}", parent.IsStep ? "Add step" : "Add row", () =>
         {
@@ -57,12 +59,14 @@ public partial class ProcedureEditorView
             return;
         }
         foreach (var field in _session.NewDataFields(parent)) AddField(field, StructureFields, _newFields);
+        RememberRowForm(_item!);
         FocusFormField();
     });
 
     private void OnBeginMove(object? sender, RoutedEventArgs e) => Attempt(() =>
     {
         CommitFields();
+        if (ResumePendingRow()) return;
         if (_item is not { } item) return;
         OpenStructureForm($"Move {item.Name} to another group", "Move step", () =>
         {
@@ -81,6 +85,7 @@ public partial class ProcedureEditorView
     private void OnBeginDuplicate(object? sender, RoutedEventArgs e) => Attempt(() =>
     {
         CommitFields();
+        if (ResumePendingRow()) return;
         if (_item is not { } item) return;
         var rowId = new TextBox { PlaceholderText = "New row ID" };
         AutomationProperties.SetName(rowId, "New row ID");
@@ -91,12 +96,15 @@ public partial class ProcedureEditorView
             FocusItems();
         });
         StructureFields.Children.Add(rowId);
+        _newFields["id"] = () => rowId.Text ?? "";
+        RememberRowForm(item);
         _ = rowId.Focus();
     });
 
     private void OnRemove(object? sender, RoutedEventArgs e) => Attempt(() =>
     {
         CommitFields();
+        if (ResumePendingRow()) return;
         if (_item is not { } item) return;
         OpenStructureForm($"Remove {item.Name} and any items it contains?", item.IsStep ? "Remove step" : "Remove row", () =>
         {
@@ -110,7 +118,11 @@ public partial class ProcedureEditorView
     private void OnConfirmStructure(object? sender, RoutedEventArgs e)
     {
         StructureError.IsVisible = false;
-        if (Attempt(() => _confirmStructure?.Invoke())) return;
+        if (Attempt(() => _confirmStructure?.Invoke()))
+        {
+            CloseStructureForm();
+            return;
+        }
         StructureError.Text = ProcedureStatus.Text;
         StructureError.IsVisible = true;
         DetailsScroll.Offset = default;
@@ -153,22 +165,68 @@ public partial class ProcedureEditorView
 
     private void FocusFormField()
     {
-        if (StructureFields.Children.FirstOrDefault() is Panel field)
-        {
-            _ = field.Children.FirstOrDefault(control => control is TextBox or ComboBox or CheckBox)?.Focus();
-        }
+        var first = StructureFields.Children.FirstOrDefault();
+        var input = first is Panel field ? field.Children.FirstOrDefault(control => control is TextBox or ComboBox or CheckBox) : first;
+        _ = input?.Focus();
     }
 
     private void CloseStructureForm()
     {
         StructureForm.IsVisible = false;
         SelectedFields.IsVisible = true;
+        ResumeRow.IsVisible = false;
         StructureError.IsVisible = false;
         StructureChoice.IsVisible = false;
         StructureChoice.ItemsSource = null;
         StructureFields.Children.Clear();
         _newFields.Clear();
+        _rowFormDefaults = null;
+        _rowFormAnchor = null;
         _confirmStructure = null;
+    }
+
+    private bool HasRowFormEdits => _rowFormDefaults is not null
+        && _newFields.Any(pair => pair.Value() != _rowFormDefaults.GetValueOrDefault(pair.Key));
+
+    private void RememberRowForm(ProcedureEditorItem item)
+    {
+        _rowFormAnchor = item.Id;
+        _rowFormDefaults = ReadFields(_newFields);
+    }
+
+    private void RestoreStructureForm(ProcedureEditorItem? item)
+    {
+        if (!HasRowFormEdits)
+        {
+            CloseStructureForm();
+            return;
+        }
+        StructureForm.IsVisible = item?.Id == _rowFormAnchor;
+        SelectedFields.IsVisible = !StructureForm.IsVisible;
+        ResumeRow.IsVisible = !StructureForm.IsVisible;
+    }
+
+    private void OnResumeRow(object? sender, RoutedEventArgs e) => Attempt(() =>
+    {
+        CommitFields();
+        _ = ResumePendingRow();
+    });
+
+    private bool ResumePendingRow()
+    {
+        if (!HasRowFormEdits || _rowFormAnchor is not { } anchor) return false;
+        if (!StructureForm.IsVisible) RevealItem(1, anchor);
+        DetailsScroll.Offset = default;
+        FocusFormField();
+        return true;
+    }
+
+    private void RevealItem(int mode, string id)
+    {
+        var items = _session.Items(mode == 1, "").ToDictionary(item => item.Id, StringComparer.Ordinal);
+        for (var current = items.GetValueOrDefault(id); current?.ParentId is { } parent; current = items.GetValueOrDefault(parent))
+            _ = _collapsedBranches.Remove(parent);
+        SwitchMode(mode, id);
     }
 
     private void ShowChangedItem(string id, string change, bool revealBranch = false)

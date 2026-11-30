@@ -32,7 +32,7 @@ public partial class ProcedureEditorView
             AutomationProperties.SetName(select, field.Definition.Label);
             row.Children.Add(select);
             inputs[field.Definition.Key] = () => (select.SelectedItem as FieldChoice)?.Value ?? field.Value;
-            if (field.Definition.Kind == ProcedureFieldKind.Instrument)
+            if (field.Definition.Kind == ProcedureFieldKind.Instrument && ReferenceEquals(fields, ItemFields))
             {
                 select.SelectionChanged += (_, _) => Attempt(() =>
                 {

@@ -19,6 +19,7 @@
           <Button x:Name="MoveLater" ToolTip.ShowOnDisabled="True" Content="↓" AutomationProperties.Name="Move down" ToolTip.Tip="Move down" Click="OnMoveDown"/>
           <Button x:Name="MoveTo" ToolTip.ShowOnDisabled="True" Content="Move to…" Click="OnBeginMove"/>
           <Button x:Name="RemoveItem" ToolTip.ShowOnDisabled="True" Content="Remove…" Click="OnRemove"/>
+          <Button x:Name="ResumeRow" Content="Resume row" IsVisible="False" Click="OnResumeRow"/>
         </WrapPanel>
         <ListBox Grid.Row="1" x:Name="ProcedureEntries" Focusable="True" KeyboardNavigation.TabNavigation="Once" SelectionChanged="OnEntryChanged"
                  AutomationProperties.Name="Procedure items" ScrollViewer.HorizontalScrollBarVisibility="Disabled">

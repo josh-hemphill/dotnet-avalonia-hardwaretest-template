@@ -171,6 +171,12 @@ public sealed class InlineProcedureEditorTests
             Select("Empty table");
             Click(add);
             Enter("Entry ID", "new-row");
+            ClickMode(window, modes, 0);
+            Assert.True(editor.HasLocalEdits);
+            Assert.False(form.IsVisible);
+            Click(editor.FindControl<Button>("ResumeRow")!);
+            Assert.Equal(1, modes.SelectedIndex);
+            Assert.Equal("new-row", fixture.Control<TextBox>("Entry ID", structureFields).Text);
             Click(confirm);
             Assert.Equal("new-row", title.Text);
             Assert.EndsWith("Empty table", path.Text, StringComparison.Ordinal);
