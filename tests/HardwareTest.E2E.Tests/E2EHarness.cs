@@ -3,7 +3,9 @@ using System.Reactive.Linq;
 using System.Reactive.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using HardwareTest;
 using HardwareTest.Core.Engine;
 using HardwareTest.Core.Settings;
@@ -210,6 +212,16 @@ internal static class E2EHarness
         }
 
         await Dispatcher.UIThread.InvokeAsync(() => Dispatcher.UIThread.RunJobs());
+    }
+
+    public static void ClickSavedResultSection(Control root, string title)
+    {
+        var sections = Assert.Single(root.GetVisualDescendants().OfType<TabStrip>(),
+            strip => strip.IsEffectivelyVisible && strip.Name == "ResultSections");
+        var tab = Assert.Single(sections.GetVisualDescendants().OfType<TabStripItem>(),
+            item => item.IsEffectivelyVisible && Equals(item.Content, title));
+        OperatorWorkflowUiTests.Click(tab);
+        Assert.Same(tab, sections.SelectedItem);
     }
 
     public static RunTestViewModel RunTestVm(MainWindowViewModel main)

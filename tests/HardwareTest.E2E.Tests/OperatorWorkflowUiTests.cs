@@ -208,16 +208,16 @@ public sealed class OperatorWorkflowUiTests
         Check();
     }
 
-    internal static void Click(Button button)
+    internal static void Click(Control control)
     {
-        Assert.True(button.IsEffectivelyVisible);
-        Assert.True(button.IsEffectivelyEnabled);
-        button.BringIntoView();
+        Assert.True(control.IsEffectivelyVisible);
+        Assert.True(control.IsEffectivelyEnabled);
+        control.BringIntoView();
         Dispatcher.UIThread.RunJobs();
-        Assert.True(button.Bounds.Width > 0 && button.Bounds.Height > 0);
-        var owner = TopLevel.GetTopLevel(button);
+        Assert.True(control.Bounds.Width > 0 && control.Bounds.Height > 0);
+        var owner = TopLevel.GetTopLevel(control);
         Assert.NotNull(owner);
-        var point = button.TranslatePoint(new Point(button.Bounds.Width / 2, button.Bounds.Height / 2), owner);
+        var point = control.TranslatePoint(new Point(control.Bounds.Width / 2, control.Bounds.Height / 2), owner);
         _ = Assert.NotNull(point);
         Assert.True(new Rect(owner.ClientSize).Contains(point.Value));
         owner.MouseDown(point.Value, MouseButton.Left);

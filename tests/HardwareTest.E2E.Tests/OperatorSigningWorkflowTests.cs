@@ -86,6 +86,7 @@ public sealed class OperatorSigningWorkflowTests
             Dispatcher.UIThread.RunJobs();
             var view = Assert.Single(window.GetVisualDescendants().OfType<ResultsView>(), item =>
                 item.IsEffectivelyVisible && ReferenceEquals(item.DataContext, results));
+            E2EHarness.ClickSavedResultSection(view, "Reports");
             var exportButton = ByName<Button>(view, "Export package");
             exportButton.BringIntoView(); Dispatcher.UIThread.RunJobs();
             Assert.True(exportButton.Focus());
