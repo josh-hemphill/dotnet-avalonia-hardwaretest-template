@@ -171,11 +171,14 @@ public partial class RunChartWorkspaceView : UserControl
         void Push()
         {
             Plot.SetLabels(string.Empty, live.PlotYLabel, live.PlotLegendText);
-            Plot.SetLimits(live.PlotLimitLow, live.PlotLimitHigh);
+            Plot.SetLimits(live.PlotPointLimits is null ? live.PlotLimitLow : null,
+                live.PlotPointLimits is null ? live.PlotLimitHigh : null);
+            Plot.SetPointLimits(live.PlotPointLimits);
+            Plot.SetLayers(live.Overlay.ReadLayers());
             Plot.SetEvents(live.SelectedSeries?.Key.IsCapture == true ? [] : SeriesTimingChrome.ToPlotTicks(live.Events));
             Plot.SetOutOfBandSpans(live.PlotOutOfBandSpans);
             Plot.SetFollowLive(live.FollowLive);
-            Plot.UpdateTimeSeries(live.PlotXs, live.PlotYs, live.PlotYsLength, live.FollowLive, force);
+            Plot.UpdateSeries(live.PlotXs, live.PlotYs, live.PlotYsLength, live.PlotUsesTimeAxis, live.FollowLive, force);
             Plot.SetCursor(live.CursorX, announce: false);
         }
 

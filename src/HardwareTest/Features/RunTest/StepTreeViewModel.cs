@@ -43,6 +43,11 @@ public partial class StepTreeViewModel : ReactiveObject
         JumpToCurrentCommand = ReactiveCommand.Create(() => JumpToCurrent(changeScope: true));
         ClearScopeCommand = ReactiveCommand.Create(ClearScope);
         OpenScopeCommand = ReactiveCommand.Create<StepScopeLink>(link => OpenScope(link.Step));
+        SelectCurrentGroupCommand = ReactiveCommand.Create(() =>
+        {
+            if (ActiveScopeStep is { } scope) SelectedStep = scope;
+            SyncSelectedStepListItem();
+        });
         FilterFailCommand = ReactiveCommand.Create(FilterFail);
         ClearStatusFilterCommand = ReactiveCommand.Create(() =>
         {
@@ -68,6 +73,8 @@ public partial class StepTreeViewModel : ReactiveObject
 
         PropertyChanged += (_, args) =>
         {
+            if (args.PropertyName == nameof(SelectedStep)) RaiseCurrentGroupSelection();
+
             if (args.PropertyName == nameof(SelectedStage) && !_suppressStageFilter)
             {
                 _drilledScope = null;
@@ -159,6 +166,7 @@ public partial class StepTreeViewModel : ReactiveObject
     public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> JumpToCurrentCommand { get; }
     public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> ClearScopeCommand { get; }
     public ReactiveCommand<StepScopeLink, ReactiveUI.Primitives.RxVoid> OpenScopeCommand { get; }
+    public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> SelectCurrentGroupCommand { get; }
     public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> FilterFailCommand { get; }
     public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> ClearStatusFilterCommand { get; }
     public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> ToggleCompactCommand { get; }
@@ -213,6 +221,16 @@ public partial class StepTreeViewModel : ReactiveObject
 
     public HierarchyStepViewModel? ActiveScopeStep
         => _drilledScope ?? SelectedNestedSubsection?.Step ?? SelectedSubsection?.Step ?? SelectedStage?.Step;
+
+    public bool ShowGroupSelector => ActiveScopeStep is not null && !StepListItems.Any(row => row.IsCurrentScope);
+    public bool CurrentGroupSelected => SelectedStep is not null && ReferenceEquals(SelectedStep, ActiveScopeStep);
+    public string CurrentGroupSelectionLabel => CurrentGroupSelected ? "Group selected" : "Select group";
+
+    private void RaiseCurrentGroupSelection()
+    {
+        this.RaisePropertyChanged(nameof(CurrentGroupSelected));
+        this.RaisePropertyChanged(nameof(CurrentGroupSelectionLabel));
+    }
 
     /// Mirrors the host plan tree into fresh view models, then restores stage / step selection by path.
     public void RebuildFromHost(string? preserveStagePath = null, string? preserveStepPath = null)
@@ -345,7 +363,8 @@ public partial class StepTreeViewModel : ReactiveObject
             return true;
         }
 
-        return ReferenceEquals(SelectedStage?.Step, SelectedStep)
+        return CurrentGroupSelected
+            || ReferenceEquals(SelectedStage?.Step, SelectedStep)
             || ReferenceEquals(SelectedSubsection?.Step, SelectedStep)
             || ReferenceEquals(SelectedNestedSubsection?.Step, SelectedStep);
     }

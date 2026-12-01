@@ -140,7 +140,8 @@ public partial class StepTreeViewModel
 
         if (!string.IsNullOrWhiteSpace(preserveStepPath))
         {
-            var match = listSteps.FirstOrDefault(s =>
+            var match = ActiveScopeStep is { } active && string.Equals(active.Path, preserveStepPath, StringComparison.OrdinalIgnoreCase)
+                ? active : listSteps.FirstOrDefault(s =>
                             string.Equals(s.Path, preserveStepPath, StringComparison.OrdinalIgnoreCase))
                         ?? flat.FirstOrDefault(s =>
                             string.Equals(s.Path, preserveStepPath, StringComparison.OrdinalIgnoreCase));
@@ -152,7 +153,7 @@ public partial class StepTreeViewModel
             }
         }
 
-        if (SelectedStep is not null && listSteps.Any(s => ReferenceEquals(s, SelectedStep)))
+        if (CurrentGroupSelected || (SelectedStep is not null && listSteps.Any(s => ReferenceEquals(s, SelectedStep))))
         {
             SyncSelectedStepListItem();
             return;
@@ -458,6 +459,8 @@ public partial class StepTreeViewModel
             .Select(step => new StepScopeLink(step.Name, step)).Prepend(new("Entire program", null)).ToArray();
         if (!ScopeAncestors.SequenceEqual(ancestors)) ScopeAncestors = ancestors;
         CurrentScopeName = scope?.Name ?? "Entire program";
+        this.RaisePropertyChanged(nameof(ShowGroupSelector));
+        RaiseCurrentGroupSelection();
         BreadcrumbText = string.Join(" › ", ancestors.Select(link => link.Label).Append(CurrentScopeName));
 
         var leaves = HierarchyRollup.EnumerateLeaves(scope is null ? _fullHierarchy : [scope]).ToArray();

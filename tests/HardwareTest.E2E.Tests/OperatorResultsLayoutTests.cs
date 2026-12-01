@@ -168,7 +168,7 @@ public sealed class OperatorResultsLayoutTests
         Assert.True(chartTab.IsEffectivelyVisible);
         var chart = window.GetVisualDescendants().OfType<RunChartWorkspaceView>().Single(control => control.IsEffectivelyVisible);
         Inside(ByName<ComboBox>(chart, "Metric"), window);
-        Inside(ByName<Button>(chart, "Back to steps"), window);
+        Inside(ByName<ToggleButton>(board, "Steps"), window);
         var options = ByName<Button>(chart, "Chart options"); Inside(options, window);
         var plot = chart.FindControl<MeasurementPlotView>("Plot")!;
         Inside(plot, window);
@@ -183,7 +183,7 @@ public sealed class OperatorResultsLayoutTests
         Assert.Equal(2, run.Live.PlotYsLength);
         _ = run.Live.ApplySample(new MeasurementSampleEvent("IDC", 0, 0.4, DateTimeOffset.UtcNow,
             DisplayRole: "timeseries", Unit: "A"), "Review/Voltage", null, null);
-        var compare = chart.GetVisualDescendants().OfType<CheckBox>().Single(box => Equals(box.Content, "Compare traces"));
+        var compare = chart.GetVisualDescendants().OfType<CheckBox>().Single(box => Equals(box.Content, "Side by side"));
         Assert.True(compare.IsEffectivelyVisible);
         OperatorWorkflowUiTests.Click(compare);
         await E2EHarness.PumpUiAsync();
@@ -192,6 +192,117 @@ public sealed class OperatorResultsLayoutTests
         Assert.Equal(2, comparison.Snapshot?.Length);
         Assert.Equal("A", run.Live.PlotYLabel);
         Assert.False(run.IsRunning);
+    }
+
+    [AvaloniaFact]
+    public async Task Saved_overlay_layers_two_compatible_sources_and_draws_unmodified_scoring_bounds()
+    {
+        using var shown = E2EHarness.ShowMainWindow();
+        var window = shown.Window;
+        window.Width = 900;
+        window.Height = 600;
+        window.FontSize = 20;
+        var main = shown.Main;
+        main.IsNavPaneOpen = false;
+        var store = E2EHarness.RequireApp().Services.GetRequiredService<IRunStore>();
+        const string step = "Fixture/Differential";
+        var now = DateTimeOffset.UtcNow;
+        StoredSample Sample(string channel, string unit, int index, double value, double? low = null, double? high = null,
+            double? elapsed = null, string? basis = "Review ladder")
+        {
+            return new()
+            {
+                Channel = channel,
+                Unit = unit,
+                DisplayRole = "timeseries",
+                StepPath = step,
+                Timestamp = now,
+                SampleIndex = index,
+                Value = value,
+                LimitLow = low,
+                LimitHigh = high,
+                ElapsedMs = elapsed,
+                CaptureCoordinateBasis = basis,
+            };
+        }
+        var run = new TestRunRecord
+        {
+            RunId = "overlay-" + Guid.NewGuid().ToString("N"),
+            PlanId = "overlay",
+            PlanName = "Overlay fixture",
+            StartedAt = now,
+            Result = RunResult.Passed,
+            Samples =
+            [
+                Sample("measured", "V", 0, 1.1, 0.8, 1.3), Sample("measured", "V", 2, 2.9, 2.4, 3.2),
+                Sample("golden", "V", 0, 1), Sample("golden", "V", 2, 3),
+                Sample("current", "A", 0, 2), Sample("current", "A", 2, 3),
+                Sample("timed", "V", 0, 2, elapsed: 0), Sample("timed", "V", 2, 3, elapsed: 0.5),
+                Sample("legacy-loaded", "V", 0, 2, elapsed: 0, basis: null),
+                Sample("legacy-loaded", "V", 2, 3, elapsed: 0.5, basis: null),
+                Sample("legacy-tracking", "V", 0, 2, elapsed: 0, basis: null),
+                Sample("legacy-tracking", "V", 2, 2.5, elapsed: 0.5, basis: null),
+            ],
+        };
+        var previous = new TestRunRecord
+        {
+            RunId = "reference-" + Guid.NewGuid().ToString("N"),
+            PlanId = run.PlanId,
+            PlanName = run.PlanName,
+            StartedAt = now.AddDays(-1),
+            Result = RunResult.Passed,
+            Samples =
+            [
+                Sample("measured", "V", 0, 1.02), Sample("measured", "V", 2, 2.98),
+                Sample("legacy-loaded", "V", 0, 2.1, elapsed: 0, basis: null),
+                Sample("legacy-loaded", "V", 2, 3.1, elapsed: 0.5, basis: null),
+            ],
+        };
+        await store.SaveAsync(previous);
+        await store.SaveAsync(run);
+        main.NavigateToPageId("Results");
+        await main.Results.OpenRunByIdAsync(run.RunId);
+        await E2EHarness.PumpUiAsync();
+        E2EHarness.ClickSavedResultSection(window, "Waveforms");
+        var results = main.Results;
+        results.SelectedWaveform = Assert.Single(results.WaveformTiles, tile => tile.MetricKey == "measured");
+        await E2EHarness.PumpUiAsync();
+        Assert.Equal("golden (V)", Assert.Single(results.WaveformOverlay.Choices).Label);
+        Assert.Equal([0d, 2d], results.SelectedWaveform.Xs);
+
+        var button = ByName<Button>(window, "Overlay compatible traces");
+        OperatorWorkflowUiTests.Click(button);
+        var flyout = Assert.IsType<Flyout>(button.Flyout);
+        var menu = Assert.IsType<ContentControl>(flyout.Content);
+        var referencePicker = ByName<ComboBox>(menu, "Load comparison run");
+        referencePicker.SelectedItem = Assert.Single(results.WaveformOverlay.ReferenceRuns);
+        await E2EHarness.WaitUntilAsync(() => results.WaveformOverlay.First is not null);
+        Assert.Equal(previous.RunId, results.WaveformOverlay.SelectedReferenceRun?.RunId);
+        ByName<ComboBox>(menu, "Second overlay trace").SelectedItem = Assert.Single(results.WaveformOverlay.Choices, choice => choice.Label == "golden (V)");
+        flyout.Hide();
+        var chart = Assert.Single(window.GetVisualDescendants().OfType<ResultsChartHost>(), item => item.IsEffectivelyVisible);
+        var plot = Assert.IsType<ScottPlot.Avalonia.AvaPlot>(Assert.Single(chart.GetVisualDescendants().OfType<MeasurementPlotView>()).Content).Plot;
+        var lines = plot.GetPlottables<ScottPlot.Plottables.Scatter>().ToArray();
+        Assert.Equal(5, lines.Length);
+        Assert.Equal(ScottPlot.LinePattern.Dashed, lines[1].LinePattern);
+        Assert.Equal(ScottPlot.LinePattern.Dotted, lines[2].LinePattern);
+        Assert.Equal(0.8, lines[3].Data.GetScatterPoints().First().Y);
+        Assert.Equal(3.2, lines[4].Data.GetScatterPoints().Last().Y);
+        Assert.False(plot.Legend.IsVisible);
+        OperatorWorkflowUiTests.Click(button);
+        var clear = ByName<Button>(menu, "Clear second overlay");
+        Assert.True(clear.Focus());
+        var popupRoot = Assert.IsAssignableFrom<TopLevel>(TopLevel.GetTopLevel(clear));
+        popupRoot.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+        popupRoot.KeyRelease(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+        Dispatcher.UIThread.RunJobs();
+        Assert.Null(results.WaveformOverlay.Second);
+        Assert.NotNull(results.WaveformOverlay.First);
+        flyout.Hide();
+        results.SelectedWaveform = Assert.Single(results.WaveformTiles, tile => tile.MetricKey == "timed");
+        Assert.False(results.WaveformOverlay.HasLayers);
+        results.SelectedWaveform = Assert.Single(results.WaveformTiles, tile => tile.MetricKey == "legacy-loaded");
+        Assert.Contains("legacy-loaded", Assert.Single(results.WaveformOverlay.Choices).Label, StringComparison.Ordinal);
     }
 
     [AvaloniaFact]

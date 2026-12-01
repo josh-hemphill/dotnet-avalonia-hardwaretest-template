@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Globalization;
+using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Media;
@@ -12,6 +13,15 @@ namespace HardwareTest.Features.Results;
 /// Hosts a MeasurementPlotView bound to a timeseries PresentationTileViewModel.
 public sealed class ResultsChartHost : UserControl
 {
+    public static readonly StyledProperty<WaveformOverlayViewModel?> OverlayProperty =
+        AvaloniaProperty.Register<ResultsChartHost, WaveformOverlayViewModel?>(nameof(Overlay));
+
+    public WaveformOverlayViewModel? Overlay
+    {
+        get => GetValue(OverlayProperty);
+        set => SetValue(OverlayProperty, value);
+    }
+
     private const string TapHint = "Tap the plot to place a readout line.";
     private const string InteractionHint = "Enable interaction to inspect chart values.";
 
@@ -27,6 +37,7 @@ public sealed class ResultsChartHost : UserControl
         IsVisible = false,
     };
     private INotifyPropertyChanged? _tileNotify;
+    private WaveformOverlayViewModel? _subscribedOverlay;
 
     public ResultsChartHost()
     {
@@ -51,19 +62,39 @@ public sealed class ResultsChartHost : UserControl
         _plot.CursorChanged += OnCursorChanged;
     }
 
-    protected override void OnAttachedToVisualTree(Avalonia.VisualTreeAttachmentEventArgs e)
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
-        if (DataContext is PresentationTileViewModel { IsChart: true })
-        {
-            Refresh();
-        }
+        HookDataContext();
+        HookOverlay(Overlay);
     }
 
-    protected override void OnDetachedFromVisualTree(Avalonia.VisualTreeAttachmentEventArgs e)
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         UnhookTile();
+        HookOverlay(null);
         base.OnDetachedFromVisualTree(e);
+    }
+
+    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+    {
+        base.OnPropertyChanged(change);
+        if (change.Property == OverlayProperty) HookOverlay(Overlay);
+    }
+
+    private void HookOverlay(WaveformOverlayViewModel? model)
+    {
+        if (ReferenceEquals(_subscribedOverlay, model)) return;
+        _subscribedOverlay?.PropertyChanged -= OnOverlayPropertyChanged;
+        _subscribedOverlay = model;
+        _subscribedOverlay?.PropertyChanged += OnOverlayPropertyChanged;
+        if (model is not null) Refresh();
+    }
+
+    private void OnOverlayPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(WaveformOverlayViewModel.First) or nameof(WaveformOverlayViewModel.Second))
+            Refresh();
     }
 
     private void HookDataContext()
@@ -119,22 +150,13 @@ public sealed class ResultsChartHost : UserControl
             var unit = string.IsNullOrWhiteSpace(tile.Unit) ? "Value" : tile.Unit;
             _rangeReadout.Text = tile.ChartRangeText;
             _plot.SetLabels(string.Empty, unit, tile.MetricKey);
-            _plot.SetLimits(tile.LimitLow, tile.LimitHigh);
+            _plot.SetLimits(tile.PointLimits is null ? tile.LimitLow : null, tile.PointLimits is null ? tile.LimitHigh : null);
+            _plot.SetPointLimits(tile.PointLimits);
+            _plot.SetLayers(Overlay?.ReadLayers() ?? []);
             var paused = _plot.CursorX is not null;
-            var drawTimeAxis = tile.UsesTimeAxis && tile.Xs.Length == tile.YsLength && tile.YsLength > 0;
-            if (drawTimeAxis)
-            {
-                _plot.SetEvents(tile.IsCapture ? [] : SeriesTimingChrome.ToPlotTicks(tile.TimingMarks));
-                _plot.SetOutOfBandSpans(tile.OutOfBandSpans);
-                _plot.UpdateTimeSeries(tile.Xs, tile.Ys, tile.YsLength, followLive: !paused, force: true);
-            }
-            else
-            {
-                _plot.SetEvents([]);
-                _plot.SetOutOfBandSpans([]);
-                _plot.SetFollowLive(!paused);
-                _plot.UpdateData(tile.Ys, tile.YsLength, force: true);
-            }
+            _plot.SetEvents(tile.IsCapture || !tile.UsesTimeAxis ? [] : SeriesTimingChrome.ToPlotTicks(tile.TimingMarks));
+            _plot.SetOutOfBandSpans(tile.IsCapture || !tile.UsesTimeAxis ? [] : tile.OutOfBandSpans);
+            _plot.UpdateSeries(tile.Xs, tile.Ys, tile.YsLength, tile.UsesTimeAxis, followLive: !paused, force: true);
 
             SyncReadout();
         }
@@ -175,12 +197,12 @@ public sealed class ResultsChartHost : UserControl
         var tile = DataContext as PresentationTileViewModel;
         var unit = tile is not null && !string.IsNullOrWhiteSpace(tile.Unit) ? tile.Unit : null;
         var value = PlotCursorReadout.FormatValue(y, unit);
-        var band = tile is null
-            ? string.Empty
-            : PlotCursorReadout.FormatBand(y, tile.LimitLow, tile.LimitHigh, unit);
+        var band = tile?.PointLimits is { } limits && e.SampleIndex is { } index
+            ? PlotCursorReadout.FormatBand(y, limits.At(index, lower: true), limits.At(index, lower: false), unit)
+            : PlotCursorReadout.FormatBand(y, tile?.LimitLow, tile?.LimitHigh, unit);
         var at = tile is { UsesTimeAxis: true }
             ? SeriesTimingChrome.FormatElapsed(x * 1000.0)
-            : $"sample {(e.SampleIndex ?? (int)Math.Round(x, MidpointRounding.AwayFromZero)).ToString(CultureInfo.InvariantCulture)}";
+            : $"sample {x.ToString("G", CultureInfo.InvariantCulture)}";
         _cursorReadout.Text = string.IsNullOrWhiteSpace(band)
             ? $"Readout: {value} at {at} — tap to move."
             : $"Readout: {value} at {at}. {band} — tap to move.";

@@ -227,6 +227,7 @@ internal sealed partial class ProgressResultListener : ResultListener
         var elapsedCol = result.Columns.FirstOrDefault(c => c.Name == "ElapsedMs");
         var unitCol = result.Columns.FirstOrDefault(c => c.Name == "Unit");
         var timestampCol = capture ? result.Columns.FirstOrDefault(c => c.Name == "TimestampUtc") : null;
+        var basisCol = capture ? result.Columns.FirstOrDefault(c => c.Name == "CoordinateBasis") : null;
         if (valueCol is null)
         {
             return;
@@ -258,6 +259,7 @@ internal sealed partial class ProgressResultListener : ResultListener
                 Channel = channel,
                 Timestamp = ts,
                 SampleIndex = capture ? index : null,
+                CaptureCoordinateBasis = ReadText(basisCol, i),
                 Value = value,
                 StepPath = stepPath,
                 IterationIndex = iterationIndex,

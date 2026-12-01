@@ -966,10 +966,59 @@ public sealed class RunBoardChildViewModelTests
         tree.SelectedStepListItem = tree.StepListItems.Single(row => row.Step?.Id == "high");
         tree.OpenScope(tree.ScopeAncestors[^1].Step);
         Assert.Equal("Capture", tree.CurrentScopeName);
+        Assert.DoesNotContain(tree.StepListItems, row => row.IsCurrentScope);
+        Assert.True(tree.ShowGroupSelector);
         Assert.Equal("high", tree.SelectedStep?.Id);
+        _ = tree.SelectCurrentGroupCommand.Execute().Subscribe();
+        Assert.True(tree.CurrentGroupSelected);
+        Assert.True(tree.IsSelectedStepVisible());
+        tree.SelectedStepListItem = tree.StepListItems.Single(row => row.Step?.Id == "high");
         tree.OpenScope(tree.ScopeAncestors[0].Step);
         Assert.Equal("Entire program", tree.CurrentScopeName);
         Assert.Equal("high", tree.SelectedStep?.Id);
+    }
+
+    [Fact]
+    public void Overview_changes_between_child_only_and_mixed_groups_without_empty_rows()
+    {
+        OpenTapStepNode Group(string name, string path, params OpenTapStepNode[] children)
+        {
+            return new() { Id = name, Name = name, Path = path, IsStage = true, Children = [.. children] };
+        }
+
+        OpenTapStepNode Test(string name, string path)
+        {
+            return new() { Id = name, Name = name, Path = path };
+        }
+        var tree = new StepTreeViewModel(() =>
+        [
+            Group("Fixture", "Fixture",
+                Group("Supplies", "Fixture/Supplies",
+                    Group("Low Power", "Fixture/Supplies/Low Power",
+                        Test("Measure bias", "Fixture/Supplies/Low Power/Measure bias"))),
+                Group("Outputs", "Fixture/Outputs",
+                    Test("Confirm signal", "Fixture/Outputs/Confirm signal"),
+                    Group("Differential", "Fixture/Outputs/Differential",
+                        Test("Capture waveform", "Fixture/Outputs/Differential/Capture waveform")))),
+        ]);
+        tree.RebuildFromHost();
+
+        tree.SelectedStage = tree.Stages.Single(stage => stage.DisplayName == "Supplies");
+        Assert.Equal("Supplies", tree.CurrentScopeName);
+        Assert.Equal("Low Power", tree.StepListItems[0].DisplayName);
+        Assert.True(tree.ShowGroupSelector);
+        var outputs = tree.Stages.Single(stage => stage.DisplayName == "Outputs");
+        tree.SelectedStage = outputs;
+        Assert.True(tree.StepListItems[0].IsCurrentScope);
+        Assert.Equal("Confirm signal", tree.StepListItems[1].DisplayName);
+        Assert.Contains(tree.StepListItems, row => row.IsHeader && row.DisplayName == "Differential");
+
+        tree.StepSearchText = "Capture waveform";
+        Assert.Same(outputs, tree.SelectedStage);
+        Assert.Equal("Outputs", tree.CurrentScopeName);
+        Assert.DoesNotContain(tree.StepListItems, row => row.IsCurrentScope);
+        Assert.Equal("Differential", tree.StepListItems[0].DisplayName);
+        Assert.True(tree.ShowGroupSelector);
     }
 
     [Fact]

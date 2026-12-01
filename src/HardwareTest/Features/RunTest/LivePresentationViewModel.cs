@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Globalization;
 using HardwareTest.Features.Presentation;
 using HardwareTest.OpenTap.Host;
+using HardwareTest.Widgets.MeasurementPlot;
 using ReactiveUI;
 using ReactiveUI.SourceGenerators;
 
@@ -29,11 +30,21 @@ public partial class LivePresentationViewModel : ReactiveObject
         SelectTimeWindowCommand = ReactiveCommand.Create<ChartTimeWindow>(SelectTimeWindow);
         EnsureCursorCommand();
         PropertyChanged += OnLivePropertyChanged;
+        Overlay.PropertyChanged += (_, change) =>
+        {
+            if (change.PropertyName is not (nameof(WaveformOverlayViewModel.First) or nameof(WaveformOverlayViewModel.Second))) return;
+            var changedLayer = change.PropertyName == nameof(WaveformOverlayViewModel.First) ? Overlay.First : Overlay.Second;
+            if (changedLayer is not null) CompareMetrics = false;
+            PlotDataChanged?.Invoke(this, EventArgs.Empty);
+        };
     }
 
     public ObservableCollection<PresentationTileViewModel> PresentationTiles { get; } = [];
     public ObservableCollection<LiveSeriesItemViewModel> AvailableSeries { get; } = [];
     public ObservableCollection<ChartTimeWindow> TimeWindows { get; } = new(ChartTimeWindow.AllWindows);
+    public WaveformOverlayViewModel Overlay { get; } = new();
+    public bool PlotUsesTimeAxis { get; private set; } = true;
+    public PlotPointLimits? PlotPointLimits { get; private set; }
 
     /// Raised after the publish buffer changes so the plot widget can pull without binding to an array.
     public event EventHandler? PlotDataChanged;
@@ -89,6 +100,9 @@ public partial class LivePresentationViewModel : ReactiveObject
         _lastSelectedStep = null;
         _manualSeries = null;
         CompareMetrics = false;
+        Overlay.SetSources(null, []);
+        Overlay.HasLimits = false;
+        PlotPointLimits = null;
         _gaugeTiles.Clear();
         _series.Clear();
         _seriesOrder.Clear();
@@ -157,10 +171,11 @@ public partial class LivePresentationViewModel : ReactiveObject
         }
 
         var capture = sample.SampleIndex.HasValue;
-        var key = new LiveSeriesKey(stepPath ?? string.Empty, sample.EffectiveMetricKey, capture, capture ? sample.StepRunId : null);
+        var key = new LiveSeriesKey(stepPath ?? string.Empty, sample.EffectiveMetricKey, capture,
+            capture ? sample.StepRunId : null, capture ? sample.Unit : null, capture ? sample.CaptureCoordinateBasis : null);
         var buffer = GetOrCreateSeries(key);
         var elapsed = sample.ElapsedMs is { } ms && double.IsFinite(ms) ? ms : (double?)null;
-        buffer.Append(sample.Value, sample.Timestamp, sample.LimitLow, sample.LimitHigh, sample.Unit, elapsed);
+        buffer.Append(sample.Value, sample.Timestamp, sample.LimitLow, sample.LimitHigh, sample.Unit, elapsed, sample.SampleIndex);
         return true;
     }
 
@@ -261,6 +276,7 @@ public partial class LivePresentationViewModel : ReactiveObject
 
         if (e.PropertyName is nameof(CompareMetrics) or nameof(ComparisonSeries))
         {
+            if (e.PropertyName == nameof(CompareMetrics) && CompareMetrics) Overlay.ClearLayers();
             RaiseComparisonAvailability();
             RefreshComparisonCharts(SelectedSeries?.Key);
             return;
@@ -431,6 +447,9 @@ public partial class LivePresentationViewModel : ReactiveObject
             PlotDurationSec = 0;
             PlotLimitLow = null;
             PlotLimitHigh = null;
+            PlotPointLimits = null;
+            Overlay.SetSources(null, []);
+            Overlay.HasLimits = false;
             ResetCursorState();
             PlotDataChanged?.Invoke(this, EventArgs.Empty);
             return;
@@ -447,6 +466,8 @@ public partial class LivePresentationViewModel : ReactiveObject
         PlotYLabel = string.IsNullOrWhiteSpace(snapshot.Unit) ? "Value" : snapshot.Unit!;
         PlotLimitLow = snapshot.LimitLow;
         PlotLimitHigh = snapshot.LimitHigh;
+        PlotUsesTimeAxis = snapshot.UsesTimeAxis;
+        PlotPointLimits = snapshot.PointLimits;
         ChartValueText = snapshot.ValueText;
         ChartBandText = snapshot.BandText;
         ChartAgeText = FormatAge(snapshot.LatestTimestamp);
@@ -467,8 +488,31 @@ public partial class LivePresentationViewModel : ReactiveObject
             }
         }
 
+        Overlay.HasLimits = PlotPointLimits is not null || PlotLimitLow is not null || PlotLimitHigh is not null;
+        RefreshOverlaySources(item);
         RefreshComparisonCharts(key);
         PlotDataChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void RefreshOverlaySources(LiveSeriesItemViewModel primary)
+    {
+        if (!primary.Key.IsCapture || string.IsNullOrWhiteSpace(primary.Unit))
+        {
+            Overlay.SetSources(null, []);
+            return;
+        }
+
+        WaveformLayerSource Source(LiveSeriesItemViewModel item)
+        {
+            return new(item.Key, item.DisplayName, item.Unit, _series[item.Key].UsesTimeAxis, item.Key.StepPath, item.Key.MetricKey, () =>
+            {
+                if (!_series.TryGetValue(item.Key, out var buffer)) return new([], []);
+                var snapshot = buffer.Snapshot(SelectedTimeWindow.Duration);
+                return new(snapshot.Xs[..snapshot.Length], snapshot.Ys[..snapshot.Length]);
+            }, item.Key.CoordinateBasis);
+        }
+
+        Overlay.SetSources(Source(primary), AvailableSeries.Where(item => item.Key.IsCapture).Select(Source));
     }
 
     private bool IsSyncingSeries => _seriesSyncDepth > 0;

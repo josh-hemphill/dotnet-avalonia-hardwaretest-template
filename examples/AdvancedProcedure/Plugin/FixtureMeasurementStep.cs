@@ -67,7 +67,8 @@ public abstract class FixtureMeasurementStep : RuntimeAwareTestStep, IEvaluatedR
 
 internal sealed class MeasurementEvidence(CaseTable row)
 {
-    private sealed record CapturePoint(string Key, string Unit, int Index, double ElapsedMs, double Value, string Timestamp);
+    private sealed record CapturePoint(string Key, string Unit, int Index, double ElapsedMs, double Value, string Timestamp, string CoordinateBasis,
+        double Low = double.NaN, double High = double.NaN);
     private sealed record Evaluation(string Key, Band Band, double Value, bool Passed, string Timestamp);
     private readonly List<CapturePoint> _capture = [];
     private readonly List<Evaluation> _evaluations = [];
@@ -93,14 +94,29 @@ internal sealed class MeasurementEvidence(CaseTable row)
             Evaluate(criterion, value, unit, coordinate);
     }
 
-    public void Trace(string coordinate, string unit, double[] values, double intervalMs, DateTimeOffset lastSample)
+    public void Trace(string coordinate, string unit, double[] values, double intervalMs, DateTimeOffset lastSample,
+        string coordinateBasis = "Acquisition start")
     {
         var key = $"{row.Id}.capture.{coordinate}";
         for (var i = 0; i < values.Length; i++)
         {
             var elapsed = i * intervalMs;
             var timestamp = lastSample.AddMilliseconds((i - values.Length + 1) * intervalMs);
-            _capture.Add(new(key, unit, i, elapsed, values[i], FixtureProcedureStep.Timestamp(timestamp)));
+            _capture.Add(new(key, unit, i, elapsed, values[i], FixtureProcedureStep.Timestamp(timestamp), coordinateBasis));
+        }
+    }
+
+    public void ReferenceLadder(double[] measured, double[] reference, DateTimeOffset[] capturedAt, string criterion)
+    {
+        var band = row.Criteria.Single(item => item.Id == criterion);
+        var basis = $"{row.Id} stimulus ladder";
+        for (var i = 0; i < measured.Length; i++)
+        {
+            var stamp = FixtureProcedureStep.Timestamp(capturedAt[i]);
+            _capture.Add(new($"{row.Id}.capture.ladder.golden", band.Unit, i, double.NaN, reference[i], stamp, basis));
+            // The verdict compares reference minus measured against the authored delta bounds.
+            _capture.Add(new($"{row.Id}.capture.ladder.measured", band.Unit, i, double.NaN, measured[i], stamp, basis,
+                reference[i] - band.High, reference[i] - band.Low));
         }
     }
 
@@ -110,13 +126,16 @@ internal sealed class MeasurementEvidence(CaseTable row)
         ProcedureTables.Require(row.Criteria.All(band => evaluated.Contains(band.Id)), $"Case '{row.Id}' did not evaluate every declared criterion.");
         if (_capture.Count > 0)
         {
-            results.PublishTable("Capture", ["Channel", "Index", "Value", "Unit", "ElapsedMs", "TimestampUtc"],
+            results.PublishTable("Capture", ["Channel", "Index", "Value", "Unit", "ElapsedMs", "TimestampUtc", "CoordinateBasis", "LimitLow", "LimitHigh"],
                 _capture.Select(item => item.Key).ToArray(),
                 _capture.Select(item => item.Index).ToArray(),
                 _capture.Select(item => item.Value).ToArray(),
                 _capture.Select(item => item.Unit).ToArray(),
                 _capture.Select(item => item.ElapsedMs).ToArray(),
-                _capture.Select(item => item.Timestamp).ToArray());
+                _capture.Select(item => item.Timestamp).ToArray(),
+                _capture.Select(item => item.CoordinateBasis).ToArray(),
+                _capture.Select(item => item.Low).ToArray(),
+                _capture.Select(item => item.High).ToArray());
         }
 
         results.PublishTable("Evaluated", ["Name", "Value", "Unit", "LimitLow", "LimitHigh", "Verdict", "TimestampUtc", "DisplayName"],

@@ -1,5 +1,6 @@
 using HardwareTest.Core.Runs;
 using HardwareTest.OpenTap.Host;
+using HardwareTest.Widgets.MeasurementPlot;
 
 namespace HardwareTest.Features.Presentation;
 
@@ -73,7 +74,7 @@ public static class PresentationRoleMap
             .GroupBy(s => s.StepPath ?? string.Empty, StringComparer.OrdinalIgnoreCase)
             .SelectMany(step => step.GroupBy(s => s.EffectiveMetricKey, StringComparer.OrdinalIgnoreCase))
             .SelectMany(metric => metric.GroupBy(s => (Capture: s.SampleIndex.HasValue,
-                Execution: s.SampleIndex.HasValue ? s.StepRunId : null, s.Unit)))
+                Execution: s.SampleIndex.HasValue ? s.StepRunId : null, s.Unit, s.CaptureCoordinateBasis)))
             .ToArray();
 
         var tiles = new List<PresentationTileViewModel>();
@@ -122,6 +123,12 @@ public static class PresentationRoleMap
             {
                 IsCapture = group.Key.Capture,
                 CaptureRunId = group.Key.Execution,
+                CaptureCoordinateBasis = group.Key.CaptureCoordinateBasis,
+                PointLimits = group.Key.Capture && ordered.Any(sample => sample.LimitLow.HasValue || sample.LimitHigh.HasValue)
+                    ? new PlotPointLimits(
+                        [.. ordered.Select(sample => sample.LimitLow ?? double.NaN)],
+                        [.. ordered.Select(sample => sample.LimitHigh ?? double.NaN)])
+                    : null,
             };
             tile.Apply(last.Value, last.LimitLow, last.LimitHigh);
             if (kind == PresentationTileKind.Timeseries)
@@ -132,7 +139,7 @@ public static class PresentationRoleMap
                 for (var i = 0; i < ordered.Length; i++)
                 {
                     ys[i] = ordered[i].Value;
-                    xs[i] = usesTimeAxis ? ordered[i].ElapsedMs!.Value / 1000.0 : i;
+                    xs[i] = usesTimeAxis ? ordered[i].ElapsedMs!.Value / 1000.0 : ordered[i].SampleIndex ?? i;
                 }
 
                 tile.SetSeries(xs, ys, usesTimeAxis);

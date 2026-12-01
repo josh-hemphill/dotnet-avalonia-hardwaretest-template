@@ -1353,12 +1353,9 @@ public sealed class RunTestViewModelTests
         vm.StepTree.SelectedStage = power;
         Assert.True(vm.StepTree.HasSubsections);
         Assert.Contains(vm.StepTree.Subsections, s => s.DisplayName == "3V3 Rail");
-        Assert.Contains(
-            vm.StepTree.StepListItems,
-            i => i.IsHeader
-                 && i.DisplayName == "Power Rails"
-                 && i.Step is not null
-                 && string.Equals(i.Step.Path, power!.Step!.Path, StringComparison.Ordinal));
+        Assert.Equal("Power Rails", vm.StepTree.CurrentScopeName);
+        Assert.True(vm.StepTree.ShowGroupSelector);
+        Assert.DoesNotContain(vm.StepTree.StepListItems, row => row.IsCurrentScope);
         vm.StepTree.SelectedSubsection = vm.StepTree.Subsections.First(s => s.DisplayName == "3V3 Rail");
         Assert.Contains(vm.StepTree.StepRows, r => r.Name.Contains("Acquire 3V3", StringComparison.Ordinal));
         Assert.Contains(
@@ -1367,7 +1364,7 @@ public sealed class RunTestViewModelTests
     }
 
     [Fact]
-    public async Task Stage_filter_header_run_selected_targets_whole_stage()
+    public async Task Selecting_the_pinned_group_targets_the_whole_stage()
     {
         var openTap = new FakeOpenTapSession();
         var vm = CreateVm(openTap);
@@ -1381,14 +1378,13 @@ public sealed class RunTestViewModelTests
 
         var power = vm.StepTree.Stages.First(s => s.DisplayName == "Power Rails");
         vm.StepTree.SelectedStage = power;
-        var stageHeader = vm.StepTree.StepListItems.First(i =>
-            i.IsHeader && i.DisplayName == "Power Rails" && i.Step is not null);
-        vm.StepTree.SelectedStepListItem = stageHeader;
+        Assert.True(vm.StepTree.ShowGroupSelector);
+        await vm.StepTree.SelectCurrentGroupCommand.ExecuteAsync();
 
-        Assert.Equal(stageHeader.Step!.Path, vm.StepTree.SelectedStep?.Path);
+        Assert.Equal(power.Step!.Path, vm.StepTree.SelectedStep?.Path);
         await vm.Run.RunSelectedCommand.ExecuteAsync();
         Assert.Equal(1, openTap.SelectionRunCount);
-        Assert.Equal(stageHeader.Step.Path, openTap.LastSelectionPath);
+        Assert.Equal(power.Step.Path, openTap.LastSelectionPath);
     }
 
     [Fact]

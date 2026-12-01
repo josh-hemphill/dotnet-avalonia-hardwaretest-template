@@ -8,7 +8,7 @@ using ScottPlot.Avalonia;
 
 namespace HardwareTest.Widgets.MeasurementPlot;
 
-public sealed class MeasurementPlotView : UserControl
+public sealed partial class MeasurementPlotView : UserControl
 {
     private readonly AvaPlot _plot = new();
     private readonly DispatcherTimer _refreshTimer = new();
@@ -24,7 +24,7 @@ public sealed class MeasurementPlotView : UserControl
     private double? _limitLow;
     private double? _limitHigh;
     private bool _themeHooked;
-    private bool _useTimeAxis;
+    private bool _useExplicitCoordinates;
     private (double ElapsedSec, string Label)[] _events = [];
     private (double T0, double T1)[] _oobSpans = [];
     private Point? _pressPosition;
@@ -144,9 +144,12 @@ public sealed class MeasurementPlotView : UserControl
 
     /// Updates a time-based scatter from elapsed-second Xs and values.
     public void UpdateTimeSeries(double[] xs, double[] ys, int count = -1, bool followLive = true, bool force = false)
+        => UpdateSeries(xs, ys, count, elapsedTime: true, followLive, force);
+
+    public void UpdateSeries(double[] xs, double[] ys, int count, bool elapsedTime, bool followLive = true, bool force = false)
     {
-        _useTimeAxis = true;
-        _xLabel = "Time (s)";
+        _useExplicitCoordinates = true;
+        _xLabel = elapsedTime ? "Time (s)" : "Sample index";
         var length = count < 0 ? Math.Min(xs.Length, ys.Length) : Math.Clamp(count, 0, Math.Min(xs.Length, ys.Length));
         EnsureCopy(ref _xs, xs, length);
         EnsureCopy(ref _ys, ys, length);
@@ -157,7 +160,7 @@ public sealed class MeasurementPlotView : UserControl
     /// Updates the Signal plot from a reusable buffer (UI thread; throttled).
     public void UpdateData(double[] ys, int count = -1, bool force = false)
     {
-        _useTimeAxis = false;
+        _useExplicitCoordinates = false;
         _xLabel = "Sample";
         var length = count < 0 ? ys.Length : Math.Clamp(count, 0, ys.Length);
         if (_signalBuffer.Length != length)
@@ -198,10 +201,12 @@ public sealed class MeasurementPlotView : UserControl
 
         _refreshTimer.Stop();
         _lastRefresh = now;
-        LastRenderedPointCount = _useTimeAxis ? _ys.Length : _signalBuffer.Length;
+        LastRenderedPointCount = _useExplicitCoordinates ? _ys.Length : _signalBuffer.Length;
         _plot.Plot.Clear();
         ApplyThemeAndLabels();
-        if (_useTimeAxis)
+        if (_plot.Plot.Axes.Left.TickGenerator is ScottPlot.TickGenerators.NumericAutomatic ticks)
+            ticks.TargetTickCount = _layers.Count > 0 ? 4 : null;
+        if (_useExplicitCoordinates)
         {
             DrawScatter();
         }
@@ -213,10 +218,12 @@ public sealed class MeasurementPlotView : UserControl
             signal.LineWidth = 2;
         }
 
+        DrawLayers();
         AddOutOfBandSpans();
         AddEventTicks();
         AddCursorLine();
         AddLimitOverlay();
+        DrawPointLimits();
         if (FollowLive)
         {
             _plot.Plot.Axes.AutoScale();
@@ -241,7 +248,7 @@ public sealed class MeasurementPlotView : UserControl
 
     private void AddEventTicks()
     {
-        if (!_useTimeAxis || _events.Length == 0 || _xs.Length == 0) return;
+        if (!_useExplicitCoordinates || _events.Length == 0 || _xs.Length == 0) return;
         var min = _xs.Min();
         var max = _xs.Max();
         foreach (var (elapsed, label) in _events)
@@ -324,8 +331,8 @@ public sealed class MeasurementPlotView : UserControl
             return;
         }
 
-        var xs = _useTimeAxis ? _xs : [];
-        var ys = _useTimeAxis ? _ys : _signalBuffer;
+        var xs = _useExplicitCoordinates ? _xs : [];
+        var ys = _useExplicitCoordinates ? _ys : _signalBuffer;
         if (!PlotCursorReadout.TryNearestSample(xs, ys, ys.Length, x, out _, out var sampleX, out _))
         {
             CursorX = null;
@@ -339,8 +346,8 @@ public sealed class MeasurementPlotView : UserControl
 
     private void PlaceCursor(double x, bool announce)
     {
-        var xs = _useTimeAxis ? _xs : [];
-        var ys = _useTimeAxis ? _ys : _signalBuffer;
+        var xs = _useExplicitCoordinates ? _xs : [];
+        var ys = _useExplicitCoordinates ? _ys : _signalBuffer;
         if (!PlotCursorReadout.TryNearestSample(xs, ys, ys.Length, x, out var index, out var sampleX, out var sampleY))
         {
             return;
@@ -435,6 +442,7 @@ public sealed class MeasurementPlotView : UserControl
             line.LegendText = "LimitLow";
             line.LineWidth = 1.5f;
             line.Color = PlotTheme.LimitColor;
+            line.LinePattern = LinePattern.Dashed;
         }
 
         if (_limitHigh is { } hi)
@@ -443,12 +451,13 @@ public sealed class MeasurementPlotView : UserControl
             line.LegendText = "LimitHigh";
             line.LineWidth = 1.5f;
             line.Color = PlotTheme.LimitColor;
+            line.LinePattern = LinePattern.Dashed;
         }
     }
 
     private bool TryVisibleXRange(out double x1, out double x2)
     {
-        if (_useTimeAxis && _xs.Length > 0)
+        if (_useExplicitCoordinates && _xs.Length > 0)
         {
             x1 = _xs[0];
             x2 = _xs[^1];
@@ -460,7 +469,7 @@ public sealed class MeasurementPlotView : UserControl
             return true;
         }
 
-        if (!_useTimeAxis && _signalBuffer.Length > 1)
+        if (!_useExplicitCoordinates && _signalBuffer.Length > 1)
         {
             x1 = 0;
             x2 = _signalBuffer.Length - 1;

@@ -270,6 +270,7 @@ public partial class ResultsViewModel
         OpenedRun = opened;
         SampleDetails.Clear();
         ClearPresentationTiles();
+        ConfigureWaveformOverlay(opened);
         ClearTimingPresentation();
         ClearComparison();
         HistorySummary = string.Empty;

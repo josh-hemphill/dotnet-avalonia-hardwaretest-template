@@ -1,0 +1,82 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:pres="using:HardwareTest.Features.Presentation"
+             x:Class="HardwareTest.Features.Presentation.WaveformOverlayView"
+             x:DataType="pres:WaveformOverlayViewModel">
+  <Grid ColumnDefinitions="Auto,*,*,Auto" ColumnSpacing="6">
+    <Grid.Styles>
+      <Style Selector="Grid.first-layer"><Setter Property="Grid.Column" Value="1"/></Style>
+      <Style Selector="Grid.second-layer"><Setter Property="Grid.Column" Value="2"/></Style>
+      <Style Selector="Grid.single-layer">
+        <Setter Property="Grid.Column" Value="1"/>
+        <Setter Property="Grid.ColumnSpan" Value="2"/>
+      </Style>
+    </Grid.Styles>
+    <Button x:Name="OverlayButton" Content="Overlay" IsVisible="{Binding CanOpen}"
+            AutomationProperties.Name="Overlay compatible traces"
+            ToolTip.Tip="Layer up to two traces with the same units and coordinate basis.">
+      <Button.Flyout>
+        <Flyout>
+          <ContentControl>
+          <Grid Width="340" ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,Auto,Auto" ColumnSpacing="8" RowSpacing="6">
+            <StackPanel Grid.ColumnSpan="2" Spacing="6">
+              <TextBlock Text="Overlay traces" FontWeight="SemiBold"/>
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" IsVisible="{Binding HasReferenceRuns}">
+                <ComboBox ItemsSource="{Binding ReferenceRuns}" SelectedItem="{Binding SelectedReferenceRun, Mode=TwoWay}"
+                          PlaceholderText="Compare with saved run" MinWidth="0" MaxDropDownHeight="200"
+                          HorizontalAlignment="Stretch" AutomationProperties.Name="Load comparison run">
+                  <ComboBox.ItemTemplate><DataTemplate x:DataType="pres:WaveformReferenceRun">
+                    <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Label}"/>
+                  </DataTemplate></ComboBox.ItemTemplate>
+                </ComboBox>
+                <Button Grid.Column="1" Content="Clear" Click="OnClearRun"
+                        IsEnabled="{Binding SelectedReferenceRun, Converter={x:Static ObjectConverters.IsNotNull}}"
+                        AutomationProperties.Name="Clear comparison run"/>
+              </Grid>
+              <TextBlock Text="{Binding ReferenceStatus}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"
+                         IsVisible="{Binding ReferenceStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+            </StackPanel>
+            <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Text="Purple dashed line"/>
+            <ComboBox Grid.Row="2" ItemsSource="{Binding Choices}" SelectedItem="{Binding First, Mode=TwoWay}"
+                      PlaceholderText="Choose trace" MaxDropDownHeight="240" MinWidth="0"
+                      AutomationProperties.Name="First overlay trace" HorizontalAlignment="Stretch">
+              <ComboBox.ItemTemplate><DataTemplate x:DataType="pres:WaveformLayerSource">
+                <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Label}"/>
+              </DataTemplate></ComboBox.ItemTemplate>
+            </ComboBox>
+            <Button Grid.Row="2" Grid.Column="1" Content="Clear" Click="OnClearFirst" IsEnabled="{Binding First, Converter={x:Static ObjectConverters.IsNotNull}}"
+                    AutomationProperties.Name="Clear first overlay"/>
+            <TextBlock Grid.Row="3" Grid.ColumnSpan="2" Text="Green dotted line"/>
+            <ComboBox Grid.Row="4" ItemsSource="{Binding Choices}" SelectedItem="{Binding Second, Mode=TwoWay}"
+                      PlaceholderText="Choose trace" MaxDropDownHeight="240" MinWidth="0"
+                      AutomationProperties.Name="Second overlay trace" HorizontalAlignment="Stretch">
+              <ComboBox.ItemTemplate><DataTemplate x:DataType="pres:WaveformLayerSource">
+                <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Label}"/>
+              </DataTemplate></ComboBox.ItemTemplate>
+            </ComboBox>
+            <Button Grid.Row="4" Grid.Column="1" Content="Clear" Click="OnClearSecond" IsEnabled="{Binding Second, Converter={x:Static ObjectConverters.IsNotNull}}"
+                    AutomationProperties.Name="Clear second overlay"/>
+          </Grid>
+          </ContentControl>
+        </Flyout>
+      </Button.Flyout>
+    </Button>
+    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="4" IsVisible="{Binding First, Converter={x:Static ObjectConverters.IsNotNull}}"
+          Classes.first-layer="True" Classes.single-layer="{Binding Second, Converter={x:Static ObjectConverters.IsNull}}">
+      <TextBlock Text="┄" Foreground="#9165BF" FontWeight="Bold" VerticalAlignment="Center"/>
+      <TextBlock Grid.Column="1" Text="{Binding First.CompactLabel}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                 ToolTip.Tip="{Binding First.Label}" AutomationProperties.HelpText="Purple dashed trace"/>
+    </Grid>
+    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="4" IsVisible="{Binding Second, Converter={x:Static ObjectConverters.IsNotNull}}"
+          Classes.second-layer="True" Classes.single-layer="{Binding First, Converter={x:Static ObjectConverters.IsNull}}">
+      <TextBlock Text="···" Foreground="#178B74" FontWeight="Bold" VerticalAlignment="Center"/>
+      <TextBlock Grid.Column="1" Text="{Binding Second.CompactLabel}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                 ToolTip.Tip="{Binding Second.Label}" AutomationProperties.HelpText="Green dotted trace"/>
+    </Grid>
+    <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="4" IsVisible="{Binding HasLimits}" VerticalAlignment="Center"
+                ToolTip.Tip="Limits published for the selected primary trace.">
+      <TextBlock Text="┄" Foreground="#EF6C00" FontWeight="Bold"/>
+      <TextBlock Text="Primary limits"/>
+    </StackPanel>
+  </Grid>
+</UserControl>

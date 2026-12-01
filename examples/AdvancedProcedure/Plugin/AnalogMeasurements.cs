@@ -45,6 +45,7 @@ public sealed class DifferentialProfileStep : FixtureMeasurementStep
         var reference = fixture.Tables.Reference(row);
         var loadedValues = new double[row.Levels.Length];
         var errors = new double[row.Levels.Length];
+        var capturedTimes = new DateTimeOffset[row.Levels.Length];
         for (var i = 0; i < row.Levels.Length; i++)
         {
             WaitIfPaused();
@@ -60,8 +61,9 @@ public sealed class DifferentialProfileStep : FixtureMeasurementStep
             var nSamples = CaptureSamples;
             var waveformDurationMs = nSamples * WaveformIntervalMs;
             var capturedAt = CompleteSimulatedCapture(settlingTime + waveformDurationMs);
+            capturedTimes[i] = capturedAt;
             var trigger = capturedAt.AddMilliseconds(-waveformDurationMs);
-            evidence.Trace($"{coordinate}.tracking", "V", tracking[..(settled + 1)], TrackingIntervalMs, trigger);
+            evidence.Trace($"{coordinate}.tracking", "V", tracking[..(settled + 1)], TrackingIntervalMs, trigger, "Settling start");
             evidence.Evaluate("settlingTime", settlingTime, "ms", coordinate);
             evidence.EvaluateOptional("settlingRate", (tracking[settled] - tracking[0]) / settlingTime, "V/ms", coordinate);
             evidence.EvaluateOptional("driveVoltage", target, "V", coordinate);
@@ -96,6 +98,7 @@ public sealed class DifferentialProfileStep : FixtureMeasurementStep
             }
         }
 
+        evidence.ReferenceLadder(loadedValues, reference, capturedTimes, "referenceDelta");
         evidence.Evaluate("spanDelta", reference[^1] - reference[0] - (loadedValues[^1] - loadedValues[0]), "V");
         evidence.Evaluate("curveScore", Math.Clamp(100 * (1 - (Waveforms.Rms(errors) / Waveforms.Rms(reference))), 0, 100), "pts");
     }

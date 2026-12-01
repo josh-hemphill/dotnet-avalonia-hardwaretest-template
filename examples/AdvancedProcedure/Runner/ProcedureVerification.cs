@@ -73,8 +73,10 @@ internal static partial class ProcedureVerification
         Check(score.LimitLow == 93 && score.LimitHigh == 99.9, "Score bounds were not preserved.");
         var captured = full.Samples.Where(sample => sample.StepRunId == score.StepRunId && sample.SampleIndex.HasValue).ToArray();
         var published = full.Samples.Where(sample => sample.SampleIndex.HasValue)
-            .Select(sample => (sample.StepRunId, sample.EffectiveMetricKey, sample.SampleIndex, sample.ElapsedMs, sample.Value));
-        Check(liveCapture.Select(sample => (sample.StepRunId, sample.EffectiveMetricKey, sample.SampleIndex, sample.ElapsedMs, sample.Value))
+            .Select(sample => (sample.StepRunId, sample.EffectiveMetricKey, sample.SampleIndex, sample.ElapsedMs, sample.Value,
+                sample.CaptureCoordinateBasis, sample.LimitLow, sample.LimitHigh));
+        Check(liveCapture.Select(sample => (sample.StepRunId, sample.EffectiveMetricKey, sample.SampleIndex, sample.ElapsedMs, sample.Value,
+                sample.CaptureCoordinateBasis, sample.LimitLow, sample.LimitHigh))
             .SequenceEqual(published), "Live worker progress discarded or reordered capture points.");
         Check(full.Steps.Count(step => step.Passed
             && step.StepPath.Contains("/Waveform and curve results/", StringComparison.Ordinal)) == 2,
@@ -83,6 +85,11 @@ internal static partial class ProcedureVerification
         Check(captured.GroupBy(sample => sample.MetricKey).All(trace =>
             trace.OrderBy(sample => sample.SampleIndex).First().Timestamp < trace.OrderBy(sample => sample.SampleIndex).Last().Timestamp),
             "Capture timestamps were collapsed at ingestion.");
+        Check(VerifyLadder(full), "The baseline ladder should meet all per-point limits.");
+        Check(captured.Single(sample => sample.MetricKey == "diff-response.capture.step-1.tracking" && sample.SampleIndex == 0)
+            .CaptureCoordinateBasis == "Settling start"
+            && captured.Single(sample => sample.MetricKey == "diff-response.capture.step-1.loaded" && sample.SampleIndex == 0)
+                .CaptureCoordinateBasis == "Acquisition start", "Distinct capture origins were lost.");
 
         var reversed = await RespondAsync(worker, ["Loopback", "Terminated", "Crossed"], false, timeout.Token);
         Check(reversed.Result == RunResult.Passed && reversed.Events.Where(mark => mark.Name == "fixture.configuration")
@@ -193,7 +200,21 @@ internal static partial class ProcedureVerification
                 && outside.Events.Count(mark => mark.Name == "fixture.configuration") == 3,
                 "Edited bounds did not produce mixed results while preserving independent fixture coverage.");
             await SaveReportsAsync(outside, settings, cancellationToken);
+            Check(VerifyLadder(outside), "Aggregate-only failure changed the per-point ladder verdicts.");
             Console.WriteLine("Edited bounds passed at both endpoints and failed just outside each endpoint.");
+
+            lower["low"] = lowerLimits.LimitLow!.Value;
+            upper["low"] = upperLimits.LimitLow!.Value;
+            upper["high"] = upperLimits.LimitHigh!.Value;
+            var delta = Row(Row(tests, "cases", "diff-response"), "criteria", "referenceDelta");
+            delta["low"] = 0.0;
+            delta["high"] = 0.003;
+            File.WriteAllText(testPath, tests.ToJsonString());
+            var pointFailure = await RespondAsync(worker, choices, false, cancellationToken);
+            Check(pointFailure.Result == RunResult.Failed && !VerifyLadder(pointFailure),
+                "An asymmetric delta limit did not produce a plotted out-of-band point.");
+            await SaveReportsAsync(pointFailure, settings, cancellationToken);
+            Console.WriteLine("Asymmetric reference limits match the saved in-band and out-of-band ladder points.");
 
             Row(tests, "cases", "rail-logic")["routes"]![0] = "missing-matrix-route";
             File.WriteAllText(testPath, tests.ToJsonString());
@@ -307,6 +328,29 @@ internal static partial class ProcedureVerification
 
     private static bool HasFixtureReset(OpenTapRunSummary summary)
         => summary.Events.Any(mark => mark.Name == "fixture.reset" && mark.Label == "supplies off / 0 active routes");
+
+    private static bool VerifyLadder(OpenTapRunSummary run)
+    {
+        var golden = run.Samples.Where(sample => sample.MetricKey == "diff-response.capture.ladder.golden").ToArray();
+        var measured = run.Samples.Where(sample => sample.MetricKey == "diff-response.capture.ladder.measured").ToArray();
+        Check(golden.Length == measured.Length && measured.Length > 1, "The two ladder traces are incomplete.");
+        var allWithin = true;
+        foreach (var (reference, observed) in golden.Zip(measured))
+        {
+            var delta = run.Samples.Single(sample => sample.MetricKey == $"diff-response.step-{observed.SampleIndex + 1}.referenceDelta");
+            var within = observed.Value >= observed.LimitLow && observed.Value <= observed.LimitHigh;
+            Check(reference.SampleIndex == observed.SampleIndex && observed.ElapsedMs is null
+                && observed.CaptureCoordinateBasis == reference.CaptureCoordinateBasis
+                && observed.CaptureCoordinateBasis == "diff-response stimulus ladder"
+                && observed.LimitLow == reference.Value - delta.LimitHigh
+                && observed.LimitHigh == reference.Value - delta.LimitLow
+                && delta.Value == reference.Value - observed.Value
+                && within == (delta.RowVerdict == "Pass"), "A plotted ladder point differs from the scorer's limits or verdict.");
+            allWithin &= within;
+        }
+
+        return allWithin;
+    }
 
     private static IEnumerable<OpenTapStepNode> Flatten(OpenTapStepNode node)
         => node.Children.SelectMany(Flatten).Prepend(node);

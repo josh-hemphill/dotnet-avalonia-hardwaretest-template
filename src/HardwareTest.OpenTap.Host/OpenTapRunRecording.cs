@@ -58,6 +58,7 @@ public sealed class OpenTapProgressFrameDto
                 Timestamp = p.Sample.Timestamp,
                 Value = p.Sample.Value,
                 SampleIndex = p.Sample.SampleIndex,
+                CaptureCoordinateBasis = p.Sample.CaptureCoordinateBasis,
                 MetricKey = p.Sample.MetricKey ?? string.Empty,
                 DisplayRole = p.Sample.DisplayRole,
                 Unit = p.Sample.Unit,

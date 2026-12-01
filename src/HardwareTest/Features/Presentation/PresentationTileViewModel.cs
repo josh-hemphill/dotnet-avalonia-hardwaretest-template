@@ -1,5 +1,6 @@
 using System.Globalization;
 using HardwareTest.OpenTap.Host;
+using HardwareTest.Widgets.MeasurementPlot;
 using HardwareTest.Widgets.Presentation;
 using ReactiveUI;
 using ReactiveUI.SourceGenerators;
@@ -21,9 +22,12 @@ public partial class PresentationTileViewModel(
     public string StepPath { get; set; } = stepPath ?? string.Empty;
     public bool IsCapture { get; init; }
     public Guid? CaptureRunId { get; init; }
+    public string? CaptureCoordinateBasis { get; init; }
+    public PlotPointLimits? PointLimits { get; init; }
     public string ChartLabel => MetricKey + (string.IsNullOrWhiteSpace(Unit) ? "" : $" ({Unit})")
         + (CaptureRunId is { } id ? $" · {HardwareTest.Core.Text.ShortId.Display(id.ToString("D"))}" : "");
-    public string ChartStepLabel
+    public string ChartSourceLabel => string.IsNullOrEmpty(StepPath) ? ChartLabel : $"{ChartLabel} · {ChartStepLabel}";
+    private string ChartStepLabel
     {
         get
         {
