@@ -13,6 +13,7 @@ public partial class LivePresentationViewModel
     [Reactive] private string _chartElapsedText = string.Empty;
     [Reactive] private string _chartEventLabel = string.Empty;
     [Reactive] private bool _hasTimingStrip;
+    public bool ShowChartTimingStrip => HasTimingStrip && SelectedSeries?.Key.IsCapture != true;
     [Reactive] private double _plotDurationSec;
     [Reactive] private IReadOnlyList<(double T0, double T1)> _plotOutOfBandSpans = [];
 
@@ -22,7 +23,7 @@ public partial class LivePresentationViewModel
     {
         Events.Add(mark);
         HasTimingStrip = true;
-        if (HasCursor)
+        if (HasCursor || SelectedSeries?.Key.IsCapture == true)
         {
             return;
         }
@@ -54,7 +55,7 @@ public partial class LivePresentationViewModel
     {
         var elapsedMs = snapshot.Length > 0 ? snapshot.Xs[snapshot.Length - 1] * 1000.0 : (double?)null;
         ChartElapsedText = SeriesTimingChrome.FormatElapsed(elapsedMs);
-        ChartEventLabel = elapsedMs is { } ms
+        ChartEventLabel = !snapshot.Key.IsCapture && elapsedMs is { } ms
             ? SeriesTimingChrome.FormatEventLabel(SeriesTimingChrome.LatestEventAt(Events, ms))
             : string.Empty;
         PlotOutOfBandSpans = SeriesTimingChrome.OutOfBandSpans(

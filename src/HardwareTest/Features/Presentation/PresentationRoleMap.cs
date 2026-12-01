@@ -11,7 +11,6 @@ public static class PresentationRoleMap
     public const string Passband = PresentationRoles.Passband;
     public const string Timing = PresentationRoles.Timing;
 
-    public const int MaxResultsTimeseriesCharts = 6;
     public const int MaxRunGaugeTiles = 4;
 
     /// Resolves a known role to a tile kind; unknown roles return null (text-only degradation).
@@ -73,14 +72,15 @@ public static class PresentationRoleMap
         var groups = samples
             .GroupBy(s => s.StepPath ?? string.Empty, StringComparer.OrdinalIgnoreCase)
             .SelectMany(step => step.GroupBy(s => s.EffectiveMetricKey, StringComparer.OrdinalIgnoreCase))
+            .SelectMany(metric => metric.GroupBy(s => (Capture: s.SampleIndex.HasValue,
+                Execution: s.SampleIndex.HasValue ? s.StepRunId : null, s.Unit)))
             .ToArray();
 
         var tiles = new List<PresentationTileViewModel>();
-        var timeseriesCount = 0;
         foreach (var group in groups)
         {
             var ordered = group
-                .OrderBy(s => s.IterationIndex ?? int.MaxValue)
+                .OrderBy(s => s.SampleIndex ?? s.IterationIndex ?? int.MaxValue)
                 .ThenBy(s => s.Timestamp)
                 .ToArray();
             if (ordered.Length == 0)
@@ -110,25 +110,23 @@ public static class PresentationRoleMap
                     continue;
                 }
 
-                if (timeseriesCount >= MaxResultsTimeseriesCharts)
-                {
-                    continue;
-                }
-
-                timeseriesCount++;
                 last = ordered[^1];
             }
 
             var tile = new PresentationTileViewModel(
-                group.Key,
+                last.EffectiveMetricKey,
                 kind.Value,
                 last.DisplayRole,
                 last.Unit,
-                last.StepPath);
+                last.StepPath)
+            {
+                IsCapture = group.Key.Capture,
+                CaptureRunId = group.Key.Execution,
+            };
             tile.Apply(last.Value, last.LimitLow, last.LimitHigh);
             if (kind == PresentationTileKind.Timeseries)
             {
-                var usesTimeAxis = ordered.All(s => s.ElapsedMs is not null);
+                var usesTimeAxis = ordered.All(s => s.ElapsedMs is { } elapsed && double.IsFinite(elapsed));
                 var xs = new double[ordered.Length];
                 var ys = new double[ordered.Length];
                 for (var i = 0; i < ordered.Length; i++)

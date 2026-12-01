@@ -11,6 +11,7 @@ namespace HardwareTest.Widgets.MeasurementPlot;
 public sealed class MeasurementPlotView : UserControl
 {
     private readonly AvaPlot _plot = new();
+    private readonly DispatcherTimer _refreshTimer = new();
     private DateTime _lastRefresh = DateTime.MinValue;
     private readonly TimeSpan _minInterval = TimeSpan.FromMilliseconds(50);
     private double[] _signalBuffer = [];
@@ -31,6 +32,7 @@ public sealed class MeasurementPlotView : UserControl
     public MeasurementPlotView()
     {
         Content = _plot;
+        _refreshTimer.Tick += (_, _) => Render(force: true);
         ApplyThemeAndLabels();
         _plot.PointerPressed += OnPointerPressed;
         _plot.PointerReleased += OnPointerReleased;
@@ -50,11 +52,12 @@ public sealed class MeasurementPlotView : UserControl
         base.OnAttachedToVisualTree(e);
         HookTheme();
         ApplyThemeAndLabels();
-        _plot.Refresh();
+        Render(force: true);
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
+        _refreshTimer.Stop();
         UnhookTheme();
         base.OnDetachedFromVisualTree(e);
     }
@@ -62,7 +65,7 @@ public sealed class MeasurementPlotView : UserControl
     /// Sets plot chrome (title, axis, legend) without requiring a data refresh.
     public void SetLabels(string? title = null, string? yLabel = null, string? legendText = null)
     {
-        if (!string.IsNullOrWhiteSpace(title))
+        if (title is not null)
         {
             _title = title;
         }
@@ -181,11 +184,19 @@ public sealed class MeasurementPlotView : UserControl
         }
 
         var now = DateTime.UtcNow;
-        if (!force && now - _lastRefresh < _minInterval)
+        var remaining = _minInterval - (now - _lastRefresh);
+        if (!force && remaining > TimeSpan.Zero)
         {
+            if (!_refreshTimer.IsEnabled)
+            {
+                _refreshTimer.Interval = remaining;
+                _refreshTimer.Start();
+            }
+
             return;
         }
 
+        _refreshTimer.Stop();
         _lastRefresh = now;
         LastRenderedPointCount = _useTimeAxis ? _ys.Length : _signalBuffer.Length;
         _plot.Plot.Clear();
@@ -230,8 +241,12 @@ public sealed class MeasurementPlotView : UserControl
 
     private void AddEventTicks()
     {
+        if (!_useTimeAxis || _events.Length == 0 || _xs.Length == 0) return;
+        var min = _xs.Min();
+        var max = _xs.Max();
         foreach (var (elapsed, label) in _events)
         {
+            if (elapsed < min || elapsed > max) continue;
             var line = _plot.Plot.Add.VerticalLine(elapsed);
             line.LineWidth = 1.25f;
             line.Color = PlotTheme.EventColor;
@@ -472,6 +487,7 @@ public sealed class MeasurementPlotView : UserControl
 
     private void ApplyThemeAndLabels()
     {
+        _plot.Plot.Legend.IsVisible = false;
         _plot.Plot.Title(_title);
         _plot.Plot.XLabel(_xLabel);
         _plot.Plot.YLabel(_yLabel);

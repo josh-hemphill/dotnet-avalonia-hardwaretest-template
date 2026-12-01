@@ -5,7 +5,7 @@ using ReactiveUI.SourceGenerators;
 namespace HardwareTest.Features.RunTest;
 
 /// Identifies one live timeseries by step path and metric key.
-public readonly record struct LiveSeriesKey(string StepPath, string MetricKey)
+public readonly record struct LiveSeriesKey(string StepPath, string MetricKey, bool IsCapture = false, Guid? CaptureRunId = null)
 {
     public string DisplayName
     {
@@ -181,7 +181,8 @@ public sealed record LiveSeriesSnapshot(
 public sealed partial class LiveSeriesItemViewModel(LiveSeriesKey key, string? unit, bool isOutOfBand) : ReactiveObject
 {
     public LiveSeriesKey Key { get; } = key;
-    public string DisplayName { get; } = key.DisplayName;
+    public string DisplayName { get; } = (key.IsCapture ? key.MetricKey : key.DisplayName) + (string.IsNullOrWhiteSpace(unit) ? "" : $" ({unit})")
+        + (key.CaptureRunId is { } id ? $" · {HardwareTest.Core.Text.ShortId.Display(id.ToString("D"))}" : "");
     public string Unit { get; } = unit ?? string.Empty;
     public bool IsOutOfBand { get; } = isOutOfBand;
     [Reactive] private LiveSeriesSnapshot? _comparison;

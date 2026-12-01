@@ -88,6 +88,7 @@ public sealed class OperatorBenchReferenceWorkflowTests
 
             OperatorWorkflowUiTests.Click(Named<Button>(window, "View saved result"));
             await E2EHarness.WaitUntilAsync(() => main.Results.OpenedRun?.RunId == source.RunId);
+            E2EHarness.ClickSavedResultSection(window, "Status");
             var promote = Named<Button>(window, "Save golden reference from this run");
             OperatorWorkflowUiTests.Click(promote);
             var saveDialog = await Dialog(window, "Save golden reference");

@@ -1,4 +1,4 @@
-<UserControl xmlns="https://github.com/avaloniaui"
+<UserControl x:Name="Root" xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:HardwareTest.Features.RunTest"
              xmlns:shell="using:HardwareTest.Features.Shell"
@@ -48,19 +48,32 @@
       </ComboBox>
     </StackPanel>
 
-    <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8">
-      <Button Content="{Binding StepTree.ScopeButtonText}"
-              Command="{Binding StepTree.ClearScopeCommand}"
-              IsEnabled="{Binding StepTree.CanClearScope}"
-              ToolTip.Tip="{Binding StepTree.ScopeToolTip}"
-              AutomationProperties.Name="Program scope"
-              FontSize="{x:Static shell:OperatorTouchDensity.OperationalFontSize}"
-              Classes="operator" />
-      <TextBlock Text="{Binding StepTree.BreadcrumbDetailText}"
-                 Opacity="0.75"
-                 FontSize="{x:Static shell:OperatorTouchDensity.OperationalFontSize}"
-                 VerticalAlignment="Center" />
-    </StackPanel>
+    <Border Grid.Row="1" Padding="8,4" CornerRadius="4"
+            Background="{DynamicResource SystemControlBackgroundChromeMediumLowBrush}">
+      <StackPanel Spacing="2">
+        <ItemsControl ItemsSource="{Binding StepTree.ScopeAncestors}" AutomationProperties.Name="Test sequence path">
+          <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:StepScopeLink">
+              <StackPanel Orientation="Horizontal" Spacing="3" Margin="0,0,4,0">
+                <Button Content="{Binding Label}" ToolTip.Tip="{Binding Label}" Padding="5,2" MaxWidth="170"
+                        Command="{Binding #Root.((vm:RunTestViewModel)DataContext).StepTree.OpenScopeCommand}"
+                        CommandParameter="{Binding}" AutomationProperties.Name="{Binding Label, StringFormat='Go to {0}'}">
+                  <Button.ContentTemplate><DataTemplate><TextBlock Text="{Binding}" TextTrimming="CharacterEllipsis"/></DataTemplate></Button.ContentTemplate>
+                </Button>
+                <TextBlock Text="›" Opacity="0.65" VerticalAlignment="Center"/>
+              </StackPanel>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6" AutomationProperties.HeadingLevel="2">
+          <TextBlock Text="{Binding StepTree.CurrentScopeName}" FontSize="18" FontWeight="SemiBold"
+                     TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding StepTree.CurrentScopeName}"
+                     AutomationProperties.Name="{Binding StepTree.CurrentScopeName, StringFormat='Current test group: {0}'}"/>
+          <TextBlock Grid.Column="1" Text="{Binding StepTree.BreadcrumbDetailText}" Opacity="0.8" VerticalAlignment="Center"/>
+        </Grid>
+      </StackPanel>
+    </Border>
 
     <WrapPanel Grid.Row="2">
       <Button Content="Run Selected"
@@ -136,6 +149,7 @@
              ItemsSource="{Binding StepTree.StepListItems}"
              SelectedItem="{Binding StepTree.SelectedStepListItem}"
              DoubleTapped="OnHierarchyDoubleTapped"
+             KeyboardNavigation.TabNavigation="Once"
              Classes.compact="{Binding StepTree.CompactStepRows}"
              Classes.short-scope="{Binding StepTree.UseSimpleStepList}">
       <ListBox.Styles>
@@ -158,26 +172,19 @@
       </ListBox.Styles>
       <ListBox.ItemTemplate>
         <DataTemplate x:DataType="vm:StepListItemViewModel">
-          <Panel>
-            <Border IsVisible="{Binding IsHeader}"
-                    Margin="0,8,0,2"
-                    Padding="0,3,0,4"
-                    BorderBrush="{DynamicResource SystemControlForegroundBaseMediumLowBrush}"
-                    BorderThickness="0,0,0,1">
-              <DockPanel LastChildFill="True">
-                <Border DockPanel.Dock="Left"
-                        Width="3"
-                        Margin="0,1,8,1"
-                        CornerRadius="1"
-                        Background="{DynamicResource SystemAccentColor}"
-                        Opacity="0.85" />
-                <TextBlock Text="{Binding DisplayName}"
-                           FontWeight="SemiBold"
-                           FontSize="{x:Static shell:OperatorTouchDensity.OperationalFontSize}"
-                           Opacity="0.78"
-                           VerticalAlignment="Center"
-                           TextTrimming="CharacterEllipsis" />
-              </DockPanel>
+          <Panel Margin="{Binding Indent}">
+            <Border IsVisible="{Binding IsHeader}" Margin="0,3"
+                    Padding="6,3,3,3" Background="{DynamicResource SystemControlBackgroundChromeMediumLowBrush}"
+                    BorderBrush="{DynamicResource SystemAccentColor}" BorderThickness="3,0,0,0" CornerRadius="3">
+              <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" VerticalAlignment="Center"
+                           ToolTip.Tip="{Binding Path}" TextTrimming="CharacterEllipsis"/>
+                <TextBlock Grid.Column="1" Text="{Binding LevelLabel}" Opacity="0.72" VerticalAlignment="Center"
+                           FontSize="{x:Static shell:OperatorTouchDensity.OperationalFontSize}"/>
+                <Button Grid.Column="2" Content="Open" IsVisible="{Binding CanOpenGroup}" IsTabStop="False"
+                        Click="OnOpenGroup" Padding="6,2"
+                        AutomationProperties.Name="{Binding DisplayName, StringFormat='Open group {0}'}"/>
+              </Grid>
             </Border>
             <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8" IsVisible="{Binding !IsHeader}">
               <Border CornerRadius="4"
@@ -190,7 +197,7 @@
                            Foreground="White" />
               </Border>
               <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Path}" />
                 <TextBlock Text="{Binding Step.KeyValue}"
                            Opacity="0.8"
                            FontSize="{x:Static shell:OperatorTouchDensity.OperationalFontSize}"

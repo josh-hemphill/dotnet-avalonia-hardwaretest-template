@@ -45,6 +45,11 @@ public partial class ResultsViewModel
     public ObservableCollection<string> StepDetails { get; }
     public ObservableCollection<string> SampleDetails { get; }
     public ObservableCollection<PresentationTileViewModel> PresentationTiles { get; }
+    public ObservableCollection<PresentationTileViewModel> MeasurementTiles { get; } = [];
+    public ObservableCollection<PresentationTileViewModel> WaveformTiles { get; } = [];
+    [Reactive] private PresentationTileViewModel? _selectedWaveform;
+    [Reactive] private bool _hasWaveforms;
+    [Reactive] private bool _hasMeasurementTiles;
     public ObservableCollection<MeasurementEventMark> TimingEvents { get; } = [];
     public ObservableCollection<DutHistoryMetricRow> HistoryMetrics { get; }
     public ObservableCollection<RunReportItemViewModel> ReportItems { get; }
@@ -128,6 +133,7 @@ public partial class ResultsViewModel
             string.Equals(r.RunId, runId, StringComparison.OrdinalIgnoreCase));
         if (stored is null)
         {
+            ApplyOpenedRun(null);
             Status = $"Run '{ShortId.Display(runId)}' not found in history.";
             return;
         }
@@ -163,6 +169,7 @@ public partial class ResultsViewModel
         }
         else
         {
+            ApplyOpenedRun(null);
             Status = $"Run '{ShortId.Display(runId)}' not found in history.";
         }
     }
@@ -247,12 +254,22 @@ public partial class ResultsViewModel
         TimingSpans = [];
     }
 
+    private void ClearPresentationTiles()
+    {
+        SelectedWaveform = null;
+        WaveformTiles.Clear();
+        MeasurementTiles.Clear();
+        PresentationTiles.Clear();
+        HasWaveforms = false;
+        HasMeasurementTiles = false;
+        HasPresentationTiles = false;
+    }
+
     private void ApplyOpenedRun(TestRunRecord? opened)
     {
         OpenedRun = opened;
         SampleDetails.Clear();
-        PresentationTiles.Clear();
-        HasPresentationTiles = false;
+        ClearPresentationTiles();
         ClearTimingPresentation();
         ClearComparison();
         HistorySummary = string.Empty;
@@ -322,8 +339,13 @@ public partial class ResultsViewModel
             }
 
             PresentationTiles.Add(tile);
+            if (tile.IsChart) WaveformTiles.Add(tile);
+            else if (tile.IsGauge) MeasurementTiles.Add(tile);
         }
 
+        SelectedWaveform = WaveformTiles.FirstOrDefault(tile => tile.IsCapture) ?? WaveformTiles.FirstOrDefault();
+        HasWaveforms = WaveformTiles.Count > 0;
+        HasMeasurementTiles = MeasurementTiles.Count > 0;
         HasPresentationTiles = PresentationTiles.Any(t => !t.IsStrip);
         var chart = PresentationTiles.FirstOrDefault(t => t.IsChart && t.UsesTimeAxis);
         TimingSpans = chart?.OutOfBandSpans ?? [];
@@ -334,16 +356,7 @@ public partial class ResultsViewModel
         LoadReportItems(OpenedRun);
         LoadAttestation(OpenedRun);
 
-        Status = $"Opened {ShortId.Display(OpenedRun.RunId)} ({OpenedRun.Result}) — {OpenedRun.Steps.Count} steps, {OpenedRun.Samples.Count} samples."
-                 + (OpenedRun.SessionId is { } sid ? $" Session {ShortId.Display(sid)}." : string.Empty);
-        if (!string.IsNullOrWhiteSpace(TriageSummary))
-        {
-            Status += " " + TriageSummary;
-        }
-        if (!string.IsNullOrWhiteSpace(SchemaWarning))
-        {
-            Status += " " + SchemaWarning;
-        }
+        Status = $"Opened run {ShortId.Display(OpenedRun.RunId)} ({OpenedRun.Result}) · {OpenedRun.Steps.Count} steps · {OpenedRun.Samples.Count} samples";
 
         // Detail pane only — default PDF is opened via double-click / OpenDefaultReportCommand.
     }

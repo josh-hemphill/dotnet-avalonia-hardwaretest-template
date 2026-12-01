@@ -52,6 +52,18 @@ public partial class ResultsView : UserControl
         PropertyChanged += (_, e) => { if (e.Property == FontSizeProperty) ArrangeResults(); };
     }
 
+    private void OnResultSectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (!ReferenceEquals(e.Source, ResultSections) || RunDetailsScroller is null) return;
+        var index = ResultSections.SelectedIndex;
+        RunDetailsScroller.IsVisible = index == 0;
+        SavedWaveforms.IsVisible = index == 1;
+        SavedReports.IsVisible = index == 2;
+        SavedComparison.IsVisible = index == 3;
+        SavedStatus.IsVisible = index == 4;
+        ArrangeResults();
+    }
+
     private void ObserveViewModel()
     {
         StopObserving();
@@ -72,7 +84,13 @@ public partial class ResultsView : UserControl
     private void OnResultsChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(ResultsViewModel.OpenedRun))
+        {
+            ResultSections.SelectedIndex = 0;
             RunDetailsScroller.Offset = default;
+            SavedReports.Offset = default;
+            SavedComparison.Offset = default;
+            SavedStatus.Offset = default;
+        }
         if (e.PropertyName is nameof(ResultsViewModel.ShowAttestationPrompt) or nameof(ResultsViewModel.ShowAttestationPin))
         {
             FocusSigningPrompt();
@@ -142,9 +160,10 @@ public partial class ResultsView : UserControl
         _arranging = true;
         try
         {
-            var wide = Bounds.Width >= (FontSize > 16 ? 1100 : 860);
+            var wide = ResultSections.SelectedIndex != 1 && Bounds.Width >= (FontSize > 16 ? 1100 : 860);
             var detail = _observed?.ShowDetail == true;
-            ResultsLayout.ColumnDefinitions[1].Width = wide && detail ? new GridLength(400) : new GridLength(0);
+            RunActions.IsVisible = !detail || ResultSections.SelectedIndex != 1;
+            ResultsLayout.ColumnDefinitions[1].Width = wide && detail ? new GridLength(440) : new GridLength(0);
             Grid.SetColumn(ResultsDetailPane, wide ? 1 : 0);
             ResultsListPane.IsVisible = wide || !detail;
             var caption = wide ? "Close details" : "Back to results";

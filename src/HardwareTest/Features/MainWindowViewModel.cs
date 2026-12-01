@@ -89,6 +89,11 @@ public partial class MainWindowViewModel : ReactiveObject
             NavigateToPageId(ShellNavigationPolicy.Results);
             _ = Results.OpenRunByIdAsync(runTest.LastRunId);
         };
+        runTest.NavigateToSavedResultRequested += (_, runId) =>
+        {
+            NavigateToPageId(ShellNavigationPolicy.Results);
+            _ = Results.OpenRunByIdAsync(runId);
+        };
         runTest.NavigateToInspectRequested += (_, _) => NavigateToPageId(ShellNavigationPolicy.Inspect);
         runTest.NavigateToInstrumentsRequested += OnStationBindRequested;
         inspect.OpenOnRunRequested += (_, stepPath) =>

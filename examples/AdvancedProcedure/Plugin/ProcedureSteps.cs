@@ -236,6 +236,8 @@ public sealed class FixtureSuiteStep : RuntimeAwareTestStep
     public string Purpose { get; set; } = string.Empty;
     public string SetupNotes { get; set; } = string.Empty;
     public string PrerequisiteIds { get; set; } = string.Empty;
+    [Display("Continue after measurement failure", Description: "Run the remaining independent steps after a failed verdict.")]
+    public bool ContinueAfterMeasurementFailure { get; set; }
 
     public override void Run()
     {
@@ -250,7 +252,7 @@ public sealed class FixtureSuiteStep : RuntimeAwareTestStep
             WaitIfPaused();
             TapThread.ThrowIfAborted();
             var run = RunChildStep(step, throwOnBreak: false);
-            if (run.Verdict != Verdict.Pass)
+            if (run.Verdict != Verdict.Pass && !(ContinueAfterMeasurementFailure && run.Verdict == Verdict.Fail))
                 return;
         }
 

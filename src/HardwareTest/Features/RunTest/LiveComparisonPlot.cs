@@ -9,7 +9,7 @@ public sealed class LiveComparisonPlot : ContentControl
     public static readonly StyledProperty<LiveSeriesSnapshot?> SnapshotProperty =
         AvaloniaProperty.Register<LiveComparisonPlot, LiveSeriesSnapshot?>(nameof(Snapshot));
 
-    private readonly MeasurementPlotView _plot = new() { MinHeight = 190, IsHitTestVisible = false };
+    private readonly MeasurementPlotView _plot = new() { IsHitTestVisible = false };
 
     public LiveComparisonPlot() => Content = _plot;
 
@@ -24,7 +24,7 @@ public sealed class LiveComparisonPlot : ContentControl
         base.OnPropertyChanged(change);
         if (change.Property == SnapshotProperty && Snapshot is { } sample)
         {
-            _plot.SetLabels(sample.Key.DisplayName, sample.Unit ?? "Value", sample.Key.MetricKey);
+            _plot.SetLabels(string.Empty, sample.Unit ?? "Value", sample.Key.MetricKey);
             _plot.SetLimits(sample.LimitLow, sample.LimitHigh);
             _plot.UpdateTimeSeries(sample.Xs, sample.Ys, sample.Length);
         }

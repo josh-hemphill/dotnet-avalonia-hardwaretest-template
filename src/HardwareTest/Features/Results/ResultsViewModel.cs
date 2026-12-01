@@ -133,8 +133,7 @@ public partial class ResultsViewModel : ReactiveObject
             HistorySeverity = string.Empty;
             HasHistory = false;
             HistoryMetrics.Clear();
-            PresentationTiles.Clear();
-            HasPresentationTiles = false;
+            ClearPresentationTiles();
             ClearTimingPresentation();
             ReportItems.Clear();
             HasReports = false;

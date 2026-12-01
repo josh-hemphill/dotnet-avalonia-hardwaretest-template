@@ -63,8 +63,10 @@ public sealed class AlphaOperatorPersonaTests
             }
             else { Assert.Equal(0, Assert.Single(record.Samples).Value); Assert.Equal("V", record.Samples[0].Unit); }
             Capture(window, "operator-results-" + tag + "-900");
+            E2EHarness.ClickSavedResultSection(window, "Status");
             var line = main.Results.StepDetails.Single(detail => detail.Contains("Commissioned voltage", StringComparison.Ordinal));
-            window.GetVisualDescendants().OfType<TextBlock>().First(block => block.Text == line).BringIntoView();
+            Assert.Single(window.GetVisualDescendants().OfType<TextBlock>(), block =>
+                block.IsEffectivelyVisible && block.Text == line).BringIntoView();
             await E2EHarness.PumpUiAsync();
             Capture(window, "operator-results-" + tag + "-steps-900");
             var reportService = E2EHarness.RequireApp().Services.GetRequiredService<Core.Reporting.IReportService>();
@@ -374,8 +376,10 @@ public sealed class AlphaOperatorPersonaTests
             await main.Results.OpenSelectedRunAsync(); await E2EHarness.PumpUiAsync();
             _ = Assert.Single(main.Results.OpenedRun!.Samples);
             Capture(window, "operator-results-failed-900");
+            E2EHarness.ClickSavedResultSection(window, "Status");
             var lastDetail = main.Results.StepDetails.Last();
-            window.GetVisualDescendants().OfType<TextBlock>().First(block => block.Text == lastDetail).BringIntoView();
+            Assert.Single(window.GetVisualDescendants().OfType<TextBlock>(), block =>
+                block.IsEffectivelyVisible && block.Text == lastDetail).BringIntoView();
             await E2EHarness.PumpUiAsync();
             Capture(window, "operator-results-failed-steps-900");
         }
@@ -496,6 +500,7 @@ public sealed class AlphaOperatorPersonaTests
             main.NavigateToPageId("Results"); await main.Results.RefreshCommand.ExecuteAsync();
             main.Results.SelectedRun = main.Results.Runs.Single(result => result.RunId == run.LastRunId);
             await main.Results.OpenSelectedRunAsync(); await E2EHarness.PumpUiAsync();
+            E2EHarness.ClickSavedResultSection(window, "Status");
             var detail = window.GetVisualDescendants().OfType<TextBlock>().Single(block => AutomationProperties.GetName(block) == "Run outcome details");
             Assert.True(detail.IsEffectivelyVisible);
             Assert.Contains("before retrying", detail.Text);

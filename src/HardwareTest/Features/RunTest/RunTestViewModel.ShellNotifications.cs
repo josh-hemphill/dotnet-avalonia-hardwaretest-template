@@ -1,4 +1,5 @@
 using HardwareTest.Features.Shell;
+using ReactiveUI;
 
 namespace HardwareTest.Features.RunTest;
 
@@ -7,6 +8,7 @@ namespace HardwareTest.Features.RunTest;
 public partial class RunTestViewModel
 {
     private string? _runCompletionMessage;
+    private string? _runCompletionRunId;
     private string? _sessionGateMessage;
 
     internal void SetSessionGateBanner(RunBannerSeverity severity, string message)
@@ -28,13 +30,22 @@ public partial class RunTestViewModel
     internal void SetRunCompletionBanner(RunBannerSeverity severity, string message)
     {
         _runCompletionMessage = message;
+        _runCompletionRunId = null;
         SetBanner(severity, message);
+    }
+
+    internal void OfferSavedRunResult(string runId)
+    {
+        if (_runCompletionMessage is not { } message || !HasBanner || BannerMessage != message) return;
+        _runCompletionRunId = runId;
+        PublishRunBannerToShell(BannerSeverity, message);
     }
 
     internal void ClearRunCompletionNotice()
     {
         var completion = _runCompletionMessage;
         _runCompletionMessage = null;
+        _runCompletionRunId = null;
         if (completion is null) return;
         _shellNotification?.Clear(ShellNotificationViewModel.SourceRun, completion);
         if (string.Equals(BannerMessage, completion, StringComparison.Ordinal)) ClearLocalRunBanner();
@@ -42,13 +53,22 @@ public partial class RunTestViewModel
 
     private void PublishRunBannerToShell(RunBannerSeverity severity, string message)
     {
-        if (!string.Equals(message, _runCompletionMessage, StringComparison.Ordinal)) _runCompletionMessage = null;
+        if (!string.Equals(message, _runCompletionMessage, StringComparison.Ordinal))
+        {
+            _runCompletionMessage = null;
+            _runCompletionRunId = null;
+        }
         if (!string.Equals(message, _sessionGateMessage, StringComparison.Ordinal)) _sessionGateMessage = null;
         _shellNotification?.Publish(
             ShellNotificationBrushConverter.FromRun(severity),
             message,
             dismissible: true,
             sourceKey: ShellNotificationViewModel.SourceRun,
+            primary: _runCompletionRunId is { } runId ? new ShellNotificationAction
+            {
+                Label = "Open saved result",
+                Command = ReactiveCommand.Create(() => NavigateToSavedResultRequested?.Invoke(this, runId)),
+            } : null,
             onDismissed: ClearLocalRunBanner);
     }
 

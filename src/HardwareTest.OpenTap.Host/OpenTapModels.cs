@@ -42,6 +42,7 @@ public sealed class OpenTapProgress
     public OperatorInteractionRequest? InteractionRequest { get; init; }
     public RunResult? Result { get; init; }
     public MeasurementSampleEvent? Sample { get; init; }
+    public MeasurementSampleEvent[]? CaptureSamples { get; init; }
     public MeasurementEventMark? Event { get; init; }
     /// 1-based iteration index for innermost active Repeat/Sweep loop.
     public int? IterationIndex { get; init; }
@@ -68,6 +69,8 @@ public sealed record MeasurementSampleEvent(
     int? IterationIndex = null,
     Guid? LoopRunId = null)
 {
+    public int? SampleIndex { get; init; }
+
     /// Builds a live event from a normalized stored sample.
     public static MeasurementSampleEvent FromStored(StoredSample sample, int index = 0) => new(
         sample.Channel,
@@ -85,7 +88,8 @@ public sealed record MeasurementSampleEvent(
         sample.StepPath,
         sample.LoopPath,
         sample.IterationIndex,
-        sample.LoopRunId);
+        sample.LoopRunId)
+    { SampleIndex = sample.SampleIndex };
 
     /// Metric grouping key for tiles/charts.
     public string EffectiveMetricKey

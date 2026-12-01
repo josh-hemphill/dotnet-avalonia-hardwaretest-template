@@ -217,6 +217,7 @@ internal sealed partial class ProgressResultListener : ResultListener
 
     private void PublishSamples(ResultTable result, Guid stepRunId, bool capture)
     {
+        const int captureBatchSize = 128;
         var producer = ResultProducer(stepRunId);
         var channelCol = result.Columns.FirstOrDefault(c => c.Name == "Channel");
         var valueCol = result.Columns.FirstOrDefault(c => c.Name == "Value");
@@ -232,6 +233,7 @@ internal sealed partial class ProgressResultListener : ResultListener
         }
 
         var hints = ExecutionPresentationHints(stepRunId);
+        var captureBatch = capture && _progress is not null ? new List<MeasurementSampleEvent>(captureBatchSize) : null;
         for (var i = 0; i < valueCol.Data.Length; i++)
         {
             var value = Convert.ToDouble(valueCol.Data.GetValue(i));
@@ -280,6 +282,17 @@ internal sealed partial class ProgressResultListener : ResultListener
             _samples.Add(stored);
 
             var sampleEvent = MeasurementSampleEvent.FromStored(stored, index);
+            if (capture)
+            {
+                if (captureBatch is not null)
+                {
+                    captureBatch.Add(sampleEvent);
+                    if (captureBatch.Count == captureBatchSize) ReportCaptureBatch(captureBatch);
+                }
+
+                continue;
+            }
+
             var percent = OverallPercent;
             var nowTicks = Stopwatch.GetTimestamp();
             var elapsed = nowTicks - _lastSampleReportTimestamp;
@@ -304,6 +317,22 @@ internal sealed partial class ProgressResultListener : ResultListener
                 _coalescedSample = sampleEvent;
                 _coalescedPercent = percent;
             }
+        }
+
+        if (captureBatch is { Count: > 0 }) ReportCaptureBatch(captureBatch);
+
+        void ReportCaptureBatch(List<MeasurementSampleEvent> batch)
+        {
+            _progress?.Report(new OpenTapProgress
+            {
+                Message = "Waveform captured",
+                CaptureSamples = [.. batch],
+                StepId = producer.Id,
+                StepName = producer.Name,
+                StepPath = batch[0].StepPath,
+                OverallPercent = OverallPercent,
+            });
+            batch.Clear();
         }
     }
 

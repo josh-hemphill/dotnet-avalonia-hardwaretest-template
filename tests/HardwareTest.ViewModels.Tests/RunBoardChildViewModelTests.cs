@@ -794,6 +794,28 @@ public sealed class RunBoardChildViewModelTests
     }
 
     [Fact]
+    public void Selecting_a_group_exposes_its_descendant_captures()
+    {
+        var live = new LivePresentationViewModel();
+        var group = new HierarchyStepViewModel(new OpenTapStepNode
+        {
+            Id = "group",
+            Name = "Group",
+            Path = "Fixture/Group",
+            Children = [new() { Id = "scope", Name = "Scope", Path = "Fixture/Group/Scope" }],
+        });
+        var waveform = new MeasurementSampleEvent("VDC", 0, 1.23, DateTimeOffset.UtcNow) { SampleIndex = 0 };
+        _ = live.ApplySample(waveform, "Fixture/Group/Scope", null, group);
+        _ = live.ApplySample(waveform, "Fixture/Group Other/Scope", null, group);
+        _ = live.ApplySample(waveform with { SampleIndex = null }, "Fixture/Group/Scope", null, group);
+
+        var trace = Assert.Single(live.AvailableSeries);
+        Assert.True(trace.Key.IsCapture);
+        Assert.Equal("Fixture/Group/Scope", trace.Key.StepPath);
+        Assert.True(live.HasChartData);
+    }
+
+    [Fact]
     public void StepTree_rebuild_exposes_rows_and_search_narrows_them()
     {
         var tree = new StepTreeViewModel(() => [SampleTree()]);
@@ -898,20 +920,56 @@ public sealed class RunBoardChildViewModelTests
     {
         var tree = new StepTreeViewModel(() => [HierarchicalStatusTree()]);
         tree.RebuildFromHost();
-        Assert.False(tree.CanClearScope);
-        Assert.Equal("Scope: Entire program", tree.ScopeButtonText);
-        Assert.Contains("stage or section", tree.ScopeToolTip, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(tree.ScopeAncestors);
+        Assert.Equal("Entire program", tree.CurrentScopeName);
 
         var identity = tree.Stages.First(s => s.DisplayName == "Identity");
         tree.SelectedStage = identity;
-        Assert.True(tree.CanClearScope);
-        Assert.Contains("Identity", tree.ScopeButtonText, StringComparison.Ordinal);
-        Assert.Contains("not Run", tree.ScopeToolTip, StringComparison.Ordinal);
+        Assert.Equal("Identity", tree.CurrentScopeName);
+        Assert.Contains(tree.ScopeAncestors, link => link.Step is null && link.Label == "Entire program");
 
         _ = tree.ClearScopeCommand.Execute().Subscribe();
         Assert.True(tree.SelectedStage?.Step is null);
-        Assert.False(tree.CanClearScope);
-        Assert.Equal("Scope: Entire program", tree.ScopeButtonText);
+        Assert.Empty(tree.ScopeAncestors);
+        Assert.Equal("Entire program", tree.CurrentScopeName);
+    }
+
+    [Fact]
+    public void StepTree_drills_past_third_group_and_preserves_leaf_on_return()
+    {
+        const string path = "Fixture/Stage/Suite/Capture/Result group";
+        var scope = new OpenTapStepNode
+        {
+            Id = "Result group",
+            Name = "Result group",
+            Path = path,
+            IsStage = true,
+            Children =
+            [
+                new() { Id = "low", Name = "Low", Path = $"{path}/Low" },
+                new() { Id = "high", Name = "High", Path = $"{path}/High" },
+            ],
+        };
+        foreach (var parent in new[] { "Fixture/Stage/Suite/Capture", "Fixture/Stage/Suite", "Fixture/Stage", "Fixture" })
+        {
+            var name = parent.Split('/')[^1];
+            scope = new OpenTapStepNode { Id = name, Name = name, Path = parent, IsStage = true, Children = [scope] };
+        }
+        var tree = new StepTreeViewModel(() => [scope]);
+        tree.RebuildFromHost();
+        var group = tree.StepListItems.Single(row => row.Step?.Id == "Result group");
+        Assert.Equal(4, group.Depth);
+        tree.OpenScope(group.Step);
+        Assert.Equal("Result group", tree.CurrentScopeName);
+        Assert.Equal(["low", "high"], tree.StepRows.Select(step => step.Id));
+        Assert.True(tree.StepListItems[0].IsCurrentScope);
+        tree.SelectedStepListItem = tree.StepListItems.Single(row => row.Step?.Id == "high");
+        tree.OpenScope(tree.ScopeAncestors[^1].Step);
+        Assert.Equal("Capture", tree.CurrentScopeName);
+        Assert.Equal("high", tree.SelectedStep?.Id);
+        tree.OpenScope(tree.ScopeAncestors[0].Step);
+        Assert.Equal("Entire program", tree.CurrentScopeName);
+        Assert.Equal("high", tree.SelectedStep?.Id);
     }
 
     [Fact]

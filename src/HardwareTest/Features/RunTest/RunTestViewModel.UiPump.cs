@@ -22,6 +22,7 @@ public partial class RunTestViewModel
     private long _lastUiFlushTicks;
     private MeasurementSampleEvent? _pendingSample;
     private string? _pendingSampleStepPath;
+    private readonly List<MeasurementSampleEvent> _pendingCaptureSamples = [];
     private readonly Dictionary<string, (MeasurementSampleEvent Sample, string? Path)> _pendingBands =
         new(StringComparer.OrdinalIgnoreCase);
     private readonly Queue<MeasurementEventMark> _pendingEvents = new();
@@ -63,6 +64,11 @@ public partial class RunTestViewModel
                     _pendingSample = sample;
                     _pendingSampleStepPath = progress.StepPath;
                 }
+            }
+
+            if (progress.CaptureSamples is { Length: > 0 } capture)
+            {
+                _pendingCaptureSamples.AddRange(capture);
             }
 
             if (progress.Event is { } mark)
@@ -125,6 +131,7 @@ public partial class RunTestViewModel
             _pendingBands.Clear();
             _pendingSample = null;
             _pendingSampleStepPath = null;
+            _pendingCaptureSamples.Clear();
             _pendingStatus = null;
             _pendingPercent = 0;
             _pendingSteps.Clear();
@@ -171,7 +178,8 @@ public partial class RunTestViewModel
                 bool needsForce;
                 lock (_progressSync)
                 {
-                    needsForce = _pendingForceFlush || _pendingSample is not null || _pendingBands.Count > 0 || _pendingSteps.Count > 0 || _pendingDetails.Count > 0;
+                    needsForce = _pendingForceFlush || _pendingSample is not null || _pendingCaptureSamples.Count > 0
+                        || _pendingBands.Count > 0 || _pendingSteps.Count > 0 || _pendingDetails.Count > 0;
                 }
 
                 if (!needsForce)
@@ -235,7 +243,8 @@ public partial class RunTestViewModel
                 lock (_progressSync)
                 {
                     // Leftover detail lines are flushed on a later UI frame (see finally).
-                    if (_pendingForceFlush || _pendingSample is not null || _pendingBands.Count > 0 || _pendingSteps.Count > 0 || _pendingEvents.Count > 0 || _pendingAwaitingOperator)
+                    if (_pendingForceFlush || _pendingSample is not null || _pendingCaptureSamples.Count > 0
+                        || _pendingBands.Count > 0 || _pendingSteps.Count > 0 || _pendingEvents.Count > 0 || _pendingAwaitingOperator)
                     {
                         continue;
                     }
@@ -253,6 +262,7 @@ public partial class RunTestViewModel
                 {
                     if (_pendingForceFlush
                         || _pendingSample is not null
+                        || _pendingCaptureSamples.Count > 0
                         || _pendingBands.Count > 0
                         || _pendingSteps.Count > 0
                         || _pendingEvents.Count > 0
@@ -318,6 +328,7 @@ public partial class RunTestViewModel
 
         var refreshPlot = frame.Sample is not null
             && Live.ApplySample(frame.Sample, frame.SampleStepPath, frame.StepPath, StepTree.SelectedStep);
+        refreshPlot |= Live.ApplyCaptureSamples(frame.CaptureSamples, StepTree.SelectedStep);
         foreach (var (sample, path) in frame.Bands)
         {
             refreshPlot |= Live.ApplySample(sample, path, frame.StepPath, StepTree.SelectedStep);
@@ -379,6 +390,7 @@ public partial class RunTestViewModel
                 Percent = _pendingPercent,
                 Sample = _pendingSample,
                 SampleStepPath = _pendingSampleStepPath,
+                CaptureSamples = [.. _pendingCaptureSamples],
                 Bands = [.. _pendingBands.Values],
                 Events = DequeueEvents_NoLock(),
                 Force = _pendingForceFlush,
@@ -401,6 +413,7 @@ public partial class RunTestViewModel
             _pendingStepName = null;
             _pendingIterationText = null;
             _pendingSampleStepPath = null;
+            _pendingCaptureSamples.Clear();
             _pendingBands.Clear();
             if (frame.Sample is not null)
             {
@@ -429,6 +442,8 @@ public partial class RunTestViewModel
                 _pendingSample = frame.Sample;
                 _pendingSampleStepPath = frame.SampleStepPath;
             }
+
+            _pendingCaptureSamples.InsertRange(0, frame.CaptureSamples);
 
             foreach (var band in frame.Bands)
             {
@@ -526,6 +541,7 @@ public partial class RunTestViewModel
         public double Percent { get; init; }
         public MeasurementSampleEvent? Sample { get; init; }
         public string? SampleStepPath { get; init; }
+        public MeasurementSampleEvent[] CaptureSamples { get; init; } = [];
         public (MeasurementSampleEvent Sample, string? Path)[] Bands { get; init; } = [];
         public List<MeasurementEventMark>? Events { get; init; }
         public bool Force { get; init; }

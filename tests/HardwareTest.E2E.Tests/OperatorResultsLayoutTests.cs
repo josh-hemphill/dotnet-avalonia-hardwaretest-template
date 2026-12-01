@@ -26,6 +26,35 @@ public sealed class OperatorResultsLayoutTests
     [AvaloniaTheory]
     [InlineData(14)]
     [InlineData(20)]
+    public async Task Compact_navigation_has_one_icon_axis_and_a_vector_toggle(int font)
+    {
+        using var shown = E2EHarness.ShowMainWindow();
+        var window = shown.Window;
+        window.FontSize = font;
+        var nav = window.FindControl<Features.Shell.OperatorNavigationView>("NavView")!;
+        var toggle = ByName<Button>(nav, "Toggle navigation");
+        var shape = Assert.Single(toggle.GetVisualDescendants().OfType<Avalonia.Controls.Shapes.Path>());
+        var expanded = shape.Data;
+        OperatorWorkflowUiTests.Click(toggle);
+        await E2EHarness.PumpUiAsync();
+        Assert.False(shown.Main.IsNavPaneOpen);
+        Assert.NotSame(expanded, shape.Data);
+
+        var center = shape.TranslatePoint(new Point(shape.Bounds.Width / 2, shape.Bounds.Height / 2), nav)!.Value.X;
+        var menu = Assert.Single(nav.GetVisualDescendants().OfType<ScrollViewer>(),
+            scroll => scroll.Name == "MenuItemsScrollViewer");
+        var icons = menu.GetVisualDescendants().OfType<Viewbox>().Where(icon => icon.Name == "IconBox").ToArray();
+        Assert.NotEmpty(icons);
+        Assert.All(icons, icon =>
+        {
+            var point = icon.TranslatePoint(new Point(icon.Bounds.Width / 2, icon.Bounds.Height / 2), nav)!.Value;
+            Assert.InRange(point.X, center - 2, center + 2);
+        });
+    }
+
+    [AvaloniaTheory]
+    [InlineData(14)]
+    [InlineData(20)]
     public async Task Compact_results_use_full_width_and_close_reopens_the_same_selected_run_without_changing_evidence(int font)
     {
         using var shown = E2EHarness.ShowMainWindow();
@@ -154,7 +183,7 @@ public sealed class OperatorResultsLayoutTests
         Assert.Equal(2, run.Live.PlotYsLength);
         _ = run.Live.ApplySample(new MeasurementSampleEvent("IDC", 0, 0.4, DateTimeOffset.UtcNow,
             DisplayRole: "timeseries", Unit: "A"), "Review/Voltage", null, null);
-        var compare = chart.GetVisualDescendants().OfType<CheckBox>().Single(box => Equals(box.Content, "Compare metrics"));
+        var compare = chart.GetVisualDescendants().OfType<CheckBox>().Single(box => Equals(box.Content, "Compare traces"));
         Assert.True(compare.IsEffectivelyVisible);
         OperatorWorkflowUiTests.Click(compare);
         await E2EHarness.PumpUiAsync();

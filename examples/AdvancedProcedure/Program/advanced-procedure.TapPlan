@@ -14,9 +14,15 @@
       <ChildTestSteps>
         <TestStep type="HardwareTest.Examples.AdvancedProcedure.FixtureSectionStep" Id="e7307d5d-1661-ae6e-4bcd-4664c8f03207">
           <GatesRemainingSections>true</GatesRemainingSections>
+          <PrerequisiteIds></PrerequisiteIds>
+          <Purpose></Purpose>
           <Name Metadata="Step Name">Station Bring-Up and Self-Test</Name>
           <ChildTestSteps>
             <TestStep type="HardwareTest.Examples.AdvancedProcedure.FixtureSuiteStep" Id="dfd8401e-ab16-70c8-0eff-ca0de8afa935">
+              <Purpose></Purpose>
+              <SetupNotes></SetupNotes>
+              <PrerequisiteIds></PrerequisiteIds>
+              <ContinueAfterMeasurementFailure>false</ContinueAfterMeasurementFailure>
               <Name Metadata="Step Name">Low-Power and Data Rails</Name>
               <ChildTestSteps>
                 <TestStep type="emb:HardwareTest.Examples.AdvancedProcedure.RailBringUpStep" Id="048da638-3e27-59cf-1570-aedfce1eea45">
@@ -54,6 +60,10 @@
               </ChildTestSteps>
             </TestStep>
             <TestStep type="HardwareTest.Examples.AdvancedProcedure.FixtureSuiteStep" Id="f5e0b6c1-22e9-e60f-fec9-f5f96aef0334">
+              <Purpose></Purpose>
+              <SetupNotes></SetupNotes>
+              <PrerequisiteIds></PrerequisiteIds>
+              <ContinueAfterMeasurementFailure>false</ContinueAfterMeasurementFailure>
               <Name Metadata="Step Name">Analog Supply</Name>
               <ChildTestSteps>
                 <TestStep type="emb:HardwareTest.Examples.AdvancedProcedure.RailBringUpStep" Id="50bf1006-695b-8c45-8f9c-a81abf7c1379">
@@ -75,6 +85,10 @@
               </ChildTestSteps>
             </TestStep>
             <TestStep type="HardwareTest.Examples.AdvancedProcedure.FixtureSuiteStep" Id="737d11a9-27c3-830f-8280-03b92f4aebf2">
+              <Purpose></Purpose>
+              <SetupNotes></SetupNotes>
+              <PrerequisiteIds></PrerequisiteIds>
+              <ContinueAfterMeasurementFailure>false</ContinueAfterMeasurementFailure>
               <Name Metadata="Step Name">Harness Integrity</Name>
               <ChildTestSteps>
                 <TestStep type="emb:HardwareTest.Examples.AdvancedProcedure.FixtureChangeStep" Id="d2a08242-6731-14bf-17eb-ba873abad0fb">
@@ -148,9 +162,15 @@
         </TestStep>
         <TestStep type="HardwareTest.Examples.AdvancedProcedure.FixtureSectionStep" Id="1f60841b-7b76-be57-e269-69f151aebf23">
           <GatesRemainingSections>true</GatesRemainingSections>
+          <PrerequisiteIds></PrerequisiteIds>
+          <Purpose></Purpose>
           <Name Metadata="Step Name">DUT Connection and Basic Checks</Name>
           <ChildTestSteps>
             <TestStep type="HardwareTest.Examples.AdvancedProcedure.FixtureSuiteStep" Id="c2478d08-333a-a097-0b01-0bf970c98bce">
+              <Purpose></Purpose>
+              <SetupNotes></SetupNotes>
+              <PrerequisiteIds></PrerequisiteIds>
+              <ContinueAfterMeasurementFailure>false</ContinueAfterMeasurementFailure>
               <Name Metadata="Step Name">DUT Connection</Name>
               <ChildTestSteps>
                 <TestStep type="emb:HardwareTest.Examples.AdvancedProcedure.FixtureChangeStep" Id="535b38f5-d008-40d8-d4d6-f06e41c91016">
@@ -207,6 +227,10 @@
               </ChildTestSteps>
             </TestStep>
             <TestStep type="HardwareTest.Examples.AdvancedProcedure.FixtureSuiteStep" Id="f44095ba-90e7-3c12-b420-ed2d9d80e23d">
+              <Purpose></Purpose>
+              <SetupNotes></SetupNotes>
+              <PrerequisiteIds></PrerequisiteIds>
+              <ContinueAfterMeasurementFailure>false</ContinueAfterMeasurementFailure>
               <Name Metadata="Step Name">Idle Digital Signals</Name>
               <ChildTestSteps>
                 <TestStep type="emb:HardwareTest.Examples.AdvancedProcedure.DutSignalsStep" Id="81b35764-3c67-0b00-e36b-fb1ccab32a75">
@@ -231,51 +255,69 @@
         </TestStep>
         <TestStep type="HardwareTest.Examples.AdvancedProcedure.FixtureSectionStep" Id="584d272e-d56c-627b-65ab-be156abd8e6c">
           <GatesRemainingSections>false</GatesRemainingSections>
+          <PrerequisiteIds></PrerequisiteIds>
+          <Purpose></Purpose>
           <Name Metadata="Step Name">Differential and Loaded Analog</Name>
           <ChildTestSteps>
             <TestStep type="HardwareTest.Examples.AdvancedProcedure.FixtureSuiteStep" Id="f128a104-0c79-072e-4aea-4d5093dd6b5a">
+              <Purpose></Purpose>
+              <SetupNotes></SetupNotes>
+              <PrerequisiteIds></PrerequisiteIds>
+              <ContinueAfterMeasurementFailure>false</ContinueAfterMeasurementFailure>
               <Name Metadata="Step Name">Differential Spectrum</Name>
               <ChildTestSteps>
-                <TestStep type="emb:HardwareTest.Examples.AdvancedProcedure.DifferentialProfileStep" Id="90613f65-bca1-e24d-ad3b-639d272bacaf">
-                  <OpenTap.Mixins>
-                    <HardwareTest.Presentation type="HardwareTest.OpenTap.Plugins.Mixins.PresentationMixinBuilder">
-                      <MemberName>Presentation</MemberName>
-                    </HardwareTest.Presentation>
-                  </OpenTap.Mixins>
-                  <CaseId>diff-response</CaseId>
-                  <Name Metadata="Step Name">Measure settled unloaded and loaded ladder</Name>
-                  <ChildTestSteps />
-                  <HardwareTest.Presentation.ChannelKey>diff-response</HardwareTest.Presentation.ChannelKey>
-                  <HardwareTest.Presentation.DisplayRole>timeseries</HardwareTest.Presentation.DisplayRole>
-                  <HardwareTest.Presentation.YUnit></HardwareTest.Presentation.YUnit>
-                  <HardwareTest.Presentation.HistoryEnabled>true</HardwareTest.Presentation.HistoryEnabled>
-                  <HardwareTest.Presentation.HistoryWatchPercent />
-                  <HardwareTest.Presentation.HistoryAlertPercent />
-                </TestStep>
-              </ChildTestSteps>
-            </TestStep>
-            <TestStep type="HardwareTest.Examples.AdvancedProcedure.FixtureSuiteStep" Id="4d379314-8f38-467b-bdaa-c100d8ca1397">
-              <Name Metadata="Step Name">Curve Margin</Name>
-              <ChildTestSteps>
-                <TestStep type="emb:HardwareTest.Examples.AdvancedProcedure.DifferentialProfileStep" Id="590d5458-692d-7cbb-8327-36f04bff6b8d">
-                  <OpenTap.Mixins>
-                    <HardwareTest.Presentation type="HardwareTest.OpenTap.Plugins.Mixins.PresentationMixinBuilder">
-                      <MemberName>Presentation</MemberName>
-                    </HardwareTest.Presentation>
-                  </OpenTap.Mixins>
-                  <CaseId>diff-margin</CaseId>
-                  <Name Metadata="Step Name">Score curve against margin reference</Name>
-                  <ChildTestSteps />
-                  <HardwareTest.Presentation.ChannelKey>diff-margin</HardwareTest.Presentation.ChannelKey>
-                  <HardwareTest.Presentation.DisplayRole>timeseries</HardwareTest.Presentation.DisplayRole>
-                  <HardwareTest.Presentation.YUnit></HardwareTest.Presentation.YUnit>
-                  <HardwareTest.Presentation.HistoryEnabled>true</HardwareTest.Presentation.HistoryEnabled>
-                  <HardwareTest.Presentation.HistoryWatchPercent />
-                  <HardwareTest.Presentation.HistoryAlertPercent />
+                <TestStep type="HardwareTest.Examples.AdvancedProcedure.FixtureSuiteStep" Id="6dddecae-2bf4-bb83-7c30-0b583f099250">
+                  <Purpose></Purpose>
+                  <SetupNotes></SetupNotes>
+                  <PrerequisiteIds></PrerequisiteIds>
+                  <ContinueAfterMeasurementFailure>true</ContinueAfterMeasurementFailure>
+                  <Name Metadata="Step Name">Waveform and curve results</Name>
+                  <ChildTestSteps>
+                    <TestStep type="emb:HardwareTest.Examples.AdvancedProcedure.DifferentialProfileStep" Id="de957671-1595-f7f0-0bc2-bee258f0bba2">
+                      <OpenTap.Mixins>
+                        <HardwareTest.Presentation type="HardwareTest.OpenTap.Plugins.Mixins.PresentationMixinBuilder">
+                          <MemberName>Presentation</MemberName>
+                        </HardwareTest.Presentation>
+                      </OpenTap.Mixins>
+                      <CaptureSamples>96</CaptureSamples>
+                      <ResponseTimeConstantMs>1</ResponseTimeConstantMs>
+                      <CaseId>diff-response</CaseId>
+                      <Name Metadata="Step Name">Measure settled unloaded and loaded ladder</Name>
+                      <ChildTestSteps />
+                      <HardwareTest.Presentation.ChannelKey>diff-response</HardwareTest.Presentation.ChannelKey>
+                      <HardwareTest.Presentation.DisplayRole>timeseries</HardwareTest.Presentation.DisplayRole>
+                      <HardwareTest.Presentation.YUnit></HardwareTest.Presentation.YUnit>
+                      <HardwareTest.Presentation.HistoryEnabled>true</HardwareTest.Presentation.HistoryEnabled>
+                      <HardwareTest.Presentation.HistoryWatchPercent />
+                      <HardwareTest.Presentation.HistoryAlertPercent />
+                    </TestStep>
+                    <TestStep type="emb:HardwareTest.Examples.AdvancedProcedure.DifferentialProfileStep" Id="b565649a-699a-30c5-8c2a-b36fe85cb118">
+                      <OpenTap.Mixins>
+                        <HardwareTest.Presentation type="HardwareTest.OpenTap.Plugins.Mixins.PresentationMixinBuilder">
+                          <MemberName>Presentation</MemberName>
+                        </HardwareTest.Presentation>
+                      </OpenTap.Mixins>
+                      <CaptureSamples>96</CaptureSamples>
+                      <ResponseTimeConstantMs>1</ResponseTimeConstantMs>
+                      <CaseId>diff-margin</CaseId>
+                      <Name Metadata="Step Name">Score curve against margin reference</Name>
+                      <ChildTestSteps />
+                      <HardwareTest.Presentation.ChannelKey>diff-margin</HardwareTest.Presentation.ChannelKey>
+                      <HardwareTest.Presentation.DisplayRole>timeseries</HardwareTest.Presentation.DisplayRole>
+                      <HardwareTest.Presentation.YUnit></HardwareTest.Presentation.YUnit>
+                      <HardwareTest.Presentation.HistoryEnabled>true</HardwareTest.Presentation.HistoryEnabled>
+                      <HardwareTest.Presentation.HistoryWatchPercent />
+                      <HardwareTest.Presentation.HistoryAlertPercent />
+                    </TestStep>
+                  </ChildTestSteps>
                 </TestStep>
               </ChildTestSteps>
             </TestStep>
             <TestStep type="HardwareTest.Examples.AdvancedProcedure.FixtureSuiteStep" Id="f42d37d2-4bb7-8a59-01ae-e310912780e1">
+              <Purpose></Purpose>
+              <SetupNotes></SetupNotes>
+              <PrerequisiteIds></PrerequisiteIds>
+              <ContinueAfterMeasurementFailure>false</ContinueAfterMeasurementFailure>
               <Name Metadata="Step Name">Load Clamp</Name>
               <ChildTestSteps>
                 <TestStep type="emb:HardwareTest.Examples.AdvancedProcedure.ClampAndSensorStep" Id="44fb9216-bf10-7ac4-7ee3-a219d99245c0">
@@ -300,9 +342,15 @@
         </TestStep>
         <TestStep type="HardwareTest.Examples.AdvancedProcedure.FixtureSectionStep" Id="246abf30-a5ce-40e0-b8ce-f523a11e31f6">
           <GatesRemainingSections>false</GatesRemainingSections>
+          <PrerequisiteIds></PrerequisiteIds>
+          <Purpose></Purpose>
           <Name Metadata="Step Name">AC Equalization and Attenuation</Name>
           <ChildTestSteps>
             <TestStep type="HardwareTest.Examples.AdvancedProcedure.FixtureSuiteStep" Id="7e30a55d-79c0-e78d-4b9d-e18d15c871b6">
+              <Purpose></Purpose>
+              <SetupNotes></SetupNotes>
+              <PrerequisiteIds></PrerequisiteIds>
+              <ContinueAfterMeasurementFailure>false</ContinueAfterMeasurementFailure>
               <Name Metadata="Step Name">Reciprocal Paths</Name>
               <ChildTestSteps>
                 <TestStep type="emb:HardwareTest.Examples.AdvancedProcedure.ReciprocalAcStep" Id="db779cc5-f813-883d-aa30-4ee37b35fe8c">
@@ -327,9 +375,15 @@
         </TestStep>
         <TestStep type="HardwareTest.Examples.AdvancedProcedure.FixtureSectionStep" Id="423af958-8c85-732a-f97c-6b503f01e96f">
           <GatesRemainingSections>false</GatesRemainingSections>
+          <PrerequisiteIds></PrerequisiteIds>
+          <Purpose></Purpose>
           <Name Metadata="Step Name">Counters and Embedded Digital</Name>
           <ChildTestSteps>
             <TestStep type="HardwareTest.Examples.AdvancedProcedure.FixtureSuiteStep" Id="51b29081-8952-8c69-107d-bc29c51b331e">
+              <Purpose></Purpose>
+              <SetupNotes></SetupNotes>
+              <PrerequisiteIds></PrerequisiteIds>
+              <ContinueAfterMeasurementFailure>false</ContinueAfterMeasurementFailure>
               <Name Metadata="Step Name">Trigger Counts</Name>
               <ChildTestSteps>
                 <TestStep type="emb:HardwareTest.Examples.AdvancedProcedure.CounterTriggerStep" Id="d4f86294-dbc5-415f-ed3d-55a82a367ca5">
@@ -351,6 +405,10 @@
               </ChildTestSteps>
             </TestStep>
             <TestStep type="HardwareTest.Examples.AdvancedProcedure.FixtureSuiteStep" Id="fe53174a-6ce9-3131-ccb4-25a0204abcd2">
+              <Purpose></Purpose>
+              <SetupNotes></SetupNotes>
+              <PrerequisiteIds></PrerequisiteIds>
+              <ContinueAfterMeasurementFailure>false</ContinueAfterMeasurementFailure>
               <Name Metadata="Step Name">Pulse Decoder</Name>
               <ChildTestSteps>
                 <TestStep type="emb:HardwareTest.Examples.AdvancedProcedure.DecodePulseWidthStep" Id="2c5c48d8-37ee-5ba4-5a79-7efff141a0a4">
@@ -359,6 +417,7 @@
                       <MemberName>Presentation</MemberName>
                     </HardwareTest.Presentation>
                   </OpenTap.Mixins>
+                  <FirstRiseSamples>1</FirstRiseSamples>
                   <CaseId>pulse-decoder</CaseId>
                   <Name Metadata="Step Name">Decode dual-generator digitizer capture</Name>
                   <ChildTestSteps />
@@ -375,9 +434,13 @@
         </TestStep>
         <TestStep type="HardwareTest.Examples.AdvancedProcedure.FixtureSectionStep" Id="b27c5529-d8c4-15d2-a480-b9fa9252eba7">
           <GatesRemainingSections>false</GatesRemainingSections>
+          <PrerequisiteIds></PrerequisiteIds>
+          <Purpose></Purpose>
           <Name Metadata="Step Name">Operator-Selected Configurations</Name>
           <ChildTestSteps>
             <TestStep type="HardwareTest.Examples.AdvancedProcedure.FixtureConfigurationsStep" Id="6feacbd3-10f7-b300-1be1-07889678a822">
+              <Instructions></Instructions>
+              <OfferRetryOnFailure>false</OfferRetryOnFailure>
               <Name Metadata="Step Name">Run Remaining Configurations</Name>
               <ChildTestSteps>
                 <TestStep type="emb:HardwareTest.Examples.AdvancedProcedure.ConfigurationMeasurementStep" Id="54ff4bc1-f8fc-ba9c-40b9-08c673dc12a7">
@@ -434,9 +497,15 @@
         </TestStep>
         <TestStep type="HardwareTest.Examples.AdvancedProcedure.FixtureSectionStep" Id="2e41acea-75c8-1a66-3af6-d2d5348d8682">
           <GatesRemainingSections>false</GatesRemainingSections>
+          <PrerequisiteIds></PrerequisiteIds>
+          <Purpose></Purpose>
           <Name Metadata="Step Name">Cleanup</Name>
           <ChildTestSteps>
             <TestStep type="HardwareTest.Examples.AdvancedProcedure.FixtureSuiteStep" Id="ff1d693d-6532-25f8-3f96-1c6f103ab320">
+              <Purpose></Purpose>
+              <SetupNotes></SetupNotes>
+              <PrerequisiteIds></PrerequisiteIds>
+              <ContinueAfterMeasurementFailure>false</ContinueAfterMeasurementFailure>
               <Name Metadata="Step Name">Return Fixture to Idle</Name>
               <ChildTestSteps>
                 <TestStep type="HardwareTest.Examples.AdvancedProcedure.FixtureShutdownStep" Id="dc94aee0-64a7-74c1-b75d-93249a7690a7">
@@ -450,4 +519,7 @@
       </ChildTestSteps>
     </TestStep>
   </Steps>
+  <Package.Dependencies>
+    <Package Name="OpenTAP" Version="^9.35.0+a6e39207" />
+  </Package.Dependencies>
 </TestPlan>

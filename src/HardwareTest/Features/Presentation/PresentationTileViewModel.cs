@@ -19,6 +19,20 @@ public partial class PresentationTileViewModel(
     public string? DisplayRole { get; } = displayRole;
     public string? Unit { get; } = unit;
     public string StepPath { get; set; } = stepPath ?? string.Empty;
+    public bool IsCapture { get; init; }
+    public Guid? CaptureRunId { get; init; }
+    public string ChartLabel => MetricKey + (string.IsNullOrWhiteSpace(Unit) ? "" : $" ({Unit})")
+        + (CaptureRunId is { } id ? $" · {HardwareTest.Core.Text.ShortId.Display(id.ToString("D"))}" : "");
+    public string ChartStepLabel
+    {
+        get
+        {
+            var segments = StepPath.Split('/');
+            return string.Join(" / ", segments.TakeLast(2));
+        }
+    }
+
+    public string ChartRangeText { get; private set; } = string.Empty;
 
     [Reactive] private double _value;
     [Reactive] private double? _limitLow;
@@ -77,6 +91,9 @@ public partial class PresentationTileViewModel(
     /// Replaces the timeseries X/Y buffers for Results charts (elapsed-second X when known).
     public void SetSeries(double[] xs, double[] ys, bool usesTimeAxis = false)
     {
+        ChartRangeText = ys.Length > 0
+            ? $"Min {FormatValue(ys.Min(), Unit)} · Max {FormatValue(ys.Max(), Unit)}"
+            : string.Empty;
         UsesTimeAxis = usesTimeAxis;
         Xs = xs;
         Ys = ys;
