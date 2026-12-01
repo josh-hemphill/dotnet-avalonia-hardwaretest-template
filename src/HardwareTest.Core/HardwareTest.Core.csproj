@@ -11,7 +11,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <EmbeddedResource Include="..\..\templates\reports\**\*" Link="Templates\Reports\%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="..\..\templates\reports\**\*" Link="Templates\Reports\%(RecursiveDir)%(Filename)%(Extension)"
+                      LogicalName="HardwareTest.ReportTemplates/%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>

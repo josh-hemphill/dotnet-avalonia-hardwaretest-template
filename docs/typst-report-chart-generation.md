@@ -1,31 +1,60 @@
-# Report charts from stored waveform data
+# Vector plots in Typst reports
 
-The built-in PDFs already draw charts in Typst. Keep that path and improve its waveform selection and axes before considering a switch to C#-generated images. The live and saved Operator charts serve a separate interactive purpose and still use ScottPlot. Replacing the report path would not remove the application's ScottPlot dependency. [PDF compiler](../src/HardwareTest.Core/Reporting/TypstReportService.cs) · [Interactive plot](../src/HardwareTest.Widgets/MeasurementPlot/MeasurementPlotView.cs)
+HardwareTest ships an offline Typst module for numeric plots. It draws axes, traces, labels, markers, and masks as PDF paths and text. Use the module in a station report by importing `lib/scientific-plot.typ`. The built-in status and certification reports use it when **Include plots** is enabled. [Report templates](../templates/reports) · [Plot module](../templates/reports/lib/scientific-plot.typ)
 
-## What ships today
+## Arrange a report library
 
-- **Typst reports.** The service snapshots the stored run and supplies `run.json`, the bundled chart helper, and the template to the embedded Typst compiler. Both built-in report templates call the helper when **Include plots** is enabled. There is no separate PNG generation step in PDF regeneration. The templates ship without a Typst package registry dependency. [Report compiler](../src/HardwareTest.Core/Reporting/TypstReportService.cs) · [Status template](../templates/reports/test-report.typ) · [Certification template](../templates/reports/certification-report.typ)
-- **Native helper.** It groups by step path, metric, and unit and draws at most four series with more than one numeric value. It draws equally spaced points, labels the value range, and lacks an elapsed-time axis, an explicit capture-attempt selector, and features such as aligned multi-trace panels. Such charts can misrepresent irregularly sampled data or connect captures from different executions. The evaluated rows and full timestamps remain in the report data. [Chart helper](../templates/reports/lib/sample-chart.typ) · [Stored sample contract](../src/HardwareTest.Core/Runs/TestRunModels.cs)
-- **C# prototype.** `SamplePlotExporter` can produce a 900 × 360 PNG for a channel using ScottPlot axes. It uses iteration coordinates when available, otherwise stored timestamps with an index fallback for identical timestamps. It is exercised by tests and has no production call site in report regeneration. It groups across step paths and units and would need the same capture-aware data selection to serve as the report renderer. [Exporter](../src/HardwareTest.Core/Reporting/SamplePlotExporter.cs) · [Exporter tests](../tests/HardwareTest.Tests/Reporting/SamplePlotExporterTests.cs)
+```text
+{DataDirectory}/reports/
+  test-report.typ
+  lib/
+    bench/
+      figures.typ
+      calibration/
+        plot-settings.json
+```
 
-## Tradeoffs
+The main template can import `lib/bench/figures.typ`. That module can read `calibration/plot-settings.json` with a path relative to itself. HardwareTest includes regular files in the `lib` directory recursively, including `.typ` sources and assets such as JSON, CSV, and images. The same relative paths apply in an installed application and a local source build. Match import capitalization to the file names for portability. A station file at the same relative path as a bundled module takes precedence over that module. Older flat overrides of bundled top-level helpers, such as `reports/sample-chart.typ`, also work. [Report asset loader](../src/HardwareTest.Core/Reporting/TypstReportAssets.cs)
 
-| Consideration | Typst drawing from run data | C# rendering before Typst compilation |
-| --- | --- | --- |
-| Fidelity | Vector strokes and text remain sharp when a technician zooms or prints. Native lines can use elapsed offsets and aligned panels, but axis ticks, clipping, gap handling, and trace keys must be implemented and tested in the helper. | ScottPlot has mature axes, styling, and line primitives. The current exporter produces fixed-size raster PNGs. Vector export and embedded fonts would need separate validation with the PDF compiler. |
-| Data contract | The same immutable run supplies evaluated rows, provenance, and waveforms. The template must reliably group by execution, metric and unit. Denormalized chart data could simplify the template if this logic grows. | Typed C# allows a shared projection and reusable numerical tests. A manifest and stable file names would tie image paths to run ID, execution, unit, and metric. The compiler would need the manifest and all image assets in its input set. |
-| Offline regeneration | The bundled template, helper, embedded compiler, local fonts, and stored run suffice. No external plotting tool or package download is required for the current helper. | Bundled ScottPlot can also run offline. Regeneration adds an image-render step and native drawing dependencies, and must manage image reuse or cleanup and account for render failures. |
-| Performance | Drawing a separate layout element per segment may become expensive for large captures. Vector size and compile cost need measurement with the embedded compiler and long fixtures. | PNG plot size is bounded by pixel dimensions, while CPU and memory still depend on point count and rendering. Measure chart creation, PNG encoding, and PDF compile together. |
-| Maintenance and change control | Chart layout can change with the report template. Numeric grouping, time conversion, and chart selection need common test fixtures so report and Operator views stay consistent. | Common projection code can be shared with Operator charts. The report renderer still has a separate styling contract, and image or manifest changes can affect regenerated PDF bytes and certification. |
+## Plot numeric traces
 
-Typst supports JSON input, drawing lines and curves, and embedding generated images. These capabilities establish the implementation options. They do not establish comparative speed or output sizes. This analysis does not contain a controlled renderer benchmark. [Typst JSON](https://typst.app/docs/reference/data-loading/json/) · [Typst line](https://typst.app/docs/reference/visualize/line/) · [Typst curve](https://typst.app/docs/reference/visualize/curve/) · [Typst image](https://typst.app/docs/reference/visualize/image/)
+```typst
+#import "lib/scientific-plot.typ": scientific-plot, plot-axis, plot-trace, plot-callout, plot-mask
 
-A destination station can override the template and chart helper independently under its data directory, and its font and plot settings can differ. A run export includes the run data and available PDFs and attestation evidence. Templates, compiler, and fonts come from the destination installation or station configuration. Rebuilding a working report should reproduce the chart's measurement coordinates when the inputs are pinned. The original issued PDF, signed run snapshot, and attestation sidecar remain the records to verify by digest. [Report compiler and overrides](../src/HardwareTest.Core/Reporting/TypstReportService.cs) · [Packaged dependencies](../src/HardwareTest.Core/HardwareTest.Core.csproj) · [Run export](../src/HardwareTest/Features/Results/ResultsViewModel.Export.cs) · [Regeneration tests](../tests/HardwareTest.Tests/Reporting/TypstReportServiceTests.cs)
+#scientific-plot(
+  (
+    plot-trace(((0.001, 0.92), (0.004, 1.24), (0.012, 1.03)),
+      name: "Measured", marker: "circle"),
+    plot-trace(((0.001, 1.00), (0.004, 1.20), (0.012, 1.02)),
+      name: "Golden", pattern: "dash"),
+  ),
+  x: plot-axis(label: "Time", unit: "s", domain: (0, 0.013)),
+  y: plot-axis(label: "Voltage", unit: "V"),
+  lower: 0.95,
+  upper: ((0, 1.20), (0.006, 1.28), (0.013, 1.15)),
+  masks: (plot-mask((0.006, 0.009), (0.95, 1.00)),),
+  callouts: (plot-callout(0.004, 1.24, [Peak]),),
+  width: 390pt, height: 132pt,
+  title: [Settling response],
+  caption: [Measured output against the acceptance envelope.],
+  traceability: [Run #sys.inputs.runId · DUT #sys.inputs.dutSerial · capture A],
+)
+```
 
-## Bounded pilot
+- Give each axis a physical unit and each trace numeric `(x, y)` pairs in those units. Set `scale: "log"` for a base-10 axis. Log domains and explicit ticks require positive values. `none` and invalid points create gaps. Linear axes can use a common SI prefix in the unit label, such as `Time (ms)`. Log ticks use engineering labels such as `1k` on an axis labeled `Frequency (Hz)`. Set `prefix: none` to use unscaled units or choose a multiple-of-three exponent for a fixed prefix on a linear axis.
+- Omit `domain` for autoscaling or set the original numeric endpoints. Use `major: (values, …)` for explicit major ticks, and `minor: 0` to hide minor ticks and grid lines. The default log grid uses minor tick marks within decades. Explicit ranges clip tracks and masks at the plot boundary.
+- `lower` and `upper` accept a constant or a sequence of numeric `(x, limit)` pairs in nondecreasing X order. A `none` entry leaves a gap in the limit curve and shading. The figure connects the published bounds in the plotted coordinate space. The saved rows remain the source for acceptance verdicts. Set `shade-limits: false` to show the limit lines alone. Each `plot-mask` adds a rectangular excluded region in the original axis units.
+- The default `palette: "mono"` uses grayscale with distinct trace dash patterns. `palette: "limited"` adds navy, brick, and dark green while retaining the patterns. Trace markers support `circle`, `square`, and `diamond`. `plot-callout` supports a label and an optional `(dx, dy)` length offset. Named traces and labeled limits appear in the legend, which can be hidden with `legend: false`.
+- `width` controls the figure width and `height` controls the data rectangle. Both take absolute Typst lengths. `font-size`, `title`, `caption`, and `traceability` control presentation around that rectangle. Use the traceability footer for the source run, execution, time range, instrument configuration, or calibration revision.
 
-Pilot improved native charts with the settled differential ladder and pulse-width decoder from the Advanced Fixture Procedure, plus a saved run containing multiple attempts. Group by step path, `stepRunId`, `metricKey` (falling back to channel), and unit. Use finite `elapsedMs` values with a consistent timebase and label `sampleIndex` when timing is absent. For legacy rows without attempt identity, split on an observable index reset or disclose that a trace cannot be attributed to a specific attempt. For rows without timing or source indices, label the display order explicitly. Put the key above or below each chart. If reducing point count, retain local extrema and decoder edges. Verify the selected execution, sample count, first and last coordinates, limits and units against the saved run. [Fixture evidence](../examples/AdvancedProcedure/README.md) · [Stored sample contract](../src/HardwareTest.Core/Runs/TestRunModels.cs)
+## Plot stored run data
 
-Run the existing and candidate helpers under separate station data directories or on pinned builds. Enable plots in both. For matched timing, feed both helpers a fixed projection of the same trace IDs and points within the existing four-trace cap. Separately regenerate both built-in templates from unmodified fixtures, including an offline export/import to a clean second station. Record compiler version, template and helper digests, plot settings, and font inputs. Inspect both templates at normal PDF zoom and print size, check the working chart coordinates, and verify the original issued PDF and its supporting records still match their digests. [Template override and regeneration](../src/HardwareTest.Core/Reporting/TypstReportService.cs)
+`lib/sample-chart.typ` exports `plotted-series(run, max-count: ...)`. Its results include `points`, `lower`, `upper`, `metric`, `step`, `unit`, `attempt`, `basis`, and `mode`. Pass `max-count: auto` to select specific captures from the entire run by step, metric, and execution ID. An `elapsed` series uses elapsed seconds, an `index` series uses the original sample indices, and an `order` series uses the recorded row order. Only layer captures whose units and coordinate bases agree. [Run sample contract](../src/HardwareTest.Core/Runs/TestRunModels.cs) · [Capture projection](../templates/reports/lib/sample-chart.typ)
 
-Measure at least five warm regenerations and one cold regeneration per candidate on target Windows and Linux stations. Record median wall time, peak process memory, and PDF bytes. Restore the baseline helper for missed edges, cross-attempt joins, incorrect axes or units, offline failures, or regressions in report signing. Investigate a sustained median latency or memory increase over 25% relative to the baseline before expanding the pilot. If native rendering cannot satisfy these conditions, prototype a C# projection with a vector output and compare it on the same cases.
+The built-in reports show up to four eligible captures. They preserve elapsed coordinates or sample indices and label the row-order fallback. They separate known execution IDs and split older indexed or elapsed captures when the coordinate resets. The chart footer identifies its source run, execution when recorded, sample count, coordinate basis, and recorded timestamps. Evaluated result rows retain their original verdicts and limits. [Status report](../templates/reports/test-report.typ) · [Certification report](../templates/reports/certification-report.typ)
+
+## Rendering and regeneration
+
+Typst runs inside the application and can draw the PDF again from the saved run and local report files. A destination station can install its own fonts, template, and library overrides. The issued PDF, signed run snapshot, and attestation sidecar are the records used for evidence verification. [Report compiler](../src/HardwareTest.Core/Reporting/TypstReportService.cs) · [Attestation](../src/HardwareTest.Core/Credentials/ReportAttestationService.cs)
+
+The Operator's interactive charts use ScottPlot, and the separate C# sample exporter produces PNGs when called directly. Typst fits printed reporting because the same template controls figure sizing, captions, and vector output. A C# renderer could reuse mature interactive chart logic and would need a vector export and an asset contract tying each figure to its run, execution, and source data. [Operator plots](../src/HardwareTest.Widgets/MeasurementPlot/MeasurementPlotView.cs) · [PNG exporter](../src/HardwareTest.Core/Reporting/SamplePlotExporter.cs)

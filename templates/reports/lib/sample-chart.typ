@@ -1,4 +1,6 @@
 // Offline sample chart helpers for HardwareTest reports (no @preview packages).
+#import "plot/axes.typ": numeric
+#import "scientific-plot.typ": scientific-plot, plot-trace
 //
 // Parse run.json then chart a series:
 //   #let run = json("run.json")
@@ -58,68 +60,61 @@
   seen
 }
 
-// A scalar, verdict, or timing mark can share a channel name with a waveform.
+// Preserve source coordinates and separate capture attempts, units, and acquisition clocks.
 #let plotted-series(run, max-count: 4) = {
   let groups = (:)
+  let chunks = (:)
   for sample in sample-rows(run) {
     let role = sample-field(sample, "displayRole", "DisplayRole")
     let value = sample-field(sample, "value", "Value")
-    if role != none and lower(str(role).trim()) not in ("", "timeseries") { continue }
-    if type(value) not in (int, float) { continue }
+    if lower(str(role).trim()) not in ("", "timeseries") or not numeric(value) { continue }
     let metric = sample-field(sample, "metricKey", "MetricKey")
-    if metric == none or str(metric).trim() == "" {
-      metric = sample-field(sample, "channel", "Channel")
-    }
-    if metric == none or str(metric).trim() == "" { continue }
+    if str(metric).trim() == "" { metric = sample-field(sample, "channel", "Channel") }
+    if str(metric).trim() == "" { continue }
     let step = sample-field(sample, "stepPath", "StepPath")
     let unit = sample-field(sample, "unit", "Unit")
-    let key = repr((step, metric, unit))
-    if key not in groups {
-      groups.insert(key, (metric: metric, step: step, unit: unit, values: ()))
+    let attempt = sample-field(sample, "stepRunId", "StepRunId")
+    let basis = sample-field(sample, "captureCoordinateBasis", "CaptureCoordinateBasis")
+    let elapsed = sample-field(sample, "elapsedMs", "ElapsedMs")
+    let index = sample-field(sample, "sampleIndex", "SampleIndex")
+    let mode = if numeric(elapsed) { "elapsed" } else if numeric(index) { "index" } else { "order" }
+    let x = if mode == "elapsed" { elapsed / 1000.0 } else if mode == "index" { index } else { none }
+    let series = repr((step, metric, unit, attempt, basis, mode))
+    let chunk = chunks.at(series, default: 0)
+    let key = repr((series, chunk))
+    if attempt == "" and x != none and key in groups and x < groups.at(key).rows.last().x {
+      chunk += 1
+      chunks.insert(series, chunk)
+      key = repr((series, chunk))
     }
-    groups.at(key).values.push(float(value))
+    if key not in groups {
+      groups.insert(key, (metric: metric, step: step, unit: unit, attempt: attempt, basis: basis,
+        mode: mode, chunk: chunk, rows: ()))
+    }
+    if x == none { x = groups.at(key).rows.len() }
+    let low = sample-field(sample, "limitLow", "LimitLow")
+    let high = sample-field(sample, "limitHigh", "LimitHigh")
+    let stamp = sample-field(sample, "timestamp", "Timestamp")
+    groups.at(key).rows.push((x: x, y: value, low: low, high: high, stamp: stamp))
   }
-  let series = groups.values().filter(group => group.values.len() > 1)
-  series.slice(0, calc.min(max-count, series.len()))
+  let plots = groups.values().filter(group => group.rows.len() > 1)
+  if max-count != auto { plots = plots.slice(0, calc.min(max-count, plots.len())) }
+  plots.map(group => {
+    let rows = group.rows.sorted(key: row => row.x)
+    let limit(field) = if rows.any(row => numeric(row.at(field))) {
+      rows.map(row => if numeric(row.at(field)) { (row.x, row.at(field)) } else { none })
+    } else { none }
+    group + (
+      values: rows.map(row => row.y), points: rows.map(row => (row.x, row.y)),
+      lower: limit("low"), upper: limit("high"),
+    )
+  })
 }
 
+// Existing templates can still call the simple helper. The first value is numeric X.
 #let line-chart(points, title: "", width: 420pt, height: 150pt) = {
-  if points.len() == 0 {
-    return none
-  }
-  let ys = points.map(p => p.at(1))
-  let min-y = calc.min(..ys)
-  let max-y = calc.max(..ys)
-  let span = if max-y == min-y { 1.0 } else { max-y - min-y }
-  let pad = 18pt
-  let plot-w = width - pad
-  let plot-h = height - 28pt
-  let n = points.len()
-  let coords = points.enumerate().map(((i, p)) => {
-    let x = if n <= 1 { 0.0 } else { i / (n - 1) }
-    let y = (p.at(1) - min-y) / span
-    (pad + x * plot-w, 12pt + (1 - y) * plot-h)
-  })
-
-  block(width: width, breakable: false)[
-    #if title != "" [
-      #text(weight: "semibold", size: 10pt)[#title]
-      #v(4pt)
-    ]
-    #box(width: width, height: height, stroke: 0.4pt + luma(180), inset: 2pt)[
-      #place(line(start: (pad, 12pt), end: (pad, 12pt + plot-h), stroke: 0.5pt + luma(120)))
-      #place(line(
-        start: (pad, 12pt + plot-h),
-        end: (pad + plot-w, 12pt + plot-h),
-        stroke: 0.5pt + luma(120),
-      ))
-      #for i in range(coords.len() - 1) {
-        place(line(start: coords.at(i), end: coords.at(i + 1), stroke: 1.2pt + rgb("#1565C0")))
-      }
-      #place(dx: 2pt, dy: 0pt, text(size: 7pt, fill: luma(90))[#str(calc.round(max-y, digits: 3))])
-      #place(dx: 2pt, dy: height - 14pt, text(size: 7pt, fill: luma(90))[#str(calc.round(min-y, digits: 3))])
-    ]
-  ]
+  if points.len() == 0 { return none }
+  scientific-plot((plot-trace(points),), title: if title == "" { none } else { title }, width: width, height: height)
 }
 
 // Keep large and small values compact in numeric cells. Run evidence keeps full precision.

@@ -263,9 +263,7 @@ public sealed class TypstReportService(
         ReportAttestation? compileIdentity = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var template = LoadReportFile(templateName);
-
-        var chartLib = LoadReportFile("sample-chart.typ", preferLibSubfolder: true);
+        var assets = TypstReportAssets.Load(templateName, _settings.DataDirectory, cancellationToken);
         var snapshot = JsonSerializer.Deserialize(
             JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord),
             AppJsonContext.Default.TestRunRecord)
@@ -273,33 +271,24 @@ public sealed class TypstReportService(
         _ = snapshot.Attestations.RemoveAll(a =>
             string.Equals(a.ReportKind, kind, StringComparison.OrdinalIgnoreCase));
         var resultJson = JsonSerializer.Serialize(snapshot, AppJsonContext.Default.TestRunRecord);
-        var workDir = Path.Combine(Path.GetTempPath(), "HardwareTestTypst", run.RunId, kind);
-        var libDir = Path.Combine(workDir, "lib");
-        _ = Directory.CreateDirectory(libDir);
-
-        File.WriteAllText(Path.Combine(workDir, "main.typ"), template, Encoding.UTF8);
-        File.WriteAllText(Path.Combine(libDir, "sample-chart.typ"), chartLib, Encoding.UTF8);
-        File.WriteAllText(Path.Combine(workDir, "run.json"), resultJson, Encoding.UTF8);
-
         var includePlots = _settings.EmbedPlotsInReport && run.Samples.Count > 0;
         var includeHistory = string.Equals(kind, ReportKinds.Status, StringComparison.OrdinalIgnoreCase)
                              && history is not null
                              && !string.IsNullOrWhiteSpace(history.OperatorSummary);
-        return CompileOnce(workDir, template, run, resultJson, chartLib, includePlots, includeHistory, history, title, kind, compileIdentity);
+        return CompileOnce(assets, run, resultJson, includePlots, includeHistory, history, title, kind, compileIdentity, cancellationToken);
     }
 
     private byte[] CompileOnce(
-        string workDir,
-        string template,
+        TypstReportAssets assets,
         TestRunRecord run,
         string resultJson,
-        string chartLib,
         bool includePlots,
         bool includeHistory,
         DutHistoryReport? history,
         string title,
         string kind,
-        ReportAttestation? compileIdentity = null)
+        ReportAttestation? compileIdentity,
+        CancellationToken cancellationToken)
     {
         var historySummary = includeHistory ? history!.OperatorSummary : string.Empty;
         var historySeverity = includeHistory ? history!.OverallSeverity.ToString() : string.Empty;
@@ -314,10 +303,8 @@ public sealed class TypstReportService(
         var result = _compiler.Value.Compile(c =>
         {
             var builder = c
-                .WithRoot(workDir)
-                .WithSource(template)
-                .WithFile("run.json", Encoding.UTF8.GetBytes(resultJson))
-                .WithFile("lib/sample-chart.typ", Encoding.UTF8.GetBytes(chartLib))
+                .WithSource(assets.Template)
+                .WithFile("run.json", resultJson, Encoding.UTF8)
                 .WithInput("title", title)
                 .WithInput("runId", run.RunId)
                 .WithInput("planName", run.PlanName)
@@ -351,6 +338,15 @@ public sealed class TypstReportService(
                 .WithInput("attestationKind", attestationKind)
                 .WithInput("attestationDetail", attestationDetail)
                 .WithInput("attestationAt", attestationAt);
+
+            foreach (var (path, bytes) in assets.Libraries)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                // TypstInterop registers the text overload as importable source.
+                if (path.EndsWith(".typ", StringComparison.OrdinalIgnoreCase))
+                    builder = builder.WithFile(path, TypstReportAssets.DecodeSource(bytes), Encoding.UTF8);
+                builder = builder.WithFile(path, bytes);
+            }
 
             return builder;
         });
@@ -410,59 +406,5 @@ public sealed class TypstReportService(
         }
 
         _disposed = true;
-    }
-
-    private string LoadReportFile(string fileName, bool preferLibSubfolder = false)
-    {
-        // Template names are single file names only — reject traversal before combining.
-        var safeName = Path.GetFileName(fileName.Replace('\\', '/').Trim());
-        if (string.IsNullOrWhiteSpace(safeName) || safeName is "." or "..")
-        {
-            throw new InvalidOperationException($"Invalid report template name '{fileName}'.");
-        }
-
-        if (!string.IsNullOrWhiteSpace(_settings.DataDirectory))
-        {
-            var reportsRoot = Path.Combine(_settings.DataDirectory, "reports");
-            string[] candidates = preferLibSubfolder
-                ?
-                [
-                    Path.Combine(reportsRoot, "lib", safeName),
-                    Path.Combine(reportsRoot, safeName),
-                ]
-                :
-                [
-                    Path.Combine(reportsRoot, safeName),
-                    Path.Combine(reportsRoot, "lib", safeName),
-                ];
-            foreach (var path in candidates)
-            {
-                var full = Path.GetFullPath(path);
-                if (!PathContainment.IsUnderRoot(reportsRoot, full))
-                {
-                    continue;
-                }
-
-                if (File.Exists(full))
-                {
-                    return File.ReadAllText(full, Encoding.UTF8);
-                }
-            }
-        }
-
-        return LoadEmbeddedResource(safeName);
-    }
-
-    private static string LoadEmbeddedResource(string fileName)
-    {
-        var assembly = typeof(TypstReportService).Assembly;
-        var name = assembly.GetManifestResourceNames()
-            .FirstOrDefault(n => n.EndsWith(fileName, StringComparison.OrdinalIgnoreCase))
-            ?? throw new InvalidOperationException($"Embedded Typst resource '{fileName}' was not found.");
-
-        using var stream = assembly.GetManifestResourceStream(name)
-            ?? throw new InvalidOperationException($"Unable to open embedded resource '{name}'.");
-        using var reader = new StreamReader(stream);
-        return reader.ReadToEnd();
     }
 }

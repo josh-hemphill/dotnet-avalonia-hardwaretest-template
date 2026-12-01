@@ -1,4 +1,5 @@
 #import "lib/sample-chart.typ": plotted-series, line-chart, evaluated-results
+#import "lib/plot/stored-capture.typ": stored-plot
 
 = Certification Report
 #v(0.5em)
@@ -69,7 +70,10 @@
     #for plot in series [
       #let label = if plot.unit == none or plot.unit == "" { plot.metric } else { plot.metric + " (" + plot.unit + ")" }
       #let caption = if plot.step == none or plot.step == "" { label } else { label + " · " + plot.step }
-      #figure(line-chart(plot.values.enumerate(), title: label), caption: caption)
+      #figure(
+        if "points" in plot { stored-plot(run, plot) } else { line-chart(plot.values.enumerate(), title: label) },
+        caption: caption,
+      )
       #v(0.5em)
     ]
   ]
