@@ -153,8 +153,14 @@ public partial class ResultsViewModel : ReactiveObject
         NavigateToRunCommand = ReactiveCommand.Create(
             () => NavigateToRunRequested?.Invoke(this, EventArgs.Empty));
 
+        WaveformOverlay.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(WaveformOverlay.SelectedReferenceRun))
+                _ = LoadWaveformComparisonAsync(WaveformOverlay.SelectedReferenceRun);
+        };
         PropertyChanged += (_, args) =>
         {
+            if (args.PropertyName == nameof(SelectedWaveform)) RefreshWaveformOverlay();
             if (args.PropertyName == nameof(OpenedRun))
             {
                 this.RaisePropertyChanged(nameof(RunIdentityText));

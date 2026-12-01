@@ -16,7 +16,8 @@ public static class StepRowBuilder
         var items = new List<StepListItemViewModel>();
         var roots = scope is null ? fullHierarchy : [scope];
         var leaves = FilterLeaves(HierarchyRollup.EnumerateLeaves(roots), statusFilter, searchText).ToHashSet();
-        if (scope is not null) items.Add(StepListItemViewModel.Header(scope.Name, scope, current: true));
+        if (scope is not null && scope.Children.Any(leaves.Contains))
+            items.Add(StepListItemViewModel.Header(scope.Name, scope, current: true));
         foreach (var root in scope is null ? roots : scope.Children)
             Append(root, items, leaves, 0);
         return items;

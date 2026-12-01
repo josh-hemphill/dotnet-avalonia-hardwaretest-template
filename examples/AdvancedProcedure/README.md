@@ -59,6 +59,8 @@ In **Run**, select **Advanced Fixture Procedure (Simulation)** and confirm a DUT
 
 In the Run step list, open **Differential and Loaded Analog**, **Differential Spectrum**, then **Waveform and curve results**. The two independent measurements in this group both run when either returns a failing verdict. The path above the list opens any parent group. Select the group or the settled ladder measurement and open **Chart** to choose a capture trace, or find the same waveform under **Waveforms** in the saved result.
 
+Select `diff-response.capture.ladder.measured`, then choose `ladder.golden` under **Overlay**. The orange lines show the permitted measured voltage at each ladder index, computed from the configured reference and the two `referenceDelta` limits. **Measurements** shows the separate aggregate curve score in points. The Capture table publishes `CoordinateBasis` so the Operator can pair traces aligned to the same event or sample ladder. Settling start and acquisition start use distinct bases. For captures saved before this field existed, overlays require the same step and metric. In saved **Waveforms**, **Overlay** also lets you load compatible captures from another saved run of the program.
+
 The station and DUT prerequisite sections execute once per full run. A failure in either section gates all subsequent sections. Later measurement failures still allow independent sections to collect evidence. The root owns the simulated fixture and serial resource. Individual measurement classes consume a case row, capture data, evaluate named criteria, and publish verdicts.
 
 ## Change a route, criterion, or measurement

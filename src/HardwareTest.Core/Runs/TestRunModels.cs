@@ -242,6 +242,8 @@ public sealed class StoredSample
     public double Value { get; set; }
     /// Original sample position within a Capture trace.
     public int? SampleIndex { get; set; }
+    /// Publisher's coordinate basis, such as acquisition start or a particular stimulus ladder.
+    public string? CaptureCoordinateBasis { get; set; }
     /// Producer verdict for an Evaluated row. Null for raw capture or legacy measurements.
     public string? RowVerdict { get; set; }
     public string? MetricDisplayName { get; set; }

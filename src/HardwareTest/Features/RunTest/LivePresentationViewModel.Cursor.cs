@@ -24,7 +24,7 @@ public partial class LivePresentationViewModel
                 PlotYs.AsSpan(0, PlotYsLength),
                 PlotYsLength,
                 x,
-                out _,
+                out var index,
                 out var sampleX,
                 out var sampleY))
         {
@@ -34,7 +34,7 @@ public partial class LivePresentationViewModel
         CursorX = sampleX;
         HasCursor = true;
         FollowLive = false;
-        ApplyCursorReadout(sampleX, sampleY);
+        ApplyCursorReadout(index, sampleX, sampleY);
     }
 
     /// Restores latest-sample toolbar text, drops the readout, and resumes follow-live.
@@ -76,7 +76,7 @@ public partial class LivePresentationViewModel
                 PlotYs.AsSpan(0, PlotYsLength),
                 PlotYsLength,
                 x,
-                out _,
+                out var index,
                 out var sampleX,
                 out var sampleY))
         {
@@ -88,17 +88,20 @@ public partial class LivePresentationViewModel
 
         CursorX = sampleX;
         HasCursor = true;
-        ApplyCursorReadout(sampleX, sampleY);
+        ApplyCursorReadout(index, sampleX, sampleY);
     }
 
-    private void ApplyCursorReadout(double sampleX, double sampleY)
+    private void ApplyCursorReadout(int index, double sampleX, double sampleY)
     {
         ChartValueText = PlotCursorReadout.FormatValue(sampleY, PlotYLabel == "Value" ? null : PlotYLabel);
-        ChartElapsedText = SeriesTimingChrome.FormatElapsed(sampleX * 1000.0);
+        ChartElapsedText = PlotUsesTimeAxis ? SeriesTimingChrome.FormatElapsed(sampleX * 1000.0)
+            : FormattableString.Invariant($"Sample {sampleX:G}");
         ChartEventLabel = SelectedSeries?.Key.IsCapture == true
             ? string.Empty
             : SeriesTimingChrome.FormatEventLabel(SeriesTimingChrome.LatestEventAt(Events, sampleX * 1000.0));
-        ChartBandText = PlotCursorReadout.FormatBand(sampleY, PlotLimitLow, PlotLimitHigh, PlotYLabel == "Value" ? null : PlotYLabel);
+        var low = PlotPointLimits is { } limits ? limits.At(index, lower: true) : PlotLimitLow;
+        var high = PlotPointLimits is { } upperLimits ? upperLimits.At(index, lower: false) : PlotLimitHigh;
+        ChartBandText = PlotCursorReadout.FormatBand(sampleY, low, high, PlotYLabel == "Value" ? null : PlotYLabel);
         ChartAgeText = "Readout";
     }
 }

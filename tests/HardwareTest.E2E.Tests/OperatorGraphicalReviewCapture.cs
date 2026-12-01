@@ -4,11 +4,15 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
+using Avalonia.Input;
+using Avalonia.Input.Raw;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using HardwareTest.Core.Runs;
+using HardwareTest.Core.Text;
 using HardwareTest.Features;
+using HardwareTest.Features.Presentation;
 using HardwareTest.Features.RunTest;
 using HardwareTest.Features.Settings;
 using HardwareTest.OpenTap.Host;
@@ -36,6 +40,15 @@ public sealed class OperatorGraphicalReviewCapture
         var setup = E2EHarness.RequireApp();
         var store = setup.Services.GetRequiredService<IRunStore>();
         await store.SaveAsync(saved);
+        var comparisonSource = Environment.GetEnvironmentVariable("HT_CAPTURE_COMPARISON_RUN_JSON");
+        TestRunRecord? comparisonRun = null;
+        if (File.Exists(comparisonSource))
+        {
+            using var comparisonInput = File.OpenRead(comparisonSource);
+            comparisonRun = Assert.IsType<TestRunRecord>(await System.Text.Json.JsonSerializer.DeserializeAsync(comparisonInput,
+                HardwareTest.Core.Serialization.AppJsonContext.Default.TestRunRecord));
+            await store.SaveAsync(comparisonRun);
+        }
         using var shown = E2EHarness.ShowMainWindow();
         var main = shown.Main;
         var window = shown.Window;
@@ -86,7 +99,7 @@ public sealed class OperatorGraphicalReviewCapture
         Assert.Same(complementary, run.Live.SelectedSeries);
         CaptureMatrix(window, main, "advanced-run-complementary-waveform");
         var compare = Assert.Single(window.GetVisualDescendants().OfType<CheckBox>(),
-            checkbox => Equals(checkbox.Content, "Compare traces") && checkbox.IsEffectivelyVisible);
+            checkbox => Equals(checkbox.Content, "Side by side") && checkbox.IsEffectivelyVisible);
         OperatorWorkflowUiTests.Click(compare);
         Dispatcher.UIThread.RunJobs();
         var comparisonPicker = Named<ComboBox>(window, "Comparison trace");
@@ -94,6 +107,54 @@ public sealed class OperatorGraphicalReviewCapture
         Assert.Same(primary, run.Live.ComparisonSeries);
         Assert.Equal(samples.Length, primary.Comparison?.Length);
         CaptureMatrix(window, main, "advanced-run-comparison");
+        OperatorWorkflowUiTests.Click(compare);
+        var overlayButton = Named<Button>(window, "Overlay compatible traces");
+        OperatorWorkflowUiTests.Click(overlayButton);
+        var runFlyout = Assert.IsType<Flyout>(overlayButton.Flyout);
+        var runPicker = Assert.IsType<ContentControl>(runFlyout.Content);
+        var firstTrace = Named<ComboBox>(runPicker, "First overlay trace");
+        var secondTrace = Named<ComboBox>(runPicker, "Second overlay trace");
+        firstTrace.SelectedItem = Assert.Single(run.Live.Overlay.Choices, choice => choice.Label.StartsWith(trace, StringComparison.Ordinal));
+        secondTrace.SelectedItem = Assert.Single(run.Live.Overlay.Choices,
+            choice => choice.Label.StartsWith("ac-reciprocal.capture.50ohm.step-2.ac-ab", StringComparison.Ordinal));
+        Assert.NotNull(run.Live.Overlay.First);
+        Assert.NotNull(run.Live.Overlay.Second);
+        var clear = Named<Button>(runPicker, "Clear second overlay");
+        Assert.True(clear.Focus());
+        var popup = Assert.IsAssignableFrom<TopLevel>(TopLevel.GetTopLevel(clear));
+        popup.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+        popup.KeyRelease(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+        Dispatcher.UIThread.RunJobs();
+        Assert.Null(run.Live.Overlay.Second);
+        Assert.NotNull(run.Live.Overlay.First);
+        secondTrace.SelectedItem = Assert.Single(run.Live.Overlay.Choices,
+            choice => choice.Label.StartsWith("ac-reciprocal.capture.50ohm.step-2.ac-ab", StringComparison.Ordinal));
+        runFlyout.Hide();
+        CaptureMatrix(window, main, "advanced-run-three-overlaid");
+        Assert.True(livePlot.Bounds.Height >= 120, $"Compact layered plot height {livePlot.Bounds.Height} must remain useful.");
+        OperatorWorkflowUiTests.Click(compare);
+        Assert.False(run.Live.Overlay.HasLayers);
+        Assert.True(run.Live.ShowComparisonCharts);
+        const string ladder = "diff-response.capture.ladder.measured";
+        const string golden = "diff-response.capture.ladder.golden";
+        if (run.Live.AvailableSeries.FirstOrDefault(series => series.Key.MetricKey == ladder) is { } measuredLadder)
+        {
+            tracePicker.SelectedItem = measuredLadder;
+            OperatorWorkflowUiTests.Click(compare);
+            OperatorWorkflowUiTests.Click(overlayButton);
+            firstTrace.SelectedItem = Assert.Single(run.Live.Overlay.Choices, choice => choice.Label.StartsWith(golden, StringComparison.Ordinal));
+            runFlyout.Hide();
+            Assert.False(run.Live.PlotUsesTimeAxis);
+            Assert.NotNull(run.Live.PlotPointLimits);
+            Assert.False(run.Live.ShowComparisonCharts);
+            CaptureMatrix(window, main, "advanced-run-golden-ladder");
+            var timedLadderCapture = Assert.Single(run.Live.AvailableSeries,
+                series => series.Key.MetricKey == "diff-response.capture.step-1.loaded");
+            tracePicker.SelectedItem = timedLadderCapture;
+            Assert.False(run.Live.Overlay.HasLayers);
+            Assert.Contains(run.Live.Overlay.Choices, choice => choice.Label.StartsWith("diff-response.capture.step-1.positive", StringComparison.Ordinal));
+            Assert.DoesNotContain(run.Live.Overlay.Choices, choice => choice.Label.Contains(".tracking", StringComparison.Ordinal));
+        }
 
         main.NavigateToPageId("Results");
         await main.Results.OpenRunByIdAsync(saved.RunId);
@@ -115,6 +176,24 @@ public sealed class OperatorGraphicalReviewCapture
         Assert.Equal(samples[^1].Value, savedTrace.Ys[^1]);
         Assert.Contains("Min -1.41419 V · Max 1.41419 V", savedTrace.ChartRangeText, StringComparison.Ordinal);
         CaptureMatrix(window, main, "advanced-saved-waveform");
+        if (main.Results.WaveformTiles.FirstOrDefault(tile => tile.MetricKey == ladder) is { } savedLadder)
+        {
+            main.Results.SelectedWaveform = savedLadder;
+            main.Results.WaveformOverlay.First = Assert.Single(main.Results.WaveformOverlay.Choices,
+                choice => choice.Label.StartsWith(golden, StringComparison.Ordinal));
+            Assert.NotNull(savedLadder.PointLimits);
+            CaptureMatrix(window, main, "advanced-saved-golden-ladder");
+            if (comparisonRun is not null)
+            {
+                var overlay = main.Results.WaveformOverlay;
+                var comparisonId = ShortId.Display(comparisonRun.RunId);
+                overlay.SelectedReferenceRun = Assert.Single(overlay.ReferenceRuns, candidate => candidate.RunId == comparisonRun.RunId);
+                await E2EHarness.WaitUntilAsync(() => overlay.Choices.Any(choice => choice.Label.StartsWith(comparisonId, StringComparison.Ordinal)));
+                overlay.Second = Assert.Single(overlay.Choices, choice => choice.Identity is PresentationTileViewModel tile
+                    && tile.MetricKey == ladder && choice.Label.StartsWith(comparisonId, StringComparison.Ordinal));
+                CaptureMatrix(window, main, "advanced-saved-three-overlaid");
+            }
+        }
     }
 
     [AvaloniaFact]

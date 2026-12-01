@@ -21,23 +21,27 @@
                        MenuItemsSource="{Binding NavigationItems}"
                        SelectedItem="{Binding SelectedItem, Mode=TwoWay}">
     <shell:OperatorNavigationView.Styles>
-      <Style Selector="shell|OperatorNavigationView:closedcompact /template/ ScrollViewer#MenuItemsScrollViewer[HorizontalScrollBarVisibility=Disabled] /template/ ScrollContentPresenter#PART_ContentPresenter">
-        <Setter Property="Margin" Value="4,0"/>
+      <!-- Use the shell's FANavigationView style key and the same inset as the toggle. -->
+      <Style Selector="ui|FANavigationView:closedcompact /template/ SplitView Grid#PaneContentGrid">
+        <Setter Property="Margin" Value="0,3"/>
       </Style>
-      <Style Selector="shell|OperatorNavigationView:listsizecompact /template/ ContentControl#FooterContentBorder">
-        <Setter Property="HorizontalAlignment" Value="Stretch"/>
-      </Style>
-      <Style Selector="shell|OperatorNavigationView:closedcompact uip|FANavigationViewItemPresenter /template/ Grid#ContentGrid">
+      <Style Selector="ui|FANavigationView:closedcompact /template/ ScrollViewer#MenuItemsScrollViewer /template/ ScrollContentPresenter#PART_ContentPresenter">
         <Setter Property="Margin" Value="0"/>
       </Style>
-      <Style Selector="shell|OperatorNavigationView:closedcompact uip|FANavigationViewItemPresenter /template/ Border#IconColumn">
+      <Style Selector="ui|FANavigationView:listsizecompact /template/ ContentControl#FooterContentBorder">
+        <Setter Property="HorizontalAlignment" Value="Stretch"/>
+      </Style>
+      <Style Selector="ui|FANavigationView:closedcompact uip|FANavigationViewItemPresenter /template/ Grid#ContentGrid">
+        <Setter Property="Margin" Value="0"/>
+      </Style>
+      <Style Selector="ui|FANavigationView:closedcompact uip|FANavigationViewItemPresenter /template/ Border#IconColumn">
         <Setter Property="Width" Value="NaN"/>
         <Setter Property="Grid.ColumnSpan" Value="4"/>
       </Style>
-      <Style Selector="shell|OperatorNavigationView:closedcompact uip|FANavigationViewItemPresenter /template/ Viewbox#IconBox">
+      <Style Selector="ui|FANavigationView:closedcompact uip|FANavigationViewItemPresenter /template/ Viewbox#IconBox">
         <Setter Property="Margin" Value="0"/>
       </Style>
-      <Style Selector="shell|OperatorNavigationView:closedcompact uip|FANavigationViewItemPresenter /template/ ContentPresenter#ContentPresenter">
+      <Style Selector="ui|FANavigationView:closedcompact uip|FANavigationViewItemPresenter /template/ ContentPresenter#ContentPresenter">
         <Setter Property="IsVisible" Value="False"/>
       </Style>
     </shell:OperatorNavigationView.Styles>

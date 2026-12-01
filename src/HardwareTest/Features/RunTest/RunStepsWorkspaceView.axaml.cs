@@ -88,7 +88,11 @@ public partial class RunStepsWorkspaceView : UserControl
         _subscribed?.StepTree.OpenScope(group);
         Dispatcher.UIThread.Post(() =>
         {
-            if (StepList.SelectedItem is not { } selected) return;
+            if (StepList.SelectedItem is not { } selected)
+            {
+                _ = StepList.Focus(NavigationMethod.Directional);
+                return;
+            }
             StepList.ScrollIntoView(selected);
             if (StepList.ContainerFromItem(selected)?.Focus(NavigationMethod.Directional) != true)
             {

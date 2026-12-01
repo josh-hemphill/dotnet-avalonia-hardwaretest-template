@@ -4,25 +4,30 @@
              xmlns:widgets="using:HardwareTest.Widgets.MeasurementPlot"
              xmlns:widgetsPres="using:HardwareTest.Widgets.Presentation"
              xmlns:shell="using:HardwareTest.Features.Shell"
+             xmlns:pres="using:HardwareTest.Features.Presentation"
              x:Class="HardwareTest.Features.RunTest.RunChartWorkspaceView"
              x:DataType="vm:RunTestViewModel">
   <Grid RowDefinitions="Auto,*,Auto" RowSpacing="8" AutomationProperties.Name="Live chart workspace">
-    <Grid x:Name="ChartControls" ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="10" RowSpacing="4">
-      <TextBlock x:Name="ChartMetricLabel" Text="Trace" VerticalAlignment="Center"/>
-      <ComboBox Grid.Column="1" Grid.ColumnSpan="2" ItemsSource="{Binding Live.AvailableSeries}" SelectedItem="{Binding Live.SelectedSeries, Mode=TwoWay}"
+    <Grid x:Name="ChartControls" ColumnDefinitions="Auto,*,Auto,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="10" RowSpacing="4">
+      <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+        <TextBlock Text="━" Foreground="#2D7FD6"/>
+        <TextBlock x:Name="ChartMetricLabel" Text="Trace" ToolTip.Tip="Primary trace, blue solid line"/>
+      </StackPanel>
+      <ComboBox Grid.Column="1" ItemsSource="{Binding Live.AvailableSeries}" SelectedItem="{Binding Live.SelectedSeries, Mode=TwoWay}"
                   HorizontalAlignment="Stretch" MinWidth="0" MinHeight="40" MaxDropDownHeight="240"
-                  ToolTip.Tip="{Binding Live.SelectedSeries.Key.StepPath}"
+                  ToolTip.Tip="{Binding Live.SelectedSeries.DisplayName}"
                   AutomationProperties.Name="Metric" AutomationProperties.LabeledBy="{Binding #ChartMetricLabel}"
-                  AutomationProperties.HelpText="{Binding Live.SelectedSeries.Key.StepPath}">
+                  AutomationProperties.HelpText="{Binding Live.SelectedSeries.DisplayName}">
           <ComboBox.ItemTemplate><DataTemplate x:DataType="vm:LiveSeriesItemViewModel">
             <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Key.StepPath}"/>
           </DataTemplate></ComboBox.ItemTemplate>
       </ComboBox>
-      <Button Grid.Row="1" Content="Back to steps" Command="{Binding Workspace.OpenStepsCommand}" Classes="operator"
-              VerticalAlignment="Center" AutomationProperties.Name="Back to steps"/>
-      <CheckBox Grid.Row="1" Grid.Column="1" Content="Compare traces" IsChecked="{Binding Live.CompareMetrics, Mode=TwoWay}"
-                IsVisible="{Binding Live.CanCompareMetrics}"/>
-      <Button x:Name="ChartOptionsButton" Grid.Row="1" Grid.Column="2" Content="Chart options" Classes="operator" VerticalAlignment="Center" AutomationProperties.Name="Chart options">
+      <CheckBox Grid.Column="2" Content="Side by side" IsChecked="{Binding Live.CompareMetrics, Mode=TwoWay}"
+                IsVisible="{Binding Live.CanCompareMetrics}" ToolTip.Tip="Show two traces side by side."/>
+      <Border Grid.Row="1" Grid.ColumnSpan="4" IsVisible="{Binding !Live.ShowComparisonCharts}">
+        <pres:WaveformOverlayView DataContext="{Binding Live.Overlay}"/>
+      </Border>
+      <Button x:Name="ChartOptionsButton" Grid.Column="3" Content="Chart options" Classes="operator" VerticalAlignment="Center" AutomationProperties.Name="Chart options">
         <Button.Flyout><Flyout><ScrollViewer Width="280" MaxHeight="360" HorizontalScrollBarVisibility="Disabled">
           <StackPanel Spacing="10">
             <TextBlock x:Name="ChartWindowLabel" Text="Sample window" FontWeight="SemiBold"/>
@@ -38,7 +43,7 @@
           </StackPanel>
         </ScrollViewer></Flyout></Button.Flyout>
       </Button>
-      <Grid Grid.Row="2" Grid.ColumnSpan="3" ColumnDefinitions="Auto,*" ColumnSpacing="10" IsVisible="{Binding Live.ShowComparisonCharts}">
+      <Grid Grid.Row="1" Grid.ColumnSpan="4" ColumnDefinitions="Auto,*" ColumnSpacing="10" IsVisible="{Binding Live.ShowComparisonCharts}">
         <TextBlock Text="Compare with" VerticalAlignment="Center"/>
         <ComboBox Grid.Column="1" ItemsSource="{Binding Live.AvailableSeries}"
                   SelectedItem="{Binding Live.ComparisonSeries, Mode=TwoWay}" MinWidth="0" MaxDropDownHeight="240"
@@ -88,7 +93,7 @@
                  IsVisible="{Binding Live.ChartElapsedText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
       <TextBlock Text="{Binding Live.ChartEventLabel}" MaxWidth="240" TextWrapping="Wrap" Margin="0,0,16,4"
                  IsVisible="{Binding Live.ChartEventLabel, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
-      <TextBlock Text="{Binding Live.ChartBandText}" MaxWidth="240" TextWrapping="Wrap" Margin="0,0,16,4"/>
+      <TextBlock Text="{Binding Live.ChartBandText}" MaxWidth="300" TextWrapping="Wrap" Margin="0,0,16,4"/>
       <TextBlock Text="{Binding Live.ChartAgeText}" Margin="0,0,16,4" FontSize="{x:Static shell:OperatorTouchDensity.OperationalFontSize}"/>
       <TextBlock Text="Tap the chart for a readout." ToolTip.Tip="{x:Static vm:LivePresentationViewModel.CursorHint}" FontSize="{x:Static shell:OperatorTouchDensity.OperationalFontSize}" Margin="0,0,16,4" IsVisible="{Binding !Live.HasCursor}"/>
     </WrapPanel>

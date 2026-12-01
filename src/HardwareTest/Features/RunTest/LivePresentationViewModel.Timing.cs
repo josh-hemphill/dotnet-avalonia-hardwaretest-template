@@ -54,11 +54,12 @@ public partial class LivePresentationViewModel
     private void RefreshTimingChrome(LiveSeriesSnapshot snapshot)
     {
         var elapsedMs = snapshot.Length > 0 ? snapshot.Xs[snapshot.Length - 1] * 1000.0 : (double?)null;
-        ChartElapsedText = SeriesTimingChrome.FormatElapsed(elapsedMs);
+        ChartElapsedText = snapshot.UsesTimeAxis ? SeriesTimingChrome.FormatElapsed(elapsedMs)
+            : snapshot.Length > 0 ? FormattableString.Invariant($"Sample {snapshot.Xs[snapshot.Length - 1]:G}") : string.Empty;
         ChartEventLabel = !snapshot.Key.IsCapture && elapsedMs is { } ms
             ? SeriesTimingChrome.FormatEventLabel(SeriesTimingChrome.LatestEventAt(Events, ms))
             : string.Empty;
-        PlotOutOfBandSpans = SeriesTimingChrome.OutOfBandSpans(
+        PlotOutOfBandSpans = snapshot.Key.IsCapture ? [] : SeriesTimingChrome.OutOfBandSpans(
             snapshot.Xs,
             snapshot.Ys,
             snapshot.Length,

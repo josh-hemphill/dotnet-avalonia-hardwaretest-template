@@ -257,19 +257,23 @@
           <Grid x:Name="SavedWaveforms" IsVisible="False" RowDefinitions="Auto,*" RowSpacing="8" Margin="0,0,4,0">
             <StackPanel Spacing="4">
               <TextBlock IsVisible="{Binding !HasWaveforms}" Text="No waveforms were recorded for this run." TextWrapping="Wrap"/>
-              <ComboBox ItemsSource="{Binding WaveformTiles}" SelectedItem="{Binding SelectedWaveform, Mode=TwoWay}" MinWidth="0"
-                        HorizontalAlignment="Stretch" MaxDropDownHeight="250"
-                        IsVisible="{Binding HasWaveforms}" AutomationProperties.Name="Saved waveform trace">
-                <ComboBox.ItemTemplate>
-                  <DataTemplate x:DataType="pres:PresentationTileViewModel">
-                    <TextBlock Text="{Binding ChartLabel}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding ChartLabel}"/>
-                  </DataTemplate>
-                </ComboBox.ItemTemplate>
-              </ComboBox>
-              <TextBlock Text="{Binding SelectedWaveform.ChartStepLabel}" TextTrimming="CharacterEllipsis"
-                         ToolTip.Tip="{Binding SelectedWaveform.StepPath}" IsVisible="{Binding HasWaveforms}" Opacity="0.75"/>
+              <Grid ColumnDefinitions="Auto,*" ColumnSpacing="6" IsVisible="{Binding HasWaveforms}">
+                <TextBlock Text="━" Foreground="#2D7FD6" VerticalAlignment="Center" ToolTip.Tip="Primary trace, blue solid line"/>
+                <ComboBox Grid.Column="1" ItemsSource="{Binding WaveformTiles}" SelectedItem="{Binding SelectedWaveform, Mode=TwoWay}" MinWidth="0"
+                          HorizontalAlignment="Stretch" MaxDropDownHeight="250" AutomationProperties.Name="Saved waveform trace"
+                          ToolTip.Tip="{Binding SelectedWaveform.ChartSourceLabel}"
+                          AutomationProperties.HelpText="{Binding SelectedWaveform.ChartSourceLabel}">
+                  <ComboBox.ItemTemplate>
+                    <DataTemplate x:DataType="pres:PresentationTileViewModel">
+                      <TextBlock Text="{Binding ChartSourceLabel}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding ChartSourceLabel}"/>
+                    </DataTemplate>
+                  </ComboBox.ItemTemplate>
+                </ComboBox>
+              </Grid>
+              <pres:WaveformOverlayView DataContext="{Binding WaveformOverlay}"/>
             </StackPanel>
-            <vm:ResultsChartHost Grid.Row="1" DataContext="{Binding SelectedWaveform}"/>
+            <vm:ResultsChartHost Grid.Row="1" DataContext="{Binding SelectedWaveform}"
+                                 Overlay="{Binding #Root.((vm:ResultsViewModel)DataContext).WaveformOverlay}"/>
           </Grid>
           <ScrollViewer x:Name="SavedReports" IsVisible="False" Padding="0,0,4,0">
             <StackPanel Spacing="10">

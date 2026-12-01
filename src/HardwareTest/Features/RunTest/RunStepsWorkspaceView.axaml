@@ -66,11 +66,15 @@
             </DataTemplate>
           </ItemsControl.ItemTemplate>
         </ItemsControl>
-        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6" AutomationProperties.HeadingLevel="2">
+        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6" AutomationProperties.HeadingLevel="2">
           <TextBlock Text="{Binding StepTree.CurrentScopeName}" FontSize="18" FontWeight="SemiBold"
-                     TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding StepTree.CurrentScopeName}"
+                     TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding StepTree.CurrentScopeName}" VerticalAlignment="Center"
                      AutomationProperties.Name="{Binding StepTree.CurrentScopeName, StringFormat='Current test group: {0}'}"/>
-          <TextBlock Grid.Column="1" Text="{Binding StepTree.BreadcrumbDetailText}" Opacity="0.8" VerticalAlignment="Center"/>
+          <Button Grid.Column="1" Content="{Binding StepTree.CurrentGroupSelectionLabel}"
+                        Command="{Binding StepTree.SelectCurrentGroupCommand}" IsVisible="{Binding StepTree.ShowGroupSelector}"
+                        AutomationProperties.Name="Select current group"
+                        ToolTip.Tip="Select this group for Run Selected."/>
+          <TextBlock Grid.Column="2" Text="{Binding StepTree.BreadcrumbDetailText}" Opacity="0.8" VerticalAlignment="Center"/>
         </Grid>
       </StackPanel>
     </Border>
