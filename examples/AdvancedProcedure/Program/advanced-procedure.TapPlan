@@ -22,6 +22,7 @@
               <Purpose></Purpose>
               <SetupNotes></SetupNotes>
               <PrerequisiteIds></PrerequisiteIds>
+              <ContinueAfterMeasurementFailure>false</ContinueAfterMeasurementFailure>
               <Name Metadata="Step Name">Low-Power and Data Rails</Name>
               <ChildTestSteps>
                 <TestStep type="emb:HardwareTest.Examples.AdvancedProcedure.RailBringUpStep" Id="048da638-3e27-59cf-1570-aedfce1eea45">
@@ -62,6 +63,7 @@
               <Purpose></Purpose>
               <SetupNotes></SetupNotes>
               <PrerequisiteIds></PrerequisiteIds>
+              <ContinueAfterMeasurementFailure>false</ContinueAfterMeasurementFailure>
               <Name Metadata="Step Name">Analog Supply</Name>
               <ChildTestSteps>
                 <TestStep type="emb:HardwareTest.Examples.AdvancedProcedure.RailBringUpStep" Id="50bf1006-695b-8c45-8f9c-a81abf7c1379">
@@ -86,6 +88,7 @@
               <Purpose></Purpose>
               <SetupNotes></SetupNotes>
               <PrerequisiteIds></PrerequisiteIds>
+              <ContinueAfterMeasurementFailure>false</ContinueAfterMeasurementFailure>
               <Name Metadata="Step Name">Harness Integrity</Name>
               <ChildTestSteps>
                 <TestStep type="emb:HardwareTest.Examples.AdvancedProcedure.FixtureChangeStep" Id="d2a08242-6731-14bf-17eb-ba873abad0fb">
@@ -167,6 +170,7 @@
               <Purpose></Purpose>
               <SetupNotes></SetupNotes>
               <PrerequisiteIds></PrerequisiteIds>
+              <ContinueAfterMeasurementFailure>false</ContinueAfterMeasurementFailure>
               <Name Metadata="Step Name">DUT Connection</Name>
               <ChildTestSteps>
                 <TestStep type="emb:HardwareTest.Examples.AdvancedProcedure.FixtureChangeStep" Id="535b38f5-d008-40d8-d4d6-f06e41c91016">
@@ -226,6 +230,7 @@
               <Purpose></Purpose>
               <SetupNotes></SetupNotes>
               <PrerequisiteIds></PrerequisiteIds>
+              <ContinueAfterMeasurementFailure>false</ContinueAfterMeasurementFailure>
               <Name Metadata="Step Name">Idle Digital Signals</Name>
               <ChildTestSteps>
                 <TestStep type="emb:HardwareTest.Examples.AdvancedProcedure.DutSignalsStep" Id="81b35764-3c67-0b00-e36b-fb1ccab32a75">
@@ -258,12 +263,14 @@
               <Purpose></Purpose>
               <SetupNotes></SetupNotes>
               <PrerequisiteIds></PrerequisiteIds>
+              <ContinueAfterMeasurementFailure>false</ContinueAfterMeasurementFailure>
               <Name Metadata="Step Name">Differential Spectrum</Name>
               <ChildTestSteps>
                 <TestStep type="HardwareTest.Examples.AdvancedProcedure.FixtureSuiteStep" Id="6dddecae-2bf4-bb83-7c30-0b583f099250">
                   <Purpose></Purpose>
                   <SetupNotes></SetupNotes>
                   <PrerequisiteIds></PrerequisiteIds>
+                  <ContinueAfterMeasurementFailure>true</ContinueAfterMeasurementFailure>
                   <Name Metadata="Step Name">Waveform and curve results</Name>
                   <ChildTestSteps>
                     <TestStep type="emb:HardwareTest.Examples.AdvancedProcedure.DifferentialProfileStep" Id="de957671-1595-f7f0-0bc2-bee258f0bba2">
@@ -310,6 +317,7 @@
               <Purpose></Purpose>
               <SetupNotes></SetupNotes>
               <PrerequisiteIds></PrerequisiteIds>
+              <ContinueAfterMeasurementFailure>false</ContinueAfterMeasurementFailure>
               <Name Metadata="Step Name">Load Clamp</Name>
               <ChildTestSteps>
                 <TestStep type="emb:HardwareTest.Examples.AdvancedProcedure.ClampAndSensorStep" Id="44fb9216-bf10-7ac4-7ee3-a219d99245c0">
@@ -342,6 +350,7 @@
               <Purpose></Purpose>
               <SetupNotes></SetupNotes>
               <PrerequisiteIds></PrerequisiteIds>
+              <ContinueAfterMeasurementFailure>false</ContinueAfterMeasurementFailure>
               <Name Metadata="Step Name">Reciprocal Paths</Name>
               <ChildTestSteps>
                 <TestStep type="emb:HardwareTest.Examples.AdvancedProcedure.ReciprocalAcStep" Id="db779cc5-f813-883d-aa30-4ee37b35fe8c">
@@ -374,6 +383,7 @@
               <Purpose></Purpose>
               <SetupNotes></SetupNotes>
               <PrerequisiteIds></PrerequisiteIds>
+              <ContinueAfterMeasurementFailure>false</ContinueAfterMeasurementFailure>
               <Name Metadata="Step Name">Trigger Counts</Name>
               <ChildTestSteps>
                 <TestStep type="emb:HardwareTest.Examples.AdvancedProcedure.CounterTriggerStep" Id="d4f86294-dbc5-415f-ed3d-55a82a367ca5">
@@ -398,6 +408,7 @@
               <Purpose></Purpose>
               <SetupNotes></SetupNotes>
               <PrerequisiteIds></PrerequisiteIds>
+              <ContinueAfterMeasurementFailure>false</ContinueAfterMeasurementFailure>
               <Name Metadata="Step Name">Pulse Decoder</Name>
               <ChildTestSteps>
                 <TestStep type="emb:HardwareTest.Examples.AdvancedProcedure.DecodePulseWidthStep" Id="2c5c48d8-37ee-5ba4-5a79-7efff141a0a4">
@@ -494,6 +505,7 @@
               <Purpose></Purpose>
               <SetupNotes></SetupNotes>
               <PrerequisiteIds></PrerequisiteIds>
+              <ContinueAfterMeasurementFailure>false</ContinueAfterMeasurementFailure>
               <Name Metadata="Step Name">Return Fixture to Idle</Name>
               <ChildTestSteps>
                 <TestStep type="HardwareTest.Examples.AdvancedProcedure.FixtureShutdownStep" Id="dc94aee0-64a7-74c1-b75d-93249a7690a7">

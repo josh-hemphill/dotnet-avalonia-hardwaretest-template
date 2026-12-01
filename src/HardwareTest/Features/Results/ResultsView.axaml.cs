@@ -162,6 +162,7 @@ public partial class ResultsView : UserControl
         {
             var wide = ResultSections.SelectedIndex != 1 && Bounds.Width >= (FontSize > 16 ? 1100 : 860);
             var detail = _observed?.ShowDetail == true;
+            RunActions.IsVisible = !detail || ResultSections.SelectedIndex != 1;
             ResultsLayout.ColumnDefinitions[1].Width = wide && detail ? new GridLength(440) : new GridLength(0);
             Grid.SetColumn(ResultsDetailPane, wide ? 1 : 0);
             ResultsListPane.IsVisible = wide || !detail;

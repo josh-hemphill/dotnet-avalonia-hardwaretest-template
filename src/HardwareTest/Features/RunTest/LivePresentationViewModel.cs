@@ -124,17 +124,7 @@ public partial class LivePresentationViewModel : ReactiveObject
         string? fallbackStepPath,
         HierarchyStepViewModel? selectedStep)
     {
-        var plotted = false;
-        if (PresentationRoleMap.IsTimeseriesPlotSample(sample) && double.IsFinite(sample.Value))
-        {
-            var path = sampleStepPath ?? fallbackStepPath ?? string.Empty;
-            var capture = sample.SampleIndex.HasValue;
-            var key = new LiveSeriesKey(path, sample.EffectiveMetricKey, capture, capture ? sample.StepRunId : null);
-            var buffer = GetOrCreateSeries(key);
-            var elapsed = sample.ElapsedMs is { } ms && double.IsFinite(ms) ? ms : (double?)null;
-            buffer.Append(sample.Value, sample.Timestamp, sample.LimitLow, sample.LimitHigh, sample.Unit, elapsed);
-            plotted = true;
-        }
+        var plotted = AppendPlotSample(sample, sampleStepPath ?? fallbackStepPath);
 
         if (PresentationRoleMap.IsRunGaugeSample(sample))
         {
@@ -144,6 +134,34 @@ public partial class LivePresentationViewModel : ReactiveObject
 
         RefreshChrome(selectedStep);
         return plotted;
+    }
+
+    public bool ApplyCaptureSamples(
+        IReadOnlyList<MeasurementSampleEvent> samples, HierarchyStepViewModel? selectedStep)
+    {
+        var plotted = false;
+        foreach (var sample in samples)
+        {
+            plotted |= AppendPlotSample(sample, sample.StepPath);
+        }
+
+        if (plotted) RefreshChrome(selectedStep);
+        return plotted;
+    }
+
+    private bool AppendPlotSample(MeasurementSampleEvent sample, string? stepPath)
+    {
+        if (!PresentationRoleMap.IsTimeseriesPlotSample(sample) || !double.IsFinite(sample.Value))
+        {
+            return false;
+        }
+
+        var capture = sample.SampleIndex.HasValue;
+        var key = new LiveSeriesKey(stepPath ?? string.Empty, sample.EffectiveMetricKey, capture, capture ? sample.StepRunId : null);
+        var buffer = GetOrCreateSeries(key);
+        var elapsed = sample.ElapsedMs is { } ms && double.IsFinite(ms) ? ms : (double?)null;
+        buffer.Append(sample.Value, sample.Timestamp, sample.LimitLow, sample.LimitHigh, sample.Unit, elapsed);
+        return true;
     }
 
     public void RefreshPlotVisibility(HierarchyStepViewModel? selectedStep)
@@ -316,10 +334,12 @@ public partial class LivePresentationViewModel : ReactiveObject
     private void RefreshSeriesList()
     {
         var desired = new List<LiveSeriesKey>();
+        var groupPrefix = _lastSelectedStep is { Children.Count: > 0 } group ? group.Path + "/" : null;
         foreach (var key in _seriesOrder)
         {
             if (_lastSelectedStep is { } selected
-                && !string.Equals(selected.Path, key.StepPath, StringComparison.OrdinalIgnoreCase))
+                && !string.Equals(selected.Path, key.StepPath, StringComparison.OrdinalIgnoreCase)
+                && !(key.IsCapture && groupPrefix is not null && key.StepPath.StartsWith(groupPrefix, StringComparison.OrdinalIgnoreCase)))
             {
                 continue;
             }

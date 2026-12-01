@@ -181,7 +181,7 @@ public sealed record LiveSeriesSnapshot(
 public sealed partial class LiveSeriesItemViewModel(LiveSeriesKey key, string? unit, bool isOutOfBand) : ReactiveObject
 {
     public LiveSeriesKey Key { get; } = key;
-    public string DisplayName { get; } = key.DisplayName + (string.IsNullOrWhiteSpace(unit) ? "" : $" ({unit})")
+    public string DisplayName { get; } = (key.IsCapture ? key.MetricKey : key.DisplayName) + (string.IsNullOrWhiteSpace(unit) ? "" : $" ({unit})")
         + (key.CaptureRunId is { } id ? $" · {HardwareTest.Core.Text.ShortId.Display(id.ToString("D"))}" : "");
     public string Unit { get; } = unit ?? string.Empty;
     public bool IsOutOfBand { get; } = isOutOfBand;

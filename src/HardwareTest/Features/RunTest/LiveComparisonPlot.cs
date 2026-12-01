@@ -9,7 +9,7 @@ public sealed class LiveComparisonPlot : ContentControl
     public static readonly StyledProperty<LiveSeriesSnapshot?> SnapshotProperty =
         AvaloniaProperty.Register<LiveComparisonPlot, LiveSeriesSnapshot?>(nameof(Snapshot));
 
-    private readonly MeasurementPlotView _plot = new() { MinHeight = 190, IsHitTestVisible = false };
+    private readonly MeasurementPlotView _plot = new() { IsHitTestVisible = false };
 
     public LiveComparisonPlot() => Content = _plot;
 

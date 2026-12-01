@@ -17,6 +17,7 @@ public sealed class ResultsChartHost : UserControl
 
     private readonly MeasurementPlotView _plot = new() { MinHeight = 96, IsHitTestVisible = false };
     private readonly CheckBox _interaction = new() { Content = "Interact with chart" };
+    private readonly TextBlock _rangeReadout = new() { VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center };
     private readonly TextBlock _cursorReadout = new()
     {
         Opacity = 0.85,
@@ -39,6 +40,7 @@ public sealed class ResultsChartHost : UserControl
             SyncReadout();
         };
         var readout = new WrapPanel { ItemSpacing = 12 };
+        readout.Children.Add(_rangeReadout);
         readout.Children.Add(_interaction);
         readout.Children.Add(_cursorReadout);
         DockPanel.SetDock(readout, Dock.Bottom);
@@ -115,6 +117,7 @@ public sealed class ResultsChartHost : UserControl
         void Apply()
         {
             var unit = string.IsNullOrWhiteSpace(tile.Unit) ? "Value" : tile.Unit;
+            _rangeReadout.Text = tile.ChartRangeText;
             _plot.SetLabels(string.Empty, unit, tile.MetricKey);
             _plot.SetLimits(tile.LimitLow, tile.LimitHigh);
             var paused = _plot.CursorX is not null;

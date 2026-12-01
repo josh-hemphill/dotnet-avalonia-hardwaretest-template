@@ -15,7 +15,7 @@
   <Grid KeyDown="OnResultsKeyDown">
   <Grid x:Name="ResultsLayout" RowDefinitions="Auto,*,Auto" ColumnDefinitions="*,0" ColumnSpacing="12" RowSpacing="10">
     <StackPanel Grid.ColumnSpan="2" Spacing="6">
-      <WrapPanel>
+      <WrapPanel x:Name="RunActions">
       <Button Content="Refresh" Command="{Binding RefreshCommand}"
               Classes="operator"
               Margin="0,0,8,4"
@@ -266,7 +266,7 @@
                   </DataTemplate>
                 </ComboBox.ItemTemplate>
               </ComboBox>
-              <TextBlock Text="{Binding SelectedWaveform.StepPath}" TextTrimming="CharacterEllipsis"
+              <TextBlock Text="{Binding SelectedWaveform.ChartStepLabel}" TextTrimming="CharacterEllipsis"
                          ToolTip.Tip="{Binding SelectedWaveform.StepPath}" IsVisible="{Binding HasWaveforms}" Opacity="0.75"/>
             </StackPanel>
             <vm:ResultsChartHost Grid.Row="1" DataContext="{Binding SelectedWaveform}"/>

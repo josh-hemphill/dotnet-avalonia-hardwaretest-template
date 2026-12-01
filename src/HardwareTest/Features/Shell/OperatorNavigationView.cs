@@ -52,7 +52,7 @@ public sealed class OperatorNavigationView : FANavigationView
 
     private void UpdatePaneIcon()
     {
-        _paneIcon?.Data = IsPaneOpen ? CollapsePaneIcon : ExpandPaneIcon;
+        _ = _paneIcon?.Data = IsPaneOpen ? CollapsePaneIcon : ExpandPaneIcon;
         if (_toggle is null) return;
         var action = IsPaneOpen ? "Collapse navigation" : "Expand navigation";
         ToolTip.SetTip(_toggle, action);

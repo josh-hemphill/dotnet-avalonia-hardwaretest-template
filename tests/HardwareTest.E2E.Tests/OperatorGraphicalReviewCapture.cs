@@ -52,11 +52,25 @@ public sealed class OperatorGraphicalReviewCapture
         run.SessionPanel.OperatorInput = "Fixture reviewer";
         await run.SessionPanel.ConfirmSessionCommand.ExecuteAsync();
         run.StepTree.SelectedStep = null;
-        foreach (var sample in captured)
+        var waveforms = saved.Samples.Where(sample => sample.SampleIndex.HasValue)
+            .Select(sample => MeasurementSampleEvent.FromStored(sample)).ToArray();
+        foreach (var sample in saved.Samples.Where(sample => !sample.SampleIndex.HasValue))
         {
-            _ = run.Live.ApplySample(MeasurementSampleEvent.FromStored(sample), sample.StepPath, null, null);
+            run.IngestProgress(new OpenTapProgress
+            {
+                Message = "Measurement",
+                Sample = MeasurementSampleEvent.FromStored(sample),
+                StepPath = sample.StepPath,
+            });
         }
+        foreach (var batch in waveforms.Chunk(128))
+        {
+            run.IngestProgress(new OpenTapProgress { Message = "Waveform captured", CaptureSamples = batch });
+        }
+        await E2EHarness.WaitUntilAsync(() => run.Live.AvailableSeries.Count(series => series.Key.IsCapture) > 50);
+        Assert.True(run.Live.AvailableSeries.Count(series => series.Key.IsCapture) > 50);
         var primary = Assert.Single(run.Live.AvailableSeries, series => series.Key.MetricKey == trace);
+        var complementary = Assert.Single(run.Live.AvailableSeries, series => series.Key.MetricKey == second);
         run.Live.SelectedSeries = primary;
         run.Workspace.OpenChart();
         Assert.True(run.Workspace.ShowChart);
@@ -67,6 +81,19 @@ public sealed class OperatorGraphicalReviewCapture
         var livePlot = Assert.Single(window.GetVisualDescendants().OfType<MeasurementPlotView>(),
             plot => plot.Name == "Plot");
         Assert.Equal(samples.Length, livePlot.LastRenderedPointCount);
+        var tracePicker = Named<ComboBox>(window, "Metric");
+        tracePicker.SelectedItem = complementary;
+        Assert.Same(complementary, run.Live.SelectedSeries);
+        CaptureMatrix(window, main, "advanced-run-complementary-waveform");
+        var compare = Assert.Single(window.GetVisualDescendants().OfType<CheckBox>(),
+            checkbox => Equals(checkbox.Content, "Compare traces") && checkbox.IsEffectivelyVisible);
+        OperatorWorkflowUiTests.Click(compare);
+        Dispatcher.UIThread.RunJobs();
+        var comparisonPicker = Named<ComboBox>(window, "Comparison trace");
+        comparisonPicker.SelectedItem = primary;
+        Assert.Same(primary, run.Live.ComparisonSeries);
+        Assert.Equal(samples.Length, primary.Comparison?.Length);
+        CaptureMatrix(window, main, "advanced-run-comparison");
 
         main.NavigateToPageId("Results");
         await main.Results.OpenRunByIdAsync(saved.RunId);
@@ -86,6 +113,7 @@ public sealed class OperatorGraphicalReviewCapture
         Assert.Equal(samples.Length, savedTrace.YsLength);
         Assert.Equal(samples[0].ElapsedMs!.Value / 1000.0, savedTrace.Xs[0], 9);
         Assert.Equal(samples[^1].Value, savedTrace.Ys[^1]);
+        Assert.Contains("Min -1.41419 V · Max 1.41419 V", savedTrace.ChartRangeText, StringComparison.Ordinal);
         CaptureMatrix(window, main, "advanced-saved-waveform");
     }
 

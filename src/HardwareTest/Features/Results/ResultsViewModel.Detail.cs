@@ -356,7 +356,7 @@ public partial class ResultsViewModel
         LoadReportItems(OpenedRun);
         LoadAttestation(OpenedRun);
 
-        Status = $"Opened run {ShortId.Display(OpenedRun.RunId)} · {OpenedRun.Steps.Count} steps · {OpenedRun.Samples.Count} samples";
+        Status = $"Opened run {ShortId.Display(OpenedRun.RunId)} ({OpenedRun.Result}) · {OpenedRun.Steps.Count} steps · {OpenedRun.Samples.Count} samples";
 
         // Detail pane only — default PDF is opened via double-click / OpenDefaultReportCommand.
     }

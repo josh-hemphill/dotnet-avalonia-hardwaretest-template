@@ -52,7 +52,8 @@ internal static partial class ProcedureVerification
         Console.WriteLine("Cancelled at the prompt and after Crossed started. Both runs reset with no configuration completion.");
 
         var choices = new[] { "invalid", "Crossed", "Crossed", "Terminated", "Loopback" };
-        var full = await RespondAsync(worker, choices, cancelAtConfiguration: false, timeout.Token);
+        var liveCapture = new List<MeasurementSampleEvent>();
+        var full = await RespondAsync(worker, choices, cancelAtConfiguration: false, timeout.Token, liveCapture: liveCapture);
         Check(full.Result == RunResult.Passed, $"Full procedure returned {full.Result}. {full.ErrorMessage}\n"
             + string.Join("\n", full.Samples.Where(sample => sample.RowVerdict == "Fail").Select(sample => sample.ToDisplayLine())));
         var events = full.Events.Where(mark => mark.Name == "fixture.configuration").Select(mark => mark.Label).ToArray();
@@ -71,6 +72,13 @@ internal static partial class ProcedureVerification
         var score = rows.Single(row => row.MetricKey == "diff-response.curveScore");
         Check(score.LimitLow == 93 && score.LimitHigh == 99.9, "Score bounds were not preserved.");
         var captured = full.Samples.Where(sample => sample.StepRunId == score.StepRunId && sample.SampleIndex.HasValue).ToArray();
+        var published = full.Samples.Where(sample => sample.SampleIndex.HasValue)
+            .Select(sample => (sample.StepRunId, sample.EffectiveMetricKey, sample.SampleIndex, sample.ElapsedMs, sample.Value));
+        Check(liveCapture.Select(sample => (sample.StepRunId, sample.EffectiveMetricKey, sample.SampleIndex, sample.ElapsedMs, sample.Value))
+            .SequenceEqual(published), "Live worker progress discarded or reordered capture points.");
+        Check(full.Steps.Count(step => step.Passed
+            && step.StepPath.Contains("/Waveform and curve results/", StringComparison.Ordinal)) == 2,
+            "The nested result group did not produce both expected successful results.");
         Check(captured.Select(sample => sample.MetricKey).Distinct().Count() >= 20, "Shared execution lost capture dimensions.");
         Check(captured.GroupBy(sample => sample.MetricKey).All(trace =>
             trace.OrderBy(sample => sample.SampleIndex).First().Timestamp < trace.OrderBy(sample => sample.SampleIndex).Last().Timestamp),
@@ -251,7 +259,7 @@ internal static partial class ProcedureVerification
 
     private static async Task<OpenTapRunSummary> RespondAsync(
         OpenTapWorkerClient worker, IEnumerable<string> choices, bool cancelAtConfiguration, CancellationToken cancellationToken,
-        bool abortAfterConfigurationStarts = false)
+        bool abortAfterConfigurationStarts = false, List<MeasurementSampleEvent>? liveCapture = null)
     {
         using var inputs = choices.GetEnumerator();
         var requests = new HashSet<string>(StringComparer.Ordinal);
@@ -260,6 +268,8 @@ internal static partial class ProcedureVerification
         {
             if (abortAfterConfigurationStarts && progress.Event?.Name == "fixture.configuration.started")
                 _ = Interlocked.Exchange(ref configured, 1);
+            if (progress.CaptureSamples is { } captured)
+                liveCapture?.AddRange(captured);
         }), cancellationToken);
         while (!run.IsCompleted)
         {

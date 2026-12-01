@@ -42,6 +42,7 @@ public sealed class OpenTapProgress
     public OperatorInteractionRequest? InteractionRequest { get; init; }
     public RunResult? Result { get; init; }
     public MeasurementSampleEvent? Sample { get; init; }
+    public MeasurementSampleEvent[]? CaptureSamples { get; init; }
     public MeasurementEventMark? Event { get; init; }
     /// 1-based iteration index for innermost active Repeat/Sweep loop.
     public int? IterationIndex { get; init; }

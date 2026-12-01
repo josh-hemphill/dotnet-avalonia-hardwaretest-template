@@ -794,6 +794,28 @@ public sealed class RunBoardChildViewModelTests
     }
 
     [Fact]
+    public void Selecting_a_group_exposes_its_descendant_captures()
+    {
+        var live = new LivePresentationViewModel();
+        var group = new HierarchyStepViewModel(new OpenTapStepNode
+        {
+            Id = "group",
+            Name = "Group",
+            Path = "Fixture/Group",
+            Children = [new() { Id = "scope", Name = "Scope", Path = "Fixture/Group/Scope" }],
+        });
+        var waveform = new MeasurementSampleEvent("VDC", 0, 1.23, DateTimeOffset.UtcNow) { SampleIndex = 0 };
+        _ = live.ApplySample(waveform, "Fixture/Group/Scope", null, group);
+        _ = live.ApplySample(waveform, "Fixture/Group Other/Scope", null, group);
+        _ = live.ApplySample(waveform with { SampleIndex = null }, "Fixture/Group/Scope", null, group);
+
+        var trace = Assert.Single(live.AvailableSeries);
+        Assert.True(trace.Key.IsCapture);
+        Assert.Equal("Fixture/Group/Scope", trace.Key.StepPath);
+        Assert.True(live.HasChartData);
+    }
+
+    [Fact]
     public void StepTree_rebuild_exposes_rows_and_search_narrows_them()
     {
         var tree = new StepTreeViewModel(() => [SampleTree()]);
