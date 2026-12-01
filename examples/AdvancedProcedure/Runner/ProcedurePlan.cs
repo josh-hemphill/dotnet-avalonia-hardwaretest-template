@@ -46,8 +46,10 @@ internal static class ProcedurePlan
             Suite("Idle Digital Signals", Measure<DutSignalsStep>("Check clock waveform and data levels", "dut-clock")));
         var differential = Section("Differential and Loaded Analog",
             false,
-            Suite("Differential Spectrum", Measure<DifferentialProfileStep>("Measure settled unloaded and loaded ladder", "diff-response")),
-            Suite("Curve Margin", Measure<DifferentialProfileStep>("Score curve against margin reference", "diff-margin")),
+            Suite("Differential Spectrum",
+                Suite("Waveform and curve results",
+                    Measure<DifferentialProfileStep>("Measure settled unloaded and loaded ladder", "diff-response"),
+                    Measure<DifferentialProfileStep>("Score curve against margin reference", "diff-margin"))),
             Suite("Load Clamp", Measure<ClampAndSensorStep>("Measure clamp, reclamp, and DUT sensor agreement", "clamp-load")));
         var ac = Section("AC Equalization and Attenuation", false,
             Suite("Reciprocal Paths",

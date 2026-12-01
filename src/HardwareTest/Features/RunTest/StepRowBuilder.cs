@@ -10,38 +10,33 @@ public static class StepRowBuilder
     public static List<StepListItemViewModel> Build(
         IReadOnlyList<HierarchyStepViewModel> fullHierarchy,
         HierarchyStepViewModel? scope,
-        bool scopeUsesSections,
         string statusFilter,
         string? searchText)
     {
         var items = new List<StepListItemViewModel>();
-
-        if (scope is null)
-        {
-            // Entire program: keep stage / section markers across the full hierarchy.
-            foreach (var root in fullHierarchy)
-            {
-                AppendScopeWithMarkers(root, items, pathPrefix: null, statusFilter, searchText);
-            }
-
-            return items;
-        }
-
-        // Keep the active stage/section as a clickable header so Run Selected can target the whole scope.
-        items.Add(StepListItemViewModel.Header(scope.Name, scope));
-
-        if (scopeUsesSections)
-        {
-            AppendScopeWithMarkers(scope, items, pathPrefix: null, statusFilter, searchText);
-            return items;
-        }
-
-        foreach (var leaf in FilterLeaves(HierarchyRollup.EnumerateLeaves([scope]), statusFilter, searchText))
-        {
-            items.Add(StepListItemViewModel.Leaf(leaf));
-        }
-
+        var roots = scope is null ? fullHierarchy : [scope];
+        var leaves = FilterLeaves(HierarchyRollup.EnumerateLeaves(roots), statusFilter, searchText).ToHashSet();
+        if (scope is not null) items.Add(StepListItemViewModel.Header(scope.Name, scope, current: true));
+        foreach (var root in scope is null ? roots : scope.Children)
+            Append(root, items, leaves, 0);
         return items;
+    }
+
+    private static void Append(HierarchyStepViewModel step, List<StepListItemViewModel> items,
+        HashSet<HierarchyStepViewModel> leaves, int depth)
+    {
+        if (step.Children.Count == 0)
+        {
+            if (!leaves.Contains(step)) return;
+            items.Add(StepListItemViewModel.Leaf(step, depth));
+            return;
+        }
+
+        var headerIndex = items.Count;
+        foreach (var child in step.Children)
+            Append(child, items, leaves, depth + 1);
+        if (items.Count == headerIndex) return;
+        items.Insert(headerIndex, StepListItemViewModel.Header(step.Name, step, depth));
     }
 
     public static List<HierarchyStepViewModel> FilterLeaves(
@@ -66,88 +61,5 @@ public static class StepRowBuilder
         }
 
         return [.. query];
-    }
-
-    private static void AppendScopeWithMarkers(
-        HierarchyStepViewModel node,
-        List<StepListItemViewModel> items,
-        string? pathPrefix,
-        string statusFilter,
-        string? searchText)
-    {
-        List<HierarchyStepViewModel>? pendingDirect = null;
-
-        void FlushDirectLeaves()
-        {
-            if (pendingDirect is null)
-            {
-                return;
-            }
-
-            var leaves = FilterLeaves(pendingDirect, statusFilter, searchText);
-            pendingDirect = null;
-            if (leaves.Count == 0)
-            {
-                return;
-            }
-
-            // At the suite root, keep ungrouped leaves inline between stage blocks (no fake "suite" header
-            // that would push them to the bottom). Under a named section path, group them with that header.
-            if (!string.IsNullOrWhiteSpace(pathPrefix))
-            {
-                items.Add(StepListItemViewModel.Header(pathPrefix, node));
-            }
-
-            foreach (var leaf in leaves)
-            {
-                items.Add(StepListItemViewModel.Leaf(leaf));
-            }
-        }
-
-        // Entire-program roots that are themselves leaves (or orphan siblings like Sweep Safe Shutdown)
-        // never appear as children — include them so the step list is not empty.
-        if (!node.IsStage && node.Children.Count == 0)
-        {
-            pendingDirect = [node];
-            FlushDirectLeaves();
-            return;
-        }
-
-        foreach (var child in node.Children)
-        {
-            var isSection = child.IsStage || child.Children.Count > 0;
-            if (!isSection)
-            {
-                pendingDirect ??= [];
-                pendingDirect.Add(child);
-                continue;
-            }
-
-            FlushDirectLeaves();
-
-            var header = string.IsNullOrWhiteSpace(pathPrefix)
-                ? child.Name
-                : $"{pathPrefix} / {child.Name}";
-
-            if (child.Children.Any(c => c.IsStage || c.Children.Count > 0))
-            {
-                AppendScopeWithMarkers(child, items, header, statusFilter, searchText);
-                continue;
-            }
-
-            var sectionLeaves = FilterLeaves(HierarchyRollup.EnumerateLeaves([child]), statusFilter, searchText);
-            if (sectionLeaves.Count == 0)
-            {
-                continue;
-            }
-
-            items.Add(StepListItemViewModel.Header(header, child));
-            foreach (var leaf in sectionLeaves)
-            {
-                items.Add(StepListItemViewModel.Leaf(leaf));
-            }
-        }
-
-        FlushDirectLeaves();
     }
 }

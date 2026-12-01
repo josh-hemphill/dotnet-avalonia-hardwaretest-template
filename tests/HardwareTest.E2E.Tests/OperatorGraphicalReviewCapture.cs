@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Styling;
@@ -11,6 +12,7 @@ using HardwareTest.Features;
 using HardwareTest.Features.RunTest;
 using HardwareTest.Features.Settings;
 using HardwareTest.OpenTap.Host;
+using HardwareTest.Widgets.MeasurementPlot;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
@@ -22,6 +24,70 @@ namespace HardwareTest.E2E.Tests;
 public sealed class OperatorGraphicalReviewCapture
 {
     public static bool CaptureEnabled => Environment.GetEnvironmentVariable("HT_CAPTURE_OPERATOR_UI") == "1";
+
+    [AvaloniaFact]
+    public async Task Capture_advanced_fixture_waveforms_and_reports()
+    {
+        var source = Environment.GetEnvironmentVariable("HT_CAPTURE_ADVANCED_RUN_JSON");
+        Assert.SkipUnless(CaptureEnabled && File.Exists(source), "Set HT_CAPTURE_ADVANCED_RUN_JSON to a saved simulated Advanced Fixture Procedure run.");
+        using var input = File.OpenRead(source!);
+        var saved = Assert.IsType<TestRunRecord>(await System.Text.Json.JsonSerializer.DeserializeAsync(input,
+            HardwareTest.Core.Serialization.AppJsonContext.Default.TestRunRecord));
+        var setup = E2EHarness.RequireApp();
+        var store = setup.Services.GetRequiredService<IRunStore>();
+        await store.SaveAsync(saved);
+        using var shown = E2EHarness.ShowMainWindow();
+        var main = shown.Main;
+        var window = shown.Window;
+        var run = main.RunTest;
+        const string trace = "ac-reciprocal.capture.50ohm.step-1.ac-ab";
+        const string second = "ac-reciprocal.capture.50ohm.step-1.ac-ba";
+        var captured = saved.Samples.Where(sample => sample.EffectiveMetricKey is trace or second).ToArray();
+        Assert.Contains(captured, sample => sample.EffectiveMetricKey == trace && sample.SampleIndex == 0);
+        Assert.Contains(captured, sample => sample.EffectiveMetricKey == second && sample.SampleIndex == 0);
+        Assert.True(saved.Samples.Count(sample => sample.RowVerdict is not null) > 100);
+
+        main.NavigateToPageId("RunTest");
+        run.SessionPanel.DutSerialInput = "CAPTURE-REVIEW";
+        run.SessionPanel.OperatorInput = "Fixture reviewer";
+        await run.SessionPanel.ConfirmSessionCommand.ExecuteAsync();
+        run.StepTree.SelectedStep = null;
+        foreach (var sample in captured)
+        {
+            _ = run.Live.ApplySample(MeasurementSampleEvent.FromStored(sample), sample.StepPath, null, null);
+        }
+        var primary = Assert.Single(run.Live.AvailableSeries, series => series.Key.MetricKey == trace);
+        run.Live.SelectedSeries = primary;
+        run.Workspace.OpenChart();
+        Assert.True(run.Workspace.ShowChart);
+        var samples = captured.Where(sample => sample.EffectiveMetricKey == trace).OrderBy(sample => sample.SampleIndex).ToArray();
+        Assert.Equal(samples.Length, run.Live.PlotYsLength);
+        Assert.Equal(samples[^1].ElapsedMs!.Value / 1000.0, run.Live.PlotXs[samples.Length - 1], 9);
+        CaptureMatrix(window, main, "advanced-run-waveform");
+        var livePlot = Assert.Single(window.GetVisualDescendants().OfType<MeasurementPlotView>(),
+            plot => plot.Name == "Plot");
+        Assert.Equal(samples.Length, livePlot.LastRenderedPointCount);
+
+        main.NavigateToPageId("Results");
+        await main.Results.OpenRunByIdAsync(saved.RunId);
+        Assert.Equal(saved.RunId, main.Results.OpenedRun?.RunId);
+        var tabs = Assert.Single(window.GetVisualDescendants().OfType<TabStrip>(), strip => strip.Name == "ResultSections");
+        var rows = Assert.Single(window.GetVisualDescendants().OfType<ScrollViewer>(), viewer => viewer.Name == "RunDetailsScroller");
+        CaptureMatrix(window, main, "advanced-saved-measurements");
+        Assert.True(rows.Extent.Height > rows.Viewport.Height);
+        Assert.Equal(0, rows.Offset.Y);
+        tabs.SelectedIndex = 2;
+        Assert.NotEmpty(main.Results.ReportItems);
+        CaptureMatrix(window, main, "advanced-saved-reports");
+        Assert.Equal(0, rows.Offset.Y);
+        tabs.SelectedIndex = 1;
+        var savedTrace = Assert.Single(main.Results.WaveformTiles, tile => tile.MetricKey == trace);
+        main.Results.SelectedWaveform = savedTrace;
+        Assert.Equal(samples.Length, savedTrace.YsLength);
+        Assert.Equal(samples[0].ElapsedMs!.Value / 1000.0, savedTrace.Xs[0], 9);
+        Assert.Equal(samples[^1].Value, savedTrace.Ys[^1]);
+        CaptureMatrix(window, main, "advanced-saved-waveform");
+    }
 
     [AvaloniaFact]
     public async Task Capture_operator_preparation_run_results_and_settings()

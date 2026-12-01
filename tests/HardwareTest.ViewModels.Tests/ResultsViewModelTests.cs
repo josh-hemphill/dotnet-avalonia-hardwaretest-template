@@ -146,6 +146,22 @@ public sealed class ResultsViewModelTests
     }
 
     [Fact]
+    public async Task Opening_missing_run_clears_the_previous_result_detail()
+    {
+        var store = new FakeRunStore();
+        store.Seed(new TestRunRecord { RunId = "older", PlanName = "Fixture", Result = RunResult.Passed });
+        var vm = new ResultsViewModel(store, new FakeReportService());
+
+        await vm.OpenRunByIdAsync("older");
+        Assert.Equal("older", vm.OpenedRun?.RunId);
+
+        await vm.OpenRunByIdAsync("missing");
+        Assert.Null(vm.OpenedRun);
+        Assert.False(vm.ShowDetail);
+        Assert.Contains("not found", vm.Status, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task Open_caps_step_and_sample_sidebar_rows()
     {
         var store = new FakeRunStore();
@@ -419,6 +435,37 @@ public sealed class ResultsViewModelTests
 
         Assert.Equal(reports.PdfPath, opened);
         Assert.Equal(1, reports.GenerateCount);
+    }
+
+    [Fact]
+    public async Task Missing_report_keeps_the_saved_result_open_and_explains_the_failure()
+    {
+        using var store = new FakeRunStore();
+        var run = new TestRunRecord
+        {
+            RunId = "missing-pdf",
+            PlanId = "sample",
+            PlanName = "Sample",
+            Result = RunResult.Passed,
+            Reports =
+            [
+                new() { Kind = ReportKinds.Status, Role = ReportArtifactRoles.Working, Title = "Status Report",
+                    PdfPath = Path.Combine(store.GetRunDirectory("missing-pdf"), "missing.pdf") },
+            ],
+        };
+        store.Seed(run);
+        var vm = new ResultsViewModel(store, new FakeReportService());
+        await vm.OpenRunByIdAsync(run.RunId);
+        var item = Assert.Single(vm.ReportItems);
+        var reportOpened = false;
+        vm.ReportOpened += (_, _) => reportOpened = true;
+
+        _ = vm.OpenReportCommand.Execute(item).Subscribe();
+
+        Assert.False(reportOpened);
+        Assert.Equal("Report PDF not found.", vm.Status);
+        Assert.Equal(run.RunId, vm.OpenedRun?.RunId);
+        Assert.True(vm.ShowDetail);
     }
 
     [Fact]

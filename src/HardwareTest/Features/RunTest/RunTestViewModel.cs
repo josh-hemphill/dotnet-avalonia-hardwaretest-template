@@ -149,6 +149,7 @@ public partial class RunTestViewModel : ReactiveObject, IRunBoardHost
     public bool ShowOverallProgress => IsRunning;
 
     public event EventHandler? NavigateToResultsRequested;
+    public event EventHandler<string>? NavigateToSavedResultRequested;
     public event EventHandler? NavigateToInspectRequested;
 
     public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> ContinueOperatorCommand { get; }

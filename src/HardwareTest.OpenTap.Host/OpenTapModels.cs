@@ -68,6 +68,8 @@ public sealed record MeasurementSampleEvent(
     int? IterationIndex = null,
     Guid? LoopRunId = null)
 {
+    public int? SampleIndex { get; init; }
+
     /// Builds a live event from a normalized stored sample.
     public static MeasurementSampleEvent FromStored(StoredSample sample, int index = 0) => new(
         sample.Channel,
@@ -85,7 +87,8 @@ public sealed record MeasurementSampleEvent(
         sample.StepPath,
         sample.LoopPath,
         sample.IterationIndex,
-        sample.LoopRunId);
+        sample.LoopRunId)
+    { SampleIndex = sample.SampleIndex };
 
     /// Metric grouping key for tiles/charts.
     public string EffectiveMetricKey

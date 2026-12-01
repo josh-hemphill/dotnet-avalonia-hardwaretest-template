@@ -493,7 +493,11 @@ public sealed partial class RunExecutionViewModel
         await _runStore.SaveAsync(record).ConfigureAwait(false);
         await _host.RunOnUiAsync(() =>
         {
-            if (_host is RunTestViewModel savedBoard) savedBoard.MarkLastRunSaved(record.RunId);
+            if (_host is RunTestViewModel savedBoard)
+            {
+                savedBoard.MarkLastRunSaved(record.RunId);
+                savedBoard.OfferSavedRunResult(record.RunId);
+            }
         }).ConfigureAwait(false);
         if (_stationHealthStore is not null && references?.IsAcquisition != true && !selectionOnly)
         {

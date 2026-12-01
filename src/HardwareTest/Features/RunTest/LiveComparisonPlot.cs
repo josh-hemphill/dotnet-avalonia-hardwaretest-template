@@ -24,7 +24,7 @@ public sealed class LiveComparisonPlot : ContentControl
         base.OnPropertyChanged(change);
         if (change.Property == SnapshotProperty && Snapshot is { } sample)
         {
-            _plot.SetLabels(sample.Key.DisplayName, sample.Unit ?? "Value", sample.Key.MetricKey);
+            _plot.SetLabels(string.Empty, sample.Unit ?? "Value", sample.Key.MetricKey);
             _plot.SetLimits(sample.LimitLow, sample.LimitHigh);
             _plot.UpdateTimeSeries(sample.Xs, sample.Ys, sample.Length);
         }

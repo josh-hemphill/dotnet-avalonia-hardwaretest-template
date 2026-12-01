@@ -1,3 +1,4 @@
+using Avalonia;
 using ReactiveUI;
 using ReactiveUI.SourceGenerators;
 
@@ -6,23 +7,31 @@ namespace HardwareTest.Features.RunTest;
 /// One row in the flat step list (section header or leaf step).
 public partial class StepListItemViewModel : ReactiveObject
 {
-    public static StepListItemViewModel Header(string text, HierarchyStepViewModel? scope = null)
+    public static StepListItemViewModel Header(string text, HierarchyStepViewModel? scope = null, int depth = 0, bool current = false)
         => new()
         {
             IsHeader = true,
+            IsCurrentScope = current,
+            Depth = depth,
             DisplayName = text,
             Step = scope,
         };
 
-    public static StepListItemViewModel Leaf(HierarchyStepViewModel step)
+    public static StepListItemViewModel Leaf(HierarchyStepViewModel step, int depth = 0)
         => new()
         {
             IsHeader = false,
+            Depth = depth,
             Step = step,
             DisplayName = step.Name,
         };
 
     public bool IsHeader { get; init; }
+    public bool IsCurrentScope { get; init; }
+    public bool CanOpenGroup => IsHeader && !IsCurrentScope;
+    public int Depth { get; init; }
+    public Thickness Indent => new(Math.Min(Depth, 6) * 14, 0, 0, 0);
+    public string LevelLabel => IsCurrentScope ? "Current group" : "Group";
     public HierarchyStepViewModel? Step { get; init; }
     public string DisplayName { get; init; } = string.Empty;
 

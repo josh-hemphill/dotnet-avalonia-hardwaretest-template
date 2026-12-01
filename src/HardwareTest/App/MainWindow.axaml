@@ -1,6 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:ui="using:FluentAvalonia.UI.Controls"
+        xmlns:uip="using:FluentAvalonia.UI.Controls.Primitives"
         xmlns:vm="using:HardwareTest.Features"
         xmlns:shell="using:HardwareTest.Features.Shell"
         x:Class="HardwareTest.MainWindow"
@@ -19,6 +20,27 @@
                        IsPaneOpen="{Binding IsNavPaneOpen, Mode=TwoWay}"
                        MenuItemsSource="{Binding NavigationItems}"
                        SelectedItem="{Binding SelectedItem, Mode=TwoWay}">
+    <shell:OperatorNavigationView.Styles>
+      <Style Selector="shell|OperatorNavigationView:closedcompact /template/ ScrollViewer#MenuItemsScrollViewer[HorizontalScrollBarVisibility=Disabled] /template/ ScrollContentPresenter#PART_ContentPresenter">
+        <Setter Property="Margin" Value="4,0"/>
+      </Style>
+      <Style Selector="shell|OperatorNavigationView:listsizecompact /template/ ContentControl#FooterContentBorder">
+        <Setter Property="HorizontalAlignment" Value="Stretch"/>
+      </Style>
+      <Style Selector="shell|OperatorNavigationView:closedcompact uip|FANavigationViewItemPresenter /template/ Grid#ContentGrid">
+        <Setter Property="Margin" Value="0"/>
+      </Style>
+      <Style Selector="shell|OperatorNavigationView:closedcompact uip|FANavigationViewItemPresenter /template/ Border#IconColumn">
+        <Setter Property="Width" Value="NaN"/>
+        <Setter Property="Grid.ColumnSpan" Value="4"/>
+      </Style>
+      <Style Selector="shell|OperatorNavigationView:closedcompact uip|FANavigationViewItemPresenter /template/ Viewbox#IconBox">
+        <Setter Property="Margin" Value="0"/>
+      </Style>
+      <Style Selector="shell|OperatorNavigationView:closedcompact uip|FANavigationViewItemPresenter /template/ ContentPresenter#ContentPresenter">
+        <Setter Property="IsVisible" Value="False"/>
+      </Style>
+    </shell:OperatorNavigationView.Styles>
     <ui:FANavigationView.MenuItemTemplate>
       <DataTemplate x:DataType="vm:NavItem">
         <ui:FANavigationViewItem Content="{Binding Title}" Tag="{Binding Id}">

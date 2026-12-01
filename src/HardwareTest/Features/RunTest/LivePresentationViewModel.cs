@@ -12,6 +12,7 @@ namespace HardwareTest.Features.RunTest;
 public partial class LivePresentationViewModel : ReactiveObject
 {
     public const int MaximumLiveSeries = 8;
+    private const int MaximumLiveCaptureSeries = 96;
 
     private readonly Dictionary<LiveSeriesKey, LiveSeriesBuffer> _series = [];
     private readonly List<LiveSeriesKey> _seriesOrder = [];
@@ -49,6 +50,7 @@ public partial class LivePresentationViewModel : ReactiveObject
     [Reactive] private bool _hasChartData;
     [Reactive] private bool _hasChartAttention;
     [Reactive] private bool _compareMetrics;
+    [Reactive] private LiveSeriesItemViewModel? _comparisonSeries;
     [Reactive] private bool _offerOpenChart;
     [Reactive] private bool _hasPresentationTiles;
     [Reactive] private bool _followLive = true;
@@ -126,7 +128,8 @@ public partial class LivePresentationViewModel : ReactiveObject
         if (PresentationRoleMap.IsTimeseriesPlotSample(sample) && double.IsFinite(sample.Value))
         {
             var path = sampleStepPath ?? fallbackStepPath ?? string.Empty;
-            var key = new LiveSeriesKey(path, sample.EffectiveMetricKey);
+            var capture = sample.SampleIndex.HasValue;
+            var key = new LiveSeriesKey(path, sample.EffectiveMetricKey, capture, capture ? sample.StepRunId : null);
             var buffer = GetOrCreateSeries(key);
             var elapsed = sample.ElapsedMs is { } ms && double.IsFinite(ms) ? ms : (double?)null;
             buffer.Append(sample.Value, sample.Timestamp, sample.LimitLow, sample.LimitHigh, sample.Unit, elapsed);
@@ -224,8 +227,10 @@ public partial class LivePresentationViewModel : ReactiveObject
 
     private void OnLivePropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(HasTimingStrip)) this.RaisePropertyChanged(nameof(ShowChartTimingStrip));
         if (e.PropertyName == nameof(SelectedSeries))
         {
+            this.RaisePropertyChanged(nameof(ShowChartTimingStrip));
             OnUserSelectedSeries(SelectedSeries);
             return;
         }
@@ -236,7 +241,7 @@ public partial class LivePresentationViewModel : ReactiveObject
             return;
         }
 
-        if (e.PropertyName == nameof(CompareMetrics))
+        if (e.PropertyName is nameof(CompareMetrics) or nameof(ComparisonSeries))
         {
             RaiseComparisonAvailability();
             RefreshComparisonCharts(SelectedSeries?.Key);
@@ -280,12 +285,13 @@ public partial class LivePresentationViewModel : ReactiveObject
             return existing;
         }
 
-        if (_series.Count >= MaximumLiveSeries)
+        var budget = key.IsCapture ? MaximumLiveCaptureSeries : MaximumLiveSeries;
+        if (_seriesOrder.Count(candidate => candidate.IsCapture == key.IsCapture) >= budget)
         {
             LiveSeriesKey? drop = null;
             foreach (var candidate in _seriesOrder)
             {
-                if (_manualSeries is { } keep && keep.Equals(candidate))
+                if (candidate.IsCapture != key.IsCapture || (_manualSeries is { } keep && keep.Equals(candidate)))
                 {
                     continue;
                 }
@@ -343,9 +349,18 @@ public partial class LivePresentationViewModel : ReactiveObject
 
     private void RefreshComparisonCharts(LiveSeriesKey? primary)
     {
+        var comparison = ShowComparisonCharts
+            ? AvailableSeries.FirstOrDefault(series => series.Key != primary && ReferenceEquals(series, ComparisonSeries))
+                ?? AvailableSeries.FirstOrDefault(series => series.Key != primary)
+            : null;
+        if (!ReferenceEquals(ComparisonSeries, comparison))
+        {
+            ComparisonSeries = comparison;
+            return;
+        }
         foreach (var series in AvailableSeries)
         {
-            series.Comparison = ShowComparisonCharts && series.Key != primary
+            series.Comparison = ReferenceEquals(series, comparison)
                 ? _series[series.Key].Snapshot(SelectedTimeWindow.Duration)
                 : null;
         }
@@ -376,7 +391,7 @@ public partial class LivePresentationViewModel : ReactiveObject
         var item = _manualSeries is { } manual
             ? AvailableSeries.FirstOrDefault(series => series.Key.Equals(manual))
             : null;
-        item ??= AvailableSeries.LastOrDefault();
+        item ??= AvailableSeries.LastOrDefault(series => series.Key.IsCapture) ?? AvailableSeries.LastOrDefault();
         if (item is null)
         {
             if (!HasPlotData)

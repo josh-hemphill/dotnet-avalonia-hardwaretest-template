@@ -19,6 +19,10 @@ public partial class PresentationTileViewModel(
     public string? DisplayRole { get; } = displayRole;
     public string? Unit { get; } = unit;
     public string StepPath { get; set; } = stepPath ?? string.Empty;
+    public bool IsCapture { get; init; }
+    public Guid? CaptureRunId { get; init; }
+    public string ChartLabel => MetricKey + (string.IsNullOrWhiteSpace(Unit) ? "" : $" ({Unit})")
+        + (CaptureRunId is { } id ? $" · {HardwareTest.Core.Text.ShortId.Display(id.ToString("D"))}" : "");
 
     [Reactive] private double _value;
     [Reactive] private double? _limitLow;

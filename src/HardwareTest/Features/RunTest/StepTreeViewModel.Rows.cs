@@ -77,13 +77,7 @@ public partial class StepTreeViewModel
 
     private void RebuildVisibleStepList()
     {
-        var scope = ActiveScopeStep;
-        var scopeUsesSections = scope is not null
-            && SelectedSubsection is null
-            && SelectedNestedSubsection is null
-            && scope.Children.Any(c => c.IsStage || c.Children.Count > 0);
-
-        var items = StepRowBuilder.Build(_fullHierarchy, scope, scopeUsesSections, StepStatusFilter, StepSearchText);
+        var items = StepRowBuilder.Build(_fullHierarchy, ActiveScopeStep, StepStatusFilter, StepSearchText);
 
         // Keep list-item identity when only live status/key fields changed. Clearing the
         // ObservableCollection under the pointer recreates ListBox rows and jumps focus/scroll.
@@ -123,7 +117,7 @@ public partial class StepTreeViewModel
         {
             var a = current[i];
             var b = next[i];
-            if (a.IsHeader != b.IsHeader
+            if (a.IsHeader != b.IsHeader || a.IsCurrentScope != b.IsCurrentScope || a.Depth != b.Depth
                 || !string.Equals(a.DisplayName, b.DisplayName, StringComparison.Ordinal)
                 || !ReferenceEquals(a.Step, b.Step))
             {
@@ -458,35 +452,19 @@ public partial class StepTreeViewModel
 
     private void RefreshBreadcrumb()
     {
-        var parts = new List<string>
-        {
-            SelectedStage?.Step is null ? "Entire program" : SelectedStage.DisplayName,
-        };
+        var scope = ActiveScopeStep;
+        var ancestors = scope is null ? [] : StepHierarchy.Flatten(_fullHierarchy)
+            .Where(step => !ReferenceEquals(step, scope) && StepHierarchy.IsWithin(step, scope))
+            .Select(step => new StepScopeLink(step.Name, step)).Prepend(new("Entire program", null)).ToArray();
+        if (!ScopeAncestors.SequenceEqual(ancestors)) ScopeAncestors = ancestors;
+        CurrentScopeName = scope?.Name ?? "Entire program";
+        BreadcrumbText = string.Join(" › ", ancestors.Select(link => link.Label).Append(CurrentScopeName));
 
-        if (SelectedSubsection is not null)
-        {
-            parts.Add(SelectedSubsection.DisplayName);
-        }
-
-        if (SelectedNestedSubsection is not null)
-        {
-            parts.Add(SelectedNestedSubsection.DisplayName);
-        }
-
-        BreadcrumbText = string.Join(" › ", parts);
-
-        var scoped = SelectedStage?.Step is not null
-            || SelectedSubsection is not null
-            || SelectedNestedSubsection is not null;
-        CanClearScope = scoped;
-        ScopeButtonText = $"Scope: {BreadcrumbText}";
-        ScopeToolTip = scoped
-            ? "Show the entire program. This control is the current stage/section filter, not Run."
-            : "Showing the entire program. Select a stage or section to filter the step list.";
-
-        var activeItem = SelectedNestedSubsection ?? SelectedSubsection ?? SelectedStage;
-        BreadcrumbDetailText = activeItem is null
-            ? string.Empty
-            : $"({HierarchyRollup.FormatProgressText(activeItem.CompletedLeaves, activeItem.TotalLeaves, activeItem.FailedLeaves)})";
+        var leaves = HierarchyRollup.EnumerateLeaves(scope is null ? _fullHierarchy : [scope]).ToArray();
+        var completed = leaves.Count(leaf => StatusChip.IsTerminal(leaf.ChipText));
+        var failed = leaves.Count(leaf => StatusChip.NeedsAttention(leaf.ChipText));
+        BreadcrumbDetailText = leaves.Length == 0 ? string.Empty : HierarchyRollup.FormatProgressText(completed, leaves.Length, failed);
     }
 }
+
+public sealed record StepScopeLink(string Label, HierarchyStepViewModel? Step);

@@ -1,5 +1,6 @@
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Threading;
 
 namespace HardwareTest.Features.RunTest;
@@ -11,6 +12,7 @@ public partial class RunStepsWorkspaceView : UserControl
     public RunStepsWorkspaceView()
     {
         InitializeComponent();
+        StepList.AddHandler(KeyDownEvent, OnStepKeyDown, RoutingStrategies.Tunnel);
         DataContextChanged += OnDataContextChanged;
         DetachedFromVisualTree += (_, _) => Unsubscribe();
     }
@@ -57,6 +59,47 @@ public partial class RunStepsWorkspaceView : UserControl
         Dispatcher.UIThread.Post(Scroll, DispatcherPriority.Loaded);
     }
 
+    private void OnOpenGroup(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: StepListItemViewModel { CanOpenGroup: true, Step: { } group } }) OpenGroup(group);
+    }
+
+    private void OnStepKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Left && _subscribed?.StepTree.ScopeAncestors.LastOrDefault() is { } parent)
+        {
+            OpenGroup(parent.Step);
+            e.Handled = true;
+        }
+        else if (e.Key is Key.Right or Key.Enter && StepList.SelectedItem is StepListItemViewModel { CanOpenGroup: true, Step: { } group })
+        {
+            OpenGroup(group);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Enter && StepList.SelectedItem is StepListItemViewModel { IsHeader: false })
+        {
+            _subscribed?.OpenSelectedStepDetail();
+            e.Handled = true;
+        }
+    }
+
+    private void OpenGroup(HierarchyStepViewModel? group)
+    {
+        _subscribed?.StepTree.OpenScope(group);
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (StepList.SelectedItem is not { } selected) return;
+            StepList.ScrollIntoView(selected);
+            if (StepList.ContainerFromItem(selected)?.Focus(NavigationMethod.Directional) != true)
+            {
+                _ = StepList.Focus(NavigationMethod.Directional);
+            }
+        }, DispatcherPriority.Background);
+    }
+
     private void OnHierarchyDoubleTapped(object? sender, TappedEventArgs e)
-        => _subscribed?.OpenSelectedStepDetail();
+    {
+        if (StepList.SelectedItem is StepListItemViewModel { CanOpenGroup: true, Step: { } group }) OpenGroup(group);
+        else _subscribed?.OpenSelectedStepDetail();
+    }
 }

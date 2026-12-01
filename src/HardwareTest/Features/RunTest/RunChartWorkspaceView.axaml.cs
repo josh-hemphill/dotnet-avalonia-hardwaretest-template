@@ -36,6 +36,7 @@ public partial class RunChartWorkspaceView : UserControl
         vm.Live.PlotDataChanged += OnPlotDataChanged;
         vm.Live.PropertyChanged += OnLivePropertyChanged;
         vm.Live.Events.CollectionChanged += OnEventsChanged;
+        vm.Workspace.PropertyChanged += OnWorkspacePropertyChanged;
         Plot.CursorChanged += OnPlotCursorChanged;
         _subscriptions.Add(vm.Live.ResetViewCommand.Subscribe(_ => ApplyPlot(vm, force: true)));
         ApplyPlot(vm, force: true);
@@ -52,6 +53,7 @@ public partial class RunChartWorkspaceView : UserControl
         _subscribed.Live.PlotDataChanged -= OnPlotDataChanged;
         _subscribed.Live.PropertyChanged -= OnLivePropertyChanged;
         _subscribed.Live.Events.CollectionChanged -= OnEventsChanged;
+        _subscribed.Workspace.PropertyChanged -= OnWorkspacePropertyChanged;
         Plot.CursorChanged -= OnPlotCursorChanged;
         _subscribed = null;
     }
@@ -74,6 +76,14 @@ public partial class RunChartWorkspaceView : UserControl
         }
 
         ApplyMarks(_subscribed);
+    }
+
+    private void OnWorkspacePropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(RunWorkspaceViewModel.ShowChart) && _subscribed is { Workspace.ShowChart: true } vm)
+        {
+            ApplyPlot(vm, force: true);
+        }
     }
 
     private void OnLivePropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -141,7 +151,7 @@ public partial class RunChartWorkspaceView : UserControl
     {
         void Push()
         {
-            Plot.SetEvents(SeriesTimingChrome.ToPlotTicks(vm.Live.Events));
+            Plot.SetEvents(vm.Live.SelectedSeries?.Key.IsCapture == true ? [] : SeriesTimingChrome.ToPlotTicks(vm.Live.Events));
             Plot.SetOutOfBandSpans(vm.Live.PlotOutOfBandSpans);
             Plot.RefreshOverlays();
         }
@@ -160,9 +170,9 @@ public partial class RunChartWorkspaceView : UserControl
         var live = vm.Live;
         void Push()
         {
-            Plot.SetLabels(live.PlotTitle, live.PlotYLabel, live.PlotLegendText);
+            Plot.SetLabels(string.Empty, live.PlotYLabel, live.PlotLegendText);
             Plot.SetLimits(live.PlotLimitLow, live.PlotLimitHigh);
-            Plot.SetEvents(SeriesTimingChrome.ToPlotTicks(live.Events));
+            Plot.SetEvents(live.SelectedSeries?.Key.IsCapture == true ? [] : SeriesTimingChrome.ToPlotTicks(live.Events));
             Plot.SetOutOfBandSpans(live.PlotOutOfBandSpans);
             Plot.SetFollowLive(live.FollowLive);
             Plot.UpdateTimeSeries(live.PlotXs, live.PlotYs, live.PlotYsLength, live.FollowLive, force);

@@ -15,15 +15,15 @@ public sealed class ResultsChartHost : UserControl
     private const string TapHint = "Tap the plot to place a readout line.";
     private const string InteractionHint = "Enable interaction to inspect chart values.";
 
-    private readonly MeasurementPlotView _plot = new() { MinHeight = 240, IsHitTestVisible = false };
+    private readonly MeasurementPlotView _plot = new() { MinHeight = 96, IsHitTestVisible = false };
     private readonly CheckBox _interaction = new() { Content = "Interact with chart" };
     private readonly TextBlock _cursorReadout = new()
     {
         Opacity = 0.85,
-        Margin = new Avalonia.Thickness(0, 6, 0, 0),
+        VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
         TextWrapping = TextWrapping.Wrap,
-        Text = InteractionHint,
-        IsVisible = true,
+        Text = TapHint,
+        IsVisible = false,
     };
     private INotifyPropertyChanged? _tileNotify;
 
@@ -31,16 +31,18 @@ public sealed class ResultsChartHost : UserControl
     {
         var panel = new DockPanel();
         AutomationProperties.SetName(_interaction, "Interact with saved results chart");
+        ToolTip.SetTip(_interaction, InteractionHint);
         _interaction.IsCheckedChanged += (_, _) =>
         {
             _plot.IsHitTestVisible = _interaction.IsChecked == true;
             if (!_plot.IsHitTestVisible) _plot.ClearCursor();
             SyncReadout();
         };
-        DockPanel.SetDock(_interaction, Dock.Top);
-        panel.Children.Add(_interaction);
-        DockPanel.SetDock(_cursorReadout, Dock.Bottom);
-        panel.Children.Add(_cursorReadout);
+        var readout = new WrapPanel { ItemSpacing = 12 };
+        readout.Children.Add(_interaction);
+        readout.Children.Add(_cursorReadout);
+        DockPanel.SetDock(readout, Dock.Bottom);
+        panel.Children.Add(readout);
         panel.Children.Add(_plot);
         Content = panel;
         DataContextChanged += (_, _) => HookDataContext();
@@ -65,6 +67,7 @@ public sealed class ResultsChartHost : UserControl
     private void HookDataContext()
     {
         UnhookTile();
+        _plot.ClearCursor();
         if (DataContext is INotifyPropertyChanged notify)
         {
             _tileNotify = notify;
@@ -109,17 +112,16 @@ public sealed class ResultsChartHost : UserControl
         }
 
         IsVisible = true;
-        _cursorReadout.IsVisible = true;
         void Apply()
         {
             var unit = string.IsNullOrWhiteSpace(tile.Unit) ? "Value" : tile.Unit;
-            _plot.SetLabels(tile.MetricKey, unit, tile.MetricKey);
+            _plot.SetLabels(string.Empty, unit, tile.MetricKey);
             _plot.SetLimits(tile.LimitLow, tile.LimitHigh);
             var paused = _plot.CursorX is not null;
             var drawTimeAxis = tile.UsesTimeAxis && tile.Xs.Length == tile.YsLength && tile.YsLength > 0;
             if (drawTimeAxis)
             {
-                _plot.SetEvents(SeriesTimingChrome.ToPlotTicks(tile.TimingMarks));
+                _plot.SetEvents(tile.IsCapture ? [] : SeriesTimingChrome.ToPlotTicks(tile.TimingMarks));
                 _plot.SetOutOfBandSpans(tile.OutOfBandSpans);
                 _plot.UpdateTimeSeries(tile.Xs, tile.Ys, tile.YsLength, followLive: !paused, force: true);
             }
@@ -154,16 +156,16 @@ public sealed class ResultsChartHost : UserControl
             }
         }
 
-        _cursorReadout.Text = _interaction.IsChecked == true ? TapHint : InteractionHint;
-        _cursorReadout.IsVisible = true;
+        _cursorReadout.Text = TapHint;
+        _cursorReadout.IsVisible = _interaction.IsChecked == true;
     }
 
     private void OnCursorChanged(object? sender, PlotCursorChangedEventArgs e)
     {
         if (e.X is not { } x || e.Y is not { } y)
         {
-            _cursorReadout.Text = _interaction.IsChecked == true ? TapHint : InteractionHint;
-            _cursorReadout.IsVisible = true;
+            _cursorReadout.Text = TapHint;
+            _cursorReadout.IsVisible = _interaction.IsChecked == true;
             return;
         }
 

@@ -1406,8 +1406,8 @@ public sealed class RunTestViewModelTests
         var entire = vm.StepTree.Stages.First(s => s.Step is null);
         vm.StepTree.SelectedStage = entire;
 
-        Assert.Contains(vm.StepTree.StepListItems, i => i.IsHeader && i.DisplayName == "Power Rails / 3V3 Rail");
-        Assert.Contains(vm.StepTree.StepListItems, i => i.IsHeader && i.DisplayName == "Power Rails / 5V Rail");
+        Assert.Contains(vm.StepTree.StepListItems, i => i.IsHeader && i.DisplayName == "3V3 Rail");
+        Assert.Contains(vm.StepTree.StepListItems, i => i.IsHeader && i.DisplayName == "5V Rail");
         Assert.Contains(vm.StepTree.StepListItems, i => i.IsHeader && i.DisplayName.Contains("Communications", StringComparison.Ordinal));
         Assert.Contains(vm.StepTree.StepListItems, i => !i.IsHeader && i.DisplayName.Contains("Acquire 3V3", StringComparison.Ordinal));
         Assert.Contains(vm.StepTree.StepListItems, i => !i.IsHeader && i.DisplayName == "Seat Board Fixture");
@@ -1430,7 +1430,7 @@ public sealed class RunTestViewModelTests
         vm.StepTree.SelectedStage = entire;
 
         var sectionHeader = vm.StepTree.StepListItems.First(i =>
-            i.IsHeader && i.DisplayName == "Power Rails / 3V3 Rail" && i.Step is not null);
+            i.IsHeader && i.DisplayName == "3V3 Rail" && i.Step is not null);
         vm.StepTree.SelectedStepListItem = sectionHeader;
 
         Assert.Equal(sectionHeader.Step!.Path, vm.StepTree.SelectedStep?.Path);
@@ -1479,7 +1479,7 @@ public sealed class RunTestViewModelTests
         var entire = vm.StepTree.Stages.First(s => s.Step is null);
         vm.StepTree.SelectedStage = entire;
         var sectionHeader = vm.StepTree.StepListItems.First(i =>
-            i.IsHeader && i.DisplayName == "Power Rails / 3V3 Rail" && i.Step is not null);
+            i.IsHeader && i.DisplayName == "3V3 Rail" && i.Step is not null);
         vm.StepTree.SelectedStepListItem = sectionHeader;
         await vm.Run.RunSelectedCommand.ExecuteAsync();
 
@@ -1501,7 +1501,7 @@ public sealed class RunTestViewModelTests
         var names = vm.StepTree.StepListItems.Select(i => i.DisplayName).ToList();
         Assert.Contains("Identity", names);
         Assert.Contains("Voltage Sweep", names);
-        Assert.DoesNotContain(vm.StepTree.StepListItems, i => i.IsHeader && i.DisplayName == "Sample Hardware Suite");
+        Assert.Contains(vm.StepTree.StepListItems, i => i.IsHeader && i.DisplayName == "Sample Hardware Suite" && i.Depth == 0);
 
         var identity = names.IndexOf("Identity");
         var confirm = names.IndexOf("Confirm Sweep Area Clear");

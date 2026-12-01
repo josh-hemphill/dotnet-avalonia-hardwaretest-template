@@ -170,35 +170,36 @@
                     Background="{DynamicResource SystemControlBackgroundBaseMediumBrush}" VerticalAlignment="Center">
               <TextBlock Text="{Binding SchemaBadge}" FontSize="{x:Static shell:OperatorTouchDensity.OperationalFontSize}" Opacity="0.9" />
             </Border>
+            <TextBlock TextWrapping="Wrap" Text="{Binding OpenedRun.ExecutionScopeText}" FontWeight="SemiBold" MaxLines="2" TextTrimming="CharacterEllipsis"
+                       MaxWidth="260" Margin="0,0,12,4" VerticalAlignment="Center"
+                       AutomationProperties.Name="Saved run execution scope"
+                       AutomationProperties.HelpText="{Binding OpenedRun.ExecutionScopeText}" ToolTip.Tip="{Binding OpenedRun.ExecutionScopeText}" />
+            <TextBlock TextWrapping="Wrap" Text="{Binding OpenedRun.DutSerial, StringFormat=DUT: {0}}" Opacity="0.85" MaxLines="2"
+                       MaxWidth="260" Margin="0,0,0,4" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
           </WrapPanel>
-          <TextBlock TextWrapping="Wrap" Text="{Binding OpenedRun.ExecutionScopeText}" FontWeight="SemiBold" MaxLines="2" TextTrimming="CharacterEllipsis"
-                     AutomationProperties.Name="Saved run execution scope"
-                     AutomationProperties.HelpText="{Binding OpenedRun.ExecutionScopeText}" ToolTip.Tip="{Binding OpenedRun.ExecutionScopeText}" />
-          <TextBlock TextWrapping="Wrap" Text="{Binding OpenedRun.DutSerial, StringFormat=DUT: {0}}" Opacity="0.85" MaxLines="2" TextTrimming="CharacterEllipsis" />
           <TextBlock Text="{Binding SchemaWarning}" IsVisible="{Binding HasSchemaWarning}" TextWrapping="Wrap"
                      Opacity="0.85" FontSize="{x:Static shell:OperatorTouchDensity.OperationalFontSize}" />
+          <TabStrip x:Name="ResultSections" SelectedIndex="0" SelectionChanged="OnResultSectionChanged"
+                    AutomationProperties.Name="Saved result sections">
+            <TabStrip.Styles>
+              <Style Selector="TabStripItem">
+                <Setter Property="FontSize" Value="{Binding $parent[Window].FontSize, FallbackValue=14}"/>
+                <Setter Property="Padding" Value="8,4"/>
+                <Setter Property="Foreground" Value="{DynamicResource SystemControlForegroundBaseHighBrush}"/>
+              </Style>
+            </TabStrip.Styles>
+            <TabStrip.ItemsPanel><ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate></TabStrip.ItemsPanel>
+            <TabStripItem Content="Measurements"/>
+            <TabStripItem Content="Waveforms"/>
+            <TabStripItem Content="Reports"/>
+            <TabStripItem Content="Comparison"/>
+            <TabStripItem Content="Status"/>
+          </TabStrip>
         </StackPanel>
 
-        <ScrollViewer x:Name="RunDetailsScroller" Padding="0,0,4,0">
-          <StackPanel Spacing="6">
-        <StackPanel Spacing="2" IsVisible="{Binding HasAttestation}">
-              <TextBlock Text="Certification" FontWeight="SemiBold" />
-              <TextBlock Text="{Binding AttestationSummary}" TextWrapping="Wrap" Opacity="0.9" />
-            </StackPanel>
-            <StackPanel Spacing="8" IsVisible="{Binding HasReferenceEvidence}">
-              <TextBlock Text="Golden reference acceptance" FontWeight="SemiBold"/>
-              <Expander Header="Exact reference inputs, decisions and source" HorizontalContentAlignment="Stretch" AutomationProperties.Name="Saved golden reference evidence">
-                <SelectableTextBlock Text="{Binding ReferenceEvidenceText}" TextWrapping="Wrap" Margin="8"/>
-              </Expander>
-              <Button Content="Save golden reference" Click="OnSaveReferenceClick" IsVisible="{Binding ShowReferencePromotion}" IsEnabled="{Binding ReferencePromotion.CanEdit}"
-                      Classes="operator" HorizontalAlignment="Left" AutomationProperties.Name="Save golden reference from this run"/>
-            </StackPanel>
-            <Border IsVisible="{Binding OpenedRun.ErrorMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" Padding="10" Background="{DynamicResource SystemControlBackgroundChromeMediumBrush}" CornerRadius="4">
-              <StackPanel Spacing="6">
-                <TextBlock Text="Run outcome and recovery" FontWeight="SemiBold"/>
-                <TextBlock Text="{Binding OpenedRun.ErrorMessage}" TextWrapping="Wrap" AutomationProperties.Name="Run outcome details"/>
-              </StackPanel>
-            </Border>
+        <Panel>
+          <ScrollViewer x:Name="RunDetailsScroller" Padding="0,0,4,0">
+            <StackPanel Spacing="6">
             <StackPanel x:Name="EvaluatedResultsPanel" Spacing="6" IsVisible="{Binding HasEvaluatedRows}">
               <TextBlock Text="Evaluated results" FontWeight="SemiBold" />
               <TextBox x:Name="EvaluatedSearchBox"
@@ -230,8 +231,51 @@
                 </ItemsControl.ItemTemplate>
               </ItemsControl>
             </StackPanel>
+            <StackPanel Spacing="4" Margin="0,8,0,0" IsVisible="{Binding HasMeasurementTiles}">
+              <TextBlock Text="Metrics" FontWeight="SemiBold" />
+              <ItemsControl ItemsSource="{Binding MeasurementTiles}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="pres:PresentationTileViewModel">
+                    <StackPanel Margin="0,0,0,8" IsVisible="{Binding !IsStrip}">
+                      <widgetsPres:MetricGaugeView IsVisible="{Binding IsGauge}" DataContext="{Binding}" />
+                    </StackPanel>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
+
+            <TextBlock Text="Samples" FontWeight="SemiBold" Margin="0,8,0,0" />
+            <ItemsControl ItemsSource="{Binding SampleDetails}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <TextBlock Text="{Binding}" FontSize="{x:Static shell:OperatorTouchDensity.OperationalFontSize}" Margin="0,1" TextWrapping="Wrap" />
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            </StackPanel>
+          </ScrollViewer>
+          <Grid x:Name="SavedWaveforms" IsVisible="False" RowDefinitions="Auto,*" RowSpacing="8" Margin="0,0,4,0">
+            <StackPanel Spacing="4">
+              <TextBlock IsVisible="{Binding !HasWaveforms}" Text="No waveforms were recorded for this run." TextWrapping="Wrap"/>
+              <ComboBox ItemsSource="{Binding WaveformTiles}" SelectedItem="{Binding SelectedWaveform, Mode=TwoWay}" MinWidth="0"
+                        HorizontalAlignment="Stretch" MaxDropDownHeight="250"
+                        IsVisible="{Binding HasWaveforms}" AutomationProperties.Name="Saved waveform trace">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate x:DataType="pres:PresentationTileViewModel">
+                    <TextBlock Text="{Binding ChartLabel}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding ChartLabel}"/>
+                  </DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+              <TextBlock Text="{Binding SelectedWaveform.StepPath}" TextTrimming="CharacterEllipsis"
+                         ToolTip.Tip="{Binding SelectedWaveform.StepPath}" IsVisible="{Binding HasWaveforms}" Opacity="0.75"/>
+            </StackPanel>
+            <vm:ResultsChartHost Grid.Row="1" DataContext="{Binding SelectedWaveform}"/>
+          </Grid>
+          <ScrollViewer x:Name="SavedReports" IsVisible="False" Padding="0,0,4,0">
+            <StackPanel Spacing="10">
+              <TextBlock Text="No reports are saved for this run. Use Regenerate reports above to create them."
+                         IsVisible="{Binding !HasReports}" TextWrapping="Wrap"/>
             <StackPanel Spacing="2" IsVisible="{Binding HasReports}">
-              <TextBlock Text="Reports" FontWeight="SemiBold" />
               <ListBox ItemsSource="{Binding ReportItems}" SelectedItem="{Binding SelectedReportItem}">
                 <ListBox.ItemTemplate>
                   <DataTemplate x:DataType="vm:RunReportItemViewModel">
@@ -283,6 +327,52 @@
                       Classes="operator" AutomationProperties.Name="Export package" />
             </StackPanel>
 
+            </StackPanel>
+          </ScrollViewer>
+          <ScrollViewer x:Name="SavedComparison" IsVisible="False" Padding="0,0,4,0">
+            <StackPanel Spacing="8">
+              <TextBlock Text="No comparison is loaded for this run." IsVisible="{Binding !HasComparison}" TextWrapping="Wrap"/>
+            <StackPanel Spacing="2" Margin="0,8,0,0" IsVisible="{Binding HasComparison}">
+              <TextBlock Text="Compare with previous" FontWeight="SemiBold" />
+              <TextBlock Text="{Binding ComparisonSummary}" TextWrapping="Wrap" Opacity="0.9" />
+              <TextBlock Text="Measurement comparison" FontWeight="SemiBold"/>
+              <ItemsControl ItemsSource="{Binding ComparisonMetrics}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:RunComparisonRow">
+                    <StackPanel Spacing="4" Margin="0,4">
+                      <TextBlock Text="{Binding MetricKey}" TextWrapping="Wrap" FontWeight="SemiBold"/>
+                      <TextBlock Text="{Binding CurrentText, StringFormat='This run: {0}'}" TextWrapping="Wrap"/>
+                      <TextBlock Text="{Binding PreviousText, StringFormat='Previous: {0}'}" TextWrapping="Wrap"/>
+                      <TextBlock Text="{Binding DeltaText, StringFormat='Delta: {0}'}" TextWrapping="Wrap"/>
+                      <TextBlock Text="{Binding Note}" TextWrapping="Wrap" Opacity="0.75"/>
+                    </StackPanel>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
+
+            </StackPanel>
+          </ScrollViewer>
+          <ScrollViewer x:Name="SavedStatus" IsVisible="False" Padding="0,0,4,0">
+            <StackPanel Spacing="8">
+        <StackPanel Spacing="2" IsVisible="{Binding HasAttestation}">
+              <TextBlock Text="Certification" FontWeight="SemiBold" />
+              <TextBlock Text="{Binding AttestationSummary}" TextWrapping="Wrap" Opacity="0.9" />
+            </StackPanel>
+            <StackPanel Spacing="8" IsVisible="{Binding HasReferenceEvidence}">
+              <TextBlock Text="Golden reference acceptance" FontWeight="SemiBold"/>
+              <Expander Header="Exact reference inputs, decisions and source" HorizontalContentAlignment="Stretch" AutomationProperties.Name="Saved golden reference evidence">
+                <SelectableTextBlock Text="{Binding ReferenceEvidenceText}" TextWrapping="Wrap" Margin="8"/>
+              </Expander>
+              <Button Content="Save golden reference" Click="OnSaveReferenceClick" IsVisible="{Binding ShowReferencePromotion}" IsEnabled="{Binding ReferencePromotion.CanEdit}"
+                      Classes="operator" HorizontalAlignment="Left" AutomationProperties.Name="Save golden reference from this run"/>
+            </StackPanel>
+            <Border IsVisible="{Binding OpenedRun.ErrorMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" Padding="10" Background="{DynamicResource SystemControlBackgroundChromeMediumBrush}" CornerRadius="4">
+              <StackPanel Spacing="6">
+                <TextBlock Text="Run outcome and recovery" FontWeight="SemiBold"/>
+                <TextBlock Text="{Binding OpenedRun.ErrorMessage}" TextWrapping="Wrap" AutomationProperties.Name="Run outcome details"/>
+              </StackPanel>
+            </Border>
             <StackPanel Spacing="2" Margin="0,8,0,0" IsVisible="{Binding HasHistory}">
               <TextBlock Text="DUT history" FontWeight="SemiBold" />
               <TextBlock Text="{Binding HistorySeverity, StringFormat=Severity: {0}}" Opacity="0.8" FontSize="12" />
@@ -304,48 +394,6 @@
                       <TextBlock Grid.Column="3" Text="{Binding PercentDeltaText}" FontSize="{x:Static shell:OperatorTouchDensity.OperationalFontSize}" />
                       <TextBlock Grid.Column="4" Text="{Binding Severity}" FontSize="{x:Static shell:OperatorTouchDensity.OperationalFontSize}" />
                     </Grid>
-                  </DataTemplate>
-                </ItemsControl.ItemTemplate>
-              </ItemsControl>
-            </StackPanel>
-
-            <StackPanel Spacing="2" Margin="0,8,0,0" IsVisible="{Binding HasComparison}">
-              <TextBlock Text="Compare with previous" FontWeight="SemiBold" />
-              <TextBlock Text="{Binding ComparisonSummary}" TextWrapping="Wrap" Opacity="0.9" />
-              <TextBlock Text="Measurement comparison" FontWeight="SemiBold"/>
-              <ItemsControl ItemsSource="{Binding ComparisonMetrics}">
-                <ItemsControl.ItemTemplate>
-                  <DataTemplate x:DataType="vm:RunComparisonRow">
-                    <StackPanel Spacing="4" Margin="0,4">
-                      <TextBlock Text="{Binding MetricKey}" TextWrapping="Wrap" FontWeight="SemiBold"/>
-                      <TextBlock Text="{Binding CurrentText, StringFormat='This run: {0}'}" TextWrapping="Wrap"/>
-                      <TextBlock Text="{Binding PreviousText, StringFormat='Previous: {0}'}" TextWrapping="Wrap"/>
-                      <TextBlock Text="{Binding DeltaText, StringFormat='Delta: {0}'}" TextWrapping="Wrap"/>
-                      <TextBlock Text="{Binding Note}" TextWrapping="Wrap" Opacity="0.75"/>
-                    </StackPanel>
-                  </DataTemplate>
-                </ItemsControl.ItemTemplate>
-              </ItemsControl>
-            </StackPanel>
-
-            <widgetsPres:TimingStripView Margin="0,8,0,0"
-                                         IsVisible="{Binding HasTimingStrip}"
-                                         Events="{Binding TimingEvents}"
-                                         Spans="{Binding TimingSpans}"
-                                         DurationSec="{Binding TimingDurationSec}" />
-            <StackPanel Spacing="4" Margin="0,8,0,0" IsVisible="{Binding HasPresentationTiles}">
-              <TextBlock Text="Metrics" FontWeight="SemiBold" />
-              <TextBlock Text="Band gauges first; expand a timeseries chart only when you need the waveform."
-                         Opacity="0.65"
-                         FontSize="{x:Static shell:OperatorTouchDensity.OperationalFontSize}"
-                         TextWrapping="Wrap" />
-              <ItemsControl ItemsSource="{Binding PresentationTiles}">
-                <ItemsControl.ItemTemplate>
-                  <DataTemplate x:DataType="pres:PresentationTileViewModel">
-                    <StackPanel Margin="0,0,0,8" IsVisible="{Binding !IsStrip}">
-                      <widgetsPres:MetricGaugeView IsVisible="{Binding IsGauge}" DataContext="{Binding}" />
-                      <vm:ResultsChartHost IsVisible="{Binding IsChart}" DataContext="{Binding}" />
-                    </StackPanel>
                   </DataTemplate>
                 </ItemsControl.ItemTemplate>
               </ItemsControl>
@@ -374,16 +422,14 @@
                 </DataTemplate>
               </ItemsControl.ItemTemplate>
             </ItemsControl>
-            <TextBlock Text="Samples" FontWeight="SemiBold" Margin="0,8,0,0" />
-            <ItemsControl ItemsSource="{Binding SampleDetails}">
-              <ItemsControl.ItemTemplate>
-                <DataTemplate>
-                  <TextBlock Text="{Binding}" FontSize="{x:Static shell:OperatorTouchDensity.OperationalFontSize}" Margin="0,1" TextWrapping="Wrap" />
-                </DataTemplate>
-              </ItemsControl.ItemTemplate>
-            </ItemsControl>
-          </StackPanel>
-        </ScrollViewer>
+            <widgetsPres:TimingStripView Margin="0,8,0,0"
+                                         IsVisible="{Binding HasTimingStrip}"
+                                         Events="{Binding TimingEvents}"
+                                         Spans="{Binding TimingSpans}"
+                                         DurationSec="{Binding TimingDurationSec}" />
+            </StackPanel>
+          </ScrollViewer>
+        </Panel>
       </DockPanel>
     </Border>
 

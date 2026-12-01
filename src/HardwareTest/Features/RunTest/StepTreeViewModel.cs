@@ -42,6 +42,7 @@ public partial class StepTreeViewModel : ReactiveObject
         PrevFailCommand = ReactiveCommand.Create(() => CycleFail(forward: false));
         JumpToCurrentCommand = ReactiveCommand.Create(() => JumpToCurrent(changeScope: true));
         ClearScopeCommand = ReactiveCommand.Create(ClearScope);
+        OpenScopeCommand = ReactiveCommand.Create<StepScopeLink>(link => OpenScope(link.Step));
         FilterFailCommand = ReactiveCommand.Create(FilterFail);
         ClearStatusFilterCommand = ReactiveCommand.Create(() =>
         {
@@ -69,6 +70,7 @@ public partial class StepTreeViewModel : ReactiveObject
         {
             if (args.PropertyName == nameof(SelectedStage) && !_suppressStageFilter)
             {
+                _drilledScope = null;
                 _suppressSubsectionFilter = true;
                 try
                 {
@@ -83,6 +85,7 @@ public partial class StepTreeViewModel : ReactiveObject
             }
             else if (args.PropertyName == nameof(SelectedSubsection) && !_suppressSubsectionFilter)
             {
+                _drilledScope = null;
                 _suppressNestedFilter = true;
                 try
                 {
@@ -99,6 +102,7 @@ public partial class StepTreeViewModel : ReactiveObject
             }
             else if (args.PropertyName == nameof(SelectedNestedSubsection) && !_suppressNestedFilter)
             {
+                _drilledScope = null;
                 RebuildVisibleStepList();
                 ResolveSelectedStep();
             }
@@ -154,6 +158,7 @@ public partial class StepTreeViewModel : ReactiveObject
     public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> PrevFailCommand { get; }
     public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> JumpToCurrentCommand { get; }
     public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> ClearScopeCommand { get; }
+    public ReactiveCommand<StepScopeLink, ReactiveUI.Primitives.RxVoid> OpenScopeCommand { get; }
     public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> FilterFailCommand { get; }
     public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> ClearStatusFilterCommand { get; }
     public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> ToggleCompactCommand { get; }
@@ -173,9 +178,9 @@ public partial class StepTreeViewModel : ReactiveObject
     [Reactive] private bool _compactStepRows;
     [Reactive] private string _breadcrumbText = "Entire program";
     [Reactive] private string _breadcrumbDetailText = string.Empty;
-    [Reactive] private string _scopeButtonText = "Scope: Entire program";
-    [Reactive] private string _scopeToolTip = "Showing the entire program. Select a stage or section to filter the step list.";
-    [Reactive] private bool _canClearScope;
+    [Reactive] private IReadOnlyList<StepScopeLink> _scopeAncestors = [];
+    [Reactive] private string _currentScopeName = "Entire program";
+    private HierarchyStepViewModel? _drilledScope;
     [Reactive] private int _suitePassedCount;
     [Reactive] private int _suiteFailedCount;
     [Reactive] private int _suitePendingCount;
@@ -207,7 +212,7 @@ public partial class StepTreeViewModel : ReactiveObject
     public bool HasFailedLeaves => SuiteFailedCount > 0;
 
     public HierarchyStepViewModel? ActiveScopeStep
-        => SelectedNestedSubsection?.Step ?? SelectedSubsection?.Step ?? SelectedStage?.Step;
+        => _drilledScope ?? SelectedNestedSubsection?.Step ?? SelectedSubsection?.Step ?? SelectedStage?.Step;
 
     /// Mirrors the host plan tree into fresh view models, then restores stage / step selection by path.
     public void RebuildFromHost(string? preserveStagePath = null, string? preserveStepPath = null)
@@ -250,6 +255,7 @@ public partial class StepTreeViewModel : ReactiveObject
 
     public void RestoreSelection(string? preserveStagePath, string? preserveStepPath)
     {
+        if (_drilledScope is { } scope) _drilledScope = FindByPath(scope.Path);
         _suppressStageFilter = true;
         try
         {
@@ -277,6 +283,7 @@ public partial class StepTreeViewModel : ReactiveObject
     /// Resets stage and section filters so the step list shows the entire program.
     public void ClearScope()
     {
+        _drilledScope = null;
         if (Stages.Count == 0)
         {
             SelectedNestedSubsection = null;
@@ -458,21 +465,43 @@ public partial class StepTreeViewModel : ReactiveObject
     private void SetSuiteStatusFilter(string filter, bool toggleOff)
     {
         var entire = Stages.FirstOrDefault(s => s.Step is null);
-        var alreadyEntire = entire is not null && ReferenceEquals(SelectedStage, entire);
+        var alreadyEntire = ActiveScopeStep is null;
         var alreadyThisFilter = string.Equals(StepStatusFilter, filter, StringComparison.Ordinal);
-        if (entire is not null)
-        {
-            SelectedStage = entire;
-        }
+        if (entire is not null) ClearScope();
 
         StepStatusFilter = toggleOff && alreadyEntire && alreadyThisFilter
             ? StepFilter.All
             : filter;
     }
 
+    public void OpenScope(HierarchyStepViewModel? group)
+    {
+        if (group is null)
+        {
+            ClearScope();
+            RaiseRequestScroll();
+            return;
+        }
+
+        if (group.Children.Count == 0 || !StepHierarchy.Flatten(_fullHierarchy).Contains(group)) return;
+        var previous = SelectedStep;
+        SyncOverviewSelection(group);
+        _drilledScope = group;
+        RebuildVisibleStepList();
+        ResolveSelectedStep(previous is not null && StepHierarchy.IsWithin(group, previous) ? previous.Path : group.Path);
+        RaiseRequestScroll();
+    }
+
     private void SelectScopeForStep(HierarchyStepViewModel leaf)
     {
-        var containingStage = Stages.FirstOrDefault(s => s.Step is not null && StepHierarchy.IsWithin(s.Step, leaf))
+        var closestGroup = StepHierarchy.Flatten(_fullHierarchy).LastOrDefault(step => step.Children.Contains(leaf));
+        if (closestGroup is not null) OpenScope(closestGroup);
+        else SyncOverviewSelection(leaf);
+    }
+
+    private void SyncOverviewSelection(HierarchyStepViewModel step)
+    {
+        var containingStage = Stages.FirstOrDefault(s => s.Step is not null && StepHierarchy.IsWithin(s.Step, step))
             ?? Stages.FirstOrDefault(s => s.Step is null);
         if (containingStage is not null && !ReferenceEquals(SelectedStage, containingStage))
         {
@@ -480,14 +509,14 @@ public partial class StepTreeViewModel : ReactiveObject
         }
 
         var containingSubsection = Subsections.FirstOrDefault(s =>
-            s.Step is not null && StepHierarchy.IsWithin(s.Step, leaf));
+            s.Step is not null && StepHierarchy.IsWithin(s.Step, step));
         if (!ReferenceEquals(SelectedSubsection, containingSubsection))
         {
             SelectedSubsection = containingSubsection;
         }
 
         var containingNested = NestedSubsections.FirstOrDefault(s =>
-            s.Step is not null && StepHierarchy.IsWithin(s.Step, leaf));
+            s.Step is not null && StepHierarchy.IsWithin(s.Step, step));
         if (!ReferenceEquals(SelectedNestedSubsection, containingNested))
         {
             SelectedNestedSubsection = containingNested;

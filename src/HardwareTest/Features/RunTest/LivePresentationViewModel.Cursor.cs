@@ -95,8 +95,9 @@ public partial class LivePresentationViewModel
     {
         ChartValueText = PlotCursorReadout.FormatValue(sampleY, PlotYLabel == "Value" ? null : PlotYLabel);
         ChartElapsedText = SeriesTimingChrome.FormatElapsed(sampleX * 1000.0);
-        ChartEventLabel = SeriesTimingChrome.FormatEventLabel(
-            SeriesTimingChrome.LatestEventAt(Events, sampleX * 1000.0));
+        ChartEventLabel = SelectedSeries?.Key.IsCapture == true
+            ? string.Empty
+            : SeriesTimingChrome.FormatEventLabel(SeriesTimingChrome.LatestEventAt(Events, sampleX * 1000.0));
         ChartBandText = PlotCursorReadout.FormatBand(sampleY, PlotLimitLow, PlotLimitHigh, PlotYLabel == "Value" ? null : PlotYLabel);
         ChartAgeText = "Readout";
     }

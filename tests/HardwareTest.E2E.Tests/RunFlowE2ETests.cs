@@ -293,6 +293,28 @@ public sealed class RunFlowE2ETests
     }
 
     [AvaloniaFact]
+    public async Task Plot_renders_the_last_update_of_a_fast_capture()
+    {
+        var plot = new Widgets.MeasurementPlot.MeasurementPlotView();
+        plot.UpdateTimeSeries([0], [0d], force: true);
+        plot.UpdateTimeSeries([0, 0.001, 0.002], [0d, 1d, 0d]);
+
+        await E2EHarness.WaitUntilAsync(() => plot.LastRenderedPointCount == 3, TimeSpan.FromSeconds(2));
+    }
+
+    [AvaloniaFact]
+    public void Capture_axes_exclude_run_events_outside_the_waveform()
+    {
+        var plot = new Widgets.MeasurementPlot.MeasurementPlotView();
+        plot.SetEvents([(0, "Started"), (12.002, "Trigger"), (80, "Completed")]);
+        plot.UpdateTimeSeries([12, 12.002, 12.004], [0d, 2d, 0d], 3, followLive: true, force: true);
+
+        var limits = Assert.IsType<ScottPlot.Avalonia.AvaPlot>(plot.Content).Plot.Axes.GetLimits();
+        Assert.InRange(limits.Left, 11.99, 12.0);
+        Assert.InRange(limits.Right, 12.004, 12.02);
+    }
+
+    [AvaloniaFact]
     public void SetCursor_snaps_and_clear_drops_the_line()
     {
         var plot = new Widgets.MeasurementPlot.MeasurementPlotView();

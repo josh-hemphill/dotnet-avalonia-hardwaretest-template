@@ -11,9 +11,9 @@
       <Button Content="Back to steps" Command="{Binding Workspace.OpenStepsCommand}" Classes="operator"
               VerticalAlignment="Bottom" AutomationProperties.Name="Back to steps"/>
       <StackPanel Grid.Column="1" Spacing="4">
-        <TextBlock x:Name="ChartMetricLabel" Text="Metric"/>
+        <TextBlock x:Name="ChartMetricLabel" Text="Waveform trace"/>
         <ComboBox ItemsSource="{Binding Live.AvailableSeries}" SelectedItem="{Binding Live.SelectedSeries, Mode=TwoWay}"
-                  HorizontalAlignment="Stretch" MinHeight="40" MaxDropDownHeight="280"
+                  HorizontalAlignment="Stretch" MinWidth="0" MinHeight="40" MaxDropDownHeight="240"
                   AutomationProperties.Name="Metric" AutomationProperties.LabeledBy="{Binding #ChartMetricLabel}">
           <ComboBox.ItemTemplate><DataTemplate x:DataType="vm:LiveSeriesItemViewModel">
             <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding DisplayName}"/>
@@ -36,10 +36,17 @@
           </StackPanel>
         </ScrollViewer></Flyout></Button.Flyout>
       </Button>
-      <CheckBox Grid.Row="1" Grid.Column="1"
-                Content="Compare metrics"
-                IsVisible="{Binding Live.CanCompareMetrics}"
-                IsChecked="{Binding Live.CompareMetrics, Mode=TwoWay}" />
+      <Grid Grid.Row="1" Grid.ColumnSpan="3" ColumnDefinitions="Auto,*" ColumnSpacing="8" IsVisible="{Binding Live.CanCompareMetrics}">
+        <CheckBox Content="Compare traces" IsChecked="{Binding Live.CompareMetrics, Mode=TwoWay}"/>
+        <ComboBox Grid.Column="1" ItemsSource="{Binding Live.AvailableSeries}"
+                  SelectedItem="{Binding Live.ComparisonSeries, Mode=TwoWay}" MinWidth="0" MaxDropDownHeight="240"
+                  HorizontalAlignment="Stretch" IsVisible="{Binding Live.ShowComparisonCharts}"
+                  AutomationProperties.Name="Comparison trace">
+          <ComboBox.ItemTemplate><DataTemplate x:DataType="vm:LiveSeriesItemViewModel">
+            <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding DisplayName}"/>
+          </DataTemplate></ComboBox.ItemTemplate>
+        </ComboBox>
+      </Grid>
     </Grid>
     <ScrollViewer Grid.Row="1" Classes.comparison="{Binding Live.ShowComparisonCharts}"
                   HorizontalScrollBarVisibility="Disabled">
@@ -61,7 +68,7 @@
                                        Events="{Binding Live.Events}"
                                        Spans="{Binding Live.PlotOutOfBandSpans}"
                                        DurationSec="{Binding Live.PlotDurationSec}"
-                                       IsVisible="{Binding Live.HasTimingStrip}" />
+                                       IsVisible="{Binding Live.ShowChartTimingStrip}" />
           <Panel>
             <widgets:MeasurementPlotView x:Name="Plot"
                                          MinHeight="0"

@@ -17,7 +17,7 @@ public sealed partial class FixtureProcedureStep : IProcedureAuthoring
         Step<FixtureSuiteStep>("Suite", [new("Purpose", "Purpose", Optional: true),
             new("PrerequisiteIds", "Required sections", TextList, "sections", Optional: true),
             new("SetupNotes", "Setup notes", Optional: true)],
-            [StepTypeId<FixtureChangeStep>(), StepTypeId<RailBringUpStep>(), StepTypeId<HarnessResistanceStep>(), StepTypeId<DutCommunicationsStep>(),
+            [StepTypeId<FixtureSuiteStep>(), StepTypeId<FixtureChangeStep>(), StepTypeId<RailBringUpStep>(), StepTypeId<HarnessResistanceStep>(), StepTypeId<DutCommunicationsStep>(),
              StepTypeId<DutSignalsStep>(), StepTypeId<DifferentialProfileStep>(), StepTypeId<ClampAndSensorStep>(), StepTypeId<ReciprocalAcStep>(),
              StepTypeId<CounterTriggerStep>(), StepTypeId<DecodePulseWidthStep>(), StepTypeId<ConfigurationMeasurementStep>()], true),
         Step<FixtureConfigurationsStep>("Choose configurations", [new("Instructions", "Operator instructions", Optional: true),
