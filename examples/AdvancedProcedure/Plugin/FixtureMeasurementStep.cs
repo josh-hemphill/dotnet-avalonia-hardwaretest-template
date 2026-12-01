@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using HardwareTest.OpenTap.Plugins.Basic;
 using OpenTap;
 
@@ -109,7 +110,8 @@ internal sealed class MeasurementEvidence(CaseTable row)
     public void ReferenceLadder(double[] measured, double[] reference, DateTimeOffset[] capturedAt, string criterion)
     {
         var band = row.Criteria.Single(item => item.Id == criterion);
-        var basis = $"{row.Id} stimulus ladder";
+        var levels = string.Join(", ", row.Levels.Select(level => level.ToString("R", CultureInfo.InvariantCulture)));
+        var basis = $"{row.Id} stimulus ladder [{levels}]";
         for (var i = 0; i < measured.Length; i++)
         {
             var stamp = FixtureProcedureStep.Timestamp(capturedAt[i]);

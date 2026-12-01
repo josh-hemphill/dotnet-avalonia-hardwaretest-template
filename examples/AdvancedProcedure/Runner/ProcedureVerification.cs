@@ -341,7 +341,7 @@ internal static partial class ProcedureVerification
             var within = observed.Value >= observed.LimitLow && observed.Value <= observed.LimitHigh;
             Check(reference.SampleIndex == observed.SampleIndex && observed.ElapsedMs is null
                 && observed.CaptureCoordinateBasis == reference.CaptureCoordinateBasis
-                && observed.CaptureCoordinateBasis == "diff-response stimulus ladder"
+                && observed.CaptureCoordinateBasis == "diff-response stimulus ladder [0.2, 0.45, 0.8, 1.2, 1.6]"
                 && observed.LimitLow == reference.Value - delta.LimitHigh
                 && observed.LimitHigh == reference.Value - delta.LimitLow
                 && delta.Value == reference.Value - observed.Value

@@ -71,19 +71,17 @@ public partial class ResultsViewModel
                 return;
             }
 
-            if (SelectedWaveform is not { } primary)
+            if (tiles.Length == 0)
             {
-                WaveformOverlay.ReferenceStatus = "Select a primary capture first.";
+                WaveformOverlay.ReferenceStatus = "This run has no waveform captures.";
                 return;
             }
 
-            var available = WaveformOverlay.Choices.Where(choice =>
-                choice.Identity is PresentationTileViewModel tile && tiles.Contains(tile)).ToArray();
-            var matches = available.Where(choice => choice.Identity is PresentationTileViewModel tile
+            if (SelectedWaveform is not { } primary) return;
+            var matches = WaveformOverlay.Choices.Where(choice => choice.Identity is PresentationTileViewModel tile
+                && tiles.Contains(tile)
                 && string.Equals(tile.StepPath, primary.StepPath, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(tile.MetricKey, primary.MetricKey, StringComparison.OrdinalIgnoreCase)).ToArray();
-            WaveformOverlay.ReferenceStatus = available.Length == 0 ? "This run has no compatible captures."
-                : candidate.IsGoldenSource ? "Captures recorded by the golden source run." : "Captures recorded by the comparison run.";
             if (matches.Length == 1 && WaveformOverlay.First is null) WaveformOverlay.First = matches[0];
         }).ConfigureAwait(false);
     }
@@ -104,6 +102,13 @@ public partial class ResultsViewModel
         var sources = _comparisonWaveforms.Select(tile => ToLayer(tile, prefix))
             .Concat(WaveformTiles.Where(tile => tile.IsCapture).Select(tile => ToLayer(tile, string.Empty)));
         WaveformOverlay.SetSources(ToLayer(primary, string.Empty), sources);
+        if (reference is not null && _comparisonWaveforms.Count > 0)
+        {
+            var hasCompatible = WaveformOverlay.Choices.Any(choice =>
+                choice.Identity is PresentationTileViewModel tile && _comparisonWaveforms.Contains(tile));
+            WaveformOverlay.ReferenceStatus = !hasCompatible ? "This run has no captures compatible with the selected trace."
+                : reference.IsGoldenSource ? "Captures recorded by the golden source run." : "Captures recorded by the comparison run.";
+        }
     }
 
     private static WaveformLayerSource ToLayer(PresentationTileViewModel tile, string prefix)

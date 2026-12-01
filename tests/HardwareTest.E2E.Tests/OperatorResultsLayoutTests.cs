@@ -238,6 +238,8 @@ public sealed class OperatorResultsLayoutTests
                 Sample("golden", "V", 0, 1), Sample("golden", "V", 2, 3),
                 Sample("current", "A", 0, 2), Sample("current", "A", 2, 3),
                 Sample("timed", "V", 0, 2, elapsed: 0), Sample("timed", "V", 2, 3, elapsed: 0.5),
+                Sample("shifted", "V", 0, 1, basis: "Edited review ladder"),
+                Sample("shifted", "V", 2, 3, basis: "Edited review ladder"),
                 Sample("legacy-loaded", "V", 0, 2, elapsed: 0, basis: null),
                 Sample("legacy-loaded", "V", 2, 3, elapsed: 0.5, basis: null),
                 Sample("legacy-tracking", "V", 0, 2, elapsed: 0, basis: null),
@@ -301,8 +303,10 @@ public sealed class OperatorResultsLayoutTests
         flyout.Hide();
         results.SelectedWaveform = Assert.Single(results.WaveformTiles, tile => tile.MetricKey == "timed");
         Assert.False(results.WaveformOverlay.HasLayers);
+        Assert.Contains("no captures compatible", results.WaveformOverlay.ReferenceStatus, StringComparison.Ordinal);
         results.SelectedWaveform = Assert.Single(results.WaveformTiles, tile => tile.MetricKey == "legacy-loaded");
         Assert.Contains("legacy-loaded", Assert.Single(results.WaveformOverlay.Choices).Label, StringComparison.Ordinal);
+        Assert.Equal("Captures recorded by the comparison run.", results.WaveformOverlay.ReferenceStatus);
     }
 
     [AvaloniaFact]
