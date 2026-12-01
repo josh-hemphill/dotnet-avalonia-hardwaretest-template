@@ -14,7 +14,7 @@ public sealed class TypstReportLibraryTests
     public async Task Station_libraries_keep_relative_imports_and_are_reloaded_between_compiles()
     {
         using var temp = new TempDataDirectory();
-        Write(temp, "custom.typ", """
+        _ = Write(temp, "custom.typ", """
             #import "lib/station/entry.typ": source
             #let run = json("run.json")
             #assert(run.at("runId") == sys.inputs.runId)
@@ -22,15 +22,15 @@ public sealed class TypstReportLibraryTests
             #source
             #image("lib/calibration/scale.svg", width: 20pt)
             """);
-        Write(temp, "lib/station/entry.typ", """
+        _ = Write(temp, "lib/station/entry.typ", """
             #import "../calibration/value.typ" as calibration
             #import "run/value.typ" as analysis
             #let source = [#calibration.source / #analysis.source / #json("../calibration/station.json").revision]
             """);
         var calibration = Write(temp, "lib/calibration/value.typ", "#let source = [Calibration module]");
-        Write(temp, "lib/station/run/value.typ", "#let source = [Analysis module]");
-        Write(temp, "lib/calibration/station.json", """{"revision":"Station revision 7"}""");
-        Write(temp, "lib/calibration/scale.svg", """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4"><path d="M0 4L4 0" stroke="black"/></svg>""");
+        _ = Write(temp, "lib/station/run/value.typ", "#let source = [Analysis module]");
+        _ = Write(temp, "lib/calibration/station.json", """{"revision":"Station revision 7"}""");
+        _ = Write(temp, "lib/calibration/scale.svg", """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4"><path d="M0 4L4 0" stroke="black"/></svg>""");
         using var reports = Service(temp);
         var run = Run();
 
@@ -46,21 +46,21 @@ public sealed class TypstReportLibraryTests
     public async Task Station_override_uses_the_exact_bundle_path_and_preserves_legacy_flat_helper()
     {
         using var temp = new TempDataDirectory();
-        Write(temp, "custom.typ", """
+        _ = Write(temp, "custom.typ", """
             #import "lib/plot/axes.typ": station-name
             #import "lib/sample-chart.typ": legacy-name
             #assert(read("lib/scientific-plot.typ").contains("scientific-plot"))
             #station-name / #legacy-name
             """);
-        Write(temp, "sample-chart.typ", "#let legacy-name = [Flat helper]");
-        Write(temp, "lib/plot/axes.typ", "#let station-name = [Nested override]");
-        Write(temp, "lib/station/axes.typ", "#let station-name = [Wrong path]");
+        _ = Write(temp, "sample-chart.typ", "#let legacy-name = [Flat helper]");
+        _ = Write(temp, "lib/plot/axes.typ", "#let station-name = [Nested override]");
+        _ = Write(temp, "lib/station/axes.typ", "#let station-name = [Wrong path]");
         using var reports = Service(temp);
         var run = Run();
         var text = ReadText(await reports.CompileTemplateAsync(run));
         Assert.Contains("Nested override / Flat helper", text, StringComparison.Ordinal);
 
-        Write(temp, "lib/sample-chart.typ", "#let legacy-name = [Folder helper]");
+        _ = Write(temp, "lib/sample-chart.typ", "#let legacy-name = [Folder helper]");
         text = ReadText(await reports.CompileTemplateAsync(run));
         Assert.Contains("Nested override / Folder helper", text, StringComparison.Ordinal);
     }
@@ -69,7 +69,7 @@ public sealed class TypstReportLibraryTests
     public async Task Scientific_plot_scales_numeric_coordinates_and_renders_both_print_palettes()
     {
         using var temp = new TempDataDirectory();
-        Write(temp, "custom.typ", """
+        _ = Write(temp, "custom.typ", """
             #import "lib/scientific-plot.typ": scientific-plot, plot-axis, plot-trace, plot-callout, plot-mask
             #import "lib/plot/axes.typ": resolve-axis
             #set page(width: 480pt, height: 630pt, margin: 30pt)
@@ -118,7 +118,7 @@ public sealed class TypstReportLibraryTests
             Capture(second, 0, null), Capture(second, 9, null),
         ];
         // Assert the source projection as well as the rendered report text.
-        Write(temp, "custom.typ", """
+        _ = Write(temp, "custom.typ", """
             #import "lib/sample-chart.typ": plotted-series
             #let traces = plotted-series(json("run.json"))
             #assert(traces.len() == 2)
@@ -136,20 +136,23 @@ public sealed class TypstReportLibraryTests
             Assert.Contains(label, text, StringComparison.Ordinal);
         }
 
-        static StoredSample Capture(Guid execution, int index, double? elapsed) => new()
+        static StoredSample Capture(Guid execution, int index, double? elapsed)
         {
-            Channel = "Response",
-            StepPath = "Test/Differential",
-            DisplayRole = "timeseries",
-            Unit = "V",
-            StepRunId = execution,
-            SampleIndex = index,
-            ElapsedMs = elapsed,
-            CaptureCoordinateBasis = "Acquisition start",
-            Value = 1.25,
-            LimitHigh = 1.5,
-            Timestamp = DateTimeOffset.UnixEpoch.AddSeconds(index),
-        };
+            return new()
+            {
+                Channel = "Response",
+                StepPath = "Test/Differential",
+                DisplayRole = "timeseries",
+                Unit = "V",
+                StepRunId = execution,
+                SampleIndex = index,
+                ElapsedMs = elapsed,
+                CaptureCoordinateBasis = "Acquisition start",
+                Value = 1.25,
+                LimitHigh = 1.5,
+                Timestamp = DateTimeOffset.UnixEpoch.AddSeconds(index),
+            };
+        }
     }
 
     private static TypstReportService Service(TempDataDirectory temp)
