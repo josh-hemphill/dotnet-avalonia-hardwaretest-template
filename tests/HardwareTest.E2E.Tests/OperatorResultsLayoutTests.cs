@@ -24,13 +24,16 @@ namespace HardwareTest.E2E.Tests;
 public sealed class OperatorResultsLayoutTests
 {
     [AvaloniaTheory]
-    [InlineData(14)]
-    [InlineData(20)]
-    public async Task Compact_navigation_has_one_icon_axis_and_a_vector_toggle(int font)
+    [InlineData(14, 1.0)]
+    [InlineData(14, 1.5)]
+    [InlineData(20, 1.25)]
+    [InlineData(20, 1.5)]
+    public async Task Compact_navigation_matches_toggle_insets_and_centers_icons(int font, double scale)
     {
         using var shown = E2EHarness.ShowMainWindow();
         var window = shown.Window;
         window.FontSize = font;
+        window.SetRenderScaling(scale);
         var nav = window.FindControl<Features.Shell.OperatorNavigationView>("NavView")!;
         var toggle = ByName<Button>(nav, "Toggle navigation");
         var shape = Assert.Single(toggle.GetVisualDescendants().OfType<Avalonia.Controls.Shapes.Path>());
@@ -40,16 +43,31 @@ public sealed class OperatorResultsLayoutTests
         Assert.False(shown.Main.IsNavPaneOpen);
         Assert.NotSame(expanded, shape.Data);
 
-        var center = shape.TranslatePoint(new Point(shape.Bounds.Width / 2, shape.Bounds.Height / 2), nav)!.Value.X;
         var menu = Assert.Single(nav.GetVisualDescendants().OfType<ScrollViewer>(),
             scroll => scroll.Name == "MenuItemsScrollViewer");
-        var icons = menu.GetVisualDescendants().OfType<Viewbox>().Where(icon => icon.Name == "IconBox").ToArray();
-        Assert.NotEmpty(icons);
-        Assert.All(icons, icon =>
+        var toggleBackground = Assert.Single(toggle.GetVisualDescendants().OfType<Border>(), border => border.Name == "LayoutRoot");
+        var itemBackgrounds = menu.GetVisualDescendants().OfType<Border>()
+            .Where(border => border.Name == "LayoutRoot").ToArray();
+        Assert.NotEmpty(itemBackgrounds);
+        var toggleLeft = toggleBackground.TranslatePoint(default, nav)!.Value.X;
+        var toggleRight = toggleLeft + toggleBackground.Bounds.Width;
+        var center = shape.TranslatePoint(new Point(shape.Bounds.Width / 2, shape.Bounds.Height / 2), nav)!.Value.X;
+        var tolerance = 1 / scale;
+        foreach (var background in itemBackgrounds)
         {
-            var point = icon.TranslatePoint(new Point(icon.Bounds.Width / 2, icon.Bounds.Height / 2), nav)!.Value;
-            Assert.InRange(point.X, center - 2, center + 2);
-        });
+            var left = background.TranslatePoint(default, nav)!.Value.X;
+            var right = left + background.Bounds.Width;
+            Assert.InRange(left, toggleLeft - tolerance, toggleLeft + tolerance);
+            Assert.InRange(right, toggleRight - tolerance, toggleRight + tolerance);
+            var icon = Assert.Single(background.GetVisualDescendants().OfType<Viewbox>(), viewbox => viewbox.Name == "IconBox");
+            var iconCenter = icon.TranslatePoint(new Point(icon.Bounds.Width / 2, icon.Bounds.Height / 2), nav)!.Value.X;
+            Assert.InRange(iconCenter, center - tolerance, center + tolerance);
+        }
+
+        OperatorWorkflowUiTests.Click(toggle);
+        await E2EHarness.PumpUiAsync();
+        Assert.True(shown.Main.IsNavPaneOpen);
+        Assert.Same(expanded, shape.Data);
     }
 
     [AvaloniaTheory]
