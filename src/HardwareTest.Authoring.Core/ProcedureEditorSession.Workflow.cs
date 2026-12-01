@@ -13,7 +13,7 @@ public sealed partial class ProcedureEditorSession
     {
         if (!item.IsStep || !_steps.TryGetValue(PlanCompiler.SerializedStepType(FindStep(item.Id)), out var schema)) return [];
         return schema.ChildTypes.Select(type => _steps.GetValueOrDefault(type)).OfType<ProcedureStepEditor>()
-            .Where(item => item.AllowAdd).ToArray();
+            .Where(item => item is { AllowAdd: true, IsFinalizer: false }).ToArray();
     }
 
     public string AddChild(ProcedureEditorItem parent, ProcedureStepEditor schema)
@@ -33,8 +33,9 @@ public sealed partial class ProcedureEditorSession
             new XElement("Name", new XAttribute("Metadata", "Step Name"), schema.Label), new XElement("ChildTestSteps")) : new XElement(prototype);
         child.SetAttributeValue("Id", id);
         child.Element("Name")!.Value = schema.Label;
+        child.Element("ChildTestSteps")?.RemoveNodes();
         if (child.Element("CaseId") is { } caseElement) caseElement.Value = string.Empty;
-        children.Add(child);
+        InsertBeforeFinalizer(children, child);
         _changedPlan = true;
         return id;
     }
@@ -44,7 +45,7 @@ public sealed partial class ProcedureEditorSession
         if (!item.IsStep || !CanEdit) return false;
         var step = FindStep(item.Id);
         return step.Parent?.Name == "ChildTestSteps" && step.DescendantsAndSelf("TestStep")
-            .All(child => _steps.GetValueOrDefault(PlanCompiler.SerializedStepType(child))?.AllowAdd == true);
+            .All(child => _steps.GetValueOrDefault(PlanCompiler.SerializedStepType(child)) is { AllowAdd: true, IsFinalizer: false });
     }
 
     public string RemoveStep(ProcedureEditorItem item)
@@ -72,20 +73,62 @@ public sealed partial class ProcedureEditorSession
             return false;
         }
 
-        if (offset > 0 && profile.IsHandoff) return false;
-        return offset > 0 || _steps.GetValueOrDefault(PlanCompiler.SerializedStepType(sibling))?.IsHandoff != true;
+        var adjacentProfile = _steps.GetValueOrDefault(PlanCompiler.SerializedStepType(sibling));
+        return profile.AllowAdd && adjacentProfile is not { AllowAdd: false } && !ContainsFinalizer(step) && !ContainsFinalizer(sibling)
+            && (offset < 0 ? adjacentProfile?.IsHandoff != true : !profile.IsHandoff);
     }
 
     public void Move(ProcedureEditorItem item, int offset)
     {
         EnsureEditable();
-        if (!CanMove(item, offset)) return;
+        if (!CanMove(item, offset)) throw new AuthoringWorkspaceException("That move would cross a protected step or the end of this group.");
         var step = FindStep(item.Id);
         var sibling = Adjacent(step, offset)!;
         step.Remove();
         if (offset < 0) sibling.AddBeforeSelf(step);
         else sibling.AddAfterSelf(step);
         _changedPlan = true;
+    }
+
+    public IReadOnlyList<ProcedureEditorItem> StepDestinations(ProcedureEditorItem item)
+        => !item.IsStep || !CanEdit ? [] : Steps().Where(parent => CanReparent(item, parent)).ToArray();
+
+    public void Reparent(ProcedureEditorItem item, ProcedureEditorItem parent)
+    {
+        EnsureEditable();
+        if (!CanReparent(item, parent))
+            throw new AuthoringWorkspaceException($"'{parent.Name}' cannot accept '{item.Name}'. Choose a compatible group.");
+        var step = FindStep(item.Id);
+        var destination = FindStep(parent.Id);
+        if (destination.Element("ChildTestSteps") is not { } children)
+        {
+            children = new XElement("ChildTestSteps");
+            destination.Add(children);
+        }
+        step.Remove();
+        InsertBeforeFinalizer(children, step);
+        _changedPlan = true;
+    }
+
+    private bool CanReparent(ProcedureEditorItem item, ProcedureEditorItem parent)
+    {
+        if (!item.IsStep || !parent.IsStep) return false;
+        var step = FindStep(item.Id);
+        var destination = FindStep(parent.Id);
+        return step.Parent?.Name == "ChildTestSteps" && destination != step.Parent.Parent
+            && !destination.AncestorsAndSelf().Contains(step)
+            && step.DescendantsAndSelf("TestStep").All(child =>
+                _steps.GetValueOrDefault(PlanCompiler.SerializedStepType(child)) is { AllowAdd: true, IsHandoff: false, IsFinalizer: false })
+            && AddableChildren(parent).Any(schema => schema.Type == PlanCompiler.SerializedStepType(step));
+    }
+
+    private bool ContainsFinalizer(XElement step) => step.DescendantsAndSelf("TestStep")
+        .Any(node => _steps.GetValueOrDefault(PlanCompiler.SerializedStepType(node))?.IsFinalizer == true);
+
+    private void InsertBeforeFinalizer(XElement children, XElement step)
+    {
+        if (children.Elements("TestStep").FirstOrDefault(ContainsFinalizer) is { } finalizer) finalizer.AddBeforeSelf(step);
+        else children.Add(step);
     }
 
     private static XElement? Adjacent(XElement step, int offset) => offset switch

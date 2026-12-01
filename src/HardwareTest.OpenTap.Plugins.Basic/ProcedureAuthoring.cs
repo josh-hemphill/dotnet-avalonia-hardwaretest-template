@@ -13,7 +13,11 @@ public sealed record ProcedureEditorProfile(int Version, IReadOnlyList<Procedure
     IReadOnlyList<ProcedureDataEditor> DataFiles);
 
 public sealed record ProcedureStepEditor(string Type, string Label, IReadOnlyList<ProcedureField> Fields,
-    IReadOnlyList<string> ChildTypes, bool AllowAdd = false, bool HasOperatorPreview = false, bool IsHandoff = false);
+    IReadOnlyList<string> ChildTypes, bool AllowAdd = false, bool HasOperatorPreview = false, bool IsHandoff = false)
+{
+    /// Marks a fixed cleanup step. Authoring inserts siblings before its containing branch.
+    public bool IsFinalizer { get; init; }
+}
 
 public sealed record ProcedureDataEditor(string Path, string Label, IReadOnlyList<ProcedureTableEditor> Tables,
     IReadOnlyList<ProcedureField> HeaderFields);

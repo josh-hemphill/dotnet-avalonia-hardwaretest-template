@@ -1,9 +1,12 @@
+using System.Text.Json.Nodes;
+using System.Xml.Linq;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Input;
+using Avalonia.Styling;
 using HardwareTest.OpenTap.Plugins.Basic;
 using Xunit;
 
@@ -29,7 +32,7 @@ public sealed class InlineProcedureEditorTests
         var modes = editor.FindControl<TabStrip>("ProcedureMode")!;
         var items = editor.FindControl<ListBox>("ProcedureEntries")!;
         var search = editor.FindControl<TextBox>("ProcedureSearch")!;
-        Assert.All(items.Items.Cast<ProcedureEditorItem>(), item => Assert.True(item.IsStep));
+        Assert.All(items.Items.Cast<ProcedureTreeRow>().Select(row => row.Item), item => Assert.True(item.IsStep));
 
         try
         {
@@ -39,14 +42,14 @@ public sealed class InlineProcedureEditorTests
             ClickMode(window, modes, 1);
             Assert.True(string.IsNullOrEmpty(search.Text));
             Assert.NotEmpty(items.Items);
-            Assert.All(items.Items.Cast<ProcedureEditorItem>(), item => Assert.False(item.IsStep));
+            Assert.All(items.Items.Cast<ProcedureTreeRow>().Select(row => row.Item), item => Assert.False(item.IsStep));
             search.Text = "rail-logic";
             AuthoringUiFixture.Drain();
-            Assert.Contains(items.Items.Cast<ProcedureEditorItem>(), item => item.Name == "rail-logic");
+            Assert.Contains(items.Items.Cast<ProcedureTreeRow>().Select(row => row.Item), item => item.Name == "rail-logic");
             fixture.Control<TextBox>("Nominal", editor).Text = "1.82";
             ClickMode(window, modes, 0);
             Assert.Equal("Inline fixture", search.Text);
-            Assert.Equal("Inline fixture", Assert.IsType<ProcedureEditorItem>(items.SelectedItem).Name);
+            Assert.Equal("Inline fixture", Assert.IsType<ProcedureTreeRow>(items.SelectedItem).Item.Name);
             ClickMode(window, modes, 1);
             Assert.Equal("rail-logic", search.Text);
             Assert.Equal("1.82", fixture.Control<TextBox>("Nominal", editor).Text);
@@ -84,6 +87,222 @@ public sealed class InlineProcedureEditorTests
         }
     }
 
+    [AvaloniaTheory]
+    [InlineData(900, 600, true, "50.0")]
+    [InlineData(1280, 800, false, "5e1")]
+    public void Sequence_keeps_orientation_and_saves_structural_edits(int width, int height, bool dark, string importedOhms)
+    {
+        using var fixture = new AuthoringUiFixture(rememberWorkspace: true);
+        InstallStructureFixture(fixture.WorkspaceRoot, importedOhms);
+        fixture.Preferences.Current.ThemePreference = dark ? AuthoringThemePreference.Dark : AuthoringThemePreference.Light;
+        var window = fixture.Show(width, height);
+        window.RequestedThemeVariant = dark ? ThemeVariant.Dark : ThemeVariant.Light;
+        fixture.OpenRememberedWorkspace();
+        var editor = Assert.IsType<ProcedureEditorView>(window.FindControl<ContentControl>("ProcedureEditorHost")!.Content);
+        var modes = editor.FindControl<TabStrip>("ProcedureMode")!;
+        var items = editor.FindControl<ListBox>("ProcedureEntries")!;
+        var title = editor.FindControl<TextBlock>("ItemTitle")!;
+        var path = editor.FindControl<TextBlock>("ItemPath")!;
+        var status = editor.FindControl<TextBlock>("ProcedureStatus")!;
+        var details = editor.FindControl<ScrollViewer>("DetailsScroll")!;
+        var confirm = editor.FindControl<Button>("ConfirmStructure")!;
+        var add = editor.FindControl<Button>("AddItem")!;
+        var remove = editor.FindControl<Button>("RemoveItem")!;
+        var up = editor.FindControl<Button>("MoveEarlier")!;
+        var moveTo = editor.FindControl<Button>("MoveTo")!;
+        var choice = editor.FindControl<ComboBox>("StructureChoice")!;
+        var structureFields = editor.FindControl<StackPanel>("StructureFields")!;
+        var search = editor.FindControl<TextBox>("ProcedureSearch")!;
+        var form = editor.FindControl<StackPanel>("StructureForm")!;
+        var pending = editor.FindControl<Button>("ReviewDraft")!;
+        try
+        {
+            Select("Long detail");
+            Assert.True(details.Extent.Height > details.Viewport.Height);
+            details.Offset = new Vector(0, details.Extent.Height);
+            AuthoringUiFixture.Drain();
+            Assert.True(details.Offset.Y > 0);
+            Select("Procedure root");
+            Assert.Equal("Procedure root", title.Text);
+            Assert.Equal(0, details.Offset.Y);
+            var position = title.TranslatePoint(default, window)!.Value;
+            Assert.InRange(position.Y, 0, height - title.Bounds.Height);
+            Click(add);
+            Click(confirm);
+            Assert.Equal("Section", title.Text);
+            Assert.True(items.IsKeyboardFocusWithin, $"Focusable {items.Focusable}, visible {items.IsEffectivelyVisible}, enabled {items.IsEffectivelyEnabled}, focused {window.FocusManager?.GetFocusedElement()}");
+            window.KeyPress(Key.Left, RawInputModifiers.None, PhysicalKey.ArrowLeft, null);
+            window.KeyRelease(Key.Left, RawInputModifiers.None, PhysicalKey.ArrowLeft, null);
+            AuthoringUiFixture.Drain();
+            Assert.Equal("Procedure root", title.Text);
+            Select("Section");
+            Click(add);
+            Click(confirm);
+            Assert.Equal("Suite", title.Text);
+            Assert.Equal("Procedure root / Section", path.Text);
+
+            Select("Mover");
+            Assert.True(moveTo.IsEnabled);
+            Click(moveTo);
+            choice.SelectedIndex = choice.Items.Cast<object>().ToList().FindIndex(item => item.ToString() == "Procedure root / Section / Suite");
+            Assert.True(choice.SelectedIndex >= 0);
+            Click(confirm);
+            Assert.Equal("Mover", title.Text);
+            Assert.EndsWith("Section / Suite", path.Text, StringComparison.Ordinal);
+            Select("Section");
+            Assert.True(up.IsEnabled);
+            Assert.True(up.Focus());
+            window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+            window.KeyRelease(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+            AuthoringUiFixture.Drain();
+            Assert.Contains("Moved Section up", status.Text, StringComparison.Ordinal);
+
+            Select("Temporary");
+            Click(remove);
+            Assert.Contains("Remove Temporary", editor.FindControl<TextBlock>("StructureHeading")!.Text, StringComparison.Ordinal);
+            Click(confirm);
+            Assert.Equal("Other suite", title.Text);
+            Assert.DoesNotContain(items.Items.Cast<ProcedureTreeRow>(), row => row.Item.Name == "Temporary");
+            Select("Fixed cleanup");
+            Assert.False(remove.IsEnabled);
+            Assert.False(up.IsEnabled);
+
+            ClickMode(window, modes, 1);
+            Select("Empty table");
+            Click(add);
+            Enter("Entry ID", "new-row");
+            ClickMode(window, modes, 0);
+            Assert.True(editor.HasLocalEdits);
+            Assert.False(form.IsVisible);
+            Click(editor.FindControl<Button>("ResumeRow")!);
+            Assert.Equal(1, modes.SelectedIndex);
+            Assert.Equal("new-row", fixture.Control<TextBox>("Entry ID", structureFields).Text);
+            Click(confirm);
+            Assert.Equal("new-row", title.Text);
+            Assert.EndsWith("Empty table", path.Text, StringComparison.Ordinal);
+            Select("Nested entries");
+            Click(add);
+            Enter("Nested ID", "new-nested");
+            Click(confirm);
+            Assert.Equal("new-nested", title.Text);
+            Assert.EndsWith("case-a / Nested entries", path.Text, StringComparison.Ordinal);
+
+            Select("Corrections");
+            Click(add);
+            Enter("Route", "rail-A");
+            Enter("Ohms", "50");
+            Click(confirm);
+            Assert.Contains("already contains", status.Text, StringComparison.Ordinal);
+            Assert.True(form.IsVisible);
+            Assert.True(editor.HasLocalEdits);
+            Assert.Equal("50", fixture.Control<TextBox>("Ohms", structureFields).Text);
+            Enter("Ohms", "200");
+            Click(confirm);
+            Assert.Equal("rail-A / 200", title.Text);
+            Click(up);
+            Select("rail-A / 100");
+            Click(up);
+            Click(up);
+            Select("Corrections");
+            Click(add);
+            Enter("Route", "rail-A");
+            Enter("Ohms", "300");
+            Click(confirm);
+            Click(remove);
+            Click(confirm);
+            Assert.Equal("Corrections", title.Text);
+
+            Select("rail-A");
+            Click(remove);
+            Click(confirm);
+            Assert.Contains("used by", status.Text, StringComparison.Ordinal);
+            Assert.Equal("rail-A", title.Text);
+            Click(editor.FindControl<Button>("CancelStructure")!);
+            Assert.True(search.Focus());
+            Click(pending);
+            Assert.Contains("Moved Mover to Suite", status.Text, StringComparison.Ordinal);
+            Assert.Contains("Reordered", status.Text, StringComparison.Ordinal);
+            Assert.DoesNotContain("new-row", File.ReadAllText(Path.Combine(fixture.WorkspaceRoot, "tables", "structure.json")), StringComparison.Ordinal);
+
+            Click(editor.FindControl<Button>("ApplyProcedure")!);
+            Assert.False(editor.HasLocalEdits, status.Text);
+            Assert.Contains("new-row", fixture.ViewModel.SelectedProgram!.ImportedData["tables/structure.json"], StringComparison.Ordinal);
+            Click(fixture.Control<Button>("Save all"));
+            var saved = JsonNode.Parse(File.ReadAllText(Path.Combine(fixture.WorkspaceRoot, "tables", "structure.json")))!;
+            Assert.Equal("new-row", (string?)saved["empty"]![0]!["id"]);
+            Assert.True(saved["empty"]![0]!.AsObject().ContainsKey("optionalLabel"));
+            Assert.Null(saved["empty"]![0]!["optionalLabel"]);
+            Assert.Equal("new-nested", (string?)saved["cases"]![0]!["nested"]![0]!["id"]);
+            Assert.Equal([100d, 50d, 200d], saved["corrections"]!.AsArray().Select(node => (double)node!["ohms"]!));
+            var plan = XDocument.Load(Path.Combine(fixture.WorkspaceRoot, "inline-fixture.TapPlan"));
+            var root = plan.Descendants("TestStep").First();
+            Assert.Equal("Section", (string?)root.Element("ChildTestSteps")!.Elements("TestStep").First().Element("Name"));
+            var mover = plan.Descendants("TestStep").Single(step => (string?)step.Element("Name") == "Mover");
+            Assert.Equal("Suite", (string?)mover.Parent!.Parent!.Element("Name"));
+            Assert.DoesNotContain(plan.Descendants("Name"), name => name.Value == "Temporary");
+        }
+        finally
+        {
+            if (editor.HasLocalEdits)
+            {
+                var discard = editor.FindControl<Button>("DiscardProcedure")!;
+                Click(discard);
+                Click(discard);
+            }
+        }
+
+        void Select(string name)
+        {
+            items.SelectedItem = items.Items.Cast<ProcedureTreeRow>().Single(row => row.Item.Name == name);
+            items.ScrollIntoView(items.SelectedItem);
+            AuthoringUiFixture.Drain();
+            Assert.Equal(name, title.Text);
+        }
+
+        void Enter(string name, string value)
+        {
+            fixture.Control<TextBox>(name, structureFields).Text = value;
+        }
+
+        static void Click(Button button)
+        {
+            AuthoringUiFixture.Click(button);
+        }
+    }
+
+    private static void InstallStructureFixture(string workspace, string importedOhms)
+    {
+        InstallFixture(workspace);
+        var plan = new global::OpenTap.TestPlan();
+        var root = new StructureProcedureStep { Name = "Procedure root" };
+        var firstSection = new StructureSectionStep { Name = "First section" };
+        var firstSuite = new StructureSuiteStep { Name = "First suite" };
+        firstSuite.ChildTestSteps.Add(new StructureMeasurementStep { Name = "Long detail", Notes = string.Join(" ", Enumerable.Repeat("A wrapped measurement note.", 180)) });
+        firstSuite.ChildTestSteps.Add(new StructureMeasurementStep { Name = "Mover" });
+        var otherSuite = new StructureSuiteStep { Name = "Other suite" };
+        otherSuite.ChildTestSteps.Add(new StructureMeasurementStep { Name = "Temporary" });
+        firstSection.ChildTestSteps.Add(firstSuite);
+        firstSection.ChildTestSteps.Add(otherSuite);
+        root.ChildTestSteps.Add(firstSection);
+        root.ChildTestSteps.Add(new StructureCleanupStep { Name = "Fixed cleanup" });
+        plan.ChildTestSteps.Add(root);
+        plan.Save(Path.Combine(workspace, "inline-fixture.TapPlan"));
+        File.WriteAllText(Path.Combine(workspace, "tables", "structure.json"), $$"""
+            {
+              "routes": [{ "id": "rail-A" }],
+              "corrections": [
+                { "route": "rail-A", "ohms": {{importedOhms}} },
+                { "route": "rail-A", "ohms": 100 }
+              ],
+              "cases": [{ "id": "case-a", "route": "rail-A", "nested": [] }],
+              "empty": []
+            }
+            """);
+        var manifest = AuthoringWorkspaceLoader.Load(workspace).Manifest;
+        manifest.ProgramAssets["inline-fixture"] = ["tables/structure.json"];
+        AuthoringWorkspaceLoader.SaveManifest(workspace, manifest);
+    }
+
     private static void ClickMode(MainWindow window, TabStrip modes, int index)
     {
         var tab = Assert.IsType<TabStripItem>(modes.Items[index]);
@@ -119,5 +338,53 @@ public sealed class InlineProcedureTestStep : global::OpenTap.TestStep, IProcedu
         [new("tables/routes.json", "Station routes", [new("routes", "Route", ["id"], [new("nominal", "Nominal", ProcedureFieldKind.Number)])], [])]);
 
     public void ValidateAuthoring() { }
+    public override void Run() { }
+}
+
+[global::OpenTap.AllowAnyChild]
+public sealed class StructureProcedureStep : global::OpenTap.TestStep, IProcedureAuthoring
+{
+    ProcedureEditorProfile IProcedureAuthoring.EditorProfile => new(1,
+        [
+            new(Type<StructureProcedureStep>(), "Procedure", [], [Type<StructureSectionStep>()]),
+            new(Type<StructureSectionStep>(), "Section", [], [Type<StructureSuiteStep>()], true),
+            new(Type<StructureSuiteStep>(), "Suite", [], [Type<StructureMeasurementStep>()], true),
+            new(Type<StructureMeasurementStep>(), "Measurement", [new("Notes", "Notes", Optional: true)], [], true),
+            new(Type<StructureCleanupStep>(), "Cleanup", [], []) { IsFinalizer = true }
+        ],
+        [new("tables/structure.json", "Station data",
+            [
+                new("routes", "Routes", ["id"], [new("id", "Route ID")]),
+                new("corrections", "Corrections", ["route", "ohms"], [new("route", "Route"), new("ohms", "Ohms", ProcedureFieldKind.Number)]),
+                new("cases", "Cases", ["id"], [new("id", "Case ID"), new("route", "Route", ReferenceTable: "routes")],
+                    [new("nested", "Nested entries", ["id"], [new("id", "Nested ID")])]),
+                new("empty", "Empty table", ["id"], [new("id", "Entry ID"), new("optionalLabel", "Optional label", Optional: true)])
+            ], [])]);
+
+    private static string Type<T>() => typeof(T).FullName!;
+    public void ValidateAuthoring() { }
+    public override void Run() { }
+}
+
+[global::OpenTap.AllowAnyChild]
+public sealed class StructureSectionStep : global::OpenTap.TestStep
+{
+    public override void Run() { }
+}
+
+[global::OpenTap.AllowAnyChild]
+public sealed class StructureSuiteStep : global::OpenTap.TestStep
+{
+    public override void Run() { }
+}
+
+public sealed class StructureMeasurementStep : global::OpenTap.TestStep
+{
+    public string Notes { get; set; } = "";
+    public override void Run() { }
+}
+
+public sealed class StructureCleanupStep : global::OpenTap.TestStep
+{
     public override void Run() { }
 }

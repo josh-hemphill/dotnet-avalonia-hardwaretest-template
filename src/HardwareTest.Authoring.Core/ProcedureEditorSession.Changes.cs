@@ -16,7 +16,7 @@ public sealed partial class ProcedureEditorSession
             foreach (var step in _xml.Descendants("TestStep"))
             {
                 var name = step.Element("Name")?.Value ?? StepId(step);
-                if (!before.TryGetValue(StepId(step), out var old)) { changes.Add($"Added {name}"); continue; }
+                if (!before.Remove(StepId(step), out var old)) { changes.Add($"Added {name}"); continue; }
                 if (_steps.TryGetValue(PlanCompiler.SerializedStepType(step), out var schema))
                 {
                     foreach (var field in schema.Fields.Prepend(new("Name", "Name")))
@@ -26,7 +26,10 @@ public sealed partial class ProcedureEditorSession
                 var oldOrder = PlanCompiler.ImportedSteps(old.Element("ChildTestSteps")).Select(StepId);
                 var newOrder = PlanCompiler.ImportedSteps(step.Element("ChildTestSteps")).Select(StepId);
                 if (!oldOrder.SequenceEqual(newOrder)) changes.Add($"Changed child order or membership in {name}");
+                if (StepId(old.Parent?.Parent ?? old) != StepId(step.Parent?.Parent ?? step))
+                    changes.Add($"Moved {name} to {step.Parent?.Parent?.Element("Name")?.Value}");
             }
+            foreach (var removed in before.Values) changes.Add($"Removed {removed.Element("Name")?.Value ?? StepId(removed)}");
         }
         foreach (var file in _files.Where(file => _changedData.Contains(file.Path)))
         {
@@ -56,8 +59,18 @@ public sealed partial class ProcedureEditorSession
     {
         foreach (var field in file.HeaderFields)
             AddChange(changes, file.Label, field.Label, Display(original[field.Key]), Display(updated[field.Key]));
-        var before = AllRows(file, original).ToDictionary(row => row.Item.Id, StringComparer.Ordinal);
-        foreach (var row in AllRows(file, updated))
+        var beforeRows = AllRows(file, original).Where(row => !row.Item.IsTable).ToArray();
+        var afterRows = AllRows(file, updated).Where(row => !row.Item.IsTable).ToArray();
+        var before = beforeRows.ToDictionary(row => row.Item.Id, StringComparer.Ordinal);
+        var orders = beforeRows.GroupBy(row => row.Item.ParentId!).ToDictionary(group => group.Key, group => group.Select(row => row.Item.Id).ToArray(), StringComparer.Ordinal);
+        foreach (var group in afterRows.GroupBy(row => row.Item.ParentId!))
+        {
+            if (!orders.TryGetValue(group.Key, out var order)) continue;
+            var current = group.Select(row => row.Item.Id).ToArray();
+            if (!order.Intersect(current).SequenceEqual(current.Intersect(order)))
+                changes.Add($"Reordered {file.Label} / {group.First().Parent?.Item.Name} / {group.First().Item.Kind}");
+        }
+        foreach (var row in afterRows)
         {
             var label = $"{file.Label} / {row.Parent?.Item.Name} / {row.Item.Name}";
             if (!before.Remove(row.Item.Id, out var old)) { changes.Add($"Added {label}"); continue; }

@@ -8,7 +8,9 @@ namespace HardwareTest.Authoring;
 
 public sealed record ProcedureEditorItem(string Id, string Name, string Kind, string Detail, int Depth, bool IsStep)
 {
-    public override string ToString() => new string(' ', Depth * 3) + Name;
+    public string? ParentId { get; init; }
+    public bool IsTable { get; init; }
+    public override string ToString() => Name;
 }
 
 public sealed record ProcedureEditorField(ProcedureField Definition, string Value, bool ReadOnly, IReadOnlyList<string> Choices);
@@ -68,15 +70,16 @@ public sealed partial class ProcedureEditorSession
     public bool HasChanges => _changedPlan || _changedData.Count > 0;
     private IEnumerable<XElement> Roots => PlanCompiler.ImportedSteps(_xml.Root?.Element("Steps"));
 
-    public IReadOnlyList<ProcedureEditorItem> Steps() => Roots.SelectMany(root => DescribeSteps(root, 0)).ToArray();
+    public IReadOnlyList<ProcedureEditorItem> Steps() => Roots.SelectMany(root => DescribeSteps(root, 0, null)).ToArray();
 
-    private IEnumerable<ProcedureEditorItem> DescribeSteps(XElement step, int depth)
+    private IEnumerable<ProcedureEditorItem> DescribeSteps(XElement step, int depth, string? parentId)
     {
         var type = PlanCompiler.SerializedStepType(step);
         yield return new(StepId(step), step.Element("Name")?.Value ?? type, _steps.GetValueOrDefault(type)?.Label ?? "Plugin step",
-            step.Element("CaseId")?.Value ?? type, depth, true);
+            step.Element("CaseId")?.Value ?? type, depth, true)
+        { ParentId = parentId };
         foreach (var child in PlanCompiler.ImportedSteps(step.Element("ChildTestSteps")))
-            foreach (var item in DescribeSteps(child, depth + 1)) yield return item;
+            foreach (var item in DescribeSteps(child, depth + 1, StepId(step))) yield return item;
     }
 
     public IReadOnlyList<ProcedureEditorItem> Items(bool showData, string search)
@@ -115,11 +118,12 @@ public sealed partial class ProcedureEditorSession
         {
             var sourceStep = FindStep(item.Id);
             var id = sourceStep.Element("CaseId")?.Value;
-            var test = entries.FirstOrDefault(entry => entry.Table == "cases" && entry.Item.Name == id);
+            var test = entries.FirstOrDefault(entry => !entry.Item.IsTable && entry.Table == "cases" && entry.Item.Name == id);
             if (test is not null) return RelatedData(test, entries).Append(test.Item).DistinctBy(row => row.Id).ToArray();
             var required = StepPrerequisites(sourceStep);
             return Steps().Where(step => required.Contains(step.Id) || StepPrerequisites(FindStep(step.Id)).Contains(item.Id)).ToArray();
         }
+        if (item.IsTable) return [];
         var source = entries.Single(entry => entry.Item.Id == item.Id);
         var cases = AffectedCases(source, entries).ToHashSet(StringComparer.Ordinal);
         return RelatedData(source, entries).Concat(Steps().Where(step => cases.Contains(FindStep(step.Id).Element("CaseId")?.Value ?? "")))

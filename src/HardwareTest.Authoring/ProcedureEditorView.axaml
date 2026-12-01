@@ -1,5 +1,6 @@
 <UserControl xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:HardwareTest.Authoring"
         x:Class="HardwareTest.Authoring.ProcedureEditorView">
   <Grid RowDefinitions="Auto,*,Auto" RowSpacing="12">
     <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
@@ -11,37 +12,88 @@
                AutomationProperties.Name="Search procedure or data"/>
     </Grid>
     <Grid Grid.Row="1" ColumnDefinitions="2*,8,3*">
-      <ListBox x:Name="ProcedureEntries" SelectionChanged="OnEntryChanged"
-               AutomationProperties.Name="Procedure items" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
-        <ListBox.Styles><Style Selector="TextBlock"><Setter Property="TextTrimming" Value="CharacterEllipsis"/></Style></ListBox.Styles>
-      </ListBox>
-      <GridSplitter Grid.Column="1" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" AutomationProperties.Name="Resize procedure list"/>
-      <ScrollViewer Grid.Column="2" HorizontalScrollBarVisibility="Disabled">
-        <StackPanel Margin="12,0,6,0" Spacing="10">
-          <TextBlock x:Name="ItemTitle" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap" AutomationProperties.HeadingLevel="2"/>
-          <TextBlock x:Name="ItemDetail" TextWrapping="Wrap" AutomationProperties.Name="Selected item details"/>
-          <WrapPanel x:Name="StepActions" ItemSpacing="6" LineSpacing="6">
-            <Button x:Name="ToggleChildren" Content="Collapse children" Click="OnToggleChildren"/>
-            <Button x:Name="MoveEarlier" Content="Move up" Click="OnMoveUp"/>
-            <Button x:Name="MoveLater" Content="Move down" Click="OnMoveDown"/>
-            <Button x:Name="PreviewOperator" Content="Preview operator prompt" Click="OnPreview"/>
-          </WrapPanel>
-          <Grid x:Name="AddActions" ColumnDefinitions="*,Auto" ColumnSpacing="8">
-            <ComboBox x:Name="ChildType" HorizontalAlignment="Stretch" PlaceholderText="Choose a step type" AutomationProperties.Name="Step type to add"/>
-            <Button Grid.Column="1" Content="Add child" Click="OnAddChild"/>
-          </Grid>
-          <Grid x:Name="DuplicateActions" ColumnDefinitions="*,Auto" ColumnSpacing="8">
-            <TextBox x:Name="NewDataId" PlaceholderText="New row ID" AutomationProperties.Name="New row ID"/>
-            <Button Grid.Column="1" Content="Duplicate row" Click="OnDuplicate"/>
-          </Grid>
-          <Button x:Name="RemoveItem" Content="Remove row" Click="OnRemove"/>
-          <StackPanel x:Name="ItemFields" Spacing="8"/>
-          <TextBlock x:Name="RelatedHeading" Text="Related steps and data" FontWeight="SemiBold" AutomationProperties.HeadingLevel="3"/>
-          <StackPanel x:Name="RelatedItems" Spacing="4"/>
-          <TextBlock x:Name="RecordingRows" TextWrapping="Wrap" AutomationProperties.Name="Recorded results and proposed verdicts"/>
-          <StackPanel x:Name="PromptPreview" Spacing="8" IsVisible="False"/>
-        </StackPanel>
-      </ScrollViewer>
+      <Grid RowDefinitions="Auto,*" RowSpacing="8" Margin="0,0,5,0">
+        <WrapPanel x:Name="StructureActions" ItemSpacing="5" LineSpacing="5">
+          <Button x:Name="AddItem" ToolTip.ShowOnDisabled="True" Content="Add step" Click="OnBeginAdd"/>
+          <Button x:Name="MoveEarlier" ToolTip.ShowOnDisabled="True" Content="↑" AutomationProperties.Name="Move up" ToolTip.Tip="Move up" Click="OnMoveUp"/>
+          <Button x:Name="MoveLater" ToolTip.ShowOnDisabled="True" Content="↓" AutomationProperties.Name="Move down" ToolTip.Tip="Move down" Click="OnMoveDown"/>
+          <Button x:Name="MoveTo" ToolTip.ShowOnDisabled="True" Content="Move to…" Click="OnBeginMove"/>
+          <Button x:Name="RemoveItem" ToolTip.ShowOnDisabled="True" Content="Remove…" Click="OnRemove"/>
+          <Button x:Name="ResumeRow" Content="Resume row" IsVisible="False" Click="OnResumeRow"/>
+        </WrapPanel>
+        <ListBox Grid.Row="1" x:Name="ProcedureEntries" Focusable="True" KeyboardNavigation.TabNavigation="Once" SelectionChanged="OnEntryChanged"
+                 AutomationProperties.Name="Procedure items" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+          <ListBox.Styles>
+            <Style Selector="ListBoxItem">
+              <Setter Property="Padding" Value="3,1,6,1"/>
+              <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            </Style>
+            <Style Selector="ListBoxItem:selected Border.selectedEdge">
+              <Setter Property="BorderBrush" Value="{DynamicResource AuthoringAccent}"/>
+            </Style>
+          </ListBox.Styles>
+          <ListBox.ItemTemplate>
+            <DataTemplate x:DataType="vm:ProcedureTreeRow">
+              <Border Classes="selectedEdge" BorderThickness="2,0,0,0">
+                <Grid ColumnDefinitions="Auto,23,*" Margin="4,0,0,0" MinHeight="28">
+                  <ItemsControl ItemsSource="{Binding Guides}">
+                    <ItemsControl.ItemsPanel>
+                      <ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate><Border Width="13" BorderThickness="1,0,0,0" BorderBrush="{DynamicResource AuthoringControlLine}" Opacity="0.55"/></DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                  <Button Grid.Column="1" IsVisible="{Binding CanExpand}" IsTabStop="False" Padding="0" Width="22" Height="26"
+                          HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Content="{Binding Disclosure}"
+                          AutomationProperties.Name="{Binding DisclosureName}" Click="OnToggleBranch"/>
+                  <Grid Grid.Column="2" ColumnDefinitions="*,Auto" ColumnSpacing="7">
+                    <TextBlock Text="{Binding Item.Name}" FontWeight="{Binding Weight}" TextTrimming="CharacterEllipsis"
+                               ToolTip.Tip="{Binding Item.Name}" VerticalAlignment="Center"/>
+                    <TextBlock Grid.Column="1" Text="{Binding KindLabel}" FontSize="11" MaxWidth="92" TextTrimming="CharacterEllipsis"
+                               Foreground="{DynamicResource AuthoringMuted}" VerticalAlignment="Center"/>
+                  </Grid>
+                </Grid>
+              </Border>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+      </Grid>
+      <GridSplitter Grid.Column="1" Classes="paneDivider" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" AutomationProperties.Name="Resize procedure list"/>
+      <Grid Grid.Column="2" RowDefinitions="Auto,*" RowSpacing="8" Margin="12,0,0,0">
+        <Border Padding="0,4,8,8" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource AuthoringLine}">
+          <StackPanel Spacing="3">
+            <TextBlock x:Name="ItemPath" FontSize="12" Foreground="{DynamicResource AuthoringMuted}" TextWrapping="Wrap" AutomationProperties.Name="Selected item path"/>
+            <TextBlock x:Name="ItemTitle" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap" AutomationProperties.HeadingLevel="2"/>
+          </StackPanel>
+        </Border>
+        <ScrollViewer Grid.Row="1" x:Name="DetailsScroll" HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Margin="0,4,8,8" Spacing="10">
+            <StackPanel x:Name="StructureForm" IsVisible="False" Spacing="8">
+              <TextBlock x:Name="StructureHeading" FontWeight="SemiBold" TextWrapping="Wrap"/>
+              <ComboBox x:Name="StructureChoice" SelectionChanged="OnStructureChoiceChanged" AutomationProperties.Name="Choose type or destination"/>
+              <TextBlock x:Name="StructureError" Foreground="{DynamicResource AuthoringError}" TextWrapping="Wrap" IsVisible="False" AutomationProperties.LiveSetting="Assertive"/>
+              <StackPanel x:Name="StructureFields" Spacing="8"/>
+              <WrapPanel ItemSpacing="6">
+                <Button x:Name="ConfirmStructure" Content="Add" Click="OnConfirmStructure"/>
+                <Button x:Name="CancelStructure" Content="Cancel" Click="OnCancelStructure"/>
+              </WrapPanel>
+            </StackPanel>
+            <StackPanel x:Name="SelectedFields" Spacing="10">
+              <WrapPanel ItemSpacing="6" LineSpacing="6">
+                <Button x:Name="PreviewOperator" Content="Preview operator prompt" Click="OnPreview"/>
+                <Button x:Name="DuplicateRow" Content="Duplicate row…" Click="OnBeginDuplicate"/>
+              </WrapPanel>
+              <TextBlock x:Name="ItemDetail" TextWrapping="Wrap" AutomationProperties.Name="Selected item details"/>
+              <StackPanel x:Name="ItemFields" Spacing="8"/>
+              <TextBlock x:Name="RelatedHeading" Text="Related steps and data" FontWeight="SemiBold" AutomationProperties.HeadingLevel="3"/>
+              <StackPanel x:Name="RelatedItems" Spacing="4"/>
+              <TextBlock x:Name="RecordingRows" TextWrapping="Wrap" AutomationProperties.Name="Recorded results and proposed verdicts"/>
+              <StackPanel x:Name="PromptPreview" Spacing="8" IsVisible="False"/>
+            </StackPanel>
+          </StackPanel>
+        </ScrollViewer>
+      </Grid>
     </Grid>
     <Grid Grid.Row="2" ColumnDefinitions="*,Auto" ColumnSpacing="12">
       <ScrollViewer MaxHeight="90" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
