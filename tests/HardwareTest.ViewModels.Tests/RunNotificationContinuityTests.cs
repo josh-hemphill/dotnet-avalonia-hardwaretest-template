@@ -17,7 +17,15 @@ public sealed class RunNotificationContinuityTests
         var openTap = new FakeOpenTapSession();
         var shell = new ShellNotificationViewModel();
         var vm = RunTestViewModelTestFactory.Create(openTap, shellNotification: shell);
-        vm.UiScheduler = action => action();
+        // The dispatcher serializes worker updates and operator actions on the same UI thread.
+        var uiGate = new Lock();
+        vm.UiScheduler = action =>
+        {
+            lock (uiGate)
+            {
+                action();
+            }
+        };
         await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
         vm.SessionPanel.DutSerialInput = "CONTINUITY-DUT";
         vm.SessionPanel.OperatorInput = "Continuity technician";
@@ -36,22 +44,36 @@ public sealed class RunNotificationContinuityTests
         try
         {
             var prompt = await publishedPrompt.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            var request = openTap.PendingInteraction;
-            Assert.NotNull(request);
-            Assert.Equal(request.Message, prompt);
-            Assert.True(vm.IsRunning);
-            Assert.True(vm.Interaction.IsAwaitingOperator);
-            Assert.NotEqual(previousCompletion, shell.Message);
-            Assert.DoesNotContain("Suite finished", shell.Message);
-            await vm.ContinueOperatorCommand.ExecuteAsync();
+            string requestId;
+            Task continueCommand;
+            lock (uiGate)
+            {
+                var request = openTap.PendingInteraction;
+                Assert.NotNull(request);
+                requestId = request.Id;
+                Assert.Equal(request.Message, prompt);
+                Assert.True(vm.IsRunning);
+                Assert.True(vm.Interaction.IsAwaitingOperator);
+                Assert.NotEqual(previousCompletion, shell.Message);
+                Assert.DoesNotContain("Suite finished", shell.Message);
+                continueCommand = vm.ContinueOperatorCommand.ExecuteAsync();
+            }
+
+            await continueCommand;
             await nextRun.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.Equal(request.Id, openTap.LastInteractionResponse?.RequestId);
+            Assert.Equal(requestId, openTap.LastInteractionResponse?.RequestId);
         }
         finally
         {
             if (!nextRun.IsCompleted)
             {
-                await vm.Run.CancelCommand.ExecuteAsync();
+                Task cancelCommand;
+                lock (uiGate)
+                {
+                    cancelCommand = vm.Run.CancelCommand.ExecuteAsync();
+                }
+
+                await cancelCommand;
                 await nextRun.WaitAsync(TimeSpan.FromSeconds(5));
             }
         }

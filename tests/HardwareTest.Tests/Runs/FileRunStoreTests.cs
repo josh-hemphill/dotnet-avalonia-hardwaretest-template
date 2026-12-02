@@ -50,6 +50,36 @@ public sealed class FileRunStoreTests
     }
 
     [Fact]
+    public async Task Capture_metadata_and_missing_value_round_trip_through_run_json()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var run = new TestRunRecord
+        {
+            RunId = "capture-gap",
+            Samples =
+            [
+                new()
+                {
+                    IsCapture = true, CaptureId = "sweep-1", CaptureCoordinate = 100, CaptureCoordinateUnit = "Hz",
+                    CaptureCoordinateBasis = "Stimulus frequency", Value = double.NaN, Timestamp = DateTimeOffset.UnixEpoch,
+                },
+            ],
+        };
+        await store.SaveAsync(run);
+        var loaded = Assert.IsType<TestRunRecord>(await store.LoadAsync(run.RunId));
+        var row = Assert.Single(loaded.Samples);
+        Assert.True(row.IsCapture);
+        Assert.Equal("sweep-1", row.CaptureId);
+        Assert.Equal(100, row.CaptureCoordinate);
+        Assert.Equal("Hz", row.CaptureCoordinateUnit);
+        Assert.Equal("Stimulus frequency", row.CaptureCoordinateBasis);
+        Assert.Null(row.SampleIndex);
+        Assert.True(double.IsNaN(row.Value));
+        Assert.Equal(DateTimeOffset.UnixEpoch, row.Timestamp);
+    }
+
+    [Fact]
     public async Task Invalid_filename_chars_are_sanitized()
     {
         using var temp = new TempDataDirectory();

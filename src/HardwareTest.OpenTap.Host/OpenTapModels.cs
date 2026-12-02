@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using HardwareTest.Core.Runs;
 using HardwareTest.OpenTap.Plugins.Basic;
 
@@ -54,7 +55,7 @@ public sealed class OpenTapProgress
 public sealed record MeasurementSampleEvent(
     string Channel,
     int Index,
-    double Value,
+    [property: JsonNumberHandling(JsonNumberHandling.AllowNamedFloatingPointLiterals)] double Value,
     DateTimeOffset Timestamp,
     string? MetricKey = null,
     string? DisplayRole = null,
@@ -69,8 +70,13 @@ public sealed record MeasurementSampleEvent(
     int? IterationIndex = null,
     Guid? LoopRunId = null)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsCapture { get; init; }
     public int? SampleIndex { get; init; }
+    public string? CaptureId { get; init; }
     public string? CaptureCoordinateBasis { get; init; }
+    public double? CaptureCoordinate { get; init; }
+    public string? CaptureCoordinateUnit { get; init; }
 
     /// Builds a live event from a normalized stored sample.
     public static MeasurementSampleEvent FromStored(StoredSample sample, int index = 0) => new(
@@ -90,7 +96,14 @@ public sealed record MeasurementSampleEvent(
         sample.LoopPath,
         sample.IterationIndex,
         sample.LoopRunId)
-    { SampleIndex = sample.SampleIndex, CaptureCoordinateBasis = sample.CaptureCoordinateBasis };
+    {
+        IsCapture = sample.IsCapture,
+        SampleIndex = sample.SampleIndex,
+        CaptureId = sample.CaptureId,
+        CaptureCoordinateBasis = sample.CaptureCoordinateBasis,
+        CaptureCoordinate = sample.CaptureCoordinate,
+        CaptureCoordinateUnit = sample.CaptureCoordinateUnit,
+    };
 
     /// Metric grouping key for tiles/charts.
     public string EffectiveMetricKey

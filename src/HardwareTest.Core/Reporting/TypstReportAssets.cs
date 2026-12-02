@@ -1,4 +1,5 @@
 using System.Text;
+using TypstInterop.Abstractions;
 
 namespace HardwareTest.Core.Reporting;
 
@@ -64,6 +65,19 @@ internal sealed record TypstReportAssets(string Template, IReadOnlyDictionary<st
         using var source = new MemoryStream(bytes);
         using var reader = new StreamReader(source, Encoding.UTF8);
         return reader.ReadToEnd();
+    }
+
+    public ITypstConfigurator RegisterLibraries(ITypstConfigurator builder, CancellationToken cancellationToken)
+    {
+        foreach (var (path, bytes) in Libraries)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            // The text overload registers importable Typst source.
+            if (path.EndsWith(".typ", StringComparison.OrdinalIgnoreCase))
+                builder = builder.WithFile(path, DecodeSource(bytes), Encoding.UTF8);
+            builder = builder.WithFile(path, bytes);
+        }
+        return builder;
     }
 
     private static Dictionary<string, byte[]> ReadBundled()

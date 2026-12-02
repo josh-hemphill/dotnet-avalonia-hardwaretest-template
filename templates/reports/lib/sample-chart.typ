@@ -39,7 +39,10 @@
     }
     return str(sample-field(s, "stepPath", "StepPath")) == step-path
   })
-  filtered.enumerate().map(((i, s)) => (i, float(sample-field(s, "value", "Value"))))
+  filtered.enumerate().map(((i, s)) => {
+    let value = sample-field(s, "value", "Value")
+    (i, if value in (none, "", "NaN", "Infinity", "-Infinity") { none } else { float(value) })
+  })
 }
 
 #let channel-names(run, max-count: 4) = {
@@ -67,19 +70,23 @@
   for sample in sample-rows(run) {
     let role = sample-field(sample, "displayRole", "DisplayRole")
     let value = sample-field(sample, "value", "Value")
-    if lower(str(role).trim()) not in ("", "timeseries") or not numeric(value) { continue }
+    if lower(str(role).trim()) not in ("", "timeseries") { continue }
     let metric = sample-field(sample, "metricKey", "MetricKey")
     if str(metric).trim() == "" { metric = sample-field(sample, "channel", "Channel") }
     if str(metric).trim() == "" { continue }
     let step = sample-field(sample, "stepPath", "StepPath")
     let unit = sample-field(sample, "unit", "Unit")
     let attempt = sample-field(sample, "stepRunId", "StepRunId")
+    let capture-id = sample-field(sample, "captureId", "CaptureId")
     let basis = sample-field(sample, "captureCoordinateBasis", "CaptureCoordinateBasis")
+    let coordinate = sample-field(sample, "captureCoordinate", "CaptureCoordinate")
+    let coordinate-unit = sample-field(sample, "captureCoordinateUnit", "CaptureCoordinateUnit")
+    let capture = sample-field(sample, "isCapture", "IsCapture") == true
     let elapsed = sample-field(sample, "elapsedMs", "ElapsedMs")
     let index = sample-field(sample, "sampleIndex", "SampleIndex")
-    let series = repr((step, metric, unit, attempt, basis))
+    let series = repr((step, metric, unit, attempt, basis, capture-id, coordinate-unit, capture))
     let chunk = 0
-    if attempt == "" {
+    if str(capture-id).trim() == "" {
       let last = chunks.at(series, default: (chunk: 0, elapsed: none, index: none))
       chunk = last.chunk
       if ((numeric(elapsed) and last.elapsed != none and elapsed < last.elapsed)
@@ -95,25 +102,32 @@
     }
     let key = repr((series, chunk))
     if key not in groups {
-      groups.insert(key, (metric: metric, step: step, unit: unit, attempt: attempt, basis: basis, chunk: chunk, rows: ()))
+      groups.insert(key, (metric: metric, step: step, unit: unit, attempt: attempt, basis: basis, chunk: chunk,
+        capture-id: capture-id, coordinate-unit: coordinate-unit, capture: capture, rows: ()))
     }
     let low = sample-field(sample, "limitLow", "LimitLow")
     let high = sample-field(sample, "limitHigh", "LimitHigh")
     let stamp = sample-field(sample, "timestamp", "Timestamp")
-    groups.at(key).rows.push((elapsed: elapsed, index: index, y: value, low: low, high: high, stamp: stamp))
+    groups.at(key).rows.push((elapsed: elapsed, index: index, coordinate: coordinate,
+      y: if numeric(value) { value } else { none }, low: low, high: high, stamp: stamp))
   }
-  let plots = groups.values().filter(group => group.rows.len() > 1)
+  let plots = groups.values().filter(group => group.rows.len() > 1 and group.rows.any(row => numeric(row.y)))
   if max-count != auto { plots = plots.slice(0, calc.min(max-count, plots.len())) }
   plots.map(group => {
-    let mode = if group.rows.all(row => numeric(row.elapsed)) { "elapsed" }
+    let mode = if str(group.coordinate-unit).trim() != "" and group.rows.any(row => numeric(row.coordinate)) { "numeric" }
+      else if group.rows.all(row => numeric(row.elapsed)) { "elapsed" }
       else if group.rows.all(row => numeric(row.index)) { "index" }
       else { "order" }
     let rows = group.rows.enumerate().map(((order, row)) => {
-      let x = if mode == "elapsed" { row.elapsed / 1000.0 } else if mode == "index" { row.index } else { order }
+      let x = if mode == "numeric" { if numeric(row.coordinate) { row.coordinate } else { none } }
+        else if mode == "elapsed" { row.elapsed / 1000.0 }
+        else if mode == "index" { row.index }
+        else if group.capture or group.capture-id != "" { order + 1 }
+        else { order }
       (x: x, y: row.y, low: row.low, high: row.high, stamp: row.stamp)
-    }).sorted(key: row => row.x)
+    })
     let limit(field) = if rows.any(row => numeric(row.at(field))) {
-      rows.map(row => if numeric(row.at(field)) { (row.x, row.at(field)) } else { none })
+      rows.map(row => if numeric(row.x) and numeric(row.y) and numeric(row.at(field)) { (row.x, row.at(field)) } else { none })
     } else { none }
     group + (
       mode: mode, rows: rows,
@@ -131,7 +145,7 @@
 
 // Keep large and small values compact in numeric cells. Run evidence keeps full precision.
 #let report-number(value) = {
-  if value == none { return "—" }
+  if not numeric(value) { return "—" }
   if value == 0 { return "0" }
   let magnitude = int(calc.floor(calc.log(calc.abs(value), base: 10)))
   if magnitude >= 5 or magnitude < -4 {

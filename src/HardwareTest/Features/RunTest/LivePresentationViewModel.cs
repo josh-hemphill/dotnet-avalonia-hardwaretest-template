@@ -2,7 +2,6 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Globalization;
 using HardwareTest.Features.Presentation;
-using HardwareTest.OpenTap.Host;
 using HardwareTest.Widgets.MeasurementPlot;
 using ReactiveUI;
 using ReactiveUI.SourceGenerators;
@@ -12,15 +11,11 @@ namespace HardwareTest.Features.RunTest;
 /// Live measurement feed: per-metric series buffers and per-step gauge tiles.
 public partial class LivePresentationViewModel : ReactiveObject
 {
-    public const int MaximumLiveSeries = 8;
-    private const int MaximumLiveCaptureSeries = 96;
-
-    private readonly Dictionary<LiveSeriesKey, LiveSeriesBuffer> _series = [];
-    private readonly List<LiveSeriesKey> _seriesOrder = [];
     private readonly List<PresentationTileViewModel> _gaugeTiles = [];
     private readonly HashSet<LiveSeriesKey> _announcedOutOfBand = [];
     private HierarchyStepViewModel? _lastSelectedStep;
     private LiveSeriesKey? _manualSeries;
+    private LiveSeriesKey? _publishedKey;
     private int _seriesSyncDepth;
 
     public LivePresentationViewModel()
@@ -43,7 +38,8 @@ public partial class LivePresentationViewModel : ReactiveObject
     public ObservableCollection<LiveSeriesItemViewModel> AvailableSeries { get; } = [];
     public ObservableCollection<ChartTimeWindow> TimeWindows { get; } = new(ChartTimeWindow.AllWindows);
     public WaveformOverlayViewModel Overlay { get; } = new();
-    public bool PlotUsesTimeAxis { get; private set; } = true;
+    public bool PlotUsesTimeAxis => PlotAxis.IsElapsed;
+    public PlotAxis PlotAxis { get; private set; }
     public PlotPointLimits? PlotPointLimits { get; private set; }
 
     /// Raised after the publish buffer changes so the plot widget can pull without binding to an array.
@@ -72,6 +68,10 @@ public partial class LivePresentationViewModel : ReactiveObject
     [Reactive] private string _chartValueText = "—";
     [Reactive] private string _chartBandText = "No limits";
     [Reactive] private string _chartAgeText = string.Empty;
+    [Reactive] private string _chartLowerText = string.Empty;
+    [Reactive] private string _chartUpperText = string.Empty;
+    [Reactive] private string _chartPointStatus = string.Empty;
+    [Reactive] private string _chartBufferText = string.Empty;
     [Reactive] private string _chartEmptyText = "No live measurements yet.";
     [Reactive] private LiveSeriesItemViewModel? _selectedSeries;
     [Reactive] private ChartTimeWindow _selectedTimeWindow = ChartTimeWindow.ThirtySeconds;
@@ -90,8 +90,8 @@ public partial class LivePresentationViewModel : ReactiveObject
         OfferOpenChart = false;
         FollowLive = true;
         FocusTrendTip = string.Empty;
-        ChartValueText = "—";
-        ChartBandText = "No limits";
+        ClearChartReadout();
+        ChartBufferText = string.Empty;
         ChartAgeText = string.Empty;
         ChartElapsedText = string.Empty;
         ChartEventLabel = string.Empty;
@@ -99,12 +99,14 @@ public partial class LivePresentationViewModel : ReactiveObject
         ResetCursorState();
         _lastSelectedStep = null;
         _manualSeries = null;
+        _publishedKey = null;
         CompareMetrics = false;
         Overlay.SetSources(null, []);
         Overlay.HasLimits = false;
         PlotPointLimits = null;
         _gaugeTiles.Clear();
         _series.Clear();
+        _captureSequences.Clear();
         _seriesOrder.Clear();
         _announcedOutOfBand.Clear();
         ClearTimingChrome();
@@ -129,54 +131,6 @@ public partial class LivePresentationViewModel : ReactiveObject
         PlotLimitHigh = null;
         PlotYsLength = 0;
         PlotDataChanged?.Invoke(this, EventArgs.Empty);
-    }
-
-    /// Routes one sample to the plot buffer or gauge tiles. Returns true when it buffered a plot sample.
-    public bool ApplySample(
-        MeasurementSampleEvent sample,
-        string? sampleStepPath,
-        string? fallbackStepPath,
-        HierarchyStepViewModel? selectedStep)
-    {
-        var plotted = AppendPlotSample(sample, sampleStepPath ?? fallbackStepPath);
-
-        if (PresentationRoleMap.IsRunGaugeSample(sample))
-        {
-            _ = PresentationRoleMap.UpsertRunGauge(_gaugeTiles, sample, sampleStepPath ?? fallbackStepPath);
-            RefreshPresentationTiles(selectedStep?.Path);
-        }
-
-        RefreshChrome(selectedStep);
-        return plotted;
-    }
-
-    public bool ApplyCaptureSamples(
-        IReadOnlyList<MeasurementSampleEvent> samples, HierarchyStepViewModel? selectedStep)
-    {
-        var plotted = false;
-        foreach (var sample in samples)
-        {
-            plotted |= AppendPlotSample(sample, sample.StepPath);
-        }
-
-        if (plotted) RefreshChrome(selectedStep);
-        return plotted;
-    }
-
-    private bool AppendPlotSample(MeasurementSampleEvent sample, string? stepPath)
-    {
-        if (!PresentationRoleMap.IsTimeseriesPlotSample(sample) || !double.IsFinite(sample.Value))
-        {
-            return false;
-        }
-
-        var capture = sample.SampleIndex.HasValue;
-        var key = new LiveSeriesKey(stepPath ?? string.Empty, sample.EffectiveMetricKey, capture,
-            capture ? sample.StepRunId : null, capture ? sample.Unit : null, capture ? sample.CaptureCoordinateBasis : null);
-        var buffer = GetOrCreateSeries(key);
-        var elapsed = sample.ElapsedMs is { } ms && double.IsFinite(ms) ? ms : (double?)null;
-        buffer.Append(sample.Value, sample.Timestamp, sample.LimitLow, sample.LimitHigh, sample.Unit, elapsed, sample.SampleIndex);
-        return true;
     }
 
     public void RefreshPlotVisibility(HierarchyStepViewModel? selectedStep)
@@ -270,7 +224,7 @@ public partial class LivePresentationViewModel : ReactiveObject
 
         if (e.PropertyName == nameof(SelectedTimeWindow))
         {
-            PublishSelectedSnapshot();
+            PublishSelectedSnapshot(windowChanged: true);
             return;
         }
 
@@ -285,6 +239,9 @@ public partial class LivePresentationViewModel : ReactiveObject
         if (e.PropertyName == nameof(FollowLive) && FollowLive && HasCursor)
         {
             CursorX = null;
+            _cursorOrdinal = null;
+            CursorIndex = null;
+            ChartTimestampText = string.Empty;
             HasCursor = false;
             PublishSelectedSnapshot();
         }
@@ -310,41 +267,6 @@ public partial class LivePresentationViewModel : ReactiveObject
         FollowLive = true;
         ClearCursor();
         PlotDataChanged?.Invoke(this, EventArgs.Empty);
-    }
-
-    private LiveSeriesBuffer GetOrCreateSeries(LiveSeriesKey key)
-    {
-        if (_series.TryGetValue(key, out var existing))
-        {
-            return existing;
-        }
-
-        var budget = key.IsCapture ? MaximumLiveCaptureSeries : MaximumLiveSeries;
-        if (_seriesOrder.Count(candidate => candidate.IsCapture == key.IsCapture) >= budget)
-        {
-            LiveSeriesKey? drop = null;
-            foreach (var candidate in _seriesOrder)
-            {
-                if (candidate.IsCapture != key.IsCapture || (_manualSeries is { } keep && keep.Equals(candidate)))
-                {
-                    continue;
-                }
-
-                drop = candidate;
-                break;
-            }
-
-            if (drop is { } dropped && _series.ContainsKey(dropped))
-            {
-                _ = _series.Remove(dropped);
-                _ = _seriesOrder.Remove(dropped);
-            }
-        }
-
-        var created = new LiveSeriesBuffer(key);
-        _series[key] = created;
-        _seriesOrder.Add(key);
-        return created;
     }
 
     private void RefreshSeriesList()
@@ -422,7 +344,7 @@ public partial class LivePresentationViewModel : ReactiveObject
         return true;
     }
 
-    private void PublishSelectedSnapshot()
+    private void PublishSelectedSnapshot(bool windowChanged = false)
     {
         var item = _manualSeries is { } manual
             ? AvailableSeries.FirstOrDefault(series => series.Key.Equals(manual))
@@ -438,8 +360,8 @@ public partial class LivePresentationViewModel : ReactiveObject
             HasPlotData = false;
             SelectedSeries = null;
             PlotYsLength = 0;
-            ChartValueText = "—";
-            ChartBandText = "No limits";
+            ClearChartReadout();
+            ChartBufferText = string.Empty;
             ChartAgeText = string.Empty;
             ChartElapsedText = string.Empty;
             ChartEventLabel = string.Empty;
@@ -450,14 +372,17 @@ public partial class LivePresentationViewModel : ReactiveObject
             PlotPointLimits = null;
             Overlay.SetSources(null, []);
             Overlay.HasLimits = false;
+            _publishedKey = null;
             ResetCursorState();
             PlotDataChanged?.Invoke(this, EventArgs.Empty);
             return;
         }
 
         var key = item.Key;
+        if (_publishedKey != key) ResetCursorState();
+        _publishedKey = key;
         var buffer = _series[key];
-        var snapshot = buffer.Snapshot(SelectedTimeWindow.Duration);
+        var snapshot = buffer.Snapshot(SelectedTimeWindow.Duration, windowChanged ? null : _cursorOrdinal);
         CopyPlotBuffer(PlotXs, snapshot.Xs, snapshot.Length);
         CopyPlotBuffer(PlotYs, snapshot.Ys, snapshot.Length);
         PlotYsLength = snapshot.Length;
@@ -466,15 +391,17 @@ public partial class LivePresentationViewModel : ReactiveObject
         PlotYLabel = string.IsNullOrWhiteSpace(snapshot.Unit) ? "Value" : snapshot.Unit!;
         PlotLimitLow = snapshot.LimitLow;
         PlotLimitHigh = snapshot.LimitHigh;
-        PlotUsesTimeAxis = snapshot.UsesTimeAxis;
+        PlotAxis = snapshot.Axis;
         PlotPointLimits = snapshot.PointLimits;
-        ChartValueText = snapshot.ValueText;
-        ChartBandText = snapshot.BandText;
+        UpdateReadout(snapshot.LatestValue, snapshot.LimitLow, snapshot.LimitHigh);
+        ChartBufferText = snapshot.WasTruncated ? $"Run retains the latest {LiveSeriesBuffer.Capacity:N0} points per trace" : string.Empty;
         ChartAgeText = FormatAge(snapshot.LatestTimestamp);
         RefreshTimingChrome(snapshot);
         ChartEmptyText = snapshot.Length == 0 ? "No samples in this window." : string.Empty;
         HasPlotData = snapshot.Length > 0;
-        ResnapCursorAfterPublish();
+        _publishedOrdinals = snapshot.Ordinals;
+        _publishedTimestamps = snapshot.Timestamps;
+        ResnapCursorAfterPublish(windowChanged);
         if (!ReferenceEquals(SelectedSeries, item))
         {
             BeginSeriesSync();
@@ -509,7 +436,8 @@ public partial class LivePresentationViewModel : ReactiveObject
                 if (!_series.TryGetValue(item.Key, out var buffer)) return new([], []);
                 var snapshot = buffer.Snapshot(SelectedTimeWindow.Duration);
                 return new(snapshot.Xs[..snapshot.Length], snapshot.Ys[..snapshot.Length]);
-            }, item.Key.CoordinateBasis);
+            }, item.Key.CoordinateBasis)
+            { Axis = _series[item.Key].Axis };
         }
 
         Overlay.SetSources(Source(primary), AvailableSeries.Where(item => item.Key.IsCapture).Select(Source));

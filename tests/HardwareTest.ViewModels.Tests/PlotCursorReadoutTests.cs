@@ -47,6 +47,19 @@ public sealed class PlotCursorReadoutTests
     }
 
     [Fact]
+    public void Inspect_distinguishes_measurements_across_a_close_threshold()
+    {
+        var below = PlotCursorReadout.Inspect(1.234561, 1.2345615, null, "V");
+        var above = PlotCursorReadout.Inspect(1.234562, 1.2345615, null, "V");
+        Assert.NotEqual(below.Value, below.Lower);
+        Assert.NotEqual(above.Value, above.Lower);
+        Assert.NotEqual(below.Value, above.Value);
+        Assert.Equal("Below lower limit", below.Status);
+        Assert.Equal("Within limits", above.Status);
+        Assert.NotEqual(PlotCursorReadout.FormatElapsedSeconds(1.0001), PlotCursorReadout.FormatElapsedSeconds(1.0002));
+    }
+
+    [Fact]
     public void IsTap_treats_a_10px_move_as_a_pan()
     {
         Assert.True(PlotCursorReadout.IsTap(0, 0));

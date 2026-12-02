@@ -1,7 +1,8 @@
-using System;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Threading;
 using ScottPlot;
 using ScottPlot.Avalonia;
@@ -36,6 +37,8 @@ public sealed partial class MeasurementPlotView : UserControl
         ApplyThemeAndLabels();
         _plot.PointerPressed += OnPointerPressed;
         _plot.PointerReleased += OnPointerReleased;
+        _plot.AddHandler(KeyDownEvent, OnPlotKeyDown, RoutingStrategies.Tunnel);
+        SetKeyboardInspectionEnabled(true);
     }
 
     /// Fired when the operator places, moves, or clears the readout cursor.
@@ -43,6 +46,15 @@ public sealed partial class MeasurementPlotView : UserControl
 
     /// Elapsed-seconds (or sample index) of the current readout line, if any.
     public double? CursorX { get; private set; }
+    public int? CursorIndex { get; private set; }
+
+    public void SetKeyboardInspectionEnabled(bool enabled)
+    {
+        _plot.Focusable = enabled;
+        _plot.IsTabStop = enabled;
+        AutomationProperties.SetName(_plot, "Chart sample readout");
+        AutomationProperties.SetHelpText(_plot, "Use Left and Right to inspect samples and Escape to clear the readout.");
+    }
 
     /// Whether the next render auto-scales to the visible window.
     internal bool FollowLive { get; private set; } = true;
@@ -126,6 +138,7 @@ public sealed partial class MeasurementPlotView : UserControl
             }
 
             CursorX = null;
+            CursorIndex = null;
             FollowLive = true;
             Render(force: true);
             if (announce)
@@ -147,13 +160,27 @@ public sealed partial class MeasurementPlotView : UserControl
         => UpdateSeries(xs, ys, count, elapsedTime: true, followLive, force);
 
     public void UpdateSeries(double[] xs, double[] ys, int count, bool elapsedTime, bool followLive = true, bool force = false)
+        => UpdateSeries(xs, ys, count, new PlotAxis(elapsedTime ? PlotAxisKind.Elapsed : PlotAxisKind.Index), followLive, force);
+
+    public void UpdateSeries(double[] xs, double[] ys, int count, PlotAxis axis, bool followLive = true, bool force = false,
+        int? liveCursorIndex = null, bool useLiveCursor = false)
     {
         _useExplicitCoordinates = true;
-        _xLabel = elapsedTime ? "Time (s)" : "Sample index";
         var length = count < 0 ? Math.Min(xs.Length, ys.Length) : Math.Clamp(count, 0, Math.Min(xs.Length, ys.Length));
         EnsureCopy(ref _xs, xs, length);
         EnsureCopy(ref _ys, ys, length);
-        SyncCursorAfterBufferChange(followLive);
+        ConfigureXAxis(axis, followLive);
+        if (useLiveCursor)
+        {
+            CursorIndex = liveCursorIndex;
+            CursorX = liveCursorIndex is { } index && CanInspect(index) ? _xs[index] : null;
+            FollowLive = followLive;
+        }
+        else
+        {
+            SyncCursorAfterBufferChange(followLive);
+        }
+
         Render(force);
     }
 
@@ -162,6 +189,8 @@ public sealed partial class MeasurementPlotView : UserControl
     {
         _useExplicitCoordinates = false;
         _xLabel = "Sample";
+        _axis = new(PlotAxisKind.Index);
+        _engineeringScale = (1, string.Empty);
         var length = count < 0 ? ys.Length : Math.Clamp(count, 0, ys.Length);
         if (_signalBuffer.Length != length)
         {
@@ -201,11 +230,13 @@ public sealed partial class MeasurementPlotView : UserControl
 
         _refreshTimer.Stop();
         _lastRefresh = now;
-        LastRenderedPointCount = _useExplicitCoordinates ? _ys.Length : _signalBuffer.Length;
+        LastRenderedPointCount = _useExplicitCoordinates ? Enumerable.Range(0, _ys.Length).Count(CanInspect) : _signalBuffer.Length;
         _plot.Plot.Clear();
         ApplyThemeAndLabels();
+        ApplyAxisLabels();
         if (_plot.Plot.Axes.Left.TickGenerator is ScottPlot.TickGenerators.NumericAutomatic ticks)
             ticks.TargetTickCount = _layers.Count > 0 ? 4 : null;
+        DrawLimitMask();
         if (_useExplicitCoordinates)
         {
             DrawScatter();
@@ -221,9 +252,9 @@ public sealed partial class MeasurementPlotView : UserControl
         DrawLayers();
         AddOutOfBandSpans();
         AddEventTicks();
-        AddCursorLine();
         AddLimitOverlay();
         DrawPointLimits();
+        DrawCursor();
         if (FollowLive)
         {
             _plot.Plot.Axes.AutoScale();
@@ -239,11 +270,7 @@ public sealed partial class MeasurementPlotView : UserControl
             return;
         }
 
-        var scatter = _plot.Plot.Add.Scatter(_xs, _ys);
-        scatter.LegendText = _legendText;
-        scatter.Color = PlotTheme.SeriesColor;
-        scatter.LineWidth = 2;
-        scatter.MarkerSize = _ys.Length == 1 ? 7 : 0;
+        DrawTrace(_xs, _ys, PlotTheme.SeriesColor, LinePattern.Solid, 2, _legendText);
     }
 
     private void AddEventTicks()
@@ -264,17 +291,21 @@ public sealed partial class MeasurementPlotView : UserControl
         }
     }
 
-    private void AddCursorLine()
+    private void DrawCursor()
     {
         if (CursorX is not { } x)
         {
             return;
         }
 
-        var line = _plot.Plot.Add.VerticalLine(x);
+        var line = _plot.Plot.Add.VerticalLine(DisplayX(x));
         line.LineWidth = 1.75f;
         line.Color = PlotTheme.CursorColor;
         line.LegendText = "Readout";
+        if (CursorIndex is { } index && CanInspect(index))
+        {
+            DrawTrace([x], [_ys[index]], PlotTheme.CursorColor, LinePattern.Solid, 2);
+        }
     }
 
     private void OnPointerPressed(object? sender, PointerPressedEventArgs e)
@@ -310,6 +341,8 @@ public sealed partial class MeasurementPlotView : UserControl
             return;
         }
 
+        _ = _plot.Focus();
+
         var coords = _plot.Plot.GetCoordinates(
             (float)end.X,
             (float)end.Y,
@@ -320,7 +353,7 @@ public sealed partial class MeasurementPlotView : UserControl
             return;
         }
 
-        PlaceCursor(coords.X, announce: true);
+        PlaceCursor(_logX ? Math.Pow(10, coords.X) : coords.X, announce: true);
     }
 
     private void SyncCursorAfterBufferChange(bool requestedFollowLive)
@@ -333,14 +366,21 @@ public sealed partial class MeasurementPlotView : UserControl
 
         var xs = _useExplicitCoordinates ? _xs : [];
         var ys = _useExplicitCoordinates ? _ys : _signalBuffer;
-        if (!PlotCursorReadout.TryNearestSample(xs, ys, ys.Length, x, out _, out var sampleX, out _))
+        if (CursorIndex is { } current && CanInspect(current) && SampleX(current) == x)
+        {
+            FollowLive = false;
+            return;
+        }
+        if (!PlotCursorReadout.TryNearestSample(xs, ys, ys.Length, x, out var index, out var sampleX, out _, _logX))
         {
             CursorX = null;
+            CursorIndex = null;
             FollowLive = true;
             return;
         }
 
         CursorX = sampleX;
+        CursorIndex = index;
         FollowLive = false;
     }
 
@@ -348,12 +388,21 @@ public sealed partial class MeasurementPlotView : UserControl
     {
         var xs = _useExplicitCoordinates ? _xs : [];
         var ys = _useExplicitCoordinates ? _ys : _signalBuffer;
-        if (!PlotCursorReadout.TryNearestSample(xs, ys, ys.Length, x, out var index, out var sampleX, out var sampleY))
+        if (PlotCursorReadout.TryNearestSample(xs, ys, ys.Length, x, out var index, out _, out _, _logX))
         {
-            return;
+            PlaceCursorAt(index, announce);
         }
+    }
 
-        CursorX = sampleX;
+    private double SampleX(int index) => _useExplicitCoordinates ? _xs[index] : index;
+
+    private bool CanInspect(int index) => index >= 0 && index < _ys.Length && double.IsFinite(DisplayX(SampleX(index)))
+        && double.IsFinite(_ys[index]);
+
+    private void PlaceCursorAt(int index, bool announce)
+    {
+        CursorX = SampleX(index);
+        CursorIndex = index;
         FollowLive = false;
         Render(force: true);
         if (announce)
@@ -362,11 +411,32 @@ public sealed partial class MeasurementPlotView : UserControl
                 this,
                 new PlotCursorChangedEventArgs
                 {
-                    X = sampleX,
-                    Y = sampleY,
+                    X = CursorX,
+                    Y = _ys[index],
                     SampleIndex = index,
                 });
         }
+    }
+
+    private void OnPlotKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape && CursorIndex.HasValue)
+        {
+            ClearCursor();
+            e.Handled = true;
+            return;
+        }
+        if (e.Key is not (Key.Left or Key.Right) || e.KeyModifiers != KeyModifiers.None || _ys.Length == 0) return;
+
+        var direction = e.Key == Key.Right ? 1 : -1;
+        var start = CursorIndex ?? (direction > 0 ? -1 : _ys.Length);
+        for (var index = start + direction; index >= 0 && index < _ys.Length; index += direction)
+        {
+            if (!CanInspect(index)) continue;
+            PlaceCursorAt(index, announce: true);
+            break;
+        }
+        e.Handled = true;
     }
 
     private void AddOutOfBandSpans()
@@ -401,10 +471,11 @@ public sealed partial class MeasurementPlotView : UserControl
         }
 
         var source = _ys.Length > 0 ? _ys : _signalBuffer;
-        y1 = source[0];
-        y2 = source[0];
+        y1 = double.PositiveInfinity;
+        y2 = double.NegativeInfinity;
         foreach (var v in source)
         {
+            if (!double.IsFinite(v)) continue;
             y1 = Math.Min(y1, v);
             y2 = Math.Max(y2, v);
         }
@@ -419,6 +490,7 @@ public sealed partial class MeasurementPlotView : UserControl
             y2 = Math.Max(y2, hi);
         }
 
+        if (!double.IsFinite(y1) || !double.IsFinite(y2)) return false;
         if (y2 <= y1)
         {
             y2 = y1 + 1;

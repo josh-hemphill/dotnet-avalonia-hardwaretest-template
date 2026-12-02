@@ -272,7 +272,7 @@
               </Grid>
               <pres:WaveformOverlayView DataContext="{Binding WaveformOverlay}"/>
             </StackPanel>
-            <vm:ResultsChartHost Grid.Row="1" DataContext="{Binding SelectedWaveform}"
+            <vm:ResultsChartHost x:Name="WaveformChart" Grid.Row="1" DataContext="{Binding SelectedWaveform}"
                                  Overlay="{Binding #Root.((vm:ResultsViewModel)DataContext).WaveformOverlay}"/>
           </Grid>
           <ScrollViewer x:Name="SavedReports" IsVisible="False" Padding="0,0,4,0">

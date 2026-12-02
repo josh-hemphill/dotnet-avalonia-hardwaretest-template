@@ -259,6 +259,8 @@ Programs declare `reportKinds` in `{planId}.program.json` (default `["status"]`)
 
 Loop samples stamp `IterationIndex` / `LoopPath` on `StoredSample` for report charts (last value per iteration); live Run plot stays chronological.
 
+For an OpenTAP `Capture` table, publish `CaptureId` to identify one acquisition within the step execution. Use the same ID for its streamed batches and a new ID for a separate acquisition of the same metric. Publish `Coordinate` and `CoordinateUnit` for a physical X axis such as frequency in `Hz`. Keep the same coordinate unit on every row, including rows with missing coordinates. `CoordinateBasis` identifies what that coordinate means, and matching bases are required to overlay physical sweeps. `TimestampUtc` accepts a round-trip ISO 8601 timestamp. A missing capture value is retained as a plot gap. [Stored sample fields](../src/HardwareTest.Core/Runs/TestRunModels.cs)
+
 ### MES / QA file export
 
 Set `AppSettings.ExportOpenTapResults` (Settings → **Export OpenTAP results (CSV)**). During each run the host writes published OpenTAP tables to `{DataDirectory}/runs/{runId}/opentap-results/{TableName}.csv`. Typst PDFs and `run.json` are unchanged. Default is off.

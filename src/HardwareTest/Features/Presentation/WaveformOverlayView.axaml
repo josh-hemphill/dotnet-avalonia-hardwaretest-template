@@ -65,13 +65,15 @@
           Classes.first-layer="True" Classes.single-layer="{Binding Second, Converter={x:Static ObjectConverters.IsNull}}">
       <TextBlock Text="┄" Foreground="#9165BF" FontWeight="Bold" VerticalAlignment="Center"/>
       <TextBlock Grid.Column="1" Text="{Binding First.CompactLabel}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
-                 ToolTip.Tip="{Binding First.Label}" AutomationProperties.HelpText="Purple dashed trace"/>
+                 Focusable="True" IsTabStop="True" GotFocus="OnTraceLabelFocused" LostFocus="OnTraceLabelBlurred"
+                 ToolTip.Tip="{Binding First.Label}" AutomationProperties.Name="{Binding First.Label}" AutomationProperties.HelpText="Purple dashed trace"/>
     </Grid>
     <Grid ColumnDefinitions="Auto,*" ColumnSpacing="4" IsVisible="{Binding Second, Converter={x:Static ObjectConverters.IsNotNull}}"
           Classes.second-layer="True" Classes.single-layer="{Binding First, Converter={x:Static ObjectConverters.IsNull}}">
       <TextBlock Text="···" Foreground="#178B74" FontWeight="Bold" VerticalAlignment="Center"/>
       <TextBlock Grid.Column="1" Text="{Binding Second.CompactLabel}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
-                 ToolTip.Tip="{Binding Second.Label}" AutomationProperties.HelpText="Green dotted trace"/>
+                 Focusable="True" IsTabStop="True" GotFocus="OnTraceLabelFocused" LostFocus="OnTraceLabelBlurred"
+                 ToolTip.Tip="{Binding Second.Label}" AutomationProperties.Name="{Binding Second.Label}" AutomationProperties.HelpText="Green dotted trace"/>
     </Grid>
     <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="4" IsVisible="{Binding HasLimits}" VerticalAlignment="Center"
                 ToolTip.Tip="Limits published for the selected primary trace.">

@@ -3,6 +3,7 @@ using HardwareTest.Core.BenchReferences;
 using HardwareTest.Core.Crash;
 using HardwareTest.Core.Credentials;
 using HardwareTest.Core.Hardware;
+using HardwareTest.Core.Reporting;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Settings;
 using HardwareTest.Core.StationHealth;
@@ -28,6 +29,7 @@ namespace HardwareTest.Core.Serialization;
 [JsonSerializable(typeof(StoredSample))]
 [JsonSerializable(typeof(StoredEvent))]
 [JsonSerializable(typeof(RunReportArtifact))]
+[JsonSerializable(typeof(WaveformFigure))]
 [JsonSerializable(typeof(List<TestRunRecord>))]
 [JsonSerializable(typeof(List<StepResultRecord>))]
 [JsonSerializable(typeof(List<StepAttemptSummary>))]

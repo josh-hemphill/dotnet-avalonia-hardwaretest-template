@@ -3,10 +3,13 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using HardwareTest.Core.IO;
 using HardwareTest.Core.Runs;
 using HardwareTest.Features.RunTest;
+using HardwareTest.Reporting;
 
 namespace HardwareTest.Features.Results;
 
@@ -29,6 +32,7 @@ public partial class ResultsView : UserControl
     public ResultsView()
     {
         InitializeComponent();
+        WaveformChart.SaveFigureAsync = SaveWaveformFigureAsync;
         // ListBoxItem handles Enter itself. Intercept in the tunnel so the row
         // that naturally regains focus after Close can reopen its saved run.
         RunResultsList.AddHandler(KeyDownEvent, OnRunsKeyDown, RoutingStrategies.Tunnel);
@@ -50,6 +54,30 @@ public partial class ResultsView : UserControl
         DetachedFromVisualTree += (_, _) => StopObserving();
         SizeChanged += (_, _) => ArrangeResults();
         PropertyChanged += (_, e) => { if (e.Property == FontSizeProperty) ArrangeResults(); };
+    }
+
+    private async Task<string?> SaveWaveformFigureAsync(bool logX, bool shade)
+    {
+        if (DataContext is not ResultsViewModel vm || TopLevel.GetTopLevel(this) is not { } owner
+            || vm.CreateWaveformFigure(logX, shade) is not { } snapshot)
+        {
+            return null;
+        }
+
+        using var destination = await owner.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = "Save waveform PDF",
+            SuggestedFileName = $"waveform-{HardwareTest.Core.Text.ShortId.Display(snapshot.RunId)}.pdf",
+            DefaultExtension = "pdf",
+            FileTypeChoices = [new FilePickerFileType("PDF document") { Patterns = ["*.pdf"] }],
+            ShowOverwritePrompt = true,
+        });
+        if (destination is null) return null;
+        var path = destination.TryGetLocalPath() ?? throw new IOException("Choose a local folder to save the waveform PDF.");
+        ReportDesktopActions.ValidateCopyDestination(path, snapshot.RunsDirectory);
+        var pdf = await snapshot.Figure.CompilePdfAsync(snapshot.DataDirectory);
+        await AtomicFile.WriteAllBytesAsync(path, pdf);
+        return destination.Name;
     }
 
     private void OnResultSectionChanged(object? sender, SelectionChangedEventArgs e)

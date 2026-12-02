@@ -1,5 +1,6 @@
 using HardwareTest.Core.Runs;
 using HardwareTest.OpenTap.Host;
+using HardwareTest.Widgets.MeasurementPlot;
 
 namespace HardwareTest.Features.Presentation;
 
@@ -82,16 +83,7 @@ public static class SeriesTimingChrome
 
     /// Toolbar elapsed label (not a growing hero).
     public static string FormatElapsed(double? elapsedMs)
-    {
-        if (elapsedMs is not { } ms)
-        {
-            return string.Empty;
-        }
-
-        return ms >= 1000
-            ? $"{(ms / 1000).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)} s"
-            : $"{ms.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)} ms";
-    }
+        => elapsedMs is { } ms ? PlotCursorReadout.FormatElapsedSeconds(ms / 1000) : string.Empty;
 
     /// Toolbar event label (`name:label` when a label exists).
     public static string FormatEventLabel(MeasurementEventMark? mark)

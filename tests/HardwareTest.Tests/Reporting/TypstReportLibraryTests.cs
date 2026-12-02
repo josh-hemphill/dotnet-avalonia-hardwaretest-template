@@ -175,6 +175,14 @@ public sealed class TypstReportLibraryTests
             #assert(index-reset.map(group => group.points) == (((0, 0), (0.001, 1), (0.002, 2)), ((0.003, 3), (0.004, 4))))
             #let time-reset = project((0, 1, 2, 3), (0, 1, 0, 1))
             #assert(time-reset.map(group => group.points) == (((0, 0), (0.001, 1)), ((0, 2), (0.001, 3))))
+            #let sweep = (100, none, 10).enumerate().map(((i, x)) => (
+              channel: "sweep", captureId: "A", captureCoordinate: x, captureCoordinateUnit: "Hz",
+              value: (2, "NaN", 4).at(i), limitLow: 1,
+            ))
+            #let numeric = plotted-series((samples: sweep)).first()
+            #assert(numeric.mode == "numeric" and numeric.capture-id == "A" and numeric.coordinate-unit == "Hz")
+            #assert(numeric.points == ((100, 2), (none, none), (10, 4)))
+            #assert(numeric.lower == ((100, 1), none, (10, 1)))
             Capture continuity verified
             """);
         using var reports = Service(temp);
@@ -229,6 +237,20 @@ public sealed class TypstReportLibraryTests
                 Timestamp = DateTimeOffset.UnixEpoch.AddSeconds(index),
             };
         }
+    }
+
+    [Fact]
+    public async Task Waveform_figure_renders_numeric_sweep_bounds_and_both_sources()
+    {
+        var figure = new WaveformFigure("Frequency sweep", "Frequency", "Hz", "V", "Fixture frequency", true, true,
+        [
+            new("Primary", "Run fixture-primary · Execution measured", [new(100, 2), new(0, 8), new(10, 3), new(1000, 5), new(100, 4)]),
+            new("Overlay 1", "Run fixture-reference · Execution golden", [new(10, 3), new(100, 4), new(1000, 4.8)]),
+        ], [new(100, 1), new(0, 1), new(10, 1), new(1000, 1), new(100, 1)],
+            [new(100, 4), new(0, 4), new(10, 4), new(1000, 4), new(100, 4)]);
+        var text = ReadText(await figure.CompilePdfAsync(null));
+        foreach (var label in new[] { "Frequency", "Lower limit", "Upper limit", "Out of spec", "fixture-primary", "fixture-reference", "Fixture frequency" })
+            Assert.Contains(label, text, StringComparison.Ordinal);
     }
 
     private static TypstReportService Service(TempDataDirectory temp)

@@ -1,4 +1,4 @@
-using System.Globalization;
+using HardwareTest.Features.Presentation;
 using HardwareTest.Widgets.MeasurementPlot;
 using ReactiveUI;
 using ReactiveUI.SourceGenerators;
@@ -7,7 +7,8 @@ namespace HardwareTest.Features.RunTest;
 
 /// Identifies one live timeseries by step path and metric key.
 public readonly record struct LiveSeriesKey(string StepPath, string MetricKey, bool IsCapture = false, Guid? CaptureRunId = null,
-    string? TraceUnit = null, string? CoordinateBasis = null)
+    string? TraceUnit = null, string? CoordinateBasis = null, string? CaptureId = null, string? CoordinateUnit = null,
+    int Segment = 0)
 {
     public string DisplayName
     {
@@ -25,7 +26,7 @@ public readonly record struct LiveSeriesKey(string StepPath, string MetricKey, b
     }
 }
 
-/// Bounded ring buffer for one live metric (values + elapsed seconds from first sample).
+/// Bounded ring buffer for one live metric and its original coordinates and point limits.
 public sealed class LiveSeriesBuffer(LiveSeriesKey key)
 {
     public const int Capacity = 2048;
@@ -33,11 +34,15 @@ public sealed class LiveSeriesBuffer(LiveSeriesKey key)
     private readonly double[] _values = new double[Capacity];
     private readonly double[] _elapsed = new double[Capacity];
     private readonly double[] _sampleIndices = new double[Capacity];
+    private readonly double[] _coordinates = new double[Capacity];
+    private readonly DateTimeOffset[] _timestamps = new DateTimeOffset[Capacity];
     private readonly double[] _lower = new double[Capacity];
     private readonly double[] _upper = new double[Capacity];
     private int _write;
     private DateTimeOffset? _t0;
     private bool _hasCaptureTime = true;
+    private bool _hasCaptureIndices = true;
+    private bool _hasCoordinates;
 
     public LiveSeriesKey Key { get; } = key;
     public string? Unit { get; private set; }
@@ -46,7 +51,11 @@ public sealed class LiveSeriesBuffer(LiveSeriesKey key)
     public double LatestValue { get; private set; }
     public DateTimeOffset? LatestTimestamp { get; private set; }
     public int Count { get; private set; }
-    public bool UsesTimeAxis => !Key.IsCapture || _hasCaptureTime;
+    public long SamplesReceived { get; private set; }
+    public PlotAxis Axis => Key.IsCapture
+        ? CaptureTrace.Axis(_hasCoordinates, _hasCaptureTime, _hasCaptureIndices, Key.CoordinateUnit)
+        : new(PlotAxisKind.Elapsed);
+    public bool UsesTimeAxis => Axis.IsElapsed;
 
     public bool IsOutOfBand
         => (LimitLow is { } lo && LatestValue < lo) || (LimitHigh is { } hi && LatestValue > hi);
@@ -59,19 +68,27 @@ public sealed class LiveSeriesBuffer(LiveSeriesKey key)
         double? limitHigh,
         string? unit,
         double? elapsedMs = null,
-        int? sampleIndex = null)
+        int? sampleIndex = null,
+        double? coordinate = null)
     {
         _t0 ??= timestamp;
+        elapsedMs = CaptureTrace.Finite(elapsedMs);
+        coordinate = CaptureTrace.Finite(coordinate);
         var elapsed = elapsedMs is { } ms
             ? ms / 1000.0
             : Math.Max(0, (timestamp - _t0.Value).TotalSeconds);
         _values[_write] = value;
         _elapsed[_write] = elapsed;
-        _sampleIndices[_write] = sampleIndex ?? 0;
+        _sampleIndices[_write] = sampleIndex ?? double.NaN;
+        _coordinates[_write] = coordinate ?? double.NaN;
+        _timestamps[_write] = timestamp;
         _lower[_write] = limitLow ?? double.NaN;
         _upper[_write] = limitHigh ?? double.NaN;
         _hasCaptureTime &= elapsedMs.HasValue;
+        _hasCaptureIndices &= sampleIndex.HasValue;
+        _hasCoordinates |= coordinate.HasValue;
         _write = (_write + 1) % Capacity;
+        SamplesReceived++;
         if (Count < Capacity)
         {
             Count++;
@@ -88,7 +105,7 @@ public sealed class LiveSeriesBuffer(LiveSeriesKey key)
     }
 
     /// Copies the windowed series into a snapshot (oldest → newest).
-    public LiveSeriesSnapshot Snapshot(TimeSpan? window)
+    public LiveSeriesSnapshot Snapshot(TimeSpan? window, long? includeOrdinal = null)
     {
         if (Count == 0)
         {
@@ -96,12 +113,17 @@ public sealed class LiveSeriesBuffer(LiveSeriesKey key)
         }
 
         var start = Count == Capacity ? _write : 0;
-        var coordinates = UsesTimeAxis ? _elapsed : _sampleIndices;
-        var lastElapsed = coordinates[(start + Count - 1) % Capacity];
-        var minElapsed = UsesTimeAxis && window is { } span ? lastElapsed - span.TotalSeconds : double.NegativeInfinity;
+        var axis = Axis;
+        var firstOrdinal = SamplesReceived - Count;
+        var lastElapsed = _elapsed[(start + Count - 1) % Capacity];
+        var minElapsed = axis.IsElapsed && window is { } span ? lastElapsed - span.TotalSeconds : double.NegativeInfinity;
+        if (axis.IsElapsed && includeOrdinal is { } ordinal && ordinal >= firstOrdinal && ordinal < SamplesReceived)
+            minElapsed = Math.Min(minElapsed, _elapsed[(start + (int)(ordinal - firstOrdinal)) % Capacity]);
 
         var xs = new double[Count];
         var ys = new double[Count];
+        var ordinals = new long[Count];
+        var timestamps = new DateTimeOffset[Count];
         var lower = Key.IsCapture ? new double[Count] : [];
         var upper = Key.IsCapture ? new double[Count] : [];
         var n = 0;
@@ -109,12 +131,20 @@ public sealed class LiveSeriesBuffer(LiveSeriesKey key)
         for (var i = 0; i < Count; i++)
         {
             var idx = (start + i) % Capacity;
-            if (coordinates[idx] < minElapsed)
+            if (axis.IsElapsed && _elapsed[idx] < minElapsed)
             {
                 continue;
             }
 
-            xs[n] = coordinates[idx];
+            ordinals[n] = firstOrdinal + i;
+            timestamps[n] = _timestamps[idx];
+            xs[n] = axis.Kind switch
+            {
+                PlotAxisKind.Elapsed => _elapsed[idx],
+                PlotAxisKind.Index => _sampleIndices[idx],
+                PlotAxisKind.Numeric => _coordinates[idx],
+                _ => ordinals[n] + 1,
+            };
             ys[n] = _values[idx];
             if (Key.IsCapture)
             {
@@ -137,7 +167,10 @@ public sealed class LiveSeriesBuffer(LiveSeriesKey key)
             LatestTimestamp,
             IsOutOfBand)
         {
-            UsesTimeAxis = UsesTimeAxis,
+            Axis = axis,
+            Ordinals = ordinals,
+            Timestamps = timestamps,
+            WasTruncated = SamplesReceived > Count,
             PointLimits = hasLimits ? new(lower[..n], upper[..n]) : null,
         };
     }
@@ -156,54 +189,15 @@ public sealed record LiveSeriesSnapshot(
     DateTimeOffset? LatestTimestamp,
     bool IsOutOfBand)
 {
-    public bool UsesTimeAxis { get; init; } = true;
+    public PlotAxis Axis { get; init; }
+    public bool UsesTimeAxis => Axis.IsElapsed;
+    public long[] Ordinals { get; init; } = [];
+    public DateTimeOffset[] Timestamps { get; init; } = [];
+    public bool WasTruncated { get; init; }
     public PlotPointLimits? PointLimits { get; init; }
 
     public static LiveSeriesSnapshot Empty(LiveSeriesKey key, string? unit)
         => new(key, [], [], 0, unit, null, null, 0, null, false);
-
-    public string ValueText
-    {
-        get
-        {
-            if (Length == 0)
-            {
-                return "—";
-            }
-
-            var v = LatestValue.ToString("G6", CultureInfo.InvariantCulture);
-            return string.IsNullOrWhiteSpace(Unit) ? v : $"{v} {Unit}";
-        }
-    }
-
-    public string BandText
-    {
-        get
-        {
-            if (LimitLow is null && LimitHigh is null)
-            {
-                return "No limits";
-            }
-
-            var suffix = string.IsNullOrWhiteSpace(Unit) ? string.Empty : $" {Unit}";
-            if (LimitLow is { } lo && LimitHigh is { } hi)
-            {
-                var range = $"{lo.ToString("G6", CultureInfo.InvariantCulture)}–{hi.ToString("G6", CultureInfo.InvariantCulture)}{suffix}";
-                return IsOutOfBand ? $"Out of band {range}" : $"Within {range}";
-            }
-
-            if (LimitLow is { } onlyLow)
-            {
-                return IsOutOfBand
-                    ? $"Below {onlyLow.ToString("G6", CultureInfo.InvariantCulture)}{suffix}"
-                    : $"≥ {onlyLow.ToString("G6", CultureInfo.InvariantCulture)}{suffix}";
-            }
-
-            return IsOutOfBand
-                ? $"Above {LimitHigh!.Value.ToString("G6", CultureInfo.InvariantCulture)}{suffix}"
-                : $"≤ {LimitHigh!.Value.ToString("G6", CultureInfo.InvariantCulture)}{suffix}";
-        }
-    }
 }
 
 /// One selectable series in the Chart workspace toolbar.
@@ -211,7 +205,8 @@ public sealed partial class LiveSeriesItemViewModel(LiveSeriesKey key, string? u
 {
     public LiveSeriesKey Key { get; } = key;
     public string DisplayName { get; } = (key.IsCapture ? key.MetricKey : key.DisplayName) + (string.IsNullOrWhiteSpace(unit) ? "" : $" ({unit})")
-        + (key.CaptureRunId is { } id ? $" · {HardwareTest.Core.Text.ShortId.Display(id.ToString("D"))}" : "");
+        + (key.CaptureRunId is { } id ? $" · {HardwareTest.Core.Text.ShortId.Display(id.ToString("D"))}" : "")
+        + CaptureTrace.Caption(key.CaptureId, key.Segment);
     public string Unit { get; } = unit ?? string.Empty;
     public bool IsOutOfBand { get; } = isOutOfBand;
     [Reactive] private LiveSeriesSnapshot? _comparison;

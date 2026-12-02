@@ -40,6 +40,26 @@
   result
 }
 
+// Keep masked polygons simple even when a numeric sweep reverses direction.
+#let monotonic-parts(points) = {
+  if points.len() < 2 { return () }
+  let parts = ()
+  let current = (points.first(),)
+  let direction = 0
+  for point in points.slice(1) {
+    let previous = current.last()
+    let next = if point.first() > previous.first() { 1 } else if point.first() < previous.first() { -1 } else { 0 }
+    if next != 0 and direction != 0 and next != direction {
+      parts.push(current)
+      current = (previous,)
+    }
+    current.push(point)
+    if next != 0 { direction = next }
+  }
+  if direction != 0 { parts.push(current) }
+  parts
+}
+
 #let mark(x, y, kind, color, radius: 2.1pt) = {
   let size = 2 * radius
   let edge = 0.78pt + color
@@ -73,7 +93,6 @@
   let present = value.filter(point => point != none and point.at(1, default: none) != none)
   assert(present.all(point => valid-point(point) and (x.valid)(point.first()) and (y.valid)(point.last())),
     message: "Limit coordinates must be numeric and positive on log axes.")
-  assert(present.windows(2).all(((a, b)) => a.first() <= b.first()), message: "Limit x coordinates must be nondecreasing.")
   value
 }
 
@@ -168,7 +187,7 @@
         }
         #if shade-limits {
           for band in limits {
-            for part in band.parts.filter(part => part.len() > 1) {
+            for part in band.parts.fold((), (parts, sequence) => parts + monotonic-parts(sequence)) {
               let coords = part.map(xy)
               draw-path(((coords.first().first(), band.edge), ..coords, (coords.last().first(), band.edge)), fill: masked)
             }

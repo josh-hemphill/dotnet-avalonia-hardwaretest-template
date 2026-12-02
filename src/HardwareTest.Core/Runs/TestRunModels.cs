@@ -239,11 +239,20 @@ public sealed class StoredSample
     public string Channel { get; set; } = string.Empty;
     public string StepPath { get; set; } = string.Empty;
     public DateTimeOffset Timestamp { get; set; }
+    [JsonNumberHandling(JsonNumberHandling.AllowNamedFloatingPointLiterals)]
     public double Value { get; set; }
+    /// The publisher sent this row in a Capture table, even when coordinates are absent.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsCapture { get; set; }
     /// Original sample position within a Capture trace.
     public int? SampleIndex { get; set; }
+    /// Publisher's acquisition identity within one execution. May be shared across streamed Capture tables.
+    public string? CaptureId { get; set; }
     /// Publisher's coordinate basis, such as acquisition start or a particular stimulus ladder.
     public string? CaptureCoordinateBasis { get; set; }
+    /// Optional physical X coordinate and its unit, such as frequency in Hz.
+    public double? CaptureCoordinate { get; set; }
+    public string? CaptureCoordinateUnit { get; set; }
     /// Producer verdict for an Evaluated row. Null for raw capture or legacy measurements.
     public string? RowVerdict { get; set; }
     public string? MetricDisplayName { get; set; }

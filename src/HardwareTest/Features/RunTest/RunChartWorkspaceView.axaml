@@ -88,13 +88,21 @@
                                AutomationProperties.Name="{Binding Live.ComparisonSeries.DisplayName}" />
     </Grid>
     <WrapPanel x:Name="ChartReadout" Grid.Row="2">
-      <TextBlock Text="{Binding Live.ChartValueText}" FontWeight="SemiBold" MaxWidth="240" TextWrapping="Wrap" Margin="0,0,16,4"/>
+      <TextBlock Text="{Binding Live.ChartValueText, StringFormat='Value {0}'}" FontWeight="SemiBold" MaxWidth="240" TextWrapping="Wrap" Margin="0,0,12,4"/>
+      <TextBlock Text="{Binding Live.ChartLowerText}" Margin="0,0,12,4"
+                 IsVisible="{Binding Live.ChartLowerText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+      <TextBlock Text="{Binding Live.ChartUpperText}" Margin="0,0,12,4"
+                 IsVisible="{Binding Live.ChartUpperText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+      <TextBlock Text="{Binding Live.ChartPointStatus}" Margin="0,0,12,4"
+                 IsVisible="{Binding Live.ChartPointStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
       <TextBlock Text="{Binding Live.ChartElapsedText}" FontWeight="SemiBold" MaxWidth="240" TextWrapping="Wrap" Margin="0,0,16,4"
+                 ToolTip.Tip="{Binding Live.ChartTimestampText}" AutomationProperties.HelpText="{Binding Live.ChartTimestampText}"
                  IsVisible="{Binding Live.ChartElapsedText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
       <TextBlock Text="{Binding Live.ChartEventLabel}" MaxWidth="240" TextWrapping="Wrap" Margin="0,0,16,4"
                  IsVisible="{Binding Live.ChartEventLabel, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
-      <TextBlock Text="{Binding Live.ChartBandText}" MaxWidth="300" TextWrapping="Wrap" Margin="0,0,16,4"/>
       <TextBlock Text="{Binding Live.ChartAgeText}" Margin="0,0,16,4" FontSize="{x:Static shell:OperatorTouchDensity.OperationalFontSize}"/>
+      <TextBlock Text="{Binding Live.ChartBufferText}" Margin="0,0,16,4" FontSize="{x:Static shell:OperatorTouchDensity.OperationalFontSize}"
+                 IsVisible="{Binding Live.ChartBufferText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
       <TextBlock Text="Tap the chart for a readout." ToolTip.Tip="{x:Static vm:LivePresentationViewModel.CursorHint}" FontSize="{x:Static shell:OperatorTouchDensity.OperationalFontSize}" Margin="0,0,16,4" IsVisible="{Binding !Live.HasCursor}"/>
     </WrapPanel>
   </Grid>

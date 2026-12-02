@@ -54,8 +54,8 @@ public partial class LivePresentationViewModel
     private void RefreshTimingChrome(LiveSeriesSnapshot snapshot)
     {
         var elapsedMs = snapshot.Length > 0 ? snapshot.Xs[snapshot.Length - 1] * 1000.0 : (double?)null;
-        ChartElapsedText = snapshot.UsesTimeAxis ? SeriesTimingChrome.FormatElapsed(elapsedMs)
-            : snapshot.Length > 0 ? FormattableString.Invariant($"Sample {snapshot.Xs[snapshot.Length - 1]:G}") : string.Empty;
+        ChartElapsedText = snapshot.Length > 0 && double.IsFinite(snapshot.Xs[snapshot.Length - 1])
+            ? snapshot.Axis.FormatPosition(snapshot.Xs[snapshot.Length - 1]) : string.Empty;
         ChartEventLabel = !snapshot.Key.IsCapture && elapsedMs is { } ms
             ? SeriesTimingChrome.FormatEventLabel(SeriesTimingChrome.LatestEventAt(Events, ms))
             : string.Empty;

@@ -55,14 +55,20 @@ public sealed class ReportDesktopActions(Func<Window?> window, string managedRun
     {
         if (ReportAttestationService.PathEquals(Path.GetFullPath(sourcePath), Path.GetFullPath(destinationPath)))
             throw new IOException("Choose a different file to preserve this report.");
+        ValidateCopyDestination(destinationPath, managedRunsDirectory);
+
+        var bytes = await File.ReadAllBytesAsync(sourcePath, cancellationToken).ConfigureAwait(false);
+        await AtomicFile.WriteAllBytesAsync(destinationPath, bytes, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static void ValidateCopyDestination(string destinationPath, string? managedRunsDirectory)
+    {
         if (managedRunsDirectory is not null && PathContainment.IsUnderRoot(ResolveDirectory(managedRunsDirectory),
                 Path.Combine(ResolveDirectory(Path.GetDirectoryName(Path.GetFullPath(destinationPath))!), Path.GetFileName(destinationPath))))
         {
             throw new IOException("Save copies outside the managed run folder to preserve report history.");
         }
 
-        var bytes = await File.ReadAllBytesAsync(sourcePath, cancellationToken).ConfigureAwait(false);
-        await AtomicFile.WriteAllBytesAsync(destinationPath, bytes, cancellationToken).ConfigureAwait(false);
     }
 
     private static string ResolveDirectory(string path)

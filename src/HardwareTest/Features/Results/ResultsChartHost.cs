@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using System.Globalization;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -22,12 +21,22 @@ public sealed class ResultsChartHost : UserControl
         set => SetValue(OverlayProperty, value);
     }
 
-    private const string TapHint = "Tap the plot to place a readout line.";
+    private const string TapHint = "Tap the chart or use Left and Right while it has focus.";
     private const string InteractionHint = "Enable interaction to inspect chart values.";
 
     private readonly MeasurementPlotView _plot = new() { MinHeight = 96, IsHitTestVisible = false };
     private readonly CheckBox _interaction = new() { Content = "Interact with chart" };
+    private readonly Button _options = new() { Content = "Plot options" };
+    private readonly CheckBox _logX = new() { Content = "Logarithmic X axis" };
+    private readonly CheckBox _limitMask = new() { Content = "Shade outside primary point limits" };
+    private readonly TextBlock _logExcluded = new() { TextWrapping = TextWrapping.Wrap, MaxWidth = 300 };
+    private readonly Button _saveFigure = new() { Content = "Save waveform PDF" };
+    private readonly TextBlock _exportStatus = new() { TextWrapping = TextWrapping.Wrap, MaxWidth = 320, IsVisible = false };
     private readonly TextBlock _rangeReadout = new() { VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center };
+    private readonly TextBlock _valueReadout = new() { FontWeight = FontWeight.SemiBold };
+    private readonly TextBlock _lowerReadout = new();
+    private readonly TextBlock _upperReadout = new();
+    private readonly TextBlock _pointStatus = new();
     private readonly TextBlock _cursorReadout = new()
     {
         Opacity = 0.85,
@@ -38,28 +47,80 @@ public sealed class ResultsChartHost : UserControl
     };
     private INotifyPropertyChanged? _tileNotify;
     private WaveformOverlayViewModel? _subscribedOverlay;
+    internal Func<bool, bool, Task<string?>>? SaveFigureAsync { get; set; }
 
     public ResultsChartHost()
     {
         var panel = new DockPanel();
         AutomationProperties.SetName(_interaction, "Interact with saved results chart");
         ToolTip.SetTip(_interaction, InteractionHint);
+        _plot.SetKeyboardInspectionEnabled(false);
         _interaction.IsCheckedChanged += (_, _) =>
         {
             _plot.IsHitTestVisible = _interaction.IsChecked == true;
+            _plot.SetKeyboardInspectionEnabled(_plot.IsHitTestVisible);
             if (!_plot.IsHitTestVisible) _plot.ClearCursor();
             SyncReadout();
         };
         var readout = new WrapPanel { ItemSpacing = 12 };
-        readout.Children.Add(_rangeReadout);
         readout.Children.Add(_interaction);
+        readout.Children.Add(_options);
+        readout.Children.Add(_rangeReadout);
+        readout.Children.Add(_valueReadout);
+        readout.Children.Add(_lowerReadout);
+        readout.Children.Add(_upperReadout);
+        readout.Children.Add(_pointStatus);
         readout.Children.Add(_cursorReadout);
+        readout.Children.Add(_exportStatus);
+        _options.Flyout = new Flyout
+        {
+            Content = new StackPanel
+            {
+                Spacing = 6,
+                Children = { _logX, _logExcluded, _limitMask, _saveFigure },
+            }
+        };
+        AutomationProperties.SetLiveSetting(_exportStatus, AutomationLiveSetting.Polite);
+        _saveFigure.Click += OnSaveFigureClicked;
+        _logX.IsCheckedChanged += (_, _) =>
+        {
+            _plot.ClearCursor();
+            Refresh();
+        };
+        _limitMask.IsCheckedChanged += (_, _) => Refresh();
         DockPanel.SetDock(readout, Dock.Bottom);
         panel.Children.Add(readout);
         panel.Children.Add(_plot);
         Content = panel;
         DataContextChanged += (_, _) => HookDataContext();
         _plot.CursorChanged += OnCursorChanged;
+    }
+
+    private async void OnSaveFigureClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    {
+        if (SaveFigureAsync is null) return;
+        var tile = DataContext;
+        _saveFigure.IsEnabled = false;
+        _exportStatus.IsVisible = false;
+        try
+        {
+            var saved = await SaveFigureAsync(_logX.IsVisible && _logX.IsChecked == true, _limitMask.IsVisible && _limitMask.IsChecked == true);
+            if (saved is not null && ReferenceEquals(tile, DataContext)) SetExportStatus($"Saved {saved}");
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or NotSupportedException)
+        {
+            if (ReferenceEquals(tile, DataContext)) SetExportStatus(error.Message);
+        }
+        finally
+        {
+            _saveFigure.IsEnabled = true;
+        }
+    }
+
+    private void SetExportStatus(string message)
+    {
+        _exportStatus.Text = message;
+        _exportStatus.IsVisible = true;
     }
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
@@ -101,6 +162,9 @@ public sealed class ResultsChartHost : UserControl
     {
         UnhookTile();
         _plot.ClearCursor();
+        _exportStatus.IsVisible = false;
+        _logX.IsChecked = false;
+        _limitMask.IsChecked = false;
         if (DataContext is INotifyPropertyChanged notify)
         {
             _tileNotify = notify;
@@ -149,14 +213,32 @@ public sealed class ResultsChartHost : UserControl
         {
             var unit = string.IsNullOrWhiteSpace(tile.Unit) ? "Value" : tile.Unit;
             _rangeReadout.Text = tile.ChartRangeText;
+            var layers = Overlay?.ReadLayers() ?? [];
+            var numeric = tile.Axis.Kind == PlotAxisKind.Numeric;
+            bool Nonpositive(double value)
+            {
+                return double.IsFinite(value) && value <= 0;
+            }
+
+            _logX.IsVisible = numeric && tile.Xs.Any(x => double.IsFinite(x) && x > 0);
+            var logX = _logX.IsVisible && _logX.IsChecked == true;
+            var excluded = tile.Xs.Count(Nonpositive) + layers.OfType<PlotTrace>().Sum(trace => trace.Xs.Count(Nonpositive));
+            _logExcluded.IsVisible = logX && excluded > 0;
+            _logExcluded.Text = $"{excluded:N0} nonpositive X values appear as gaps. Switch to linear to inspect them.";
+            _limitMask.IsVisible = tile.PointLimits is not null;
+            _saveFigure.IsVisible = SaveFigureAsync is not null && tile.Xs.Zip(tile.Ys)
+                .Any(point => double.IsFinite(point.First) && double.IsFinite(point.Second));
+            _options.IsVisible = _logX.IsVisible || _limitMask.IsVisible || _saveFigure.IsVisible;
             _plot.SetLabels(string.Empty, unit, tile.MetricKey);
             _plot.SetLimits(tile.PointLimits is null ? tile.LimitLow : null, tile.PointLimits is null ? tile.LimitHigh : null);
             _plot.SetPointLimits(tile.PointLimits);
-            _plot.SetLayers(Overlay?.ReadLayers() ?? []);
+            _plot.SetLayers(layers);
+            _plot.SetLogarithmicX(logX);
+            _plot.SetPointLimitMask(_limitMask.IsVisible && _limitMask.IsChecked == true);
             var paused = _plot.CursorX is not null;
             _plot.SetEvents(tile.IsCapture || !tile.UsesTimeAxis ? [] : SeriesTimingChrome.ToPlotTicks(tile.TimingMarks));
             _plot.SetOutOfBandSpans(tile.IsCapture || !tile.UsesTimeAxis ? [] : tile.OutOfBandSpans);
-            _plot.UpdateSeries(tile.Xs, tile.Ys, tile.YsLength, tile.UsesTimeAxis, followLive: !paused, force: true);
+            _plot.UpdateSeries(tile.Xs, tile.Ys, tile.YsLength, tile.Axis, followLive: !paused, force: true);
 
             SyncReadout();
         }
@@ -172,40 +254,48 @@ public sealed class ResultsChartHost : UserControl
 
     private void SyncReadout()
     {
-        if (_plot.CursorX is not null)
+        if (_plot.CursorIndex is { } index && DataContext is PresentationTileViewModel tile && index < tile.YsLength)
         {
-            _plot.SetCursor(_plot.CursorX, announce: true);
-            if (_plot.CursorX is not null)
-            {
-                return;
-            }
+            OnCursorChanged(_plot, new PlotCursorChangedEventArgs { X = tile.Xs[index], Y = tile.Ys[index], SampleIndex = index });
+            return;
         }
 
+        _rangeReadout.IsVisible = true;
+        _valueReadout.IsVisible = false;
+        _lowerReadout.IsVisible = false;
+        _upperReadout.IsVisible = false;
+        _pointStatus.IsVisible = false;
         _cursorReadout.Text = TapHint;
+        ToolTip.SetTip(_cursorReadout, null);
+        AutomationProperties.SetHelpText(_cursorReadout, null);
         _cursorReadout.IsVisible = _interaction.IsChecked == true;
     }
 
     private void OnCursorChanged(object? sender, PlotCursorChangedEventArgs e)
     {
-        if (e.X is not { } x || e.Y is not { } y)
+        if (e.X is not { } x || e.Y is not { } y || e.SampleIndex is not { } index
+            || DataContext is not PresentationTileViewModel tile)
         {
-            _cursorReadout.Text = TapHint;
-            _cursorReadout.IsVisible = _interaction.IsChecked == true;
+            SyncReadout();
             return;
         }
 
-        var tile = DataContext as PresentationTileViewModel;
-        var unit = tile is not null && !string.IsNullOrWhiteSpace(tile.Unit) ? tile.Unit : null;
-        var value = PlotCursorReadout.FormatValue(y, unit);
-        var band = tile?.PointLimits is { } limits && e.SampleIndex is { } index
-            ? PlotCursorReadout.FormatBand(y, limits.At(index, lower: true), limits.At(index, lower: false), unit)
-            : PlotCursorReadout.FormatBand(y, tile?.LimitLow, tile?.LimitHigh, unit);
-        var at = tile is { UsesTimeAxis: true }
-            ? SeriesTimingChrome.FormatElapsed(x * 1000.0)
-            : $"sample {x.ToString("G", CultureInfo.InvariantCulture)}";
-        _cursorReadout.Text = string.IsNullOrWhiteSpace(band)
-            ? $"Readout: {value} at {at} — tap to move."
-            : $"Readout: {value} at {at}. {band} — tap to move.";
+        var low = tile.PointLimits is { } limits ? limits.At(index, lower: true) : tile.LimitLow;
+        var high = tile.PointLimits is { } highLimits ? highLimits.At(index, lower: false) : tile.LimitHigh;
+        var sample = PlotCursorReadout.Inspect(y, low, high, tile.Unit);
+        _rangeReadout.IsVisible = false;
+        _valueReadout.Text = $"Value {sample.Value}";
+        _valueReadout.IsVisible = true;
+        _lowerReadout.Text = $"Lower {sample.Lower}";
+        _upperReadout.Text = $"Upper {sample.Upper}";
+        _lowerReadout.IsVisible = sample.HasLimits;
+        _upperReadout.IsVisible = sample.HasLimits;
+        _pointStatus.Text = sample.Status;
+        _pointStatus.IsVisible = sample.Status.Length > 0;
+        _cursorReadout.Text = tile.Axis.FormatPosition(x);
+        var timestamp = index < tile.Timestamps.Length ? PlotCursorReadout.FormatTimestamp(tile.Timestamps[index]) : string.Empty;
+        ToolTip.SetTip(_cursorReadout, timestamp.Length > 0 ? timestamp : null);
+        AutomationProperties.SetHelpText(_cursorReadout, timestamp);
         _cursorReadout.IsVisible = true;
     }
 }

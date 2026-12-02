@@ -118,13 +118,13 @@ public partial class RunChartWorkspaceView : UserControl
             return;
         }
 
-        if (e.X is not { } x)
+        if (e.SampleIndex is not { } index)
         {
             _subscribed.Live.ClearCursor();
             return;
         }
 
-        _subscribed.Live.PlaceCursor(x);
+        _subscribed.Live.PlaceCursorAt(index);
     }
 
     private void ApplyFollowLive(RunTestViewModel vm)
@@ -178,8 +178,8 @@ public partial class RunChartWorkspaceView : UserControl
             Plot.SetEvents(live.SelectedSeries?.Key.IsCapture == true ? [] : SeriesTimingChrome.ToPlotTicks(live.Events));
             Plot.SetOutOfBandSpans(live.PlotOutOfBandSpans);
             Plot.SetFollowLive(live.FollowLive);
-            Plot.UpdateSeries(live.PlotXs, live.PlotYs, live.PlotYsLength, live.PlotUsesTimeAxis, live.FollowLive, force);
-            Plot.SetCursor(live.CursorX, announce: false);
+            Plot.UpdateSeries(live.PlotXs, live.PlotYs, live.PlotYsLength, live.PlotAxis, live.FollowLive, force,
+                liveCursorIndex: live.CursorIndex, useLiveCursor: true);
         }
 
         if (!Dispatcher.UIThread.CheckAccess())

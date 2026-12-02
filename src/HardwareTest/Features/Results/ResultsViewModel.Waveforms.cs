@@ -1,13 +1,16 @@
 using System.Globalization;
+using HardwareTest.Core.Reporting;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Text;
 using HardwareTest.Features.Presentation;
+using HardwareTest.Widgets.MeasurementPlot;
 
 namespace HardwareTest.Features.Results;
 
 public partial class ResultsViewModel
 {
     private IReadOnlyList<PresentationTileViewModel> _comparisonWaveforms = [];
+    private TestRunRecord? _waveformComparisonRun;
     private int _waveformLoadVersion;
 
     public WaveformOverlayViewModel WaveformOverlay { get; } = new();
@@ -16,6 +19,7 @@ public partial class ResultsViewModel
     {
         _waveformLoadVersion++;
         _comparisonWaveforms = [];
+        _waveformComparisonRun = null;
         WaveformOverlay.ClearLayers();
         WaveformOverlay.SelectedReferenceRun = null;
         WaveformOverlay.ReferenceStatus = string.Empty;
@@ -40,6 +44,7 @@ public partial class ResultsViewModel
     {
         var version = ++_waveformLoadVersion;
         _comparisonWaveforms = [];
+        _waveformComparisonRun = null;
         RefreshWaveformOverlay();
         if (candidate is null)
         {
@@ -64,6 +69,7 @@ public partial class ResultsViewModel
         {
             if (version != _waveformLoadVersion) return;
             _comparisonWaveforms = tiles;
+            _waveformComparisonRun = comparison;
             RefreshWaveformOverlay();
             if (comparison is null)
             {
@@ -113,5 +119,68 @@ public partial class ResultsViewModel
 
     private static WaveformLayerSource ToLayer(PresentationTileViewModel tile, string prefix)
         => new(tile, prefix + tile.ChartLabel, tile.Unit, tile.UsesTimeAxis, tile.StepPath, tile.MetricKey,
-            () => new(tile.Xs, tile.Ys), tile.CaptureCoordinateBasis);
+            () => new(tile.Xs, tile.Ys), tile.CaptureCoordinateBasis)
+        { Axis = tile.Axis };
+
+    internal (WaveformFigure Figure, string RunId, string? DataDirectory, string? RunsDirectory)? CreateWaveformFigure(bool logX, bool shade)
+    {
+        if (OpenedRun is not { } run || SelectedWaveform is not { } primary) return null;
+
+        WaveformFigurePoint[] Points(PresentationTileViewModel tile, Func<int, double?> readY)
+        {
+            var points = new WaveformFigurePoint[tile.YsLength];
+            for (var i = 0; i < points.Length; i++)
+                points[i] = new(CaptureTrace.Finite(tile.Xs[i]), CaptureTrace.Finite(readY(i)));
+            return points;
+        }
+
+        WaveformFigureTrace Trace(string label, PresentationTileViewModel tile, TestRunRecord sourceRun)
+        {
+            var details = new List<string> { $"Run {sourceRun.RunId}", tile.StepPath, tile.MetricKey };
+            if (tile.CaptureRunId is { } execution) details.Add($"Execution {execution:D}");
+            if (!string.IsNullOrWhiteSpace(tile.CaptureId)) details.Add($"Capture {tile.CaptureId}");
+            if (tile.CaptureSegment > 0) details.Add($"Acquisition {tile.CaptureSegment + 1}");
+            if (sourceRun.ReferenceContext is { ConfigurationSha256.Length: > 0 } context)
+                details.Add($"Bench configuration {context.ConfigurationSha256}");
+            var first = PlotCursorReadout.FormatTimestamp(tile.Timestamps.FirstOrDefault(stamp => stamp != default));
+            var last = PlotCursorReadout.FormatTimestamp(tile.Timestamps.LastOrDefault(stamp => stamp != default));
+            if (first.Length > 0) details.Add(first == last ? $"Recorded {first}" : $"Recorded {first} to {last}");
+            var tableEvidence = sourceRun.Events.FirstOrDefault(evt => evt.Name == "tables" && !string.IsNullOrWhiteSpace(evt.Label));
+            if (tableEvidence is not null) details.Add(tableEvidence.Label!);
+            return new(label, string.Join(" · ", details), Points(tile, i => tile.Ys[i]));
+        }
+
+        var traces = new List<WaveformFigureTrace> { Trace("Primary", primary, run) };
+        var overlays = new[] { WaveformOverlay.First, WaveformOverlay.Second };
+        for (var i = 0; i < overlays.Length; i++)
+        {
+            if (overlays[i]?.Identity is not PresentationTileViewModel tile) continue;
+            var isComparison = _comparisonWaveforms.Contains(tile) && _waveformComparisonRun is not null;
+            var label = $"Overlay {i + 1}";
+            if (isComparison && WaveformOverlay.SelectedReferenceRun?.IsGoldenSource == true) label += " (golden source)";
+            traces.Add(Trace(label, tile, isComparison ? _waveformComparisonRun! : run));
+        }
+
+        WaveformFigurePoint[]? Bounds(bool lower)
+        {
+            var points = Points(primary, i =>
+            {
+                if (!double.IsFinite(primary.Ys[i])) return null;
+                if (primary.PointLimits is { } pointLimits) return pointLimits.At(i, lower);
+                return lower ? primary.LimitLow : primary.LimitHigh;
+            });
+            return points.Any(point => point.Y.HasValue) ? points : null;
+        }
+
+        var xLabel = primary.Axis.Kind switch
+        {
+            PlotAxisKind.Elapsed => "Elapsed time",
+            PlotAxisKind.Index => "Sample index",
+            PlotAxisKind.Order => "Acquisition row",
+            _ => "Coordinate",
+        };
+        var figure = new WaveformFigure(primary.ChartSourceLabel, xLabel, primary.Axis.IsElapsed ? "s" : primary.Axis.Unit,
+            primary.Unit, primary.CaptureCoordinateBasis, logX, shade, [.. traces], Bounds(true), Bounds(false));
+        return (figure, run.RunId, _settings?.DataDirectory, Path.GetDirectoryName(_runStore.GetRunDirectory(run.RunId)));
+    }
 }

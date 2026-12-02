@@ -1,7 +1,9 @@
 using System.Reactive.Linq;
+using HardwareTest.Core.Runs;
 using HardwareTest.Features.Presentation;
 using HardwareTest.Features.RunTest;
 using HardwareTest.OpenTap.Host;
+using HardwareTest.Widgets.MeasurementPlot;
 using Xunit;
 
 namespace HardwareTest.ViewModels.Tests;
@@ -338,11 +340,89 @@ public sealed class Phase16PresentationChromeTests
     {
         Assert.Equal("Last 30 sec", ChartTimeWindow.ThirtySeconds.Label);
         Assert.Equal("Last 2 min", ChartTimeWindow.TwoMinutes.Label);
-        Assert.Equal("All samples", ChartTimeWindow.All.Label);
+        Assert.Equal("All buffered samples", ChartTimeWindow.All.Label);
         Assert.Equal(
             new[] { ChartTimeWindow.ThirtySeconds, ChartTimeWindow.TwoMinutes, ChartTimeWindow.All },
             ChartTimeWindow.AllWindows);
     }
+
+    [Fact]
+    public void Capture_resets_split_both_live_and_saved_in_source_order()
+    {
+        var rows = new[] { Capture(0, 0, 1), Capture(1, 1, 2), Capture(0, 2, 3), Capture(1, 3, 4) };
+        var live = new LivePresentationViewModel { SelectedTimeWindow = ChartTimeWindow.All };
+        var saved = PresentationRoleMap.BuildFromStoredSamples(rows);
+        _ = live.ApplyCaptureSamples(rows.Select(MeasurementSampleEvent.FromStored).ToArray(), null);
+
+        Assert.Equal(2, saved.Count);
+        Assert.Equal(2, live.AvailableSeries.Count);
+        for (var i = 0; i < saved.Count; i++)
+        {
+            live.SelectedSeries = live.AvailableSeries.Single(item => item.Key.Segment == i);
+            Assert.Equal(saved[i].Xs, live.PlotXs[..live.PlotYsLength]);
+            Assert.Equal(saved[i].Ys, live.PlotYs[..live.PlotYsLength]);
+        }
+        Assert.Equal([0.002, 0.003], saved[1].Xs);
+    }
+
+    [Fact]
+    public void Explicit_capture_keeps_missing_coordinates_and_bounds_with_their_original_rows()
+    {
+        var rows = new[] { Capture(0, 0, 1), Capture(null, null, double.NaN), Capture(8, 20, 4) };
+        foreach (var row in rows) row.CaptureId = "acquisition-1";
+        var live = new LivePresentationViewModel();
+        var saved = Assert.Single(PresentationRoleMap.BuildFromStoredSamples(rows));
+        _ = live.ApplyCaptureSamples(rows.Select(MeasurementSampleEvent.FromStored).ToArray(), null);
+
+        Assert.Equal(PlotAxisKind.Order, live.PlotAxis.Kind);
+        Assert.Equal(live.PlotAxis, saved.Axis);
+        Assert.Equal([1.0, 2.0, 3.0], saved.Xs);
+        Assert.Equal(saved.Ys, live.PlotYs[..live.PlotYsLength]);
+        Assert.True(double.IsNaN(saved.Ys[1]));
+        live.PlaceCursor(2);
+        Assert.Equal(1, live.CursorX);
+        Assert.Equal("Lower 0 V", live.ChartLowerText);
+        Assert.Equal("Upper 2 V", live.ChartUpperText);
+    }
+
+    [Fact]
+    public void Live_readout_holds_a_duplicate_coordinate_by_sample_and_clears_on_eviction()
+    {
+        var first = Capture(0, 0, 1);
+        var second = Capture(1, 0, 2);
+        second.Timestamp = first.Timestamp.AddTicks(1);
+        var live = new LivePresentationViewModel { SelectedTimeWindow = ChartTimeWindow.All };
+        _ = live.ApplyCaptureSamples([MeasurementSampleEvent.FromStored(first), MeasurementSampleEvent.FromStored(second)], null);
+        live.PlaceCursorAt(1);
+        Assert.Equal("2 V", live.ChartValueText);
+        Assert.EndsWith("0000001Z", live.ChartTimestampText, StringComparison.Ordinal);
+
+        var remaining = Enumerable.Range(2, LiveSeriesBuffer.Capacity - 1)
+            .Select(index => MeasurementSampleEvent.FromStored(Capture(index, index, index))).ToArray();
+        _ = live.ApplyCaptureSamples(remaining, null);
+        Assert.True(live.HasCursor);
+        Assert.Equal(0, live.CursorIndex);
+        Assert.Equal("2 V", live.ChartValueText);
+        _ = live.ApplyCaptureSamples([MeasurementSampleEvent.FromStored(Capture(LiveSeriesBuffer.Capacity + 1, 3000, 3))], null);
+        Assert.False(live.HasCursor);
+        Assert.True(live.FollowLive);
+        Assert.Equal(LiveSeriesBuffer.Capacity, live.PlotYsLength);
+        Assert.Contains("2,048", live.ChartBufferText, StringComparison.Ordinal);
+    }
+
+    private static StoredSample Capture(int? index, double? elapsed, double value) => new()
+    {
+        StepPath = "Suite/Acquire",
+        Channel = "Response",
+        Unit = "V",
+        DisplayRole = "timeseries",
+        SampleIndex = index,
+        ElapsedMs = elapsed,
+        Value = value,
+        LimitLow = 0,
+        LimitHigh = 2,
+        Timestamp = DateTimeOffset.UnixEpoch,
+    };
 
     [Fact]
     public void Time_window_snapshot_excludes_older_samples()
