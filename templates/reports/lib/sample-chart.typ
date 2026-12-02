@@ -77,34 +77,46 @@
     let basis = sample-field(sample, "captureCoordinateBasis", "CaptureCoordinateBasis")
     let elapsed = sample-field(sample, "elapsedMs", "ElapsedMs")
     let index = sample-field(sample, "sampleIndex", "SampleIndex")
-    let mode = if numeric(elapsed) { "elapsed" } else if numeric(index) { "index" } else { "order" }
-    let x = if mode == "elapsed" { elapsed / 1000.0 } else if mode == "index" { index } else { none }
-    let series = repr((step, metric, unit, attempt, basis, mode))
-    let chunk = chunks.at(series, default: 0)
+    let series = repr((step, metric, unit, attempt, basis))
+    let chunk = 0
+    if attempt == "" {
+      let last = chunks.at(series, default: (chunk: 0, elapsed: none, index: none))
+      chunk = last.chunk
+      if ((numeric(elapsed) and last.elapsed != none and elapsed < last.elapsed)
+        or (numeric(index) and last.index != none and index < last.index)) {
+        chunk += 1
+        last.elapsed = none
+        last.index = none
+      }
+      chunks.insert(series, (chunk: chunk,
+        elapsed: if numeric(elapsed) { elapsed } else { last.elapsed },
+        index: if numeric(index) { index } else { last.index },
+      ))
+    }
     let key = repr((series, chunk))
-    if attempt == "" and x != none and key in groups and x < groups.at(key).rows.last().x {
-      chunk += 1
-      chunks.insert(series, chunk)
-      key = repr((series, chunk))
-    }
     if key not in groups {
-      groups.insert(key, (metric: metric, step: step, unit: unit, attempt: attempt, basis: basis,
-        mode: mode, chunk: chunk, rows: ()))
+      groups.insert(key, (metric: metric, step: step, unit: unit, attempt: attempt, basis: basis, chunk: chunk, rows: ()))
     }
-    if x == none { x = groups.at(key).rows.len() }
     let low = sample-field(sample, "limitLow", "LimitLow")
     let high = sample-field(sample, "limitHigh", "LimitHigh")
     let stamp = sample-field(sample, "timestamp", "Timestamp")
-    groups.at(key).rows.push((x: x, y: value, low: low, high: high, stamp: stamp))
+    groups.at(key).rows.push((elapsed: elapsed, index: index, y: value, low: low, high: high, stamp: stamp))
   }
   let plots = groups.values().filter(group => group.rows.len() > 1)
   if max-count != auto { plots = plots.slice(0, calc.min(max-count, plots.len())) }
   plots.map(group => {
-    let rows = group.rows.sorted(key: row => row.x)
+    let mode = if group.rows.all(row => numeric(row.elapsed)) { "elapsed" }
+      else if group.rows.all(row => numeric(row.index)) { "index" }
+      else { "order" }
+    let rows = group.rows.enumerate().map(((order, row)) => {
+      let x = if mode == "elapsed" { row.elapsed / 1000.0 } else if mode == "index" { row.index } else { order }
+      (x: x, y: row.y, low: row.low, high: row.high, stamp: row.stamp)
+    }).sorted(key: row => row.x)
     let limit(field) = if rows.any(row => numeric(row.at(field))) {
       rows.map(row => if numeric(row.at(field)) { (row.x, row.at(field)) } else { none })
     } else { none }
     group + (
+      mode: mode, rows: rows,
       values: rows.map(row => row.y), points: rows.map(row => (row.x, row.y)),
       lower: limit("low"), upper: limit("high"),
     )

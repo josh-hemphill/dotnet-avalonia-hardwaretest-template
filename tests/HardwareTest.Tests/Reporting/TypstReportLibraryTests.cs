@@ -106,6 +106,82 @@ public sealed class TypstReportLibraryTests
     }
 
     [Fact]
+    public async Task Major_tick_labels_distinguish_large_offsets_and_submillisecond_values()
+    {
+        using var temp = new TempDataDirectory();
+        _ = Write(temp, "custom.typ", """
+            #import "lib/plot/axes.typ": plot-axis, resolve-axis
+            #let check(values, offset, labels) = {
+              let axis = resolve-axis(plot-axis(label: "Time", unit: "s", prefix: none,
+                domain: (values.first(), values.last()), major: values), (), 3)
+              assert(axis.label == "Time (s) · offset " + offset)
+              assert(axis.majors.map(tick => tick.last()) == labels)
+            }
+            #check((100000000000, 100000005000, 100000010000), "100000000000", ("0", "5000", "10000"))
+            #check((1700000000.0001, 1700000000.0002, 1700000000.0003), "1700000000.0001", ("0", "0.0001", "0.0002"))
+            Offset ticks verified
+            """);
+        using var reports = Service(temp);
+        Assert.Contains("Offset ticks verified", ReadText(await reports.CompileTemplateAsync(Run())), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Scientific_plot_excludes_unplottable_pairs_and_keeps_multiline_callouts_inside(bool flip)
+    {
+        using var temp = new TempDataDirectory();
+        _ = Write(temp, "custom.typ", $$"""
+            #import "lib/scientific-plot.typ": scientific-plot, plot-axis, plot-trace, plot-callout
+            #set page(width: 480pt, height: 210pt, margin: 30pt)
+            #let log-y = {{(flip ? "true" : "false")}}
+            #let log-axis = plot-axis(scale: "log", domain: (1, 10))
+            #let points = ((1, 1), (0, 1e9), (10, 2)).map(((x, y)) => if log-y { (y, x) } else { (x, y) })
+            #scientific-plot((plot-trace(points),), width: 390pt, height: 100pt,
+              x: if log-y { plot-axis() } else { log-axis }, y: if log-y { log-axis } else { plot-axis() },
+              callouts: (plot-callout(1, 1, [First #linebreak() Second #linebreak() Third #linebreak() Fourth], offset: (12pt, 50pt)),),
+            )
+            """);
+        using var reports = Service(temp);
+        using var pdf = PdfDocument.Open(await reports.CompileTemplateAsync(Run()));
+        var words = PdfTextExtractor.ExtractWords(pdf.GetPage(1));
+        Assert.Contains(words, word => word.Text == "2");
+        Assert.DoesNotContain(words, word => word.Text is "1000000000" or "1e9");
+        var lastLine = Assert.Single(words, word => word.Text == "Fourth");
+        // PDF points measure upward from the page bottom. The plot starts below the 12.8 pt top inset.
+        Assert.True(lastLine.Bounds.Bottom >= 210 - 30 - 12.8 - 100);
+    }
+
+    [Fact]
+    public async Task Capture_projection_keeps_partial_timing_and_splits_both_legacy_resets()
+    {
+        using var temp = new TempDataDirectory();
+        _ = Write(temp, "custom.typ", """
+            #import "lib/sample-chart.typ": plotted-series
+            #let project(indices, times, attempt: "") = {
+              let samples = indices.zip(times).enumerate().map(((i, (index, time))) => (
+                channel: "example", stepRunId: attempt, sampleIndex: index, elapsedMs: time, value: i, limitHigh: i + 3,
+              ))
+              plotted-series((samples: samples))
+            }
+            #let mixed = project((0, 3, 8), (0, none, 20), attempt: "A")
+            #assert(mixed.len() == 1 and mixed.first().mode == "index")
+            #assert(mixed.first().points == ((0, 0), (3, 1), (8, 2)))
+            #assert(mixed.first().upper == ((0, 3), (3, 4), (8, 5)))
+            #let unknown = project((0, none, 8), (0, none, 20), attempt: "B")
+            #assert(unknown.len() == 1 and unknown.first().mode == "order")
+            #assert(unknown.first().points == ((0, 0), (1, 1), (2, 2)))
+            #let index-reset = project((0, 4, none, 0, 4), (0, 1, 2, 3, 4))
+            #assert(index-reset.map(group => group.points) == (((0, 0), (0.001, 1), (0.002, 2)), ((0.003, 3), (0.004, 4))))
+            #let time-reset = project((0, 1, 2, 3), (0, 1, 0, 1))
+            #assert(time-reset.map(group => group.points) == (((0, 0), (0.001, 1)), ((0, 2), (0.001, 3))))
+            Capture continuity verified
+            """);
+        using var reports = Service(temp);
+        Assert.Contains("Capture continuity verified", ReadText(await reports.CompileTemplateAsync(Run())), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Built_in_report_preserves_capture_attempts_and_original_axes()
     {
         using var temp = new TempDataDirectory();

@@ -1,6 +1,8 @@
 // A plot domain always uses the original numeric units. The transform is only for layout.
 #let numeric(value) = type(value) in (int, float) and value == value and calc.abs(value) <= 1.7976931348623157e308
 
+#let valid-axis-value(spec, value) = numeric(value) and (spec.scale != "log" or value > 0)
+
 #let plot-axis(label: "", unit: "", scale: "linear", domain: none, major: auto, minor: 4, prefix: auto) = {
   assert(scale in ("linear", "log"), message: "Plot scale must be linear or log.")
   assert(type(minor) == int and minor >= 0 and minor <= 9, message: "Minor tick count must be an integer from 0 to 9.")
@@ -51,7 +53,7 @@
 
 #let resolve-axis(spec, values, target) = {
   let log = spec.scale == "log"
-  let valid(value) = numeric(value) and (not log or value > 0)
+  let valid(value) = valid-axis-value(spec, value)
   let transform(value) = if log { log10(value) } else { float(value) }
   let inverse(value) = if log { power10(value) } else { value }
   let data = values.filter(valid).map(transform)
@@ -101,19 +103,38 @@
     if unit in prefixable { calc.clamp(engineering-exponent(magnitude), -30, 30) } else { 0 }
   } else { spec.prefix }
   let divisor = power10(exponent)
-  let tick-label(position) = if log { log-label(inverse(position), spec.prefix != none and unit in prefixable) }
-    else { compact-number(position / divisor) }
+  let values = majors.map(inverse)
+  let labels = if log { values.map(value => log-label(value, spec.prefix != none and unit in prefixable)) }
+    else { values.map(value => compact-number(value / divisor)) }
+  let offset = none
+  if labels.dedup().len() < labels.len() {
+    // Keep a shared offset on the axis and round the smaller tick values to their spacing.
+    let origin = values.first()
+    let relative = values.map(value => (value - origin) / divisor)
+    let gaps = relative.windows(2).map(((a, b)) => b - a).filter(gap => gap > 0)
+    if gaps.len() > 0 {
+      let digits = calc.clamp(1 - int(calc.floor(log10(calc.min(..gaps)))), 0, 15)
+      labels = relative.map(value => str(calc.round(value, digits: digits)))
+      if labels.dedup().len() < labels.len() { labels = relative.map(str) }
+    }
+    if labels.dedup().len() == labels.len() { offset = origin / divisor } else {
+      // If rescaling loses precision, retain the original units and values.
+      exponent = 0
+      labels = values.map(str)
+    }
+  }
   let shown-unit = si-prefix(exponent) + unit
   let label = if unit == "" {
     if exponent == 0 { spec.label } else { spec.label + " (×10^" + str(exponent) + ")" }
   } else if spec.label == "" { shown-unit } else { spec.label + " (" + shown-unit + ")" }
+  if offset != none and offset != 0 { label += " · offset " + str(offset) }
   (
     valid: valid,
     position: value => (transform(value) - low) / span,
     from: inverse(low),
     to: inverse(high),
     label: label,
-    majors: majors.map(position => ((position - low) / span, tick-label(position))),
+    majors: majors.zip(labels).map(((position, label)) => ((position - low) / span, label)),
     minors: minors.filter(value => not majors.any(major => calc.abs(major - value) <= epsilon))
       .map(value => (value - low) / span),
   )

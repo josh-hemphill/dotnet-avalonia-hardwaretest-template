@@ -1,5 +1,5 @@
 // Offline, text-and-vector plots for test reports. Coordinates are in the units of plot-axis.
-#import "plot/axes.typ": plot-axis, resolve-axis, numeric
+#import "plot/axes.typ": plot-axis, resolve-axis, numeric, valid-axis-value
 
 #let plot-trace(points, name: "", pattern: auto, marker: "none") = {
   assert(pattern == auto or pattern in ("solid", "dash", "dot", "dash-dot", "long-dash"), message: "Unknown trace pattern.")
@@ -100,12 +100,14 @@
   context {
     let label = text(size: font-size, fill: ink, callout.label)
     let label-width = calc.min(measure(label).width + 6pt, width * 0.55, 108pt)
+    let label-box = box(width: label-width, inset: 3pt, fill: white, stroke: 0.45pt + luma(105), label)
+    let label-height = measure(label-box).height
     let dx = calc.min(calc.max(px + callout.offset.first(), 0pt), width - label-width)
-    let dy = calc.min(calc.max(py + callout.offset.last(), 0pt), height - 21pt)
+    let dy = calc.min(calc.max(py + callout.offset.last(), 0pt), calc.max(0pt, height - label-height))
     let edge = if dx < px { dx + label-width } else { dx }
-    draw-path(((px, py), (edge, dy + 7pt)), stroke: 0.55pt + ink)
+    draw-path(((px, py), (edge, dy + label-height / 2)), stroke: 0.55pt + ink)
     mark(px, py, "circle", ink, radius: 2.5pt)
-    place(top + left, dx: dx, dy: dy, box(width: label-width, inset: 3pt, fill: white, stroke: 0.45pt + luma(105), label))
+    place(top + left, dx: dx, dy: dy, label-box)
   }
 }
 
@@ -127,12 +129,12 @@
   let w = width - pad-left - pad-right
   let plot-height = height
   assert(w >= 50pt, message: "Increase plot width or reduce the axis font size.")
-  let points = traces.fold((), (points, trace) => points + trace.points.filter(valid-point))
+  let valid(point) = valid-point(point) and valid-axis-value(x, point.first()) and valid-axis-value(y, point.last())
+  let points = traces.fold((), (points, trace) => points + trace.points.filter(valid))
   let bound-xs = (lower, upper).filter(value => type(value) == array)
     .map(value => value.filter(valid-point).map(point => point.first())).flatten()
   let xm = resolve-axis(x, points.map(point => point.first()) + bound-xs, int(calc.clamp(w / (8 * font-size), 3, 8)))
   let ym = resolve-axis(y, points.map(point => point.last()) + axis-value(lower) + axis-value(upper), int(calc.clamp(plot-height / (3.5 * font-size), 3, 8)))
-  let valid(point) = valid-point(point) and (xm.valid)(point.first()) and (ym.valid)(point.last())
   let xy(point) = ((xm.position)(point.first()) * w, (1 - (ym.position)(point.last())) * plot-height)
   let low-stroke = (paint: limit-ink, thickness: 0.8pt, dash: dashes.long-dash)
   let high-stroke = (paint: limit-ink, thickness: 0.8pt, dash: dashes.dash-dot)
