@@ -410,6 +410,10 @@ async function publish(opts: Options): Promise<void> {
       output.path,
     ], { cwd: opts.root });
   }
+  await run([
+    "dotnet", "publish", "src/HardwareTest.Deploy", "-c", opts.configuration,
+    "-r", opts.rid, "--self-contained", "-o", `${out}/tooling/deploy`,
+  ], { cwd: opts.root });
   await verifyPublishedRelease(opts);
 }
 

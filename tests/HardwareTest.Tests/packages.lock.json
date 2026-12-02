@@ -339,6 +339,9 @@
           "miPDFlib": "[1.5.2, )"
         }
       },
+      "hardwaretest.deployment": {
+        "type": "Project"
+      },
       "hardwaretest.opentap.host": {
         "type": "Project",
         "dependencies": {

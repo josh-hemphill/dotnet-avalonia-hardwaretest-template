@@ -14,6 +14,13 @@ type ReleaseRid = (typeof releaseRids)[number];
 type Asset = { rid: ReleaseRid; file: string; sha256: string };
 type Build = { tag: string; commit: string; appVersion: string; repository: string };
 type NativeManifest = Build & { asset: Asset };
+type DeploymentRecipe = {
+  releaseLock: string;
+  archiveDirectory: string;
+  programDirectory: string;
+  pluginFiles: { source: string }[];
+  artifacts?: { name: string }[];
+};
 
 export function parseReleaseTag(tag: string): string {
   const match = /^v((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))(?:-(?:alpha|beta|rc|preview)\.(?:0|[1-9]\d*))?$/.exec(tag);
@@ -106,7 +113,8 @@ async function verifyExtracted(root: string, scratch: string, rid: ReleaseRid, a
   const operator = join(app, `HardwareTest${suffix}`);
   const worker = join(app, `HardwareTest.OpenTap.Worker${suffix}`);
   const author = join(app, "authoring", `HardwareTest.Authoring${suffix}`);
-  for (const file of [operator, worker, author]) {
+  const deploy = join(app, "tooling", "deploy", `HardwareTest.Deploy${suffix}`);
+  for (const file of [operator, worker, author, deploy]) {
     const info = await fs.stat(file);
     if (!info.isFile() || (rid === "linux-x64" && !(info.mode & 0o111))) {
       throw new Error(`Archive lost executable: ${file}`);
@@ -138,18 +146,41 @@ async function verifyExtracted(root: string, scratch: string, rid: ReleaseRid, a
     await fs.access(join(dist, file));
   }
 
-  // Exercise the extracted Worker and produce real result evidence with mock instruments.
-  const project = join(root, "examples", "AdvancedProcedure", "Runner", "AdvancedProcedure.csproj");
-  const runner = ["dotnet", "run", "--no-build", "--project", project, "-c", "Release", "-r", rid, "--"];
-  await run(["dotnet", "build", project, "-c", "Release", "-r", rid, "-p:RestoreLockedMode=true"], { cwd: root });
-  await run([...runner, "stage", join(root, "examples", "AdvancedProcedure", "Program"), app, data], { cwd: scratch, env });
-  await run([...runner, "simulate", app, data, "Loopback", "Crossed", "Terminated"], { cwd: scratch, env });
-  const runs = await fs.readdir(join(data, "runs"));
+  // Exercise the shipped deployment CLI and Worker using the example's recipe and plugin.
+  const example = join(root, "examples", "AdvancedProcedure");
+  await run(["dotnet", "build", join(example, "Plugin", "HardwareTest.Examples.AdvancedProcedure.csproj"),
+    "-c", "Release", "-r", rid, "-p:RestoreLockedMode=true"], { cwd: root });
+  const recipe = await json<DeploymentRecipe>(join(example, "station-deployment.json"));
+  recipe.releaseLock = join(scratch, "hardwaretest-release.json");
+  recipe.archiveDirectory = scratch;
+  recipe.programDirectory = join(example, "Program");
+  for (const plugin of recipe.pluginFiles) plugin.source = resolve(example, plugin.source);
+  if (rid === "win-x64") {
+    const starter = join(root, "starters", "test-set");
+    const kit = (await json<DeploymentRecipe>(join(starter, "station-deployment.json"))).artifacts?.find(({ name }) => name === "windows-install-kit");
+    if (!kit) throw new Error("The starter is missing its Windows installation adapter.");
+    recipe.artifacts = [kit];
+    await fs.mkdir(join(scratch, "deployment"));
+    await fs.cp(join(starter, "deployment", "windows"), join(scratch, "deployment", "windows"), { recursive: true });
+  }
+  await writeJson(recipe.releaseLock, { ...build, assets: [{ rid, file: basename(archive), sha256: await hashFile(archive) }] });
+  const recipeFile = join(scratch, "station-deployment.json");
+  await writeJson(recipeFile, recipe);
+  const payload = join(scratch, "station-payload");
+  const station = join(scratch, "station-installed");
+  const evidence = join(scratch, "station-evidence");
+  await run([deploy, "assemble", recipeFile, payload], { cwd: scratch });
+  await run([deploy, "install", payload, station], { cwd: scratch });
+  await run([deploy, "smoke", station, evidence], { cwd: scratch });
+  const runs = await fs.readdir(join(evidence, "runs"));
   if (runs.length !== 1) throw new Error("Expected one isolated mock run.");
-  const runDirectory = join(data, "runs", runs[0]);
+  const runDirectory = join(evidence, "runs", runs[0]);
   const record = await json<{ samples: unknown[] }>(join(runDirectory, "run.json"));
   if (record.samples.length === 0 || !(await fs.readdir(runDirectory)).some((file) => file.endsWith(".pdf"))) {
     throw new Error("The extracted Worker did not produce samples and a PDF.");
+  }
+  if (rid === "win-x64") {
+    await run([deploy, "artifact", recipeFile, "windows-install-kit", payload, join(scratch, "verified-kit")], { cwd: scratch });
   }
 }
 
@@ -177,7 +208,10 @@ async function bundle(rid: ReleaseRid, directory: string, requestedTag?: string)
   try {
     const payload = join(scratch, "payload");
     const archive = join(scratch, file);
-    await fs.cp(publish, payload, { recursive: true });
+    await fs.cp(publish, payload, {
+      recursive: true,
+      filter: (path) => !["SessionLogs", ".opentap_recent_logs"].includes(basename(path)),
+    });
     const noticeFiles = await stageNotices(root, payload, build);
     await writeJson(join(payload, "release.json"), { ...build, rid });
     const create = rid === "win-x64" ? ["-a", "-cf"] : ["-czf"];
@@ -185,6 +219,10 @@ async function bundle(rid: ReleaseRid, directory: string, requestedTag?: string)
     await verifyExtracted(root, scratch, rid, archive, build, noticeFiles);
     await fs.mkdir(directory, { recursive: true });
     await fs.copyFile(archive, join(directory, file));
+    if (rid === "linux-x64") {
+      await run(["dotnet", "pack", "src/HardwareTest.Deployment", "-c", "Release",
+        `-p:PackageVersion=${tag.slice(1)}`, "-o", directory], { cwd: root });
+    }
     await writeJson(join(directory, "native-manifest.json"), {
       ...build,
       asset: { rid, file, sha256: await hashFile(archive) },
@@ -228,6 +266,8 @@ async function collect(directory: string, output: string, tag: string): Promise<
     await fs.copyFile(path, join(output, asset.file));
   }
   await writeJson(join(output, "release.json"), release);
+  const sdk = `HardwareTest.Deployment.${release.tag.slice(1)}.nupkg`;
+  await fs.copyFile(join(directory, "release-linux-x64", sdk), join(output, sdk));
   const scratch = await fs.mkdtemp(join(tmpdir(), "hardwaretest-starter-"));
   try {
     await fs.cp(join(root, "starters", "test-set"), scratch, { recursive: true });
@@ -237,7 +277,7 @@ async function collect(directory: string, output: string, tag: string): Promise<
     await writeJson(join(scratch, "hardwaretest-release.json"), release);
     const starter = join(output, `hardwaretest-testset-starter-${release.tag}.zip`);
     await run(["zip", "-q", "-r", starter, "."], { cwd: scratch });
-    const files = [...release.assets.map(({ file }) => file), basename(starter), "release.json"];
+    const files = [...release.assets.map(({ file }) => file), sdk, basename(starter), "release.json"];
     const checksums = await Promise.all(files.map(async (file) => `${await hashFile(join(output, file))}  ${file}`));
     await fs.writeFile(join(output, "SHA256SUMS.txt"), checksums.join("\n") + "\n");
   } finally {

@@ -16,6 +16,19 @@ dotnet run --project examples/AdvancedProcedure/Runner -c Release -- demo operat
 
 The workspace and station evidence are kept under `artifacts/advanced-procedure-demo/<rid>/`. Save changes in Authoring and reopen the Operator demo to run the saved revision. The launcher reuses the workspace across runs.
 
+## Deploy from a pinned release
+
+Use `station-deployment.json` to build a portable payload and validate a fresh installation. Copy the matching `hardwaretest-release.json` from the test-set starter and its platform archive into `examples/AdvancedProcedure/release/`. Build the fixture plugin for the same runtime identifier as the archive. For example, from the repository root on Linux x64:
+
+```sh
+dotnet build examples/AdvancedProcedure/Plugin -c Release -r linux-x64
+HardwareTest.Deploy assemble examples/AdvancedProcedure/station-deployment.json artifacts/advanced-payload
+HardwareTest.Deploy install artifacts/advanced-payload artifacts/advanced-station
+HardwareTest.Deploy smoke artifacts/advanced-station artifacts/advanced-evidence
+```
+
+Use the CLI from the extracted release's `tooling/deploy/` directory. The smoke recipe uses simulated hardware and responds to the fixture's configuration prompts by step and field ID. It saves the complete run with Capture and Evaluated CSVs and status and certification PDFs. The source runner's `verify` command covers additional fixture-specific rejection and failure cases. [Station deployment workflow](../../starters/test-set/README.md)
+
 ## Stage or verify manually
 
 Use a matching desktop app, Worker, and example plugin built from this checkout. The example stays outside the default program catalog until it is staged.

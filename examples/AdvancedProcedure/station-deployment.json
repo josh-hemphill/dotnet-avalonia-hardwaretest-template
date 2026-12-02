@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "releaseLock": "release/hardwaretest-release.json",
+  "archiveDirectory": "release",
+  "programId": "advanced-procedure",
+  "programDirectory": "Program",
+  "programAssets": ["tables/advanced-procedure/station.json", "tables/advanced-procedure/tests.json"],
+  "pluginFiles": [
+    { "rid": "linux-x64", "source": "Plugin/bin/Release/net10.0/linux-x64/HardwareTest.Examples.AdvancedProcedure.dll", "destination": "AdvancedProcedure/HardwareTest.Examples.AdvancedProcedure.dll" },
+    { "rid": "linux-x64", "source": "Plugin/bin/Release/net10.0/linux-x64/System.IO.Ports.dll", "destination": "AdvancedProcedure/System.IO.Ports.dll" },
+    { "rid": "linux-x64", "source": "Plugin/bin/Release/net10.0/linux-x64/libSystem.IO.Ports.Native.so", "destination": "AdvancedProcedure/libSystem.IO.Ports.Native.so" },
+    { "rid": "win-x64", "source": "Plugin/bin/Release/net10.0/win-x64/HardwareTest.Examples.AdvancedProcedure.dll", "destination": "AdvancedProcedure/HardwareTest.Examples.AdvancedProcedure.dll" },
+    { "rid": "win-x64", "source": "Plugin/bin/Release/net10.0/win-x64/System.IO.Ports.dll", "destination": "AdvancedProcedure/System.IO.Ports.dll" }
+  ],
+  "smoke": {
+    "confirmPrompts": true,
+    "timeoutSeconds": 90,
+    "dutSerial": "EXAMPLE-01",
+    "responses": [
+      { "stepId": "6feacbd3-10f7-b300-1be1-07889678a822", "values": { "configuration": "Loopback" } },
+      { "stepId": "6feacbd3-10f7-b300-1be1-07889678a822", "values": { "configuration": "Crossed" } },
+      { "stepId": "6feacbd3-10f7-b300-1be1-07889678a822", "values": { "configuration": "Terminated" } }
+    ],
+    "requireTables": ["Capture.csv", "Evaluated.csv"],
+    "reports": ["status", "certification"]
+  }
+}

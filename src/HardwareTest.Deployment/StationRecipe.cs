@@ -1,0 +1,67 @@
+using System.Text.Json.Serialization;
+
+namespace HardwareTest.Deployment;
+
+public sealed record StationRecipe
+{
+    public required int SchemaVersion { get; set; }
+    public required string ReleaseLock { get; set; }
+    public string ArchiveDirectory { get; set; } = ".";
+    public required string ProgramId { get; set; }
+    public string? Workspace { get; set; }
+    public string? AuthoringHome { get; set; }
+    public string? ProgramDirectory { get; set; }
+    public string[] ProgramAssets { get; set; } = [];
+    public StationPluginFile[] PluginFiles { get; set; } = [];
+    public string? StationSettings { get; set; }
+    public StationSmoke? Smoke { get; set; }
+    public StationArtifact[] Artifacts { get; set; } = [];
+}
+
+public sealed record StationPluginFile(string Source, string Destination, string? Rid = null);
+
+public sealed record StationSmoke
+{
+    public bool ConfirmPrompts { get; set; }
+    public int TimeoutSeconds { get; set; } = 90;
+    public string DutSerial { get; set; } = "SMOKE";
+    public Dictionary<string, string> Slots { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public StationPromptResponse[] Responses { get; set; } = [];
+    public string[] RequireTables { get; set; } = [];
+    public string[] Reports { get; set; } = ["status"];
+}
+
+public sealed record StationPromptResponse(Dictionary<string, string> Values, Guid? StepId = null);
+
+public sealed record StationArtifact(string Name, StationArtifactKind Kind, string File, StationCommand Build, StationCommand Verify);
+public enum StationArtifactKind { Installer, Image }
+public sealed record StationCommand(string Executable, string[] Arguments);
+
+public sealed record StationFile(string Path, string Sha256, int? UnixMode);
+public sealed record StationReceipt(int SchemaVersion, string Rid, string Release, string ReleaseSha256, string Plan,
+    string[] PluginDirectories, StationSmoke? Smoke, StationFile[] Files);
+public sealed record StationArtifactReceipt(string Name, StationArtifactKind Kind, string File, string Sha256, string StationReceiptSha256,
+    DateTimeOffset VerifiedAt);
+public sealed record StationSmokeRequest(string Plan, string EvidenceDirectory, string[] PluginDirectories, StationSmoke Smoke);
+public sealed record StationSmokeReceipt(string RunId, string Result, int Samples, int EvaluatedRows, string[] Reports);
+
+internal sealed record ReleasePin(string Tag, string Commit, string AppVersion, string Repository, ReleaseAsset[] Assets);
+internal sealed record ReleaseAsset(string Rid, string File, string Sha256);
+internal sealed record ReleaseIdentity(string Tag, string Commit, string AppVersion, string Repository, string Rid);
+internal sealed record PackedWorkspace(string[] Files);
+
+[JsonSourceGenerationOptions(WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
+    UseStringEnumConverter = true, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow)]
+[JsonSerializable(typeof(StationRecipe))]
+[JsonSerializable(typeof(StationReceipt))]
+[JsonSerializable(typeof(StationArtifactReceipt))]
+[JsonSerializable(typeof(StationSmokeRequest))]
+[JsonSerializable(typeof(StationSmokeReceipt))]
+public partial class StationDeploymentJson : JsonSerializerContext;
+
+// These documents belong to the release and Authoring contracts and may add fields independently.
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(ReleasePin))]
+[JsonSerializable(typeof(ReleaseIdentity))]
+[JsonSerializable(typeof(PackedWorkspace))]
+internal partial class DeploymentInputJson : JsonSerializerContext;

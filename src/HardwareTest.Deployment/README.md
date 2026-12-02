@@ -1,0 +1,30 @@
+# HardwareTest.Deployment
+
+The SDK assembles a verified platform release and test program, installs the staged payload into a fresh directory, and runs the release's matching Worker with a simulation recipe. Installer and system-image builders consume the same staged payload.
+
+Use `StationDeployment` in an application that needs to extend the release CLI. Operator, Authoring, and the Worker come from the pinned platform archive.
+
+## C# entry points
+
+```csharp
+using HardwareTest.Deployment;
+
+var deployment = new StationDeployment("station-deployment.json");
+await deployment.AssembleAsync("station-payload", cancellationToken);
+await StationDeployment.InstallAsync("station-payload", "station", cancellationToken);
+var evidence = await StationDeployment.SmokeAsync("station", "evidence", cancellationToken);
+```
+
+A custom runner can inspect the smoke receipt and the full `run.json` and apply its own acceptance checks. Tooling that creates an installer or system image can call `BuildArtifactAsync`. Adapter commands receive the same staged payload that `InstallAsync` consumes. The CLI calls these SDK entry points too.
+
+The SDK package is available as `HardwareTest.Deployment.<version>.nupkg` alongside the matching GitHub Release. Use an approved NuGet feed or a local package source that contains the verified package. The package targets .NET 10 and deploys applications from the native release archive. The prebuilt release CLI runs directly on Windows or Linux x64.
+
+## Recipe contract
+
+Set `schemaVersion` to `1`. `releaseLock` points at the `hardwaretest-release.json` supplied with the starter. Put the pinned release archive under `archiveDirectory`. Paths are relative to the recipe, and absolute input paths are also supported for CI.
+
+Choose one program source. An Authoring `workspace` uses the saved programs and local package requirements through the released `--bootstrap`, `--validate`, and `--pack` workflows. Set `authoringHome` when the workspace needs dependencies from a prepared OpenTAP home. A compiled `programDirectory` supplies `<programId>.TapPlan`, its `.program.json` sidecar, and files explicitly listed in `programAssets`. Asset paths are relative to the program and retain their subdirectories. For source-built plugin output, `pluginFiles` lists each source and its destination under the deployed data directory's `plugins/` folder. A `rid` selects platform-specific entries. `stationSettings` can supply a versioned `settings.json` seed. Keep credentials and per-station commissioning records in the site's provisioning system.
+
+The optional `smoke` record sets the DUT, mock slot overrides, timeout, required CSV tables, and report kinds. `confirmPrompts` accepts prompts with no fields when enabled. For prompts with fields, list `responses` in sequence. Each response lists its field IDs and values and may pin the producer's `stepId`. Mock VISA does not simulate a plugin's direct protocol access. Use a simulated fixture and isolate physical I/O for automated package qualification.
+
+Use `verify` to check the staged application and seed inventory, executable permissions on Linux, and deployed plugin files. OpenTAP writes its runtime session logs beside the application. Verification allows those diagnostics, and fresh installs copy only the recorded payload files. Full station qualification still includes physical driver checks, instrument discovery, calibration, and golden references. The separately supported **Offline bench bundle** path uses its own exact release and package lock for a site deploying a prepared Authoring bundle.

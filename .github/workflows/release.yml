@@ -5,6 +5,9 @@ on:
     paths:
       - '.github/workflows/release.yml'
       - 'tools/ci/release*.ts'
+      - 'src/HardwareTest.Deploy*/**'
+      - 'src/HardwareTest/App/DeploymentSmokeCommand.cs'
+      - 'examples/AdvancedProcedure/station-deployment.json'
       - 'starters/test-set/**'
       - 'licenses/**'
   workflow_dispatch:

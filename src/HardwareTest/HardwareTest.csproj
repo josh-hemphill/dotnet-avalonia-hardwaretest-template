@@ -25,6 +25,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\HardwareTest.Core\HardwareTest.Core.csproj" />
+    <ProjectReference Include="..\HardwareTest.Deployment\HardwareTest.Deployment.csproj" />
     <ProjectReference Include="..\HardwareTest.Shell.Abstractions\HardwareTest.Shell.Abstractions.csproj" />
     <ProjectReference Include="..\HardwareTest.ShellApps.Notes\HardwareTest.ShellApps.Notes.csproj" />
     <ProjectReference Include="..\HardwareTest.OpenTap.Host\HardwareTest.OpenTap.Host.csproj" />

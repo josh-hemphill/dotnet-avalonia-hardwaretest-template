@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "releaseLock": "hardwaretest-release.json",
+  "archiveDirectory": "release",
+  "programId": "starter-voltage",
+  "workspace": "workspace",
+  "smoke": {
+    "confirmPrompts": true,
+    "responses": [
+      { "stepId": "841b4681-e5b2-4200-90cf-c0684de0aedd", "values": { "fixtureId": "SMOKE-FIXTURE" } }
+    ],
+    "reports": ["status"]
+  },
+  "artifacts": [
+    {
+      "name": "windows-install-kit",
+      "kind": "Installer",
+      "file": "station-install-kit.zip",
+      "build": { "executable": "powershell.exe", "arguments": ["-NoProfile", "-NonInteractive", "-File", "deployment/windows/Build-InstallKit.ps1", "{payload}", "{artifact}"] },
+      "verify": { "executable": "powershell.exe", "arguments": ["-NoProfile", "-NonInteractive", "-File", "deployment/windows/Verify-InstallKit.ps1", "{artifact}"] }
+    },
+    {
+      "name": "linux-system-image",
+      "kind": "Image",
+      "file": "station.qcow2",
+      "build": { "executable": "sh", "arguments": ["deployment/linux-image/build-image.sh", "{payload}", "{artifact}"] },
+      "verify": { "executable": "sh", "arguments": ["deployment/linux-image/verify-image.sh", "{artifact}"] }
+    }
+  ]
+}

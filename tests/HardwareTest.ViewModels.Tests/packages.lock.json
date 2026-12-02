@@ -515,6 +515,7 @@
           "Avalonia.Themes.Fluent": "[12.1.2, )",
           "FluentAvaloniaUI": "[3.1.0, )",
           "HardwareTest.Core": "[0.1.0, )",
+          "HardwareTest.Deployment": "[0.1.0, )",
           "HardwareTest.OpenTap.Host": "[0.1.0, )",
           "HardwareTest.OpenTap.Worker": "[0.1.0, )",
           "HardwareTest.Shell.Abstractions": "[0.1.0, )",
@@ -553,6 +554,9 @@
           "TypstInterop": "[2.1.0, )",
           "miPDFlib": "[1.5.2, )"
         }
+      },
+      "hardwaretest.deployment": {
+        "type": "Project"
       },
       "hardwaretest.opentap.host": {
         "type": "Project",

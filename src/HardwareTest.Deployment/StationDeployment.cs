@@ -1,0 +1,175 @@
+using System.Runtime.InteropServices;
+
+namespace HardwareTest.Deployment;
+
+/// Composes an immutable release payload. Station data and smoke evidence have independent lifetimes.
+public sealed partial class StationDeployment(string recipePath)
+{
+    public const string ReceiptName = "station-receipt.json";
+    private const string SmokeReceiptName = "smoke-receipt.json";
+    private readonly string _recipePath = Path.GetFullPath(recipePath);
+
+    public static string CurrentRid => RuntimeInformation.ProcessArchitecture == Architecture.X64
+        ? OperatingSystem.IsWindows() ? "win-x64" : OperatingSystem.IsLinux() ? "linux-x64" : throw UnsupportedPlatform()
+        : throw UnsupportedPlatform();
+
+    private static PlatformNotSupportedException UnsupportedPlatform() => new("Stage or install on a Windows or Linux x64 build host.");
+
+    public Task<StationReceipt> AssembleAsync(string destination, CancellationToken cancellationToken = default)
+    {
+        var recipe = DeploymentFiles.Read(_recipePath, StationDeploymentJson.Default.StationRecipe);
+        var input = Path.GetDirectoryName(_recipePath)!;
+        var rid = CurrentRid;
+        ValidateRecipe(recipe);
+        var release = DeploymentFiles.Read(Resolve(input, recipe.ReleaseLock), DeploymentInputJson.Default.ReleasePin);
+        var asset = release.Assets.SingleOrDefault(asset => asset.Rid == rid)
+            ?? throw new InvalidDataException($"The release pin has no {rid} artifact.");
+        if (asset.File != Path.GetFileName(asset.File) || string.IsNullOrWhiteSpace(asset.File)) throw new InvalidDataException("Invalid pinned archive filename.");
+        var archive = DeploymentFiles.Under(Resolve(input, recipe.ArchiveDirectory), asset.File);
+        return DeploymentFiles.PublishAsync(destination, async stage =>
+        {
+            var app = Path.Combine(stage, "app");
+            await DeploymentFiles.ExtractReleaseAsync(archive, asset, app, cancellationToken).ConfigureAwait(false);
+            await ValidateReleaseAsync(app, release, rid, cancellationToken).ConfigureAwait(false);
+            if (recipe.Workspace is not null) await PackWorkspaceAsync(recipe, input, app, stage, cancellationToken).ConfigureAwait(false);
+            else StageProgram(recipe, input, app);
+            var plugins = StagePlugins(recipe, input, stage, rid);
+            var plan = FindProgram(app, recipe.ProgramId);
+            await ValidatePlanAsync(app, plan, plugins, cancellationToken).ConfigureAwait(false);
+            if (recipe.StationSettings is not null)
+                DeploymentFiles.Copy(Resolve(input, recipe.StationSettings), Path.Combine(stage, "seed", "settings.json"));
+
+            var receipt = new StationReceipt(1, rid, release.AppVersion, asset.Sha256.ToLowerInvariant(),
+                DeploymentFiles.Relative(stage, plan), plugins, recipe.Smoke, await InventoryAsync(stage, cancellationToken).ConfigureAwait(false));
+            DeploymentFiles.Write(Path.Combine(stage, ReceiptName), receipt, StationDeploymentJson.Default.StationReceipt);
+            return receipt;
+        }, cancellationToken);
+    }
+
+    public static Task<StationReceipt> InstallAsync(string payload, string destination, CancellationToken cancellationToken = default)
+    {
+        payload = Path.GetFullPath(payload);
+        RequireSeparateOutput(payload, destination);
+        return DeploymentFiles.PublishAsync(destination, async staging =>
+        {
+            var receipt = await VerifyAsync(payload, cancellationToken).ConfigureAwait(false);
+            foreach (var file in receipt.Files)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                DeploymentFiles.Copy(DeploymentFiles.Under(payload, file.Path), DeploymentFiles.Under(staging, file.Path));
+            }
+            DeploymentFiles.Copy(Path.Combine(payload, ReceiptName), Path.Combine(staging, ReceiptName));
+            _ = await VerifyAsync(staging, cancellationToken).ConfigureAwait(false);
+            var data = Directory.CreateDirectory(Path.Combine(staging, "data")).FullName;
+            var seed = Path.Combine(staging, "seed");
+            if (Directory.Exists(seed)) DeploymentFiles.CopyTree(seed, data, cancellationToken);
+            return receipt;
+        }, cancellationToken);
+    }
+
+    public static async Task<StationReceipt> VerifyAsync(string payload, CancellationToken cancellationToken = default)
+    {
+        payload = Path.GetFullPath(payload);
+        var receipt = DeploymentFiles.Read(Path.Combine(payload, ReceiptName), StationDeploymentJson.Default.StationReceipt);
+        if (receipt.SchemaVersion != 1 || receipt.Rid != CurrentRid) throw new InvalidDataException("Station receipt schema or platform differs from this host.");
+        var actual = await InventoryAsync(payload, cancellationToken).ConfigureAwait(false);
+        if (!actual.SequenceEqual(receipt.Files)) throw new InvalidDataException("Staged application or seed files differ from the station receipt.");
+        if (!receipt.Plan.StartsWith("app/Programs/", StringComparison.Ordinal) || !File.Exists(DeploymentFiles.Under(payload, receipt.Plan)))
+            throw new InvalidDataException("Station receipt does not name a deployed program.");
+        var data = Path.Combine(payload, "data");
+        foreach (var plugin in receipt.PluginDirectories)
+        {
+            _ = DeploymentFiles.Under(Path.Combine(payload, "seed"), plugin);
+            if (!Directory.Exists(data)) continue;
+            var installed = DeploymentFiles.Under(data, plugin);
+            var files = receipt.Files.Where(file => file.Path.StartsWith($"seed/{plugin}/", StringComparison.Ordinal)).ToArray();
+            var installedFiles = DeploymentFiles.Tree(installed).ToArray();
+            if (installedFiles.Length != files.Length) throw new InvalidDataException($"Installed plugin inventory differs: {plugin}");
+            foreach (var file in files)
+            {
+                var path = DeploymentFiles.Under(data, file.Path["seed/".Length..]);
+                if (await DeploymentFiles.HashAsync(path, cancellationToken).ConfigureAwait(false) != file.Sha256)
+                    throw new InvalidDataException($"Installed plugin differs: {path}");
+            }
+        }
+        return receipt;
+    }
+
+    public static async Task<StationSmokeReceipt> SmokeAsync(string installation, string evidenceDirectory, CancellationToken cancellationToken = default)
+    {
+        installation = Path.GetFullPath(installation);
+        evidenceDirectory = Path.GetFullPath(evidenceDirectory);
+        RequireSeparateOutput(installation, evidenceDirectory);
+        var receipt = await VerifyAsync(installation, cancellationToken).ConfigureAwait(false);
+        var smoke = receipt.Smoke ?? throw new InvalidDataException("The station recipe has no smoke test.");
+        var app = Path.Combine(installation, "app");
+        var data = Path.Combine(installation, "data");
+        if (!Directory.Exists(data)) throw new DirectoryNotFoundException("Install the station payload before smoke testing.");
+        var evidence = Path.GetDirectoryName(evidenceDirectory) ?? throw new IOException("Choose a new evidence directory below a parent directory.");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(smoke.TimeoutSeconds + 15));
+        var request = new StationSmokeRequest(DeploymentFiles.Under(installation, receipt.Plan), evidenceDirectory,
+            [.. receipt.PluginDirectories.Select(path => DeploymentFiles.Under(data, path))], smoke);
+        DeploymentFiles.RequireRegular(evidenceDirectory);
+        _ = Directory.CreateDirectory(evidence);
+        var requestPath = Path.Combine(evidence, $".smoke-{Guid.NewGuid():N}.json");
+        try
+        {
+            DeploymentFiles.Write(requestPath, request, StationDeploymentJson.Default.StationSmokeRequest);
+            _ = await DeploymentProcess.RunAsync(Executable(app, "HardwareTest"), ["--deployment-smoke", requestPath], evidence, timeout.Token).ConfigureAwait(false);
+            return DeploymentFiles.Read(Path.Combine(evidenceDirectory, SmokeReceiptName), StationDeploymentJson.Default.StationSmokeReceipt);
+        }
+        finally { File.Delete(requestPath); }
+    }
+
+    private static async Task<StationFile[]> InventoryAsync(string root, CancellationToken token)
+    {
+        var files = new List<StationFile>();
+        foreach (var directory in new[] { "app", "seed" })
+        {
+            var tree = Path.Combine(root, directory);
+            if (directory == "seed" && !Directory.Exists(tree)) continue;
+            foreach (var file in DeploymentFiles.Tree(tree))
+            {
+                var relative = DeploymentFiles.Relative(root, file);
+                if (directory == "app" && DeploymentFiles.IsOpenTapLog(relative)) continue;
+                var mode = OperatingSystem.IsWindows() ? (int?)null : (int)File.GetUnixFileMode(file) & 0x1FF;
+                files.Add(new(relative, await DeploymentFiles.HashAsync(file, token).ConfigureAwait(false), mode));
+            }
+        }
+        return [.. files.OrderBy(file => file.Path, StringComparer.Ordinal)];
+    }
+
+    private static async Task ValidateReleaseAsync(string app, ReleasePin release, string rid, CancellationToken token)
+    {
+        var embedded = DeploymentFiles.Read(Path.Combine(app, "release.json"), DeploymentInputJson.Default.ReleaseIdentity);
+        if (embedded != new ReleaseIdentity(release.Tag, release.Commit, release.AppVersion, release.Repository, rid))
+            throw new InvalidDataException("The archive release identity differs from its pin.");
+        if (!File.Exists(Executable(app, "HardwareTest.OpenTap.Worker"))) throw new InvalidDataException("The platform archive has no matching Worker.");
+        var version = await DeploymentProcess.RunAsync(Executable(app, "HardwareTest"), ["--version"], app, token).ConfigureAwait(false);
+        if (version.Trim() != release.AppVersion) throw new InvalidDataException("The Operator binary does not match the pinned release.");
+    }
+
+    private static void ValidateRecipe(StationRecipe recipe)
+    {
+        if (recipe.SchemaVersion != 1 || string.IsNullOrWhiteSpace(recipe.ProgramId) || recipe.ProgramId.Any(ch => !(char.IsAsciiLetterOrDigit(ch) || ch is '-' or '_')))
+            throw new InvalidDataException("Use station recipe schema 1 and a portable program ID.");
+        if (string.IsNullOrWhiteSpace(recipe.Workspace) == string.IsNullOrWhiteSpace(recipe.ProgramDirectory))
+            throw new InvalidDataException("Supply one workspace or programDirectory.");
+        if (recipe.Workspace is not null && recipe.ProgramAssets.Length > 0)
+            throw new InvalidDataException("Declare workspace program assets in Authoring.");
+        if (recipe.Workspace is null && recipe.AuthoringHome is not null)
+            throw new InvalidDataException("An authoringHome applies to an Authoring workspace.");
+        if (recipe.Smoke is { TimeoutSeconds: < 1 or > 1800 }) throw new InvalidDataException("Smoke timeout must be between 1 and 1800 seconds.");
+    }
+
+    private static void RequireSeparateOutput(string input, string output)
+    {
+        var relative = Path.GetRelativePath(input, Path.GetFullPath(output));
+        if (relative == "." || (!Path.IsPathRooted(relative) && relative != ".." && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)))
+            throw new IOException("Use a new output directory outside the input tree.");
+    }
+
+    private static string Resolve(string root, string path) => Path.GetFullPath(path, root);
+    private static string Executable(string directory, string name) => Path.Combine(directory, name + (OperatingSystem.IsWindows() ? ".exe" : ""));
+}
