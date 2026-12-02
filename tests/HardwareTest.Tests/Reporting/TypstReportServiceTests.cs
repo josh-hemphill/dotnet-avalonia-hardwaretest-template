@@ -72,20 +72,10 @@ public sealed class TypstReportServiceTests
         var pdf = await CompileOrSkipAsync(() => reports.CompileTemplateAsync(run));
         AssertPdfMagic(pdf);
 
-        var workDir = Path.Combine(Path.GetTempPath(), "HardwareTestTypst", run.RunId, ReportKinds.Status);
-        Assert.True(File.Exists(Path.Combine(workDir, "main.typ")));
-        Assert.True(File.Exists(Path.Combine(workDir, "run.json")));
-        Assert.True(File.Exists(Path.Combine(workDir, "lib", "sample-chart.typ")));
-
-        var json = await File.ReadAllTextAsync(Path.Combine(workDir, "run.json"));
-        Assert.Contains("\"samples\"", json, StringComparison.Ordinal);
-        Assert.Contains("\"channel\"", json, StringComparison.Ordinal);
-        Assert.Contains("\"value\"", json, StringComparison.Ordinal);
-        Assert.DoesNotContain("\"Samples\"", json, StringComparison.Ordinal);
-
-        var chartLib = await File.ReadAllTextAsync(Path.Combine(workDir, "lib", "sample-chart.typ"));
-        Assert.Contains("samples", chartLib, StringComparison.Ordinal);
-        Assert.Contains("channel", chartLib, StringComparison.Ordinal);
+        using var document = PdfDocument.Open(pdf);
+        var text = PdfTextExtractor.ExtractText(document);
+        Assert.Contains("VDC", text, StringComparison.Ordinal);
+        Assert.Contains("Sample order", text, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -170,9 +160,8 @@ public sealed class TypstReportServiceTests
         var pdf = await CompileOrSkipAsync(() => reports.CompileTemplateAsync(run));
         AssertPdfMagic(pdf);
 
-        var workDir = Path.Combine(Path.GetTempPath(), "HardwareTestTypst", run.RunId, ReportKinds.Status);
-        var main = await File.ReadAllTextAsync(Path.Combine(workDir, "main.typ"));
-        Assert.Contains("Override template", main, StringComparison.Ordinal);
+        using var document = PdfDocument.Open(pdf);
+        Assert.Contains("Override template", PdfTextExtractor.ExtractText(document), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -212,6 +201,7 @@ public sealed class TypstReportServiceTests
             #if sys.inputs.attestationDetail != "" [
               #panic("prior certifier reprinted")
             ]
+            #assert(json("run.json").attestations.len() == 0)
             = Unstamped regenerate
             """);
         var runStore = new FileRunStore(temp.RunsDirectory);
@@ -240,9 +230,6 @@ public sealed class TypstReportServiceTests
         _ = Assert.Single(run.Attestations);
         Assert.True(File.Exists(sidecar));
         AssertPdfMagic(await File.ReadAllBytesAsync(artifacts[0].PdfPath));
-        var workDir = Path.Combine(Path.GetTempPath(), "HardwareTestTypst", run.RunId, ReportKinds.Certification);
-        var json = await File.ReadAllTextAsync(Path.Combine(workDir, "run.json"));
-        Assert.DoesNotContain("Previous Certifier", json, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -391,6 +378,7 @@ public sealed class TypstReportServiceTests
             #if sys.inputs.attestationDetail.contains("Prior") [
               #panic("prior certifier reprinted")
             ]
+            #assert(json("run.json").attestations.len() == 0)
             = Overlay only
             """);
         var runStore = new FileRunStore(temp.RunsDirectory);
@@ -433,10 +421,6 @@ public sealed class TypstReportServiceTests
         Assert.True(File.Exists(sidecar));
         _ = Assert.Single(run.Attestations);
         Assert.Equal("Prior", run.Attestations[0].DisplayName);
-        var json = await File.ReadAllTextAsync(
-            Path.Combine(Path.GetTempPath(), "HardwareTestTypst", run.RunId, ReportKinds.Certification, "run.json"));
-        Assert.DoesNotContain("Prior", json, StringComparison.Ordinal);
-        Assert.DoesNotContain("Jane Certifier", json, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -450,6 +434,7 @@ public sealed class TypstReportServiceTests
             #if sys.inputs.attestationDetail != "" [
               #panic("prior certifier reprinted")
             ]
+            #assert(json("run.json").attestations.len() == 0)
             = No overlay
             """);
         var runStore = new FileRunStore(temp.RunsDirectory);
@@ -474,14 +459,12 @@ public sealed class TypstReportServiceTests
 
         AssertPdfMagic(bytes);
         _ = Assert.Single(run.Attestations);
-        var json = await File.ReadAllTextAsync(
-            Path.Combine(Path.GetTempPath(), "HardwareTestTypst", run.RunId, ReportKinds.Certification, "run.json"));
-        Assert.DoesNotContain("Previous Certifier", json, StringComparison.Ordinal);
     }
 
     [Theory]
     [InlineData("missing-report.typ")]
     [InlineData("status-report.typ")]
+    [InlineData("../test-report.typ")]
     public async Task CompileTemplateAsync_missing_requested_template_fails_without_alias(string templateName)
     {
         using var temp = new TempDataDirectory();

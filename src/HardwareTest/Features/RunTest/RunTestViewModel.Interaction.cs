@@ -11,8 +11,8 @@ public partial class RunTestViewModel
     {
         if (_runSession.PendingInteraction is { } request)
         {
-            Interaction.IsAwaitingOperator = true;
             Interaction.Apply(request, fallbackMessage: null);
+            Interaction.IsAwaitingOperator = true;
             _ = PinWaitingStep();
             RefreshHero();
         }

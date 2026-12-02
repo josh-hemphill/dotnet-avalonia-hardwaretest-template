@@ -239,15 +239,17 @@ Import `models/*.tf.json` in Authoring (output channel key becomes the metric Ch
 
 ### Typst PDFs
 
-Default embedded templates: `test-report.typ` (status) + `certification-report.typ` + `lib/sample-chart.typ`.
+The application embeds `test-report.typ` (status), `certification-report.typ`, and the report modules under `lib/`.
 
 Override without recompiling:
 
 1. Set `AppSettings.DataDirectory` to your writable root.
-2. Place files under `{DataDirectory}/reports/` (and `reports/lib/` for chart lib).
+2. Place the main template under `{DataDirectory}/reports/`. Put reusable Typst modules and their assets under `reports/lib/`. Subdirectories keep their import paths, and station files override bundled modules at the same relative path.
 3. Optionally set `AppSettings.ReportTemplateName` (default `test-report.typ`). A file with that name under `{DataDirectory}/reports/` wins over the embedded template.
 
-Compile inputs: `run.json` (camelCase `TestRunRecord`), Typst inputs (`title`, `runId`, `planName`, `dutSerial`, `operatorName`, `attestationKind`, `attestationDetail`, `attestationAt`, `result`, …), and optional sample-driven charts via `sample-chart.typ`. `EmbedPlotsInReport` toggles chart notes. Certification **export and print** can require a badge attestation when `RequireAttestationBeforeExport` is on; opening and preview stay available so the operator can review the unsigned PDF first.
+Compile inputs: `run.json` (camelCase `TestRunRecord`), Typst inputs (`title`, `runId`, `planName`, `dutSerial`, `operatorName`, `attestationKind`, `attestationDetail`, `attestationAt`, `result`, …), and optional sample-driven vector charts. `EmbedPlotsInReport` controls plotted figures in the built-in reports. The plotting module supports numeric linear and logarithmic axes, engineering units, reference traces, and limit masks. [Report libraries and plotting examples](typst-report-chart-generation.md)
+
+Certification **export and print** can require a badge attestation when `RequireAttestationBeforeExport` is on; opening and preview stay available so the operator can review the unsigned PDF first.
 
 Chip/tap signing captures the badge, **recompiles** the certification PDF in memory with that party's name/serial/transport (so example reports show who certified), then freezes that attested document as `runs/{runId}/issued/{kind}/{revisionId}/{kind}-{revisionId}.pdf` (`RunReportArtifact.Role` = `issued`). The regenerable working copy at `runs/{runId}/{kind}.pdf` (`Role` = `working`) is left unchanged. For real credentials, OpenSC/vendor PKCS#11 middleware performs the on-card PIV 9C operation and miPDFlib creates an ISO 32000 **PAdES Baseline-B** embedded signature (`ETSI.CAdES.detached`) over the PDF `ByteRange`; no application-built raw APDU signature is used. The signer binds to the 9C certificate thumbprint captured with the badge, and the private key never leaves the card. A detached sidecar remains available when site policy allows presence-only attestation. A same-stem `{kind}-{revisionId}.attestation.json` sidecar beside the issued PDF stores the attestation metadata; for PAdES it also carries the same CMS plus certificate metadata. PIN prompts, failed signs, and Cancel leave both PDFs and the previous attestation in place. Results detail shows the same Certification summary from `run.Attestations`.
 

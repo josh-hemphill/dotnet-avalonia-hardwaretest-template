@@ -286,8 +286,8 @@ public partial class RunTestViewModel
 
         if (frame.Awaiting)
         {
-            Interaction.IsAwaitingOperator = true;
             Interaction.Apply(frame.InteractionRequest ?? _runSession.PendingInteraction, frame.Prompt);
+            Interaction.IsAwaitingOperator = true;
         }
 
         if (frame.Details is not null)

@@ -26,18 +26,26 @@ public sealed class RunNotificationContinuityTests
         Assert.Contains("Suite finished: Passed", shell.Message);
         var previousCompletion = shell.Message;
         openTap.EmitOperatorInteractionDuringRun = true;
+        var publishedPrompt = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        vm.Interaction.PropertyChanged += (_, change) =>
+        {
+            if (change.PropertyName == nameof(InteractionHostViewModel.IsAwaitingOperator) && vm.Interaction.IsAwaitingOperator)
+                _ = publishedPrompt.TrySetResult(vm.Interaction.OperatorPromptMessage);
+        };
         var nextRun = vm.Run.RunCommand.ExecuteAsync();
         try
         {
-            var timeout = DateTime.UtcNow.AddSeconds(5);
-            while (!vm.Interaction.IsAwaitingOperator && !nextRun.IsCompleted && DateTime.UtcNow < timeout)
-                await Task.Delay(10);
+            var prompt = await publishedPrompt.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var request = openTap.PendingInteraction;
+            Assert.NotNull(request);
+            Assert.Equal(request.Message, prompt);
             Assert.True(vm.IsRunning);
             Assert.True(vm.Interaction.IsAwaitingOperator);
             Assert.NotEqual(previousCompletion, shell.Message);
             Assert.DoesNotContain("Suite finished", shell.Message);
             await vm.ContinueOperatorCommand.ExecuteAsync();
             await nextRun.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(request.Id, openTap.LastInteractionResponse?.RequestId);
         }
         finally
         {
