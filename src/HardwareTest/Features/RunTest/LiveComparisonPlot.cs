@@ -11,7 +11,11 @@ public sealed class LiveComparisonPlot : ContentControl
 
     private readonly MeasurementPlotView _plot = new() { IsHitTestVisible = false };
 
-    public LiveComparisonPlot() => Content = _plot;
+    public LiveComparisonPlot()
+    {
+        _plot.SetKeyboardInspectionEnabled(false);
+        Content = _plot;
+    }
 
     public LiveSeriesSnapshot? Snapshot
     {
@@ -27,7 +31,7 @@ public sealed class LiveComparisonPlot : ContentControl
             _plot.SetLabels(string.Empty, sample.Unit ?? "Value", sample.Key.MetricKey);
             _plot.SetLimits(sample.PointLimits is null ? sample.LimitLow : null, sample.PointLimits is null ? sample.LimitHigh : null);
             _plot.SetPointLimits(sample.PointLimits);
-            _plot.UpdateSeries(sample.Xs, sample.Ys, sample.Length, sample.UsesTimeAxis);
+            _plot.UpdateSeries(sample.Xs, sample.Ys, sample.Length, sample.Axis);
         }
     }
 }

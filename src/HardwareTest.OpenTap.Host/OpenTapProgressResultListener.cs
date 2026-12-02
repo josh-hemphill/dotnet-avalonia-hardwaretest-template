@@ -228,6 +228,9 @@ internal sealed partial class ProgressResultListener : ResultListener
         var unitCol = result.Columns.FirstOrDefault(c => c.Name == "Unit");
         var timestampCol = capture ? result.Columns.FirstOrDefault(c => c.Name == "TimestampUtc") : null;
         var basisCol = capture ? result.Columns.FirstOrDefault(c => c.Name == "CoordinateBasis") : null;
+        var captureIdCol = capture ? result.Columns.FirstOrDefault(c => c.Name == "CaptureId") : null;
+        var coordinateCol = capture ? result.Columns.FirstOrDefault(c => c.Name == "Coordinate") : null;
+        var coordinateUnitCol = capture ? result.Columns.FirstOrDefault(c => c.Name == "CoordinateUnit") : null;
         if (valueCol is null)
         {
             return;
@@ -237,9 +240,11 @@ internal sealed partial class ProgressResultListener : ResultListener
         var captureBatch = capture && _progress is not null ? new List<MeasurementSampleEvent>(captureBatchSize) : null;
         for (var i = 0; i < valueCol.Data.Length; i++)
         {
-            var value = Convert.ToDouble(valueCol.Data.GetValue(i));
+            var rawValue = valueCol.Data.GetValue(i);
+            var value = capture && (rawValue is null or DBNull) ? double.NaN : Convert.ToDouble(rawValue);
             var channel = channelCol is null ? "VDC" : Convert.ToString(channelCol.Data.GetValue(i)) ?? "VDC";
-            var index = indexCol is null ? i : Convert.ToInt32(indexCol.Data.GetValue(i));
+            var rawIndex = indexCol is not null && i < indexCol.Data.Length ? indexCol.Data.GetValue(i) : null;
+            var index = rawIndex is null or DBNull ? (int?)null : Convert.ToInt32(rawIndex);
             var ts = ReadTimestamp(timestampCol, i);
             var stepPath = _resolvePath(producer.Id ?? string.Empty, producer.Name) ?? string.Empty;
             int? iterationIndex = null;
@@ -258,8 +263,12 @@ internal sealed partial class ProgressResultListener : ResultListener
             {
                 Channel = channel,
                 Timestamp = ts,
-                SampleIndex = capture ? index : null,
-                CaptureCoordinateBasis = ReadText(basisCol, i),
+                IsCapture = capture,
+                SampleIndex = capture ? indexCol is null ? i : index : null,
+                CaptureId = ReadCaptureText(captureIdCol, i),
+                CaptureCoordinateBasis = ReadCaptureText(basisCol, i),
+                CaptureCoordinate = TryReadOptionalDouble(coordinateCol, i),
+                CaptureCoordinateUnit = ReadCaptureText(coordinateUnitCol, i),
                 Value = value,
                 StepPath = stepPath,
                 IterationIndex = iterationIndex,
@@ -283,7 +292,7 @@ internal sealed partial class ProgressResultListener : ResultListener
             if (unitCol is not null && i < unitCol.Data.Length && Convert.ToString(unitCol.Data.GetValue(i)) is { Length: > 0 } publishedUnit) stored.Unit = publishedUnit;
             _samples.Add(stored);
 
-            var sampleEvent = MeasurementSampleEvent.FromStored(stored, index);
+            var sampleEvent = MeasurementSampleEvent.FromStored(stored, index ?? i);
             if (capture)
             {
                 if (captureBatch is not null)
@@ -476,6 +485,12 @@ internal sealed partial class ProgressResultListener : ResultListener
             ? Convert.ToString(column.Data.GetValue(index), CultureInfo.InvariantCulture)
             : null;
 
+    private static string? ReadCaptureText(ResultColumn? column, int index)
+    {
+        var value = ReadText(column, index);
+        return string.IsNullOrWhiteSpace(value) ? null : value;
+    }
+
     private static string? TryReadResultSource(ResultTable result, int index)
     {
         var column = result.Columns.FirstOrDefault(c =>
@@ -520,7 +535,7 @@ internal sealed partial class ProgressResultListener : ResultListener
         try
         {
             var value = Convert.ToDouble(raw);
-            return double.IsNaN(value) ? null : value;
+            return double.IsFinite(value) ? value : null;
         }
         catch
         {

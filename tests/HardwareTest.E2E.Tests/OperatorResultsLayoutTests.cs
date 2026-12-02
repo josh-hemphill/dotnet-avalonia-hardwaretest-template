@@ -309,6 +309,11 @@ public sealed class OperatorResultsLayoutTests
         Assert.Equal(0.8, lines[3].Data.GetScatterPoints().First().Y);
         Assert.Equal(3.2, lines[4].Data.GetScatterPoints().Last().Y);
         Assert.False(plot.Legend.IsVisible);
+        var figure = Assert.IsType<Core.Reporting.WaveformFigure>(results.CreateWaveformFigure(false, true)?.Figure);
+        Assert.Equal(3, figure.Traces.Length);
+        Assert.Contains(run.RunId, figure.Traces[0].Source, StringComparison.Ordinal);
+        Assert.Contains(previous.RunId, figure.Traces[1].Source, StringComparison.Ordinal);
+        Assert.Equal(0.8, figure.Lower![0].Y);
         OperatorWorkflowUiTests.Click(button);
         var clear = ByName<Button>(menu, "Clear second overlay");
         Assert.True(clear.Focus());
@@ -325,6 +330,59 @@ public sealed class OperatorResultsLayoutTests
         results.SelectedWaveform = Assert.Single(results.WaveformTiles, tile => tile.MetricKey == "legacy-loaded");
         Assert.Contains("legacy-loaded", Assert.Single(results.WaveformOverlay.Choices).Label, StringComparison.Ordinal);
         Assert.Equal("Captures recorded by the comparison run.", results.WaveformOverlay.ReferenceStatus);
+    }
+
+    [AvaloniaFact]
+    public void Saved_log_sweep_preserves_gaps_and_keyboard_selection()
+    {
+        var tile = new PresentationTileViewModel("Frequency sweep", PresentationTileKind.Timeseries, "timeseries", "V", "Review/Sweep")
+        {
+            IsCapture = true,
+            PointLimits = new([1, 1, 1, 1], [4, 4, 4, 4]),
+        };
+        tile.SetSeries([100, 0, 10, 1000], [2, 30_000, 2, 5], new PlotAxis(PlotAxisKind.Numeric, "Hz"), []);
+        var host = new ResultsChartHost { DataContext = tile };
+        var window = new Window { Width = 700, Height = 500, Content = host };
+        window.Show();
+        Dispatcher.UIThread.RunJobs();
+        try
+        {
+            var plot = Assert.Single(host.GetVisualDescendants().OfType<MeasurementPlotView>());
+            var canvas = Assert.IsType<ScottPlot.Avalonia.AvaPlot>(plot.Content);
+            var options = Assert.Single(host.GetVisualDescendants().OfType<Button>(), button => Equals(button.Content, "Plot options"));
+            OperatorWorkflowUiTests.Click(options);
+            var flyout = Assert.IsType<Flyout>(options.Flyout);
+            var menu = Assert.IsType<StackPanel>(flyout.Content);
+            Assert.Single(menu.Children.OfType<CheckBox>(), check => Equals(check.Content, "Logarithmic X axis")).IsChecked = true;
+            Assert.Single(menu.Children.OfType<CheckBox>(), check => Equals(check.Content, "Shade outside primary point limits")).IsChecked = true;
+            Assert.Contains(menu.Children.OfType<TextBlock>(), label => label.IsVisible && label.Text!.Contains("1 nonpositive", StringComparison.Ordinal));
+            Assert.NotEmpty(canvas.Plot.GetPlottables<ScottPlot.Plottables.Polygon>());
+            Assert.True(canvas.Plot.Axes.GetLimits().Top < 100);
+            flyout.Hide();
+            var interaction = ByName<CheckBox>(host, "Interact with saved results chart");
+            interaction.IsChecked = true;
+            Assert.True(canvas.Focus());
+            KeyPress(Key.Right, PhysicalKey.ArrowRight);
+            Assert.Equal(0, plot.CursorIndex);
+            KeyPress(Key.Right, PhysicalKey.ArrowRight);
+            Assert.Equal(2, plot.CursorIndex);
+            Assert.Contains(host.GetVisualDescendants().OfType<TextBlock>(), text => text.IsVisible && text.Text == "10 Hz");
+            Assert.Contains(host.GetVisualDescendants().OfType<TextBlock>(), text => text.IsVisible && text.Text == "Lower 1 V");
+            KeyPress(Key.Escape, PhysicalKey.Escape);
+            Assert.Null(plot.CursorIndex);
+        }
+        finally
+        {
+            window.Close();
+            Dispatcher.UIThread.RunJobs();
+        }
+
+        void KeyPress(Key key, PhysicalKey physical)
+        {
+            window.KeyPress(key, RawInputModifiers.None, physical, null);
+            window.KeyRelease(key, RawInputModifiers.None, physical, null);
+            Dispatcher.UIThread.RunJobs();
+        }
     }
 
     [AvaloniaFact]

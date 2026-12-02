@@ -19,7 +19,7 @@ public sealed class RunComparisonServiceTests
             await store.SaveAsync(SampleRun("older", t0, "SN-1", "sample", ("VDC", 10.0)));
             await store.SaveAsync(SampleRun("previous", t1, "SN-1", "sample", ("VDC", 8.0)));
             await store.SaveAsync(SampleRun("other-dut", t1, "SN-2", "sample", ("VDC", 1.0)));
-            var current = SampleRun("current", t2, "SN-1", "sample", ("VDC", 9.0));
+            var current = SampleRun("current", t2, "SN-1", "sample", ("VDC", 9.0), ("VDC", double.NaN));
             await store.SaveAsync(current);
 
             var report = await new RunComparisonService(store).CompareToPreviousAsync(current);

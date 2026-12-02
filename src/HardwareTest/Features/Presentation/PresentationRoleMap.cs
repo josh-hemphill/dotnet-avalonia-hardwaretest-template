@@ -70,87 +70,110 @@ public static class PresentationRoleMap
     public static IReadOnlyList<PresentationTileViewModel> BuildFromStoredSamples(
         IEnumerable<StoredSample> samples)
     {
-        var groups = samples
-            .GroupBy(s => s.StepPath ?? string.Empty, StringComparer.OrdinalIgnoreCase)
-            .SelectMany(step => step.GroupBy(s => s.EffectiveMetricKey, StringComparer.OrdinalIgnoreCase))
-            .SelectMany(metric => metric.GroupBy(s => (Capture: s.SampleIndex.HasValue,
-                Execution: s.SampleIndex.HasValue ? s.StepRunId : null, s.Unit, s.CaptureCoordinateBasis)))
-            .ToArray();
-
-        var tiles = new List<PresentationTileViewModel>();
-        foreach (var group in groups)
-        {
-            var ordered = group
-                .OrderBy(s => s.SampleIndex ?? s.IterationIndex ?? int.MaxValue)
-                .ThenBy(s => s.Timestamp)
-                .ToArray();
-            if (ordered.Length == 0)
-            {
-                continue;
-            }
-
-            var last = ordered[^1];
-            var kind = TryMapRole(last.DisplayRole);
-            // No role: treat multi-point as timeseries, single as text skip for widgets.
-            kind ??= string.IsNullOrWhiteSpace(last.DisplayRole) && ordered.Length > 1
-                ? PresentationTileKind.Timeseries
-                : null;
-
-            if (kind is null)
-            {
-                continue;
-            }
-
-            if (kind == PresentationTileKind.Timeseries)
-            {
-                ordered = [.. ordered.Where(s => double.IsFinite(s.Value)
-                    && (TryMapRole(s.DisplayRole) == PresentationTileKind.Timeseries
-                        || string.IsNullOrWhiteSpace(s.DisplayRole)))];
-                if (ordered.Length < 2)
-                {
-                    continue;
-                }
-
-                last = ordered[^1];
-            }
-
-            var tile = new PresentationTileViewModel(
-                last.EffectiveMetricKey,
-                kind.Value,
-                last.DisplayRole,
-                last.Unit,
-                last.StepPath)
-            {
-                IsCapture = group.Key.Capture,
-                CaptureRunId = group.Key.Execution,
-                CaptureCoordinateBasis = group.Key.CaptureCoordinateBasis,
-                PointLimits = group.Key.Capture && ordered.Any(sample => sample.LimitLow.HasValue || sample.LimitHigh.HasValue)
-                    ? new PlotPointLimits(
-                        [.. ordered.Select(sample => sample.LimitLow ?? double.NaN)],
-                        [.. ordered.Select(sample => sample.LimitHigh ?? double.NaN)])
-                    : null,
-            };
-            tile.Apply(last.Value, last.LimitLow, last.LimitHigh);
-            if (kind == PresentationTileKind.Timeseries)
-            {
-                var usesTimeAxis = ordered.All(s => s.ElapsedMs is { } elapsed && double.IsFinite(elapsed));
-                var xs = new double[ordered.Length];
-                var ys = new double[ordered.Length];
-                for (var i = 0; i < ordered.Length; i++)
-                {
-                    ys[i] = ordered[i].Value;
-                    xs[i] = usesTimeAxis ? ordered[i].ElapsedMs!.Value / 1000.0 : ordered[i].SampleIndex ?? i;
-                }
-
-                tile.SetSeries(xs, ys, usesTimeAxis);
-            }
-
-            tiles.Add(tile);
-        }
-
-        return tiles
-            .OrderByDescending(t => t.IsGauge)
-            .ThenBy(t => t.MetricKey, StringComparer.OrdinalIgnoreCase)
+        var tiles = samples
+            .GroupBy(sample => sample.StepPath ?? string.Empty, StringComparer.OrdinalIgnoreCase)
+            .SelectMany(step => step.GroupBy(sample => sample.EffectiveMetricKey, StringComparer.OrdinalIgnoreCase))
+            .SelectMany(GroupByAcquisition)
+            .Select(group => BuildTile(group.Key, group.Rows))
+            .OfType<PresentationTileViewModel>();
+        return tiles.OrderByDescending(tile => tile.IsGauge)
+            .ThenBy(tile => tile.MetricKey, StringComparer.OrdinalIgnoreCase)
             .ToList();
     }
+
+    private readonly record struct SampleStream(bool Capture, Guid? Execution, string? Unit, string? Basis,
+        string? CaptureId, string? CoordinateUnit, int Segment = 0);
+
+    private static IEnumerable<(SampleStream Key, List<StoredSample> Rows)> GroupByAcquisition(IEnumerable<StoredSample> samples)
+    {
+        var groups = new Dictionary<SampleStream, List<StoredSample>>();
+        var sequences = new Dictionary<SampleStream, CaptureTraceProgress>();
+        foreach (var sample in samples)
+        {
+            var capture = sample.IsCapture || CaptureTrace.HasCaptureCoordinates(sample.SampleIndex, sample.CaptureId, sample.CaptureCoordinateBasis,
+                sample.CaptureCoordinate, sample.CaptureCoordinateUnit);
+            var key = new SampleStream(capture, capture ? sample.StepRunId : null, sample.Unit,
+                sample.CaptureCoordinateBasis, sample.CaptureId, sample.CaptureCoordinateUnit);
+            if (capture && string.IsNullOrWhiteSpace(key.CaptureId))
+            {
+                _ = sequences.TryGetValue(key, out var sequence);
+                key = key with { Segment = sequence.Observe(sample.ElapsedMs, sample.SampleIndex) };
+                sequences[key with { Segment = 0 }] = sequence;
+            }
+            else if (!capture && IsTimeseriesOrUnknown(sample.DisplayRole))
+            {
+                var inferred = new SampleStream(true, sample.StepRunId, sample.Unit, null, null, null);
+                if (sequences.TryGetValue(inferred, out var sequence))
+                {
+                    sequence.MarkAmbiguousRow();
+                    sequences[inferred] = sequence;
+                }
+            }
+
+            if (!groups.TryGetValue(key, out var rows))
+            {
+                rows = [];
+                groups.Add(key, rows);
+            }
+            rows.Add(sample);
+        }
+
+        return groups.Select(group => (group.Key, group.Value));
+    }
+
+    private static PresentationTileViewModel? BuildTile(SampleStream key, List<StoredSample> rows)
+    {
+        var ordered = key.Capture ? rows.ToArray() : [.. rows
+            .OrderBy(sample => sample.IterationIndex ?? int.MaxValue)
+            .ThenBy(sample => sample.Timestamp)];
+        var last = ordered[^1];
+        var kind = TryMapRole(last.DisplayRole);
+        if (kind is null && string.IsNullOrWhiteSpace(last.DisplayRole) && (key.Capture || ordered.Length > 1))
+            kind = PresentationTileKind.Timeseries;
+        if (kind is null) return null;
+
+        if (kind == PresentationTileKind.Timeseries)
+        {
+            ordered = [.. ordered.Where(sample => IsTimeseriesOrUnknown(sample.DisplayRole))];
+            var finiteCount = ordered.Count(sample => double.IsFinite(sample.Value));
+            if (finiteCount < (key.Capture ? 1 : 2)) return null;
+            last = ordered[^1];
+        }
+
+        var tile = new PresentationTileViewModel(last.EffectiveMetricKey, kind.Value, last.DisplayRole, last.Unit, last.StepPath)
+        {
+            IsCapture = key.Capture,
+            CaptureRunId = key.Execution,
+            CaptureId = key.CaptureId,
+            CaptureSegment = key.Segment,
+            CaptureCoordinateBasis = key.Basis,
+            PointLimits = key.Capture && ordered.Any(sample => sample.LimitLow.HasValue || sample.LimitHigh.HasValue)
+                ? new PlotPointLimits(
+                    [.. ordered.Select(sample => sample.LimitLow ?? double.NaN)],
+                    [.. ordered.Select(sample => sample.LimitHigh ?? double.NaN)])
+                : null,
+        };
+        tile.Apply(last.Value, last.LimitLow, last.LimitHigh);
+        if (kind == PresentationTileKind.Timeseries)
+        {
+            var elapsed = ordered.All(sample => CaptureTrace.Finite(sample.ElapsedMs).HasValue);
+            var axis = key.Capture
+                ? CaptureTrace.Axis(ordered.Any(sample => CaptureTrace.Finite(sample.CaptureCoordinate).HasValue), elapsed,
+                    ordered.All(sample => sample.SampleIndex.HasValue), key.CoordinateUnit)
+                : new PlotAxis(elapsed ? PlotAxisKind.Elapsed : PlotAxisKind.Index);
+            var xs = new double[ordered.Length];
+            var ys = new double[ordered.Length];
+            for (var i = 0; i < ordered.Length; i++)
+            {
+                xs[i] = CaptureTrace.X(axis, ordered[i].CaptureCoordinate, ordered[i].ElapsedMs,
+                    key.Capture ? ordered[i].SampleIndex : i, i + 1);
+                ys[i] = ordered[i].Value;
+            }
+            tile.SetSeries(xs, ys, axis, [.. ordered.Select(sample => sample.Timestamp)]);
+        }
+        return tile;
+    }
+
+    private static bool IsTimeseriesOrUnknown(string? role)
+        => string.IsNullOrWhiteSpace(role) || TryMapRole(role) == PresentationTileKind.Timeseries;
 }

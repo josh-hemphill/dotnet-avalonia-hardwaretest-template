@@ -192,6 +192,9 @@ public sealed class OperatorGraphicalReviewCapture
                 overlay.Second = Assert.Single(overlay.Choices, choice => choice.Identity is PresentationTileViewModel tile
                     && tile.MetricKey == ladder && choice.Label.StartsWith(comparisonId, StringComparison.Ordinal));
                 CaptureMatrix(window, main, "advanced-saved-three-overlaid");
+                var (Figure, RunId, DataDirectory, RunsDirectory) = Assert.NotNull(main.Results.CreateWaveformFigure(false, true));
+                await File.WriteAllBytesAsync(Path.Combine(CaptureDirectory(), "advanced-waveform-inspection.pdf"),
+                    await Figure.CompilePdfAsync(DataDirectory));
             }
         }
     }
@@ -549,11 +552,13 @@ public sealed class OperatorGraphicalReviewCapture
     {
         using var bitmap = target.CaptureRenderedFrame();
         Assert.NotNull(bitmap);
-        var directory = Environment.GetEnvironmentVariable("HT_CAPTURE_DIRECTORY")
-            ?? Path.Combine(AppContext.BaseDirectory, "operator-ui-review");
+        var directory = CaptureDirectory();
         _ = Directory.CreateDirectory(directory);
         bitmap.Save(Path.Combine(directory, name + ".png"), Avalonia.Media.Imaging.PngBitmapEncoderOptions.Default);
     }
+
+    private static string CaptureDirectory() => Environment.GetEnvironmentVariable("HT_CAPTURE_DIRECTORY")
+        ?? Path.Combine(AppContext.BaseDirectory, "operator-ui-review");
 
     private static void CaptureMatrix(Window window, MainWindowViewModel main, string state,
         Action? prepare = null, Action? cleanup = null, Func<TopLevel?>? captureTarget = null, Func<TopLevel?>? popupRoot = null)

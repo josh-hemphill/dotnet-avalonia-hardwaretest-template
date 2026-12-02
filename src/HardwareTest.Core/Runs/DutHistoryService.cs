@@ -235,7 +235,7 @@ public sealed class DutHistoryService(IRunStore runStore, int priorLimit = DutHi
 
     private static Dictionary<string, double> ChannelMeans(IEnumerable<StoredSample> samples)
         => samples
-            .Where(s => !string.IsNullOrWhiteSpace(s.EffectiveMetricKey))
+            .Where(s => double.IsFinite(s.Value) && !string.IsNullOrWhiteSpace(s.EffectiveMetricKey))
             .GroupBy(s => s.EffectiveMetricKey, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.Average(s => s.Value), StringComparer.OrdinalIgnoreCase);
 

@@ -339,16 +339,7 @@ public sealed class TypstReportService(
                 .WithInput("attestationDetail", attestationDetail)
                 .WithInput("attestationAt", attestationAt);
 
-            foreach (var (path, bytes) in assets.Libraries)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                // TypstInterop registers the text overload as importable source.
-                if (path.EndsWith(".typ", StringComparison.OrdinalIgnoreCase))
-                    builder = builder.WithFile(path, TypstReportAssets.DecodeSource(bytes), Encoding.UTF8);
-                builder = builder.WithFile(path, bytes);
-            }
-
-            return builder;
+            return assets.RegisterLibraries(builder, cancellationToken);
         });
 
         if (!result.IsSuccess)

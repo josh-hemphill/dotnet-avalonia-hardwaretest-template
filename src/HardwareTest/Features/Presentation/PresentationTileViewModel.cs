@@ -22,10 +22,15 @@ public partial class PresentationTileViewModel(
     public string StepPath { get; set; } = stepPath ?? string.Empty;
     public bool IsCapture { get; init; }
     public Guid? CaptureRunId { get; init; }
+    public string? CaptureId { get; init; }
+    public int CaptureSegment { get; init; }
     public string? CaptureCoordinateBasis { get; init; }
+    public PlotAxis Axis { get; private set; }
+    public DateTimeOffset[] Timestamps { get; private set; } = [];
     public PlotPointLimits? PointLimits { get; init; }
     public string ChartLabel => MetricKey + (string.IsNullOrWhiteSpace(Unit) ? "" : $" ({Unit})")
-        + (CaptureRunId is { } id ? $" · {HardwareTest.Core.Text.ShortId.Display(id.ToString("D"))}" : "");
+        + (CaptureRunId is { } id ? $" · {HardwareTest.Core.Text.ShortId.Display(id.ToString("D"))}" : "")
+        + CaptureTrace.Caption(CaptureId, CaptureSegment);
     public string ChartSourceLabel => string.IsNullOrEmpty(StepPath) ? ChartLabel : $"{ChartLabel} · {ChartStepLabel}";
     private string ChartStepLabel
     {
@@ -94,11 +99,17 @@ public partial class PresentationTileViewModel(
 
     /// Replaces the timeseries X/Y buffers for Results charts (elapsed-second X when known).
     public void SetSeries(double[] xs, double[] ys, bool usesTimeAxis = false)
+        => SetSeries(xs, ys, new PlotAxis(usesTimeAxis ? PlotAxisKind.Elapsed : PlotAxisKind.Index), []);
+
+    public void SetSeries(double[] xs, double[] ys, PlotAxis axis, DateTimeOffset[] timestamps)
     {
-        ChartRangeText = ys.Length > 0
-            ? $"Min {FormatValue(ys.Min(), Unit)} · Max {FormatValue(ys.Max(), Unit)}"
+        var finiteValues = ys.Where(double.IsFinite).ToArray();
+        ChartRangeText = finiteValues.Length > 0
+            ? $"Min {FormatValue(finiteValues.Min(), Unit)} · Max {FormatValue(finiteValues.Max(), Unit)}"
             : string.Empty;
-        UsesTimeAxis = usesTimeAxis;
+        Axis = axis;
+        Timestamps = timestamps;
+        UsesTimeAxis = axis.IsElapsed;
         Xs = xs;
         Ys = ys;
         YsLength = ys.Length;

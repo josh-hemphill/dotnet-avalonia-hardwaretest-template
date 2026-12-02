@@ -8,6 +8,8 @@ public sealed record WaveformLayerSource(
     object Identity, string Label, string? Unit, bool UsesTimeAxis, string StepPath, string MetricKey, Func<PlotTrace> ReadTrace,
     string? CoordinateBasis = null)
 {
+    public PlotAxis Axis { get; init; } = new(UsesTimeAxis ? PlotAxisKind.Elapsed : PlotAxisKind.Index);
+
     public string CompactLabel
     {
         get
@@ -26,7 +28,8 @@ public sealed record WaveformLayerSource(
         => !Equals(Identity, primary.Identity)
            && !string.IsNullOrWhiteSpace(Unit)
            && string.Equals(Unit, primary.Unit, StringComparison.Ordinal)
-           && UsesTimeAxis == primary.UsesTimeAxis
+           && Axis.IsComparable && Axis == primary.Axis
+           && (Axis.Kind != PlotAxisKind.Numeric || !string.IsNullOrWhiteSpace(CoordinateBasis))
            && (string.IsNullOrWhiteSpace(CoordinateBasis)
                ? string.IsNullOrWhiteSpace(primary.CoordinateBasis)
                    && string.Equals(StepPath, primary.StepPath, StringComparison.OrdinalIgnoreCase)
@@ -83,7 +86,8 @@ public sealed partial class WaveformOverlayViewModel : ReactiveObject
 
         var next = primary is null ? [] : sources.Where(source => source.IsCompatibleWith(primary)).ToArray();
         if (Choices.Count == next.Length && Choices.Zip(next).All(pair =>
-            Equals(pair.First.Identity, pair.Second.Identity) && pair.First.Label == pair.Second.Label))
+            Equals(pair.First.Identity, pair.Second.Identity) && pair.First.Label == pair.Second.Label
+            && pair.First.Axis == pair.Second.Axis && pair.First.CoordinateBasis == pair.Second.CoordinateBasis))
         {
             return;
         }

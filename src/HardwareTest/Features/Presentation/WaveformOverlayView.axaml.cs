@@ -26,4 +26,14 @@ public partial class WaveformOverlayView : UserControl
     {
         if (DataContext is WaveformOverlayViewModel model) model.SelectedReferenceRun = null;
     }
+
+    private void OnTraceLabelFocused(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Control label) ToolTip.SetIsOpen(label, true);
+    }
+
+    private void OnTraceLabelBlurred(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Control label) ToolTip.SetIsOpen(label, false);
+    }
 }
