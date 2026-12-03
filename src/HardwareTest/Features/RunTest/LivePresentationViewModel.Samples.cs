@@ -74,8 +74,16 @@ public partial class LivePresentationViewModel
         }
 
         var buffer = GetOrCreateSeries(key);
-        buffer.Append(sample.Value, sample.Timestamp, sample.LimitLow, sample.LimitHigh, sample.Unit,
-            sample.ElapsedMs, sample.SampleIndex, sample.CaptureCoordinate);
+        if (sample.CaptureIntervalStart is { } start && sample.CaptureCoordinateEnd is { } end)
+        {
+            foreach (var (x, y) in CaptureTrace.Interval(start, end, sample.Value, sample.CaptureMaximum))
+                buffer.Append(y, sample.Timestamp, null, null, sample.Unit, sampleIndex: sample.SampleIndex, coordinate: x);
+        }
+        else
+        {
+            buffer.Append(sample.Value, sample.Timestamp, sample.LimitLow, sample.LimitHigh, sample.Unit,
+                sample.ElapsedMs, sample.SampleIndex, sample.CaptureCoordinate);
+        }
         return true;
     }
 

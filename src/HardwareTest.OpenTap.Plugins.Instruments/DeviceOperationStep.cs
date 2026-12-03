@@ -4,7 +4,7 @@ using OpenTap;
 namespace HardwareTest.OpenTap.Plugins.Instruments;
 
 [Display("Device operation", Groups: ["HardwareTest", "Instrument Components"], Description: "Executes an explicitly advertised operation on a shared registered device.")]
-public sealed class DeviceOperationStep : TestStep, IFormatName
+public sealed partial class DeviceOperationStep : TestStep, IFormatName
 {
     [Display("Instrument", Order: 1)]
     public RegisteredInstrument Instrument { get; set; } = null!;
@@ -49,7 +49,14 @@ public sealed class DeviceOperationStep : TestStep, IFormatName
         RegisteredDevices.WaitForExecution?.Invoke();
         if (Instrument is null || ValidationIssue() is { })
             throw new InvalidOperationException(ValidationIssue() ?? "Choose an instrument before running.");
-        var reply = Instrument.Invoke(DeviceOperationRequests.Create(Operation, Arguments));
+        var request = DeviceOperationRequests.Create(Operation, Arguments);
+        var reply = Instrument.Invoke(request);
+        if (PublishExtended(request, reply))
+        {
+            UpgradeVerdict(reply is CatalogReply.Numeric { Value.Status: InstrumentComponents.Drivers.MeasurementStatus.Overload }
+                || IsOutsideLimits(ScalarValue(reply)) ? Verdict.Fail : Verdict.Pass);
+            return;
+        }
         switch (reply)
         {
             case CatalogReply.Numeric { Value.Status: InstrumentComponents.Drivers.MeasurementStatus.Overload } overloaded:
@@ -74,9 +81,19 @@ public sealed class DeviceOperationStep : TestStep, IFormatName
                     Results.Publish("Sample", ["Channel", "Index", "Value", "Unit", "ElapsedMs"], Channel, i, trace.Value.Values[i], Symbol(trace.Value.Unit), trace.Value.SampleIntervalS is { } interval ? i * interval * 1000 : (double?)null);
                 break;
         }
-        var scalar = reply switch { CatalogReply.Numeric numeric => numeric.Value.Value, CatalogReply.State state => state.Value ? 1.0 : 0.0, CatalogReply.Count count => count.Value, _ => (double?)null };
-        UpgradeVerdict(scalar is { } value && (value < LimitLow || value > LimitHigh) ? Verdict.Fail : Verdict.Pass);
+        UpgradeVerdict(IsOutsideLimits(ScalarValue(reply)) ? Verdict.Fail : Verdict.Pass);
     }
+
+    private bool IsOutsideLimits(double? scalar) => scalar is { } value && (value < LimitLow || value > LimitHigh);
+
+    private static double? ScalarValue(CatalogReply reply) => reply switch
+    {
+        CatalogReply.Numeric numeric => numeric.Value.Value,
+        CatalogReply.State state => state.Value ? 1.0 : 0.0,
+        CatalogReply.Count count => count.Value,
+        CatalogReply.Amplitude amplitude => amplitude.Value.Value,
+        _ => null
+    };
 
     private static string Symbol(Unit unit) => unit switch
     {

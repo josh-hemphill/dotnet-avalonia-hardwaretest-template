@@ -164,7 +164,7 @@ public sealed class VisaModeController : IVisaModeController, IVisaSessionFactor
         return (new IviVisaSessionFactory(gate), new IviVisaResourceDiscovery(onIviError));
     }
 
-    private sealed class TrackedVisaSession(IVisaSession inner, VisaModeController owner) : IVisaSession
+    private sealed class TrackedVisaSession(IVisaSession inner, VisaModeController owner) : IVisaSession, IVisaOperationScope, IBoundedVisaQuery
     {
         private int _released;
 
@@ -181,6 +181,14 @@ public sealed class VisaModeController : IVisaModeController, IVisaSessionFactor
 
         public Task<string> QueryAsync(string command, CancellationToken cancellationToken = default)
             => inner.QueryAsync(command, cancellationToken);
+
+        public bool SupportsBoundedQuery => inner is IBoundedVisaQuery { SupportsBoundedQuery: true };
+
+        public Task<string> QueryBoundedAsync(string command, int maxBytes, CancellationToken cancellationToken)
+            => ((IBoundedVisaQuery)inner).QueryBoundedAsync(command, maxBytes, cancellationToken);
+
+        public IDisposable? BeginOperation(CancellationToken cancellationToken)
+            => (inner as IVisaOperationScope)?.BeginOperation(cancellationToken);
 
         public async ValueTask DisposeAsync()
         {

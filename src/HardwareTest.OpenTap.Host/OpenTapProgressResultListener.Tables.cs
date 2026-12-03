@@ -9,6 +9,12 @@ internal sealed partial class ProgressResultListener
         var producer = ResultProducer(stepRunId);
         try
         {
+            if (InstrumentResultTables.IsTyped(result.Name))
+            {
+                PublishInstrumentResult(result, stepRunId);
+                return;
+            }
+
             var capture = string.Equals(result.Name, "Capture", StringComparison.OrdinalIgnoreCase);
             if (capture || string.Equals(result.Name, "Sample", StringComparison.OrdinalIgnoreCase))
             {

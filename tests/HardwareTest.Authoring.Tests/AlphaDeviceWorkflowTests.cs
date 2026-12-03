@@ -26,12 +26,12 @@ public sealed class AlphaDeviceWorkflowTests : IDisposable
     [Fact]
     public void Published_alpha_catalog_includes_every_vendor_and_shared_multifunction_capabilities_without_IO()
     {
-        Assert.Equal("0.3.0-alpha.1", PublishedInstrumentComponents.Version);
+        Assert.Equal("0.4.0-alpha.1", PublishedInstrumentComponents.Version);
         var home = Home();
         var adapters = AuthoringInstrumentCatalog.Discover(home);
         Assert.True(adapters.Count > 0, AuthoringInstrumentCatalog.LibraryReadiness(home).Reason);
         Assert.Contains(adapters, adapter => adapter.TypeId == DeviceDriverCatalog.RegisteredTypeId);
-        Assert.Equal(56, DeviceDriverCatalog.All.Count);
+        Assert.Equal(57, DeviceDriverCatalog.All.Count);
         Assert.Equal(5, DeviceDriverCatalog.All.Select(info => info.Package).Distinct().Count());
         foreach (var info in DeviceDriverCatalog.All)
         {
@@ -46,6 +46,21 @@ public sealed class AlphaDeviceWorkflowTests : IDisposable
         var multifunction = DeviceDriverCatalog.Find("keithley.2602b");
         Assert.Contains("DmmMeasureVoltageDc", multifunction.Operations);
         Assert.Contains("DcPowerSupplyReadVoltage", multifunction.Operations);
+    }
+
+    [Fact]
+    public void Extended_operations_validate_commissioning_ranges_and_transport_before_dispatch()
+    {
+        var request = Assert.IsType<SwitchChannelsAreClosedRequest>(DeviceOperationRequests.Create("SwitchChannelsAreClosed", "channels=911,2001-2003"));
+        Assert.Equal([911u, 2001u, 2002u, 2003u], request.Channels.Channels);
+        _ = Assert.ThrowsAny<Exception>(() => DeviceOperationRequests.Create("SwitchChannelsAreClosed", "channels=911,911"));
+        _ = Assert.ThrowsAny<Exception>(() => DeviceOperationRequests.Create("SwitchChannelsAreClosed", "channels=s911"));
+        var driver = new DeviceBinding("keysight.33220a", "MOCK::SOURCE", Commissioning: "NormalModeOutputProgrammingAuthorized");
+        Assert.Contains("FunctionGeneratorProgramAmplitude", DeviceDriverCatalog.AvailableOperations(driver));
+        var connector = new StrictConnector();
+        using var handle = DeviceDriverCatalog.Open(driver, connector);
+        var error = Assert.Throws<DriverException>(() => handle.Invoke(new FunctionGeneratorProgramAmplitudeRequest(0.5, AmplitudeUnit.Vrms, 0.01)));
+        Assert.Equal(DriverErrorKind.UnsupportedOperation, error.Kind);
     }
 
     [Theory]

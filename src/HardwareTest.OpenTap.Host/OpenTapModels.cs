@@ -77,6 +77,9 @@ public sealed record MeasurementSampleEvent(
     public string? CaptureCoordinateBasis { get; init; }
     public double? CaptureCoordinate { get; init; }
     public string? CaptureCoordinateUnit { get; init; }
+    public double? CaptureIntervalStart { get; init; }
+    public double? CaptureCoordinateEnd { get; init; }
+    public double? CaptureMaximum { get; init; }
 
     /// Builds a live event from a normalized stored sample.
     public static MeasurementSampleEvent FromStored(StoredSample sample, int index = 0) => new(
@@ -103,6 +106,9 @@ public sealed record MeasurementSampleEvent(
         CaptureCoordinateBasis = sample.CaptureCoordinateBasis,
         CaptureCoordinate = sample.CaptureCoordinate,
         CaptureCoordinateUnit = sample.CaptureCoordinateUnit,
+        CaptureIntervalStart = sample.CaptureIntervalStart,
+        CaptureCoordinateEnd = sample.CaptureCoordinateEnd,
+        CaptureMaximum = sample.CaptureMaximum,
     };
 
     /// Metric grouping key for tiles/charts.

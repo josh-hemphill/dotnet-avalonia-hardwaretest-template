@@ -21,7 +21,7 @@
       { "stepId": "6feacbd3-10f7-b300-1be1-07889678a822", "values": { "configuration": "Crossed" } },
       { "stepId": "6feacbd3-10f7-b300-1be1-07889678a822", "values": { "configuration": "Terminated" } }
     ],
-    "requireTables": ["Capture.csv", "Evaluated.csv"],
+    "requireTables": ["Capture.csv", "Evaluated.csv", "InstrumentComponents.Publications.csv", "InstrumentComponents.Amplitude.v1.csv", "InstrumentComponents.Waveform.v1.csv", "InstrumentComponents.Envelope.v1.csv", "InstrumentComponents.Spectrum.v1.csv", "InstrumentComponents.Quantity.v1.csv", "InstrumentComponents.Count.v1.csv", "InstrumentComponents.Boolean.v1.csv"],
     "reports": ["status", "certification"]
   }
 }

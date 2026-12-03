@@ -67,7 +67,8 @@ public sealed class RegisteredInstrument : Instrument
     [Browsable(false), XmlIgnore]
     public DeviceBinding Binding => new(DriverId, VisaAddress, Channels, Outputs, Commissioning, IoTimeoutMilliseconds);
     [Browsable(false), XmlIgnore]
-    public IReadOnlyList<string> AvailableOperations => DeviceDriverCatalog.AvailableOperations(Binding);
+    public IReadOnlyList<string> AvailableOperations => _handle is { } handle
+        ? DeviceDriverCatalog.Operations(handle.Operations) : DeviceDriverCatalog.AvailableOperations(Binding);
 
     public override void Open()
     {
@@ -82,7 +83,13 @@ public sealed class RegisteredInstrument : Instrument
 
     public CatalogReply Invoke(CatalogRequest request)
     {
-        try { return (_handle ?? throw new InvalidOperationException("Device is not open.")).Invoke(request); }
+        try
+        {
+            var handle = _handle ?? throw new InvalidOperationException("Device is not open.");
+            if (!handle.Operations.Contains(request.Operation.Runtime()))
+                throw new DriverException(DriverErrorKind.UnsupportedOperation, $"{request.Operation} is unavailable on the selected device and transport.");
+            return handle.Invoke(request);
+        }
         catch (Exception error) { RegisteredDevices.OperationFailure?.Invoke($"{Name} [{VisaAddress}] / {request.Operation}", error); throw; }
     }
 

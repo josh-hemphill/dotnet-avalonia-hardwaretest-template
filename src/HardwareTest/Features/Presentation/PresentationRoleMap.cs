@@ -161,15 +161,23 @@ public static class PresentationRoleMap
                 ? CaptureTrace.Axis(ordered.Any(sample => CaptureTrace.Finite(sample.CaptureCoordinate).HasValue), elapsed,
                     ordered.All(sample => sample.SampleIndex.HasValue), key.CoordinateUnit)
                 : new PlotAxis(elapsed ? PlotAxisKind.Elapsed : PlotAxisKind.Index);
-            var xs = new double[ordered.Length];
-            var ys = new double[ordered.Length];
+            var points = new List<(double X, double Y, DateTimeOffset Received)>(ordered.Length);
             for (var i = 0; i < ordered.Length; i++)
             {
-                xs[i] = CaptureTrace.X(axis, ordered[i].CaptureCoordinate, ordered[i].ElapsedMs,
-                    key.Capture ? ordered[i].SampleIndex : i, i + 1);
-                ys[i] = ordered[i].Value;
+                var sample = ordered[i];
+                if (sample.CaptureIntervalStart is { } start && sample.CaptureCoordinateEnd is { } end)
+                {
+                    points.AddRange(CaptureTrace.Interval(start, end, sample.Value, sample.CaptureMaximum)
+                        .Select(point => (point.X, point.Y, sample.Timestamp)));
+                }
+                else
+                {
+                    points.Add((CaptureTrace.X(axis, sample.CaptureCoordinate, sample.ElapsedMs,
+                        key.Capture ? sample.SampleIndex : i, i + 1), sample.Value, sample.Timestamp));
+                }
             }
-            tile.SetSeries(xs, ys, axis, [.. ordered.Select(sample => sample.Timestamp)]);
+            tile.SetSeries([.. points.Select(point => point.X)], [.. points.Select(point => point.Y)], axis,
+                [.. points.Select(point => point.Received)]);
         }
         return tile;
     }

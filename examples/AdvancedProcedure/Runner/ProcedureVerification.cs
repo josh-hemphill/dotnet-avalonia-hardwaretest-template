@@ -85,6 +85,7 @@ internal static partial class ProcedureVerification
         Check(captured.GroupBy(sample => sample.MetricKey).All(trace =>
             trace.OrderBy(sample => sample.SampleIndex).First().Timestamp < trace.OrderBy(sample => sample.SampleIndex).Last().Timestamp),
             "Capture timestamps were collapsed at ingestion.");
+        if (full.Steps.Any(step => step.StepPath.EndsWith("/Verify typed instrument evidence", StringComparison.Ordinal))) VerifyInstrumentResults(full, liveCapture);
         Check(VerifyLadder(full), "The baseline ladder should meet all per-point limits.");
         Check(captured.Single(sample => sample.MetricKey == "diff-response.capture.step-1.tracking" && sample.SampleIndex == 0)
             .CaptureCoordinateBasis == "Settling start"
@@ -99,7 +100,7 @@ internal static partial class ProcedureVerification
         if (rows.Any(row => row.MetricKey == "pulse-decoder.decodedWord"))
             await VerifyMeasurementEvidenceAsync(worker, programPath, full, settings, timeout.Token);
         await SaveReportsAsync(full, settings, timeout.Token);
-        Console.WriteLine($"Worker verified {rows.Length} evaluated rows and {full.Samples.Count - rows.Length} captured samples.");
+        Console.WriteLine($"Worker verified {full.Samples.Count} result rows, including {rows.Length} evaluated rows and {full.Samples.Count(sample => sample.IsCapture)} capture rows.");
     }
 
     public static async Task<int> SimulateAsync(string appDirectory, string dataDirectory, string[] responses)
@@ -268,7 +269,10 @@ internal static partial class ProcedureVerification
               && saved.Samples.Zip(record.Samples).All(pair => pair.First.Timestamp == pair.Second.Timestamp
                   && pair.First.RowVerdict == pair.Second.RowVerdict), "run.json changed row timestamps or verdicts.");
         var runDirectory = store.GetRunDirectory(record.RunId);
-        foreach (var table in new[] { "Capture.csv", "Evaluated.csv" })
+        var instrumentTables = record.Samples.Select(sample => sample.InstrumentResult?.Table).OfType<string>().Distinct()
+            .Select(table => table + ".csv").ToList();
+        if (instrumentTables.Count > 0) instrumentTables.Add("InstrumentComponents.Publications.csv");
+        foreach (var table in new[] { "Capture.csv", "Evaluated.csv" }.Concat(instrumentTables))
             Check(Directory.EnumerateFiles(runDirectory, table, SearchOption.AllDirectories).Any(), $"Missing {table}.");
 
         using var reports = new TypstReportService(store, settings);

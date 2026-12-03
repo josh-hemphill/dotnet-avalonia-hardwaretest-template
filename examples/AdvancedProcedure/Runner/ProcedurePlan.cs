@@ -68,7 +68,9 @@ internal static class ProcedurePlan
         var cleanup = Section("Cleanup", false, Suite("Return Fixture to Idle",
             new FixtureShutdownStep { Name = "Safe Shutdown" }));
 
-        AddChildren(root, [setup, dut, differential, ac, digital, configurations, cleanup]);
+        var instruments = Section("Instrument Components Results (Simulation)", false,
+            Suite("Typed acquisition and programming", new InstrumentEvidenceStep { Name = "Verify typed instrument evidence" }));
+        AddChildren(root, [setup, dut, differential, ac, digital, instruments, configurations, cleanup]);
         var plan = new TestPlan();
         plan.ChildTestSteps.Add(root);
         AssignIds(root, "advanced-procedure");

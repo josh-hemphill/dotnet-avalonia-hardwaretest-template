@@ -13,6 +13,10 @@ public static partial class DeviceDriverCatalog
     {
         var connector = new PassiveConnector();
         var endpoint = new Endpoint("hpib", "catalog-only");
+        foreach (var model in Enum.GetValues<Source332xModel>())
+            yield return Info(new Source332xFactory(model, [new(CatalogEndpoint, Source332xCommissioning.NormalModeOutputProgrammingAuthorized)], connector).Descriptor)
+                with
+            { Commissioning = nameof(Source332xCommissioning.NormalModeOutputProgrammingAuthorized) };
         foreach (var model in Enum.GetValues<Hp5334Model>())
         {
             yield return Info(new Hp5334Factory(model, Hp5334Commissioning.NativeInternalGatingConfirmed, connector).Descriptor)
@@ -20,18 +24,19 @@ public static partial class DeviceDriverCatalog
             { Commissioning = nameof(Hp5334Commissioning.NativeInternalGatingConfirmed), EndpointScheme = "hpib" };
         }
 
-        yield return Info(new Hp3585Factory([new(endpoint, Hp3585Commissioning.QualifiedNativeScalarConfirmed)], connector).Descriptor)
+        yield return Info(new Hp3585Factory([new(endpoint, Hp3585Commissioning.QualifiedNativeTraceNormalModeConfirmed)], connector).Descriptor)
             with
-        { Commissioning = nameof(Hp3585Commissioning.QualifiedNativeScalarConfirmed), EndpointScheme = "hpib" };
+        { Commissioning = nameof(Hp3585Commissioning.QualifiedNativeScalarConfirmed), EndpointScheme = "hpib", ConfigurationExample = "QualifiedNativeTraceNormalModeConfirmed" };
         var acquisition = new Hp3497Configuration(true, true, [new(1, 0, 0, Hp3497Module.Option010, Hp3497Compensation.None)]);
         yield return Info(new Hp3497Factory([new(endpoint, acquisition)], connector).Descriptor)
             with
         { Commissioning = "Confirmed Option001 and normal DVM routing; explicit module input inventory (JSON)", EndpointScheme = "hpib", ConfigurationExample = "{\"option001\":false,\"normalDvmRoutingConfirmed\":false,\"inputs\":[{\"channel\":1,\"slot\":0,\"local\":0,\"module\":\"Unknown\",\"compensation\":\"Unknown\"}]}" };
         var mainframe = new Hp34980Configuration(Hp34980Commissioning.NoAutonomousActionsConfirmed,
-            [new(1, 1, 1, Hp34980Module.Hp34937A)], [new(1, 2, 101, Hp34980Direction.Input), new(2, 2, 102, Hp34980Direction.Output)]);
+            [new(1, 1, 1, Hp34980Module.Hp34937A)], [new(1, 2, 101, Hp34980Direction.Input), new(2, 2, 102, Hp34980Direction.Output)],
+            [new(1, 2)], [new(1, 2, 301)], ChassisOpenAllAuthorized: true);
         yield return Info(new Hp34980Factory([new(CatalogEndpoint, mainframe)], connector).Descriptor)
             with
-        { Commissioning = "No autonomous actions; explicit 34937A/34922A switch and 34950A digital port inventory (JSON)", ConfigurationExample = "{\"commissioning\":\"Unknown\",\"switches\":[{\"channel\":1,\"slot\":1,\"local\":1,\"module\":\"Unknown\"}],\"ports\":[]}" };
+        { Commissioning = "No autonomous actions; explicit 34937A/34922A switching, 34950A ports/clocks/counters and chassis authorization (JSON)", ConfigurationExample = "{\"commissioning\":\"Unknown\",\"switches\":[{\"channel\":1,\"slot\":1,\"local\":1,\"module\":\"Unknown\"}],\"ports\":[]}" };
         foreach (var model in Enum.GetValues<HpRadioModel>())
         {
             var firmware = model == HpRadioModel.Hp8920B ? "B.06.00" : model == HpRadioModel.Hp8920A ? "A.18.00" : "A.15.00";
@@ -48,15 +53,22 @@ public static partial class DeviceDriverCatalog
         var endpoint = new Endpoint(Find(binding.DriverId).EndpointScheme, binding.Address);
         switch (binding.DriverId)
         {
+            case "keysight.33210a":
+            case "keysight.33220a":
+                if (binding.Commissioning != nameof(Source332xCommissioning.NormalModeOutputProgrammingAuthorized))
+                    throw new ArgumentException("Confirm normal mode and authorization to program source output settings.");
+                var source = binding.DriverId == "keysight.33210a" ? Source332xModel.Agilent33210A : Source332xModel.Agilent33220A;
+                return new Source332xFactory(source, [new(endpoint, Source332xCommissioning.NormalModeOutputProgrammingAuthorized)], connector);
             case "keysight.hp5334a":
             case "keysight.hp5334b":
                 if (binding.Commissioning != nameof(Hp5334Commissioning.NativeInternalGatingConfirmed))
                     throw new ArgumentException("Confirm native language, internal gating and exclusive REMOTE commissioning: NativeInternalGatingConfirmed.");
                 return new Hp5334Factory(binding.DriverId.EndsWith('a') ? Hp5334Model.Hp5334A : Hp5334Model.Hp5334B, Hp5334Commissioning.NativeInternalGatingConfirmed, connector);
             case "keysight.hp3585b":
-                if (binding.Commissioning != nameof(Hp3585Commissioning.QualifiedNativeScalarConfirmed))
-                    throw new ArgumentException("Confirm native scalar commissioning: QualifiedNativeScalarConfirmed.");
-                return new Hp3585Factory([new(endpoint, Hp3585Commissioning.QualifiedNativeScalarConfirmed)], connector);
+                if (!Enum.TryParse<Hp3585Commissioning>(binding.Commissioning, out var spectrum)
+                    || spectrum is not (Hp3585Commissioning.QualifiedNativeScalarConfirmed or Hp3585Commissioning.QualifiedNativeTraceNormalModeConfirmed))
+                    throw new ArgumentException("Confirm native scalar or normal-mode trace commissioning.");
+                return new Hp3585Factory([new(endpoint, spectrum)], connector);
             case "keysight.hp3497a":
                 return new Hp3497Factory([new(endpoint, Configuration(binding.Commissioning, DeviceConfigurationJsonContext.Default.Hp3497Configuration))], connector);
             case "keysight.34980a":

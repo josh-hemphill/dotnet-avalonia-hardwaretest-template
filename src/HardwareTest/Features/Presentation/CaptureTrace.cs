@@ -13,7 +13,8 @@ internal static class CaptureTrace
 
     public static string Caption(string? captureId, int segment)
     {
-        if (!string.IsNullOrWhiteSpace(captureId)) return $" · Capture {captureId}";
+        if (!string.IsNullOrWhiteSpace(captureId))
+            return $" · Capture {(Guid.TryParse(captureId, out _) ? HardwareTest.Core.Text.ShortId.Display(captureId) : captureId)}";
         return segment > 0 ? $" · Acquisition {segment + 1}" : string.Empty;
     }
 
@@ -23,6 +24,13 @@ internal static class CaptureTrace
         if (hasElapsed) return new(PlotAxisKind.Elapsed);
         return new(hasIndices ? PlotAxisKind.Index : PlotAxisKind.Order);
     }
+
+    // Each envelope rectangle or peak bin is a separate path. The gap prevents
+    // interpolation of extrema or conversion of bins into a point-sampled trace.
+    public static (double X, double Y)[] Interval(double start, double end, double minimum, double? maximum)
+        => maximum is { } high
+            ? [(start, minimum), (end, minimum), (end, high), (start, high), (start, minimum), (end, double.NaN)]
+            : [(start, minimum), (end, minimum), (end, double.NaN)];
 
     public static double X(PlotAxis axis, double? coordinate, double? elapsedMs, int? index, long order)
         => axis.Kind switch

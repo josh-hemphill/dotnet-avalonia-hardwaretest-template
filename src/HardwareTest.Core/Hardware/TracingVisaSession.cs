@@ -6,7 +6,7 @@ using Serilog;
 namespace HardwareTest.Core.Hardware;
 
 /// Decorates an IVisaSession with structured timing and payload tracing.
-public sealed class TracingVisaSession(IVisaSession inner, VisaSessionGate gate, ILogger? logger = null) : IVisaSession
+public sealed class TracingVisaSession(IVisaSession inner, VisaSessionGate gate, ILogger? logger = null) : IVisaSession, IVisaOperationScope, IBoundedVisaQuery
 {
     private readonly IVisaSession _inner = inner;
     private readonly ILogger _logger = (logger ?? Log.ForContext<TracingVisaSession>())
@@ -86,6 +86,13 @@ public sealed class TracingVisaSession(IVisaSession inner, VisaSessionGate gate,
             },
             cancellationToken);
     }
+
+    public bool SupportsBoundedQuery => _inner is IBoundedVisaQuery { SupportsBoundedQuery: true };
+
+    public Task<string> QueryBoundedAsync(string command, int maxBytes, CancellationToken cancellationToken)
+        => _gate.RunAsync(token => ((IBoundedVisaQuery)_inner).QueryBoundedAsync(command, maxBytes, token), cancellationToken);
+
+    public IDisposable BeginOperation(CancellationToken cancellationToken) => _gate.BeginOperation(cancellationToken);
 
     public ValueTask DisposeAsync() => _inner.DisposeAsync();
 

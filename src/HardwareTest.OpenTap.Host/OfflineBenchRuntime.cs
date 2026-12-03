@@ -108,7 +108,7 @@ public static partial class OfflineBenchRuntime
             }
         }
         // Only declared dependency assets and the two fixed shipped archives are release content.
-        foreach (var path in new[] { "PublishedArtifacts/InstrumentComponents.OpenTap.0.1.1.TapPackage", "PublishedArtifacts/HardwareTest.Standalone.VISA.0.1.0.TapPackage" }) Add(path);
+        foreach (var path in new[] { "PublishedArtifacts/" + PublishedInstrumentComponents.ArchiveName, "PublishedArtifacts/" + StandaloneVisaPackage.ArchiveName }) Add(path);
         var owned = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
         var capturedModes = new Dictionary<string, UnixFileMode>(StringComparer.OrdinalIgnoreCase);
         long total = 0;

@@ -21,6 +21,7 @@ import { publishApplications } from "./lib/publish.ts";
 import { run, runCapture } from "./lib/run.ts";
 import { verifyStandaloneVisaArtifacts } from "./lib/standalone_visa.ts";
 import {
+  archiveName as instrumentArchiveName,
   consumerOutputs,
   verifyPublishedRelease,
   verifyReleaseProvisioning,
@@ -460,7 +461,7 @@ async function verify(opts: Options): Promise<void> {
   try {
     for (const output of consumerOutputs(opts)) {
       await fs.stat(
-        `${output.path}/PublishedArtifacts/InstrumentComponents.OpenTap.0.3.0-alpha.1.TapPackage`,
+        `${output.path}/PublishedArtifacts/${instrumentArchiveName}`,
       );
     }
     await fs.stat(exe);

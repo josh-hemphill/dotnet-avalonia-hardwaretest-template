@@ -9,7 +9,7 @@ Build the Operator, Authoring, OpenTAP Worker, and deployment CLI from a reviewe
 | HardwareTest source | An approved Git checkout or mirror containing the full commit you plan to build. Use a commit that includes the source deployment tooling. |
 | Tools | Git, Node.js 26, `tar` (Windows includes `tar.exe`), and the .NET SDK listed in the pinned commit's `global.json`. Install them through your approved workstation or CI setup. The commands below run on Linux or Windows x64. |
 | NuGet packages | An approved internal mirror or a local NuGet feed containing the committed dependency graph and the SDK runtime/app-host packs for your target. Use the original package bytes for the committed locks. Rebuilding a NuGet dependency that changes its content hash requires reviewing and committing the updated locks in your source fork. |
-| Instrument Components | A local copy of `InstrumentComponents.OpenTap.0.3.0-alpha.1.TapPackage`, or a compatible package rebuilt from approved upstream source. This is separate from its NuGet packages. [Instrument workflows](instrument-alpha-workflows.md) |
+| Instrument Components | A local copy of `InstrumentComponents.OpenTap.0.4.0-alpha.1.TapPackage`, or a compatible package rebuilt from approved upstream source. This is separate from its NuGet packages. [Instrument workflows](instrument-alpha-workflows.md) |
 | Station prerequisites | Your approved OS libraries, vendor VISA middleware for physical runs, and, if applicable, an installer toolchain or approved OS image. [Platform prerequisites](releases.md) · [Installer and image adapters](../starters/test-set/README.md#package-delivery-artifacts) |
 
 A local-only `NuGet.Config` can use a folder of `.nupkg` files. Use an absolute path if the same configuration will be used by several checkouts. Replace `/approved/nuget` with the folder on your build host.
@@ -31,7 +31,7 @@ The build uses a fresh NuGet cache and locked restore against the supplied confi
 From the HardwareTest checkout, replace `<commit>` with the full reviewed Git SHA. These commands are shown on single lines so they work in both Bash and PowerShell. Change paths to suit the host.
 
 ```text
-node tools/ci/source-deployment.ts build ../hardwaretest-kit --commit <commit> --nuget-config /approved/NuGet.Config --instrument-archive /approved/InstrumentComponents.OpenTap.0.3.0-alpha.1.TapPackage
+node tools/ci/source-deployment.ts build ../hardwaretest-kit --commit <commit> --nuget-config /approved/NuGet.Config --instrument-archive /approved/InstrumentComponents.OpenTap.0.4.0-alpha.1.TapPackage
 ```
 
 The tool publishes directly from the pinned commit's files in a fresh temporary directory. It verifies the instrument package against the SHA-256 pinned in that source. For a locally rebuilt OpenTAP package, supply `--instrument-sha256 <approved-sha256> --instrument-source <reviewed-upstream-commit-or-reference>` as well. The hash is checked at build and when the instrument library is loaded. The rebuilt package must satisfy the pinned Instrument Components version, assembly identities, and broker contract. Its source reference and digest travel with the kit in `source-build.json`.

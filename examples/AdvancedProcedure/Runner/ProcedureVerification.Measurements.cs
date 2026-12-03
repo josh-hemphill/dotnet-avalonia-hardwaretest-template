@@ -122,7 +122,7 @@ internal static partial class ProcedureVerification
     {
         var routes = run.Events.Where(mark => mark.Name == "case.route" && mark.StepRunId.HasValue)
             .ToDictionary(mark => mark.StepRunId!.Value, mark => mark.Timestamp);
-        return run.Samples.Where(row => row.SampleIndex.HasValue)
+        return run.Samples.Where(row => row.SampleIndex.HasValue && !row.TimestampIsHostReceipt)
             .All(row => row.StepRunId is { } id && routes.TryGetValue(id, out var selected)
                 && row.Timestamp >= selected && row.Timestamp >= run.StartedAt && row.Timestamp <= run.CompletedAt);
     }

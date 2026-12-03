@@ -109,7 +109,10 @@
     let high = sample-field(sample, "limitHigh", "LimitHigh")
     let stamp = sample-field(sample, "timestamp", "Timestamp")
     groups.at(key).rows.push((elapsed: elapsed, index: index, coordinate: coordinate,
-      y: if numeric(value) { value } else { none }, low: low, high: high, stamp: stamp))
+      y: if numeric(value) { value } else { none }, low: low, high: high, stamp: stamp,
+      start: sample-field(sample, "captureIntervalStart", "CaptureIntervalStart"),
+      end: sample-field(sample, "captureCoordinateEnd", "CaptureCoordinateEnd"),
+      maximum: sample-field(sample, "captureMaximum", "CaptureMaximum")))
   }
   let plots = groups.values().filter(group => group.rows.len() > 1 and group.rows.any(row => numeric(row.y)))
   if max-count != auto { plots = plots.slice(0, calc.min(max-count, plots.len())) }
@@ -124,14 +127,21 @@
         else if mode == "index" { row.index }
         else if group.capture or group.capture-id != "" { order + 1 }
         else { order }
-      (x: x, y: row.y, low: row.low, high: row.high, stamp: row.stamp)
+      (x: x, y: row.y, low: row.low, high: row.high, stamp: row.stamp,
+        start: row.start, end: row.end, maximum: row.maximum)
     })
     let limit(field) = if rows.any(row => numeric(row.at(field))) {
       rows.map(row => if numeric(row.x) and numeric(row.y) and numeric(row.at(field)) { (row.x, row.at(field)) } else { none })
     } else { none }
     group + (
       mode: mode, rows: rows,
-      values: rows.map(row => row.y), points: rows.map(row => (row.x, row.y)),
+      values: rows.map(row => row.y), points: rows.map(row => {
+        if numeric(row.start) and numeric(row.end) {
+          if numeric(row.maximum) {
+            ((row.start, row.y), (row.end, row.y), (row.end, row.maximum), (row.start, row.maximum), (row.start, row.y), none)
+          } else { ((row.start, row.y), (row.end, row.y), none) }
+        } else { ((row.x, row.y),) }
+      }).flatten(),
       lower: limit("low"), upper: limit("high"),
     )
   })
@@ -215,5 +225,32 @@
         }
       }
     ]
+  ]
+}
+
+
+#let instrument-results(run) = {
+  let rows = sample-rows(run).filter(row => row.at("instrumentResult", default: none) != none)
+  if rows.len() > 0 [
+    == Instrument result publications
+    #text(size: 8pt, table(
+      columns: (2fr, 1.3fr, 1fr, 1.8fr), inset: 4pt,
+      table.header([Operation], [Value or representation], [Status], [Publication ID]),
+      ..rows.map(row => {
+        let meta = row.instrumentResult
+        let parameters = meta.parameters
+        let status = row.at("instrumentStatus", default: none)
+        let unit = row.at("unit", default: none)
+        let value = if status == "Overload" { "—" }
+          else if row.at("isCapture", default: false) { parameters.at("Representation", default: "Unreported") }
+          else if meta.table == "InstrumentComponents.Boolean.v1" { if row.at("instrumentBoolean", default: false) { "True" } else { "False" } }
+          else if meta.table == "InstrumentComponents.Count.v1" { str(row.at("instrumentCount", default: int(row.value))) }
+          else { report-number(row.value) + if unit == none { "" } else { " " + unit } }
+        (parameters.at("Operation", default: ""), value, if status == none { "—" } else { status },
+          meta.publicationId.replace("-", "-\u{200b}"))
+      }).flatten(),
+    ))
+    The run record and publication CSV retain requested arguments and host-declared commissioning.
+    Amplitude programming reports an observed setting. Acquisition intervals describe bounds within each bin.
   ]
 }

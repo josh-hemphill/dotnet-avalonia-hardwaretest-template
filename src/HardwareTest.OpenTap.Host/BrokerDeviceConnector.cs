@@ -51,6 +51,32 @@ internal sealed class BrokerDeviceConnector(IVisaBroker broker, TimeSpan timeout
     private sealed class Message(IVisaSession session, int timeoutMilliseconds, CancellationToken runCancellation) : IMessageIo
     {
         private int _disposed;
+        public MessageCapabilities Capabilities => new(BoundedQueries: session is IBoundedVisaQuery { SupportsBoundedQuery: true });
+
+        public string QueryBounded(string message, int maxBytes)
+        {
+            if (maxBytes <= 0) throw new ArgumentOutOfRangeException(nameof(maxBytes));
+            if (session is not IBoundedVisaQuery { SupportsBoundedQuery: true } bounded)
+            {
+                if (maxBytes < Capabilities.MaxBodyBytes) throw new DriverException(DriverErrorKind.UnsupportedOperation, "The session cannot enforce the requested response bound.");
+                var body = Query(message);
+                return body.Length <= maxBytes ? body : throw new DriverException(DriverErrorKind.Parse, "Response exceeds operation bound.");
+            }
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(runCancellation);
+            cancellation.CancelAfter(timeoutMilliseconds);
+            try { return bounded.QueryBoundedAsync(message, maxBytes, cancellation.Token).GetAwaiter().GetResult(); }
+            catch (Exception error) { ReportFailure(session.ResourceName, "bounded query", error, runCancellation, timeoutMilliseconds); throw; }
+        }
+
+        public ITransactionLease? BeginTransaction(bool recovery = false)
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(runCancellation);
+            cancellation.CancelAfter(timeoutMilliseconds);
+            return (session as IVisaOperationScope)?.BeginOperation(cancellation.Token) is { } scope ? new Transaction(scope) : null;
+        }
+
         public void Write(string message)
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
@@ -73,5 +99,11 @@ internal sealed class BrokerDeviceConnector(IVisaBroker broker, TimeSpan timeout
             try { session.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
             catch (Exception error) { ReportFailure(session.ResourceName, "close", error, CancellationToken.None, timeoutMilliseconds); throw; }
         }
+    }
+
+    private sealed class Transaction(IDisposable scope) : ITransactionLease
+    {
+        public void Complete() { }
+        public void Dispose() => scope.Dispose();
     }
 }

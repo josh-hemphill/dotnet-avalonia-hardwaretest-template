@@ -53,7 +53,7 @@ public sealed class LibraryInstrumentCatalogTests : IDisposable
         var package = PublishedLibraryFixture.PackageRoot;
         var home = InstallActualPackage(package!);
         var adapters = AuthoringInstrumentCatalog.Discover(home);
-        Assert.Equal(13, adapters.Count);
+        Assert.Equal(14, adapters.Count);
         Assert.Contains(adapters, a => a.DisplayName == "Oscilloscope");
         Assert.Contains(adapters, a => a.DisplayName == "DC Power Supply");
         var second = AuthoringInstrumentCatalog.Discover(home);
@@ -107,7 +107,7 @@ public sealed class LibraryInstrumentCatalogTests : IDisposable
         var payload = Path.Combine(home.Root, "Packages", AuthoringInstrumentCatalog.LibraryPackage);
         var bytes = Directory.GetFiles(home.Root, "*", SearchOption.AllDirectories).ToDictionary(file => file, File.ReadAllBytes);
         var workspace = new AuthoringWorkspace(_root, new AuthoringManifest
-        { Dependencies = [new() { Package = AuthoringInstrumentCatalog.LibraryPackage, Version = "0.3.0-alpha.1" }] }, []);
+        { Dependencies = [new() { Package = AuthoringInstrumentCatalog.LibraryPackage, Version = "0.4.0-alpha.1" }] }, []);
         _ = new OpenTapHomeBootstrapper().Bootstrap(workspace, new() { HomeDirectory = home.Root, Offline = true });
         foreach (var pair in bytes) Assert.Equal(pair.Value, File.ReadAllBytes(pair.Key));
         var vmRoot = Path.Combine(_root, "workspace");
@@ -146,7 +146,7 @@ public sealed class LibraryInstrumentCatalogTests : IDisposable
         var home = new OpenTapHome(Path.Combine(_root, "archive-home"));
         var workspace = new AuthoringWorkspace(_root, new AuthoringManifest
         {
-            Dependencies = [new() { Package = AuthoringInstrumentCatalog.LibraryPackage, Version = "0.3.0-alpha.1" }],
+            Dependencies = [new() { Package = AuthoringInstrumentCatalog.LibraryPackage, Version = "0.4.0-alpha.1" }],
             InstrumentComponentsPackage = archivePath
         }, []);
         var bootstrap = new OpenTapHomeBootstrapper();
@@ -159,7 +159,7 @@ public sealed class LibraryInstrumentCatalogTests : IDisposable
             originals[file] = bytes.ToArray(); Assert.Equal(originals[file], File.ReadAllBytes(Path.Combine(home.Root, file)));
         }
         var adapters = AuthoringInstrumentCatalog.Discover(home);
-        Assert.Equal(13, adapters.Count);
+        Assert.Equal(14, adapters.Count);
         var supply = adapters.Single(adapter => adapter.DisplayName == "DC Power Supply");
         Assert.True(supply.Availability(home).Available);
         var binding = new InstrumentRef("Rail", supply.TypeId, "TCPIP0::192.0.2.7::inst0::INSTR")
@@ -176,7 +176,7 @@ public sealed class LibraryInstrumentCatalogTests : IDisposable
         File.WriteAllBytes(Path.Combine(home.Root, "InstrumentComponents.OpenTap.dll"), [.. originals["InstrumentComponents.OpenTap.dll"], .. new byte[] { 0 }]);
         Assert.Empty(AuthoringInstrumentCatalog.Discover(home));
         _ = bootstrap.Bootstrap(workspace, new() { HomeDirectory = home.Root, Offline = true });
-        Assert.Equal(13, AuthoringInstrumentCatalog.Discover(home).Count);
+        Assert.Equal(14, AuthoringInstrumentCatalog.Discover(home).Count);
         foreach (var pair in originals) Assert.Equal(pair.Value, File.ReadAllBytes(Path.Combine(home.Root, pair.Key)));
     }
 

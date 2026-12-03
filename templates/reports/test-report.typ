@@ -1,4 +1,4 @@
-#import "lib/sample-chart.typ": plotted-series, line-chart, evaluated-results
+#import "lib/sample-chart.typ": plotted-series, line-chart, evaluated-results, instrument-results
 #import "lib/plot/stored-capture.typ": stored-plot
 
 = Test Report
@@ -61,6 +61,7 @@
 ]
 
 #evaluated-results(json("run.json"))
+#instrument-results(json("run.json"))
 
 #if sys.inputs.includePlots == "true" [
   #let run = json("run.json")
