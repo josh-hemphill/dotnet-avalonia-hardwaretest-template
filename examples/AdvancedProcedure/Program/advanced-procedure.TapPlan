@@ -481,6 +481,7 @@
                       <MemberName>Presentation</MemberName>
                     </HardwareTest.Presentation>
                   </OpenTap.Mixins>
+                  <SimulatedSettleMilliseconds>250</SimulatedSettleMilliseconds>
                   <CaseId>config-loopback</CaseId>
                   <Name Metadata="Step Name">Loopback</Name>
                   <ChildTestSteps />
@@ -497,6 +498,7 @@
                       <MemberName>Presentation</MemberName>
                     </HardwareTest.Presentation>
                   </OpenTap.Mixins>
+                  <SimulatedSettleMilliseconds>250</SimulatedSettleMilliseconds>
                   <CaseId>config-terminated</CaseId>
                   <Name Metadata="Step Name">Terminated</Name>
                   <ChildTestSteps />
@@ -513,6 +515,7 @@
                       <MemberName>Presentation</MemberName>
                     </HardwareTest.Presentation>
                   </OpenTap.Mixins>
+                  <SimulatedSettleMilliseconds>250</SimulatedSettleMilliseconds>
                   <CaseId>config-crossed</CaseId>
                   <Name Metadata="Step Name">Crossed</Name>
                   <ChildTestSteps />

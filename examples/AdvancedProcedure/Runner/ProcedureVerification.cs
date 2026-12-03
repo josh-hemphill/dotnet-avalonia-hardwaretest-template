@@ -43,14 +43,16 @@ internal static partial class ProcedureVerification
         Check(!cancelled.Events.Any(mark => mark.Name.StartsWith("fixture.configuration", StringComparison.Ordinal)),
             "A cancelled prompt started a configuration.");
 
-        var interrupted = await RespondAsync(worker, ["Crossed"], cancelAtConfiguration: false, timeout.Token,
-            abortAfterConfigurationStarts: true);
+        var interrupted = await InterruptConfigurationAsync(worker, programPath, timeout.Token);
         Check(interrupted.Result == RunResult.Cancelled && HasFixtureReset(interrupted)
             && interrupted.Events.Any(mark => mark.Name == "fixture.configuration.started" && mark.Label == "Crossed")
             && !interrupted.Events.Any(mark => mark.Name == "fixture.configuration"),
             "Aborting a started configuration did not reset the fixture or recorded a completion.");
-        Console.WriteLine("Cancelled at the prompt and after Crossed started. Both runs reset with no configuration completion.");
+        Console.WriteLine("Cancelled at the prompt and during simulated settling. Both runs reset with no configuration completion.");
 
+        await worker.LoadPlanAsync(programPath, timeout.Token);
+        await worker.ApplyStationAndDutAsync(new StationProfile(new Dictionary<string, string>()),
+            new DutIdentity("EXAMPLE-01", null, null, "demo"), timeout.Token);
         var choices = new[] { "invalid", "Crossed", "Crossed", "Terminated", "Loopback" };
         var liveCapture = new List<MeasurementSampleEvent>();
         var full = await RespondAsync(worker, choices, cancelAtConfiguration: false, timeout.Token, liveCapture: liveCapture);
@@ -290,6 +292,31 @@ internal static partial class ProcedureVerification
             }
         }
         Console.WriteLine($"Run evidence and PDFs in {runDirectory}");
+    }
+
+    private static async Task<OpenTapRunSummary> InterruptConfigurationAsync(
+        OpenTapWorkerClient worker, string sourcePlan, CancellationToken cancellationToken)
+    {
+        var temporary = Directory.CreateTempSubdirectory("hardwaretest-interrupted-configuration-");
+        try
+        {
+            var sourceTables = Path.Combine(Path.GetDirectoryName(sourcePlan)!, "tables", "advanced-procedure");
+            var targetTables = temporary.CreateSubdirectory(Path.Combine("tables", "advanced-procedure")).FullName;
+            foreach (var file in new[] { "station.json", "tests.json" })
+                File.Copy(Path.Combine(sourceTables, file), Path.Combine(targetTables, file));
+            var plan = Path.Combine(temporary.FullName, ProcedurePlan.PlanName);
+            File.Copy(sourcePlan, plan);
+            // Allow the test to observe asynchronous progress and issue a real Worker abort during settling.
+            SetMeasurementSetting(plan, "config-crossed", nameof(HardwareTest.Examples.AdvancedProcedure.ConfigurationMeasurementStep.SimulatedSettleMilliseconds), 10000);
+            await worker.LoadPlanAsync(plan, cancellationToken);
+            await worker.ApplyStationAndDutAsync(new StationProfile(new Dictionary<string, string>()),
+                new DutIdentity("EXAMPLE-01", null, null, "demo"), cancellationToken);
+            return await RespondAsync(worker, ["Crossed"], cancelAtConfiguration: false, cancellationToken, abortAfterConfigurationStarts: true);
+        }
+        finally
+        {
+            temporary.Delete(recursive: true);
+        }
     }
 
     private static async Task<OpenTapRunSummary> RespondAsync(
