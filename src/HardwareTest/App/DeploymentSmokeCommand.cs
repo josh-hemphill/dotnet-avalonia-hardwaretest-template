@@ -1,0 +1,194 @@
+using System.Text.Json;
+using HardwareTest.Core.Logging;
+using HardwareTest.Core.Reporting;
+using HardwareTest.Core.Runs;
+using HardwareTest.Core.Settings;
+using HardwareTest.Deployment;
+using HardwareTest.OpenTap.Host;
+using HardwareTest.OpenTap.Host.Worker;
+using HardwareTest.OpenTap.Plugins.Basic;
+
+namespace HardwareTest;
+
+internal static class DeploymentSmokeCommand
+{
+    public static bool TryRun(string[] args, string app, out int exitCode)
+    {
+        exitCode = 0;
+        if (args.Length == 0 || args[0] is not ("--deployment-smoke" or "--deployment-validate")) return false;
+        try
+        {
+            if (File.Exists(Path.Combine(app, OfflineBenchStartup.InstallationFileName)))
+                throw new InvalidDataException("Use the offline bench check command for an offline-qualified installation.");
+            app = Path.TrimEndingDirectorySeparator(app);
+            if (args is ["--deployment-validate", var plan, .. var plugins])
+            {
+                var seed = Path.Combine(Path.GetDirectoryName(app)!, "seed", "plugins");
+                var settings = new AppSettings { UseMockVisa = true, OpenTapPluginDirectories = [.. plugins.Select(path => RequireInside(seed, path))] };
+                exitCode = PlanContractCli.Run([RequireInside(Path.Combine(app, "Programs"), plan)], Console.Out,
+                    new PlanContractOptions { Settings = settings, Strict = true, TrustConfiguredPluginDirectories = true, EnablePhysicalExecution = false });
+                return true;
+            }
+            if (args is not [_, var requestPath]) throw new ArgumentException("Expected a deployment smoke request path.");
+            using var source = File.OpenRead(requestPath);
+            var request = JsonSerializer.Deserialize(source, StationDeploymentJson.Default.StationSmokeRequest)
+                ?? throw new InvalidDataException("Missing smoke request.");
+            exitCode = RunAsync(app, request).GetAwaiter().GetResult();
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine($"Station smoke test failed. {error.Message}");
+            exitCode = 1;
+        }
+        return true;
+    }
+
+    private static async Task<int> RunAsync(string app, StationSmokeRequest request)
+    {
+        var plan = RequireInside(Path.Combine(app, "Programs"), request.Plan);
+        var installedPlugins = Path.Combine(Path.GetDirectoryName(app)!, "data", "plugins");
+        var evidence = Path.GetFullPath(request.EvidenceDirectory);
+        var relative = Path.GetRelativePath(app, evidence);
+        if (!Path.IsPathRooted(relative) && relative != ".." && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+            throw new InvalidDataException("Use a fresh evidence folder outside the application.");
+        if (Directory.Exists(evidence) || File.Exists(evidence)) throw new IOException("Choose a new smoke evidence directory.");
+        if (request.Smoke.TimeoutSeconds is < 1 or > 1800) throw new InvalidDataException("Invalid smoke timeout.");
+        _ = Directory.CreateDirectory(evidence);
+        using var owner = File.Open(Path.Combine(evidence, ".smoke"), FileMode.CreateNew, FileAccess.Write);
+        var plugins = CopySmokePlugins(request.PluginDirectories, installedPlugins, evidence);
+        var settings = new AppSettings
+        {
+            DataDirectory = evidence,
+            UseMockVisa = true,
+            UseMockOperatorCredential = true,
+            OpenTapPluginDirectories = plugins,
+            ExportOpenTapResults = true,
+            CrashEnabled = false
+        };
+        using var logging = LoggingBootstrap.Initialize(settings, Path.Combine(evidence, "logs"));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(request.Smoke.TimeoutSeconds));
+        var workerPath = Path.Combine(app, OperatingSystem.IsWindows() ? "HardwareTest.OpenTap.Worker.exe" : "HardwareTest.OpenTap.Worker");
+        using var worker = new OpenTapWorkerClient(settings, executablePath: workerPath);
+        var token = timeout.Token;
+        await worker.LoadPlanAsync(plan, token).ConfigureAwait(false);
+        await worker.ApplyStationAndDutAsync(new StationProfile(request.Smoke.Slots), new DutIdentity(request.Smoke.DutSerial), token).ConfigureAwait(false);
+        var run = await RespondAsync(worker, request.Smoke, token).ConfigureAwait(false);
+        var receipt = await SaveAsync(plan, run, settings, request.Smoke, token).ConfigureAwait(false);
+        Console.WriteLine($"Smoke run {receipt.RunId}: {receipt.Result}. {run.ErrorMessage}");
+        return run.Result == RunResult.Passed ? 0 : 1;
+    }
+
+    private static List<string> CopySmokePlugins(string[] directories, string installed, string evidence)
+    {
+        var roots = new List<string>();
+        var copied = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var candidate in directories)
+        {
+            var directory = RequireInside(installed, candidate);
+            var root = Path.Combine(evidence, "plugins");
+            roots.Add(Path.Combine(root, Path.GetRelativePath(installed, directory)));
+            foreach (var source in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories))
+            {
+                var file = RequireInside(installed, source);
+                if (!copied.Add(file)) continue;
+                var destination = Path.Combine(root, Path.GetRelativePath(installed, file));
+                _ = Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                File.Copy(file, destination);
+            }
+        }
+        return roots;
+    }
+
+    private static string RequireInside(string root, string path)
+    {
+        var full = Path.GetFullPath(path);
+        var relative = Path.GetRelativePath(root, full);
+        if (Path.IsPathRooted(relative) || relative == ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+            throw new InvalidDataException($"Smoke inputs must be part of the staged application: {path}");
+        var parent = Path.GetDirectoryName(root);
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        for (var check = full; check is not null && !check.Equals(parent, comparison); check = Path.GetDirectoryName(check))
+        {
+            if (File.GetAttributes(check).HasFlag(FileAttributes.ReparsePoint)) throw new InvalidDataException($"Smoke inputs cannot be links: {path}");
+        }
+        return full;
+    }
+
+    private static async Task<OpenTapRunSummary> RespondAsync(OpenTapWorkerClient worker, StationSmoke smoke, CancellationToken token)
+    {
+        var run = worker.RunAsync(cancellationToken: token);
+        var answered = new HashSet<string>(StringComparer.Ordinal);
+        var next = 0;
+        while (!run.IsCompleted)
+        {
+            if (worker.PendingInteraction is { } request && answered.Add(request.Id))
+            {
+                if (request.Fields.Count == 0 && smoke.ConfirmPrompts)
+                {
+                    worker.Resume(OperatorInteractionResponse.Continue(request.Id));
+                }
+                else
+                {
+                    if (next >= smoke.Responses.Length || !Matches(request, smoke.Responses[next]))
+                    {
+                        worker.Resume(OperatorInteractionResponse.Cancel(request.Id));
+                        _ = await run.ConfigureAwait(false);
+                        throw new InvalidDataException($"Unexpected operator prompt from {request.ProducerStepName}: {request.Message}");
+                    }
+                    worker.Resume(OperatorInteractionResponse.Continue(request.Id, smoke.Responses[next++].Values));
+                }
+            }
+            _ = await Task.WhenAny(run, Task.Delay(15, token)).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+        }
+        var result = await run.ConfigureAwait(false);
+        if (result.Result == RunResult.Passed && next != smoke.Responses.Length)
+            throw new InvalidDataException("The run passed before all configured prompt responses were used.");
+        return result;
+    }
+
+    private static bool Matches(OperatorInteractionRequest request, StationPromptResponse response)
+        => (response.StepId is null || response.StepId == request.ProducerStepId)
+            && response.Values.Keys.All(key => request.Fields.Any(field => field.Id == key))
+            && request.Fields.All(field => !field.Required || response.Values.ContainsKey(field.Id) || field.DefaultValue is not null);
+
+    private static async Task<StationSmokeReceipt> SaveAsync(string plan, OpenTapRunSummary run, AppSettings settings,
+        StationSmoke smoke, CancellationToken token)
+    {
+        var store = new FileRunStore(Path.Combine(settings.DataDirectory, "runs"));
+        var record = new TestRunRecord
+        {
+            RunId = run.RunId,
+            PlanId = Path.GetFileNameWithoutExtension(plan),
+            PlanName = run.PlanName,
+            DutSerial = run.DutSerial,
+            OperatorName = "Deployment smoke test",
+            StartedAt = run.StartedAt,
+            CompletedAt = run.CompletedAt,
+            Result = run.Result,
+            ErrorMessage = run.ErrorMessage,
+            Steps = run.Steps,
+            Events = run.Events,
+            Samples = run.Samples
+        };
+        await store.SaveAsync(record, token).ConfigureAwait(false);
+        if (record.Result == RunResult.Passed)
+        {
+            foreach (var table in smoke.RequireTables)
+            {
+                if (table != Path.GetFileName(table) || !Directory.EnumerateFiles(store.GetRunDirectory(run.RunId), "*.csv", SearchOption.AllDirectories)
+                    .Any(file => Path.GetFileName(file) == table))
+                {
+                    throw new InvalidDataException($"Missing smoke evidence table: {table}");
+                }
+            }
+        }
+        using var reports = new TypstReportService(store, settings);
+        var artifacts = smoke.Reports.Length == 0 ? [] : await reports.GenerateReportsAsync(record, smoke.Reports, cancellationToken: token).ConfigureAwait(false);
+        var receipt = new StationSmokeReceipt(record.RunId, record.Result.ToString(), record.Samples.Count,
+            record.Samples.Count(sample => sample.RowVerdict is not null), [.. artifacts.Select(artifact => Path.GetRelativePath(settings.DataDirectory, artifact.PdfPath))]);
+        using var output = File.Open(Path.Combine(settings.DataDirectory, "smoke-receipt.json"), FileMode.CreateNew, FileAccess.Write);
+        await JsonSerializer.SerializeAsync(output, receipt, StationDeploymentJson.Default.StationSmokeReceipt, token).ConfigureAwait(false);
+        return receipt;
+    }
+}

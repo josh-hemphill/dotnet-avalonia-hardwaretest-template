@@ -5,7 +5,7 @@ namespace HardwareTest.OpenTap.Host;
 
 internal sealed partial class ProgressResultListener
 {
-    private sealed record Execution(Guid Producer, string Path, string? Loop, int? Iteration, Guid? LoopRunId);
+    private sealed record Execution(TestStepRun StepRun, Guid Producer, string Path, string? Loop, int? Iteration, Guid? LoopRunId);
     private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, Execution> _executions = new();
     private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, string> _completedVerdicts = new();
 
@@ -20,7 +20,7 @@ internal sealed partial class ProgressResultListener
     private void RememberExecution(TestStepRun run)
     {
         var loop = _loops.Count > 0 ? _loops.Peek() : null;
-        _executions[run.Id] = new(run.TestStepId, _resolvePath(run.TestStepId.ToString(), run.TestStepName) ?? string.Empty,
+        _executions[run.Id] = new(run, run.TestStepId, _resolvePath(run.TestStepId.ToString(), run.TestStepName) ?? string.Empty,
             loop is null ? null : _resolvePath(loop.StepId.ToString(), null), loop?.Index > 0 ? loop.Index : null, loop?.RunId);
     }
 

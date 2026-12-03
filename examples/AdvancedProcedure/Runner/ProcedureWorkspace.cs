@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Text.Json;
 using System.Xml.Linq;
+using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Plugins.Basic;
 using OpenTap;
 
@@ -51,6 +52,7 @@ internal static class ProcedureWorkspace
             new { package = "OpenTAP", version = Version(typeof(TestPlan)) },
             new { package = "HardwareTest Basic", version = Version(typeof(MockDmmInstrument)) },
             new { package = "HardwareTest Mixins", version = Version(typeof(OpenTap.Plugins.Mixins.PresentationMixinBuilder)) },
+            new { package = PublishedInstrumentComponents.PackageName, version = PublishedInstrumentComponents.Version },
             new { package = packName, version }
         };
         var fileName = $"{packName.Replace(' ', '.')}.{version}.TapPackage";
@@ -79,7 +81,7 @@ internal static class ProcedureWorkspace
         XNamespace xml = "http://opentap.io/schemas/package";
         var metadata = new XDocument(new XElement(xml + "Package", new XAttribute("Name", packName),
             new XAttribute("Version", version), new XAttribute("Architecture", "AnyCPU"), new XAttribute("OS", CurrentOperatingSystem()),
-            new XElement(xml + "Dependencies", dependencies.Take(3).Select(dep => new XElement(xml + "PackageDependency",
+            new XElement(xml + "Dependencies", dependencies.Take(dependencies.Length - 1).Select(dep => new XElement(xml + "PackageDependency",
                 new XAttribute("Package", dep.package), new XAttribute("Version", dep.version)))),
             new XElement(xml + "Files", payload.Select(file => new XElement(xml + "File", new XAttribute("Path", file.Entry))))));
         using var archive = ZipFile.Open(Path.Combine(workspace, fileName), ZipArchiveMode.Create);

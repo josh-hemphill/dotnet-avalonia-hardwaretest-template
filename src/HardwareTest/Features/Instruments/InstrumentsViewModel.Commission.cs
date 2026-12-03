@@ -200,7 +200,7 @@ public partial class InstrumentsViewModel
         CommissionTitle = report.CanRun ? "4 · Save & ready" : "4 · Save overrides";
         CommissionHint = report.CanRun
             ? VisibleSlots.Any(slot => slot.SupportsIdentityQuery == false)
-                ? "Identity query is not advertised for some devices. Verify model/asset labels using the device procedure; save overrides, then Go to Run."
+                ? "Identity query is unavailable over the station connection for some devices. Verify their model and asset labels using the device procedure, then save overrides."
                 : "Slots are ready. Save overrides if you changed any, then Go to Run."
             : report.OperatorSummary;
         ShowCommissionStrip = true;

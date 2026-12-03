@@ -17,9 +17,11 @@ import {
   repoRoot,
 } from "./lib/paths.ts";
 import { defaultRid, isNativeRid } from "./lib/rid.ts";
+import { publishApplications } from "./lib/publish.ts";
 import { run, runCapture } from "./lib/run.ts";
 import { verifyStandaloneVisaArtifacts } from "./lib/standalone_visa.ts";
 import {
+  archiveName as instrumentArchiveName,
   consumerOutputs,
   verifyPublishedRelease,
   verifyReleaseProvisioning,
@@ -361,55 +363,7 @@ async function audit(opts: Options): Promise<void> {
 }
 
 async function publish(opts: Options): Promise<void> {
-  const out = publishDir(opts.rid, opts.root);
-  await fs.mkdir(out, { recursive: true });
-  await run([
-    "dotnet",
-    "publish",
-    "src/HardwareTest",
-    "-c",
-    opts.configuration,
-    "-r",
-    opts.rid,
-    "--self-contained",
-    "-p:PublishAot=false",
-    "-o",
-    out,
-  ], { cwd: opts.root });
-  const authoringOut = `${out}/authoring`;
-  await run([
-    "dotnet",
-    "publish",
-    "src/HardwareTest.Authoring",
-    "-c",
-    opts.configuration,
-    "-r",
-    opts.rid,
-    "--self-contained",
-    "-p:PublishAot=false",
-    "-o",
-    authoringOut,
-  ], { cwd: opts.root });
-  const projects = {
-    host: "src/HardwareTest.OpenTap.Host",
-    worker: "src/HardwareTest.OpenTap.Worker",
-    validate: "src/HardwareTest.PlanValidate",
-  };
-  for (const output of consumerOutputs(opts).slice(2)) {
-    await run([
-      "dotnet",
-      "publish",
-      projects[output.name as keyof typeof projects],
-      "-c",
-      opts.configuration,
-      "-r",
-      opts.rid,
-      "--self-contained",
-      "false",
-      "-o",
-      output.path,
-    ], { cwd: opts.root });
-  }
+  await publishApplications(opts.root, opts.rid, opts.configuration, publishDir(opts.rid, opts.root));
   await verifyPublishedRelease(opts);
 }
 
@@ -507,7 +461,7 @@ async function verify(opts: Options): Promise<void> {
   try {
     for (const output of consumerOutputs(opts)) {
       await fs.stat(
-        `${output.path}/PublishedArtifacts/InstrumentComponents.OpenTap.0.3.0-alpha.1.TapPackage`,
+        `${output.path}/PublishedArtifacts/${instrumentArchiveName}`,
       );
     }
     await fs.stat(exe);

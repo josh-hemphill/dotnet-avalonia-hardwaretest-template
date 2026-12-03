@@ -26,7 +26,7 @@ internal static class ExecutionInstrumentLibrary
             for (var i = 0; i < assemblies.Length; i++)
             {
                 if (!OwnedInstrumentLibrary.Fingerprint(assemblies[i]).SequenceEqual(SHA256.HashData(bundled[Array.IndexOf(Files, assemblies[i].GetName().Name + ".dll")])))
-                    throw new InvalidOperationException("An execution library loaded without a selected home must match the bundled 0.3.0-alpha.1 payload. Configure a trusted installed home to use a custom library.");
+                    throw new InvalidOperationException("An execution library loaded without a selected home must match the bundled 0.4.0-alpha.1 payload. Configure a trusted installed home to use a custom library.");
             }
 
             return loadedDirectory;
@@ -83,12 +83,12 @@ internal static class ExecutionInstrumentLibrary
                 if (metadata.GetString(identity.Name) != Path.GetFileNameWithoutExtension(Files[i])
                     || identity.Version != new Version(PublishedInstrumentComponents.AssemblyVersion))
                 {
-                    throw new InvalidOperationException("Instrument Components execution requires current 0.3.0-alpha.1 library assemblies.");
+                    throw new InvalidOperationException("Instrument Components execution requires current 0.4.0-alpha.1 library assemblies.");
                 }
             }
             catch (BadImageFormatException error)
             {
-                throw new InvalidOperationException("Instrument Components execution requires current 0.3.0-alpha.1 library assemblies; malformed payload: " + Files[i], error);
+                throw new InvalidOperationException("Instrument Components execution requires current 0.4.0-alpha.1 library assemblies; malformed payload: " + Files[i], error);
             }
         }
     }
@@ -135,7 +135,7 @@ internal static class ExecutionInstrumentLibrary
             || open.ReturnType.Assembly.GetName().Name != "InstrumentComponents.Runtime"
             || open.ReturnType.Assembly.GetName().Version != new Version(PublishedInstrumentComponents.AssemblyVersion))
         {
-            throw new InvalidOperationException("The selected Instrument Components library does not support the current 0.3.0-alpha.1 broker-managed execution contract.");
+            throw new InvalidOperationException("The selected Instrument Components library does not support the current 0.4.0-alpha.1 broker-managed execution contract.");
         }
 
         return open.ReturnType.Assembly;
@@ -146,7 +146,7 @@ internal static class ExecutionInstrumentLibrary
         using var stream = PublishedInstrumentComponents.OpenArchive();
         using var buffer = new MemoryStream();
         stream.CopyTo(buffer);
-        if (!Convert.ToHexString(SHA256.HashData(buffer.ToArray())).Equals(PublishedInstrumentComponents.Sha256, StringComparison.OrdinalIgnoreCase))
+        if (!Convert.ToHexString(SHA256.HashData(buffer.ToArray())).Equals(PublishedInstrumentComponents.BundledSha256, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("The bundled Instrument Components release hash does not match.");
         buffer.Position = 0;
         using var zip = new ZipArchive(buffer, ZipArchiveMode.Read);

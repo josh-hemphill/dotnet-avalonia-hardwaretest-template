@@ -56,7 +56,7 @@ public partial class LivePresentationViewModel
             sample.CaptureCoordinate, sample.CaptureCoordinateUnit);
         var key = new LiveSeriesKey(stepPath ?? string.Empty, sample.EffectiveMetricKey, capture,
             capture ? sample.StepRunId : null, capture ? sample.Unit : null, capture ? sample.CaptureCoordinateBasis : null,
-            capture ? sample.CaptureId : null, capture ? sample.CaptureCoordinateUnit : null);
+            capture ? sample.CaptureId : null, capture ? sample.CaptureCoordinateUnit : null, TimestampIsHostReceipt: sample.TimestampIsHostReceipt);
         if (capture && string.IsNullOrWhiteSpace(key.CaptureId))
         {
             _ = _captureSequences.TryGetValue(key, out var sequence);
@@ -74,8 +74,10 @@ public partial class LivePresentationViewModel
         }
 
         var buffer = GetOrCreateSeries(key);
+        (double Start, double End, double? Maximum)? interval = sample.CaptureIntervalStart is { } start && sample.CaptureCoordinateEnd is { } end
+            ? (start, end, sample.CaptureMaximum) : null;
         buffer.Append(sample.Value, sample.Timestamp, sample.LimitLow, sample.LimitHigh, sample.Unit,
-            sample.ElapsedMs, sample.SampleIndex, sample.CaptureCoordinate);
+            sample.ElapsedMs, sample.SampleIndex, sample.CaptureCoordinate, interval);
         return true;
     }
 

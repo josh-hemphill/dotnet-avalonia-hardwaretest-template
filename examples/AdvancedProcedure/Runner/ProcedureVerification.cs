@@ -23,7 +23,7 @@ internal static partial class ProcedureVerification
             CrashEnabled = false,
         };
         using var worker = new OpenTapWorkerClient(settings, executablePath: workerPath);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
         await worker.LoadPlanAsync(programPath, timeout.Token);
 
         Check(worker.InstrumentSlots.Count == 2 && worker.InstrumentSlots.Count(slot => slot.ResourceName == "MOCK::SERIAL") == 1,
@@ -43,14 +43,16 @@ internal static partial class ProcedureVerification
         Check(!cancelled.Events.Any(mark => mark.Name.StartsWith("fixture.configuration", StringComparison.Ordinal)),
             "A cancelled prompt started a configuration.");
 
-        var interrupted = await RespondAsync(worker, ["Crossed"], cancelAtConfiguration: false, timeout.Token,
-            abortAfterConfigurationStarts: true);
+        var interrupted = await InterruptConfigurationAsync(worker, programPath, timeout.Token);
         Check(interrupted.Result == RunResult.Cancelled && HasFixtureReset(interrupted)
             && interrupted.Events.Any(mark => mark.Name == "fixture.configuration.started" && mark.Label == "Crossed")
             && !interrupted.Events.Any(mark => mark.Name == "fixture.configuration"),
             "Aborting a started configuration did not reset the fixture or recorded a completion.");
-        Console.WriteLine("Cancelled at the prompt and after Crossed started. Both runs reset with no configuration completion.");
+        Console.WriteLine("Cancelled at the prompt and during simulated settling. Both runs reset with no configuration completion.");
 
+        await worker.LoadPlanAsync(programPath, timeout.Token);
+        await worker.ApplyStationAndDutAsync(new StationProfile(new Dictionary<string, string>()),
+            new DutIdentity("EXAMPLE-01", null, null, "demo"), timeout.Token);
         var choices = new[] { "invalid", "Crossed", "Crossed", "Terminated", "Loopback" };
         var liveCapture = new List<MeasurementSampleEvent>();
         var full = await RespondAsync(worker, choices, cancelAtConfiguration: false, timeout.Token, liveCapture: liveCapture);
@@ -85,6 +87,7 @@ internal static partial class ProcedureVerification
         Check(captured.GroupBy(sample => sample.MetricKey).All(trace =>
             trace.OrderBy(sample => sample.SampleIndex).First().Timestamp < trace.OrderBy(sample => sample.SampleIndex).Last().Timestamp),
             "Capture timestamps were collapsed at ingestion.");
+        VerifyInstrumentResults(full, liveCapture);
         Check(VerifyLadder(full), "The baseline ladder should meet all per-point limits.");
         Check(captured.Single(sample => sample.MetricKey == "diff-response.capture.step-1.tracking" && sample.SampleIndex == 0)
             .CaptureCoordinateBasis == "Settling start"
@@ -99,7 +102,7 @@ internal static partial class ProcedureVerification
         if (rows.Any(row => row.MetricKey == "pulse-decoder.decodedWord"))
             await VerifyMeasurementEvidenceAsync(worker, programPath, full, settings, timeout.Token);
         await SaveReportsAsync(full, settings, timeout.Token);
-        Console.WriteLine($"Worker verified {rows.Length} evaluated rows and {full.Samples.Count - rows.Length} captured samples.");
+        Console.WriteLine($"Worker verified {full.Samples.Count} result rows, including {rows.Length} evaluated rows and {full.Samples.Count(sample => sample.IsCapture)} capture rows.");
     }
 
     public static async Task<int> SimulateAsync(string appDirectory, string dataDirectory, string[] responses)
@@ -268,14 +271,52 @@ internal static partial class ProcedureVerification
               && saved.Samples.Zip(record.Samples).All(pair => pair.First.Timestamp == pair.Second.Timestamp
                   && pair.First.RowVerdict == pair.Second.RowVerdict), "run.json changed row timestamps or verdicts.");
         var runDirectory = store.GetRunDirectory(record.RunId);
-        foreach (var table in new[] { "Capture.csv", "Evaluated.csv" })
+        var instrumentTables = record.Samples.Select(sample => sample.InstrumentResult?.Table).OfType<string>().Distinct()
+            .Select(table => table + ".csv").ToList();
+        if (instrumentTables.Count > 0) instrumentTables.Add("InstrumentComponents.Publications.csv");
+        foreach (var table in new[] { "Capture.csv", "Evaluated.csv" }.Concat(instrumentTables))
             Check(Directory.EnumerateFiles(runDirectory, table, SearchOption.AllDirectories).Any(), $"Missing {table}.");
 
         using var reports = new TypstReportService(store, settings);
         var artifacts = await reports.GenerateReportsAsync(record, [ReportKinds.Status, ReportKinds.Certification],
             history: null, cancellationToken);
         Check(artifacts.Count == 2 && artifacts.All(report => new FileInfo(report.PdfPath).Length > 0), "Report generation failed.");
+        if (instrumentTables.Count > 0)
+        {
+            foreach (var artifact in artifacts)
+            {
+                using var pdf = MiPdf.PdfDocument.Open(artifact.PdfPath);
+                var text = MiPdf.Text.PdfTextExtractor.ExtractText(pdf);
+                Check(new[] { "Simulation evidence", "2500 samples", "1250 intervals", "1001 bins", "Acquisition time (µs)", "Frequency (kHz)", "Received" }
+                    .All(label => text.Contains(label, StringComparison.Ordinal)), $"The {artifact.Kind} PDF omitted typed plots or their evidence.");
+            }
+        }
         Console.WriteLine($"Run evidence and PDFs in {runDirectory}");
+    }
+
+    private static async Task<OpenTapRunSummary> InterruptConfigurationAsync(
+        OpenTapWorkerClient worker, string sourcePlan, CancellationToken cancellationToken)
+    {
+        var temporary = Directory.CreateTempSubdirectory("hardwaretest-interrupted-configuration-");
+        try
+        {
+            var sourceTables = Path.Combine(Path.GetDirectoryName(sourcePlan)!, "tables", "advanced-procedure");
+            var targetTables = temporary.CreateSubdirectory(Path.Combine("tables", "advanced-procedure")).FullName;
+            foreach (var file in new[] { "station.json", "tests.json" })
+                File.Copy(Path.Combine(sourceTables, file), Path.Combine(targetTables, file));
+            var plan = Path.Combine(temporary.FullName, ProcedurePlan.PlanName);
+            File.Copy(sourcePlan, plan);
+            // Allow the test to observe asynchronous progress and issue a real Worker abort during settling.
+            SetMeasurementSetting(plan, "config-crossed", nameof(HardwareTest.Examples.AdvancedProcedure.ConfigurationMeasurementStep.SimulatedSettleMilliseconds), 10000);
+            await worker.LoadPlanAsync(plan, cancellationToken);
+            await worker.ApplyStationAndDutAsync(new StationProfile(new Dictionary<string, string>()),
+                new DutIdentity("EXAMPLE-01", null, null, "demo"), cancellationToken);
+            return await RespondAsync(worker, ["Crossed"], cancelAtConfiguration: false, cancellationToken, abortAfterConfigurationStarts: true);
+        }
+        finally
+        {
+            temporary.Delete(recursive: true);
+        }
     }
 
     private static async Task<OpenTapRunSummary> RespondAsync(
@@ -284,18 +325,21 @@ internal static partial class ProcedureVerification
     {
         using var inputs = choices.GetEnumerator();
         var requests = new HashSet<string>(StringComparer.Ordinal);
-        var configured = 0;
+        var abortRequested = 0;
         var run = worker.RunAsync(new CallbackProgress(progress =>
         {
-            if (abortAfterConfigurationStarts && progress.Event?.Name == "fixture.configuration.started")
-                _ = Interlocked.Exchange(ref configured, 1);
+            if (abortAfterConfigurationStarts && progress.Event?.Name == "fixture.configuration.started"
+                && Interlocked.Exchange(ref abortRequested, 1) == 0)
+            {
+                worker.Abort();
+            }
             if (progress.CaptureSamples is { } captured)
                 liveCapture?.AddRange(captured);
         }), cancellationToken);
         while (!run.IsCompleted)
         {
-            if (Interlocked.Exchange(ref configured, 0) == 1)
-                worker.Abort();
+            if (Volatile.Read(ref abortRequested) != 0)
+                return await run;
 
             if (worker.PendingInteraction is { } request && requests.Add(request.Id))
             {

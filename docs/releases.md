@@ -4,6 +4,12 @@ Download the platform archive and test-set starter from [GitHub Releases](https:
 
 The starter ZIP contains a sample Authoring workspace, the exact release and archive hashes, and a GitHub Actions job that validates and packs the workspace against that release. Extract the starter into a new test-set repository. Follow its README for the mock run and production handoff. Packaging uses the .NET SDK pinned in the starter. For table-backed procedures, use the full program TapPackage or qualified staging that preserves the assets relative to their plan.
 
+Platform archives also include the self-contained `HardwareTest.Deploy` CLI in `tooling/deploy/`. Use the starter's station recipe to assemble an installed test set from the pinned release, run a simulated acceptance check, and pass the same payload to installer or image builders. C# runners can use the `HardwareTest.Deployment` NuGet package from the same release. [SDK and recipe](../src/HardwareTest.Deployment/README.md) · [Starter workflow](../starters/test-set/README.md)
+
+## Build your own platform archive
+
+For builders who need to review source and control dependency retrieval, build a compatible native kit from a pinned local checkout and use the same deployment recipe. The build accepts only the supplied NuGet configuration and a local instrument package. [Source build and station deployment](source-deployment.md)
+
 ## Maintainer release workflow
 
 1. Run **HardwareTest release** on the default branch with a new tag that matches the binary version prefix. For example, use `v0.1.0-preview.2`, or use the matching stable version without a suffix. Supported preview suffixes are `-alpha.N`, `-beta.N`, `-rc.N`, and `-preview.N`.

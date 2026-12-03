@@ -144,7 +144,11 @@ public partial class ResultsViewModel
                 details.Add($"Bench configuration {context.ConfigurationSha256}");
             var first = PlotCursorReadout.FormatTimestamp(tile.Timestamps.FirstOrDefault(stamp => stamp != default));
             var last = PlotCursorReadout.FormatTimestamp(tile.Timestamps.LastOrDefault(stamp => stamp != default));
-            if (first.Length > 0) details.Add(first == last ? $"Recorded {first}" : $"Recorded {first} to {last}");
+            if (first.Length > 0)
+            {
+                var labelStart = tile.TimestampIsHostReceipt ? "Received" : "Recorded";
+                details.Add(first == last ? $"{labelStart} {first}" : $"{labelStart} {first} to {last}");
+            }
             var tableEvidence = sourceRun.Events.FirstOrDefault(evt => evt.Name == "tables" && !string.IsNullOrWhiteSpace(evt.Label));
             if (tableEvidence is not null) details.Add(tableEvidence.Label!);
             return new(label, string.Join(" · ", details), Points(tile, i => tile.Ys[i]));

@@ -8,7 +8,7 @@ namespace HardwareTest.Features.RunTest;
 /// Identifies one live timeseries by step path and metric key.
 public readonly record struct LiveSeriesKey(string StepPath, string MetricKey, bool IsCapture = false, Guid? CaptureRunId = null,
     string? TraceUnit = null, string? CoordinateBasis = null, string? CaptureId = null, string? CoordinateUnit = null,
-    int Segment = 0)
+    int Segment = 0, bool TimestampIsHostReceipt = false)
 {
     public string DisplayName
     {
@@ -35,6 +35,7 @@ public sealed class LiveSeriesBuffer(LiveSeriesKey key)
     private readonly double[] _elapsed = new double[Capacity];
     private readonly double[] _sampleIndices = new double[Capacity];
     private readonly double[] _coordinates = new double[Capacity];
+    private readonly (double Start, double End, double? Maximum)?[] _intervals = new (double, double, double?)?[Capacity];
     private readonly DateTimeOffset[] _timestamps = new DateTimeOffset[Capacity];
     private readonly double[] _lower = new double[Capacity];
     private readonly double[] _upper = new double[Capacity];
@@ -43,6 +44,7 @@ public sealed class LiveSeriesBuffer(LiveSeriesKey key)
     private bool _hasCaptureTime = true;
     private bool _hasCaptureIndices = true;
     private bool _hasCoordinates;
+    private bool _hasIntervals;
 
     public LiveSeriesKey Key { get; } = key;
     public string? Unit { get; private set; }
@@ -69,7 +71,8 @@ public sealed class LiveSeriesBuffer(LiveSeriesKey key)
         string? unit,
         double? elapsedMs = null,
         int? sampleIndex = null,
-        double? coordinate = null)
+        double? coordinate = null,
+        (double Start, double End, double? Maximum)? interval = null)
     {
         _t0 ??= timestamp;
         elapsedMs = CaptureTrace.Finite(elapsedMs);
@@ -81,6 +84,8 @@ public sealed class LiveSeriesBuffer(LiveSeriesKey key)
         _elapsed[_write] = elapsed;
         _sampleIndices[_write] = sampleIndex ?? double.NaN;
         _coordinates[_write] = coordinate ?? double.NaN;
+        _intervals[_write] = interval;
+        _hasIntervals |= interval.HasValue;
         _timestamps[_write] = timestamp;
         _lower[_write] = limitLow ?? double.NaN;
         _upper[_write] = limitHigh ?? double.NaN;
@@ -120,12 +125,13 @@ public sealed class LiveSeriesBuffer(LiveSeriesKey key)
         if (axis.IsElapsed && includeOrdinal is { } ordinal && ordinal >= firstOrdinal && ordinal < SamplesReceived)
             minElapsed = Math.Min(minElapsed, _elapsed[(start + (int)(ordinal - firstOrdinal)) % Capacity]);
 
-        var xs = new double[Count];
-        var ys = new double[Count];
-        var ordinals = new long[Count];
-        var timestamps = new DateTimeOffset[Count];
-        var lower = Key.IsCapture ? new double[Count] : [];
-        var upper = Key.IsCapture ? new double[Count] : [];
+        var size = _hasIntervals ? Count * 6 : Count;
+        var xs = new double[size];
+        var ys = new double[size];
+        var ordinals = new long[size];
+        var timestamps = new DateTimeOffset[size];
+        var lower = Key.IsCapture ? new double[size] : [];
+        var upper = Key.IsCapture ? new double[size] : [];
         var n = 0;
         var hasLimits = false;
         for (var i = 0; i < Count; i++)
@@ -136,20 +142,34 @@ public sealed class LiveSeriesBuffer(LiveSeriesKey key)
                 continue;
             }
 
-            ordinals[n] = firstOrdinal + i;
-            timestamps[n] = _timestamps[idx];
-            xs[n] = axis.Kind switch
+            if (_intervals[idx] is { } interval)
             {
-                PlotAxisKind.Elapsed => _elapsed[idx],
-                PlotAxisKind.Index => _sampleIndices[idx],
-                PlotAxisKind.Numeric => _coordinates[idx],
-                _ => ordinals[n] + 1,
-            };
-            ys[n] = _values[idx];
+                foreach (var (x, y) in CaptureTrace.Interval(interval.Start, interval.End, _values[idx], interval.Maximum))
+                    AddPoint(x, y, idx, firstOrdinal + i);
+            }
+            else
+            {
+                var x = axis.Kind switch
+                {
+                    PlotAxisKind.Elapsed => _elapsed[idx],
+                    PlotAxisKind.Index => _sampleIndices[idx],
+                    PlotAxisKind.Numeric => _coordinates[idx],
+                    _ => firstOrdinal + i + 1,
+                };
+                AddPoint(x, _values[idx], idx, firstOrdinal + i);
+            }
+        }
+
+        void AddPoint(double x, double y, int index, long ordinal)
+        {
+            ordinals[n] = ordinal;
+            timestamps[n] = _timestamps[index];
+            xs[n] = x;
+            ys[n] = y;
             if (Key.IsCapture)
             {
-                lower[n] = _lower[idx];
-                upper[n] = _upper[idx];
+                lower[n] = _lower[index];
+                upper[n] = _upper[index];
                 hasLimits |= double.IsFinite(lower[n]) || double.IsFinite(upper[n]);
             }
             n++;

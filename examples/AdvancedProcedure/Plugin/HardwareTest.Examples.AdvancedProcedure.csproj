@@ -7,7 +7,9 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="OpenTAP" />
+    <PackageReference Include="InstrumentComponents.OpenTap" ExcludeAssets="runtime" PrivateAssets="all" />
     <PackageReference Include="System.IO.Ports" />
     <ProjectReference Include="../../../src/HardwareTest.OpenTap.Plugins.Basic/HardwareTest.OpenTap.Plugins.Basic.csproj" />
+    <ProjectReference Include="../../../src/HardwareTest.OpenTap.Plugins.Instruments/HardwareTest.OpenTap.Plugins.Instruments.csproj" />
   </ItemGroup>
 </Project>

@@ -253,6 +253,18 @@ public sealed class StoredSample
     /// Optional physical X coordinate and its unit, such as frequency in Hz.
     public double? CaptureCoordinate { get; set; }
     public string? CaptureCoordinateUnit { get; set; }
+    public double? CaptureIntervalStart { get; set; }
+    public double? CaptureCoordinateEnd { get; set; }
+    public double? CaptureMaximum { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool TimestampIsHostReceipt { get; set; }
+    public string? InstrumentStatus { get; set; }
+    public string? InstrumentUnit { get; set; }
+    public double? InstrumentReportedValue { get; set; }
+    public uint? InstrumentCount { get; set; }
+    public bool? InstrumentBoolean { get; set; }
+    /// Publication metadata appears on its first row. CaptureId joins the remaining rows.
+    public InstrumentResultProvenance? InstrumentResult { get; set; }
     /// Producer verdict for an Evaluated row. Null for raw capture or legacy measurements.
     public string? RowVerdict { get; set; }
     public string? MetricDisplayName { get; set; }
@@ -285,19 +297,25 @@ public sealed class StoredSample
     public string EffectiveMetricKey
         => string.IsNullOrWhiteSpace(MetricKey) ? Channel : MetricKey;
 
+    public string? FormatInstrumentValue()
+        => InstrumentStatus == "Overload" ? "—"
+            : InstrumentCount?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? InstrumentBoolean?.ToString();
+
     /// Operator-facing line for Results / detail (MetricKey, role, value, unit).
     public string ToDisplayLine()
     {
         var key = EffectiveMetricKey;
         var role = string.IsNullOrWhiteSpace(DisplayRole) ? null : DisplayRole;
         var unit = string.IsNullOrWhiteSpace(Unit) ? null : Unit;
-        var value = Value.ToString("G6", System.Globalization.CultureInfo.InvariantCulture);
+        var culture = System.Globalization.CultureInfo.InvariantCulture;
+        var value = FormatInstrumentValue() ?? Value.ToString("G6", culture);
         var core = role is null ? $"{key}: {value}" : $"{key} [{role}] {value}";
         if (unit is not null)
         {
             core += $" {unit}";
         }
 
+        if (InstrumentStatus is { } status && status != "Valid") core += $" ({status})";
         return RowVerdict is null ? $"{core} @ {Timestamp:u}" : $"{core} {RowVerdict} @ {Timestamp:O}";
     }
 
@@ -308,6 +326,8 @@ public sealed class StoredSample
         Value = sample.Value,
     };
 }
+
+public sealed record InstrumentResultProvenance(string Table, string PublicationId, Dictionary<string, string> Parameters);
 
 /// Well-known StoredSample.ResultSource values.
 public static class SampleResultSources

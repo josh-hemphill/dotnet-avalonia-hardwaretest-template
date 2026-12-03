@@ -77,8 +77,8 @@ public partial class ResultsViewModel
     {
         public string Name => string.IsNullOrWhiteSpace(sample.MetricDisplayName) ? sample.EffectiveMetricKey : sample.MetricDisplayName;
         public string Verdict => sample.RowVerdict ?? string.Empty;
-        public string Value => WithUnit(Format(sample.Value));
-        public LimitReadout? Reading { get; } = LimitReadout.Create(sample.Value, sample.LimitLow, sample.LimitHigh, sample.Unit);
+        public string Value => WithUnit(sample.FormatInstrumentValue() ?? Format(sample.Value));
+        public LimitReadout? Reading { get; } = LimitReadout.Create(sample.Value, sample.LimitLow, sample.LimitHigh, sample.Unit, sample.FormatInstrumentValue());
         public bool HasLimits => Reading is not null;
         public string Timestamp => sample.Timestamp.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
         public string StepPath => sample.StepPath;

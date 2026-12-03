@@ -26,7 +26,7 @@ public sealed record DeviceBinding(string DriverId, string Address, string Chann
 /// Explicit public-package composition. Catalog inspection never opens a connector.
 public static partial class DeviceDriverCatalog
 {
-    public const string Version = "0.3.0-alpha.1";
+    public const string Version = "0.4.0-alpha.1";
     public const string RegisteredTypeId = "HardwareTest.OpenTap.Plugins.Instruments.RegisteredInstrument";
     private static readonly Endpoint CatalogEndpoint = new("scpi", "catalog-only");
     public static IReadOnlyList<DeviceDriverInfo> All { get; } = BuildCatalog();
@@ -46,7 +46,9 @@ public static partial class DeviceDriverCatalog
 
     private static IReadOnlyList<DeviceDriverInfo> BuildCatalog()
     {
-        var result = GenericFactories(new PassiveConnector()).Select(factory => Info(factory.Descriptor)).ToList();
+        var replaced = new HashSet<string>(StringComparer.Ordinal) { "keysight.33210a", "keysight.33220a" };
+        var result = GenericFactories(new PassiveConnector()).Where(factory => !replaced.Contains(factory.Descriptor.Id))
+            .Select(factory => Info(factory.Descriptor)).ToList();
         foreach (var model in Enum.GetValues<QualifiedScpiModel>())
         {
             var commissioning = model == QualifiedScpiModel.Agilent33120A
@@ -75,7 +77,7 @@ public static partial class DeviceDriverCatalog
             }, Operations(descriptor.Operations));
     }
 
-    private static string[] Operations(IReadOnlySet<Operation> operations) => [.. Enum.GetValues<CatalogOperation>()
+    internal static string[] Operations(IReadOnlySet<Operation> operations) => [.. Enum.GetValues<CatalogOperation>()
         .Where(operation => operations.Contains(operation.Runtime())).Select(operation => operation.ToString())];
 
     public static IDriverFactory CreateFactory(DeviceBinding binding, IScpiConnector connector)
@@ -84,10 +86,13 @@ public static partial class DeviceDriverCatalog
         if (string.IsNullOrWhiteSpace(binding.Address)) throw new ArgumentException("Enter the device resource address.");
         if (binding.TimeoutMilliseconds is < 100 or > 120000) throw new ArgumentException("I/O timeout must be between 100 and 120000 milliseconds.");
         if (SpecializedFactory(binding, connector) is { } specialized) return specialized;
-        if (info.Commissioning.Length > 0)
+        if (info.Commissioning.Length > 0 && !UsesLegacySourceProfile(binding))
         {
-            if (binding.DriverId != "tektronix.tds1002" && binding.Commissioning != info.Commissioning)
+            if (binding.DriverId != "tektronix.tds1002" && binding.Commissioning != info.Commissioning
+                && !(binding.DriverId == "keysight.34401a" && binding.Commissioning == nameof(QualifiedScpiCommissioning.GpibScpiRevision2Confirmed)))
+            {
                 throw new ArgumentException($"{info.DisplayName} requires explicit commissioning: {info.Commissioning}. Confirm the transport and device configuration before running.");
+            }
             var endpoint = new Endpoint("scpi", binding.Address);
             if (binding.DriverId == "tektronix.tds1002")
                 return new Tds1002Factory([new(endpoint, TdsConfiguration(binding.Commissioning))], connector);
@@ -97,13 +102,16 @@ public static partial class DeviceDriverCatalog
                 "keysight.33120a" => QualifiedScpiModel.Agilent33120A,
                 _ => QualifiedScpiModel.Agilent53132A
             };
-            return new QualifiedScpiFactory(model, [new(endpoint, Enum.Parse<QualifiedScpiCommissioning>(info.Commissioning))], connector);
+            return new QualifiedScpiFactory(model, [new(endpoint, Enum.Parse<QualifiedScpiCommissioning>(binding.Commissioning))], connector);
         }
         if (!string.IsNullOrWhiteSpace(binding.Commissioning)) throw new ArgumentException("This model does not accept a commissioned-factory assertion.");
         var profile = BoundProfile(binding);
         var descriptor = GenericFactories(connector).Single(factory => factory.Descriptor.Id == binding.DriverId).Descriptor;
         return new ScpiFactory(profile, "scpi", connector, descriptor.Rules);
     }
+
+    private static bool UsesLegacySourceProfile(DeviceBinding binding)
+        => binding.DriverId == "keysight.33220a" && string.IsNullOrWhiteSpace(binding.Commissioning);
 
     private static Tds1002Configuration TdsConfiguration(string text)
     {
@@ -128,6 +136,29 @@ public static partial class DeviceDriverCatalog
         // The real address is still mandatory in Open/CreateFactory before allocation.
         var metadata = string.IsNullOrWhiteSpace(binding.Address) ? binding with { Address = "UNBOUND" } : binding;
         return Operations(CreateFactory(metadata, new PassiveConnector()).Descriptor.Operations);
+    }
+
+    public static IReadOnlyList<string> ManagedTextOperations(DeviceBinding binding)
+    {
+        var metadata = string.IsNullOrWhiteSpace(binding.Address) ? binding with { Address = "UNBOUND" } : binding;
+        try
+        {
+            using var handle = Open(metadata, new TextCapabilityProbe());
+            return Operations(handle.Operations);
+        }
+        catch (DriverException error) when (error.Kind == DriverErrorKind.UnsupportedOperation)
+        {
+            return [];
+        }
+    }
+
+    private sealed class TextCapabilityProbe : IScpiConnector, IMessageIo
+    {
+        public MessageCapabilities Capabilities { get; } = new(BoundedQueries: true);
+        public IMessageIo Open(DriverOpenContext context) => this;
+        public void Write(string message) => throw new InvalidOperationException("Capability inspection cannot send instrument commands.");
+        public string Query(string message) => throw new InvalidOperationException("Capability inspection cannot query an instrument.");
+        public void Dispose() { }
     }
 
     public static DeviceHandle Open(DeviceBinding binding, IScpiConnector connector, IReadOnlySet<Operation>? required = null)

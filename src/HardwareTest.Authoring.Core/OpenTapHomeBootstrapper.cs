@@ -53,6 +53,7 @@ public sealed class OpenTapHomeBootstrapper : IOpenTapHomeBootstrapper
                 PackageRepositoryUrl = options.PackageRepositoryUrl,
                 Progress = options.Progress,
                 OfflinePackagePath = options.OfflinePackagePath,
+                LocalPackages = options.LocalPackages,
                 InstrumentComponentsPackagePath = options.InstrumentComponentsPackagePath,
                 TuiPackagePath = options.TuiPackagePath
             }, identity.EnvironmentValues);
@@ -83,6 +84,7 @@ public sealed class OpenTapHomeBootstrapper : IOpenTapHomeBootstrapper
         if (string.IsNullOrWhiteSpace(options.OfflinePackagePath)) InstallInstrumentComponentsIfRequired(workspace, options, homeRoot, capturedEnvironment);
         InstallStandaloneCounterpartForLibrary(workspace.Manifest, homeRoot, explicitPartialImport: !string.IsNullOrWhiteSpace(options.OfflinePackagePath));
         InstallOptionalFilePackage(options.TuiPackagePath, homeRoot, workspace.Manifest);
+        if (options.LocalPackages.Count > 0) AuthoringLocalPackages.Install(options.LocalPackages, new OpenTapHome(homeRoot));
 
         if (string.IsNullOrWhiteSpace(options.OfflinePackagePath) && !options.Offline)
             AuthoringPackageDownloads.Prepare(workspace.Manifest, homeRoot, options.PackageRepositoryUrl ?? AuthoringPackageDownloads.DefaultRepository, options.Progress, DownloadPackage);
@@ -281,7 +283,7 @@ public sealed class OpenTapHomeBootstrapper : IOpenTapHomeBootstrapper
         var selectedLibrary = ListInstalledPackages(new(homeRoot)).FirstOrDefault(package =>
             package.Name.Equals(InstrumentComponentsPackageName, StringComparison.OrdinalIgnoreCase));
         if (selectedLibrary is not null && selectedLibrary.Version.Split('+')[0] != PublishedInstrumentComponents.Version)
-            throw new AuthoringWorkspaceException("The selected Instrument Components dependency version is unsupported. Preparation requires InstrumentComponents.OpenTap 0.3.0-alpha.1.");
+            throw new AuthoringWorkspaceException("The selected Instrument Components dependency version is unsupported. Preparation requires InstrumentComponents.OpenTap 0.4.0-alpha.1.");
 
         var requirement = AuthoringEnvironmentAssessment.Packages(workspace.Manifest, new(homeRoot))
             .First(package => package.Package.Equals(InstrumentComponentsPackageName, StringComparison.OrdinalIgnoreCase));
@@ -304,8 +306,8 @@ public sealed class OpenTapHomeBootstrapper : IOpenTapHomeBootstrapper
                 writer.WriteStartObject();
                 writer.WriteString("package", PublishedInstrumentComponents.PackageName);
                 writer.WriteString("version", PublishedInstrumentComponents.Version);
-                writer.WriteString("origin", PublishedInstrumentComponents.Origin);
-                writer.WriteString("archiveSha256", PublishedInstrumentComponents.Sha256);
+                writer.WriteString("origin", PublishedInstrumentComponents.BundledOrigin);
+                writer.WriteString("archiveSha256", PublishedInstrumentComponents.BundledSha256);
                 writer.WriteEndObject();
             }
             finally { if (File.Exists(archive)) File.Delete(archive); }

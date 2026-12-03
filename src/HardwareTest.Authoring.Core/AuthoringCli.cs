@@ -43,6 +43,7 @@ public static class AuthoringCli
         var compatOption = new Option<bool>("--compat");
         var evalOption = new Option<bool>("--eval-formulas");
         var offlineOption = new Option<bool>("--offline");
+        var localPackagesOption = new Option<string[]>("--local-package") { Arity = ArgumentArity.OneOrMore, AllowMultipleArgumentsPerToken = false };
         var strictOption = new Option<bool>("--strict");
         var outputOption = new Option<string?>("--out");
         var openTapHomeOption = new Option<string?>("--opentap-home");
@@ -55,6 +56,7 @@ public static class AuthoringCli
         root.Add(compatOption);
         root.Add(evalOption);
         root.Add(offlineOption);
+        root.Add(localPackagesOption);
         root.Add(strictOption);
         root.Add(outputOption);
         root.Add(openTapHomeOption);
@@ -107,9 +109,16 @@ public static class AuthoringCli
             return UsageExitCode;
         }
 
+        var localPackages = parsed.GetValue(localPackagesOption) ?? [];
+        if (localPackages.Length != 0 && (selected[0].Command != AuthoringCliCommand.Bootstrap || !parsed.GetValue(offlineOption)))
+        {
+            error.WriteLine("Use --local-package with --bootstrap --offline.");
+            return UsageExitCode;
+        }
+
         return selected[0].Command switch
         {
-            AuthoringCliCommand.Bootstrap => RunBootstrap(workspace, ResolveOpenTapHome(parsed.GetValue(openTapHomeOption)), parsed.GetValue(offlineOption), output),
+            AuthoringCliCommand.Bootstrap => RunBootstrap(workspace, ResolveOpenTapHome(parsed.GetValue(openTapHomeOption)), parsed.GetValue(offlineOption), localPackages, output),
             AuthoringCliCommand.Validate => RunValidate(workspace, parsed.GetValue(strictOption), format, ResolveOpenTapHome(parsed.GetValue(openTapHomeOption)), output),
             AuthoringCliCommand.Pack => RunPack(workspace, parsed.GetValue(outputOption), ResolveOpenTapHome(parsed.GetValue(openTapHomeOption)), parsed.GetValue(offlineOption), output, error),
             AuthoringCliCommand.Compat => RunCompat(workspace, ResolveOpenTapHome(parsed.GetValue(openTapHomeOption)), parsed.GetValue(offlineOption), output, error),
@@ -118,7 +127,7 @@ public static class AuthoringCli
         };
     }
 
-    private static int RunBootstrap(string workspaceRoot, string? homeDirectory, bool offline, TextWriter output)
+    private static int RunBootstrap(string workspaceRoot, string? homeDirectory, bool offline, IReadOnlyList<string> localPackages, TextWriter output)
     {
         var workspace = AuthoringWorkspaceLoader.Load(workspaceRoot);
         var home = new OpenTapHomeBootstrapper().Bootstrap(
@@ -127,6 +136,7 @@ public static class AuthoringCli
             {
                 HomeDirectory = homeDirectory,
                 Offline = offline,
+                LocalPackages = localPackages,
             });
         output.WriteLine(home.Root);
         return 0;
@@ -271,7 +281,7 @@ public static class AuthoringCli
     private static void WriteUsage(TextWriter output)
     {
         output.WriteLine("HardwareTest.Authoring <workspace>");
-        output.WriteLine("HardwareTest.Authoring --bootstrap <workspace> [--opentap-home DIR] [--offline]");
+        output.WriteLine("HardwareTest.Authoring --bootstrap <workspace> [--opentap-home DIR] [--offline] [--local-package FILE ...]");
         output.WriteLine("HardwareTest.Authoring --validate <workspace> [--strict] [--format text|json|sarif]");
         output.WriteLine("HardwareTest.Authoring --compat <workspace>");
         output.WriteLine("HardwareTest.Authoring --pack <workspace> --out dist/");

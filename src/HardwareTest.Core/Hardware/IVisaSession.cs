@@ -13,6 +13,18 @@ public interface IVisaSession : IAsyncDisposable
     Task<string> QueryAsync(string command, CancellationToken cancellationToken = default);
 }
 
+/// A scope held over a complete SDK operation against the same station VISA gate.
+public interface IVisaOperationScope
+{
+    IDisposable? BeginOperation(CancellationToken cancellationToken);
+}
+
+public interface IBoundedVisaQuery
+{
+    bool SupportsBoundedQuery { get; }
+    Task<string> QueryBoundedAsync(string command, int maxBytes, CancellationToken cancellationToken);
+}
+
 public interface IVisaSessionFactory
 {
     Task<IVisaSession> OpenAsync(string resourceName, CancellationToken cancellationToken = default);
@@ -24,6 +36,7 @@ public sealed class VisaSessionGate
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly AsyncLocal<bool> _critical = new();
+    private readonly AsyncLocal<OperationScope?> _operation = new();
     private CancellationTokenSource _waiterCts = new();
     private readonly object _waiterSync = new();
 
@@ -53,8 +66,23 @@ public sealed class VisaSessionGate
         return new CriticalScope(this);
     }
 
+    public IDisposable BeginOperation(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (OwnsOperation) throw new InvalidOperationException("A VISA operation already owns this gate.");
+        EnterAsync(cancellationToken).GetAwaiter().GetResult();
+        var scope = new OperationScope(this);
+        _operation.Value = scope;
+        return scope;
+    }
+
     public async Task<T> RunAsync<T>(Func<CancellationToken, Task<T>> action, CancellationToken cancellationToken)
     {
+        if (OwnsOperation)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return await action(cancellationToken).ConfigureAwait(false);
+        }
         await EnterAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -68,6 +96,12 @@ public sealed class VisaSessionGate
 
     public async Task RunAsync(Func<CancellationToken, Task> action, CancellationToken cancellationToken)
     {
+        if (OwnsOperation)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await action(cancellationToken).ConfigureAwait(false);
+            return;
+        }
         await EnterAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -115,6 +149,23 @@ public sealed class VisaSessionGate
 
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, waiterToken);
         await _gate.WaitAsync(linked.Token).ConfigureAwait(false);
+    }
+
+    private bool OwnsOperation => _operation.Value is { Active: true } scope
+        && scope.ThreadId == Environment.CurrentManagedThreadId;
+
+    private sealed class OperationScope(VisaSessionGate gate) : IDisposable
+    {
+        private int _released;
+        public int ThreadId { get; } = Environment.CurrentManagedThreadId;
+        public bool Active => Volatile.Read(ref _released) == 0;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _released, 1) != 0) return;
+            gate._operation.Value = null;
+            _ = gate._gate.Release();
+        }
     }
 
     private sealed class CriticalScope(VisaSessionGate owner) : IDisposable

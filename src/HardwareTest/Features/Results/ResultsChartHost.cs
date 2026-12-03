@@ -294,6 +294,7 @@ public sealed class ResultsChartHost : UserControl
         _pointStatus.IsVisible = sample.Status.Length > 0;
         _cursorReadout.Text = tile.Axis.FormatPosition(x);
         var timestamp = index < tile.Timestamps.Length ? PlotCursorReadout.FormatTimestamp(tile.Timestamps[index]) : string.Empty;
+        if (timestamp.Length > 0 && tile.TimestampIsHostReceipt) timestamp = "Received " + timestamp;
         ToolTip.SetTip(_cursorReadout, timestamp.Length > 0 ? timestamp : null);
         AutomationProperties.SetHelpText(_cursorReadout, timestamp);
         _cursorReadout.IsVisible = true;

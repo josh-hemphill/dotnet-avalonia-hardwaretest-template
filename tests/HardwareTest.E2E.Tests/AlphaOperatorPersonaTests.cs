@@ -338,10 +338,12 @@ public sealed class AlphaOperatorPersonaTests
             Assert.Equal("GpibScpiConfirmed", repairedDevice.Commissioning);
             Assert.False(repaired.SupportsIdentityQuery);
             Assert.DoesNotContain("Query *IDN?", instruments.CommissionTitle);
-            Assert.Contains("not advertised", instruments.CommissionHint);
+            Assert.Contains("station connection", instruments.CommissionHint);
+            Assert.Contains("model and asset labels", instruments.CommissionHint);
             Activate(window, window.GetVisualDescendants().OfType<Button>().Single(button => Equals(button.Content, "Query *IDN?") && button.IsEffectivelyVisible));
             await E2EHarness.PumpUiAsync();
-            Assert.Contains("no query was sent", instruments.Status);
+            Assert.Contains("station connection", instruments.Status);
+            Assert.Contains("Verify the model and asset label manually", instruments.Status);
             Assert.False(repaired.HasLastIdn);
             Capture(window, "operator-instruments-commissioned-900");
             main.NavigateToPageId("RunTest");

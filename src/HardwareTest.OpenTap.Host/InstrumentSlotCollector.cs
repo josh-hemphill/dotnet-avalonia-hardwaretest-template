@@ -28,7 +28,7 @@ public static class InstrumentSlotCollector
     private static bool? IdentitySupport(Instrument instrument)
     {
         if (instrument is not Plugins.Instruments.RegisteredInstrument registered) return null;
-        try { return registered.AvailableOperations.Contains("QueryIdentity", StringComparer.Ordinal); }
+        try { return Plugins.Instruments.DeviceDriverCatalog.ManagedTextOperations(registered.Binding).Contains("QueryIdentity", StringComparer.Ordinal); }
         catch (Exception error) when (error is ArgumentException or FormatException or OverflowException or InstrumentComponents.Drivers.DriverException) { return false; }
     }
 

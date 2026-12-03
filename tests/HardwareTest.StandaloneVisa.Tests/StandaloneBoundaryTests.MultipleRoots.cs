@@ -89,7 +89,7 @@ public sealed partial class StandaloneBoundaryTests
             "duplicate-metadata" => "noncanonical or duplicate installed package identities",
             "stale-hash" => "does not match its package metadata hash",
             "malformed-hash" => "Malformed library payload hash",
-            "wrong-version" => "requires current 0.3.0-alpha.1 library assemblies",
+            "wrong-version" => "requires current 0.4.0-alpha.1 library assemblies",
             _ => "Configured execution roots contain different Instrument Components payloads"
         }, Output);
         var after = new[] { first, second }.SelectMany(home => Directory.EnumerateFiles(home, "*", SearchOption.AllDirectories))
@@ -115,7 +115,7 @@ public sealed partial class StandaloneBoundaryTests
         _ = Directory.CreateDirectory(Path.Combine(second, "Plugins", "Alias"));
         File.WriteAllText(Path.Combine(first, "notes.txt"), "contained-plugin-data");
         var metadata = Path.Combine(second, "Plugins", "Alias", "package.xml");
-        File.WriteAllText(metadata, "<Package Name=\"InstrumentComponents.OpenTap\" Version=\"0.3.0-alpha.1\"/>");
+        File.WriteAllText(metadata, "<Package Name=\"InstrumentComponents.OpenTap\" Version=\"0.4.0-alpha.1\"/>");
         var original = File.ReadAllBytes(metadata);
         var roots = reverseOrder ? new[] { second, first } : [first, second];
         var (Code, Output) = await Run(processHome, "HardwareTest.StandaloneVisa.ProcessFixture.dll", SerializeRoots(roots), "--invalid-multiple-roots", allowFailure: true);

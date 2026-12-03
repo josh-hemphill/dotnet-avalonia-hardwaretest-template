@@ -80,7 +80,7 @@ public sealed class MetricGaugeView : UserControl
     {
         _key.Text = tile?.MetricKey;
         _value.Text = tile?.ValueText;
-        _reading.Reading = tile is null ? null : LimitReadout.Create(tile.Value, tile.LimitLow, tile.LimitHigh, tile.Unit);
+        _reading.Reading = tile is null ? null : LimitReadout.Create(tile.Value, tile.LimitLow, tile.LimitHigh, tile.Unit, tile.InstrumentValueText);
         _value.IsVisible = _reading.Reading is null;
         _limits.Text = tile?.LimitsText;
         _limits.IsVisible = _reading.Reading is null && !string.IsNullOrWhiteSpace(_limits.Text);

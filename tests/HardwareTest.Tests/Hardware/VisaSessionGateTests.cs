@@ -58,6 +58,32 @@ public sealed class VisaSessionGateTests
     }
 
     [Fact]
+    public async Task Synchronous_operation_holds_the_shared_gate_across_commands_without_blocking_its_own_calls()
+    {
+        var gate = new VisaSessionGate();
+        using var waiting = new ManualResetEventSlim();
+        var order = new List<string>();
+        Task other;
+        using (gate.BeginOperation(CancellationToken.None))
+        {
+            var first = gate.RunAsync(_ => { order.Add("first"); return Task.CompletedTask; }, CancellationToken.None);
+            Assert.True(first.IsCompletedSuccessfully);
+            other = Task.Run(async () =>
+            {
+                var pending = gate.RunAsync(_ => { order.Add("other"); return Task.CompletedTask; }, CancellationToken.None);
+                waiting.Set();
+                await pending;
+            });
+            Assert.True(waiting.Wait(TimeSpan.FromSeconds(5)));
+            var second = gate.RunAsync(_ => { order.Add("second"); return Task.CompletedTask; }, CancellationToken.None);
+            Assert.True(second.IsCompletedSuccessfully);
+            Assert.Equal(["first", "second"], order);
+        }
+        await other.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(["first", "second", "other"], order);
+    }
+
+    [Fact]
     public async Task Waiting_caller_can_be_cancelled()
     {
         var gate = new VisaSessionGate();

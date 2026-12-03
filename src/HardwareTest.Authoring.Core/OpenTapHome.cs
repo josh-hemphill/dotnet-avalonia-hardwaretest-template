@@ -17,6 +17,8 @@ public sealed class BootstrapOptions
     public Action<string>? Progress { get; init; }
 
     public string? OfflinePackagePath { get; init; }
+
+    internal IReadOnlyList<string> LocalPackages { get; init; } = [];
 }
 
 public static class AuthoringBootstrapCodes

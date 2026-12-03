@@ -432,6 +432,38 @@
             </TestStep>
           </ChildTestSteps>
         </TestStep>
+        <TestStep type="HardwareTest.Examples.AdvancedProcedure.FixtureSectionStep" Id="ce749f5b-b845-d69a-8a60-e53c88abc6e0">
+          <GatesRemainingSections>false</GatesRemainingSections>
+          <PrerequisiteIds></PrerequisiteIds>
+          <Purpose></Purpose>
+          <Name Metadata="Step Name">Instrument Components Results (Simulation)</Name>
+          <ChildTestSteps>
+            <TestStep type="HardwareTest.Examples.AdvancedProcedure.FixtureSuiteStep" Id="ad09a68d-f653-2dc8-c6b0-3c60d0da545e">
+              <Purpose></Purpose>
+              <SetupNotes></SetupNotes>
+              <PrerequisiteIds></PrerequisiteIds>
+              <ContinueAfterMeasurementFailure>false</ContinueAfterMeasurementFailure>
+              <Name Metadata="Step Name">Typed acquisition and programming</Name>
+              <ChildTestSteps>
+                <TestStep type="emb:HardwareTest.Examples.AdvancedProcedure.InstrumentEvidenceStep" Id="a6f7118d-e62c-27c5-f546-edfb28766232">
+                  <OpenTap.Mixins>
+                    <HardwareTest.Presentation type="HardwareTest.OpenTap.Plugins.Mixins.PresentationMixinBuilder">
+                      <MemberName>Presentation</MemberName>
+                    </HardwareTest.Presentation>
+                  </OpenTap.Mixins>
+                  <Name Metadata="Step Name">Verify typed instrument evidence</Name>
+                  <ChildTestSteps />
+                  <HardwareTest.Presentation.ChannelKey>instrument-evidence</HardwareTest.Presentation.ChannelKey>
+                  <HardwareTest.Presentation.DisplayRole>timeseries</HardwareTest.Presentation.DisplayRole>
+                  <HardwareTest.Presentation.YUnit></HardwareTest.Presentation.YUnit>
+                  <HardwareTest.Presentation.HistoryEnabled>false</HardwareTest.Presentation.HistoryEnabled>
+                  <HardwareTest.Presentation.HistoryWatchPercent />
+                  <HardwareTest.Presentation.HistoryAlertPercent />
+                </TestStep>
+              </ChildTestSteps>
+            </TestStep>
+          </ChildTestSteps>
+        </TestStep>
         <TestStep type="HardwareTest.Examples.AdvancedProcedure.FixtureSectionStep" Id="b27c5529-d8c4-15d2-a480-b9fa9252eba7">
           <GatesRemainingSections>false</GatesRemainingSections>
           <PrerequisiteIds></PrerequisiteIds>
@@ -449,6 +481,7 @@
                       <MemberName>Presentation</MemberName>
                     </HardwareTest.Presentation>
                   </OpenTap.Mixins>
+                  <SimulatedSettleMilliseconds>250</SimulatedSettleMilliseconds>
                   <CaseId>config-loopback</CaseId>
                   <Name Metadata="Step Name">Loopback</Name>
                   <ChildTestSteps />
@@ -465,6 +498,7 @@
                       <MemberName>Presentation</MemberName>
                     </HardwareTest.Presentation>
                   </OpenTap.Mixins>
+                  <SimulatedSettleMilliseconds>250</SimulatedSettleMilliseconds>
                   <CaseId>config-terminated</CaseId>
                   <Name Metadata="Step Name">Terminated</Name>
                   <ChildTestSteps />
@@ -481,6 +515,7 @@
                       <MemberName>Presentation</MemberName>
                     </HardwareTest.Presentation>
                   </OpenTap.Mixins>
+                  <SimulatedSettleMilliseconds>250</SimulatedSettleMilliseconds>
                   <CaseId>config-crossed</CaseId>
                   <Name Metadata="Step Name">Crossed</Name>
                   <ChildTestSteps />

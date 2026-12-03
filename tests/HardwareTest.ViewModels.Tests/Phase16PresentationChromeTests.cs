@@ -4,6 +4,7 @@ using HardwareTest.Features.Presentation;
 using HardwareTest.Features.RunTest;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.Widgets.MeasurementPlot;
+using HardwareTest.Widgets.Presentation;
 using Xunit;
 
 namespace HardwareTest.ViewModels.Tests;
@@ -423,6 +424,61 @@ public sealed class Phase16PresentationChromeTests
         LimitHigh = 2,
         Timestamp = DateTimeOffset.UnixEpoch,
     };
+
+    [Fact]
+    public void Typed_scalar_tiles_display_exact_count_and_boolean_in_run_and_results()
+    {
+        var count = new StoredSample { Channel = "Total", DisplayRole = "scalar", Unit = "count", Value = uint.MaxValue, InstrumentCount = uint.MaxValue };
+        var route = new StoredSample { Channel = "Route", DisplayRole = "scalar", Value = 1, InstrumentBoolean = true };
+        var live = new List<PresentationTileViewModel>();
+        _ = PresentationRoleMap.UpsertRunGauge(live, MeasurementSampleEvent.FromStored(count), "Fixture");
+        _ = PresentationRoleMap.UpsertRunGauge(live, MeasurementSampleEvent.FromStored(route), "Fixture");
+        var results = PresentationRoleMap.BuildFromStoredSamples([count, route]);
+
+        Assert.Equal("4294967295 count", live.Single(tile => tile.MetricKey == "Total").ValueText);
+        Assert.Equal("True", live.Single(tile => tile.MetricKey == "Route").ValueText);
+        Assert.Equal(live.Select(tile => tile.ValueText).Order(), results.Select(tile => tile.ValueText).Order());
+        var limited = LimitReadout.Create(route.Value, 1, 1, route.Unit, live.Single(tile => tile.MetricKey == "Route").InstrumentValueText);
+        Assert.Equal("True", limited?.Value);
+        Assert.Equal("At both limits", limited?.Distance);
+    }
+
+    [Fact]
+    public void Interval_trace_preserves_all_raw_rows_and_keeps_the_latest_measurement()
+    {
+        var samples = Enumerable.Range(0, 1250).Select(index => new StoredSample
+        {
+            StepPath = "Suite/Acquire",
+            Channel = "Envelope",
+            Unit = "V",
+            Value = -index,
+            DisplayRole = "timeseries",
+            IsCapture = true,
+            CaptureId = "envelope",
+            CaptureCoordinateBasis = "InstrumentComponents MinMaxEnvelope",
+            CaptureCoordinateUnit = "s",
+            SampleIndex = index,
+            CaptureCoordinate = index,
+            CaptureIntervalStart = index,
+            CaptureCoordinateEnd = index + 1,
+            CaptureMaximum = index,
+            Timestamp = DateTimeOffset.UnixEpoch,
+            TimestampIsHostReceipt = true
+        }).ToArray();
+        var live = new LivePresentationViewModel();
+        _ = live.ApplyCaptureSamples(samples.Select(MeasurementSampleEvent.FromStored).ToArray(), null);
+        var saved = Assert.Single(PresentationRoleMap.BuildFromStoredSamples(samples));
+
+        Assert.Empty(live.ChartBufferText);
+        Assert.Equal("-1249 V", live.ChartValueText);
+        Assert.Equal(7500, live.PlotYsLength);
+        Assert.Equal(saved.Xs, live.PlotXs[..live.PlotYsLength]);
+        Assert.Equal(saved.Ys, live.PlotYs[..live.PlotYsLength]);
+        live.PlaceCursorAt(7496);
+        Assert.Equal(1250, live.CursorX);
+        Assert.Equal("1249 V", live.ChartValueText);
+        Assert.StartsWith("Received ", live.ChartTimestampText, StringComparison.Ordinal);
+    }
 
     [Fact]
     public void Time_window_snapshot_excludes_older_samples()

@@ -25,7 +25,7 @@ async function exerciseCleanVerification(failBuild: boolean) {
       const artifacts = path.join(consumer.path, "PublishedArtifacts");
       await fs.mkdir(artifacts, { recursive: true });
       await writeTextFile(
-        path.join(artifacts, "HardwareTest.Standalone.VISA.0.1.0.TapPackage"),
+        path.join(artifacts, "HardwareTest.Standalone.VISA.0.2.0.TapPackage"),
         "deterministic archive",
       );
     }

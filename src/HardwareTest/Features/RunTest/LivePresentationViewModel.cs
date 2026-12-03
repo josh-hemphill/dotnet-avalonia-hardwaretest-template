@@ -383,8 +383,13 @@ public partial class LivePresentationViewModel : ReactiveObject
         _publishedKey = key;
         var buffer = _series[key];
         var snapshot = buffer.Snapshot(SelectedTimeWindow.Duration, windowChanged ? null : _cursorOrdinal);
-        CopyPlotBuffer(PlotXs, snapshot.Xs, snapshot.Length);
-        CopyPlotBuffer(PlotYs, snapshot.Ys, snapshot.Length);
+        if (snapshot.Length > PlotXs.Length)
+        {
+            PlotXs = new double[snapshot.Length];
+            PlotYs = new double[snapshot.Length];
+        }
+        Array.Copy(snapshot.Xs, PlotXs, snapshot.Length);
+        Array.Copy(snapshot.Ys, PlotYs, snapshot.Length);
         PlotYsLength = snapshot.Length;
         PlotLegendText = key.MetricKey;
         PlotTitle = key.DisplayName;
@@ -394,7 +399,7 @@ public partial class LivePresentationViewModel : ReactiveObject
         PlotAxis = snapshot.Axis;
         PlotPointLimits = snapshot.PointLimits;
         UpdateReadout(snapshot.LatestValue, snapshot.LimitLow, snapshot.LimitHigh);
-        ChartBufferText = snapshot.WasTruncated ? $"Run retains the latest {LiveSeriesBuffer.Capacity:N0} points per trace" : string.Empty;
+        ChartBufferText = snapshot.WasTruncated ? $"Run retains the latest {LiveSeriesBuffer.Capacity:N0} samples per trace" : string.Empty;
         ChartAgeText = FormatAge(snapshot.LatestTimestamp);
         RefreshTimingChrome(snapshot);
         ChartEmptyText = snapshot.Length == 0 ? "No samples in this window." : string.Empty;
@@ -448,14 +453,6 @@ public partial class LivePresentationViewModel : ReactiveObject
     private void BeginSeriesSync() => _seriesSyncDepth++;
 
     private void EndSeriesSync() => _seriesSyncDepth--;
-
-    private static void CopyPlotBuffer(double[] target, double[] source, int length)
-    {
-        if (length > 0)
-        {
-            Array.Copy(source, 0, target, 0, Math.Min(length, target.Length));
-        }
-    }
 
     private static string FormatAge(DateTimeOffset? timestamp)
     {

@@ -62,7 +62,7 @@ public static class PresentationRoleMap
             existing.StepPath = path;
         }
 
-        existing.Apply(sample.Value, sample.LimitLow, sample.LimitHigh);
+        existing.Apply(sample.Value, sample.LimitLow, sample.LimitHigh, sample.InstrumentValueText);
         return existing;
     }
 
@@ -147,13 +147,14 @@ public static class PresentationRoleMap
             CaptureId = key.CaptureId,
             CaptureSegment = key.Segment,
             CaptureCoordinateBasis = key.Basis,
+            TimestampIsHostReceipt = last.TimestampIsHostReceipt,
             PointLimits = key.Capture && ordered.Any(sample => sample.LimitLow.HasValue || sample.LimitHigh.HasValue)
                 ? new PlotPointLimits(
                     [.. ordered.Select(sample => sample.LimitLow ?? double.NaN)],
                     [.. ordered.Select(sample => sample.LimitHigh ?? double.NaN)])
                 : null,
         };
-        tile.Apply(last.Value, last.LimitLow, last.LimitHigh);
+        tile.Apply(last.Value, last.LimitLow, last.LimitHigh, last.FormatInstrumentValue());
         if (kind == PresentationTileKind.Timeseries)
         {
             var elapsed = ordered.All(sample => CaptureTrace.Finite(sample.ElapsedMs).HasValue);
@@ -161,15 +162,23 @@ public static class PresentationRoleMap
                 ? CaptureTrace.Axis(ordered.Any(sample => CaptureTrace.Finite(sample.CaptureCoordinate).HasValue), elapsed,
                     ordered.All(sample => sample.SampleIndex.HasValue), key.CoordinateUnit)
                 : new PlotAxis(elapsed ? PlotAxisKind.Elapsed : PlotAxisKind.Index);
-            var xs = new double[ordered.Length];
-            var ys = new double[ordered.Length];
+            var points = new List<(double X, double Y, DateTimeOffset Received)>(ordered.Length);
             for (var i = 0; i < ordered.Length; i++)
             {
-                xs[i] = CaptureTrace.X(axis, ordered[i].CaptureCoordinate, ordered[i].ElapsedMs,
-                    key.Capture ? ordered[i].SampleIndex : i, i + 1);
-                ys[i] = ordered[i].Value;
+                var sample = ordered[i];
+                if (sample.CaptureIntervalStart is { } start && sample.CaptureCoordinateEnd is { } end)
+                {
+                    points.AddRange(CaptureTrace.Interval(start, end, sample.Value, sample.CaptureMaximum)
+                        .Select(point => (point.X, point.Y, sample.Timestamp)));
+                }
+                else
+                {
+                    points.Add((CaptureTrace.X(axis, sample.CaptureCoordinate, sample.ElapsedMs,
+                        key.Capture ? sample.SampleIndex : i, i + 1), sample.Value, sample.Timestamp));
+                }
             }
-            tile.SetSeries(xs, ys, axis, [.. ordered.Select(sample => sample.Timestamp)]);
+            tile.SetSeries([.. points.Select(point => point.X)], [.. points.Select(point => point.Y)], axis,
+                [.. points.Select(point => point.Received)]);
         }
         return tile;
     }

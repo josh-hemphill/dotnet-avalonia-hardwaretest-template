@@ -3,7 +3,7 @@
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <AvaloniaVersion>12.1.2</AvaloniaVersion>
     <MicrosoftExtensionsVersion>10.0.12</MicrosoftExtensionsVersion>
-    <InstrumentComponentsVersion>[0.3.0-alpha.1]</InstrumentComponentsVersion>
+    <InstrumentComponentsVersion>[0.4.0-alpha.1]</InstrumentComponentsVersion>
     <OpenTapVersion>9.35.0</OpenTapVersion>
     <ReactiveUIBindingVersion>7.3.0</ReactiveUIBindingVersion>
     <ScottPlotVersion>5.1.59</ScottPlotVersion>

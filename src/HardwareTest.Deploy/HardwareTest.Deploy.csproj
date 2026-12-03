@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <Description>Prepare, install, and verify a HardwareTest station from a recipe.</Description>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../HardwareTest.Deployment/HardwareTest.Deployment.csproj" />
+  </ItemGroup>
+</Project>

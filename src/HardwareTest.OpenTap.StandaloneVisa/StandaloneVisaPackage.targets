@@ -16,11 +16,11 @@
             .OrderBy(Path.GetFileName, StringComparer.Ordinal).ToArray();
         XNamespace ns = "http://opentap.io/schemas/package";
         var metadata = new XDocument(new XElement(ns + "Package",
-            new XAttribute("Name", "HardwareTest Standalone VISA"), new XAttribute("Version", "0.1.0"),
+            new XAttribute("Name", "HardwareTest Standalone VISA"), new XAttribute("Version", "0.2.0"),
             new XAttribute("Architecture", "AnyCPU"), new XAttribute("OS", "Windows,Linux"),
-            new XElement(ns + "Description", "HardwareTest synchronous standalone CLI wrapper for InstrumentComponents.OpenTap.Visa 0.3.0-alpha.1. Vendor VISA is required only for physical execution."),
+            new XElement(ns + "Description", "HardwareTest synchronous standalone CLI wrapper for InstrumentComponents.OpenTap.Visa 0.4.0-alpha.1. Vendor VISA is required only for physical execution."),
             new XElement(ns + "Dependencies",
-                new XElement(ns + "PackageDependency", new XAttribute("Package", "InstrumentComponents.OpenTap"), new XAttribute("Version", "0.3.0-alpha.1")),
+                new XElement(ns + "PackageDependency", new XAttribute("Package", "InstrumentComponents.OpenTap"), new XAttribute("Version", "0.4.0-alpha.1")),
                 new XElement(ns + "PackageDependency", new XAttribute("Package", "OpenTAP"), new XAttribute("Version", "9.35.0"))),
             new XElement(ns + "Files", payload.Select(p => new XElement(ns + "File", new XAttribute("Path", Path.GetFileName(p)))))));
         Directory.CreateDirectory(Path.GetDirectoryName(Archive));

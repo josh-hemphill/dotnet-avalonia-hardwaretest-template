@@ -147,10 +147,12 @@ public sealed class InstrumentsViewModelTests
         }, null, useMockVisa: true));
         vm.FocusProgram("native", "Counter");
         Assert.DoesNotContain("Query *IDN?", vm.CommissionTitle);
-        Assert.Contains("not advertised", vm.CommissionHint);
+        Assert.Contains("station connection", vm.CommissionHint);
+        Assert.Contains("model and asset labels", vm.CommissionHint);
         await vm.QuerySelectedIdnCommand.ExecuteAsync();
         Assert.Equal(0, factory.Opens);
-        Assert.Contains("no query was sent", vm.Status);
+        Assert.Contains("station connection", vm.Status);
+        Assert.Contains("Verify the model and asset label manually", vm.Status);
         Assert.False(vm.SelectedSlot!.HasLastIdn);
     }
 

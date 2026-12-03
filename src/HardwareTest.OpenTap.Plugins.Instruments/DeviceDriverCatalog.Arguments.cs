@@ -9,6 +9,12 @@ public static partial class DeviceDriverCatalog
     private static ScpiProfile BoundProfile(DeviceBinding binding)
     {
         var profile = Profiles().Single(profile => profile.Id == binding.DriverId);
+        if (UsesLegacySourceProfile(binding))
+        {
+            // Preserve the 0.3 passive read on existing stations. Programming still requires the guarded factory.
+            profile = new(profile.Id, profile.ChannelIds, profile.OutputChannelIds,
+                [.. profile.OperationPlans, new(CatalogOperation.FunctionGeneratorReadFrequency, [new(":SOUR:FREQ?", ResponseRole.Value)])]);
+        }
         var channels = ParseChannels(binding.Channels);
         var outputs = ParseOutputs(binding.Outputs);
         if (channels is null && outputs is null) return profile;
@@ -25,7 +31,7 @@ public static partial class DeviceDriverCatalog
     }
 
     private static ScpiProfile? GenericProfile(DeviceBinding binding)
-        => Find(binding.DriverId).Commissioning.Length == 0 ? BoundProfile(binding) : null;
+        => Find(binding.DriverId).Commissioning.Length == 0 || UsesLegacySourceProfile(binding) ? BoundProfile(binding) : null;
 
     public static void ValidateRequest(DeviceBinding binding, CatalogRequest request)
     {
@@ -71,7 +77,7 @@ public static partial class DeviceDriverCatalog
         var metadata = Enum.Parse<CatalogOperation>(operation).Describe();
         var profile = GenericProfile(binding);
         var plan = profile?.OperationPlans.FirstOrDefault(plan => plan.Operation.ToString() == operation);
-        return string.Join("; ", metadata.Parameters.Select(parameter =>
+        var arguments = string.Join("; ", metadata.Parameters.Select(parameter =>
         {
             var choices = plan?.Tokens?.GetValueOrDefault(parameter.Name)?.Keys;
             var detail = choices is not null ? string.Join(", ", choices) : parameter.Kind == ParameterKind.Channel && profile?.ChannelIds is { } channels
@@ -79,5 +85,8 @@ public static partial class DeviceDriverCatalog
             return parameter.Name + (parameter.Kind == ParameterKind.OptionalNumber ? " (optional" : " (required")
                 + (string.IsNullOrWhiteSpace(detail) ? ")" : ": " + detail + ")");
         }));
+        var transport = ManagedTextOperations(binding).Contains(operation, StringComparer.Ordinal)
+            ? string.Empty : "Requires a commissioned station connector with capabilities beyond the built-in managed VISA text session.";
+        return string.Join("  ", new[] { arguments, transport }.Where(text => text.Length > 0));
     }
 }

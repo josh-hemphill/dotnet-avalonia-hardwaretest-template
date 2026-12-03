@@ -5,6 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="OpenTAP" />
+    <PackageReference Include="InstrumentComponents.OpenTap" ExcludeAssets="runtime" PrivateAssets="all" />
     <PackageReference Include="InstrumentComponents.Runtime" />
     <PackageReference Include="InstrumentComponents.Scpi" />
     <PackageReference Include="InstrumentComponents.Drivers.Keysight" />

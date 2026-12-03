@@ -214,7 +214,7 @@ tap package install path/to/HardwareTest\ Basic*.TapPackage
 tap package install path/to/HardwareTest\ Mixins*.TapPackage
 ```
 
-For product plans, declare **InstrumentComponents.OpenTap 0.3.0-alpha.1** in Environment, Save all, then **Prepare authoring environment**. The tools bundle the verified alpha archive and the five independent vendor packages; no upstream build is required. Use **Registered vendor device**, select the exact vendor/model and review its advertised operations and inventory. See [the alpha workflow and migration guide](instrument-alpha-workflows.md). Then:
+For product plans, declare **InstrumentComponents.OpenTap 0.4.0-alpha.1** in Environment, Save all, then **Prepare authoring environment**. The tools bundle the verified alpha archive and the five independent vendor packages; no upstream build is required. Use **Registered vendor device**, select the exact vendor/model and review its advertised operations and inventory. See [the alpha workflow and migration guide](instrument-alpha-workflows.md). Then:
 
 ```bash
 tap package install path/to/InstrumentComponents.OpenTap*.TapPackage

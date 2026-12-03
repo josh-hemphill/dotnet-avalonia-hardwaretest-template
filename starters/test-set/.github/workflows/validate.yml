@@ -28,11 +28,12 @@ jobs:
           [[ "$repository" =~ ^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$ ]]
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc|preview)\.[0-9]+)?$ ]]
           [[ "$archive" == "hardwaretest-$tag-linux-x64.tar.gz" && "$digest" =~ ^[a-f0-9]{64}$ ]]
-          curl --fail --location --retry 3 --output "$RUNNER_TEMP/$archive" \
+          mkdir -p release
+          curl --fail --location --retry 3 --output "release/$archive" \
             "https://github.com/$repository/releases/download/$tag/$archive"
-          printf '%s  %s\n' "$digest" "$RUNNER_TEMP/$archive" | sha256sum -c -
+          printf '%s  %s\n' "$digest" "release/$archive" | sha256sum -c -
           mkdir "$RUNNER_TEMP/hardwaretest"
-          tar -xf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/hardwaretest"
+          tar -xf "release/$archive" -C "$RUNNER_TEMP/hardwaretest"
           [[ "$("$RUNNER_TEMP/hardwaretest/HardwareTest" --version)" == "$app_version" ]]
       - name: Prepare, validate, and pack
         shell: bash
@@ -43,8 +44,21 @@ jobs:
           "$author" --bootstrap "$PWD/workspace" --offline --opentap-home "$home"
           "$author" --validate "$PWD/workspace" --strict --opentap-home "$home"
           "$author" --pack "$PWD/workspace" --out "$PWD/dist" --opentap-home "$home"
+      - name: Verify a clean station installation and smoke run
+        shell: bash
+        run: |
+          set -euo pipefail
+          deploy="$RUNNER_TEMP/hardwaretest/tooling/deploy/HardwareTest.Deploy"
+          "$deploy" assemble station-deployment.json "$RUNNER_TEMP/payload"
+          "$deploy" install "$RUNNER_TEMP/payload" "$RUNNER_TEMP/station"
+          "$deploy" smoke "$RUNNER_TEMP/station" "$PWD/smoke-evidence"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: program-pack
           path: dist/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: station-smoke-evidence
+          path: smoke-evidence/
           if-no-files-found: error

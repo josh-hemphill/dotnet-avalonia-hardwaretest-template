@@ -26,7 +26,9 @@ public partial class PresentationTileViewModel(
     public int CaptureSegment { get; init; }
     public string? CaptureCoordinateBasis { get; init; }
     public PlotAxis Axis { get; private set; }
+    public bool TimestampIsHostReceipt { get; init; }
     public DateTimeOffset[] Timestamps { get; private set; } = [];
+    public string? InstrumentValueText { get; private set; }
     public PlotPointLimits? PointLimits { get; init; }
     public string ChartLabel => MetricKey + (string.IsNullOrWhiteSpace(Unit) ? "" : $" ({Unit})")
         + (CaptureRunId is { } id ? $" · {HardwareTest.Core.Text.ShortId.Display(id.ToString("D"))}" : "")
@@ -65,12 +67,13 @@ public partial class PresentationTileViewModel(
         => (LimitLow is { } lo && Value < lo) || (LimitHigh is { } hi && Value > hi);
 
     /// Applies a live or stored value and optional limits.
-    public void Apply(double value, double? limitLow, double? limitHigh)
+    public void Apply(double value, double? limitLow, double? limitHigh, string? instrumentValue = null)
     {
+        InstrumentValueText = instrumentValue;
         Value = value;
         LimitLow = limitLow;
         LimitHigh = limitHigh;
-        ValueText = FormatValue(value, Unit);
+        ValueText = FormatValue(value, Unit, instrumentValue);
         ShowBand = Kind == PresentationTileKind.Passband && (limitLow is not null || limitHigh is not null);
         LimitsText = FormatLimits(limitLow, limitHigh, Unit);
         this.RaisePropertyChanged(nameof(IsOutOfBand));
@@ -119,9 +122,9 @@ public partial class PresentationTileViewModel(
         }
     }
 
-    private static string FormatValue(double value, string? unit)
+    private static string FormatValue(double value, string? unit, string? instrumentValue = null)
     {
-        var v = value.ToString("G6", CultureInfo.InvariantCulture);
+        var v = instrumentValue ?? value.ToString("G6", CultureInfo.InvariantCulture);
         return string.IsNullOrWhiteSpace(unit) ? v : $"{v} {unit}";
     }
 

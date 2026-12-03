@@ -15,6 +15,7 @@ internal static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        if (DeploymentSmokeCommand.TryRun(args, AppContext.BaseDirectory, out var smokeExitCode)) return smokeExitCode;
         if (OfflineBenchCli.TryRun(args, AppContext.BaseDirectory, Console.Out, out var offlineExitCode)) return offlineExitCode;
         try { args = OfflineBenchStartup.PrepareArguments(args, AppContext.BaseDirectory); }
         catch (Exception error)

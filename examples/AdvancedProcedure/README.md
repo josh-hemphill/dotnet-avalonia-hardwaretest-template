@@ -16,6 +16,29 @@ dotnet run --project examples/AdvancedProcedure/Runner -c Release -- demo operat
 
 The workspace and station evidence are kept under `artifacts/advanced-procedure-demo/<rid>/`. Save changes in Authoring and reopen the Operator demo to run the saved revision. The launcher reuses the workspace across runs.
 
+## Deploy from a pinned release
+
+Use `station-deployment.json` to build a portable payload and validate a fresh installation. Copy the matching `hardwaretest-release.json` from the test-set starter and its platform archive into `examples/AdvancedProcedure/release/`. Build the fixture plugin for the same runtime identifier as the archive. For example, from the repository root on Linux x64:
+
+```sh
+dotnet build examples/AdvancedProcedure/Plugin -c Release -r linux-x64
+HardwareTest.Deploy assemble examples/AdvancedProcedure/station-deployment.json artifacts/advanced-payload
+HardwareTest.Deploy install artifacts/advanced-payload artifacts/advanced-station
+HardwareTest.Deploy smoke artifacts/advanced-station artifacts/advanced-evidence
+```
+
+Use the CLI from the extracted release's `tooling/deploy/` directory. The smoke recipe uses simulated hardware and responds to the fixture's configuration prompts by step and field ID. It saves the complete run with Capture and Evaluated CSVs and status and certification PDFs. The source runner's `verify` command covers additional fixture-specific rejection and failure cases. [Station deployment workflow](../../starters/test-set/README.md)
+
+## Deploy from reviewed source
+
+Build the native kit from an approved commit and NuGet feed. Then build the fixture plugin, deploy the checked-in plan and data tables, and run the scripted acceptance check with the same command.
+
+```text
+node tools/ci/source-deployment.ts station ../hardwaretest-kit examples/AdvancedProcedure/station-deployment.json ../advanced-station --nuget-config /approved/NuGet.Config --build-project examples/AdvancedProcedure/Plugin/HardwareTest.Examples.AdvancedProcedure.csproj
+```
+
+[Build the native kit and prepare approved dependencies](../../docs/source-deployment.md)
+
 ## Stage or verify manually
 
 Use a matching desktop app, Worker, and example plugin built from this checkout. The example stays outside the default program catalog until it is staged.
@@ -55,6 +78,7 @@ In **Run**, select **Advanced Fixture Procedure (Simulation)** and confirm a DUT
 | Differential and loaded analog | The modeled tracking trace reaches a settling trigger before the paired waveforms begin. The ladders report converted drive, mean settling rate, unloaded and loaded VRMS, gain, load strength, spectral residual in dBc, signed point and step changes, span difference, and curve score. The load suite captures command and current together to measure onset delay, clamp and reclamp timing, peak current, pulse width, and DUT sensor agreement. |
 | AC equalization and attenuation | A shared capture compares reciprocal paths at two impedances. The simulated load scale changes raw VRMS. Separately, saved per-route corrections apply to attenuation, equalization, and ladder comparisons. |
 | Counters and embedded digital | Recorded baseline and post-trigger counts yield observed increments and accumulated span. The final count is compared with DUT readback. Two simulated generator signals and a digitizer trace share one timebase. The decoder records the expected and actual words and separately checks waveform levels, individual-edge shape, and pulse timing. |
+| Instrument Components results | A real 33220A driver programs simulated Vrms readback with an explicit tolerance. The fixture publishes the same versioned tables used by the upstream scope, spectrum, counter, DMM and switch steps. Acquisition and device commands stay in memory. |
 | Operator-selected configurations and cleanup | Remaining configurations execute once in the chosen order. Separate start and completion events identify an interrupted configuration. Fixture reset runs on completion, a failed prerequisite, or cooperative cancellation. |
 
 In the Run step list, open **Differential and Loaded Analog**, **Differential Spectrum**, then **Waveform and curve results**. The two independent measurements in this group both run when either returns a failing verdict. The path above the list opens any parent group. Select the group or the settled ladder measurement and open **Chart** to choose a capture trace, or find the same waveform under **Waveforms** in the saved result.
@@ -95,6 +119,8 @@ The example fixture accepts only `MOCK::SERIAL`. In a product plan using this re
 Both built-in PDFs include the evaluated metric, value, unit, lower and upper limits, verdict, and producer timestamp in UTC. PDFs display ordinary numbers to eight significant digits and use compact scientific notation for large or small readings. `run.json` retains full numeric precision and every sample index and timestamp. The simulation supplies a capture clock for array points. A hardware adapter can publish its acquisition clock instead.
 
 The plugin publishes `Capture` rows with `Channel, Index, Value, Unit, ElapsedMs, TimestampUtc` and `Evaluated` rows with `Name, Value, Unit, LimitLow, LimitHigh, Verdict, TimestampUtc`. Use stable names per result row and round-trip ISO 8601 timestamps. An `OperatorGuidance` event can provide a recovery message in the Run banner when a prerequisite blocks execution. A shared OpenTAP step-run ID ties a case's capture, evaluated rows, and routing events together. With OpenTAP exports enabled, the run folder also includes `Capture.csv`, `Evaluated.csv`, and `Event.csv`. The desktop Results page uses the distinct metric keys to show both bounds and the measured score.
+
+The **Instrument Components Results (Simulation)** section adds seven versioned publications. Inspect its CH1 calibrated waveform, CH2 min/max intervals and the peak-bin spectrum under **Waveforms**. The run and typed CSV exports retain exact counts, device status, relative coordinates and per-publication metadata. The source readback is a programmed setting with a tolerance. It does not measure generator accuracy. [Instrument Components workflow and device prerequisites](../../docs/instrument-alpha-workflows.md)
 
 ## Maintain the procedure in Authoring
 

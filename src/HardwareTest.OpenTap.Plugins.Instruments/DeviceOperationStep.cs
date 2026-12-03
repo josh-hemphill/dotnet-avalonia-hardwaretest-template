@@ -1,10 +1,12 @@
+using System.ComponentModel;
+using System.Xml.Serialization;
 using InstrumentComponents.Drivers.Catalog;
 using OpenTap;
 
 namespace HardwareTest.OpenTap.Plugins.Instruments;
 
 [Display("Device operation", Groups: ["HardwareTest", "Instrument Components"], Description: "Executes an explicitly advertised operation on a shared registered device.")]
-public sealed class DeviceOperationStep : TestStep, IFormatName
+public sealed partial class DeviceOperationStep : TestStep, IFormatName
 {
     [Display("Instrument", Order: 1)]
     public RegisteredInstrument Instrument { get; set; } = null!;
@@ -12,13 +14,22 @@ public sealed class DeviceOperationStep : TestStep, IFormatName
     public string Operation { get; set; } = nameof(CatalogOperation.DmmMeasureVoltageDc);
     [Display("Arguments", Order: 3, Description: "One name=value per line. Omit optional arguments to preserve the device default; unknown or duplicate names are rejected.")]
     public string Arguments { get; set; } = string.Empty;
+    [MetaData(Name = "HardwareTestChannel", Group = "HardwareTest")]
     [Display("Result channel", Order: 4)]
     public string Channel { get; set; } = "measurement";
 
+    [MetaData(Name = "HardwareTestLimitLow", Group = "HardwareTest")]
     [Display("Limit low", Group: "Criteria")]
     public double? LimitLow { get; set; }
+    [MetaData(Name = "HardwareTestLimitHigh", Group = "HardwareTest")]
     [Display("Limit high", Group: "Criteria")]
     public double? LimitHigh { get; set; }
+
+    [Browsable(false), XmlIgnore, MetaData(Group = "HardwareTest")]
+    public string HardwareTestDriverId => Instrument?.DriverId ?? string.Empty;
+
+    [Browsable(false), XmlIgnore, MetaData(Group = "HardwareTest")]
+    public string HardwareTestHostCommissioning => Instrument?.Commissioning ?? string.Empty;
 
     public DeviceOperationStep()
     {
@@ -36,7 +47,11 @@ public sealed class DeviceOperationStep : TestStep, IFormatName
                 return "Limits must be finite and low must not exceed high.";
             var request = DeviceOperationRequests.Create(Operation, Arguments);
             if (Instrument is not null && !Instrument.AvailableOperations.Contains(Operation, StringComparer.Ordinal))
+            {
+                if (Instrument.IsConnected && DeviceDriverCatalog.AvailableOperations(Instrument.Binding).Contains(Operation, StringComparer.Ordinal))
+                    return $"{Operation} requires a commissioned station connector with capabilities beyond the active transport for '{Instrument.Name}'.";
                 return $"{DeviceDriverCatalog.Find(Instrument.DriverId).DisplayName} does not advertise {Operation} for this inventory. Choose another operation or confirm its inventory in Hardware.";
+            }
             if (Instrument is not null) DeviceDriverCatalog.ValidateRequest(Instrument.Binding, request);
             return null;
         }
@@ -44,12 +59,26 @@ public sealed class DeviceOperationStep : TestStep, IFormatName
         { return error.Message; }
     }
 
+    public string? ManagedTransportIssue()
+    {
+        if (Instrument is null || DeviceDriverCatalog.ManagedTextOperations(Instrument.Binding).Contains(Operation, StringComparer.Ordinal))
+            return null;
+        return $"{Operation} on '{Instrument.Name}' requires a commissioned station connector with capabilities beyond the built-in managed VISA text session.";
+    }
+
     public override void Run()
     {
         RegisteredDevices.WaitForExecution?.Invoke();
         if (Instrument is null || ValidationIssue() is { })
             throw new InvalidOperationException(ValidationIssue() ?? "Choose an instrument before running.");
-        var reply = Instrument.Invoke(DeviceOperationRequests.Create(Operation, Arguments));
+        var request = DeviceOperationRequests.Create(Operation, Arguments);
+        var reply = Instrument.Invoke(request);
+        if (PublishExtended(request, reply))
+        {
+            UpgradeVerdict(reply is CatalogReply.Numeric { Value.Status: InstrumentComponents.Drivers.MeasurementStatus.Overload }
+                || IsOutsideLimits(ScalarValue(reply)) ? Verdict.Fail : Verdict.Pass);
+            return;
+        }
         switch (reply)
         {
             case CatalogReply.Numeric { Value.Status: InstrumentComponents.Drivers.MeasurementStatus.Overload } overloaded:
@@ -74,9 +103,19 @@ public sealed class DeviceOperationStep : TestStep, IFormatName
                     Results.Publish("Sample", ["Channel", "Index", "Value", "Unit", "ElapsedMs"], Channel, i, trace.Value.Values[i], Symbol(trace.Value.Unit), trace.Value.SampleIntervalS is { } interval ? i * interval * 1000 : (double?)null);
                 break;
         }
-        var scalar = reply switch { CatalogReply.Numeric numeric => numeric.Value.Value, CatalogReply.State state => state.Value ? 1.0 : 0.0, CatalogReply.Count count => count.Value, _ => (double?)null };
-        UpgradeVerdict(scalar is { } value && (value < LimitLow || value > LimitHigh) ? Verdict.Fail : Verdict.Pass);
+        UpgradeVerdict(IsOutsideLimits(ScalarValue(reply)) ? Verdict.Fail : Verdict.Pass);
     }
+
+    private bool IsOutsideLimits(double? scalar) => scalar is { } value && (value < LimitLow || value > LimitHigh);
+
+    private static double? ScalarValue(CatalogReply reply) => reply switch
+    {
+        CatalogReply.Numeric numeric => numeric.Value.Value,
+        CatalogReply.State state => state.Value ? 1.0 : 0.0,
+        CatalogReply.Count count => count.Value,
+        CatalogReply.Amplitude amplitude => amplitude.Value.Value,
+        _ => null
+    };
 
     private static string Symbol(Unit unit) => unit switch
     {

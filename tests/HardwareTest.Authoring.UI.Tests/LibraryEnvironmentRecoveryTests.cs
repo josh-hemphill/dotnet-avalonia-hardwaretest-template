@@ -67,7 +67,7 @@ public sealed class LibraryEnvironmentRecoveryTests
         AuthoringUiFixture.Click(fixture.Control<Button>("Next", dialog));
         Assert.Equal("MOCK::INSTR0", fixture.Control<TextBox>("Instrument address", dialog).Text);
         var hardware = fixture.Control<ComboBox>("Hardware choice", dialog);
-        Assert.Equal(56, hardware.Items.Count(item => item!.ToString()!.StartsWith("Create ", StringComparison.Ordinal) && !item.ToString()!.Contains("Mock DMM", StringComparison.Ordinal)));
+        Assert.Equal(57, hardware.Items.Count(item => item!.ToString()!.StartsWith("Create ", StringComparison.Ordinal) && !item.ToString()!.Contains("Mock DMM", StringComparison.Ordinal)));
         hardware.SelectedItem = hardware.Items.Single(item => item!.ToString()!.StartsWith("Create Rigol Technologies DP832", StringComparison.Ordinal));
         Assert.Equal("", fixture.Control<TextBox>("Instrument address", dialog).Text);
         fixture.Control<TextBox>("Instrument slot", dialog).Text = "Rail";

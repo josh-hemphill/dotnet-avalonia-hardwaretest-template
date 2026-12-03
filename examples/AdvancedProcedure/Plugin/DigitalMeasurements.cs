@@ -182,6 +182,9 @@ public sealed class DecodePulseWidthStep : FixtureMeasurementStep
 [Display("Evaluate Fixture Configuration", Groups: ["HardwareTest Examples"])]
 public sealed class ConfigurationMeasurementStep : FixtureMeasurementStep
 {
+    [Display("Simulated settle time (ms)", Description: "Time between fixture configuration and its simulated voltage check.")]
+    public int SimulatedSettleMilliseconds { get; set; } = 250;
+
     internal override (string Id, string Unit)[] Criteria =>
     [
         ("output", "V"), ("referenceDelta", "V"),
@@ -191,6 +194,8 @@ public sealed class ConfigurationMeasurementStep : FixtureMeasurementStep
     {
         _ = RequireRoutes(tables, row, "V");
         RequireLevels(row, 1, 1);
+        if (SimulatedSettleMilliseconds is < 0 or > 30000)
+            throw new InvalidDataException("Simulated fixture settling must be between 0 and 30000 milliseconds.");
     }
 
     internal override void Measure(FixtureProcedureStep fixture, CaseTable row, MeasurementEvidence evidence)
@@ -198,7 +203,7 @@ public sealed class ConfigurationMeasurementStep : FixtureMeasurementStep
         if (!fixture.SupplyEnabled)
             throw new InvalidOperationException("Confirm the fixture configuration before measuring it.");
         // Model the output settling after configuration before taking a voltage reading.
-        TapThread.Sleep(250);
+        TapThread.Sleep(SimulatedSettleMilliseconds);
         WaitIfPaused();
         TapThread.ThrowIfAborted();
         var voltage = fixture.ActiveRoutes[0].Nominal;

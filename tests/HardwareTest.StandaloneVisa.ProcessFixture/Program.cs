@@ -168,7 +168,7 @@ if (args is ["--loaded-unsupported", var unsupportedHome])
     _ = System.Reflection.Assembly.LoadFrom(Path.Combine(unsupportedHome, "replacement.dll"));
     var catalog = new OpenTapHostCatalog(new AppSettings(), Serilog.Log.Logger, new FixtureBroker(), enablePhysicalExecution: true);
     try { catalog.EnsurePlugins(); throw new InvalidOperationException("Unsupported loaded library was accepted."); }
-    catch (InvalidOperationException error) when (error.Message.Contains("current 0.3.0-alpha.1 broker-managed execution contract", StringComparison.Ordinal)) { }
+    catch (InvalidOperationException error) when (error.Message.Contains("current 0.4.0-alpha.1 broker-managed execution contract", StringComparison.Ordinal)) { }
     Console.WriteLine("unsupported-loaded-library-refused");
     return 0;
 }

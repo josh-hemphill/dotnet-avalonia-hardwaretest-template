@@ -1,3 +1,4 @@
+import cohort from "../../instruments/cohort.json" with { type: "json" };
 import { readTextFile, makeTempDir } from "./fs.ts";
 import * as fs from "node:fs/promises";
 import { publishDir } from "./paths.ts";
@@ -9,9 +10,8 @@ export type ArtifactOptions = {
   rid: string;
   configuration: string;
 };
-const archiveName = "InstrumentComponents.OpenTap.0.3.0-alpha.1.TapPackage";
-const releaseHash =
-  "a7891374e1e613eff83dcb6dafd93a3e4b4584f4f2c4b5a942b694188148b9c4";
+export const archiveName = cohort.tapPackage.name;
+const releaseHash = cohort.tapPackage.sha256;
 const baseNames = new Set([
   "InstrumentComponents",
   "InstrumentComponents.OpenTap",
@@ -69,12 +69,13 @@ export async function assertNoRuntimeLeak(
 
 export async function verifyPublishedRelease(
   opts: ArtifactOptions,
+  expectedHash = releaseHash,
 ): Promise<void> {
   for (const output of consumerOutputs(opts)) {
     const hash = await sha256(
       await fs.readFile(`${output.path}/PublishedArtifacts/${archiveName}`),
     );
-    if (hash !== releaseHash) {
+    if (hash !== expectedHash) {
       throw new Error(`${output.name}: published release hash mismatch`);
     }
     await assertNoRuntimeLeak(output.path, baseNames);
