@@ -62,7 +62,7 @@ public static class PresentationRoleMap
             existing.StepPath = path;
         }
 
-        existing.Apply(sample.Value, sample.LimitLow, sample.LimitHigh);
+        existing.Apply(sample.Value, sample.LimitLow, sample.LimitHigh, sample.InstrumentValueText);
         return existing;
     }
 
@@ -154,7 +154,7 @@ public static class PresentationRoleMap
                     [.. ordered.Select(sample => sample.LimitHigh ?? double.NaN)])
                 : null,
         };
-        tile.Apply(last.Value, last.LimitLow, last.LimitHigh);
+        tile.Apply(last.Value, last.LimitLow, last.LimitHigh, last.FormatInstrumentValue());
         if (kind == PresentationTileKind.Timeseries)
         {
             var elapsed = ordered.All(sample => CaptureTrace.Finite(sample.ElapsedMs).HasValue);

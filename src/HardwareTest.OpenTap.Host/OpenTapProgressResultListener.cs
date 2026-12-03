@@ -552,7 +552,7 @@ internal sealed partial class ProgressResultListener : ResultListener
         var key = sample.EffectiveMetricKey;
         var role = string.IsNullOrWhiteSpace(sample.DisplayRole) ? null : sample.DisplayRole;
         var unit = string.IsNullOrWhiteSpace(sample.Unit) ? null : sample.Unit;
-        var value = sample.Value.ToString("G6", System.Globalization.CultureInfo.InvariantCulture);
+        var value = sample.FormatInstrumentValue() ?? sample.Value.ToString("G6", System.Globalization.CultureInfo.InvariantCulture);
         if (role is null && unit is null)
         {
             return $"{key}={value}";

@@ -425,6 +425,21 @@ public sealed class Phase16PresentationChromeTests
     };
 
     [Fact]
+    public void Typed_scalar_tiles_display_exact_count_and_boolean_in_run_and_results()
+    {
+        var count = new StoredSample { Channel = "Total", DisplayRole = "scalar", Unit = "count", Value = uint.MaxValue, InstrumentCount = uint.MaxValue };
+        var route = new StoredSample { Channel = "Route", DisplayRole = "scalar", Value = 1, InstrumentBoolean = true };
+        var live = new List<PresentationTileViewModel>();
+        _ = PresentationRoleMap.UpsertRunGauge(live, MeasurementSampleEvent.FromStored(count), "Fixture");
+        _ = PresentationRoleMap.UpsertRunGauge(live, MeasurementSampleEvent.FromStored(route), "Fixture");
+        var results = PresentationRoleMap.BuildFromStoredSamples([count, route]);
+
+        Assert.Equal("4294967295 count", live.Single(tile => tile.MetricKey == "Total").ValueText);
+        Assert.Equal("True", live.Single(tile => tile.MetricKey == "Route").ValueText);
+        Assert.Equal(live.Select(tile => tile.ValueText).Order(), results.Select(tile => tile.ValueText).Order());
+    }
+
+    [Fact]
     public void Interval_trace_preserves_all_raw_rows_and_keeps_the_latest_measurement()
     {
         var samples = Enumerable.Range(0, 1250).Select(index => new StoredSample

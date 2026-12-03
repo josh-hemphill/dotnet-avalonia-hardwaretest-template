@@ -297,6 +297,10 @@ public sealed class StoredSample
     public string EffectiveMetricKey
         => string.IsNullOrWhiteSpace(MetricKey) ? Channel : MetricKey;
 
+    public string? FormatInstrumentValue()
+        => InstrumentStatus == "Overload" ? "—"
+            : InstrumentCount?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? InstrumentBoolean?.ToString();
+
     /// Operator-facing line for Results / detail (MetricKey, role, value, unit).
     public string ToDisplayLine()
     {
@@ -304,8 +308,7 @@ public sealed class StoredSample
         var role = string.IsNullOrWhiteSpace(DisplayRole) ? null : DisplayRole;
         var unit = string.IsNullOrWhiteSpace(Unit) ? null : Unit;
         var culture = System.Globalization.CultureInfo.InvariantCulture;
-        var value = InstrumentStatus == "Overload" ? "—"
-            : InstrumentCount?.ToString(culture) ?? InstrumentBoolean?.ToString() ?? Value.ToString("G6", culture);
+        var value = FormatInstrumentValue() ?? Value.ToString("G6", culture);
         var core = role is null ? $"{key}: {value}" : $"{key} [{role}] {value}";
         if (unit is not null)
         {
