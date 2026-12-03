@@ -298,18 +298,21 @@ internal static partial class ProcedureVerification
     {
         using var inputs = choices.GetEnumerator();
         var requests = new HashSet<string>(StringComparer.Ordinal);
-        var configured = 0;
+        var abortRequested = 0;
         var run = worker.RunAsync(new CallbackProgress(progress =>
         {
-            if (abortAfterConfigurationStarts && progress.Event?.Name == "fixture.configuration.started")
-                _ = Interlocked.Exchange(ref configured, 1);
+            if (abortAfterConfigurationStarts && progress.Event?.Name == "fixture.configuration.started"
+                && Interlocked.Exchange(ref abortRequested, 1) == 0)
+            {
+                worker.Abort();
+            }
             if (progress.CaptureSamples is { } captured)
                 liveCapture?.AddRange(captured);
         }), cancellationToken);
         while (!run.IsCompleted)
         {
-            if (Interlocked.Exchange(ref configured, 0) == 1)
-                worker.Abort();
+            if (Volatile.Read(ref abortRequested) != 0)
+                return await run;
 
             if (worker.PendingInteraction is { } request && requests.Add(request.Id))
             {

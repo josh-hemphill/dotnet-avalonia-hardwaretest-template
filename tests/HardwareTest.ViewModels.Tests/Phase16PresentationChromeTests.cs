@@ -4,6 +4,7 @@ using HardwareTest.Features.Presentation;
 using HardwareTest.Features.RunTest;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.Widgets.MeasurementPlot;
+using HardwareTest.Widgets.Presentation;
 using Xunit;
 
 namespace HardwareTest.ViewModels.Tests;
@@ -437,6 +438,9 @@ public sealed class Phase16PresentationChromeTests
         Assert.Equal("4294967295 count", live.Single(tile => tile.MetricKey == "Total").ValueText);
         Assert.Equal("True", live.Single(tile => tile.MetricKey == "Route").ValueText);
         Assert.Equal(live.Select(tile => tile.ValueText).Order(), results.Select(tile => tile.ValueText).Order());
+        var limited = LimitReadout.Create(route.Value, 1, 1, route.Unit, live.Single(tile => tile.MetricKey == "Route").InstrumentValueText);
+        Assert.Equal("True", limited?.Value);
+        Assert.Equal("At both limits", limited?.Distance);
     }
 
     [Fact]

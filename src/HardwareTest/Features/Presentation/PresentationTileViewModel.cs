@@ -28,6 +28,7 @@ public partial class PresentationTileViewModel(
     public PlotAxis Axis { get; private set; }
     public bool TimestampIsHostReceipt { get; init; }
     public DateTimeOffset[] Timestamps { get; private set; } = [];
+    public string? InstrumentValueText { get; private set; }
     public PlotPointLimits? PointLimits { get; init; }
     public string ChartLabel => MetricKey + (string.IsNullOrWhiteSpace(Unit) ? "" : $" ({Unit})")
         + (CaptureRunId is { } id ? $" · {HardwareTest.Core.Text.ShortId.Display(id.ToString("D"))}" : "")
@@ -68,6 +69,7 @@ public partial class PresentationTileViewModel(
     /// Applies a live or stored value and optional limits.
     public void Apply(double value, double? limitLow, double? limitHigh, string? instrumentValue = null)
     {
+        InstrumentValueText = instrumentValue;
         Value = value;
         LimitLow = limitLow;
         LimitHigh = limitHigh;

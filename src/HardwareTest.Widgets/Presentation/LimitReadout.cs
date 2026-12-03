@@ -5,7 +5,7 @@ namespace HardwareTest.Widgets.Presentation;
 /// A result and its applicable limits, with the distance to the deciding boundary.
 public sealed record LimitReadout(string Lower, string Value, string Upper, string Distance)
 {
-    public static LimitReadout? Create(double value, double? lower, double? upper, string? unit)
+    public static LimitReadout? Create(double value, double? lower, double? upper, string? unit, string? instrumentValue = null)
     {
         if (lower is null && upper is null)
         {
@@ -64,7 +64,7 @@ public sealed record LimitReadout(string Lower, string Value, string Upper, stri
             distance = $"Margin {Gap(upper!.Value - value)} to upper limit";
         }
 
-        return new(Reading(lower), Reading(value), Reading(upper), distance);
+        return new(Reading(lower), instrumentValue is null ? Reading(value) : instrumentValue + suffix, Reading(upper), distance);
     }
 
     private static string Format(double number, string format) => number.ToString(format, CultureInfo.InvariantCulture);
