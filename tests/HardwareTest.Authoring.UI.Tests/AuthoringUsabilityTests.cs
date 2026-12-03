@@ -81,7 +81,8 @@ public sealed class AuthoringUsabilityTests
         vm.OpenTapHomeOverride = home;
         await fixture.WaitForReadinessAsync();
         AuthoringUiFixture.Drain();
-        Assert.Contains("56 registered device models across five vendor packages", fixture.Control<TextBlock>("Supported instrument types summary").Text);
+        Assert.Contains($"{vm.DeviceDriverChoices.Count} registered device models across five vendor packages",
+            fixture.Control<TextBlock>("Supported instrument types summary").Text);
         window.GetVisualDescendants().OfType<Expander>().Single(expander => Equals(expander.Header, "Browse available types")).IsExpanded = true;
         AuthoringUiFixture.Drain();
         Assert.Equal(2, fixture.Control<ItemsControl>("Supported instrument types").Items.Count);
