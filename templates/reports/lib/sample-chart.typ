@@ -149,7 +149,7 @@
             ((row.start, row.y), (row.end, row.y), (row.end, row.maximum), (row.start, row.maximum), (row.start, row.y), none)
           } else { ((row.start, row.y), (row.end, row.y), none) }
         } else { ((row.x, row.y),) }
-      }).flatten(),
+      }).join(),
       lower: limit("low"), upper: limit("high"),
     )
   })

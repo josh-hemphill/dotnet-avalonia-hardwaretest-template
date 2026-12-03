@@ -427,22 +427,38 @@ public sealed class Phase16PresentationChromeTests
     [Fact]
     public void Interval_trace_preserves_all_raw_rows_and_keeps_the_latest_measurement()
     {
-        var key = new LiveSeriesKey("Suite/Acquire", "Envelope", IsCapture: true, CoordinateUnit: "s");
-        var buffer = new LiveSeriesBuffer(key);
-        for (var index = 0; index < 1250; index++)
+        var samples = Enumerable.Range(0, 1250).Select(index => new StoredSample
         {
-            buffer.Append(-index, DateTimeOffset.UnixEpoch, null, null, "V",
-                sampleIndex: index, coordinate: index, interval: (index, index + 1, index));
-        }
+            StepPath = "Suite/Acquire",
+            Channel = "Envelope",
+            Unit = "V",
+            Value = -index,
+            DisplayRole = "timeseries",
+            IsCapture = true,
+            CaptureId = "envelope",
+            CaptureCoordinateBasis = "InstrumentComponents MinMaxEnvelope",
+            CaptureCoordinateUnit = "s",
+            SampleIndex = index,
+            CaptureCoordinate = index,
+            CaptureIntervalStart = index,
+            CaptureCoordinateEnd = index + 1,
+            CaptureMaximum = index,
+            Timestamp = DateTimeOffset.UnixEpoch,
+            TimestampIsHostReceipt = true
+        }).ToArray();
+        var live = new LivePresentationViewModel();
+        _ = live.ApplyCaptureSamples(samples.Select(MeasurementSampleEvent.FromStored).ToArray(), null);
+        var saved = Assert.Single(PresentationRoleMap.BuildFromStoredSamples(samples));
 
-        Assert.Equal(1250, buffer.SamplesReceived);
-        Assert.Equal(1250, buffer.Count);
-        Assert.Equal(-1249, buffer.LatestValue);
-        var snapshot = buffer.Snapshot(null);
-        Assert.False(snapshot.WasTruncated);
-        Assert.Equal(0, snapshot.Xs[0]);
-        Assert.Equal(1250, snapshot.Xs.Where(double.IsFinite).Max());
-        Assert.Equal(1249, snapshot.Ys.Where(double.IsFinite).Max());
+        Assert.Empty(live.ChartBufferText);
+        Assert.Equal("-1249 V", live.ChartValueText);
+        Assert.Equal(7500, live.PlotYsLength);
+        Assert.Equal(saved.Xs, live.PlotXs[..live.PlotYsLength]);
+        Assert.Equal(saved.Ys, live.PlotYs[..live.PlotYsLength]);
+        live.PlaceCursorAt(7496);
+        Assert.Equal(1250, live.CursorX);
+        Assert.Equal("1249 V", live.ChartValueText);
+        Assert.StartsWith("Received ", live.ChartTimestampText, StringComparison.Ordinal);
     }
 
     [Fact]

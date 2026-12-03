@@ -285,7 +285,7 @@ internal static partial class ProcedureVerification
             {
                 using var pdf = MiPdf.PdfDocument.Open(artifact.PdfPath);
                 var text = MiPdf.Text.PdfTextExtractor.ExtractText(pdf);
-                Check(new[] { "Simulation evidence", "2500 samples", "1250 intervals", "1001 bins", "Acquisition time", "Received" }
+                Check(new[] { "Simulation evidence", "2500 samples", "1250 intervals", "1001 bins", "Acquisition time (µs)", "Frequency (kHz)", "Received" }
                     .All(label => text.Contains(label, StringComparison.Ordinal)), $"The {artifact.Kind} PDF omitted typed plots or their evidence.");
             }
         }
