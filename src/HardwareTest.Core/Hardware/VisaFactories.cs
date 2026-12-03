@@ -139,6 +139,7 @@ public sealed class IviVisaSessionFactory(VisaSessionGate gate, int ioTimeoutMil
 
 internal sealed class IviMessageVisaSession(Ivi.Visa.IMessageBasedSession session) : IVisaSession, IBoundedVisaQuery
 {
+    private const int MaximumResponseBytes = 1_048_576;
     private readonly Ivi.Visa.IMessageBasedSession _session = session;
 
     public string ResourceName { get; } = session.ResourceName;
@@ -164,23 +165,30 @@ internal sealed class IviMessageVisaSession(Ivi.Visa.IMessageBasedSession sessio
     public bool SupportsBoundedQuery => true;
 
     public Task<string> QueryAsync(string command, CancellationToken cancellationToken = default)
-        => QueryBoundedAsync(command, 1_048_576, cancellationToken);
+        => QueryCompleteMessageAsync(command, MaximumResponseBytes, MaximumResponseBytes, cancellationToken);
 
     public Task<string> QueryBoundedAsync(string command, int maxBytes, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(maxBytes, 1);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(maxBytes, 1_048_576);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(maxBytes, MaximumResponseBytes);
+        // A declared operation limit applies to the body. Allow a CR/LF terminator on the wire.
+        return QueryCompleteMessageAsync(command, maxBytes, maxBytes + 2, cancellationToken);
+    }
+
+    private Task<string> QueryCompleteMessageAsync(string command, int maxBodyBytes, int maxMessageBytes, CancellationToken cancellationToken)
+    {
         cancellationToken.ThrowIfCancellationRequested();
         var payload = command.EndsWith('\n') ? command : command + "\n";
         _session.RawIO.Write(System.Text.Encoding.UTF8.GetBytes(payload));
         cancellationToken.ThrowIfCancellationRequested();
-        // Leave room for CR/LF and one overflow byte. Require an actual message boundary.
-        var bytes = _session.RawIO.Read(maxBytes + 3L, out var status);
-        if (status is not (Ivi.Visa.ReadStatus.EndReceived or Ivi.Visa.ReadStatus.TerminationCharacterEncountered))
+        var bytes = _session.RawIO.Read(maxMessageBytes + 1L, out var status);
+        if (bytes.Length > maxMessageBytes || status is not (Ivi.Visa.ReadStatus.EndReceived or Ivi.Visa.ReadStatus.TerminationCharacterEncountered))
+        {
             throw new IOException("VISA response exceeded the complete-message bound. Close the connection and resynchronize before retrying.");
+        }
         var length = bytes.Length;
         while (length > 0 && bytes[length - 1] is (byte)'\r' or (byte)'\n') length--;
-        if (length > maxBytes) throw new IOException("VISA response exceeded the operation response bound.");
+        if (length > maxBodyBytes) throw new IOException("VISA response exceeded the operation response bound.");
         var response = new System.Text.UTF8Encoding(false, true).GetString(bytes, 0, length);
         cancellationToken.ThrowIfCancellationRequested();
         return Task.FromResult(response);

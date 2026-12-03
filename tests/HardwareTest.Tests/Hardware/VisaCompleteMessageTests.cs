@@ -37,6 +37,23 @@ public sealed class VisaCompleteMessageTests
         _ = await Assert.ThrowsAsync<IOException>(() => session.QueryAsync(":READ?"));
     }
 
+    [Fact]
+    public async Task Bounded_query_allows_terminators_outside_the_body_limit()
+    {
+        var fake = SessionProxy.Create("1.25\r\n", ReadStatus.TerminationCharacterEncountered);
+        await using var session = new IviMessageVisaSession(fake);
+        Assert.Equal("1.25", await session.QueryBoundedAsync(":READ?", 4, CancellationToken.None));
+        Assert.Equal(7L, ((SessionProxy)(object)fake).MaximumRead);
+    }
+
+    [Fact]
+    public async Task Bounded_query_rejects_an_oversized_body_even_when_the_message_fits()
+    {
+        var fake = SessionProxy.Create("1.250\n", ReadStatus.EndReceived);
+        await using var session = new IviMessageVisaSession(fake);
+        _ = await Assert.ThrowsAsync<IOException>(() => session.QueryBoundedAsync(":READ?", 4, CancellationToken.None));
+    }
+
     public class SessionProxy : DispatchProxy
     {
         private IMessageBasedRawIO _raw = null!;
