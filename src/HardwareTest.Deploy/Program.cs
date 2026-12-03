@@ -7,9 +7,11 @@ try
 {
     switch (args)
     {
+        case ["assemble", var recipe, var payload, "--release-lock", var releaseLock]:
+            await AssembleAsync(recipe, payload, releaseLock, token);
+            return 0;
         case ["assemble", var recipe, var payload]:
-            var staged = await new StationDeployment(recipe).AssembleAsync(payload, token);
-            Console.WriteLine($"Staged {staged.Plan} from {staged.Release} in {Path.GetFullPath(payload)}");
+            await AssembleAsync(recipe, payload, null, token);
             return 0;
         case ["install", var payload, var destination]:
             _ = await StationDeployment.InstallAsync(payload, destination, token);
@@ -37,7 +39,7 @@ try
         default:
             Console.WriteLine("""
                 HardwareTest.Deploy
-                  assemble <recipe.json> <new-payload>
+                  assemble <recipe.json> <new-payload> [--release-lock <local-kit-lock>]
                   install <payload> <new-station>
                   verify <payload-or-installed-station>
                   smoke <installed-station> <new-evidence-directory>
@@ -57,4 +59,13 @@ catch (Exception error)
 {
     Console.Error.WriteLine(error.Message);
     return 1;
+}
+
+static async Task AssembleAsync(string recipe, string payload, string? releaseLock, CancellationToken token)
+{
+    var deployment = new StationDeployment(recipe);
+    var staged = releaseLock is null
+        ? await deployment.AssembleAsync(payload, token)
+        : await deployment.AssembleFromLocalReleaseAsync(payload, releaseLock, token);
+    Console.WriteLine($"Staged {staged.Plan} from {staged.Release} in {Path.GetFullPath(payload)}");
 }

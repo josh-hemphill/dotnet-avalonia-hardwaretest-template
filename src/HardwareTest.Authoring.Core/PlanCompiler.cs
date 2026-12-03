@@ -64,8 +64,6 @@ public sealed partial class PlanCompiler : IPlanCompiler
         EnsureUniqueChannelKeys(draft.Measure);
         AuthoringReferenceRules.RequireValid(draft);
         AuthoringRecipeCatalog.EnsureScalarLimits(draft);
-        AuthoringPluginSearch.Search(_extraPluginDirectories);
-
         var directory = Path.GetDirectoryName(Path.GetFullPath(tapPlanPath));
         if (!string.IsNullOrWhiteSpace(directory))
         {
@@ -74,6 +72,7 @@ public sealed partial class PlanCompiler : IPlanCompiler
 
         var libraryHome = LibraryHome;
         if (libraryHome is not null) _ = AuthoringInstrumentCatalog.Discover(libraryHome);
+        AuthoringPluginSearch.Search(_extraPluginDirectories);
         var plan = BuildPlan(draft, libraryHome);
         AssertNoDialog(plan);
         var sidecar = CloneSidecar(draft.Sidecar);
@@ -94,10 +93,10 @@ public sealed partial class PlanCompiler : IPlanCompiler
             throw new AuthoringWorkspaceException($"Test plan not found: {tapPlanPath}");
         }
 
-        AuthoringPluginSearch.Search(_extraPluginDirectories);
         var libraryHome = LibraryHome;
         var availableLibraryTypes = libraryHome is null ? new HashSet<string>(StringComparer.Ordinal)
             : AuthoringInstrumentCatalog.Discover(libraryHome).Select(a => a.TypeId).ToHashSet(StringComparer.Ordinal);
+        AuthoringPluginSearch.Search(_extraPluginDirectories);
         if (TryLoadImported(tapPlanPath) is { } imported) return imported;
         var plan = LoadPlanWithOpaqueResources(tapPlanPath, availableLibraryTypes);
         var xmlById = IndexStepXml(tapPlanPath);

@@ -71,7 +71,7 @@ public static partial class AuthoringBuildService
             var home = new OpenTapHome(Path.Combine(staging, "home"));
             var tuiHome = new OpenTapHome(Path.Combine(staging,
                 request.Trees.Any(t => t.StageRelativePath == "tui-home") ? "tui-home" : "home"));
-            var compiler = new PlanCompiler(selectedHome: home);
+            var compiler = new PlanCompiler(TuiCompatChecker.EnumeratePluginDirectories(home), selectedHome: home);
             // Sources are validated before any compiled import; future/corrupt data never falls back.
             var sourceIds = store.ListDocumentIds();
             var allPaths = workspace.TapPlanPaths.Concat(sourceIds.Select(id => Path.Combine(root, "plans", id + ".TapPlan")))

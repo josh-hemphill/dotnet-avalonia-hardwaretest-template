@@ -24,7 +24,7 @@ public sealed partial class StationDeployment
         return [.. directories.Order(StringComparer.Ordinal)];
     }
 
-    private static async Task PackWorkspaceAsync(StationRecipe recipe, string input, string app, string stage, CancellationToken token)
+    private static async Task PackWorkspaceAsync(StationRecipe recipe, string input, string app, string stage, string rid, CancellationToken token)
     {
         var workspace = Resolve(input, recipe.Workspace!);
         var author = Executable(Path.Combine(app, "authoring"), "HardwareTest.Authoring");
@@ -34,7 +34,9 @@ public sealed partial class StationDeployment
             var home = Path.Combine(scratch.FullName, "home");
             var dist = Path.Combine(scratch.FullName, "dist");
             if (recipe.AuthoringHome is not null) DeploymentFiles.CopyTree(Resolve(input, recipe.AuthoringHome), home, token);
-            _ = await DeploymentProcess.RunAsync(author, ["--bootstrap", workspace, "--offline", "--opentap-home", home], stage, token).ConfigureAwait(false);
+            var localPackages = await StageWorkspacePackagesAsync(recipe, input, scratch.FullName, rid, token).ConfigureAwait(false);
+            var packageArguments = localPackages.SelectMany(path => new[] { "--local-package", path });
+            _ = await DeploymentProcess.RunAsync(author, ["--bootstrap", workspace, "--offline", "--opentap-home", home, .. packageArguments], stage, token).ConfigureAwait(false);
             _ = await DeploymentProcess.RunAsync(author, ["--validate", workspace, "--strict", "--opentap-home", home], stage, token).ConfigureAwait(false);
             _ = await DeploymentProcess.RunAsync(author, ["--pack", workspace, "--offline", "--out", dist, "--opentap-home", home], stage, token).ConfigureAwait(false);
             var packed = DeploymentFiles.Read(Path.Combine(dist, "ship-manifest.json"), DeploymentInputJson.Default.PackedWorkspace);
@@ -43,7 +45,7 @@ public sealed partial class StationDeployment
             if (packages.Length == 0) throw new InvalidDataException("The saved workspace did not produce a program TapPackage.");
             // The Authoring home contains the exact package metadata used for validation.
             // Keep the Operator's released bytes wherever the payload overlaps.
-            await CopyPreparedPackagesAsync(home, app, token).ConfigureAwait(false);
+            await CopyPreparedPackagesAsync(home, app, localPackages, token).ConfigureAwait(false);
             var repository = Directory.CreateDirectory(Path.Combine(scratch.FullName, "local-repository")).FullName;
             _ = await DeploymentProcess.RunAsync(Executable(app, "tap"), ["package", "install", "--non-interactive", "--unpack-only", "--no-cache",
                 "--repository", repository, "--target", app, .. packages], scratch.FullName, token).ConfigureAwait(false);
@@ -66,15 +68,35 @@ public sealed partial class StationDeployment
         finally { scratch.Delete(recursive: true); }
     }
 
-    private static async Task CopyPreparedPackagesAsync(string home, string app, CancellationToken token)
+    private static async Task<string[]> StageWorkspacePackagesAsync(StationRecipe recipe, string input, string scratch, string rid, CancellationToken token)
     {
-        var source = Path.Combine(home, "Packages");
-        var destination = Path.Combine(app, "Packages");
-        foreach (var file in DeploymentFiles.Tree(source))
+        var stagedPackages = new List<string>();
+        foreach (var package in recipe.WorkspacePackages.Where(package => package.Rid is null || package.Rid == rid))
+        {
+            var source = Resolve(input, package.Source);
+            if (!Path.GetExtension(source).Equals(".TapPackage", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"Expected a .TapPackage for workspace dependency: {source}");
+            var staged = Path.Combine(scratch, $"dependency-{stagedPackages.Count}.TapPackage");
+            DeploymentFiles.Copy(source, staged);
+            if (!string.Equals(package.Sha256, await DeploymentFiles.HashAsync(staged, token).ConfigureAwait(false), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"Workspace package SHA-256 differs from its pin: {source}");
+            stagedPackages.Add(staged);
+        }
+        return [.. stagedPackages];
+    }
+
+    private static async Task CopyPreparedPackagesAsync(string home, string app, string[] localPackages, CancellationToken token)
+    {
+        var packageFiles = DeploymentFiles.Tree(Path.Combine(home, "Packages")).Select(file => DeploymentFiles.Relative(home, file));
+        // The offline importer verifies every file in an approved archive. Copy its additional
+        // root payloads from the prepared home without pulling in Authoring-only runtime files.
+        var additionalFiles = localPackages.SelectMany(ApprovedRootPayload);
+        foreach (var relative in packageFiles.Concat(additionalFiles))
         {
             token.ThrowIfCancellationRequested();
-            var relative = DeploymentFiles.Relative(source, file);
-            var target = DeploymentFiles.Under(destination, relative);
+            if (DeploymentFiles.IsOpenTapLog(relative)) continue;
+            var file = DeploymentFiles.Under(home, relative);
+            var target = DeploymentFiles.Under(app, relative);
             if (!File.Exists(target))
             {
                 DeploymentFiles.Copy(file, target);
@@ -84,6 +106,13 @@ public sealed partial class StationDeployment
                 throw new InvalidDataException($"Prepared dependency differs from the pinned Operator package: {relative}");
             }
         }
+    }
+
+    private static string[] ApprovedRootPayload(string path)
+    {
+        using var archive = ZipFile.OpenRead(path);
+        return [.. archive.Entries.Where(entry => entry.Name.Length != 0 && entry.FullName != "package.xml"
+            && !entry.FullName.StartsWith("Packages/", StringComparison.OrdinalIgnoreCase)).Select(entry => entry.FullName)];
     }
 
     private static string FindProgram(string app, string programId)

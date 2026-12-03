@@ -10,9 +10,9 @@ import { stagePublishedNotices } from "./release-notices.ts";
 import { run, runCapture } from "./lib/run.ts";
 
 export const releaseRids = ["win-x64", "linux-x64"] as const;
-type ReleaseRid = (typeof releaseRids)[number];
-type Asset = { rid: ReleaseRid; file: string; sha256: string };
-type Build = { tag: string; commit: string; appVersion: string; repository: string };
+export type ReleaseRid = (typeof releaseRids)[number];
+export type Asset = { rid: ReleaseRid; file: string; sha256: string };
+export type Build = { tag: string; commit: string; appVersion: string; repository: string };
 type NativeManifest = Build & { asset: Asset };
 type DeploymentRecipe = {
   releaseLock: string;
@@ -43,7 +43,7 @@ async function writeJson(file: string, value: unknown): Promise<void> {
   await fs.writeFile(file, JSON.stringify(value, null, 2) + "\n");
 }
 
-async function hashFile(file: string): Promise<string> {
+export async function hashFile(file: string): Promise<string> {
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(file)) {
     hash.update(chunk);
@@ -51,7 +51,7 @@ async function hashFile(file: string): Promise<string> {
   return hash.digest("hex");
 }
 
-async function stageSample(root: string, workspace: string): Promise<void> {
+export async function stageSample(root: string, workspace: string): Promise<void> {
   const plans = join(root, "plans", "opentap");
   await fs.mkdir(workspace, { recursive: true });
   for (const file of ["authoring.schema.json", "authoring-draft.schema.json", "program.schema.json"]) {
@@ -72,13 +72,12 @@ async function stageSample(root: string, workspace: string): Promise<void> {
   });
 }
 
-async function stageNotices(root: string, payload: string, build: Build): Promise<string[]> {
+async function stageNotices(root: string, payload: string, build: Build, packages: string): Promise<string[]> {
   await fs.copyFile(join(root, "LICENSE"), join(payload, "LICENSE"));
   await fs.copyFile(join(root, "THIRD-PARTY-NOTICES.md"), join(payload, "THIRD-PARTY-NOTICES.md"));
   const notices = join(payload, "licenses");
   await fs.mkdir(notices);
   await fs.copyFile(join(root, "licenses", "Apache-2.0.txt"), join(notices, "Apache-2.0.txt"));
-  const packages = process.env.NUGET_PACKAGES ?? join(homedir(), ".nuget", "packages");
   const published = await stagePublishedNotices(payload, packages, join(root, "licenses", "upstream"));
   const miPdf = published.packages.find((identity) => identity.startsWith("mipdflib/"));
   const ivi = published.packages.find((identity) => identity.startsWith("ivifoundation.visa/"));
@@ -101,7 +100,7 @@ async function stageNotices(root: string, payload: string, build: Build): Promis
   ];
 }
 
-function tarExecutable(rid: ReleaseRid): string {
+export function tarExecutable(rid: ReleaseRid): string {
   return rid === "win-x64" ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
 }
 
@@ -184,16 +183,11 @@ async function verifyExtracted(root: string, scratch: string, rid: ReleaseRid, a
   }
 }
 
-async function bundle(rid: ReleaseRid, directory: string, requestedTag?: string): Promise<void> {
-  if (!releaseRids.includes(rid) || !isNativeRid(rid)) throw new Error(`Unsupported native release RID: ${rid}`);
-  const root = repoRoot();
-  const commitResult = await runCapture(["git", "rev-parse", "HEAD"], { cwd: root });
-  const commit = commitResult.stdout.trim();
-  const repository = process.env.GITHUB_REPOSITORY ?? "josh-hemphill/dotnet-avalonia-hardwaretest-template";
-  if (commitResult.code !== 0 || !/^[0-9a-f]{40}$/.test(commit) || !/^[\w.-]+\/[\w.-]+$/.test(repository)) {
+export async function readBuildIdentity(root: string, publish: string, rid: ReleaseRid, commit: string,
+  repository: string, requestedTag?: string): Promise<Build> {
+  if (!/^[0-9a-f]{40}$/.test(commit) || !/^[\w.-]+\/[\w.-]+$/.test(repository)) {
     throw new Error("Expected a Git commit and GitHub repository identity.");
   }
-  const publish = publishDir(rid, root);
   const version = await runCapture([join(publish, rid === "win-x64" ? "HardwareTest.exe" : "HardwareTest"), "--version"], { cwd: root });
   const appVersion = version.stdout.trim();
   const [number, stamp] = appVersion.split("+");
@@ -201,8 +195,27 @@ async function bundle(rid: ReleaseRid, directory: string, requestedTag?: string)
   if (version.code !== 0 || parseReleaseTag(tag) !== number || stamp !== commit.slice(0, 7)) {
     throw new Error(`Tag ${tag} and source do not match app identity ${appVersion}.`);
   }
+  return { tag, commit, appVersion, repository };
+}
 
-  const build = { tag, commit, appVersion, repository };
+export async function packNativePayload(root: string, payload: string, rid: ReleaseRid, build: Build, archive: string,
+  packages = process.env.NUGET_PACKAGES ?? join(homedir(), ".nuget", "packages")): Promise<string[]> {
+  const noticeFiles = await stageNotices(root, payload, build, packages);
+  await writeJson(join(payload, "release.json"), { ...build, rid });
+  const create = rid === "win-x64" ? ["-a", "-cf"] : ["-czf"];
+  await run([tarExecutable(rid), ...create, archive, "--exclude=SessionLogs", "--exclude=.opentap_recent_logs", "-C", payload, "."]);
+  return noticeFiles;
+}
+
+async function bundle(rid: ReleaseRid, directory: string, requestedTag?: string): Promise<void> {
+  if (!releaseRids.includes(rid) || !isNativeRid(rid)) throw new Error(`Unsupported native release RID: ${rid}`);
+  const root = repoRoot();
+  const commitResult = await runCapture(["git", "rev-parse", "HEAD"], { cwd: root });
+  if (commitResult.code !== 0) throw new Error("Expected a Git checkout for release packaging.");
+  const publish = publishDir(rid, root);
+  const build = await readBuildIdentity(root, publish, rid, commitResult.stdout.trim(),
+    process.env.GITHUB_REPOSITORY ?? "josh-hemphill/dotnet-avalonia-hardwaretest-template", requestedTag);
+  const { tag } = build;
   const file = archiveName(tag, rid);
   const scratch = await fs.mkdtemp(join(tmpdir(), "hardwaretest-release-"));
   try {
@@ -212,10 +225,7 @@ async function bundle(rid: ReleaseRid, directory: string, requestedTag?: string)
       recursive: true,
       filter: (path) => !["SessionLogs", ".opentap_recent_logs"].includes(basename(path)),
     });
-    const noticeFiles = await stageNotices(root, payload, build);
-    await writeJson(join(payload, "release.json"), { ...build, rid });
-    const create = rid === "win-x64" ? ["-a", "-cf"] : ["-czf"];
-    await run([tarExecutable(rid), ...create, archive, "-C", payload, "."]);
+    const noticeFiles = await packNativePayload(root, payload, rid, build, archive);
     await verifyExtracted(root, scratch, rid, archive, build, noticeFiles);
     await fs.mkdir(directory, { recursive: true });
     await fs.copyFile(archive, join(directory, file));

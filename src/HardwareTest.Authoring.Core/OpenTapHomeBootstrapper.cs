@@ -53,6 +53,7 @@ public sealed class OpenTapHomeBootstrapper : IOpenTapHomeBootstrapper
                 PackageRepositoryUrl = options.PackageRepositoryUrl,
                 Progress = options.Progress,
                 OfflinePackagePath = options.OfflinePackagePath,
+                LocalPackages = options.LocalPackages,
                 InstrumentComponentsPackagePath = options.InstrumentComponentsPackagePath,
                 TuiPackagePath = options.TuiPackagePath
             }, identity.EnvironmentValues);
@@ -83,6 +84,7 @@ public sealed class OpenTapHomeBootstrapper : IOpenTapHomeBootstrapper
         if (string.IsNullOrWhiteSpace(options.OfflinePackagePath)) InstallInstrumentComponentsIfRequired(workspace, options, homeRoot, capturedEnvironment);
         InstallStandaloneCounterpartForLibrary(workspace.Manifest, homeRoot, explicitPartialImport: !string.IsNullOrWhiteSpace(options.OfflinePackagePath));
         InstallOptionalFilePackage(options.TuiPackagePath, homeRoot, workspace.Manifest);
+        if (options.LocalPackages.Count > 0) AuthoringLocalPackages.Install(options.LocalPackages, new OpenTapHome(homeRoot));
 
         if (string.IsNullOrWhiteSpace(options.OfflinePackagePath) && !options.Offline)
             AuthoringPackageDownloads.Prepare(workspace.Manifest, homeRoot, options.PackageRepositoryUrl ?? AuthoringPackageDownloads.DefaultRepository, options.Progress, DownloadPackage);
@@ -304,8 +306,8 @@ public sealed class OpenTapHomeBootstrapper : IOpenTapHomeBootstrapper
                 writer.WriteStartObject();
                 writer.WriteString("package", PublishedInstrumentComponents.PackageName);
                 writer.WriteString("version", PublishedInstrumentComponents.Version);
-                writer.WriteString("origin", PublishedInstrumentComponents.Origin);
-                writer.WriteString("archiveSha256", PublishedInstrumentComponents.Sha256);
+                writer.WriteString("origin", PublishedInstrumentComponents.BundledOrigin);
+                writer.WriteString("archiveSha256", PublishedInstrumentComponents.BundledSha256);
                 writer.WriteEndObject();
             }
             finally { if (File.Exists(archive)) File.Delete(archive); }

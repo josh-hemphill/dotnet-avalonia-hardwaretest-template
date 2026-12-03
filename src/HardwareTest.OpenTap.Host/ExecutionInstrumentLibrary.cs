@@ -146,7 +146,7 @@ internal static class ExecutionInstrumentLibrary
         using var stream = PublishedInstrumentComponents.OpenArchive();
         using var buffer = new MemoryStream();
         stream.CopyTo(buffer);
-        if (!Convert.ToHexString(SHA256.HashData(buffer.ToArray())).Equals(PublishedInstrumentComponents.Sha256, StringComparison.OrdinalIgnoreCase))
+        if (!Convert.ToHexString(SHA256.HashData(buffer.ToArray())).Equals(PublishedInstrumentComponents.BundledSha256, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("The bundled Instrument Components release hash does not match.");
         buffer.Position = 0;
         using var zip = new ZipArchive(buffer, ZipArchiveMode.Read);

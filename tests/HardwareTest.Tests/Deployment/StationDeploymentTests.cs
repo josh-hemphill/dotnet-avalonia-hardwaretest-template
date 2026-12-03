@@ -16,6 +16,7 @@ public sealed class StationDeploymentTests
             """, StationDeploymentJson.Default.StationRecipe)!;
         Assert.Equal(".", recipe.ArchiveDirectory);
         Assert.Empty(recipe.PluginFiles);
+        Assert.Empty(recipe.WorkspacePackages);
         Assert.Empty(recipe.Artifacts);
         Assert.Empty(recipe.Smoke!.Slots);
         Assert.Equal(90, recipe.Smoke.TimeoutSeconds);
@@ -83,6 +84,26 @@ public sealed class StationDeploymentTests
         var failure = await Assert.ThrowsAsync<InvalidDataException>(() => new StationDeployment(recipe).AssembleAsync(output));
         Assert.Contains("SHA-256", failure.Message, StringComparison.Ordinal);
         Assert.False(Directory.Exists(output));
+    }
+
+    [Fact]
+    public async Task Assembly_with_a_local_lock_reads_the_archive_beside_the_lock()
+    {
+        using var temp = new TempDataDirectory();
+        var recipe = Path.Combine(temp.Path, "recipe.json");
+        File.WriteAllText(recipe, """
+            {"schemaVersion":1,"releaseLock":"unused.json","archiveDirectory":"unused","programId":"bench","programDirectory":"program"}
+            """);
+        var kit = Directory.CreateDirectory(Path.Combine(temp.Path, "kit")).FullName;
+        var pin = Path.Combine(kit, "hardwaretest-release.json");
+        File.WriteAllText(pin, $$"""
+            {"assets":[{"rid":"{{StationDeployment.CurrentRid}}","file":"archive","sha256":"{{new string('0', 64)}}"}]}
+            """);
+        File.WriteAllText(Path.Combine(kit, "archive"), "tampered");
+        var payload = Path.Combine(temp.Path, "payload");
+        var failure = await Assert.ThrowsAsync<InvalidDataException>(() => new StationDeployment(recipe).AssembleFromLocalReleaseAsync(payload, pin));
+        Assert.Contains("SHA-256", failure.Message, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(payload));
     }
 
     private static void CreatePayload(string root)

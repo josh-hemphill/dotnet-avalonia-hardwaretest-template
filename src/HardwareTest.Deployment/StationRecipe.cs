@@ -10,6 +10,7 @@ public sealed record StationRecipe
     public required string ProgramId { get; set; }
     public string? Workspace { get; set; }
     public string? AuthoringHome { get; set; }
+    public StationWorkspacePackage[] WorkspacePackages { get; set; } = [];
     public string? ProgramDirectory { get; set; }
     public string[] ProgramAssets { get; set; } = [];
     public StationPluginFile[] PluginFiles { get; set; } = [];
@@ -17,6 +18,8 @@ public sealed record StationRecipe
     public StationSmoke? Smoke { get; set; }
     public StationArtifact[] Artifacts { get; set; } = [];
 }
+
+public sealed record StationWorkspacePackage(string Source, string Sha256, string? Rid = null);
 
 public sealed record StationPluginFile(string Source, string Destination, string? Rid = null);
 

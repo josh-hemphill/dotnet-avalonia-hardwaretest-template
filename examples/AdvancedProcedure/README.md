@@ -29,6 +29,16 @@ HardwareTest.Deploy smoke artifacts/advanced-station artifacts/advanced-evidence
 
 Use the CLI from the extracted release's `tooling/deploy/` directory. The smoke recipe uses simulated hardware and responds to the fixture's configuration prompts by step and field ID. It saves the complete run with Capture and Evaluated CSVs and status and certification PDFs. The source runner's `verify` command covers additional fixture-specific rejection and failure cases. [Station deployment workflow](../../starters/test-set/README.md)
 
+## Deploy from reviewed source
+
+Build the native kit from an approved commit and NuGet feed. Then build the fixture plugin, deploy the checked-in plan and data tables, and run the scripted acceptance check with the same command.
+
+```text
+node tools/ci/source-deployment.ts station ../hardwaretest-kit examples/AdvancedProcedure/station-deployment.json ../advanced-station --nuget-config /approved/NuGet.Config --build-project examples/AdvancedProcedure/Plugin/HardwareTest.Examples.AdvancedProcedure.csproj
+```
+
+[Build the native kit and prepare approved dependencies](../../docs/source-deployment.md)
+
 ## Stage or verify manually
 
 Use a matching desktop app, Worker, and example plugin built from this checkout. The example stays outside the default program catalog until it is staged.

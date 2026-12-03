@@ -69,12 +69,13 @@ export async function assertNoRuntimeLeak(
 
 export async function verifyPublishedRelease(
   opts: ArtifactOptions,
+  expectedHash = releaseHash,
 ): Promise<void> {
   for (const output of consumerOutputs(opts)) {
     const hash = await sha256(
       await fs.readFile(`${output.path}/PublishedArtifacts/${archiveName}`),
     );
-    if (hash !== releaseHash) {
+    if (hash !== expectedHash) {
       throw new Error(`${output.name}: published release hash mismatch`);
     }
     await assertNoRuntimeLeak(output.path, baseNames);

@@ -2,7 +2,7 @@
 
 The SDK assembles a verified platform release and test program, installs the staged payload into a fresh directory, and runs the release's matching Worker with a simulation recipe. Installer and system-image builders consume the same staged payload.
 
-Use `StationDeployment` in an application that needs to extend the release CLI. Operator, Authoring, and the Worker come from the pinned platform archive.
+Use `StationDeployment` in an application that needs to extend the release CLI. Operator, Authoring, and the Worker come from the pinned platform archive. Pass a locally built kit lock to `AssembleFromLocalReleaseAsync` or `assemble … --release-lock <lock>` to use the archive beside that lock. [Build and deploy from source](../../docs/source-deployment.md)
 
 ## C# entry points
 
@@ -28,3 +28,7 @@ Choose one program source. An Authoring `workspace` uses the saved programs and 
 The optional `smoke` record sets the DUT, mock slot overrides, timeout, required CSV tables, and report kinds. `confirmPrompts` accepts prompts with no fields when enabled. For prompts with fields, list `responses` in sequence. Each response lists its field IDs and values and may pin the producer's `stepId`. Mock VISA does not simulate a plugin's direct protocol access. Use a simulated fixture and isolate physical I/O for automated package qualification.
 
 Use `verify` to check the staged application and seed inventory, executable permissions on Linux, and deployed plugin files. OpenTAP writes its runtime session logs beside the application. Verification allows those diagnostics, and fresh installs copy only the recorded payload files. Full station qualification still includes physical driver checks, instrument discovery, calibration, and golden references. The separately supported **Offline bench bundle** path uses its own exact release and package lock for a site deploying a prepared Authoring bundle.
+
+### Approved OpenTAP dependencies
+
+For an Authoring workspace, `workspacePackages` accepts `{ "source": "packages/Device.TapPackage", "sha256": "<64 hex characters>", "rid": "linux-x64" }` entries. Omit `rid` for a package shared by both platforms. List approved transitive packages too. The tool checks the exact archive bytes, imports into a fresh offline Authoring home, and stages the validated payload with the workspace. Use this field or `authoringHome`. `pluginFiles` remains the input for DLLs and their runtime dependencies built for a compiled program.

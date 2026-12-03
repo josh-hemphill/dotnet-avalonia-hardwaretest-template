@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using HardwareTest.Authoring;
 using HardwareTest.OpenTap.Host;
 using Xunit;
@@ -129,6 +130,52 @@ public sealed class AuthoringCliOpenTapTests
         var code = AuthoringCli.Run(["--validate", root, "--strict"], output, error);
         Assert.Equal(0, code);
         Assert.True(string.IsNullOrWhiteSpace(error.ToString()), error.ToString());
+    }
+
+    [Fact]
+    public void Offline_bootstrap_requires_and_imports_the_complete_local_package_graph()
+    {
+        var workspace = CopyTemplateWorkspace();
+        var temporary = Directory.CreateTempSubdirectory("ht-cli-local-packs-");
+        try
+        {
+            var root = temporary.FullName;
+            var home = Path.Combine(root, "home");
+            var package = Path.Combine(root, "device.TapPackage");
+            var dependency = Path.Combine(root, "dependency.TapPackage");
+            CreateLocalPackage(package, "Device", "<Dependencies><PackageDependency Package=\"Dependency\" Version=\"1.0.0\" /></Dependencies>");
+            CreateLocalPackage(dependency, "Dependency", "");
+            using var output = new StringWriter();
+            using var error = new StringWriter();
+            string[] args = ["--bootstrap", workspace, "--offline", "--opentap-home", home, "--local-package", package];
+
+            Assert.NotEqual(0, AuthoringCli.Run(args, output, error));
+            Assert.Contains("Dependency: required 1.0.0", error.ToString(), StringComparison.Ordinal);
+            Assert.False(Directory.Exists(home));
+            _ = error.GetStringBuilder().Clear();
+            Assert.Equal(0, AuthoringCli.Run([.. args, "--local-package", dependency], output, error));
+            Assert.True(File.Exists(Path.Combine(home, "Packages", "Device", "package.xml")), error.ToString());
+            Assert.True(File.Exists(Path.Combine(home, "Packages", "Dependency", "package.xml")), error.ToString());
+        }
+        finally
+        {
+            temporary.Delete(recursive: true);
+            Directory.Delete(workspace, recursive: true);
+        }
+    }
+
+    private static void CreateLocalPackage(string path, string name, string dependencies)
+    {
+        using var archive = ZipFile.Open(path, ZipArchiveMode.Create);
+        var payload = $"Packages/{name}/fixture.txt";
+        using (var metadata = new StreamWriter(archive.CreateEntry($"Packages/{name}/package.xml").Open()))
+        {
+            metadata.Write($"""
+                <Package Name="{name}" Version="1.0.0" Architecture="AnyCPU">{dependencies}<Files><File Path="{payload}" /></Files></Package>
+                """);
+        }
+        using var file = new StreamWriter(archive.CreateEntry(payload).Open());
+        file.Write(name);
     }
 
     [Fact]

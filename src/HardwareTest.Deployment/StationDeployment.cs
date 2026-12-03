@@ -16,22 +16,30 @@ public sealed partial class StationDeployment(string recipePath)
     private static PlatformNotSupportedException UnsupportedPlatform() => new("Stage or install on a Windows or Linux x64 build host.");
 
     public Task<StationReceipt> AssembleAsync(string destination, CancellationToken cancellationToken = default)
+        => AssembleCoreAsync(destination, null, cancellationToken);
+
+    /// <summary>Stages the archive pinned by a local build. The archive is kept beside its lock.</summary>
+    public Task<StationReceipt> AssembleFromLocalReleaseAsync(string destination, string releaseLock, CancellationToken cancellationToken = default)
+        => AssembleCoreAsync(destination, Path.GetFullPath(releaseLock), cancellationToken);
+
+    private Task<StationReceipt> AssembleCoreAsync(string destination, string? localReleaseLock, CancellationToken cancellationToken)
     {
         var recipe = DeploymentFiles.Read(_recipePath, StationDeploymentJson.Default.StationRecipe);
         var input = Path.GetDirectoryName(_recipePath)!;
         var rid = CurrentRid;
         ValidateRecipe(recipe);
-        var release = DeploymentFiles.Read(Resolve(input, recipe.ReleaseLock), DeploymentInputJson.Default.ReleasePin);
+        var release = DeploymentFiles.Read(localReleaseLock ?? Resolve(input, recipe.ReleaseLock), DeploymentInputJson.Default.ReleasePin);
         var asset = release.Assets.SingleOrDefault(asset => asset.Rid == rid)
             ?? throw new InvalidDataException($"The release pin has no {rid} artifact.");
         if (asset.File != Path.GetFileName(asset.File) || string.IsNullOrWhiteSpace(asset.File)) throw new InvalidDataException("Invalid pinned archive filename.");
-        var archive = DeploymentFiles.Under(Resolve(input, recipe.ArchiveDirectory), asset.File);
+        var archiveDirectory = localReleaseLock is null ? Resolve(input, recipe.ArchiveDirectory) : Path.GetDirectoryName(localReleaseLock)!;
+        var archive = DeploymentFiles.Under(archiveDirectory, asset.File);
         return DeploymentFiles.PublishAsync(destination, async stage =>
         {
             var app = Path.Combine(stage, "app");
             await DeploymentFiles.ExtractReleaseAsync(archive, asset, app, cancellationToken).ConfigureAwait(false);
             await ValidateReleaseAsync(app, release, rid, cancellationToken).ConfigureAwait(false);
-            if (recipe.Workspace is not null) await PackWorkspaceAsync(recipe, input, app, stage, cancellationToken).ConfigureAwait(false);
+            if (recipe.Workspace is not null) await PackWorkspaceAsync(recipe, input, app, stage, rid, cancellationToken).ConfigureAwait(false);
             else StageProgram(recipe, input, app);
             var plugins = StagePlugins(recipe, input, stage, rid);
             var plan = FindProgram(app, recipe.ProgramId);
@@ -158,8 +166,10 @@ public sealed partial class StationDeployment(string recipePath)
             throw new InvalidDataException("Supply one workspace or programDirectory.");
         if (recipe.Workspace is not null && recipe.ProgramAssets.Length > 0)
             throw new InvalidDataException("Declare workspace program assets in Authoring.");
-        if (recipe.Workspace is null && recipe.AuthoringHome is not null)
-            throw new InvalidDataException("An authoringHome applies to an Authoring workspace.");
+        if (recipe.Workspace is null && (recipe.AuthoringHome is not null || recipe.WorkspacePackages.Length != 0))
+            throw new InvalidDataException("An authoringHome or workspacePackages apply to an Authoring workspace.");
+        if (recipe.AuthoringHome is not null && recipe.WorkspacePackages.Length != 0)
+            throw new InvalidDataException("Choose an authoringHome or explicit workspacePackages for deployment.");
         if (recipe.Smoke is { TimeoutSeconds: < 1 or > 1800 }) throw new InvalidDataException("Smoke timeout must be between 1 and 1800 seconds.");
     }
 

@@ -1,6 +1,6 @@
 # HardwareTest test-set starter
 
-Keep the test workspace, procedure tables, and optional DUT plugin source in this repository. The `hardwaretest-release.json` included in the starter archive pins an exact HardwareTest release and SHA-256 for each supported app archive.
+Keep the test workspace, procedure tables, and optional DUT plugin source in this repository. A release starter includes `hardwaretest-release.json` with the exact HardwareTest release and SHA-256 for each supported app archive. A starter generated from source uses the archive and lock you build locally. [Build and deploy from source](https://github.com/josh-hemphill/dotnet-avalonia-hardwaretest-template/blob/latest/docs/source-deployment.md)
 
 ## Get the matching apps
 
