@@ -20,14 +20,32 @@ internal static class InstrumentResultTables
     internal static string Parameter(ResultTable table, string name)
         => Convert.ToString(table.Parameters[name], CultureInfo.InvariantCulture) ?? string.Empty;
 
-    internal static InstrumentResultProvenance Provenance(ResultTable table)
-        => new(table.Name, Parameter(table, "PublicationId"), table.Parameters
-            .GroupBy(parameter => parameter.Name, StringComparer.Ordinal)
-            .ToDictionary(group => group.Key, group => Convert.ToString(group.First().Value, CultureInfo.InvariantCulture) ?? "", StringComparer.Ordinal));
+    private static readonly string[] HostParameters =
+    [
+        "HardwareTestChannel", "HardwareTestDriverId", "HardwareTestHostCommissioning",
+        "HardwareTestLimitLow", "HardwareTestLimitHigh", "HardwareTestSimulation"
+    ];
 
-    internal static StoredSample[] Read(ResultTable table, DateTimeOffset receivedAt)
+    private static InstrumentResultProvenance Provenance(ResultTable table, TestStepRun? stepRun)
     {
-        var metadata = Provenance(table);
+        var parameters = table.Parameters.GroupBy(parameter => parameter.Name, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => Convert.ToString(group.First().Value, CultureInfo.InvariantCulture) ?? "", StringComparer.Ordinal);
+        if (stepRun is not null)
+        {
+            // These metadata properties are snapshotted with the step execution before publication.
+            foreach (var name in HostParameters)
+            {
+                if (stepRun.Parameters[name, "HardwareTest"] is { } value)
+                    parameters[name] = Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty;
+            }
+        }
+
+        return new(table.Name, Parameter(table, "PublicationId"), parameters);
+    }
+
+    internal static StoredSample[] Read(ResultTable table, DateTimeOffset receivedAt, TestStepRun? stepRun = null)
+    {
+        var metadata = Provenance(table, stepRun);
         if (!Guid.TryParse(metadata.PublicationId, out _) || Parameter(table, "SchemaVersion") != "1" || table.Rows is < 1 or > 1_000_000)
             throw Invalid(table);
         var operation = Parameter(table, "Operation");
@@ -40,10 +58,10 @@ internal static class InstrumentResultTables
             _ => [ReadScalar(table)]
         };
         var channel = Parameter(table, "RequestedChannel");
-        var configuredChannel = Parameter(table, "HardwareTestChannel");
+        var configuredChannel = metadata.Parameters.GetValueOrDefault("HardwareTestChannel");
         var metric = string.IsNullOrWhiteSpace(configuredChannel) ? operation : configuredChannel;
-        var low = OptionalNumber(Parameter(table, "HardwareTestLimitLow"));
-        var high = OptionalNumber(Parameter(table, "HardwareTestLimitHigh"));
+        var low = OptionalNumber(metadata.Parameters.GetValueOrDefault("HardwareTestLimitLow"));
+        var high = OptionalNumber(metadata.Parameters.GetValueOrDefault("HardwareTestLimitHigh"));
         foreach (var sample in samples)
         {
             sample.Timestamp = receivedAt;
@@ -124,8 +142,8 @@ internal static class InstrumentResultTables
             var x = xs[row];
             var y = ys[row];
             if (!double.IsFinite(x) || !double.IsFinite(y) || (row > 0 && x <= xs[row - 1])) throw Invalid(table);
-            var start = width > 0 ? Math.Max(0, x - width / 2) : x;
-            double? end = width > 0 ? x + width / 2 : null;
+            var start = x;
+            double? end = width > 0 ? x + width : null;
             if (duration is not null)
             {
                 if (!double.IsFinite(duration[row]) || duration[row] <= 0 || !double.IsFinite(maximum![row]) || maximum[row] < y)
@@ -155,7 +173,7 @@ internal static class InstrumentResultTables
         => table.Columns.SingleOrDefault(column => column.Name == name)?.Data is T[] data && data.Length == table.Rows
             ? data : throw Invalid(table);
 
-    private static double? OptionalNumber(string value)
+    private static double? OptionalNumber(string? value)
         => double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var number) && double.IsFinite(number) ? number : null;
 
     private static double Positive(string value, ResultTable table)

@@ -64,7 +64,7 @@
 }
 
 // Preserve source coordinates and separate capture attempts, units, and acquisition clocks.
-#let plotted-series(run, max-count: 4) = {
+#let plotted-series(run, max-count: 4, typed-cap: 0) = {
   let groups = (:)
   let chunks = (:)
   for sample in sample-rows(run) {
@@ -110,12 +110,20 @@
     let stamp = sample-field(sample, "timestamp", "Timestamp")
     groups.at(key).rows.push((elapsed: elapsed, index: index, coordinate: coordinate,
       y: if numeric(value) { value } else { none }, low: low, high: high, stamp: stamp,
+      received: sample-field(sample, "timestampIsHostReceipt", "TimestampIsHostReceipt") == true,
       start: sample-field(sample, "captureIntervalStart", "CaptureIntervalStart"),
       end: sample-field(sample, "captureCoordinateEnd", "CaptureCoordinateEnd"),
       maximum: sample-field(sample, "captureMaximum", "CaptureMaximum")))
   }
   let plots = groups.values().filter(group => group.rows.len() > 1 and group.rows.any(row => numeric(row.y)))
-  if max-count != auto { plots = plots.slice(0, calc.min(max-count, plots.len())) }
+  if max-count != auto {
+    if typed-cap > 0 {
+      let typed(group) = str(group.basis).starts-with("InstrumentComponents ")
+      let legacy = plots.filter(group => not typed(group))
+      let instruments = plots.filter(typed)
+      plots = legacy.slice(0, calc.min(max-count, legacy.len())) + instruments.slice(0, calc.min(typed-cap, instruments.len()))
+    } else { plots = plots.slice(0, calc.min(max-count, plots.len())) }
+  }
   plots.map(group => {
     let mode = if str(group.coordinate-unit).trim() != "" and group.rows.any(row => numeric(row.coordinate)) { "numeric" }
       else if group.rows.all(row => numeric(row.elapsed)) { "elapsed" }
@@ -128,7 +136,7 @@
         else if group.capture or group.capture-id != "" { order + 1 }
         else { order }
       (x: x, y: row.y, low: row.low, high: row.high, stamp: row.stamp,
-        start: row.start, end: row.end, maximum: row.maximum)
+        start: row.start, end: row.end, maximum: row.maximum, received: row.received)
     })
     let limit(field) = if rows.any(row => numeric(row.at(field))) {
       rows.map(row => if numeric(row.x) and numeric(row.y) and numeric(row.at(field)) { (row.x, row.at(field)) } else { none })
@@ -233,6 +241,9 @@
   let rows = sample-rows(run).filter(row => row.at("instrumentResult", default: none) != none)
   if rows.len() > 0 [
     == Instrument result publications
+    #if rows.any(row => row.instrumentResult.parameters.at("HardwareTestSimulation", default: "False") == "True") [
+      *Simulation evidence.* Publications marked simulated use scripted interactions or synthetic data.
+    ]
     #text(size: 8pt, table(
       columns: (2fr, 1.3fr, 1fr, 1.8fr), inset: 4pt,
       table.header([Operation], [Value or representation], [Status], [Publication ID]),
@@ -246,7 +257,9 @@
           else if meta.table == "InstrumentComponents.Boolean.v1" { if row.at("instrumentBoolean", default: false) { "True" } else { "False" } }
           else if meta.table == "InstrumentComponents.Count.v1" { str(row.at("instrumentCount", default: int(row.value))) }
           else { report-number(row.value) + if unit == none { "" } else { " " + unit } }
-        (parameters.at("Operation", default: ""), value, if status == none { "—" } else { status },
+        let suffix = if parameters.at("HardwareTestSimulation", default: "False") == "True" { " (simulated)" } else { "" }
+        let operation = parameters.at("Operation", default: "") + suffix
+        (operation, value, if status == none { "—" } else { status },
           meta.publicationId.replace("-", "-\u{200b}"))
       }).flatten(),
     ))

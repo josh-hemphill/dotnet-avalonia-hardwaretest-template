@@ -445,9 +445,20 @@
               <ContinueAfterMeasurementFailure>false</ContinueAfterMeasurementFailure>
               <Name Metadata="Step Name">Typed acquisition and programming</Name>
               <ChildTestSteps>
-                <TestStep type="HardwareTest.Examples.AdvancedProcedure.InstrumentEvidenceStep" Id="a6f7118d-e62c-27c5-f546-edfb28766232">
+                <TestStep type="emb:HardwareTest.Examples.AdvancedProcedure.InstrumentEvidenceStep" Id="a6f7118d-e62c-27c5-f546-edfb28766232">
+                  <OpenTap.Mixins>
+                    <HardwareTest.Presentation type="HardwareTest.OpenTap.Plugins.Mixins.PresentationMixinBuilder">
+                      <MemberName>Presentation</MemberName>
+                    </HardwareTest.Presentation>
+                  </OpenTap.Mixins>
                   <Name Metadata="Step Name">Verify typed instrument evidence</Name>
                   <ChildTestSteps />
+                  <HardwareTest.Presentation.ChannelKey>instrument-evidence</HardwareTest.Presentation.ChannelKey>
+                  <HardwareTest.Presentation.DisplayRole>timeseries</HardwareTest.Presentation.DisplayRole>
+                  <HardwareTest.Presentation.YUnit></HardwareTest.Presentation.YUnit>
+                  <HardwareTest.Presentation.HistoryEnabled>false</HardwareTest.Presentation.HistoryEnabled>
+                  <HardwareTest.Presentation.HistoryWatchPercent />
+                  <HardwareTest.Presentation.HistoryAlertPercent />
                 </TestStep>
               </ChildTestSteps>
             </TestStep>

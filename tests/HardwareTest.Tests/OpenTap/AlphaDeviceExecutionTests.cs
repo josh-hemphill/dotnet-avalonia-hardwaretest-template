@@ -16,6 +16,109 @@ namespace HardwareTest.Tests.OpenTap;
 public sealed class AlphaDeviceExecutionTests
 {
     [Theory]
+    [InlineData(2, RunResult.Passed, "Pass")]
+    [InlineData(0.5, RunResult.Failed, "Fail")]
+    public async Task Registered_typed_read_preserves_configured_channel_limits_and_receipt_in_worker_and_csv(
+        double upper, RunResult verdict, string rowVerdict)
+    {
+        using var root = new TempDataDirectory();
+        var path = Path.Combine(root.Path, "typed-read.TapPlan");
+        var plan = new TestPlan();
+        plan.ChildTestSteps.Add(new DeviceOperationStep
+        {
+            Name = "DMM integration readback",
+            Operation = "DmmReadNplc",
+            Channel = "fixture.integration",
+            LimitLow = 0.2,
+            LimitHigh = upper,
+            Instrument = new RegisteredInstrument
+            {
+                Name = "Qualified Agilent DMM",
+                DriverId = "keysight.34401a",
+                Commissioning = "GpibScpiConfirmed",
+                VisaAddress = "MOCK::DMM"
+            }
+        });
+        plan.Save(path);
+        using var worker = new OpenTapWorkerClient(new AppSettings { UseMockVisa = true, DataDirectory = root.Path, ExportOpenTapResults = true });
+        await worker.LoadPlanAsync(path);
+        var run = await worker.RunAsync().WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(run.Result == verdict, run.ErrorMessage);
+        var sample = Assert.Single(run.Samples);
+        Assert.Equal("fixture.integration", sample.Channel);
+        Assert.Equal(1, sample.Value);
+        Assert.Equal("NPLC", sample.Unit);
+        Assert.Equal(0.2, sample.LimitLow);
+        Assert.Equal(upper, sample.LimitHigh);
+        Assert.Equal(rowVerdict, sample.RowVerdict);
+        Assert.True(sample.TimestampIsHostReceipt);
+        var publication = Assert.IsType<InstrumentResultProvenance>(sample.InstrumentResult);
+        Assert.Equal("keysight.34401a", publication.Parameters["HardwareTestDriverId"]);
+        Assert.Equal("GpibScpiConfirmed", publication.Parameters["HardwareTestHostCommissioning"]);
+        var results = Path.Combine(root.Path, "runs", run.RunId, "opentap-results");
+        var index = File.ReadAllText(Path.Combine(results, "InstrumentComponents.Publications.csv"));
+        Assert.Contains($"{sample.StepRunId:D},{publication.Table},{publication.PublicationId},{sample.Timestamp:O}", index);
+        Assert.Contains("HardwareTestLimitHigh", index);
+        Assert.Contains($"{sample.StepRunId:D},{publication.PublicationId},1,PowerLineCycle,NPLC,Valid",
+            File.ReadAllText(Path.Combine(results, publication.Table + ".csv")));
+    }
+
+    [Fact]
+    public async Task Uncommissioned_33220_saved_identity_and_frequency_use_legacy_read_only_profile()
+    {
+        using var root = new TempDataDirectory();
+        var path = Path.Combine(root.Path, "legacy-source.TapPlan");
+        var source = new RegisteredInstrument { Name = "Source", DriverId = "keysight.33220a", VisaAddress = "MOCK::33220" };
+        var plan = new TestPlan();
+        plan.ChildTestSteps.Add(new DeviceOperationStep { Name = "Identify source", Instrument = source, Operation = "QueryIdentity" });
+        plan.ChildTestSteps.Add(new DeviceOperationStep { Name = "Read frequency", Instrument = source, Operation = "FunctionGeneratorReadFrequency", Channel = "source.frequency" });
+        plan.Save(path);
+        using var worker = new OpenTapWorkerClient(new AppSettings { UseMockVisa = true, DataDirectory = root.Path });
+        await worker.LoadPlanAsync(path);
+        var run = await worker.RunAsync().WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(run.Result == RunResult.Passed, run.ErrorMessage);
+        var readback = Assert.Single(run.Samples);
+        Assert.Equal("source.frequency", readback.Channel);
+        Assert.Equal(1000, readback.Value);
+        Assert.Equal("Hz", readback.Unit);
+        Assert.DoesNotContain("FunctionGeneratorSetAmplitude", DeviceDriverCatalog.AvailableOperations(source.Binding));
+        var commissioned = source.Binding with { Commissioning = "NormalModeOutputProgrammingAuthorized" };
+        Assert.Contains("FunctionGeneratorProgramAmplitude", DeviceDriverCatalog.AvailableOperations(commissioned));
+        Assert.DoesNotContain("FunctionGeneratorProgramAmplitude", DeviceDriverCatalog.ManagedTextOperations(commissioned));
+        Assert.Contains("commissioned station connector", DeviceDriverCatalog.ArgumentHelp(commissioned, "FunctionGeneratorProgramAmplitude"));
+    }
+
+    [Fact]
+    public async Task Managed_station_refuses_commissioned_programming_before_opening_the_source()
+    {
+        using var root = new TempDataDirectory();
+        var path = Path.Combine(root.Path, "guarded-source.TapPlan");
+        var source = new RegisteredInstrument
+        {
+            Name = "Source",
+            DriverId = "keysight.33220a",
+            VisaAddress = "MOCK::33220",
+            Commissioning = "NormalModeOutputProgrammingAuthorized"
+        };
+        var plan = new TestPlan();
+        plan.ChildTestSteps.Add(new DeviceOperationStep
+        {
+            Instrument = source,
+            Operation = "FunctionGeneratorProgramAmplitude",
+            Arguments = "value=0.5; amplitude_unit=Vrms; maximum_error=0.01"
+        });
+        plan.Save(path);
+        var broker = new StrictBroker();
+        var session = new OpenTapSession(new AppSettings { UseMockVisa = true, DataDirectory = root.Path }, visaBroker: broker);
+        await session.LoadPlanAsync(path);
+        Assert.False(Assert.Single(session.InstrumentSlots).SupportsIdentityQuery);
+        var run = await session.RunAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(RunResult.Error, run.Result);
+        Assert.Contains("commissioned station connector", run.ErrorMessage);
+        Assert.Equal(0, broker.Opens);
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task Commissioned_DMM_overload_is_not_a_zero_sample_and_true_zero_remains_valid_in_host_worker_records_and_reports(bool overload)

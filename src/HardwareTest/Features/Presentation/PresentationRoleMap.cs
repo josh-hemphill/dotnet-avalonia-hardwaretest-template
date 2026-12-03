@@ -147,6 +147,7 @@ public static class PresentationRoleMap
             CaptureId = key.CaptureId,
             CaptureSegment = key.Segment,
             CaptureCoordinateBasis = key.Basis,
+            TimestampIsHostReceipt = last.TimestampIsHostReceipt,
             PointLimits = key.Capture && ordered.Any(sample => sample.LimitLow.HasValue || sample.LimitHigh.HasValue)
                 ? new PlotPointLimits(
                     [.. ordered.Select(sample => sample.LimitLow ?? double.NaN)],

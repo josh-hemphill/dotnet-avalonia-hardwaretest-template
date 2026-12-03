@@ -1,6 +1,5 @@
 using InstrumentComponents.Drivers.Catalog;
 using InstrumentComponents.OpenTap;
-using OpenTap;
 
 namespace HardwareTest.OpenTap.Plugins.Instruments;
 
@@ -10,11 +9,6 @@ public sealed partial class DeviceOperationStep
     {
         // The exact pinned cohort appends its extended operations after the legacy Abort operation.
         if (request.Operation <= CatalogOperation.Abort || reply is CatalogReply.Empty) return false;
-        Results.AddParameter(new ResultParameter("HardwareTestChannel", Channel));
-        Results.AddParameter(new ResultParameter("HardwareTestDriverId", Instrument.DriverId));
-        Results.AddParameter(new ResultParameter("HardwareTestHostCommissioning", Instrument.Commissioning));
-        if (LimitLow is { } low) Results.AddParameter(new ResultParameter("HardwareTestLimitLow", low));
-        if (LimitHigh is { } high) Results.AddParameter(new ResultParameter("HardwareTestLimitHigh", high));
         switch (reply)
         {
             case CatalogReply.Waveform waveform when request is OscilloscopeCaptureWaveformRequest capture:

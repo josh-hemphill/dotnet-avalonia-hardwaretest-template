@@ -28,6 +28,7 @@ internal sealed partial class ProgressResultListener : ResultListener
     private readonly TestPlan _plan;
     private readonly IClock _clock;
     private readonly Func<bool> _isCancellationRequested;
+    private readonly OpenTapFileResultExporter? _export;
     private readonly Stack<LoopContext> _loops = new();
     private int _stepIndex;
     private int _stepCount = 1;
@@ -47,7 +48,8 @@ internal sealed partial class ProgressResultListener : ResultListener
         Func<string, string?, string?> resolvePath,
         TestPlan plan,
         IClock clock,
-        Func<bool>? isCancellationRequested = null)
+        Func<bool>? isCancellationRequested = null,
+        OpenTapFileResultExporter? export = null)
     {
         _progress = progress;
         _samples = samples;
@@ -59,11 +61,13 @@ internal sealed partial class ProgressResultListener : ResultListener
         _plan = plan;
         _clock = clock;
         _isCancellationRequested = isCancellationRequested ?? (() => false);
+        _export = export;
         Name = "HardwareTestProgress";
     }
 
     public override void OnTestPlanRunStart(TestPlanRun planRun)
     {
+        _export?.Start();
         _stepCount = OpenTapLoopProgress.CountEnabledLeaves(_plan);
         _stepIndex = 0;
         _loops.Clear();

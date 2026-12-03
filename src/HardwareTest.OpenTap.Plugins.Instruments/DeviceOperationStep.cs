@@ -1,3 +1,5 @@
+using System.ComponentModel;
+using System.Xml.Serialization;
 using InstrumentComponents.Drivers.Catalog;
 using OpenTap;
 
@@ -12,13 +14,22 @@ public sealed partial class DeviceOperationStep : TestStep, IFormatName
     public string Operation { get; set; } = nameof(CatalogOperation.DmmMeasureVoltageDc);
     [Display("Arguments", Order: 3, Description: "One name=value per line. Omit optional arguments to preserve the device default; unknown or duplicate names are rejected.")]
     public string Arguments { get; set; } = string.Empty;
+    [MetaData(Name = "HardwareTestChannel", Group = "HardwareTest")]
     [Display("Result channel", Order: 4)]
     public string Channel { get; set; } = "measurement";
 
+    [MetaData(Name = "HardwareTestLimitLow", Group = "HardwareTest")]
     [Display("Limit low", Group: "Criteria")]
     public double? LimitLow { get; set; }
+    [MetaData(Name = "HardwareTestLimitHigh", Group = "HardwareTest")]
     [Display("Limit high", Group: "Criteria")]
     public double? LimitHigh { get; set; }
+
+    [Browsable(false), XmlIgnore, MetaData(Group = "HardwareTest")]
+    public string HardwareTestDriverId => Instrument?.DriverId ?? string.Empty;
+
+    [Browsable(false), XmlIgnore, MetaData(Group = "HardwareTest")]
+    public string HardwareTestHostCommissioning => Instrument?.Commissioning ?? string.Empty;
 
     public DeviceOperationStep()
     {
@@ -36,12 +47,23 @@ public sealed partial class DeviceOperationStep : TestStep, IFormatName
                 return "Limits must be finite and low must not exceed high.";
             var request = DeviceOperationRequests.Create(Operation, Arguments);
             if (Instrument is not null && !Instrument.AvailableOperations.Contains(Operation, StringComparer.Ordinal))
+            {
+                if (Instrument.IsConnected && DeviceDriverCatalog.AvailableOperations(Instrument.Binding).Contains(Operation, StringComparer.Ordinal))
+                    return $"{Operation} requires a commissioned station connector with capabilities beyond the active transport for '{Instrument.Name}'.";
                 return $"{DeviceDriverCatalog.Find(Instrument.DriverId).DisplayName} does not advertise {Operation} for this inventory. Choose another operation or confirm its inventory in Hardware.";
+            }
             if (Instrument is not null) DeviceDriverCatalog.ValidateRequest(Instrument.Binding, request);
             return null;
         }
         catch (Exception error) when (error is ArgumentException or FormatException or OverflowException or InstrumentComponents.Drivers.DriverException)
         { return error.Message; }
+    }
+
+    public string? ManagedTransportIssue()
+    {
+        if (Instrument is null || DeviceDriverCatalog.ManagedTextOperations(Instrument.Binding).Contains(Operation, StringComparer.Ordinal))
+            return null;
+        return $"{Operation} on '{Instrument.Name}' requires a commissioned station connector with capabilities beyond the built-in managed VISA text session.";
     }
 
     public override void Run()

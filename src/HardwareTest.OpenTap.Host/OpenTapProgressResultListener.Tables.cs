@@ -15,6 +15,8 @@ internal sealed partial class ProgressResultListener
                 return;
             }
 
+            _export?.WriteUntyped(stepRunId, result);
+
             var capture = string.Equals(result.Name, "Capture", StringComparison.OrdinalIgnoreCase);
             if (capture || string.Equals(result.Name, "Sample", StringComparison.OrdinalIgnoreCase))
             {

@@ -26,6 +26,7 @@ public partial class PresentationTileViewModel(
     public int CaptureSegment { get; init; }
     public string? CaptureCoordinateBasis { get; init; }
     public PlotAxis Axis { get; private set; }
+    public bool TimestampIsHostReceipt { get; init; }
     public DateTimeOffset[] Timestamps { get; private set; } = [];
     public PlotPointLimits? PointLimits { get; init; }
     public string ChartLabel => MetricKey + (string.IsNullOrWhiteSpace(Unit) ? "" : $" ({Unit})")

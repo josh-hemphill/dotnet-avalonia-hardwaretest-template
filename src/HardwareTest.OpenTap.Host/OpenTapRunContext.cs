@@ -118,18 +118,7 @@ public sealed class OpenTapRunContext : IStepRuntime, IOperatorReferenceAcceptan
 
         try
         {
-            var listener = new ProgressResultListener(
-                progress,
-                _samples,
-                _events,
-                _steps,
-                _stepStarted,
-                updateNode,
-                resolvePath,
-                plan,
-                _clock,
-                () => Control.IsCancellationRequested);
-            OpenTapFileResultExportListener? exportListener = null;
+            OpenTapFileResultExporter? exportListener = null;
             if (_settings.ExportOpenTapResults)
             {
                 if (string.IsNullOrWhiteSpace(_settings.DataDirectory))
@@ -144,9 +133,22 @@ public sealed class OpenTapRunContext : IStepRuntime, IOperatorReferenceAcceptan
                         "runs",
                         SanitizeRunId(runId),
                         "opentap-results");
-                    exportListener = new OpenTapFileResultExportListener(exportDir, _logger);
+                    exportListener = new OpenTapFileResultExporter(exportDir, _logger);
                 }
             }
+
+            var listener = new ProgressResultListener(
+                progress,
+                _samples,
+                _events,
+                _steps,
+                _stepStarted,
+                updateNode,
+                resolvePath,
+                plan,
+                _clock,
+                () => Control.IsCancellationRequested,
+                exportListener);
 
             var planRun = await Task.Run(
                 async () =>
@@ -167,9 +169,7 @@ public sealed class OpenTapRunContext : IStepRuntime, IOperatorReferenceAcceptan
                     try
                     {
                         WaitIfPaused();
-                        ResultListener[] listeners = exportListener is null
-                            ? [listener]
-                            : [listener, exportListener];
+                        ResultListener[] listeners = [listener];
                         if (_cancelExecuteWithToken)
                         {
                             return await plan.ExecuteAsync(

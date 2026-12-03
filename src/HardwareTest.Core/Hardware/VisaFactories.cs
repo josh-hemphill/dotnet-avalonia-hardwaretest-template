@@ -60,6 +60,7 @@ public sealed class MockVisaSession : IVisaSession
                 });
             }
 
+            if (key == ":VOLT:DC:NPLC?") return Task.FromResult("1");
             if (key.Equals(":SOUR:FREQ?", StringComparison.OrdinalIgnoreCase) || key.Equals(":MEASure:FREQuency?", StringComparison.OrdinalIgnoreCase)) return Task.FromResult("1000");
             if (key.StartsWith(":MEASure:VPP? CHAN", StringComparison.OrdinalIgnoreCase)) return Task.FromResult("1.25");
             if (key.StartsWith(":MEAS:VOLT", StringComparison.OrdinalIgnoreCase) || key.StartsWith("MEAS:VOLT", StringComparison.OrdinalIgnoreCase)

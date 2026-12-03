@@ -438,7 +438,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         try
         {
             var deviceIssues = OpenTapStepTree.Flatten(plan).OfType<Plugins.Instruments.DeviceOperationStep>()
-                .Where(step => step.Enabled).Select(step => (Step: step.Name, Issue: step.ValidationIssue())).Where(item => item.Issue is not null).ToArray();
+                .Where(step => step.Enabled).Select(step => (Step: step.Name, Issue: step.ValidationIssue() ?? step.ManagedTransportIssue())).Where(item => item.Issue is not null).ToArray();
             if (deviceIssues.Length > 0)
             {
                 _lastSamples = []; _lastEvents = [];

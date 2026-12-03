@@ -68,8 +68,12 @@ internal static class ProcedurePlan
         var cleanup = Section("Cleanup", false, Suite("Return Fixture to Idle",
             new FixtureShutdownStep { Name = "Safe Shutdown" }));
 
+        var evidence = new InstrumentEvidenceStep { Name = "Verify typed instrument evidence" };
+        var presentation = OpenTapMixinAttach.AttachPresentation(evidence, "instrument-evidence", "timeseries", string.Empty);
+        if (presentation.GetValue(evidence) is HardwareTest.OpenTap.Plugins.Mixins.PresentationMixin hints)
+            hints.HistoryEnabled = false;
         var instruments = Section("Instrument Components Results (Simulation)", false,
-            Suite("Typed acquisition and programming", new InstrumentEvidenceStep { Name = "Verify typed instrument evidence" }));
+            Suite("Typed acquisition and programming", evidence));
         AddChildren(root, [setup, dut, differential, ac, digital, instruments, configurations, cleanup]);
         var plan = new TestPlan();
         plan.ChildTestSteps.Add(root);

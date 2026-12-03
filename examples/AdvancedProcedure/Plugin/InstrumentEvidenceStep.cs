@@ -1,3 +1,5 @@
+using System.ComponentModel;
+using System.Xml.Serialization;
 using HardwareTest.OpenTap.Plugins.Instruments;
 using InstrumentComponents.Drivers;
 using InstrumentComponents.Drivers.Catalog;
@@ -11,6 +13,9 @@ namespace HardwareTest.Examples.AdvancedProcedure;
     Description: "Exercises Instrument Components publications with a scripted source and synthetic acquisition data.")]
 public sealed class InstrumentEvidenceStep : TestStep
 {
+    [Browsable(false), XmlIgnore, MetaData(Group = "HardwareTest")]
+    public bool HardwareTestSimulation => true;
+
     public override void Run()
     {
         PublishProgrammedAmplitude();
@@ -26,7 +31,7 @@ public sealed class InstrumentEvidenceStep : TestStep
             WaveformRepresentation.MinMaxEnvelope, 4e-7), envelope.Channel, request: envelope);
 
         var frequencies = Enumerable.Range(0, 1001).Select(index => (double)(9500 + index)).ToArray();
-        var bins = frequencies.Select(hz => -18 - 5 * Math.Log10(1 + Math.Pow((hz - 10000) / 2, 2))).ToArray();
+        var bins = frequencies.Select(hz => -18 - (5 * Math.Log10(1 + Math.Pow((hz - 10000) / 2, 2)))).ToArray();
         TypedResults.PublishSpectrum(Results, new(frequencies, bins, frequencies[0], frequencies[^1], 10, null, null,
             0, 10, SpectrumRepresentation.PeakBins, 1, 50, 50), request: new SpectrumAnalyzerFetchTraceRequest());
 
@@ -48,6 +53,11 @@ public sealed class InstrumentEvidenceStep : TestStep
         using var handle = DeviceDriverCatalog.Open(binding, connector);
         var source = new FunctionGeneratorInstrument { VisaAddress = binding.Address, DriverId = binding.DriverId };
         source.AttachDevice(handle, ownsHandle: false);
+        source.AttachPresentation(new OpenTapDevicePresentation(hostClaims: new Dictionary<string, string>
+        {
+            ["Commissioning"] = binding.Commissioning,
+            ["Transport"] = "Scripted simulation"
+        }));
         source.Open();
         try
         {

@@ -412,7 +412,7 @@ public partial class InstrumentsViewModel : ReactiveObject
 
         if (BoundSlotForResource(address)?.SupportsIdentityQuery == false)
         {
-            Status = "Identity query is not advertised for this configuration; no query was sent. Verify the model/asset label manually.";
+            Status = "Identity query is unavailable for this device on the station connection. Verify the model and asset label manually.";
             return;
         }
 

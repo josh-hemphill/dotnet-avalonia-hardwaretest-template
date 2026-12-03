@@ -23,7 +23,7 @@ internal static partial class ProcedureVerification
             CrashEnabled = false,
         };
         using var worker = new OpenTapWorkerClient(settings, executablePath: workerPath);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
         await worker.LoadPlanAsync(programPath, timeout.Token);
 
         Check(worker.InstrumentSlots.Count == 2 && worker.InstrumentSlots.Count(slot => slot.ResourceName == "MOCK::SERIAL") == 1,
@@ -85,7 +85,7 @@ internal static partial class ProcedureVerification
         Check(captured.GroupBy(sample => sample.MetricKey).All(trace =>
             trace.OrderBy(sample => sample.SampleIndex).First().Timestamp < trace.OrderBy(sample => sample.SampleIndex).Last().Timestamp),
             "Capture timestamps were collapsed at ingestion.");
-        if (full.Steps.Any(step => step.StepPath.EndsWith("/Verify typed instrument evidence", StringComparison.Ordinal))) VerifyInstrumentResults(full, liveCapture);
+        VerifyInstrumentResults(full, liveCapture);
         Check(VerifyLadder(full), "The baseline ladder should meet all per-point limits.");
         Check(captured.Single(sample => sample.MetricKey == "diff-response.capture.step-1.tracking" && sample.SampleIndex == 0)
             .CaptureCoordinateBasis == "Settling start"
@@ -279,6 +279,16 @@ internal static partial class ProcedureVerification
         var artifacts = await reports.GenerateReportsAsync(record, [ReportKinds.Status, ReportKinds.Certification],
             history: null, cancellationToken);
         Check(artifacts.Count == 2 && artifacts.All(report => new FileInfo(report.PdfPath).Length > 0), "Report generation failed.");
+        if (instrumentTables.Count > 0)
+        {
+            foreach (var artifact in artifacts)
+            {
+                using var pdf = MiPdf.PdfDocument.Open(artifact.PdfPath);
+                var text = MiPdf.Text.PdfTextExtractor.ExtractText(pdf);
+                Check(new[] { "Simulation evidence", "2500 samples", "1250 intervals", "1001 bins", "Acquisition time", "Received" }
+                    .All(label => text.Contains(label, StringComparison.Ordinal)), $"The {artifact.Kind} PDF omitted typed plots or their evidence.");
+            }
+        }
         Console.WriteLine($"Run evidence and PDFs in {runDirectory}");
     }
 

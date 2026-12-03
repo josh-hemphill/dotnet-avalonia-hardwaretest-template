@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using HardwareTest.Core.Runs;
 using OpenTap;
 using Serilog;
 using ILogger = Serilog.ILogger;
@@ -9,22 +10,15 @@ using ILogger = Serilog.ILogger;
 namespace HardwareTest.OpenTap.Host;
 
 /// Writes OpenTAP published ResultTables as CSV under a run folder (MES / QA handoff).
-internal sealed class OpenTapFileResultExportListener : ResultListener
+internal sealed class OpenTapFileResultExporter(string outputDirectory, ILogger? logger = null)
 {
-    private readonly string _outputDirectory;
-    private readonly ILogger _logger;
+    private readonly string _outputDirectory = outputDirectory;
+    private readonly ILogger _logger = logger ?? Serilog.Log.ForContext<OpenTapFileResultExporter>();
     private readonly object _sync = new();
     private readonly Dictionary<string, StreamWriter> _writers = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _headersWritten = new(StringComparer.OrdinalIgnoreCase);
 
-    public OpenTapFileResultExportListener(string outputDirectory, ILogger? logger = null)
-    {
-        _outputDirectory = outputDirectory;
-        _logger = logger ?? Serilog.Log.ForContext<OpenTapFileResultExportListener>();
-        Name = "HardwareTestFileExport";
-    }
-
-    public override void OnTestPlanRunStart(TestPlanRun planRun)
+    internal void Start()
     {
         try
         {
@@ -36,9 +30,9 @@ internal sealed class OpenTapFileResultExportListener : ResultListener
         }
     }
 
-    public override void OnResultPublished(Guid stepRunId, ResultTable result)
+    internal void WriteUntyped(Guid stepRunId, ResultTable result)
     {
-        if (result is null || string.IsNullOrWhiteSpace(result.Name))
+        if (result is null || string.IsNullOrWhiteSpace(result.Name) || InstrumentResultTables.IsTyped(result.Name))
         {
             return;
         }
@@ -56,21 +50,31 @@ internal sealed class OpenTapFileResultExportListener : ResultListener
         }
     }
 
-    public override void OnTestPlanRunCompleted(TestPlanRun planRun, Stream logStream)
-        => FlushAndClose();
+    internal void Close() => FlushAndClose();
 
-    public override void Close()
+    internal void WriteInstrumentPublication(Guid stepRunId, ResultTable result, DateTimeOffset receivedAt, InstrumentResultProvenance metadata)
     {
-        FlushAndClose();
-        base.Close();
+        try
+        {
+            lock (_sync)
+            {
+                var writer = GetOrCreateWriter("InstrumentComponents.Publications", ["Table", "PublicationId", "HostReceivedUtc", "ParametersJson"]);
+                writer?.WriteLine(string.Join(",", new[] { stepRunId.ToString("D"), metadata.Table, metadata.PublicationId,
+                    receivedAt.ToString("O", CultureInfo.InvariantCulture),
+                    JsonSerializer.Serialize(metadata.Parameters, InstrumentExportJson.Default.DictionaryStringString) }.Select(Escape)));
+                WriteTable(stepRunId, result, metadata.PublicationId);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.Warning(ex, "OpenTAP result export failed for table {Table}", result.Name);
+        }
     }
 
-    private void WriteTable(Guid stepRunId, ResultTable result)
+    private void WriteTable(Guid stepRunId, ResultTable result, string? publication = null)
     {
         var columns = result.Columns ?? [];
-        var typed = InstrumentResultTables.IsTyped(result.Name);
-        var writer = GetOrCreateWriter(result.Name, columns.Select(column => column.Name), typed);
-        if (typed) WritePublication(stepRunId, result);
+        var writer = GetOrCreateWriter(result.Name, columns.Select(column => column.Name), publication is not null);
         if (writer is null)
         {
             return;
@@ -94,7 +98,6 @@ internal sealed class OpenTapFileResultExportListener : ResultListener
             return;
         }
 
-        var publication = typed ? InstrumentResultTables.Parameter(result, "PublicationId") : null;
         for (var row = 0; row < rowCount; row++)
         {
             writer.Write(Escape(stepRunId.ToString()));
@@ -114,15 +117,6 @@ internal sealed class OpenTapFileResultExportListener : ResultListener
 
             writer.WriteLine();
         }
-    }
-
-    private void WritePublication(Guid stepRunId, ResultTable result)
-    {
-        var metadata = InstrumentResultTables.Provenance(result);
-        var writer = GetOrCreateWriter("InstrumentComponents.Publications", ["Table", "PublicationId", "HostReceivedUtc", "ParametersJson"]);
-        writer?.WriteLine(string.Join(",", new[] { stepRunId.ToString("D"), metadata.Table, metadata.PublicationId,
-            DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
-            JsonSerializer.Serialize(metadata.Parameters, InstrumentExportJson.Default.DictionaryStringString) }.Select(Escape)));
     }
 
     private StreamWriter? GetOrCreateWriter(string tableName, IEnumerable<string> columns, bool typed = false)

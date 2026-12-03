@@ -394,7 +394,7 @@ public partial class LivePresentationViewModel : ReactiveObject
         PlotAxis = snapshot.Axis;
         PlotPointLimits = snapshot.PointLimits;
         UpdateReadout(snapshot.LatestValue, snapshot.LimitLow, snapshot.LimitHigh);
-        ChartBufferText = snapshot.WasTruncated ? $"Run retains the latest {LiveSeriesBuffer.Capacity:N0} points per trace" : string.Empty;
+        ChartBufferText = snapshot.WasTruncated ? $"Run retains the latest {LiveSeriesBuffer.Capacity:N0} samples per trace" : string.Empty;
         ChartAgeText = FormatAge(snapshot.LatestTimestamp);
         RefreshTimingChrome(snapshot);
         ChartEmptyText = snapshot.Length == 0 ? "No samples in this window." : string.Empty;

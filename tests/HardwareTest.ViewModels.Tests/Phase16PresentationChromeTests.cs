@@ -425,6 +425,27 @@ public sealed class Phase16PresentationChromeTests
     };
 
     [Fact]
+    public void Interval_trace_preserves_all_raw_rows_and_keeps_the_latest_measurement()
+    {
+        var key = new LiveSeriesKey("Suite/Acquire", "Envelope", IsCapture: true, CoordinateUnit: "s");
+        var buffer = new LiveSeriesBuffer(key);
+        for (var index = 0; index < 1250; index++)
+        {
+            buffer.Append(-index, DateTimeOffset.UnixEpoch, null, null, "V",
+                sampleIndex: index, coordinate: index, interval: (index, index + 1, index));
+        }
+
+        Assert.Equal(1250, buffer.SamplesReceived);
+        Assert.Equal(1250, buffer.Count);
+        Assert.Equal(-1249, buffer.LatestValue);
+        var snapshot = buffer.Snapshot(null);
+        Assert.False(snapshot.WasTruncated);
+        Assert.Equal(0, snapshot.Xs[0]);
+        Assert.Equal(1250, snapshot.Xs.Where(double.IsFinite).Max());
+        Assert.Equal(1249, snapshot.Ys.Where(double.IsFinite).Max());
+    }
+
+    [Fact]
     public void Time_window_snapshot_excludes_older_samples()
     {
         var key = new LiveSeriesKey("Suite/Acquire", "VDC");

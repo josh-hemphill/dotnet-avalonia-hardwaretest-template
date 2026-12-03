@@ -10,17 +10,19 @@ internal sealed partial class ProgressResultListener
         var received = _clock.UtcNow;
         var producer = ResultProducer(stepRunId);
         var path = _resolvePath(producer.Id ?? "", producer.Name) ?? string.Empty;
-        var rows = InstrumentResultTables.Read(result, received);
+        var rows = InstrumentResultTables.Read(result, received, _executions.GetValueOrDefault(stepRunId)?.StepRun);
         foreach (var sample in rows)
         {
             sample.StepPath = path;
             StampExecution(sample, stepRunId);
         }
         _samples.AddRange(rows);
+        if (rows[0].InstrumentResult is { } publication) _export?.WriteInstrumentPublication(stepRunId, result, received, publication);
         if (rows[0].IsCapture)
         {
             if (_progress is null) return;
             foreach (var batch in rows.Chunk(128))
+            {
                 _progress.Report(new OpenTapProgress
                 {
                     Message = "Instrument capture",
@@ -30,6 +32,7 @@ internal sealed partial class ProgressResultListener
                     CaptureSamples = [.. batch.Select(sample => MeasurementSampleEvent.FromStored(sample, sample.SampleIndex ?? 0))],
                     OverallPercent = OverallPercent
                 });
+            }
             return;
         }
 
