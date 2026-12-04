@@ -2,6 +2,7 @@ using System.Reflection;
 using HardwareTest.Core.Engine;
 using HardwareTest.Core.Hardware;
 using HardwareTest.OpenTap.Host;
+using HardwareTest.Tests.Hardware;
 using InstrumentComponents.Drivers;
 using OpenTap;
 using Xunit;
@@ -40,6 +41,56 @@ public sealed class PublishedDmmBrokerTests
         }
 
         Assert.Contains("HardwareTestDemo", await diagnostic.WaitAsync(TimeSpan.FromSeconds(5)), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Managed_Gpib_open_budget_also_covers_registered_device_timeout_configuration()
+    {
+        var gate = new VisaSessionGate();
+        var native = VisaCompleteMessageTests.SessionProxy.Create("1.25", Ivi.Visa.ReadStatus.EndReceived);
+        var proxy = (VisaCompleteMessageTests.SessionProxy)(object)native;
+        var timeoutWrites = 0;
+        proxy.OnTimeoutAccess = () => timeoutWrites++;
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var configurationFailure = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task? competing = null;
+        proxy.OnResourceName = () => competing = gate.RunAsync(_ => release.Task, CancellationToken.None);
+        var broker = new VisaModeController(false, gate, new RunControl(gate),
+            buildInners: (_, sharedGate, _) => (new IviVisaSessionFactory(sharedGate, _ => native), new MockVisaResourceDiscovery()));
+        var connector = new BrokerDeviceConnector(broker, TimeSpan.FromSeconds(1));
+
+        var opening = Task.Run(() =>
+        {
+            var previous = BrokerDeviceConnector.OnDeviceFailure;
+            BrokerDeviceConnector.OnDeviceFailure = failure => configurationFailure.TrySetResult(failure);
+            try
+            {
+                using var device = connector.Open(new(new(new("scpi", "GPIB0::22::INSTR"), new()), ConnectionOwnership.Owned));
+            }
+            finally
+            {
+                BrokerDeviceConnector.OnDeviceFailure = previous;
+            }
+        });
+        try
+        {
+            var failure = await configurationFailure.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Contains("(configure timeout): timed out after 1000 ms", failure, StringComparison.Ordinal);
+            Assert.Equal(1, timeoutWrites);
+            Assert.False(proxy.Closed);
+            Assert.False(opening.IsCompleted);
+        }
+        finally
+        {
+            release.SetResult();
+        }
+
+        _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => opening.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.NotNull(competing);
+        await competing;
+        Assert.True(proxy.Closed);
+        Assert.False(broker.HasOpenSessions);
+        Assert.False(gate.IsBusy);
     }
 
     [Fact]

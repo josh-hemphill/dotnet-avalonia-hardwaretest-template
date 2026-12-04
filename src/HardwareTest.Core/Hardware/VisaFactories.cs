@@ -123,26 +123,24 @@ public sealed class IviVisaSessionFactory : IVisaSessionFactory
         try
         {
             var raw = _open(resourceName);
-            if (raw is not Ivi.Visa.IMessageBasedSession messageSession)
-            {
-                raw.Dispose();
-                throw new InvalidOperationException(
-                    $"Resource '{resourceName}' is not a message-based VISA session.");
-            }
-
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (raw is not Ivi.Visa.IMessageBasedSession messageSession)
+                    throw new InvalidOperationException($"Resource '{resourceName}' is not a message-based VISA session.");
+
                 messageSession.TimeoutMilliseconds = _ioTimeoutMilliseconds;
                 messageSession.SendEndEnabled = true;
                 messageSession.TerminationCharacter = (byte)'\n';
                 messageSession.TerminationCharacterEnabled = true;
+                var session = new TracingVisaSession(new IviMessageVisaSession(messageSession), _gate);
                 cancellationToken.ThrowIfCancellationRequested();
-                return new TracingVisaSession(new IviMessageVisaSession(messageSession), _gate);
+                return session;
             }
             catch
             {
-                try { messageSession.Dispose(); } catch (Exception) { }
+                // Preserve the failed or canceled open even when vendor cleanup also fails.
+                try { raw.Dispose(); } catch (Exception) { }
                 throw;
             }
         }

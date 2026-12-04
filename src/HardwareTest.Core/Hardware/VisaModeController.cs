@@ -176,6 +176,9 @@ public sealed class VisaModeController : IVisaModeController, IVisaSessionFactor
             set => inner.IoTimeoutMilliseconds = value;
         }
 
+        public Task ConfigureTimeoutAsync(int milliseconds, CancellationToken cancellationToken = default)
+            => inner.ConfigureTimeoutAsync(milliseconds, cancellationToken);
+
         public Task WriteAsync(string command, CancellationToken cancellationToken = default)
             => inner.WriteAsync(command, cancellationToken);
 

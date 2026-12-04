@@ -21,6 +21,9 @@ public sealed class TracingVisaSession(IVisaSession inner, VisaSessionGate gate,
         set => _gate.RunMaintenance(() => _inner.IoTimeoutMilliseconds = value);
     }
 
+    public Task ConfigureTimeoutAsync(int milliseconds, CancellationToken cancellationToken = default)
+        => _gate.RunAsync(token => _inner.ConfigureTimeoutAsync(milliseconds, token), cancellationToken);
+
     public Task WriteAsync(string command, CancellationToken cancellationToken = default)
     {
         return _gate.RunAsync(
