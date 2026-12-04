@@ -12,7 +12,7 @@ public sealed partial class DeviceOperationStep : TestStep, IFormatName
     public RegisteredInstrument Instrument { get; set; } = null!;
     [Display("Operation", Order: 2)]
     public string Operation { get; set; } = nameof(CatalogOperation.DmmMeasureVoltageDc);
-    [Display("Arguments", Order: 3, Description: "One name=value per line. Omit optional arguments to preserve the device default; unknown or duplicate names are rejected.")]
+    [Display("Arguments", Order: 3, Description: "One name=value per line. See the operation's guidance for omitted arguments.")]
     public string Arguments { get; set; } = string.Empty;
     [MetaData(Name = "HardwareTestChannel", Group = "HardwareTest")]
     [Display("Result channel", Order: 4)]
@@ -46,6 +46,8 @@ public sealed partial class DeviceOperationStep : TestStep, IFormatName
             if ((LimitLow is { } low && !double.IsFinite(low)) || (LimitHigh is { } high && !double.IsFinite(high)) || LimitLow > LimitHigh)
                 return "Limits must be finite and low must not exceed high.";
             var request = DeviceOperationRequests.Create(Operation, Arguments);
+            if (request is SpectrumAnalyzerFetchSpectrumRequest && (LimitLow.HasValue || LimitHigh.HasValue))
+                return "Use a separate analysis with limits in the reported dBm or dBV unit for unit-aware spectrum points.";
             if (Instrument is not null && !Instrument.AvailableOperations.Contains(Operation, StringComparer.Ordinal))
             {
                 if (Instrument.IsConnected && DeviceDriverCatalog.AvailableOperations(Instrument.Binding).Contains(Operation, StringComparer.Ordinal))

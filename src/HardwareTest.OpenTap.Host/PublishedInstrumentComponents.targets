@@ -1,11 +1,11 @@
 <Project>
   <PropertyGroup>
-    <_InstrumentComponentsReleaseName>InstrumentComponents.OpenTap.0.4.0-alpha.1.TapPackage</_InstrumentComponentsReleaseName>
-    <_InstrumentComponentsReleaseUrl>https://github.com/josh-hemphill/instrument-components/releases/download/v0.4.0-alpha.1/$(_InstrumentComponentsReleaseName)</_InstrumentComponentsReleaseUrl>
-    <_InstrumentComponentsReleaseSha256>E83997BF6EC38E0977B27F268FF25F8564DDB7D6046CB003DFFF99F9DED094E4</_InstrumentComponentsReleaseSha256>
+    <_InstrumentComponentsReleaseName>InstrumentComponents.OpenTap.0.4.0-alpha.2.TapPackage</_InstrumentComponentsReleaseName>
+    <_InstrumentComponentsReleaseUrl>https://github.com/josh-hemphill/instrument-components/releases/download/v0.4.0-alpha.2/$(_InstrumentComponentsReleaseName)</_InstrumentComponentsReleaseUrl>
+    <_InstrumentComponentsReleaseSha256>61D6F32CF35BB46D949698EAAFB96FF56305E8066BA4AB421780CD166A09AB3A</_InstrumentComponentsReleaseSha256>
     <_InstrumentComponentsExpectedSha256>$(_InstrumentComponentsReleaseSha256)</_InstrumentComponentsExpectedSha256>
     <_InstrumentComponentsExpectedSha256 Condition="'$(ApprovedInstrumentComponentsArchiveSha256)' != ''">$(ApprovedInstrumentComponentsArchiveSha256)</_InstrumentComponentsExpectedSha256>
-    <_InstrumentComponentsCache>$(MSBuildProjectDirectory)/obj/published-instrument-components/0.4.0-alpha.1</_InstrumentComponentsCache>
+    <_InstrumentComponentsCache>$(MSBuildProjectDirectory)/obj/published-instrument-components/0.4.0-alpha.2</_InstrumentComponentsCache>
     <!-- An offline build can supply the genuine release archive. It is still verified. -->
     <_InstrumentComponentsArchiveDefaulted Condition="'$(InstrumentComponentsReleaseArchive)' == ''">true</_InstrumentComponentsArchiveDefaulted>
     <InstrumentComponentsReleaseArchive Condition="'$(InstrumentComponentsReleaseArchive)' == ''">$(_InstrumentComponentsCache)/$(_InstrumentComponentsReleaseName)</InstrumentComponentsReleaseArchive>

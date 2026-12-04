@@ -87,6 +87,13 @@ public static partial class DeviceDriverCatalog
         }));
         var transport = ManagedTextOperations(binding).Contains(operation, StringComparer.Ordinal)
             ? string.Empty : "Requires a commissioned station connector with capabilities beyond the built-in managed VISA text session.";
-        return string.Join("  ", new[] { arguments, transport }.Where(text => text.Length > 0));
+        var guidance = operation switch
+        {
+            nameof(CatalogOperation.CounterSetTimeIntervalStopDelay) => "HP 53132A ignores stop events for 1 ms to 10 s after the start event. Omit seconds to restore immediate stop arming. This setting is independent of gate time and the transfer timeout.",
+            nameof(CatalogOperation.SpectrumAnalyzerSetReferenceLevel) => "Use Dbm or Dbv for amplitude_unit. The HP 3585B accepts only values representable in its native remote format and range.",
+            nameof(CatalogOperation.SpectrumAnalyzerFetchSpectrum) => "The capture reports dBm or dBV with its native peak bins and reported sweep time, when available. Use a separate analysis for limits in the reported unit.",
+            _ => string.Empty
+        };
+        return string.Join("  ", new[] { arguments, guidance, transport }.Where(text => text.Length > 0));
     }
 }

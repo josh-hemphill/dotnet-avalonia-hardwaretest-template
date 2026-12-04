@@ -74,7 +74,8 @@ public static class AuthoringRecipeCatalog
             var arguments = selected?.TypeId == global::HardwareTest.OpenTap.Plugins.Instruments.DeviceDriverCatalog.RegisteredTypeId
                 ? global::HardwareTest.OpenTap.Plugins.Instruments.DeviceDriverCatalog.ArgumentTemplate(AuthoringInstrumentCatalog.DeviceBindingFor(selected), operation)
                 : global::HardwareTest.OpenTap.Plugins.Instruments.DeviceOperationRequests.Template(operation);
-            var role = Enum.Parse<CatalogOperation>(operation).Describe().Result is ReplyKind.Trace or ReplyKind.Samples
+            var role = Enum.Parse<CatalogOperation>(operation).Describe().Result
+                is ReplyKind.Trace or ReplyKind.Samples or ReplyKind.CalibratedWaveform or ReplyKind.SpectrumTrace or ReplyKind.SpectrumCapture
                 ? PresentationDisplayRoles.Timeseries : PresentationDisplayRoles.Scalar;
             var metric = new MetricDraft(FriendlyOperation(operation), operation, role, "", null, null,
                 new MeasureSource(instrumentSlot ?? DefaultSlot(draft), "Device." + operation,

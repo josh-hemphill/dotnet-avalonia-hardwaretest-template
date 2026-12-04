@@ -175,7 +175,7 @@ public sealed class EnvironmentPresentationTests
     {
         using var fixture = new AuthoringUiFixture(rememberWorkspace: true);
         var workspace = AuthoringWorkspaceLoader.Load(fixture.WorkspaceRoot);
-        workspace.Manifest.Dependencies.Add(new() { Package = AuthoringInstrumentCatalog.LibraryPackage, Version = "0.4.0-alpha.1" });
+        workspace.Manifest.Dependencies.Add(new() { Package = AuthoringInstrumentCatalog.LibraryPackage, Version = "0.4.0-alpha.2" });
         var home = new OpenTapHomeBootstrapper().Bootstrap(workspace, new()
         {
             HomeDirectory = Path.Combine(workspace.Root, "prepared-home"),

@@ -4,7 +4,7 @@ namespace HardwareTest.OpenTap.Host;
 public static class StandaloneVisaPackage
 {
     public const string PackageName = "HardwareTest Standalone VISA";
-    public const string Version = "0.2.0";
+    public const string Version = "0.2.1";
     public const string BaseVersion = PublishedInstrumentComponents.Version;
     public const string OpenTapVersion = "9.35.0";
     public const string ArchiveName = "HardwareTest.Standalone.VISA." + Version + ".TapPackage";

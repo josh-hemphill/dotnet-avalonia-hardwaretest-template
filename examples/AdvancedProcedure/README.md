@@ -56,7 +56,10 @@ example=examples/AdvancedProcedure/Program
 dotnet run --no-build -c Release -r linux-x64 --project examples/AdvancedProcedure/Runner -- stage "$example" "$app" "$data"
 dotnet run --no-build -c Release -r linux-x64 --project examples/AdvancedProcedure/Runner -- inspect "$app/Programs/advanced-procedure.TapPlan"
 dotnet run --no-build -c Release -r linux-x64 --project examples/AdvancedProcedure/Runner -- verify "$app" "$data"
-dotnet run --project src/HardwareTest.PlanValidate -c Release -- --strict --opentap-plugin-dirs "$data/plugins/AdvancedProcedure" "$app/Programs/advanced-procedure.TapPlan"
+dotnet build src/HardwareTest.PlanValidate -c Release -r linux-x64
+validator=src/HardwareTest.PlanValidate/bin/Release/net10.0/linux-x64
+cp -a "$app/Packages" "$validator/"
+"$validator/HardwareTest.PlanValidate" --strict --opentap-plugin-dirs "$data/plugins/AdvancedProcedure" "$app/Programs/advanced-procedure.TapPlan"
 
 HARDWARETEST_DATA_DIRECTORY="$data" \
 HARDWARETEST_OPEN_TAP_PLUGIN_DIRECTORIES="$data/plugins/AdvancedProcedure" \
@@ -65,7 +68,7 @@ HARDWARETEST_EXPORT_OPENTAP_RESULTS=true \
 "$app/HardwareTest"
 ```
 
-Use the matching RID and executable suffix on Windows and macOS. The example declares `System.IO.Ports` as a NuGet dependency. The .NET SDK selects the serial runtime assets for the target runtime identifier, and the staging command copies those assets with the compiled OpenTAP plugin. It installs the plan and sidecar in the app's `Programs` directory and places the two tables under `Programs/tables/advanced-procedure/`. Keep the plan-relative layout if distributing the example manually. The desktop and Worker must see the same trusted plugin directory. Restart the app after staging.
+Use the matching RID and executable suffix on Windows and macOS. The standalone validator uses the OpenTAP package metadata from the app build. The example declares `System.IO.Ports` as a NuGet dependency. The .NET SDK selects the serial runtime assets for the target runtime identifier, and the staging command copies those assets with the compiled OpenTAP plugin. It installs the plan and sidecar in the app's `Programs` directory and places the two tables under `Programs/tables/advanced-procedure/`. Keep the plan-relative layout if distributing the example manually. The desktop and Worker must see the same trusted plugin directory. Restart the app after staging.
 
 In **Run**, select **Advanced Fixture Procedure (Simulation)** and confirm a DUT serial and operator. Continue through the simulated harness and DUT handoffs. At the configuration prompt, select `Crossed`, `Terminated`, and `Loopback` in any order. Only outstanding configurations appear in the list. The prompt title shows how many configurations are complete. Use the full procedure when running this plan. A narrower **Run Selected** request stops before measurements because its required sections are outside the selection.
 
@@ -120,7 +123,7 @@ Both built-in PDFs include the evaluated metric, value, unit, lower and upper li
 
 The plugin publishes `Capture` rows with `Channel, Index, Value, Unit, ElapsedMs, TimestampUtc` and `Evaluated` rows with `Name, Value, Unit, LimitLow, LimitHigh, Verdict, TimestampUtc`. Use stable names per result row and round-trip ISO 8601 timestamps. An `OperatorGuidance` event can provide a recovery message in the Run banner when a prerequisite blocks execution. A shared OpenTAP step-run ID ties a case's capture, evaluated rows, and routing events together. With OpenTAP exports enabled, the run folder also includes `Capture.csv`, `Evaluated.csv`, and `Event.csv`. The desktop Results page uses the distinct metric keys to show both bounds and the measured score.
 
-The **Instrument Components Results (Simulation)** section adds seven versioned publications. Inspect its CH1 calibrated waveform, CH2 min/max intervals and the peak-bin spectrum under **Waveforms**. The run and typed CSV exports retain exact counts, device status, relative coordinates and per-publication metadata. The source readback is a programmed setting with a tolerance. It does not measure generator accuracy. [Instrument Components workflow and device prerequisites](../../docs/instrument-alpha-workflows.md)
+The **Instrument Components Results (Simulation)** section adds eight versioned publications. Inspect its CH1 calibrated waveform, CH2 min/max intervals, legacy dBm spectrum and unit-aware dBV spectrum under **Waveforms**. The run, typed CSVs and PDFs retain the captured spectrum units. The run and CSVs also retain exact counts, device status, relative coordinates and per-publication metadata. The source readback shows a programmed setting and its tolerance. [Instrument Components workflow and device prerequisites](../../docs/instrument-alpha-workflows.md)
 
 ## Maintain the procedure in Authoring
 

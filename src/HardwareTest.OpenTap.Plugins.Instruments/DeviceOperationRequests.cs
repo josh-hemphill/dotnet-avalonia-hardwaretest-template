@@ -31,6 +31,7 @@ public static partial class DeviceOperationRequests
                 ParameterKind.PowerUnit => "Watt",
                 ParameterKind.SenseMode => "Internal",
                 ParameterKind.AmplitudeUnit => "Vpp",
+                ParameterKind.SpectrumAmplitudeUnit => "Dbm",
                 ParameterKind.SignalCoupling or ParameterKind.TriggerCoupling => "Dc",
                 ParameterKind.EdgeSlope => "Positive",
                 ParameterKind.AcquisitionMode => "Sample",

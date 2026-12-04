@@ -10,12 +10,13 @@ internal static class InstrumentResultTables
     internal const string Waveform = Prefix + "Waveform.v1";
     internal const string Envelope = Prefix + "Envelope.v1";
     internal const string Spectrum = Prefix + "Spectrum.v1";
+    internal const string SpectrumCapture = Prefix + "Spectrum.v2";
     internal const string Quantity = Prefix + "Quantity.v1";
     internal const string Count = Prefix + "Count.v1";
     internal const string Boolean = Prefix + "Boolean.v1";
     internal const string Amplitude = Prefix + "Amplitude.v1";
 
-    internal static bool IsTyped(string name) => name is Waveform or Envelope or Spectrum or Quantity or Count or Boolean or Amplitude;
+    internal static bool IsTyped(string name) => name is Waveform or Envelope or Spectrum or SpectrumCapture or Quantity or Count or Boolean or Amplitude;
 
     internal static string Parameter(ResultTable table, string name)
         => Convert.ToString(table.Parameters[name], CultureInfo.InvariantCulture) ?? string.Empty;
@@ -46,7 +47,8 @@ internal static class InstrumentResultTables
     internal static StoredSample[] Read(ResultTable table, DateTimeOffset receivedAt, TestStepRun? stepRun = null)
     {
         var metadata = Provenance(table, stepRun);
-        if (!Guid.TryParse(metadata.PublicationId, out _) || Parameter(table, "SchemaVersion") != "1" || table.Rows is < 1 or > 1_000_000)
+        var schemaVersion = table.Name == SpectrumCapture ? "2" : "1";
+        if (!Guid.TryParse(metadata.PublicationId, out _) || Parameter(table, "SchemaVersion") != schemaVersion || table.Rows is < 1 or > 1_000_000)
             throw Invalid(table);
         var operation = Parameter(table, "Operation");
         if (string.IsNullOrWhiteSpace(operation)) throw Invalid(table);
@@ -55,6 +57,7 @@ internal static class InstrumentResultTables
             Waveform => ReadCapture(table, "TimeSeconds", "VoltageVolts", "s", "V", "Samples"),
             Envelope => ReadCapture(table, "IntervalStartSeconds", "MinVoltageVolts", "s", "V", "MinMaxEnvelope"),
             Spectrum => ReadCapture(table, "NominalFrequencyHz", "AmplitudeDbm", "Hz", "dBm", Parameter(table, "Representation")),
+            SpectrumCapture => ReadSpectrumCapture(table),
             _ => [ReadScalar(table)]
         };
         var channel = Parameter(table, "RequestedChannel");
@@ -80,6 +83,15 @@ internal static class InstrumentResultTables
         }
         samples[0].InstrumentResult = metadata;
         return samples;
+    }
+
+    private static StoredSample[] ReadSpectrumCapture(ResultTable table)
+    {
+        var unit = Parameter(table, "AmplitudeUnit");
+        var representation = Parameter(table, "Representation");
+        if (table.Rows < 2 || unit is not ("dBm" or "dBV") || representation is not ("PointSamples" or "PeakBins"))
+            throw Invalid(table);
+        return ReadCapture(table, "NominalFrequencyHz", "Amplitude", "Hz", unit, representation);
     }
 
     private static StoredSample ReadScalar(ResultTable table)

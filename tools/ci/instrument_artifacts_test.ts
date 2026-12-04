@@ -18,8 +18,8 @@ test("release verifier accepts a genuine external archive with an absent default
       projectRoot,
       "obj",
       "published-instrument-components",
-      "0.4.0-alpha.1",
-      "InstrumentComponents.OpenTap.0.4.0-alpha.1.TapPackage",
+      "0.4.0-alpha.2",
+      "InstrumentComponents.OpenTap.0.4.0-alpha.2.TapPackage",
     );
     const archive = join(temporary, "external.TapPackage");
     await fs.copyFile(supplied, archive);
@@ -45,8 +45,8 @@ test("release verifier accepts a genuine external archive with an absent default
             host,
             "obj",
             "published-instrument-components",
-            "0.4.0-alpha.1",
-            "InstrumentComponents.OpenTap.0.4.0-alpha.1.TapPackage",
+            "0.4.0-alpha.2",
+            "InstrumentComponents.OpenTap.0.4.0-alpha.2.TapPackage",
           ),
         ),
       { code: "ENOENT" },

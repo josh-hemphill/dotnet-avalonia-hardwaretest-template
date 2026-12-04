@@ -17,6 +17,9 @@ public sealed partial class DeviceOperationStep
             case CatalogReply.Spectrum spectrum:
                 TypedResults.PublishSpectrum(Results, spectrum.Value, request: request);
                 return true;
+            case CatalogReply.Capture spectrum:
+                TypedResults.PublishSpectrumCapture(Results, spectrum.Value, request: request);
+                return true;
             case CatalogReply.Amplitude amplitude:
                 var programming = request as FunctionGeneratorProgramAmplitudeRequest;
                 TypedResults.PublishAmplitude(Results, Operation, amplitude.Value,

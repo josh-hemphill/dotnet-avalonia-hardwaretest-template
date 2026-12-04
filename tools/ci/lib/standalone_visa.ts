@@ -7,7 +7,7 @@ import {
 } from "./instrument_artifacts.ts";
 import { run, runCapture } from "./run.ts";
 
-const archiveName = "HardwareTest.Standalone.VISA.0.2.0.TapPackage";
+const archiveName = "HardwareTest.Standalone.VISA.0.2.1.TapPackage";
 const wrapperName = "HardwareTest.OpenTap.StandaloneVisa";
 const forbidden = new Set([
   "InstrumentComponents",

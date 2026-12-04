@@ -359,7 +359,7 @@ public sealed partial class StandaloneBoundaryTests : IDisposable
         }
         var alias = Path.Combine(home, "Packages", aliasName);
         _ = Directory.CreateDirectory(alias);
-        File.WriteAllText(Path.Combine(alias, "package.xml"), "<Package Name=\" instrumentcomponents.opentap \" Version=\"0.4.0-alpha.1\"/>");
+        File.WriteAllText(Path.Combine(alias, "package.xml"), "<Package Name=\" instrumentcomponents.opentap \" Version=\"0.4.0-alpha.2\"/>");
         var (Code, Output) = await Run(home, "HardwareTest.StandaloneVisa.ProcessFixture.dll", home, allowFailure: true);
         Assert.NotEqual(0, Code);
         Assert.Contains("noncanonical or duplicate installed package identities", Output);
@@ -470,7 +470,7 @@ public sealed partial class StandaloneBoundaryTests : IDisposable
         using var metadata = zip.GetEntry("Packages/HardwareTest Standalone VISA/package.xml")!.Open();
         var document = XDocument.Load(metadata);
         var dependencies = document.Descendants().Where(element => element.Name.LocalName == "PackageDependency").ToArray();
-        Assert.Contains(dependencies, dependency => (string?)dependency.Attribute("Package") == PublishedInstrumentComponents.PackageName && (string?)dependency.Attribute("Version") == "0.4.0-alpha.1");
+        Assert.Contains(dependencies, dependency => (string?)dependency.Attribute("Package") == PublishedInstrumentComponents.PackageName && (string?)dependency.Attribute("Version") == "0.4.0-alpha.2");
         Assert.Contains(dependencies, dependency => (string?)dependency.Attribute("Package") == "OpenTAP" && (string?)dependency.Attribute("Version") == "9.35.0");
     }
 
@@ -492,7 +492,7 @@ public sealed partial class StandaloneBoundaryTests : IDisposable
         Assert.False(StandaloneVisaReadiness.Assess(new(home)).Available);
         File.WriteAllBytes(baseLibrary, genuineBase);
         var metadata = Path.Combine(home, "Packages", PublishedInstrumentComponents.PackageName, "package.xml");
-        File.WriteAllText(metadata, File.ReadAllText(metadata).Replace("Version=\"0.4.0-alpha.1\"", "Version=\"0.1.0\"", StringComparison.Ordinal));
+        File.WriteAllText(metadata, File.ReadAllText(metadata).Replace("Version=\"0.4.0-alpha.2\"", "Version=\"0.1.0\"", StringComparison.Ordinal));
         Assert.Contains("unsupported", StandaloneVisaReadiness.Assess(new(home)).Reason);
         Assert.Equal(original, File.ReadAllBytes(provider));
     }
@@ -522,7 +522,7 @@ public sealed partial class StandaloneBoundaryTests : IDisposable
         Assert.False(StandaloneVisaReadiness.Assess(new(home)).Available);
         var (Code, Output) = await Run(home, "HardwareTest.StandaloneVisa.ProcessFixture.dll", home, allowFailure: true);
         Assert.NotEqual(0, Code);
-        Assert.Contains("requires current 0.4.0-alpha.1 library assemblies", Output);
+        Assert.Contains("requires current 0.4.0-alpha.2 library assemblies", Output);
     }
 
     [Theory]

@@ -26,7 +26,7 @@ public sealed class AlphaDeviceWorkflowTests : IDisposable
     [Fact]
     public void Published_alpha_catalog_includes_every_vendor_and_shared_multifunction_capabilities_without_IO()
     {
-        Assert.Equal("0.4.0-alpha.1", PublishedInstrumentComponents.Version);
+        Assert.Equal("0.4.0-alpha.2", PublishedInstrumentComponents.Version);
         var home = Home();
         var adapters = AuthoringInstrumentCatalog.Discover(home);
         Assert.True(adapters.Count > 0, AuthoringInstrumentCatalog.LibraryReadiness(home).Reason);
@@ -61,6 +61,45 @@ public sealed class AlphaDeviceWorkflowTests : IDisposable
         using var handle = DeviceDriverCatalog.Open(driver, connector);
         var error = Assert.Throws<DriverException>(() => handle.Invoke(new FunctionGeneratorProgramAmplitudeRequest(0.5, AmplitudeUnit.Vrms, 0.01)));
         Assert.Equal(DriverErrorKind.UnsupportedOperation, error.Kind);
+    }
+
+    [Fact]
+    public void Alpha2_counter_and_spectrum_recipes_use_advertised_operations_and_keep_station_guards()
+    {
+        var counter = new DeviceBinding("keysight.53132a", "GPIB0::3::INSTR", Commissioning: "GpibScpiConfirmed");
+        var analyzer = new DeviceBinding("keysight.hp3585b", "GPIB0::4::INSTR", Commissioning: "QualifiedNativeTraceNormalModeConfirmed");
+        const string stopDelay = nameof(CatalogOperation.CounterSetTimeIntervalStopDelay);
+        const string setReference = nameof(CatalogOperation.SpectrumAnalyzerSetReferenceLevel);
+        const string capture = nameof(CatalogOperation.SpectrumAnalyzerFetchSpectrum);
+        Assert.Null(Assert.IsType<CounterSetTimeIntervalStopDelayRequest>(DeviceOperationRequests.Create(stopDelay, "")).Seconds);
+        Assert.Equal(0.002, Assert.IsType<CounterSetTimeIntervalStopDelayRequest>(DeviceOperationRequests.Create(stopDelay, "seconds=0.002")).Seconds);
+        Assert.Contains("restore immediate", DeviceDriverCatalog.ArgumentHelp(counter, stopDelay));
+
+        var template = DeviceDriverCatalog.ArgumentTemplate(analyzer, setReference);
+        Assert.Equal(SpectrumAmplitudeUnit.Dbm, Assert.IsType<SpectrumAnalyzerSetReferenceLevelRequest>(
+            DeviceOperationRequests.Create(setReference, template)).AmplitudeUnit);
+        Assert.Equal(SpectrumAmplitudeUnit.Dbv, Assert.IsType<SpectrumAnalyzerSetReferenceLevelRequest>(
+            DeviceOperationRequests.Create(setReference, "level=-20; amplitude_unit=Dbv")).AmplitudeUnit);
+        Assert.Contains("reported unit", DeviceDriverCatalog.ArgumentHelp(analyzer, capture));
+        foreach (var (binding, operation) in new[] { (counter, stopDelay), (analyzer, setReference), (analyzer, capture) })
+        {
+            Assert.Contains(operation, DeviceDriverCatalog.AvailableOperations(binding));
+            Assert.DoesNotContain(operation, DeviceDriverCatalog.ManagedTextOperations(binding));
+        }
+
+        var home = Home();
+        var slot = new InstrumentRef("Analyzer", DeviceDriverCatalog.RegisteredTypeId, analyzer.Address)
+        {
+            Settings = new Dictionary<string, string> { ["DriverId"] = analyzer.DriverId, ["Commissioning"] = analyzer.Commissioning }
+        };
+        var initial = new AuthoringPlanInitializer().Construct(new("spectrum-alpha2") { Home = home, Instruments = [slot], IncludeSafeShutdown = false });
+        var draft = AuthoringRecipeCatalog.Apply(initial.Draft, "device:" + capture, slot.SlotName);
+        var path = Path.Combine(_root, "spectrum-alpha2.TapPlan");
+        var compiler = new PlanCompiler(selectedHome: home);
+        compiler.Save(draft, path);
+        var metric = Assert.Single(AuthoringRecipeCatalog.EnumerateMetrics(compiler.Load(path).Measure));
+        Assert.Equal("Device." + capture, Assert.IsType<MeasureSource>(metric.Source).FunctionId);
+        Assert.Equal("timeseries", metric.DisplayRole);
     }
 
     [Theory]
