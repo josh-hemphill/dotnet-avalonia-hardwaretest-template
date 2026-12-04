@@ -30,6 +30,7 @@ internal sealed class BrokerDeviceConnector(IVisaBroker broker, TimeSpan timeout
         try
         {
             session.ConfigureTimeoutAsync(TimeoutMilliseconds, cancellation.Token).GetAwaiter().GetResult();
+            cancellation.Token.ThrowIfCancellationRequested();
             return new Message(session, TimeoutMilliseconds, RunCancellation);
         }
         catch (Exception error)

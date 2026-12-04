@@ -119,6 +119,7 @@ internal static class InstrumentComponentsScpiIo
             proxy._session = session;
             proxy._timeout = timeout;
             session.ConfigureTimeoutAsync(ClampTimeout(timeout), cancellationToken).GetAwaiter().GetResult();
+            cancellationToken.ThrowIfCancellationRequested();
             return proxy;
         }
 

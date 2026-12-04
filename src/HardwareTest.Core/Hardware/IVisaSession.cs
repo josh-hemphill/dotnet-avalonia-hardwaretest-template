@@ -9,12 +9,11 @@ public interface IVisaSession : IAsyncDisposable
     /// Bounds blocking IVI FormattedIO; cancellation tokens do not abort a mid-call Write/Query.
     int IoTimeoutMilliseconds { get; set; }
 
-    /// Applies a timeout with cancellable admission when the session uses an I/O gate.
+    /// Applies a timeout with cancellable admission. Once the underlying setter starts, it runs to completion.
     Task ConfigureTimeoutAsync(int milliseconds, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         IoTimeoutMilliseconds = milliseconds;
-        cancellationToken.ThrowIfCancellationRequested();
         return Task.CompletedTask;
     }
 

@@ -226,6 +226,24 @@ public sealed class VisaCompleteMessageTests
     }
 
     [Fact]
+    public async Task Admitted_timeout_configuration_reports_the_value_set_even_if_canceled_during_the_native_setter()
+    {
+        var gate = new VisaSessionGate();
+        using var cancellation = new CancellationTokenSource();
+        var fake = SessionProxy.Create("1.25", ReadStatus.EndReceived);
+        var proxy = (SessionProxy)(object)fake;
+        var factory = new IviVisaSessionFactory(gate, _ => fake);
+        await using var session = await factory.OpenAsync("GPIB0::22::INSTR");
+
+        proxy.OnTimeoutAccess = cancellation.Cancel;
+        await session.ConfigureTimeoutAsync(2000, cancellation.Token);
+        proxy.OnTimeoutAccess = null;
+
+        Assert.True(cancellation.IsCancellationRequested);
+        Assert.Equal(2000, session.IoTimeoutMilliseconds);
+    }
+
+    [Fact]
     public async Task Gpib_close_waits_for_traffic_and_survives_safety_stop_preemption()
     {
         var gate = new VisaSessionGate();

@@ -94,6 +94,39 @@ public sealed class PublishedDmmBrokerTests
     }
 
     [Fact]
+    public void Canceled_registered_Gpib_open_closes_after_the_admitted_timeout_configuration_returns()
+    {
+        var gate = new VisaSessionGate();
+        using var cancellation = new CancellationTokenSource();
+        var native = VisaCompleteMessageTests.SessionProxy.Create("1.25", Ivi.Visa.ReadStatus.EndReceived);
+        var proxy = (VisaCompleteMessageTests.SessionProxy)(object)native;
+        var timeoutWrites = 0;
+        proxy.OnTimeoutAccess = () =>
+        {
+            if (++timeoutWrites == 2) cancellation.Cancel();
+        };
+        var broker = new VisaModeController(false, gate, new RunControl(gate),
+            buildInners: (_, sharedGate, _) => (new IviVisaSessionFactory(sharedGate, _ => native), new MockVisaResourceDiscovery()));
+        var connector = new BrokerDeviceConnector(broker, TimeSpan.FromSeconds(5));
+        var previous = BrokerDeviceConnector.RunCancellation;
+        try
+        {
+            BrokerDeviceConnector.RunCancellation = cancellation.Token;
+            _ = Assert.ThrowsAny<OperationCanceledException>(
+                () => connector.Open(new(new(new("scpi", "GPIB0::22::INSTR"), new()), ConnectionOwnership.Owned)));
+        }
+        finally
+        {
+            BrokerDeviceConnector.RunCancellation = previous;
+        }
+
+        Assert.Equal(2, timeoutWrites);
+        Assert.True(proxy.Closed);
+        Assert.False(broker.HasOpenSessions);
+        Assert.False(gate.IsBusy);
+    }
+
+    [Fact]
     public void Published_dmm_identity_measurement_reset_and_close_use_current_broker_bridge()
     {
         var broker = new RecordingVisaBroker();
