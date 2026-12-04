@@ -92,7 +92,7 @@ internal static class InstrumentComponentsScpiIo
                 var session = _broker.OpenAsync(address, cts.Token).GetAwaiter().GetResult();
                 try
                 {
-                    return VisaBrokerScpiIoProxy.Create(targetMethod.ReturnType, session, timeout);
+                    return VisaBrokerScpiIoProxy.Create(targetMethod.ReturnType, session, timeout, cts.Token);
                 }
                 catch
                 {
@@ -113,12 +113,13 @@ internal static class InstrumentComponentsScpiIo
         private IVisaSession _session = null!;
         private TimeSpan _timeout;
 
-        public static object Create(Type scpiIoType, IVisaSession session, TimeSpan timeout)
+        public static object Create(Type scpiIoType, IVisaSession session, TimeSpan timeout, CancellationToken cancellationToken = default)
         {
             var proxy = (VisaBrokerScpiIoProxy)CreateProxy(scpiIoType, typeof(VisaBrokerScpiIoProxy));
             proxy._session = session;
             proxy._timeout = timeout;
-            session.IoTimeoutMilliseconds = ClampTimeout(timeout);
+            session.ConfigureTimeoutAsync(ClampTimeout(timeout), cancellationToken).GetAwaiter().GetResult();
+            cancellationToken.ThrowIfCancellationRequested();
             return proxy;
         }
 
@@ -134,10 +135,15 @@ internal static class InstrumentComponentsScpiIo
                 case "get_IoTimeout":
                     return _timeout;
                 case "set_IoTimeout":
-                    _timeout = args is { Length: > 0 } && args[0] is TimeSpan span
+                    var timeout = args is { Length: > 0 } && args[0] is TimeSpan span
                         ? span
                         : _timeout;
-                    _session.IoTimeoutMilliseconds = ClampTimeout(_timeout);
+                    var timeoutMilliseconds = ClampTimeout(timeout);
+                    using (var cts = new CancellationTokenSource(timeoutMilliseconds))
+                    {
+                        _session.ConfigureTimeoutAsync(timeoutMilliseconds, cts.Token).GetAwaiter().GetResult();
+                    }
+                    _timeout = timeout;
                     return null;
                 case "Write":
                     Write((string)args![0]!);

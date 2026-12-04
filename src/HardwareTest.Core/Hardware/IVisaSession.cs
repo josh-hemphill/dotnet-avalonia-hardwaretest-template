@@ -9,6 +9,14 @@ public interface IVisaSession : IAsyncDisposable
     /// Bounds blocking IVI FormattedIO; cancellation tokens do not abort a mid-call Write/Query.
     int IoTimeoutMilliseconds { get; set; }
 
+    /// Applies a timeout with cancellable admission. Once the underlying setter starts, it runs to completion.
+    Task ConfigureTimeoutAsync(int milliseconds, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        IoTimeoutMilliseconds = milliseconds;
+        return Task.CompletedTask;
+    }
+
     Task WriteAsync(string command, CancellationToken cancellationToken = default);
     Task<string> QueryAsync(string command, CancellationToken cancellationToken = default);
 }
@@ -106,6 +114,39 @@ public sealed class VisaSessionGate
         try
         {
             await action(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _ = _gate.Release();
+        }
+    }
+
+    internal T RunMaintenance<T>(Func<T> action)
+    {
+        if (OwnsOperation) return action();
+        _gate.Wait();
+        try
+        {
+            return action();
+        }
+        finally
+        {
+            _ = _gate.Release();
+        }
+    }
+
+    // A safety stop may preempt data I/O, but closing an owned session must still drain.
+    internal async ValueTask RunCleanupAsync(Func<ValueTask> cleanup)
+    {
+        if (OwnsOperation)
+        {
+            await cleanup().ConfigureAwait(false);
+            return;
+        }
+        await _gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await cleanup().ConfigureAwait(false);
         }
         finally
         {

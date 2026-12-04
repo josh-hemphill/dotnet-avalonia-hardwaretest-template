@@ -1,6 +1,7 @@
 using HardwareTest.Core.Hardware;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Plugins.Basic;
+using HardwareTest.Tests.Hardware;
 using OpenTap;
 using Xunit;
 
@@ -83,6 +84,26 @@ public sealed class InstrumentComponentsScpiIoTests
         Assert.True(broker.LastSession.Disposed);
     }
 
+    [Fact]
+    public async Task Live_legacy_timeout_updates_remain_consistent_after_a_slow_native_setter()
+    {
+        var gate = new VisaSessionGate();
+        var native = VisaCompleteMessageTests.SessionProxy.Create("1.25", Ivi.Visa.ReadStatus.EndReceived);
+        var factory = new IviVisaSessionFactory(gate, _ => native);
+        var session = await factory.OpenAsync("GPIB0::22::INSTR");
+        using var io = (ITestScpiIo)InstrumentComponentsScpiIo.CreateIo(
+            typeof(ITestScpiIo), session, TimeSpan.FromMilliseconds(2500));
+        var proxy = (VisaCompleteMessageTests.SessionProxy)(object)native;
+
+        // Simulate a native setter that succeeds after the timed wait budget has elapsed.
+        proxy.OnTimeoutAccess = () => Thread.Sleep(TimeSpan.FromMilliseconds(500));
+        var requested = TimeSpan.FromMilliseconds(100);
+        io.IoTimeout = requested;
+        proxy.OnTimeoutAccess = null;
+
+        Assert.Equal(requested, io.IoTimeout);
+        Assert.Equal(100, session.IoTimeoutMilliseconds);
+    }
 }
 
 public interface ITestScpiIo : IDisposable

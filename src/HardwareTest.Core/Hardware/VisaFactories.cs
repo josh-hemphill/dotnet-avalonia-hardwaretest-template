@@ -91,40 +91,56 @@ public sealed class MockVisaSessionFactory(VisaSessionGate gate) : IVisaSessionF
 }
 
 /// Opens real IVI VISA message-based sessions when a vendor runtime is installed.
-public sealed class IviVisaSessionFactory(VisaSessionGate gate, int ioTimeoutMilliseconds = IviVisaSessionFactory.DefaultIoTimeoutMilliseconds) : IVisaSessionFactory
+public sealed class IviVisaSessionFactory : IVisaSessionFactory
 {
     public const int DefaultIoTimeoutMilliseconds = 5000;
     public const int MinIoTimeoutMilliseconds = 100;
     public const int MaxIoTimeoutMilliseconds = 120_000;
 
-    private readonly VisaSessionGate _gate = gate;
-    private readonly int _ioTimeoutMilliseconds = Math.Clamp(ioTimeoutMilliseconds, MinIoTimeoutMilliseconds, MaxIoTimeoutMilliseconds);
+    private readonly VisaSessionGate _gate;
+    private readonly Func<string, Ivi.Visa.IVisaSession> _open;
+    private readonly int _ioTimeoutMilliseconds;
+
+    public IviVisaSessionFactory(VisaSessionGate gate, int ioTimeoutMilliseconds = DefaultIoTimeoutMilliseconds)
+        : this(gate, Ivi.Visa.GlobalResourceManager.Open, ioTimeoutMilliseconds)
+    {
+    }
+
+    internal IviVisaSessionFactory(VisaSessionGate gate, Func<string, Ivi.Visa.IVisaSession> open,
+        int ioTimeoutMilliseconds = DefaultIoTimeoutMilliseconds)
+    {
+        _gate = gate;
+        _open = open;
+        _ioTimeoutMilliseconds = Math.Clamp(ioTimeoutMilliseconds, MinIoTimeoutMilliseconds, MaxIoTimeoutMilliseconds);
+    }
 
     public Task<IVisaSession> OpenAsync(string resourceName, CancellationToken cancellationToken = default)
+        => _gate.RunAsync(token => Task.FromResult(Open(resourceName, token)), cancellationToken);
+
+    private IVisaSession Open(string resourceName, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         try
         {
-            var raw = Ivi.Visa.GlobalResourceManager.Open(resourceName);
-            if (raw is not Ivi.Visa.IMessageBasedSession messageSession)
-            {
-                raw.Dispose();
-                throw new InvalidOperationException(
-                    $"Resource '{resourceName}' is not a message-based VISA session.");
-            }
-
+            var raw = _open(resourceName);
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (raw is not Ivi.Visa.IMessageBasedSession messageSession)
+                    throw new InvalidOperationException($"Resource '{resourceName}' is not a message-based VISA session.");
+
                 messageSession.TimeoutMilliseconds = _ioTimeoutMilliseconds;
                 messageSession.SendEndEnabled = true;
                 messageSession.TerminationCharacter = (byte)'\n';
                 messageSession.TerminationCharacterEnabled = true;
-                IVisaSession session = new TracingVisaSession(new IviMessageVisaSession(messageSession), _gate);
-                return Task.FromResult(session);
+                var session = new TracingVisaSession(new IviMessageVisaSession(messageSession), _gate);
+                cancellationToken.ThrowIfCancellationRequested();
+                return session;
             }
             catch
             {
-                try { messageSession.Dispose(); } catch (Exception) { }
+                // Preserve the failed or canceled open even when vendor cleanup also fails.
+                try { raw.Dispose(); } catch (Exception) { }
                 throw;
             }
         }
