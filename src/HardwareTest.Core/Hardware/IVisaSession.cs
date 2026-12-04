@@ -113,6 +113,39 @@ public sealed class VisaSessionGate
         }
     }
 
+    internal T RunMaintenance<T>(Func<T> action)
+    {
+        if (OwnsOperation) return action();
+        _gate.Wait();
+        try
+        {
+            return action();
+        }
+        finally
+        {
+            _ = _gate.Release();
+        }
+    }
+
+    // A safety stop may preempt data I/O, but closing an owned session must still drain.
+    internal async ValueTask RunCleanupAsync(Func<ValueTask> cleanup)
+    {
+        if (OwnsOperation)
+        {
+            await cleanup().ConfigureAwait(false);
+            return;
+        }
+        await _gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await cleanup().ConfigureAwait(false);
+        }
+        finally
+        {
+            _ = _gate.Release();
+        }
+    }
+
     /// Waits for the gate using only the caller token (after preempting waiters). Prefer BeginCriticalScope for nested session I/O.
     public async Task<T> RunCriticalAsync<T>(Func<CancellationToken, Task<T>> action, CancellationToken cancellationToken)
     {

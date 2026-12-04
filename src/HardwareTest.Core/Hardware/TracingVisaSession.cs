@@ -17,8 +17,8 @@ public sealed class TracingVisaSession(IVisaSession inner, VisaSessionGate gate,
 
     public int IoTimeoutMilliseconds
     {
-        get => _inner.IoTimeoutMilliseconds;
-        set => _inner.IoTimeoutMilliseconds = value;
+        get => _gate.RunMaintenance(() => _inner.IoTimeoutMilliseconds);
+        set => _gate.RunMaintenance(() => _inner.IoTimeoutMilliseconds = value);
     }
 
     public Task WriteAsync(string command, CancellationToken cancellationToken = default)
@@ -94,7 +94,7 @@ public sealed class TracingVisaSession(IVisaSession inner, VisaSessionGate gate,
 
     public IDisposable BeginOperation(CancellationToken cancellationToken) => _gate.BeginOperation(cancellationToken);
 
-    public ValueTask DisposeAsync() => _inner.DisposeAsync();
+    public ValueTask DisposeAsync() => _gate.RunCleanupAsync(_inner.DisposeAsync);
 
     private static string Truncate(string value, int max = 120)
     {

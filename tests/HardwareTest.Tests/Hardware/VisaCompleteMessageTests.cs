@@ -54,11 +54,105 @@ public sealed class VisaCompleteMessageTests
         _ = await Assert.ThrowsAsync<IOException>(() => session.QueryBoundedAsync(":READ?", 4, CancellationToken.None));
     }
 
+    [Fact]
+    public async Task Physical_Gpib_open_waits_for_the_shared_gate_and_cancels_without_calling_Visa()
+    {
+        var gate = new VisaSessionGate();
+        var fake = SessionProxy.Create("1.25", ReadStatus.EndReceived);
+        var timeoutAccess = new List<bool>();
+        ((SessionProxy)(object)fake).OnTimeoutAccess = () => timeoutAccess.Add(gate.IsBusy);
+        var opens = 0;
+        var factory = new IviVisaSessionFactory(gate, _ =>
+        {
+            opens++;
+            return fake;
+        });
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var held = gate.RunAsync(_ => release.Task, CancellationToken.None);
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        try
+        {
+            var pending = factory.OpenAsync("GPIB0::22::INSTR", cancellation.Token);
+            Assert.False(pending.IsCompleted);
+            cancellation.Cancel();
+            _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+            Assert.Equal(0, opens);
+        }
+        finally
+        {
+            release.SetResult();
+            await held;
+        }
+
+        await using var session = await factory.OpenAsync("GPIB0::22::INSTR");
+        Assert.Equal(1, opens);
+        Assert.Equal(IviVisaSessionFactory.DefaultIoTimeoutMilliseconds, session.IoTimeoutMilliseconds);
+        session.IoTimeoutMilliseconds = 2000;
+        Assert.Equal(2000, session.IoTimeoutMilliseconds);
+        Assert.Equal([true, true, true, true], timeoutAccess);
+    }
+
+    [Fact]
+    public async Task A_native_open_that_finishes_after_cancellation_closes_before_releasing_the_gate()
+    {
+        var gate = new VisaSessionGate();
+        using var cancellation = new CancellationTokenSource();
+        var fake = SessionProxy.Create("1.25", ReadStatus.EndReceived);
+        var proxy = (SessionProxy)(object)fake;
+        var closedUnderGate = false;
+        proxy.OnClose = () => closedUnderGate = gate.IsBusy;
+        var factory = new IviVisaSessionFactory(gate, _ =>
+        {
+            cancellation.Cancel();
+            return fake;
+        });
+
+        _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => factory.OpenAsync("GPIB0::22::INSTR", cancellation.Token));
+
+        Assert.True(proxy.Closed);
+        Assert.True(closedUnderGate);
+        Assert.False(gate.IsBusy);
+    }
+
+    [Fact]
+    public async Task Gpib_close_waits_for_traffic_and_survives_safety_stop_preemption()
+    {
+        var gate = new VisaSessionGate();
+        var fake = SessionProxy.Create("1.25", ReadStatus.EndReceived);
+        var proxy = (SessionProxy)(object)fake;
+        var factory = new IviVisaSessionFactory(gate, _ => fake);
+        var session = await factory.OpenAsync("GPIB0::22::INSTR");
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var held = gate.RunAsync(_ => release.Task, CancellationToken.None);
+        var close = session.DisposeAsync().AsTask();
+        try
+        {
+            Assert.False(close.IsCompleted);
+            gate.PreemptWaiters();
+            Assert.False(proxy.Closed);
+        }
+        finally
+        {
+            release.SetResult();
+            await held;
+            await close.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        Assert.True(proxy.Closed);
+        Assert.False(gate.IsBusy);
+    }
+
     public class SessionProxy : DispatchProxy
     {
         private IMessageBasedRawIO _raw = null!;
+        private int _timeout;
         public string? Command;
         public long MaximumRead;
+        public bool Closed { get; private set; }
+        public Action? OnClose { get; set; }
+        public Action? OnTimeoutAccess { get; set; }
+
         public static IMessageBasedSession Create(string response, ReadStatus status)
         {
             var session = DispatchProxy.Create<IMessageBasedSession, SessionProxy>();
@@ -69,13 +163,27 @@ public sealed class VisaCompleteMessageTests
             owner._raw = raw;
             return session;
         }
-        protected override object? Invoke(MethodInfo? method, object?[]? args) => method?.Name switch
+        protected override object? Invoke(MethodInfo? method, object?[]? args)
         {
-            "get_ResourceName" => "MOCK::MESSAGE",
-            "get_RawIO" => _raw,
-            "Dispose" => null,
-            _ => throw new InvalidOperationException("Unexpected VISA operation: " + method?.Name)
-        };
+            switch (method?.Name)
+            {
+                case "get_ResourceName": return "MOCK::MESSAGE";
+                case "get_RawIO": return _raw;
+                case "get_TimeoutMilliseconds":
+                    OnTimeoutAccess?.Invoke();
+                    return _timeout;
+                case "set_TimeoutMilliseconds":
+                    OnTimeoutAccess?.Invoke();
+                    _timeout = (int)args![0]!;
+                    return null;
+                case "set_SendEndEnabled" or "set_TerminationCharacter" or "set_TerminationCharacterEnabled": return null;
+                case "Dispose":
+                    OnClose?.Invoke();
+                    Closed = true;
+                    return null;
+                default: throw new InvalidOperationException("Unexpected VISA operation: " + method?.Name);
+            }
+        }
     }
     public class RawProxy : DispatchProxy
     {

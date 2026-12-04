@@ -1,6 +1,8 @@
 using System.Reflection;
+using HardwareTest.Core.Engine;
 using HardwareTest.Core.Hardware;
 using HardwareTest.OpenTap.Host;
+using InstrumentComponents.Drivers;
 using OpenTap;
 using Xunit;
 
@@ -9,6 +11,37 @@ namespace HardwareTest.Tests.OpenTap;
 [Collection("OpenTapSerial")]
 public sealed class PublishedDmmBrokerTests
 {
+    [Fact]
+    public async Task Managed_Gpib_transaction_holds_the_broker_gate_against_a_second_session()
+    {
+        var gate = new VisaSessionGate();
+        var broker = new VisaModeController(true, gate, new RunControl(gate));
+        await using var diagnostics = await broker.OpenAsync("GPIB0::22::INSTR");
+        var connector = new BrokerDeviceConnector(broker, TimeSpan.FromSeconds(5));
+        using var device = connector.Open(new(new(new("scpi", "BENCH_DMM"), new()), ConnectionOwnership.Owned));
+        using var queued = new ManualResetEventSlim();
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        Task<string>? pending = null;
+        Task<string> diagnostic;
+        using (var operation = device.BeginTransaction())
+        {
+            Assert.NotNull(operation);
+            device.Write("CONF:VOLT:DC");
+            diagnostic = Task.Run(async () =>
+            {
+                pending = diagnostics.QueryAsync("*IDN?", cancellation.Token);
+                queued.Set();
+                return await pending;
+            });
+            Assert.True(queued.Wait(TimeSpan.FromSeconds(5)));
+            Assert.False(pending!.IsCompleted);
+            Assert.Equal("1", device.Query(":VOLT:DC:NPLC?"));
+            operation.Complete();
+        }
+
+        Assert.Contains("HardwareTestDemo", await diagnostic.WaitAsync(TimeSpan.FromSeconds(5)), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Published_dmm_identity_measurement_reset_and_close_use_current_broker_bridge()
     {
