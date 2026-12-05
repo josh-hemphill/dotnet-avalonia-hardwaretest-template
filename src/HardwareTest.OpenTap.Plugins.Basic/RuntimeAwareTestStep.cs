@@ -31,6 +31,10 @@ public abstract class RuntimeAwareTestStep : TestStep, IRuntimeAwareStep
         => _runtime?.RequestInteraction(request.ForStep(Id, Name))
            ?? OperatorInteractionResponse.Cancel(request.Id);
 
+    protected OperatorInteractionResponse RequestInteraction(OperatorInteractionRequest request, Func<CancellationToken, double?> read)
+        => _runtime?.RequestInteraction(request.ForStep(Id, Name), read)
+           ?? OperatorInteractionResponse.Cancel(request.Id);
+
     protected void RequestOperatorAttention(string message)
         => _runtime?.RequestOperatorAttention(message);
 }

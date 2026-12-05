@@ -55,6 +55,31 @@ public sealed class WorkerProgressOrderingTests
     }
 
     [Fact]
+    public void Live_readouts_do_not_invalidate_resume_or_reopen_a_completed_prompt()
+    {
+        using var client = new OpenTapWorkerClient(new AppSettings { UseMockVisa = true, CrashEnabled = false });
+        var prompt = OperatorInteractionRequest.ConfirmOnly("Align fixture") with { Readout = new("Alignment", "V") };
+        client.ApplyFromProgress(new() { Message = prompt.Message, AwaitingOperator = true, InteractionRequest = prompt });
+        var resumeVersion = client.InteractionVersion;
+        var readout = new OpenTapProgress
+        {
+            Message = string.Empty,
+            AwaitingOperator = true,
+            IsInteractionUpdate = true,
+            InteractionRequest = prompt with { ReadoutSequence = 1, Readout = prompt.Readout with { Value = 2.0 } },
+        };
+        client.ApplyFromProgress(readout);
+        Assert.Equal(2.0, client.PendingInteraction?.Readout?.Value);
+        Assert.Equal(resumeVersion, client.InteractionVersion);
+
+        client.ApplySnapshot(new WorkerSnapshot { IsExecuting = true }, resumeVersion);
+        client.ApplyFromProgress(readout);
+
+        Assert.Null(client.PendingInteraction);
+        Assert.False(client.IsAwaitingOperator);
+    }
+
+    [Fact]
     public async Task Blocked_callback_delays_terminal_response_without_blocking_worker_controls()
     {
         using var temp = new TempDataDirectory();

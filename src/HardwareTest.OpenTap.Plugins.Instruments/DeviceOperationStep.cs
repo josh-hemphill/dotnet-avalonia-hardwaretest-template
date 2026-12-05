@@ -61,11 +61,17 @@ public sealed partial class DeviceOperationStep : TestStep, IFormatName
         { return error.Message; }
     }
 
-    public string? ManagedTransportIssue()
+    public string? ManagedTransportIssue() => ConfiguredTransportIssue(null);
+
+    public string? ConfiguredTransportIssue(InstrumentComponents.Scpi.MessageCapabilities? capabilities)
     {
-        if (Instrument is null || DeviceDriverCatalog.ManagedTextOperations(Instrument.Binding).Contains(Operation, StringComparer.Ordinal))
-            return null;
-        return $"{Operation} on '{Instrument.Name}' requires a commissioned station connector with capabilities beyond the built-in managed VISA text session.";
+        if (Instrument is null) return null;
+        var operations = capabilities is null ? DeviceDriverCatalog.ManagedTextOperations(Instrument.Binding)
+            : DeviceDriverCatalog.TransportOperations(Instrument.Binding, capabilities);
+        if (operations.Contains(Operation, StringComparer.Ordinal)) return null;
+        return capabilities is null
+            ? $"{Operation} on '{Instrument.Name}' requires a commissioned station connector with capabilities beyond the built-in managed VISA text session."
+            : $"{Operation} on '{Instrument.Name}' exceeds the configured native GPIB transport's capabilities or message bound.";
     }
 
     public override void Run()

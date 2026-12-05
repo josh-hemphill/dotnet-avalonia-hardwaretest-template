@@ -417,6 +417,7 @@ public sealed class SettingsStore : ISettingsStore
         });
         target.DataDirectory = source.DataDirectory;
         target.UseMockVisa = source.UseMockVisa;
+        target.NativeGpibEndpoints = CloneList(source.NativeGpibEndpoints ?? [], static endpoint => endpoint);
         target.LogMinimumLevel = source.LogMinimumLevel;
         target.EnableOsEventSink = source.EnableOsEventSink;
         target.EnableSyslogOnUnix = source.EnableSyslogOnUnix;

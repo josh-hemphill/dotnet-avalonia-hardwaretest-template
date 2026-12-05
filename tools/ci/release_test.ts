@@ -64,15 +64,21 @@ test("stages nested packages, exact versions, runtime notices, and source fallba
   }
   await mkdir(join(cache, "parlot", "1.5.9"), { recursive: true });
   await writeFile(join(sources, "Parlot-LICENSE.txt"), "Parlot attribution");
+  await mkdir(join(cache, "adapter", "1.0.0"), { recursive: true });
+  await writeFile(join(cache, "adapter", "1.0.0", "LICENSE.txt"), "Adapter attribution");
+  await writeFile(join(payload, "authoring", "Adapter.dll"), "published reference");
   await writeFile(join(sources, "catalog.json"), "{}");
   await assert.rejects(stagePublishedNotices(payload, cache, sources), /No release license or notice files for parlot\/1\.5\.9/);
 
   await writeFile(join(sources, "catalog.json"), JSON.stringify({
+    "adapter/1.0.0": { referenceAssembly: "Adapter.dll" },
+    "absent/1.0.0": { referenceAssembly: "Absent.dll" },
     "parlot/1.5.9": { source: "https://example.org/parlot", files: ["Parlot-LICENSE.txt"] },
   }));
   const staged = await stagePublishedNotices(payload, cache, sources);
-  assert.deepEqual(staged.packages, ["example/1.0.0", "example/2.0.0", "parlot/1.5.9", "runtime.linux/1.0.0"]);
+  assert.deepEqual(staged.packages, ["adapter/1.0.0", "example/1.0.0", "example/2.0.0", "parlot/1.5.9", "runtime.linux/1.0.0"]);
   for (const [identity, file, expected] of [
+    ["adapter/1.0.0", "LICENSE.txt", "Adapter attribution"],
     ["example/1.0.0", "LICENSE.txt", "first"],
     ["example/2.0.0", "LICENSE.txt", "second"],
     ["parlot/1.5.9", "Parlot-LICENSE.txt", "Parlot attribution"],

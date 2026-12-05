@@ -195,6 +195,20 @@
       "files/instrument-components/LICENSE-MIT"
     ]
   },
+  "instrumentcomponents.opentap.visa/0.4.0-alpha.2": {
+    "source": "https://github.com/josh-hemphill/instrument-components/tree/3e1f3589ff2d1c102af3cb6e2a1e5b2bcd77c49c",
+    "referenceAssembly": "InstrumentComponents.OpenTap.Visa.dll",
+    "files": [
+      "files/instrument-components/LICENSE-MIT"
+    ]
+  },
+  "instrumentcomponents.visa/0.4.0-alpha.2": {
+    "source": "https://github.com/josh-hemphill/instrument-components/tree/3e1f3589ff2d1c102af3cb6e2a1e5b2bcd77c49c",
+    "referenceAssembly": "InstrumentComponents.Visa.dll",
+    "files": [
+      "files/instrument-components/LICENSE-MIT"
+    ]
+  },
   "ivifoundation.visa/8.0.2": {
     "source": "https://www.nuget.org/packages/IviFoundation.Visa/8.0.2/License",
     "packageFiles": [

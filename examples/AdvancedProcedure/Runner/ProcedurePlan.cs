@@ -90,7 +90,14 @@ internal static class ProcedurePlan
 
     private static FixtureChangeStep Change(string name, string message, bool enableSupply = false)
     {
-        var step = new FixtureChangeStep { Name = name, Message = message, EnableSupplyAfterConfirmation = enableSupply };
+        var step = new FixtureChangeStep
+        {
+            Name = name,
+            Message = message,
+            EnableSupplyAfterConfirmation = enableSupply,
+            ShowFixtureDiagram = true,
+            ShowSimulatedAlignment = enableSupply,
+        };
         _ = OpenTapMixinAttach.AttachPresentation(step, name.Replace(' ', '-').ToLowerInvariant(), "timeseries", string.Empty);
         return step;
     }

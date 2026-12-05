@@ -7,6 +7,7 @@ public sealed class AppSettings
     public int SchemaVersion { get; set; } = HardwareTest.Core.Serialization.SchemaVersions.AppSettings;
     public string DataDirectory { get; set; } = string.Empty;
     public bool UseMockVisa { get; set; } = true;
+    public List<NativeGpibEndpoint> NativeGpibEndpoints { get; set; } = [];
     public string LogMinimumLevel { get; set; } = "Information";
     public bool EnableOsEventSink { get; set; } = false;
     public bool EnableSyslogOnUnix { get; set; } = false;

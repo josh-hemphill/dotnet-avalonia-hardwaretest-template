@@ -2,6 +2,7 @@ using System.Collections.Frozen;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using HardwareTest.Core.Runs;
+using HardwareTest.Core.Spectra;
 using HardwareTest.OpenTap.Plugins.Basic;
 
 namespace HardwareTest.OpenTap.Host;
@@ -46,6 +47,7 @@ public sealed class OpenTapProgress
     public bool AwaitingOperator { get; init; }
     public string? OperatorPromptMessage { get; init; }
     public OperatorInteractionRequest? InteractionRequest { get; init; }
+    public bool IsInteractionUpdate { get; init; }
     public RunResult? Result { get; init; }
     public MeasurementSampleEvent? Sample { get; init; }
     public MeasurementSampleEvent[]? CaptureSamples { get; init; }
@@ -139,7 +141,7 @@ public sealed record MeasurementEventMark(
     string? LoopPath = null,
     int? IterationIndex = null);
 
-public sealed class OpenTapRunSummary
+public sealed record OpenTapRunSummary
 {
     public required string RunId { get; init; }
     public required string PlanName { get; init; }
@@ -153,6 +155,8 @@ public sealed class OpenTapRunSummary
     public DateTimeOffset StartedAt { get; init; }
     public DateTimeOffset CompletedAt { get; init; }
     public List<StoredSample> Samples { get; init; } = [];
+    public IReadOnlyList<SpectrumEnvelopeUse> SpectrumEnvelopes { get; init; } = [];
+    public IReadOnlyList<SpectrumEnvelopeResult> SpectrumEnvelopeResults { get; init; } = [];
     public List<StoredEvent> Events { get; init; } = [];
     public List<StepResultRecord> Steps { get; init; } = [];
     public string Verdict { get; init; } = "NotSet";

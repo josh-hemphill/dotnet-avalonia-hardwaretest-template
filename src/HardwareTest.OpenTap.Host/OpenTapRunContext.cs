@@ -3,6 +3,7 @@ using System.Text.Json;
 using HardwareTest.Core.IO;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Settings;
+using HardwareTest.Core.Spectra;
 using HardwareTest.Core.Time;
 using HardwareTest.OpenTap.Plugins.Basic;
 using OpenTap;
@@ -13,7 +14,7 @@ namespace HardwareTest.OpenTap.Host;
 
 /// One execute: CTS, pause/interaction, samples, step results, and <see cref="IStepRuntime"/>.
 /// Production <see cref="OpenTapSession"/> still single-flights; unit tests may construct two contexts.
-public sealed class OpenTapRunContext : IStepRuntime, IOperatorReferenceAcceptanceRuntime, IDisposable
+public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReferenceAcceptanceRuntime, IDisposable
 {
     private readonly List<StoredSample> _samples = [];
     private readonly List<StoredEvent> _events = [];
@@ -73,6 +74,16 @@ public sealed class OpenTapRunContext : IStepRuntime, IOperatorReferenceAcceptan
     public void WaitIfPaused() => Control.WaitIfPaused();
 
     public OperatorInteractionResponse RequestInteraction(OperatorInteractionRequest request)
+        => RequestPrompt(request, null);
+
+    public OperatorInteractionResponse RequestInteraction(OperatorInteractionRequest request, Func<CancellationToken, double?> read)
+    {
+        ArgumentNullException.ThrowIfNull(read);
+        if (request.Readout is null) throw new ArgumentException("A live prompt needs a readout label and unit.", nameof(request));
+        return RequestPrompt(request, read);
+    }
+
+    private OperatorInteractionResponse RequestPrompt(OperatorInteractionRequest request, Func<CancellationToken, double?>? read)
     {
         Control.BeginPendingInteraction(request);
         _progress?.Report(new OpenTapProgress
@@ -85,7 +96,34 @@ public sealed class OpenTapRunContext : IStepRuntime, IOperatorReferenceAcceptan
             InteractionRequest = request,
             StatusText = "Awaiting operator",
         });
-        return Control.WaitForInteractionResponse(request.Id);
+        if (read is null) return Control.WaitForInteractionResponse(request.Id);
+        var update = request;
+        return Control.WaitForInteractionResponse(request.Id, () =>
+        {
+            if (Control.Token.IsCancellationRequested) return;
+            double? value = null;
+            try
+            {
+                value = read(Control.Token);
+            }
+            catch (Exception error) when (error is not (OutOfMemoryException or StackOverflowException))
+            {
+                _logger.Debug(error, "Operator readout unavailable for {PromptId}", request.Id);
+            }
+            if (value is { } measured && !double.IsFinite(measured)) value = null;
+            update = update with { Readout = request.Readout! with { Value = value }, ReadoutSequence = update.ReadoutSequence + 1 };
+            if (Control.UpdatePendingReadout(update))
+            {
+                _progress?.Report(new OpenTapProgress
+                {
+                    Message = string.Empty,
+                    AwaitingOperator = true,
+                    OperatorPromptMessage = request.Message,
+                    InteractionRequest = update,
+                    IsInteractionUpdate = true,
+                });
+            }
+        });
     }
 
     public async Task<OpenTapRunSummary> ExecuteAsync(
@@ -100,7 +138,8 @@ public sealed class OpenTapRunContext : IStepRuntime, IOperatorReferenceAcceptan
         Func<string, string?, string?> resolvePath,
         IReadOnlyList<StoredSample>? preservedSamples,
         IReadOnlyList<StoredEvent>? preservedEvents,
-        IReadOnlyList<string>? sampleScopePaths)
+        IReadOnlyList<string>? sampleScopePaths,
+        IReadOnlyList<SpectrumEnvelopeUse>? spectrum = null)
     {
         SessionFields = dutIdentity?.SessionFields ?? FrozenDictionary<string, JsonElement>.Empty;
         _progress = progress;
@@ -222,6 +261,7 @@ public sealed class OpenTapRunContext : IStepRuntime, IOperatorReferenceAcceptan
                     : (!deviceFailures.IsEmpty ? DeviceFailureText()
                         : verdict == Verdict.Fail ? "One or more steps failed" : verdict == Verdict.Error ? guidance : null));
 
+            summary = ApplySpectrum(summary, spectrum ?? []);
             progress?.Report(new OpenTapProgress
             {
                 Message = $"Completed: {summary.Result}",
@@ -244,6 +284,7 @@ public sealed class OpenTapRunContext : IStepRuntime, IOperatorReferenceAcceptan
                 started,
                 "Aborted",
                 "Safety stop" + (deviceFailures.IsEmpty ? "" : ". " + DeviceFailureText()));
+            summary = ApplySpectrum(summary, spectrum ?? []);
             progress?.Report(new OpenTapProgress
             {
                 Message = "Cancelled",

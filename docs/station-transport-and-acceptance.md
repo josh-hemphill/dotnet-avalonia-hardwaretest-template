@@ -1,0 +1,47 @@
+# Native GPIB, spectrum acceptance and operator handoffs
+
+## Commission native GPIB on a station
+
+Install the vendor VISA runtime and confirm the instrument's resource address in the vendor utility. In the station's `settings.json`, set `useMockVisa` to `false` and list the addresses that need native framing. Add the following keys alongside the station's existing settings.
+
+```json
+{
+  "useMockVisa": false,
+  "nativeGpibEndpoints": [
+    {
+      "address": "GPIB0::7::INSTR",
+      "maxMessageBytes": 65536,
+      "appendLineFeed": false,
+      "requireTrailingLineFeed": false
+    }
+  ]
+}
+```
+
+Use a canonical `GPIB<n>::<primary>::INSTR` or `GPIB<n>::<primary>::<secondary>::INSTR` address. Bind the plan instrument or station slot to the same address. Choose an existing Instrument Components driver and supply its required inventory or commissioning settings. For library OpenTAP instruments, the station entry can also declare `driverId`, `channels`, `outputs` and `commissioning` to supply the driver's station-specific configuration.
+
+Host and Worker use Instrument Components for EOI framing, bounded raw responses, status-byte reads, addressed device clear and exclusive transactions on configured endpoints. Plan preflight checks the selected driver's operations against the route and size bound before opening the instrument. Incoming complete messages use native END indication and retain any embedded LF byte. `appendLineFeed` controls the outgoing text suffix. `requireTrailingLineFeed` adds a validation requirement for text responses. The station's managed text route serves other VISA resources. Device clear acts on the addressed instrument and only when a driver operation calls for it. Qualify each configured route, message size and shared-bus workflow on the physical station before putting it into service.
+
+## Add golden spectrum acceptance to a program
+
+Add `spectrumEnvelopes` to the program's `*.program.json`. Each envelope declares a stable `id`, a positive integer `revision`, the published `metricKey` and `unit` (`dBm` or `dBV`), and `editedBy`, `editedAt` and `changeReason`. The station matches one frequency capture in Hz per metric and unit. Assign a unique channel to the acceptance capture if a procedure uses several acquisitions.
+
+- Enter ordered `knots`, with `hz`, `golden`, `lower` and `upper` at each knot. Values between knots are interpolated in Hz.
+- Enter ordered `bands`, with `name`, `startHz`, `endHz`, `maximumDeviationDb`, `maximumGapHz` and optional `minimumPoints` (default 2). Set the spacing limit for the sweep's frequency resolution. Adjacent bands can share an endpoint.
+- Each band passes when every measured point is inside its limits and the largest absolute deviation from the golden curve is within the band threshold. Missing, ambiguous or insufficiently sampled captures produce an Error. A measured limit or deviation breach produces a Fail.
+- Increment the revision and update the editor, timestamp and reason whenever you change a published envelope. The station saves each accepted revision in its data directory under `spectrum-envelopes/` and rejects changes to a revision it already recorded. Review and retain that directory with other station evidence.
+
+Full production runs save the accepted envelope, its SHA-256 digest and the per-band scores in `run.json` as `spectrumEnvelopes` and `spectrumEnvelopeResults`. Results and the built-in Typst reports use the saved lower and upper limits for their spectrum overlays. Custom Typst templates can read the same fields or use `lib/spectrum-acceptance.typ`.
+
+## Add a diagram or live reading to a handoff
+
+A `RuntimeAwareTestStep` can supply an `OperatorInteractionRequest` with the usual fields and any of these properties:
+
+- `Diagram` takes a program-relative path such as `prompts/fixture-handoffs.png` and a text description. Package the PNG with the plan in Authoring or deployment. Use a PNG up to 4 MiB with dimensions up to 2,048 by 2,048.
+- `Severity` supports `Normal`, `Caution` and `Safety`. Use the message to describe the action and required condition for proceeding.
+- `ContinueOnly` keeps the prompt open until the operator continues or uses the station's Stop control.
+- `Readout` supplies an operator-facing label and unit. Use the `RequestInteraction(request, read)` overload to supply a bounded, cancellation-aware measurement callback. It runs on the procedure thread while the prompt is open. Return a finite number or null for an unavailable measurement.
+
+The [Advanced Procedure](../examples/AdvancedProcedure/README.md) provides a packaged wiring diagram, a safety handoff, a changing alignment readout and a three-band `dBV` envelope. After entering the job order number and completing the handoffs, open the stored spectrum in Results and the status PDF to review the limits and scores.
+
+[Program schema](../plans/opentap/program.schema.json) · [Advanced Procedure configuration](../examples/AdvancedProcedure/Program/advanced-procedure.program.json)

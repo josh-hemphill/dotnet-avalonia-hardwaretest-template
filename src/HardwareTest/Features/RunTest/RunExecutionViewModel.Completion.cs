@@ -45,6 +45,8 @@ public sealed partial class RunExecutionViewModel
             StartedAt = summary.StartedAt,
             CompletedAt = summary.CompletedAt,
             Samples = summary.Samples,
+            SpectrumEnvelopes = summary.SpectrumEnvelopes,
+            SpectrumEnvelopeResults = summary.SpectrumEnvelopeResults,
             Events = summary.Events,
             Steps = steps,
             Verdict = failed ? "Fail" : summary.Verdict,

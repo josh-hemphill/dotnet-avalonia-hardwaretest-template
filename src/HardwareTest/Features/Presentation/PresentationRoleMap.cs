@@ -140,6 +140,33 @@ public static class PresentationRoleMap
             last = ordered[^1];
         }
 
+        List<(double X, double Y, StoredSample Sample)>? points = null;
+        var axis = default(PlotAxis);
+        if (kind == PresentationTileKind.Timeseries)
+        {
+            var elapsed = ordered.All(sample => CaptureTrace.Finite(sample.ElapsedMs).HasValue);
+            axis = key.Capture
+                ? CaptureTrace.Axis(ordered.Any(sample => CaptureTrace.Finite(sample.CaptureCoordinate).HasValue), elapsed,
+                    ordered.All(sample => sample.SampleIndex.HasValue), key.CoordinateUnit)
+                : new PlotAxis(elapsed ? PlotAxisKind.Elapsed : PlotAxisKind.Index);
+            points = new(ordered.Length);
+            for (var i = 0; i < ordered.Length; i++)
+            {
+                var sample = ordered[i];
+                if (sample.CaptureIntervalStart is { } start && sample.CaptureCoordinateEnd is { } end)
+                {
+                    points.AddRange(CaptureTrace.Interval(start, end, sample.Value, sample.CaptureMaximum)
+                        .Select(point => (point.X, point.Y, sample)));
+                }
+                else
+                {
+                    points.Add((CaptureTrace.X(axis, sample.CaptureCoordinate, sample.ElapsedMs,
+                        key.Capture ? sample.SampleIndex : i, i + 1), sample.Value, sample));
+                }
+            }
+        }
+
+        var limitRows = points?.Select(point => point.Sample) ?? ordered;
         var tile = new PresentationTileViewModel(last.EffectiveMetricKey, kind.Value, last.DisplayRole, last.Unit, last.StepPath)
         {
             IsCapture = key.Capture,
@@ -150,35 +177,15 @@ public static class PresentationRoleMap
             TimestampIsHostReceipt = last.TimestampIsHostReceipt,
             PointLimits = key.Capture && ordered.Any(sample => sample.LimitLow.HasValue || sample.LimitHigh.HasValue)
                 ? new PlotPointLimits(
-                    [.. ordered.Select(sample => sample.LimitLow ?? double.NaN)],
-                    [.. ordered.Select(sample => sample.LimitHigh ?? double.NaN)])
+                    [.. limitRows.Select(sample => sample.LimitLow ?? double.NaN)],
+                    [.. limitRows.Select(sample => sample.LimitHigh ?? double.NaN)])
                 : null,
         };
         tile.Apply(last.Value, last.LimitLow, last.LimitHigh, last.FormatInstrumentValue());
-        if (kind == PresentationTileKind.Timeseries)
+        if (points is not null)
         {
-            var elapsed = ordered.All(sample => CaptureTrace.Finite(sample.ElapsedMs).HasValue);
-            var axis = key.Capture
-                ? CaptureTrace.Axis(ordered.Any(sample => CaptureTrace.Finite(sample.CaptureCoordinate).HasValue), elapsed,
-                    ordered.All(sample => sample.SampleIndex.HasValue), key.CoordinateUnit)
-                : new PlotAxis(elapsed ? PlotAxisKind.Elapsed : PlotAxisKind.Index);
-            var points = new List<(double X, double Y, DateTimeOffset Received)>(ordered.Length);
-            for (var i = 0; i < ordered.Length; i++)
-            {
-                var sample = ordered[i];
-                if (sample.CaptureIntervalStart is { } start && sample.CaptureCoordinateEnd is { } end)
-                {
-                    points.AddRange(CaptureTrace.Interval(start, end, sample.Value, sample.CaptureMaximum)
-                        .Select(point => (point.X, point.Y, sample.Timestamp)));
-                }
-                else
-                {
-                    points.Add((CaptureTrace.X(axis, sample.CaptureCoordinate, sample.ElapsedMs,
-                        key.Capture ? sample.SampleIndex : i, i + 1), sample.Value, sample.Timestamp));
-                }
-            }
             tile.SetSeries([.. points.Select(point => point.X)], [.. points.Select(point => point.Y)], axis,
-                [.. points.Select(point => point.Received)]);
+                [.. points.Select(point => point.Sample.Timestamp)]);
         }
         return tile;
     }

@@ -9,7 +9,9 @@ internal static class InstrumentComponentsScpiIo
 {
     internal const string OpenTapScpiIoTypeName = "InstrumentComponents.OpenTap.OpenTapDevices";
 
-    public static bool TryRegisterProvider(IVisaBroker broker)
+    public static bool TryRegisterProvider(IVisaBroker broker) => TryRegisterTransport(broker, null);
+
+    internal static bool TryRegisterTransport(IVisaBroker broker, NativeGpibTransport? nativeGpib)
     {
         ArgumentNullException.ThrowIfNull(broker);
         var openTapScpiIo = FindType(OpenTapScpiIoTypeName);
@@ -25,9 +27,10 @@ internal static class InstrumentComponentsScpiIo
         }
 
         var providerType = Nullable.GetUnderlyingType(providerProperty.PropertyType) ?? providerProperty.PropertyType;
-        var provider = ScpiIoProviderProxy.Create(providerType, broker);
+        var provider = ScpiIoProviderProxy.Create(providerType, broker, nativeGpib);
         providerProperty.SetValue(null, provider);
-        BrokerDeviceConnector.Register(broker);
+        HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.Connector = timeout =>
+            nativeGpib?.RouteConnector(broker, timeout) ?? new BrokerDeviceConnector(broker, timeout);
         return true;
     }
 
@@ -60,11 +63,13 @@ internal static class InstrumentComponentsScpiIo
     private class ScpiIoProviderProxy : DispatchProxy
     {
         private IVisaBroker _broker = null!;
+        private NativeGpibTransport? _nativeGpib;
 
-        public static object Create(Type providerType, IVisaBroker broker)
+        public static object Create(Type providerType, IVisaBroker broker, NativeGpibTransport? nativeGpib = null)
         {
             var proxy = (ScpiIoProviderProxy)CreateProxy(providerType, typeof(ScpiIoProviderProxy));
             proxy._broker = broker;
+            proxy._nativeGpib = nativeGpib;
             return proxy;
         }
 
@@ -79,9 +84,11 @@ internal static class InstrumentComponentsScpiIo
             {
                 var selection = (InstrumentComponents.Runtime.DriverSelection)args[2]!;
                 var timeout = (TimeSpan)args[1]!;
-                return global::HardwareTest.OpenTap.Plugins.Instruments.DeviceDriverCatalog.Open(
-                    new(selection.DriverId ?? string.Empty, (string)args[0]!, TimeoutMilliseconds: ClampTimeout(timeout)),
-                    new BrokerDeviceConnector(_broker, timeout));
+                var address = (string)args[0]!;
+                return _nativeGpib?.OpenUpstreamDevice(address, timeout, selection)
+                    ?? global::HardwareTest.OpenTap.Plugins.Instruments.DeviceDriverCatalog.Open(
+                        new(selection.DriverId ?? string.Empty, address, TimeoutMilliseconds: ClampTimeout(timeout)),
+                        new BrokerDeviceConnector(_broker, timeout));
             }
             if (targetMethod.Name == "Open" && args is { Length: 2 })
             {

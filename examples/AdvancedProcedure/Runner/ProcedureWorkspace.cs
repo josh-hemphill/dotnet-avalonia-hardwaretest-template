@@ -10,6 +10,7 @@ namespace HardwareTest.Examples.AdvancedProcedure;
 internal static class ProcedureWorkspace
 {
     private const string JobOrderReport = "reports/job-order.typ";
+    private const string FixtureDiagram = "prompts/fixture-handoffs.png";
 
     internal static string Stage(string source, string app, string data)
     {
@@ -22,6 +23,11 @@ internal static class ProcedureWorkspace
             File.Copy(Path.Combine(source, file), Path.Combine(programs, file), overwrite: true);
         foreach (var file in new[] { "station.json", "tests.json" })
             File.Copy(Path.Combine(source, "tables", "advanced-procedure", file), Path.Combine(tables, file), overwrite: true);
+        if (File.Exists(Path.Combine(source, FixtureDiagram)))
+        {
+            _ = Directory.CreateDirectory(Path.Combine(programs, "prompts"));
+            File.Copy(Path.Combine(source, FixtureDiagram), Path.Combine(programs, FixtureDiagram), overwrite: true);
+        }
         var catalog = ProgramCatalog.FromFile(Path.Combine(source, ProcedurePlan.PlanName));
         if (catalog.ReportTemplates.Values.Contains(JobOrderReport, StringComparer.Ordinal))
         {
@@ -43,10 +49,11 @@ internal static class ProcedureWorkspace
         const string packName = "HardwareTest Advanced Fixture";
         const string tableDirectory = "tables/advanced-procedure";
         const string planId = "advanced-procedure";
-        var assets = new[] { tableDirectory + "/station.json", tableDirectory + "/tests.json", JobOrderReport };
+        var assets = new[] { tableDirectory + "/station.json", tableDirectory + "/tests.json", JobOrderReport, FixtureDiagram };
         var plans = Path.Combine(workspace, "plans");
         _ = Directory.CreateDirectory(Path.Combine(plans, tableDirectory));
         _ = Directory.CreateDirectory(Path.Combine(plans, "reports"));
+        _ = Directory.CreateDirectory(Path.Combine(plans, "prompts"));
         foreach (var file in assets.Concat([planId + ".TapPlan", planId + ".program.json"]))
             File.Copy(Path.Combine(sourceDirectory, file), Path.Combine(plans, file));
 

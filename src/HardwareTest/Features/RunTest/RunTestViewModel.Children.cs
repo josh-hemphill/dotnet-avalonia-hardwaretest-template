@@ -42,7 +42,7 @@ public partial class RunTestViewModel
         StepDetail = new StepDetailViewModel(
             () => OpenSelectedDetail(revealDetail: true),
             () => Workspace?.OpenSteps());
-        Interaction = new InteractionHostViewModel();
+        Interaction = new InteractionHostViewModel(() => ProgramSelection?.SelectedProgram?.Path);
         Live = new LivePresentationViewModel();
         ProgramSelection = new ProgramSelectionViewModel(
             status => Status = status,
@@ -159,7 +159,7 @@ public partial class RunTestViewModel
                 return StopRunCopy.CancelShutdownTip;
             }
 
-            if (Interaction.IsAwaitingOperator || _runSession.IsAwaitingOperator)
+            if ((Interaction.IsAwaitingOperator || _runSession.IsAwaitingOperator) && !Interaction.ContinueOnly)
             {
                 return StopRunCopy.CancelPromptTip;
             }

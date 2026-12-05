@@ -20,6 +20,9 @@ public sealed class OpenTapHostCatalog(
     private readonly bool _trustConfiguredPluginDirectories = trustConfiguredPluginDirectories;
     private readonly bool _enablePhysicalExecution = enablePhysicalExecution;
     private bool _pluginSearchDone;
+    internal NativeGpibTransport? NativeGpib { get; } = enablePhysicalExecution && visaBroker is not null
+        && !settings.UseMockVisa && settings.NativeGpibEndpoints is { Count: > 0 } endpoints
+        ? new NativeGpibTransport(endpoints) : null;
 
     public void EnsurePlugins()
     {
@@ -58,7 +61,7 @@ public sealed class OpenTapHostCatalog(
         }
 
         // Directory list mutations + Search share one gate (OpenTapPluginSearch.SearchSerialized).
-        OpenTapPluginSearch.SearchSerialized(extras, _visaBroker, _enablePhysicalExecution);
+        OpenTapPluginSearch.SearchSerialized(extras, _visaBroker, _enablePhysicalExecution, NativeGpib);
         _pluginSearchDone = true;
     }
 

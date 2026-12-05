@@ -5,17 +5,23 @@ type NoticeEntry = {
   source?: string;
   files?: string[];
   packageFiles?: string[];
+  referenceAssembly?: string;
 };
 
 type NoticeCatalog = Record<string, NoticeEntry>;
 
 const noticeName = /^(licen[cs]e|notice|copying|third[ ._-]*party[ ._-]*notices)/i;
 
-async function publishedPackages(payload: string): Promise<string[]> {
+async function publishedPackages(payload: string, catalog: NoticeCatalog): Promise<string[]> {
   const directories = await fs.readdir(payload, { recursive: true, withFileTypes: true });
   const manifests = directories.filter((file) => file.isFile() && file.name.endsWith(".deps.json"));
   if (manifests.length === 0) throw new Error("The release has no published dependency manifests.");
   const packages = new Set<string>();
+  const publishedFiles = new Set(directories.filter((file) => file.isFile()).map((file) => file.name));
+  // Some pinned adapters are copied as assembly references to keep the TAP plugin archive isolated.
+  for (const [identity, entry] of Object.entries(catalog)) {
+    if (entry.referenceAssembly && publishedFiles.has(entry.referenceAssembly)) packages.add(identity);
+  }
   for (const manifest of manifests) {
     const graph: { libraries: Record<string, { type: string }> } = JSON.parse(
       await fs.readFile(join(manifest.parentPath, manifest.name), "utf8"),
@@ -38,7 +44,7 @@ export async function stagePublishedNotices(
   sourceNotices: string,
 ): Promise<{ packages: string[]; files: string[] }> {
   const catalog: NoticeCatalog = JSON.parse(await fs.readFile(join(sourceNotices, "catalog.json"), "utf8"));
-  const packages = await publishedPackages(payload);
+  const packages = await publishedPackages(payload, catalog);
   const files: string[] = [];
   const index = ["# Published package notices", "", "| Package | Notices | Upstream |", "| --- | --- | --- |"];
   for (const identity of packages) {

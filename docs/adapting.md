@@ -307,6 +307,8 @@ The in-repo Notes app is engineer-only so operator nav stays Home / Run / Result
 
 Precedence (low → high): **built-in defaults → `settings.json` → environment → command line**.
 
+See [Native GPIB, spectrum acceptance and operator handoffs](station-transport-and-acceptance.md) to commission a physical route, declare golden spectrum limits, or package a guided operator interaction.
+
 Env alone is enough for a sealed install. Missing or read-only `settings.json` is degraded, not fatal. Settings UI save writes the file only for keys **not** overridden by env/CLI. Diagnostics table + `--print-config` show provenance.
 
 | Setting | Environment | CLI |

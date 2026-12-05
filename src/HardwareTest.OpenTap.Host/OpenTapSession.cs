@@ -7,6 +7,7 @@ using HardwareTest.Core.BenchReferences;
 using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Settings;
+using HardwareTest.Core.Spectra;
 using HardwareTest.Core.Time;
 using HardwareTest.OpenTap.Plugins.Basic;
 using OpenTap;
@@ -172,6 +173,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             foreach (var owner in provenance) owner.BindPlanSha256(hash);
         }
         LogicalInstrumentBindings.Canonicalize(plan, tapPlanPath);
+        IReadOnlyList<SpectrumEnvelope> spectrumEnvelopes = [];
         var sidecarPath = Path.ChangeExtension(tapPlanPath, ".program.json");
         if (File.Exists(sidecarPath))
         {
@@ -179,6 +181,9 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             ProgramReferenceDeclarations.RequireSupportedJson(raw);
             var sidecar = JsonSerializer.Deserialize(raw, ProgramCatalogJsonContext.Default.ProgramSidecar)
                 ?? throw new InvalidOperationException("The program's operator settings are empty. Prepare the complete program again.");
+            spectrumEnvelopes = sidecar.SpectrumEnvelopes ?? [];
+            if (SpectrumEnvelopeEvaluator.DeclarationError(spectrumEnvelopes) is { } spectrumError)
+                throw new InvalidOperationException(spectrumError);
             var ruleErrors = BenchReferenceEvaluator.ValidateRules(sidecar.ReferenceRules ?? []);
             if (ruleErrors.Count > 0)
                 throw new InvalidOperationException("The program's reference acceptance rules are invalid: " + string.Join(" ", ruleErrors));
@@ -188,11 +193,18 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
                 throw new InvalidOperationException("OPERATOR_REFERENCE_GUARD_MISSING: This program declares reference acceptance but its compiled plan has no operator capability guard. Recompile with the current authoring app and prepare the complete program again.");
             }
         }
-        BindPlan(plan, tapPlanPath, string.IsNullOrWhiteSpace(plan.Name) ? Path.GetFileNameWithoutExtension(tapPlanPath) : plan.Name);
+        BindPlan(plan, tapPlanPath, string.IsNullOrWhiteSpace(plan.Name) ? Path.GetFileNameWithoutExtension(tapPlanPath) : plan.Name,
+            spectrumEnvelopes);
         return Task.CompletedTask;
     }
 
-    private void BindPlan(TestPlan plan, string path, string displayName)
+    private IReadOnlyList<SpectrumEnvelope> _spectrumEnvelopes = [];
+
+    private Task<IReadOnlyList<SpectrumEnvelopeUse>> FreezeSpectrumAsync(CancellationToken cancellationToken)
+        => SpectrumEnvelopeAudit.FreezeAsync(_settings.DataDirectory, Path.GetFileNameWithoutExtension(LoadedPlanPath) ?? "",
+            _spectrumEnvelopes, _clock.UtcNow, cancellationToken);
+
+    private void BindPlan(TestPlan plan, string path, string displayName, IReadOnlyList<SpectrumEnvelope>? spectrumEnvelopes = null)
     {
         lock (_sync)
         {
@@ -201,6 +213,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             _referenceAcquisition = false;
             global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.SharePlanResources(plan);
             _plan = plan;
+            _spectrumEnvelopes = spectrumEnvelopes ?? [];
             _instruments.Clear();
             foreach (var instr in InstrumentResourceAccess.CollectFromPlan(plan))
             {
@@ -440,7 +453,8 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         try
         {
             var deviceIssues = OpenTapStepTree.Flatten(plan).OfType<Plugins.Instruments.DeviceOperationStep>()
-                .Where(step => step.Enabled).Select(step => (Step: step.Name, Issue: step.ValidationIssue() ?? step.ManagedTransportIssue())).Where(item => item.Issue is not null).ToArray();
+                .Where(step => step.Enabled).Select(step => (Step: step.Name, Issue: step.ValidationIssue() ??
+                    step.ConfiguredTransportIssue(step.Instrument is null ? null : _catalog.NativeGpib?.Capabilities(step.Instrument.VisaAddress)))).Where(item => item.Issue is not null).ToArray();
             if (deviceIssues.Length > 0)
             {
                 _lastSamples = []; _lastEvents = [];
@@ -455,6 +469,28 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
                     ErrorMessage = "Device configuration needs authoring review: " + string.Join("; ", deviceIssues.Select(item => item.Step + ": " + item.Issue))
                 };
             }
+            IReadOnlyList<SpectrumEnvelopeUse> spectrum = [];
+            if (sampleScopePaths is null && !context.IsReferenceAcquisition)
+            {
+                try
+                {
+                    spectrum = await FreezeSpectrumAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or FormatException)
+                {
+                    _lastSamples = []; _lastEvents = [];
+                    return new OpenTapRunSummary
+                    {
+                        RunId = runId ?? string.Empty,
+                        PlanName = LoadedPlanName ?? plan.Name,
+                        StartedAt = _clock.UtcNow,
+                        CompletedAt = _clock.UtcNow,
+                        Result = RunResult.Error,
+                        Verdict = "Error",
+                        ErrorMessage = error.Message,
+                    };
+                }
+            }
             var summary = await context.ExecuteAsync(
                     plan,
                     LoadedPlanName,
@@ -467,7 +503,8 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
                     ResolveStepPath,
                     preservedSamples,
                     preservedEvents,
-                    sampleScopePaths)
+                    sampleScopePaths,
+                    spectrum)
                 .ConfigureAwait(false);
             _lastSamples = [.. summary.Samples];
             _lastEvents = [.. summary.Events];

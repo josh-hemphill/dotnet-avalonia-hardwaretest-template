@@ -19,9 +19,15 @@ public sealed class OperatorInteractionField
     public string? ValidationHint { get; init; }
 }
 
+public enum OperatorPromptSeverity { Normal, Caution, Safety }
+
+public sealed record OperatorPromptDiagram(string Path, string Description);
+
+public sealed record OperatorPromptReadout(string Label, string Unit, double? Value = null);
+
 /// Request from a plan step to the host/UI. Empty Fields = confirm-only.
 /// Called on the OpenTAP plan thread — must not touch Avalonia controls directly.
-public sealed class OperatorInteractionRequest
+public sealed record OperatorInteractionRequest
 {
     public required string Id { get; init; }
     public string Title { get; init; } = "Operator attention";
@@ -30,15 +36,15 @@ public sealed class OperatorInteractionRequest
     public string? ProducerStepName { get; init; }
     public IReadOnlyList<OperatorInteractionField> Fields { get; init; } = [];
 
-    internal OperatorInteractionRequest ForStep(Guid id, string name) => new()
-    {
-        Id = Id,
-        Title = Title,
-        Message = Message,
-        Fields = Fields,
-        ProducerStepId = id,
-        ProducerStepName = name,
-    };
+    public OperatorPromptSeverity Severity { get; init; }
+    public bool ContinueOnly { get; init; }
+    public OperatorPromptDiagram? Diagram { get; init; }
+    public OperatorPromptReadout? Readout { get; init; }
+    /// Changes only when a readout refresh is published for this request.
+    public long ReadoutSequence { get; init; }
+
+    internal OperatorInteractionRequest ForStep(Guid id, string name)
+        => this with { ProducerStepId = id, ProducerStepName = name };
 
     public static OperatorInteractionRequest ConfirmOnly(string message, string? title = null)
         => new()

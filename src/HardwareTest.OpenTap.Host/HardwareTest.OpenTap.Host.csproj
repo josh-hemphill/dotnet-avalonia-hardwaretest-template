@@ -19,6 +19,10 @@
     <PackageReference Include="InstrumentComponents.OpenTap" ExcludeAssets="all" PrivateAssets="all" GeneratePathProperty="true" />
     <PackageReference Include="InstrumentComponents.Visa" ExcludeAssets="all" PrivateAssets="all" GeneratePathProperty="true" />
     <PackageReference Include="InstrumentComponents.OpenTap.Visa" ExcludeAssets="all" PrivateAssets="all" GeneratePathProperty="true" />
+    <!-- GPIB transport uses the pinned adapter while the OpenTAP plugin still loads from its verified archive. -->
+    <Reference Include="InstrumentComponents.Visa" HintPath="$(PkgInstrumentComponents_Visa)/lib/net8.0/InstrumentComponents.Visa.dll" Private="true" />
+    <Reference Include="InstrumentComponents.OpenTap.Visa" HintPath="$(PkgInstrumentComponents_OpenTap_Visa)/lib/net8.0/InstrumentComponents.OpenTap.Visa.dll" Private="true" />
+    <Reference Include="InstrumentComponents.OpenTap" HintPath="$(PkgInstrumentComponents_OpenTap)/lib/net8.0/InstrumentComponents.OpenTap.dll" Private="false" />
     <PackageReference Include="OpenTAP" />
     <PackageReference Include="StreamJsonRpc" />
     <!-- Override StreamJsonRpc's vulnerable transitive minimum (GHSA-qhrr-8q5h-9q3h). -->
