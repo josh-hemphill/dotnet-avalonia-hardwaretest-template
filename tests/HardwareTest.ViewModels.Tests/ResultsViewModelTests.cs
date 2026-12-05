@@ -1322,7 +1322,11 @@ public sealed class ResultsViewModelTests
             var working = Seed("working.pdf");
             var sidecar = Seed("old.attestation.json");
             var snapshot = Seed("snapshot.json");
-            static string Digest(string path) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path)));
+            static string Digest(string path)
+            {
+                return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path)));
+            }
+
             var stamp = new ReportAttestation
             {
                 ReportKind = "certification",

@@ -207,7 +207,7 @@ public sealed class ExportTargetServiceTests
             var first = svc.ExportPackage(target, "run-demo", [(evidence, "run.json")]);
             File.WriteAllText(evidence, "second record");
 
-            Assert.Throws<IOException>(() => svc.ExportPackage(target, "run-demo",
+            _ = Assert.Throws<IOException>(() => svc.ExportPackage(target, "run-demo",
                 [(evidence, "run.json"), (evidence, "run.json")]));
             Assert.Equal("first record", File.ReadAllText(Path.Combine(first, "run.json")));
             Assert.Equal(first, Assert.Single(root.GetDirectories()).FullName);
