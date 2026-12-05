@@ -270,11 +270,13 @@ public partial class ResultsViewModel
         bool requireCurrentCanonicalReport, Func<string, string>? resolvePath = null)
     {
         var files = new List<(string SourcePath, string RelativeName)>();
-        var destinations = new HashSet<string>(StringComparer.Ordinal);
+        var destinations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         void Add(string? source, string destination)
         {
-            if (!string.IsNullOrWhiteSpace(source) && (includeMissing || File.Exists(source)) && destinations.Add(destination))
-                files.Add((source, destination));
+            if (string.IsNullOrWhiteSpace(source) || (!includeMissing && !File.Exists(source))) return;
+            if (!destinations.Add(destination))
+                throw new InvalidDataException($"Report evidence has a duplicate destination '{destination}'.");
+            files.Add((source, destination));
         }
         foreach (var group in run.Reports.GroupBy(r => r.Kind, StringComparer.OrdinalIgnoreCase))
         {
@@ -293,9 +295,15 @@ public partial class ResultsViewModel
                 Add(working?.PdfPath, $"{kind}.pdf");
             }
 
+            var historyIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var revision in group.Where(r => ReportArtifactRoles.IsIssued(r.Role)))
             {
-                var id = Uri.EscapeDataString(revision.RevisionId ?? Path.GetFileNameWithoutExtension(revision.PdfPath) ?? "unidentified");
+                var artifactId = revision.RevisionId ?? Path.GetFileNameWithoutExtension(revision.PdfPath);
+                var baseId = Uri.EscapeDataString(string.IsNullOrWhiteSpace(artifactId) ? "unidentified" : artifactId);
+                var id = baseId;
+                var index = 1;
+                while (!historyIds.Add(id))
+                    id = FormattableString.Invariant($"{baseId}-{++index}");
                 var history = Path.Combine("history", kind, id);
                 Add(revision.PdfPath, Path.Combine(history, $"{kind}.pdf"));
                 Add(revision.RunSnapshotPath, Path.Combine(history, "run.snapshot.json"));

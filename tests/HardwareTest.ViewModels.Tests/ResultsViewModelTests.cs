@@ -1322,16 +1322,27 @@ public sealed class ResultsViewModelTests
             var working = Seed("working.pdf");
             var sidecar = Seed("old.attestation.json");
             var snapshot = Seed("snapshot.json");
+            static string Digest(string path) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path)));
+            var stamp = new ReportAttestation
+            {
+                ReportKind = "certification",
+                RevisionId = "rev1",
+                SidecarPath = sidecar,
+                PdfSha256 = Digest(older),
+                RunJsonSha256 = Digest(snapshot),
+            };
+            File.WriteAllText(sidecar, System.Text.Json.JsonSerializer.Serialize(
+                new ReportAttestationSidecar { Attestation = stamp },
+                HardwareTest.Core.Serialization.AppJsonContext.Default.ReportAttestationSidecar));
             var run = new TestRunRecord
             {
                 Reports =
                 [
-                    new() { Kind = "certification", Role = ReportArtifactRoles.Issued, RevisionId = "rev1", RevisionNumber = 1, PdfPath = older, RunSnapshotPath = snapshot },
+                    new() { Kind = "certification", Role = ReportArtifactRoles.Issued, RevisionId = "rev1", RevisionNumber = 1, PdfPath = older, RunSnapshotPath = snapshot, SidecarSha256 = Digest(sidecar) },
                     new() { Kind = "certification", Role = ReportArtifactRoles.Issued, RevisionId = "rev2", RevisionNumber = 2, PdfPath = Path.Combine(root, "missing.pdf") },
                     new() { Kind = "certification", PdfPath = working },
                 ],
-                Attestations = [new() { ReportKind = "certification", RevisionId = "rev1", SidecarPath = sidecar,
-                    PdfSha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(older))) }],
+                Attestations = [stamp],
             };
             var files = ResultsViewModel.CollectExportReportFiles(run).ToList();
             Assert.Equal(files.Count, files.Select(f => f.RelativeName).Distinct(StringComparer.OrdinalIgnoreCase).Count());

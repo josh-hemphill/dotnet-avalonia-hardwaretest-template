@@ -62,8 +62,8 @@ public partial class RunTestViewModel
         if (request is null)
         {
             _runControl.Resume();
-            _runSession.Resume();
-            CompleteOperatorResponse();
+            _runSession.ResumeTransport();
+            CompleteOperatorResponse(requestId: null);
             return;
         }
 
@@ -94,14 +94,15 @@ public partial class RunTestViewModel
                 }
 
                 _runControl.Resume();
-                CompleteOperatorResponse();
+                CompleteOperatorResponse(request.Id);
             }).ConfigureAwait(false);
         }
     }
 
-    private void CompleteOperatorResponse()
+    private void CompleteOperatorResponse(string? requestId)
     {
-        ClearPendingOperatorState();
+        ClearPendingOperatorState(requestId);
+        if (Interaction.RequestId != requestId) return;
         Interaction.Clear();
         Interaction.IsAwaitingOperator = false;
         Interaction.OperatorPromptMessage = null;

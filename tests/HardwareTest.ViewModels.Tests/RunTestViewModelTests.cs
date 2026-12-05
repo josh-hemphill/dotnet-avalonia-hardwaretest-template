@@ -26,7 +26,8 @@ public sealed class RunTestViewModelTests
         ShellNotificationViewModel? shellNotification = null,
         IClock? clock = null,
         IStationHealthStore? stationHealthStore = null,
-        IStationHealthGate? stationHealthGate = null)
+        IStationHealthGate? stationHealthGate = null,
+        FakeRunControl? runControl = null)
     {
         settings ??= settingsStore?.AppSettings ?? new AppSettings();
         var openTapSession = openTap ?? new FakeOpenTapSession();
@@ -35,7 +36,7 @@ public sealed class RunTestViewModelTests
             openTapSession,
             openTapSession,
             session ?? new OperatorSession(),
-            new FakeRunControl(),
+            runControl ?? new FakeRunControl(),
             reports ?? new FakeReportService(),
             store ?? new FakeRunStore(),
             settings,
@@ -525,6 +526,53 @@ public sealed class RunTestViewModelTests
             OverallPercent = 20,
         });
         await Task.Delay(50);
+        Assert.False(vm.Interaction.IsAwaitingOperator);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Continue_preserves_a_second_prompt_queued_while_acknowledging_the_first(bool publishImmediately)
+    {
+        var openTap = new FakeOpenTapSession();
+        var runControl = new FakeRunControl();
+        var vm = CreateVm(openTap, runControl: runControl);
+        var queued = new Queue<Action>();
+        vm.UiScheduler = publishImmediately ? action => action() : queued.Enqueue;
+        var first = OperatorInteractionRequest.ConfirmOnly("Clear the sweep area");
+        var second = OperatorInteractionRequest.ConfirmOnly("Install the fixture");
+        openTap.BeginInteraction(first);
+        vm.RevealWaitingOperatorRequest();
+        Assert.Equal(first.Message, vm.Interaction.OperatorPromptMessage);
+        string? acknowledged = null;
+        runControl.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName != nameof(runControl.IsPaused) || acknowledged is not null) return;
+            acknowledged = openTap.LastInteractionResponse?.RequestId;
+            openTap.BeginInteraction(second);
+            vm.IngestProgress(new OpenTapProgress
+            {
+                Message = second.Message,
+                StepName = "Follow-up",
+                AwaitingOperator = true,
+                InteractionRequest = second,
+            });
+        };
+
+        var continuing = vm.ContinueOperatorAttentionAsync();
+        if (!publishImmediately) queued.Dequeue()();
+        await continuing.WaitAsync(TimeSpan.FromSeconds(5));
+        while (queued.TryDequeue(out var update)) update();
+
+        Assert.Equal(first.Id, acknowledged);
+        Assert.Equal(second.Id, openTap.PendingInteraction?.Id);
+        Assert.True(vm.Interaction.IsAwaitingOperator);
+        Assert.Equal(second.Message, vm.Interaction.OperatorPromptMessage);
+
+        var finishing = vm.ContinueOperatorAttentionAsync();
+        if (!publishImmediately) queued.Dequeue()();
+        await finishing.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(second.Id, openTap.LastInteractionResponse?.RequestId);
         Assert.False(vm.Interaction.IsAwaitingOperator);
     }
 

@@ -180,10 +180,11 @@ public partial class RunTestViewModel
         ScheduleUiFlush();
     }
 
-    private void ClearPendingOperatorState()
+    private void ClearPendingOperatorState(string? acknowledgedRequestId)
     {
         lock (_progressSync)
         {
+            if (_pendingInteractionRequest is { } pending && pending.Id != acknowledgedRequestId) return;
             _pendingAwaitingOperator = false;
             _pendingOperatorPrompt = null;
             _pendingInteractionRequest = null;

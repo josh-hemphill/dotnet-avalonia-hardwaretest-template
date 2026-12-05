@@ -97,6 +97,56 @@ public sealed class SelectedIssuedEvidenceTests : IDisposable
             await File.ReadAllBytesAsync(Path.Combine(package, "history", ReportKinds.Certification, Path.GetFileNameWithoutExtension(older.PdfPath), name)));
     }
 
+    [Fact]
+    public async Task Package_keeps_distinct_legacy_issues_that_share_a_pdf_filename()
+    {
+        var store = new FileRunStore(_root);
+        var run = new TestRunRecord { RunId = "legacy-filename-collision" };
+        foreach (var issue in new[] { 1, 2, 3 })
+        {
+            var directory = Path.Combine(store.GetRunDirectory(run.RunId), $"issue-{issue}");
+            _ = Directory.CreateDirectory(directory);
+            var pdf = Path.Combine(directory, "status.pdf");
+            var sidecar = Path.ChangeExtension(pdf, ".attestation.json");
+            await File.WriteAllTextAsync(pdf, $"%PDF-issue-{issue}");
+            var stamp = new ReportAttestation
+            {
+                ReportKind = ReportKinds.Status,
+                SidecarPath = sidecar,
+                DisplayName = $"Operator {issue}",
+            };
+            await File.WriteAllTextAsync(sidecar, JsonSerializer.Serialize(
+                new ReportAttestationSidecar { Attestation = stamp }, AppJsonContext.Default.ReportAttestationSidecar));
+            run.Attestations.Add(stamp);
+            run.Reports.Add(new RunReportArtifact
+            {
+                PdfPath = pdf,
+                Kind = ReportKinds.Status,
+                Role = ReportArtifactRoles.Issued,
+                GeneratedAt = DateTimeOffset.UnixEpoch.AddSeconds(issue),
+            });
+        }
+        await store.SaveAsync(run);
+        var output = Path.Combine(_root, "export");
+        var targets = new ExportTargetService(new AppSettings { ExportDirectory = output }, _root, removableRoots: () => []);
+        var vm = new ResultsViewModel(store, new FakeReportService(), exportTargets: targets);
+        await vm.OpenRunByIdAsync(run.RunId);
+        await vm.ExportPackageCommand.ExecuteAsync();
+
+        Assert.Contains("Exported package", vm.Status, StringComparison.Ordinal);
+        var package = Path.Combine(output, "run-" + run.RunId);
+        Assert.Equal("%PDF-issue-3", await File.ReadAllTextAsync(Path.Combine(package, "status.pdf")));
+        var issued = Directory.GetFiles(Path.Combine(package, "history"), "status.pdf", SearchOption.AllDirectories);
+        Assert.Equal(3, issued.Length);
+        foreach (var artifact in run.Reports)
+        {
+            var pdfBytes = await File.ReadAllTextAsync(artifact.PdfPath);
+            var exported = Assert.Single(issued, path => File.ReadAllText(path) == pdfBytes);
+            Assert.Equal(await File.ReadAllTextAsync(Path.ChangeExtension(artifact.PdfPath, ".attestation.json")),
+                await File.ReadAllTextAsync(Path.ChangeExtension(exported, ".attestation.json")));
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
