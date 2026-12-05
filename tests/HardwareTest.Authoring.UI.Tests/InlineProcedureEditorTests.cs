@@ -14,6 +14,72 @@ namespace HardwareTest.Authoring.UI.Tests;
 
 public sealed class InlineProcedureEditorTests
 {
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Publishing_shared_table_updates_clean_consumers_and_protects_against_stale_edits(bool peerHasSavedSource)
+    {
+        using var fixture = new AuthoringUiFixture(rememberWorkspace: true);
+        var root = fixture.WorkspaceRoot;
+        InstallFixture(root);
+        File.Copy(Path.Combine(root, "inline-fixture.TapPlan"), Path.Combine(root, "peer.TapPlan"));
+        var manifest = AuthoringWorkspaceLoader.Load(root).Manifest;
+        manifest.ProgramAssets["peer"] = ["tables/routes.json"];
+        AuthoringWorkspaceLoader.SaveManifest(root, manifest);
+
+        var owner = fixture.ViewModel;
+        var stale = new AuthoringWorkspaceViewModel();
+        var reopened = new AuthoringWorkspaceViewModel();
+        try
+        {
+            owner.Open(root);
+            owner.SelectProgram("inline-fixture");
+            owner.SaveSidecar();
+            if (peerHasSavedSource)
+            {
+                owner.SelectProgram("peer");
+                owner.SaveSidecar();
+            }
+
+            stale.Open(root);
+            stale.SelectProgram("peer");
+            EditTable(stale, "1.85");
+            owner.SelectProgram("inline-fixture");
+            EditTable(owner, "1.82");
+            owner.SaveProgram("inline-fixture");
+
+            var table = Path.Combine(root, "tables", "routes.json");
+            var published = await File.ReadAllTextAsync(table);
+            Assert.Contains("1.82", published, StringComparison.Ordinal);
+            owner.SelectProgram("peer");
+            Assert.Equal(published, owner.SelectedProgram!.ImportedData["tables/routes.json"]);
+            Assert.False(owner.HasUnsavedChanges);
+
+            _ = Assert.Throws<AuthoringWorkspaceException>(() => stale.SaveProgram("peer"));
+            Assert.True(stale.HasUnsavedChanges);
+            Assert.Equal(published, await File.ReadAllTextAsync(table));
+            reopened.Open(root);
+            reopened.SelectProgram("peer");
+            Assert.Empty(reopened.CompiledConflictProgramIds);
+            Assert.Equal(published, reopened.SelectedProgram!.ImportedData["tables/routes.json"]);
+        }
+        finally
+        {
+            await reopened.StopRecoveryAsync();
+            await stale.StopRecoveryAsync();
+        }
+
+        static void EditTable(AuthoringWorkspaceViewModel workspace, string nominal)
+        {
+            var original = workspace.SelectedProgram!;
+            var assets = new Dictionary<string, string>(original.ImportedData, StringComparer.Ordinal)
+            {
+                ["tables/routes.json"] = original.ImportedData["tables/routes.json"].Replace("1.8", nominal, StringComparison.Ordinal),
+            };
+            workspace.ApplyProcedureEdit(original, original with { ImportedData = assets });
+        }
+    }
+
     [AvaloniaFact]
     public void Sequence_switches_between_procedure_and_data_and_preserves_the_pending_edit()
     {

@@ -109,6 +109,8 @@ public static class SpectrumEnvelopeEvaluator
             var fraction = (hz - lower.Hz) / (upper.Hz - lower.Hz);
             double Interpolate(double left, double right)
             {
+                if (hz == lower.Hz) return left;
+                if (hz == upper.Hz) return right;
                 return left + (fraction * (right - left));
             }
 

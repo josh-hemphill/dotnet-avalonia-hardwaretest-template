@@ -37,7 +37,7 @@ public sealed partial class StationDeployment
             var localPackages = await StageWorkspacePackagesAsync(recipe, input, scratch.FullName, rid, token).ConfigureAwait(false);
             var packageArguments = localPackages.SelectMany(path => new[] { "--local-package", path });
             _ = await DeploymentProcess.RunAsync(author, ["--bootstrap", workspace, "--offline", "--opentap-home", home, .. packageArguments], stage, token).ConfigureAwait(false);
-            _ = await DeploymentProcess.RunAsync(author, ["--validate", workspace, "--strict", "--opentap-home", home], stage, token).ConfigureAwait(false);
+            // Packing runs strict validation on the plans included in the shipping manifest.
             _ = await DeploymentProcess.RunAsync(author, ["--pack", workspace, "--offline", "--out", dist, "--opentap-home", home], stage, token).ConfigureAwait(false);
             var packed = DeploymentFiles.Read(Path.Combine(dist, "ship-manifest.json"), DeploymentInputJson.Default.PackedWorkspace);
             var packages = packed.Files.Where(file => file.EndsWith(".TapPackage", StringComparison.OrdinalIgnoreCase))

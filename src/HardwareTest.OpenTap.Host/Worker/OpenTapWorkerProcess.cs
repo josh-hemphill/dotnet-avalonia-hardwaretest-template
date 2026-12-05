@@ -123,34 +123,44 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
             _logger.Debug("OpenTAP worker stderr: {Line}", e.Data);
         };
 
-        if (!process.Start())
+        try
+        {
+            if (!process.Start())
+                throw new InvalidOperationException($"Failed to start OpenTAP worker '{exe}'.");
+        }
+        catch
         {
             process.Dispose();
-            throw new InvalidOperationException($"Failed to start OpenTAP worker '{exe}'.");
+            throw;
         }
 
-        process.BeginErrorReadLine();
         _process = process;
-        var handler = new HeaderDelimitedMessageHandler(
-            process.StandardInput.BaseStream,
-            process.StandardOutput.BaseStream,
-            WorkerProtocol.CreateFormatter());
-        var rpc = new JsonRpc(handler);
-        rpc.AddLocalRpcTarget(new CallbackTarget(this));
-        rpc.StartListening();
-        _rpc = rpc;
+        try
+        {
+            process.BeginErrorReadLine();
+            var handler = new HeaderDelimitedMessageHandler(
+                process.StandardInput.BaseStream,
+                process.StandardOutput.BaseStream,
+                WorkerProtocol.CreateFormatter());
+            var rpc = new JsonRpc(handler);
+            _rpc = rpc;
+            rpc.AddLocalRpcTarget(new CallbackTarget(this));
+            rpc.StartListening();
 
-        var init = Request(
-                WorkerProtocol.Init,
-                new WorkerInitRequest { Settings = settings },
-                WorkerJsonContext.Default.WorkerInitRequest,
-                CancellationToken.None)
-            .GetAwaiter()
-            .GetResult();
-        if (!init.Ok)
+            var init = Request(
+                    WorkerProtocol.Init,
+                    new WorkerInitRequest { Settings = settings },
+                    WorkerJsonContext.Default.WorkerInitRequest,
+                    CancellationToken.None)
+                .GetAwaiter()
+                .GetResult();
+            if (!init.Ok)
+                throw new InvalidOperationException(init.Error ?? "OpenTAP worker init failed.");
+        }
+        catch
         {
             Stop(writeDossier: false);
-            throw new InvalidOperationException(init.Error ?? "OpenTAP worker init failed.");
+            throw;
         }
     }
 

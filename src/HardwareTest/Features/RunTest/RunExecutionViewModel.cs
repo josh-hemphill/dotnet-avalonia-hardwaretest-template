@@ -367,6 +367,8 @@ public sealed partial class RunExecutionViewModel
         if (references is not null)
             station = station with { ReferenceAcceptancePrepared = true, ReferenceAcquisition = references.IsAcquisition };
         var dut = _session.ToDutIdentity();
+        var sessionId = _session.SessionId;
+        var operatorName = _session.OperatorName;
         await _station.ApplyStationAndDutAsync(station, dut);
         _session.TouchActivity();
 
@@ -375,6 +377,7 @@ public sealed partial class RunExecutionViewModel
         var reportTemplates = ReportTemplateSnapshot.Capture(_runStore.GetRunDirectory(runId), reportKinds,
             program.ReportTemplates, program.Path, _settings, cancellationToken);
         _host.LastRunId = runId;
+        var startedAt = _clock.UtcNow;
         await _runStore.SaveAsync(new TestRunRecord
         {
             RunId = runId,
@@ -386,16 +389,16 @@ public sealed partial class RunExecutionViewModel
             ReferenceContext = references?.Context,
             ReferenceRules = references?.Rules.Select(BenchReferenceEvaluator.CloneRule).ToList() ?? [],
             ReferenceUses = references?.Uses.Select(BenchReferenceEvaluator.CloneUse).ToList() ?? [],
-            DutSerial = _session.DutSerial,
-            DutPartNumber = _session.DutPartNumber,
-            DutRevision = _session.DutRevision,
-            SessionId = _session.SessionId,
+            DutSerial = dut.Serial,
+            DutPartNumber = dut.PartNumber,
+            DutRevision = dut.Revision,
+            SessionId = sessionId,
             SessionFields = new(dut.SessionFields, StringComparer.OrdinalIgnoreCase),
             RequestedReportKinds = reportKinds,
             DefaultReportKind = program.DefaultReportKind,
             ReportTemplates = reportTemplates,
-            OperatorName = _session.OperatorName,
-            StartedAt = _clock.UtcNow,
+            OperatorName = operatorName,
+            StartedAt = startedAt,
             Result = RunResult.Unknown,
             AppVersion = _buildInfo.InformationalVersion,
             AppCommitSha = _buildInfo.CommitSha,
@@ -406,14 +409,35 @@ public sealed partial class RunExecutionViewModel
         {
             if (_host is RunTestViewModel savedBoard) savedBoard.MarkLastRunSaved(runId);
         }).ConfigureAwait(false);
-        var summary = selectionOnly
-            ? await _runSession.RunSelectionAsync(
-                selectionPath!,
-                _progress,
-                cancellationToken,
-                runId,
-                includeCleanup: program.SelectionIncludesCleanup).ConfigureAwait(false)
-            : await _runSession.RunAsync(_progress, cancellationToken, runId).ConfigureAwait(false);
+        OpenTapRunSummary summary;
+        try
+        {
+            summary = selectionOnly
+                ? await _runSession.RunSelectionAsync(selectionPath!, _progress, cancellationToken, runId,
+                    includeCleanup: program.SelectionIncludesCleanup).ConfigureAwait(false)
+                : await _runSession.RunAsync(_progress, cancellationToken, runId).ConfigureAwait(false);
+        }
+        catch (Exception error)
+        {
+            var cancelled = error is OperationCanceledException && cancellationToken.IsCancellationRequested;
+            summary = new OpenTapRunSummary
+            {
+                RunId = runId,
+                PlanName = program.DisplayName,
+                Result = cancelled ? RunResult.Cancelled : RunResult.Error,
+                Verdict = cancelled ? "Aborted" : "Error",
+                ErrorMessage = error.Message,
+                StartedAt = startedAt,
+                CompletedAt = _clock.UtcNow,
+            };
+        }
+
+        // This attempt already owns a durable record and its report-template snapshot.
+        summary = summary with
+        {
+            RunId = runId,
+            PlanName = string.IsNullOrWhiteSpace(summary.PlanName) ? program.DisplayName : summary.PlanName,
+        };
 
         _host.ForceUiFlush();
         await _host.WaitForPendingFlushesAsync().ConfigureAwait(false);
@@ -432,7 +456,6 @@ public sealed partial class RunExecutionViewModel
         var referenceEvaluations = references is { IsAcquisition: false } && summary.Result is RunResult.Passed or RunResult.Failed
             ? BenchReferenceEvaluator.Evaluate(referenceRecord, references.Uses).ToList() : [];
         if (referenceEvaluations.Count > 0) summary = WithReferenceOutcome(summary, referenceEvaluations);
-        _host.LastRunId = summary.RunId;
         RecordAttempts(summary);
 
         var terminal = summary.Result is RunResult.Passed or RunResult.Failed
@@ -484,15 +507,15 @@ public sealed partial class RunExecutionViewModel
             SpectrumEnvelopes = summary.SpectrumEnvelopes,
             SpectrumEnvelopeResults = summary.SpectrumEnvelopeResults,
             ReferenceBackendResult = references is null ? null : backendResult,
-            DutSerial = summary.DutSerial ?? _session.DutSerial,
-            DutPartNumber = summary.DutPartNumber ?? _session.DutPartNumber,
-            DutRevision = summary.DutRevision ?? _session.DutRevision,
-            SessionId = _session.SessionId,
+            DutSerial = summary.DutSerial ?? dut.Serial,
+            DutPartNumber = summary.DutPartNumber ?? dut.PartNumber,
+            DutRevision = summary.DutRevision ?? dut.Revision,
+            SessionId = sessionId,
             SessionFields = new(dut.SessionFields, StringComparer.OrdinalIgnoreCase),
             RequestedReportKinds = reportKinds,
             DefaultReportKind = program.DefaultReportKind,
             ReportTemplates = reportTemplates,
-            OperatorName = _session.OperatorName,
+            OperatorName = operatorName,
             StartedAt = summary.StartedAt,
             CompletedAt = summary.CompletedAt,
             Result = summary.Result,

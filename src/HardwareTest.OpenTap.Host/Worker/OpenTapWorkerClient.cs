@@ -133,12 +133,16 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         IProgress<OpenTapProgress>? progress = null,
         CancellationToken cancellationToken = default,
         string? runId = null)
-        => RunCoreAsync(
+    {
+        var id = string.IsNullOrWhiteSpace(runId) ? Guid.NewGuid().ToString("N") : runId;
+        return RunCoreAsync(
             WorkerProtocol.Run,
-            new WorkerRunRequest { RunId = runId },
+            new WorkerRunRequest { RunId = id },
             WorkerJsonContext.Default.WorkerRunRequest,
             progress,
-            cancellationToken);
+            cancellationToken,
+            id);
+    }
 
     public Task<OpenTapRunSummary> RunSelectionAsync(
         string stepPath,
@@ -146,17 +150,21 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         CancellationToken cancellationToken = default,
         string? runId = null,
         bool includeCleanup = true)
-        => RunCoreAsync(
+    {
+        var id = string.IsNullOrWhiteSpace(runId) ? Guid.NewGuid().ToString("N") : runId;
+        return RunCoreAsync(
             WorkerProtocol.RunSelection,
             new WorkerRunSelectionRequest
             {
                 StepPath = stepPath,
                 IncludeCleanup = includeCleanup,
-                RunId = runId,
+                RunId = id,
             },
             WorkerJsonContext.Default.WorkerRunSelectionRequest,
             progress,
-            cancellationToken);
+            cancellationToken,
+            id);
+    }
 
     public void Pause()
     {
@@ -375,7 +383,8 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         T payload,
         System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> typeInfo,
         IProgress<OpenTapProgress>? progress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string runId)
     {
         if (Interlocked.CompareExchange(ref _runGate, 1, 0) != 0)
         {
@@ -383,7 +392,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         }
         try
         {
-            return await RunAdmittedAsync(method, payload, typeInfo, progress, cancellationToken).ConfigureAwait(false);
+            return await RunAdmittedAsync(method, payload, typeInfo, progress, cancellationToken, runId).ConfigureAwait(false);
         }
         finally
         {
@@ -396,7 +405,8 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         T payload,
         System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> typeInfo,
         IProgress<OpenTapProgress>? progress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string runId)
     {
         IDisposable? benchLease = null;
         if (_bench is not null && !_bench.TryEnter(BenchOperation.Run, out benchLease, out var busy))
@@ -404,16 +414,18 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             throw new InvalidOperationException(busy);
         }
 
+        using var admittedBench = benchLease;
         EnsureStarted();
-        lock (_killLock)
-        {
-            _killEligible = true;
-        }
-
-        IsExecuting = true;
-        Raise(nameof(IsExecuting));
+        var startedAt = _clock.UtcNow;
+        var planName = LoadedPlanName ?? Path.GetFileNameWithoutExtension(LoadedPlanPath) ?? string.Empty;
         try
         {
+            lock (_killLock)
+            {
+                _killEligible = true;
+            }
+            IsExecuting = true;
+            Raise(nameof(IsExecuting));
             // Do not pass the caller token into the IPC wait. RequestSafetyStop cancels that
             // token, but the worker run only stops via Abort (it uses CancellationToken.None).
             // Cancelling the wait would throw, skip DisarmKillTimer, and leave a kill timer
@@ -445,25 +457,18 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         }
         catch (Exception ex) when (!_process.IsAlive || ex is OpenTapWorkerProcessException)
         {
-            HandleWorkerDeath(ex);
-            return CancelledSummary("OpenTAP worker was terminated.");
+            HandleWorkerDeath(ex, runId);
+            return CancelledSummary(runId, planName, startedAt);
         }
         finally
         {
-            try
+            await CompleteRunKillTimerAsync().ConfigureAwait(false);
+            if (IsExecuting)
             {
-                await CompleteRunKillTimerAsync().ConfigureAwait(false);
-                if (IsExecuting)
-                {
-                    IsExecuting = false;
-                    Raise(nameof(IsExecuting));
-                }
-                ClearInteractionState();
+                IsExecuting = false;
+                Raise(nameof(IsExecuting));
             }
-            finally
-            {
-                benchLease?.Dispose();
-            }
+            ClearInteractionState();
         }
     }
 
@@ -715,11 +720,11 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         WriteWorkerDossier(exit, stderr, new TimeoutException("OpenTAP worker kill timeout."));
     }
 
-    private void HandleWorkerDeath(Exception ex)
+    private void HandleWorkerDeath(Exception ex, string runId)
     {
         TrySafeIdle("ISafetyController.SafeIdle failed after worker death.");
 
-        WriteWorkerDossier(_process.ExitCode, _process.StderrTail, ex);
+        WriteWorkerDossier(_process.ExitCode, _process.StderrTail, ex, runId);
         _process.Stop(writeDossier: false);
         ApplyDeadSnapshot();
     }
@@ -763,7 +768,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         Raise(nameof(PendingInteraction));
     }
 
-    private void WriteWorkerDossier(int? exitCode, string stderr, Exception? exception)
+    private void WriteWorkerDossier(int? exitCode, string stderr, Exception? exception, string? runId = null)
     {
         if (_crashWriter is null || !_settings.CrashEnabled)
         {
@@ -778,7 +783,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
                 source: "opentap-worker",
                 SafeStopOutcome.Confirmed,
                 _buildInfo,
-                activeRunId: null,
+                activeRunId: runId,
                 activePlanId: LoadedPlanPath,
                 redact: _settings.RedactIdentifiersInDiagnostics);
             report.WorkerExitCode = exitCode;
@@ -795,14 +800,14 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         }
     }
 
-    private OpenTapRunSummary CancelledSummary(string message)
+    private OpenTapRunSummary CancelledSummary(string runId, string planName, DateTimeOffset startedAt)
         => new()
         {
-            RunId = string.Empty,
-            PlanName = string.Empty,
+            RunId = runId,
+            PlanName = planName,
             Result = RunResult.Cancelled,
-            ErrorMessage = message,
-            StartedAt = _clock.UtcNow,
+            ErrorMessage = "OpenTAP worker was terminated.",
+            StartedAt = startedAt,
             CompletedAt = _clock.UtcNow,
             Verdict = "Aborted",
         };

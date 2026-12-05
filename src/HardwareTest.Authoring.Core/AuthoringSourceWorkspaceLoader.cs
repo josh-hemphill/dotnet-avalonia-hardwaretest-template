@@ -34,6 +34,7 @@ public static class AuthoringSourceWorkspaceLoader
     {
         var store = new AuthoringDocumentStore(loaded.Files.Root);
         var programs = loaded.Programs.ToDictionary(p => p.PlanId, StringComparer.OrdinalIgnoreCase);
+        var loadedSourceHashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var workspaceSource = store.LoadWorkspace();
         if (workspaceSource.Error is { } workspaceError) throw new AuthoringWorkspaceException(workspaceError);
         var readOnly = loaded.Files.IsReadOnly || workspaceSource.IsReadOnly;
@@ -55,9 +56,18 @@ public static class AuthoringSourceWorkspaceLoader
                 continue;
             }
             if (result.IsReadOnly) { if (included) readOnly = true; continue; }
-            if (result.Document is { } document) programs[id] = document.ToDraft();
+            if (result.Document is { } document)
+            {
+                programs[id] = document.ToDraft();
+                loadedSourceHashes[id] = AuthoringDocumentStore.Fingerprint(result.OriginalBytes);
+            }
         }
-        return loaded with { Files = loaded.Files with { IsReadOnly = readOnly }, Programs = programs.Values.OrderBy(program => program.PlanId, StringComparer.OrdinalIgnoreCase).ToArray() };
+        return loaded with
+        {
+            Files = loaded.Files with { IsReadOnly = readOnly },
+            LoadedSourceHashes = loadedSourceHashes,
+            Programs = programs.Values.OrderBy(program => program.PlanId, StringComparer.OrdinalIgnoreCase).ToArray(),
+        };
     }
 
 }

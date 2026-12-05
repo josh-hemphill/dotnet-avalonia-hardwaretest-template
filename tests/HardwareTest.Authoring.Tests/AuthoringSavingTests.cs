@@ -26,6 +26,23 @@ public sealed class AuthoringSavingTests : IDisposable
     }
 
     [Fact]
+    public void Stale_editor_keeps_its_draft_and_cannot_replace_newer_saved_source()
+    {
+        var first = Open();
+        var stale = Open();
+        first.DisplayName = "First editor saved";
+        stale.DisplayName = "Second editor still dirty";
+        first.SaveSidecar();
+
+        var failure = Assert.Throws<AuthoringWorkspaceException>(stale.SaveSidecar);
+        Assert.Contains("source", failure.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.True(stale.HasUnsavedChanges);
+        Assert.Equal("Second editor still dirty", stale.DisplayName);
+        Assert.Equal("First editor saved", Open().DisplayName);
+        Assert.Equal("First editor saved", new PlanCompiler().Load(Path.Combine(_root, "sample.TapPlan")).Sidecar.DisplayName);
+    }
+
+    [Fact]
     public void Save_one_then_all_preserves_drafts_rows_and_selected_sequence()
     {
         var compiler = new RecordingCompiler();

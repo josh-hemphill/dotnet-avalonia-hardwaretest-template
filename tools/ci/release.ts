@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import * as fs from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { verifyPublishedRelease } from "./lib/instrument_artifacts.ts";
 import { publishDir, repoRoot } from "./lib/paths.ts";
 import { isNativeRid } from "./lib/rid.ts";
@@ -104,6 +104,34 @@ export function tarExecutable(rid: ReleaseRid): string {
   return rid === "win-x64" ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
 }
 
+async function verifyWorkspaceDeployment(deploy: string, scratch: string, workspace: string, home: string,
+  releaseLock: string): Promise<void> {
+  const manifestPath = join(workspace, "authoring.json");
+  const manifest = await json<{ excludedProgramIds?: string[] }>(manifestPath);
+  const excluded = "excluded-unreadable-draft";
+  const drafts = join(workspace, "authoring-drafts");
+  await fs.mkdir(drafts, { recursive: true });
+  await fs.writeFile(join(drafts, `${excluded}.authoring.json`), "{broken");
+  await writeJson(manifestPath, { ...manifest, excludedProgramIds: [...manifest.excludedProgramIds ?? [], excluded] });
+  const recipe = join(scratch, "workspace-recipe.json");
+  await writeJson(recipe, {
+    schemaVersion: 1, releaseLock, archiveDirectory: scratch, programId: "starter-voltage", workspace, authoringHome: home,
+  });
+  const staged = join(scratch, "starter-payload");
+  await run([deploy, "assemble", recipe, staged], { cwd: scratch });
+  await fs.access(join(staged, "app", "Programs", "starter-voltage", "starter-voltage.TapPlan"));
+
+  await writeJson(manifestPath, manifest);
+  const rejected = join(scratch, "rejected-starter-payload");
+  const result = await runCapture([deploy, "assemble", recipe, rejected], { cwd: scratch });
+  if (result.code === 0 || !`${result.stdout}\n${result.stderr}`.includes("SOURCE_READ_ONLY")) {
+    throw new Error(`Workspace deployment did not reject the included corrupt draft: ${result.stdout} ${result.stderr}`);
+  }
+  if ((await fs.readdir(scratch)).includes(basename(rejected))) {
+    throw new Error("Failed workspace deployment published a payload.");
+  }
+}
+
 async function verifyExtracted(root: string, scratch: string, rid: ReleaseRid, archive: string, build: Build, noticeFiles: string[]): Promise<void> {
   const app = publishDir(rid, scratch);
   await fs.mkdir(app, { recursive: true });
@@ -163,6 +191,7 @@ async function verifyExtracted(root: string, scratch: string, rid: ReleaseRid, a
     await fs.cp(join(starter, "deployment", "windows"), join(scratch, "deployment", "windows"), { recursive: true });
   }
   await writeJson(recipe.releaseLock, { ...build, assets: [{ rid, file: basename(archive), sha256: await hashFile(archive) }] });
+  await verifyWorkspaceDeployment(deploy, scratch, workspace, home, recipe.releaseLock);
   const recipeFile = join(scratch, "station-deployment.json");
   await writeJson(recipeFile, recipe);
   const payload = join(scratch, "station-payload");
@@ -269,27 +298,41 @@ async function collect(directory: string, output: string, tag: string): Promise<
     json<NativeManifest>(join(directory, `release-${rid}`, "native-manifest.json"))));
   const release = combineManifests(manifests, tag || manifests[0].tag, commit, repository);
 
-  await fs.mkdir(output, { recursive: true });
-  for (const asset of release.assets) {
-    const path = join(directory, `release-${asset.rid}`, asset.file);
-    if (await hashFile(path) !== asset.sha256) throw new Error(`Archive checksum mismatch: ${asset.file}`);
-    await fs.copyFile(path, join(output, asset.file));
-  }
-  await writeJson(join(output, "release.json"), release);
-  const sdk = `HardwareTest.Deployment.${release.tag.slice(1)}.nupkg`;
-  await fs.copyFile(join(directory, "release-linux-x64", sdk), join(output, sdk));
-  const scratch = await fs.mkdtemp(join(tmpdir(), "hardwaretest-starter-"));
+  const parent = dirname(output);
+  await fs.mkdir(parent, { recursive: true });
+  const scratch = await fs.mkdtemp(join(parent, ".hardwaretest-release-"));
   try {
-    await fs.cp(join(root, "starters", "test-set"), scratch, { recursive: true });
-    await fs.copyFile(join(root, "global.json"), join(scratch, "global.json"));
-    await fs.copyFile(join(root, "LICENSE"), join(scratch, "LICENSE"));
-    await stageSample(root, join(scratch, "workspace"));
-    await writeJson(join(scratch, "hardwaretest-release.json"), release);
-    const starter = join(output, `hardwaretest-testset-starter-${release.tag}.zip`);
-    await run(["zip", "-q", "-r", starter, "."], { cwd: scratch });
+    const staged = join(scratch, "release");
+    const starterSource = join(scratch, "starter");
+    await fs.mkdir(staged);
+    for (const asset of release.assets) {
+      const path = join(directory, `release-${asset.rid}`, asset.file);
+      const destination = join(staged, asset.file);
+      await fs.copyFile(path, destination);
+      if (await hashFile(destination) !== asset.sha256) throw new Error(`Archive checksum mismatch: ${asset.file}`);
+    }
+    await writeJson(join(staged, "release.json"), release);
+    const sdk = `HardwareTest.Deployment.${release.tag.slice(1)}.nupkg`;
+    await fs.copyFile(join(directory, "release-linux-x64", sdk), join(staged, sdk));
+    await fs.cp(join(root, "starters", "test-set"), starterSource, { recursive: true });
+    await fs.copyFile(join(root, "global.json"), join(starterSource, "global.json"));
+    await fs.copyFile(join(root, "LICENSE"), join(starterSource, "LICENSE"));
+    await stageSample(root, join(starterSource, "workspace"));
+    await writeJson(join(starterSource, "hardwaretest-release.json"), release);
+    const starter = join(staged, `hardwaretest-testset-starter-${release.tag}.zip`);
+    await run(["zip", "-q", "-r", starter, "."], { cwd: starterSource });
     const files = [...release.assets.map(({ file }) => file), sdk, basename(starter), "release.json"];
-    const checksums = await Promise.all(files.map(async (file) => `${await hashFile(join(output, file))}  ${file}`));
-    await fs.writeFile(join(output, "SHA256SUMS.txt"), checksums.join("\n") + "\n");
+    const checksums = await Promise.all(files.map(async (file) => `${await hashFile(join(staged, file))}  ${file}`));
+    await fs.writeFile(join(staged, "SHA256SUMS.txt"), checksums.join("\n") + "\n");
+    // A same-volume rename publishes the complete release. A non-empty destination stays intact.
+    try {
+      await fs.rename(staged, output);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOTEMPTY" || (error as NodeJS.ErrnoException).code === "EEXIST") {
+        throw new Error(`Choose an empty release output directory: ${output}`, { cause: error });
+      }
+      throw error;
+    }
   } finally {
     await fs.rm(scratch, { recursive: true, force: true });
   }

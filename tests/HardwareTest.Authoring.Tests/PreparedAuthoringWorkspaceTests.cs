@@ -46,6 +46,18 @@ public sealed class PreparedAuthoringWorkspaceTests : IDisposable
     }
 
     [Fact]
+    public void Source_deleted_during_load_cannot_be_paired_with_a_missing_publication_baseline()
+    {
+        var loaded = AuthoringSourceWorkspaceLoader.Load(_root);
+        _store.DeleteSource("source");
+
+        var error = Assert.Throws<AuthoringWorkspaceException>(() =>
+            new PreparedAuthoringWorkspace(loaded, WorkspacePackPlan.Describe(loaded.Files), []));
+        Assert.Contains("changed while the workspace was loading", error.Message);
+        Assert.False(File.Exists(_store.GetDocumentPath("source")));
+    }
+
+    [Fact]
     public void Prepared_revision_and_saved_baseline_share_the_same_source_value()
     {
         var prepared = _vm.PrepareOpen(_root);

@@ -88,6 +88,7 @@ public sealed class FakeOpenTapSession : IOpenTapSession
     /// When true, <see cref="RunAsync"/> raises one confirm interaction and waits for Resume.
     public bool EmitOperatorInteractionDuringRun { get; set; }
     public RunResult CompletionResult { get; set; } = RunResult.Passed;
+    public Func<string, OpenTapRunSummary>? RunResponse { get; set; }
     /// When true, <see cref="LoadSampleProgramAsync"/> (and other Load*) yield so
     /// <c>ConfigureAwait(false)</c> continuations leave the caller thread.
     public bool YieldOnLoad { get; set; }
@@ -729,6 +730,7 @@ public sealed class FakeOpenTapSession : IOpenTapSession
         string? runId)
     {
         RunCount++;
+        if (RunResponse is not null) return RunResponse(runId ?? string.Empty);
         _runControl.BeginRun(cancellationToken);
         progress?.Report(new OpenTapProgress { Message = "Started", OverallPercent = 0 });
         runId = string.IsNullOrWhiteSpace(runId) ? Guid.NewGuid().ToString("N") : runId.Trim();

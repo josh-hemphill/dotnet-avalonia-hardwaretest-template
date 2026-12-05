@@ -6,7 +6,7 @@ namespace HardwareTest.Authoring;
 public sealed partial class PlanCompiler
 {
     private void WritePlanAndSidecar(Action<Stream> writePlan, string tapPlanPath, ProgramSidecar sidecar,
-        IReadOnlyDictionary<string, string>? data = null)
+        IReadOnlyDictionary<string, string>? data = null, IReadOnlyList<SharedProcedurePeer>? peers = null)
     {
         var tapFull = Path.GetFullPath(tapPlanPath);
         var files = new List<(string Path, Action<Stream> Write)>
@@ -22,6 +22,12 @@ public sealed partial class PlanCompiler
                 if (!File.Exists(path) || File.ReadAllText(path) != contents)
                     files.Add((path, stream => stream.Write(System.Text.Encoding.UTF8.GetBytes(contents))));
             }
+        }
+
+        if (peers is not null)
+        {
+            foreach (var peer in peers)
+                if (peer.SourceBytes is { } bytes) files.Add((peer.SourcePath, stream => stream.Write(bytes)));
         }
 
         WriteCompilation(files, data is not null);

@@ -14,6 +14,110 @@ namespace HardwareTest.ViewModels.Tests;
 
 public sealed class ResultsViewModelTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_late_result_or_store_error_cannot_replace_the_selected_run_or_its_pdf(bool corrupt)
+    {
+        using var fixture = new DeferredResultsStore();
+        var vm = new ResultsViewModel(fixture, new FakeReportService()) { UiScheduler = action => action() };
+        await vm.LoadRunsAsync();
+        vm.SelectedRun = vm.Runs.Single(run => run.RunId == "first");
+        var pending = vm.OpenSelectedRunAsync();
+
+        vm.SelectedRun = vm.Runs.Single(run => run.RunId == "second");
+        await vm.OpenSelectedRunAsync();
+        var status = vm.Status;
+        if (corrupt) fixture.FirstLoad.SetException(new InvalidDataException("Stale corrupt result"));
+        else fixture.FirstLoad.SetResult(fixture.First);
+        await pending;
+
+        Assert.Equal("second", vm.SelectedRun.RunId);
+        Assert.Equal("second", vm.OpenedRun?.RunId);
+        Assert.Equal(status, vm.Status);
+        string? openedPdf = null;
+        vm.ReportOpened += (_, path) => openedPdf = path;
+        await vm.OpenSelectedRunDefaultReportAsync();
+        Assert.Equal(Assert.Single(fixture.Second.Reports).PdfPath, openedPdf);
+    }
+
+    [Fact]
+    public async Task Closing_detail_invalidates_a_delayed_comparison()
+    {
+        using var fixture = new DeferredResultsStore();
+        var comparison = new DeferredComparison();
+        var vm = new ResultsViewModel(fixture, new FakeReportService(), comparison: comparison)
+        {
+            UiScheduler = action => action(),
+        };
+        await vm.LoadRunsAsync();
+        vm.SelectedRun = vm.Runs.Single(run => run.RunId == "second");
+        var pending = vm.OpenSelectedRunAsync();
+        Assert.True(vm.ShowDetail);
+
+        await vm.CloseDetailCommand.ExecuteAsync();
+        comparison.Pending.SetResult(new RunComparisonReport { OperatorSummary = "Stale comparison" });
+        await pending;
+
+        Assert.False(vm.ShowDetail);
+        Assert.False(vm.HasComparison);
+        Assert.Empty(vm.ComparisonSummary);
+    }
+
+    private sealed class DeferredComparison : IRunComparisonService
+    {
+        public TaskCompletionSource<RunComparisonReport> Pending { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task<RunComparisonReport> CompareToPreviousAsync(TestRunRecord current, CancellationToken cancellationToken = default)
+            => Pending.Task;
+
+        public Task<RunComparisonReport> CompareAsync(string currentRunId, string previousRunId,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    }
+
+    private sealed class DeferredResultsStore : IRunStore, IDisposable
+    {
+        private readonly FakeRunStore _inner = new();
+
+        public DeferredResultsStore()
+        {
+            First = Seed("first");
+            Second = Seed("second");
+        }
+
+        public TestRunRecord First { get; }
+        public TestRunRecord Second { get; }
+        public TaskCompletionSource<TestRunRecord?> FirstLoad { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        private TestRunRecord Seed(string id)
+        {
+            var directory = Directory.CreateDirectory(_inner.GetRunDirectory(id)).FullName;
+            var pdf = Path.Combine(directory, "status.pdf");
+            File.WriteAllText(pdf, "%PDF-fixture");
+            var run = new TestRunRecord
+            {
+                RunId = id,
+                PlanName = id,
+                Reports = [new RunReportArtifact { Kind = ReportKinds.Status, Role = ReportArtifactRoles.Working, PdfPath = pdf }],
+            };
+            _inner.Seed(run);
+            return run;
+        }
+
+        public Task<TestRunRecord?> LoadAsync(string runId, CancellationToken cancellationToken = default)
+            => runId == First.RunId ? FirstLoad.Task : _inner.LoadAsync(runId, cancellationToken);
+
+        public Task<IReadOnlyList<TestRunSummary>> ListAsync(CancellationToken cancellationToken = default)
+            => _inner.ListAsync(cancellationToken);
+
+        public Task SaveAsync(TestRunRecord run, CancellationToken cancellationToken = default)
+            => _inner.SaveAsync(run, cancellationToken);
+
+        public string GetRunDirectory(string runId) => _inner.GetRunDirectory(runId);
+
+        public void Dispose() => _inner.Dispose();
+    }
+
     [Fact]
     public async Task Open_shows_steps_and_dut_columns()
     {

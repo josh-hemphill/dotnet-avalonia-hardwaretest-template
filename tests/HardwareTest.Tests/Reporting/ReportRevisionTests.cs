@@ -35,6 +35,38 @@ public sealed class ReportRevisionTests : IDisposable
     }
 
     [Fact]
+    public async Task Working_report_batch_stays_unchanged_if_the_metadata_commit_fails()
+    {
+        var store = new FileRunStore(_root);
+        var run = new TestRunRecord { RunId = "working-revision", PlanName = "Original plan" };
+        await store.SaveAsync(run);
+        var settings = new AppSettings { EmbedPlotsInReport = false };
+        using var reports = new TypstReportService(store, settings);
+        var original = await reports.GenerateReportsAsync(run, [ReportKinds.Status, ReportKinds.Certification]);
+        var originalBytes = original.Select(artifact => File.ReadAllBytes(artifact.PdfPath)).ToArray();
+
+        run.PlanName = "Updated plan";
+        using var failingReports = new TypstReportService(new FailingStore(store, cancel: false), settings);
+        _ = await Assert.ThrowsAsync<IOException>(() =>
+            failingReports.GenerateReportsAsync(run, [ReportKinds.Status, ReportKinds.Certification]));
+
+        var persisted = Assert.IsType<TestRunRecord>(await store.LoadAsync(run.RunId));
+        Assert.Equal(original.Select(artifact => artifact.PdfPath), persisted.Reports.Select(artifact => artifact.PdfPath));
+        Assert.Equal(original.Select(artifact => artifact.PdfPath), run.Reports.Select(artifact => artifact.PdfPath));
+        Assert.Equal(original.Count, Directory.GetFiles(store.GetRunDirectory(run.RunId), "*.pdf").Length);
+        for (var index = 0; index < original.Count; index++)
+            Assert.Equal(originalBytes[index], File.ReadAllBytes(original[index].PdfPath));
+
+        var replacement = await reports.GenerateReportsAsync(run, [ReportKinds.Status, ReportKinds.Certification]);
+        Assert.Equal(replacement.Select(artifact => artifact.PdfPath), run.Reports.Select(artifact => artifact.PdfPath));
+        for (var index = 0; index < replacement.Count; index++)
+        {
+            Assert.NotEqual(original[index].PdfPath, replacement[index].PdfPath);
+            Assert.NotEqual(originalBytes[index], File.ReadAllBytes(replacement[index].PdfPath));
+        }
+    }
+
+    [Fact]
     public void Latest_uses_creation_number_then_timestamp_for_unrevisioned_artifacts()
     {
         var run = new TestRunRecord();

@@ -92,24 +92,53 @@ public sealed class TypstReportService(
         ReportAttestationService.RequireReportWritable(run, dir);
         var artifacts = new List<RunReportArtifact>();
         var now = DateTimeOffset.UtcNow;
-        foreach (var (Kind, Title, Pdf) in compiled)
+        var generation = Guid.NewGuid().ToString("N");
+        var saveAttempted = false;
+        try
         {
-            var path = Path.Combine(dir, $"{Kind}.pdf");
-            await AtomicFile.WriteAllBytesAsync(path, Pdf, cancellationToken).ConfigureAwait(false);
-            artifacts.Add(new RunReportArtifact
+            foreach (var (Kind, Title, Pdf) in compiled)
             {
-                Kind = Kind,
-                Title = Title,
-                PdfPath = path,
-                GeneratedAt = now,
-                Role = ReportArtifactRoles.Working,
-            });
-            _logger.Information("Wrote {Kind} PDF for run {RunId} to {Path}", Kind, run.RunId, path);
-        }
+                var path = Path.Combine(dir, $"{Kind}-working-{generation}.pdf");
+                await AtomicFile.WriteAllBytesAsync(path, Pdf, cancellationToken).ConfigureAwait(false);
+                artifacts.Add(new RunReportArtifact
+                {
+                    Kind = Kind,
+                    Title = Title,
+                    PdfPath = path,
+                    GeneratedAt = now,
+                    Role = ReportArtifactRoles.Working,
+                });
+                _logger.Information("Wrote {Kind} PDF for run {RunId} to {Path}", Kind, run.RunId, path);
+            }
 
-        MergeGeneratedArtifacts(run, artifacts);
-        await _runStore.SaveAsync(run, cancellationToken).ConfigureAwait(false);
+            MergeGeneratedArtifacts(run, artifacts);
+            saveAttempted = true;
+            await _runStore.SaveAsync(run, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            await DiscardUnpublishedReportsAsync(run.RunId, artifacts, saveAttempted).ConfigureAwait(false);
+            throw;
+        }
         return artifacts;
+    }
+
+    private async Task DiscardUnpublishedReportsAsync(string runId, List<RunReportArtifact> artifacts, bool saveAttempted)
+    {
+        try
+        {
+            // Read back the committed metadata before deleting files after an ambiguous save failure.
+            var persisted = saveAttempted ? await _runStore.LoadAsync(runId, CancellationToken.None).ConfigureAwait(false) : null;
+            foreach (var artifact in artifacts)
+            {
+                if (persisted is null || !ReportAttestationService.RunOwnsPdf(persisted, artifact.PdfPath))
+                    File.Delete(artifact.PdfPath);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.Warning(ex, "Could not discard unpublished reports for run {RunId}", runId);
+        }
     }
 
     public async Task<string> GenerateSuitePdfAsync(SuiteRunRecord suiteRun, CancellationToken cancellationToken = default)

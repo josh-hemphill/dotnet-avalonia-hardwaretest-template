@@ -15,8 +15,10 @@ public sealed class PreparedAuthoringWorkspace
         // earlier draft paired with a newer source revision or saved baseline.
         foreach (var program in draft.Programs)
         {
-            if (SourceState.Sources.TryGetValue(program.PlanId, out var source)
-                && !AuthoringDocumentSnapshot.Capture(program).ContentEquals(AuthoringDocumentSnapshot.Capture(source.ToDraft())))
+            if ((draft.LoadedSourceHashes.TryGetValue(program.PlanId, out var loadedHash)
+                    && loadedHash != SourceState.SourceHashes.GetValueOrDefault(program.PlanId))
+                || (SourceState.Sources.TryGetValue(program.PlanId, out var source)
+                    && !AuthoringDocumentSnapshot.Capture(program).ContentEquals(AuthoringDocumentSnapshot.Capture(source.ToDraft()))))
             {
                 throw new AuthoringWorkspaceException($"Authoring source for '{program.PlanId}' changed while the workspace was loading. Reopen the workspace to load the current source; the existing session is unchanged.");
             }
@@ -273,6 +275,9 @@ public sealed partial class AuthoringWorkspaceViewModel
         var savePlan = !sidecarOnly && (forcePlan || PlanDirty || existing is null || baseline?.RequiresCompilation == true);
         if (sidecarOnly && existing is null) throw new AuthoringWorkspaceException($"No TapPlan path for '{planId}'.");
         var store = new AuthoringDocumentStore(workspace.Root);
+        using var publication = store.AcquirePublicationLease();
+        RequireCurrentSource(store, planId);
+        RequireCurrentSharedTables(workspace, baseline, path);
         _ = store.ValidatePath(path);
         _ = store.ValidatePath(PlanCompiler.SidecarPath(path));
         if (baseline is not null && CompiledChanged(baseline)) _ = _compiledConflicts.Add(planId);
@@ -282,7 +287,7 @@ public sealed partial class AuthoringWorkspaceViewModel
             compiledSidecarHash: baseline?.CompiledSidecarHash ?? AuthoringDocumentStore.ComputeHash(existing is null ? null : PlanCompiler.SidecarPath(existing)));
         document.CompiledAssetHashes = baseline?.CompiledAssetHashes ?? ProcedureAssetFiles.Hashes(draft.ImportedData.Keys, existing);
         document.RequiresCompilation = savePlan || sidecarOnly || PlanDirty || SidecarDirty || baseline?.RequiresCompilation == true;
-        store.Save(document);
+        PublishSource(store, document);
         _ = _expectedAuthoringSources.Add(planId);
         _ = _measureSectionMigrations.Remove(planId);
         if (document.RequiresCompilation) _ = _uncompiledDocuments.Add(planId);
@@ -307,7 +312,9 @@ public sealed partial class AuthoringWorkspaceViewModel
                 {
                     AuthoringRecipeCatalog.EnsureScalarLimits(AuthoringFormulaDeployment.Project(draft));
                     ProcedureAssetFiles.CheckDeclaration(draft, workspace.Manifest);
-                    _compiler.Save(draft, path);
+                    if (draft.ImportedPlanXml is not null && _compiler is PlanCompiler compiler)
+                        SaveSharedProcedure(compiler, store, workspace, draft, path, baseline);
+                    else _compiler.Save(draft, path);
                     if (existing is null) Workspace = workspace with { TapPlanPaths = [.. workspace.TapPlanPaths, path] };
                 }
                 else if (sidecarOnly || SidecarDirty)
@@ -321,7 +328,7 @@ public sealed partial class AuthoringWorkspaceViewModel
                 document.CompiledAssetHashes = ProcedureAssetFiles.Hashes(draft.ImportedData.Keys, path);
                 _sourceDocuments[planId] = document;
                 document.RequiresCompilation = !savePlan && (PlanDirty || baseline?.RequiresCompilation == true);
-                store.Save(document);
+                PublishSource(store, document);
                 _ = document.RequiresCompilation ? _uncompiledDocuments.Add(planId) : _uncompiledDocuments.Remove(planId);
             }
             catch (Exception ex) when (ex is not IOException and not UnauthorizedAccessException)
@@ -333,7 +340,7 @@ public sealed partial class AuthoringWorkspaceViewModel
         if (compilationFailure is not null)
         {
             document.RequiresCompilation = true;
-            store.Save(document);
+            PublishSource(store, document);
             _ = _uncompiledDocuments.Add(planId);
         }
         RecordSavedCompilationDiagnostic(planId, savedCompilationDiagnostic, store);

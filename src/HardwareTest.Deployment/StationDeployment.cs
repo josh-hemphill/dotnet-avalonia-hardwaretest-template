@@ -103,6 +103,8 @@ public sealed partial class StationDeployment(string recipePath)
                 var path = DeploymentFiles.Under(data, file.Path["seed/".Length..]);
                 if (await DeploymentFiles.HashAsync(path, cancellationToken).ConfigureAwait(false) != file.Sha256)
                     throw new InvalidDataException($"Installed plugin differs: {path}");
+                if (!OperatingSystem.IsWindows() && ((int)File.GetUnixFileMode(path) & 0x1FF) != file.UnixMode)
+                    throw new InvalidDataException($"Installed plugin permissions differ: {path}");
             }
         }
         return receipt;

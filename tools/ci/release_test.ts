@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import test from "node:test";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { stagePublishedNotices } from "./release-notices.ts";
 import { archiveName, combineManifests, parseReleaseTag, releaseRids } from "./release.ts";
 
@@ -33,6 +37,64 @@ test("combines only a complete pair for the exact tag, inventory, and commit", (
     manifests[0],
     { ...manifests[1], commit: "c".repeat(40) },
   ], tag, commit, repository), /metadata disagrees/);
+});
+
+test("collect publishes a complete release in one step and preserves an existing release", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "hardwaretest-collect-test-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const native = join(root, "native");
+  const output = join(root, "release");
+  const tag = "v0.1.0";
+  const commit = "a".repeat(40);
+  const repository = "owner/repo";
+  const checksum = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
+  for (const rid of releaseRids) {
+    const directory = join(native, `release-${rid}`);
+    await mkdir(directory, { recursive: true });
+    const file = archiveName(tag, rid);
+    const payload = `fixture payload for ${rid}`;
+    await writeFile(join(directory, "native-manifest.json"), JSON.stringify({
+      tag, commit, repository, appVersion: "0.1.0+aaaaaaa", asset: { rid, file, sha256: checksum(payload) },
+    }));
+    await writeFile(join(directory, file), payload);
+  }
+  const sdk = join(native, "release-linux-x64", "HardwareTest.Deployment.0.1.0.nupkg");
+  const linux = join(native, "release-linux-x64", archiveName(tag, "linux-x64"));
+  const collect = () => promisify(execFile)(process.execPath, [
+    fileURLToPath(new URL("./release.ts", import.meta.url)), "collect", native, output, tag,
+  ], { env: { ...process.env, GITHUB_SHA: commit, GITHUB_REPOSITORY: repository } });
+
+  await writeFile(linux, "damaged second archive");
+  await assert.rejects(collect(), /Archive checksum mismatch/);
+  assert.deepEqual(await readdir(root), ["native"]);
+
+  await writeFile(linux, "fixture payload for linux-x64");
+  await assert.rejects(collect(), /ENOENT/);
+  assert.deepEqual(await readdir(root), ["native"]);
+
+  await writeFile(sdk, "fixture SDK");
+  await collect();
+  assert.deepEqual((await readdir(output)).sort(), [
+    "HardwareTest.Deployment.0.1.0.nupkg",
+    "SHA256SUMS.txt",
+    `hardwaretest-testset-starter-${tag}.zip`,
+    archiveName(tag, "linux-x64"),
+    archiveName(tag, "win-x64"),
+    "release.json",
+  ]);
+  const receipt = await readFile(join(output, "SHA256SUMS.txt"), "utf8");
+  for (const line of receipt.trimEnd().split("\n")) {
+    const [digest, file] = line.split("  ");
+    assert.equal(checksum(await readFile(join(output, file))), digest);
+  }
+
+  await rm(sdk);
+  await assert.rejects(collect(), /ENOENT/);
+  assert.equal(await readFile(join(output, "SHA256SUMS.txt"), "utf8"), receipt);
+  await writeFile(sdk, "different SDK");
+  await assert.rejects(collect(), /Choose an empty release output directory/);
+  assert.equal(await readFile(join(output, "HardwareTest.Deployment.0.1.0.nupkg"), "utf8"), "fixture SDK");
+  assert.deepEqual(await readdir(root), ["native", "release"]);
 });
 
 test("stages nested packages, exact versions, runtime notices, and source fallbacks", async (t) => {

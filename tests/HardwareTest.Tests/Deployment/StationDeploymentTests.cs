@@ -69,6 +69,23 @@ public sealed class StationDeploymentTests
     }
 
     [Fact]
+    public async Task Verification_and_verified_launch_reject_installed_plugin_mode_drift()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var temp = new TempDataDirectory();
+        var payload = Path.Combine(temp.Path, "payload");
+        var station = Path.Combine(temp.Path, "station");
+        CreatePayload(payload);
+        _ = await StationDeployment.InstallAsync(payload, station);
+        var helper = Path.Combine(station, "data", "plugins", "example", "example.dll");
+        File.SetUnixFileMode(helper, File.GetUnixFileMode(helper) ^ UnixFileMode.UserExecute);
+
+        var failure = await Assert.ThrowsAsync<InvalidDataException>(() => StationDeployment.VerifyAsync(station));
+        Assert.Contains("Installed plugin permissions differ", failure.Message, StringComparison.Ordinal);
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => StationDeployment.LaunchAsync(station));
+    }
+
+    [Fact]
     public async Task Assembly_with_the_wrong_archive_digest_does_not_publish_a_payload()
     {
         using var temp = new TempDataDirectory();

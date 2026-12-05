@@ -73,6 +73,57 @@ public sealed class RunTestViewModelTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task Worker_failure_updates_each_admitted_record_and_Results_can_reopen_it(bool throws)
+    {
+        using var store = new FakeRunStore();
+        var ids = new List<string>();
+        var tap = new FakeOpenTapSession
+        {
+            RunResponse = id =>
+            {
+                ids.Add(id);
+                if (throws) throw new IOException("Worker could not start");
+                return new OpenTapRunSummary
+                {
+                    RunId = string.Empty,
+                    PlanName = string.Empty,
+                    Result = RunResult.Cancelled,
+                    StartedAt = DateTimeOffset.UtcNow,
+                    CompletedAt = DateTimeOffset.UtcNow,
+                };
+            },
+        };
+        var vm = CreateVm(tap, store: store);
+        vm.UiScheduler = action => action();
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm, "SN-WORKER-FAILURE");
+
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            await vm.Run.RunCommand.ExecuteAsync();
+            Assert.Equal(ids[attempt], vm.LastRunId);
+        }
+
+        Assert.Equal(2, ids.Distinct().Count());
+        Assert.Equal(2, (await store.ListAsync()).Count);
+        var results = new Features.Results.ResultsViewModel(store, new FakeReportService())
+        {
+            UiScheduler = action => action(),
+        };
+        foreach (var id in ids)
+        {
+            var saved = Assert.IsType<TestRunRecord>(await store.LoadAsync(id));
+            Assert.Equal(throws ? RunResult.Error : RunResult.Cancelled, saved.Result);
+            Assert.False(string.IsNullOrWhiteSpace(saved.PlanName));
+            _ = Assert.NotNull(saved.CompletedAt);
+            await results.OpenRunByIdAsync(id);
+            Assert.Equal(id, results.OpenedRun?.RunId);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task Saved_run_scope_matches_actual_full_or_selected_execution(bool selected)
     {
         using var store = new FakeRunStore();

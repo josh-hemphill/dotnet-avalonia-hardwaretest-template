@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
+using System.Threading;
 using System.Threading.Tasks;
 using HardwareTest.Core.Credentials;
 using HardwareTest.Core.Reporting;
@@ -27,19 +28,22 @@ public partial class ResultsViewModel
 
     private Task RunOnUiAsync(Action action) => UiDispatch.RunAsync(action, UiScheduler);
 
-    private void ScheduleOpenDetail()
-        => OpenAsync().ContinueWith(
-            t =>
-            {
-                if (t.Exception is null)
-                {
-                    return;
-                }
+    private long _detailVersion;
 
-                var msg = $"Open failed: {t.Exception.GetBaseException().Message}";
-                PostToUi(() => Status = msg);
-            },
-            TaskScheduler.Default);
+    private bool OwnsDetail(long version, string? runId)
+        => Volatile.Read(ref _detailVersion) == version
+            && string.Equals(SelectedRun?.RunId, runId, StringComparison.OrdinalIgnoreCase);
+
+    private void OnRunSelectionChanged()
+    {
+        if (OpenedRun is { } open && !string.Equals(open.RunId, SelectedRun?.RunId, StringComparison.OrdinalIgnoreCase))
+        {
+            ApplyOpenedRun(null);
+        }
+
+        if (SelectedRun is not null) _ = OpenAsync();
+        else _ = Interlocked.Increment(ref _detailVersion);
+    }
 
     public ObservableCollection<TestRunSummary> Runs { get; }
     public ObservableCollection<string> StepDetails { get; }
@@ -123,55 +127,55 @@ public partial class ResultsViewModel
     /// Reloads the run list and selects the matching run when present.
     public async Task OpenRunByIdAsync(string? runId)
     {
-        await RefreshAsync();
         if (string.IsNullOrWhiteSpace(runId))
         {
+            await RefreshAsync().ConfigureAwait(false);
             return;
         }
 
-        var stored = _allRuns.FirstOrDefault(r =>
-            string.Equals(r.RunId, runId, StringComparison.OrdinalIgnoreCase));
-        if (stored is null)
+        var version = Interlocked.Increment(ref _detailVersion);
+        await RefreshAsync().ConfigureAwait(false);
+        var found = false;
+        await RunOnUiAsync(() =>
         {
-            ApplyOpenedRun(null);
-            Status = $"Run '{ShortId.Display(runId)}' not found in history.";
-            return;
-        }
+            if (Volatile.Read(ref _detailVersion) != version) return;
+            var stored = _allRuns.FirstOrDefault(r => string.Equals(r.RunId, runId, StringComparison.OrdinalIgnoreCase));
+            if (stored is null)
+            {
+                ApplyOpenedRun(null);
+                Status = $"Run '{ShortId.Display(runId)}' not found in history.";
+                return;
+            }
 
-        if (stored.Result == RunResult.Failed)
-        {
-            ResultFilter = nameof(RunResult.Failed);
-            ApplyFilters();
-        }
+            if (stored.Result == RunResult.Failed)
+            {
+                ResultFilter = nameof(RunResult.Failed);
+                ApplyFilters();
+            }
 
-        var match = Runs.FirstOrDefault(r =>
-            string.Equals(r.RunId, runId, StringComparison.OrdinalIgnoreCase));
-        if (match is null)
-        {
-            WidenFiltersForHiddenRun(stored.Result == RunResult.Failed);
-            match = Runs.FirstOrDefault(r =>
-                string.Equals(r.RunId, runId, StringComparison.OrdinalIgnoreCase));
-        }
+            var match = Runs.FirstOrDefault(r => string.Equals(r.RunId, runId, StringComparison.OrdinalIgnoreCase));
+            if (match is null)
+            {
+                WidenFiltersForHiddenRun(stored.Result == RunResult.Failed);
+                match = Runs.FirstOrDefault(r => string.Equals(r.RunId, runId, StringComparison.OrdinalIgnoreCase));
+            }
 
-        if (match is not null)
-        {
+            if (match is null)
+            {
+                ApplyOpenedRun(null);
+                Status = $"Run '{ShortId.Display(runId)}' not found in history.";
+                return;
+            }
+
+            var wasSuppressed = _suppressAutoOpen;
             _suppressAutoOpen = true;
-            try
-            {
-                SelectedRun = match;
-            }
-            finally
-            {
-                _suppressAutoOpen = false;
-            }
-
-            await OpenAsync().ConfigureAwait(false);
-        }
-        else
-        {
-            ApplyOpenedRun(null);
-            Status = $"Run '{ShortId.Display(runId)}' not found in history.";
-        }
+            try { SelectedRun = match; }
+            finally { _suppressAutoOpen = wasSuppressed; }
+            if (OpenedRun is { } open && !string.Equals(open.RunId, runId, StringComparison.OrdinalIgnoreCase))
+                ApplyOpenedRun(null);
+            found = true;
+        }).ConfigureAwait(false);
+        if (found) await OpenAsync(version, runId).ConfigureAwait(false);
     }
 
     private async Task RefreshAsync()
@@ -202,49 +206,59 @@ public partial class ResultsViewModel
         }
     }
 
-    private async Task OpenAsync()
+    private Task OpenAsync()
+        => OpenAsync(Interlocked.Increment(ref _detailVersion), SelectedRun?.RunId);
+
+    private async Task OpenAsync(long version, string? runId)
     {
-        if (SelectedRun is null)
+        if (runId is null)
         {
-            await RunOnUiAsync(() => Status = "Select a run first.").ConfigureAwait(false);
+            await PublishDetailAsync(version, runId, () => Status = "Select a run first.").ConfigureAwait(false);
             return;
         }
 
-        var runId = SelectedRun.RunId;
-        TestRunRecord? opened;
         try
         {
-            opened = await _runStore.LoadAsync(runId).ConfigureAwait(false);
-        }
-        catch (InvalidDataException error)
-        {
-            await RunOnUiAsync(() =>
+            TestRunRecord? opened;
+            try
             {
-                ApplyOpenedRun(null);
-                Status = $"Cannot open this saved result. {error.Message}";
-            }).ConfigureAwait(false);
-            return;
-        }
-        await RunOnUiAsync(() => ApplyOpenedRun(opened)).ConfigureAwait(false);
-        if (opened is null)
-        {
-            return;
-        }
+                opened = await _runStore.LoadAsync(runId).ConfigureAwait(false);
+            }
+            catch (InvalidDataException error)
+            {
+                await PublishDetailAsync(version, runId, () =>
+                {
+                    ApplyOpenedRun(null);
+                    Status = $"Cannot open this saved result. {error.Message}";
+                }).ConfigureAwait(false);
+                return;
+            }
 
-        if (_comparison is not null)
-        {
-            var comparison = await _comparison.CompareToPreviousAsync(opened).ConfigureAwait(false);
-            await RunOnUiAsync(() => ApplyComparison(comparison)).ConfigureAwait(false);
-        }
+            await PublishDetailAsync(version, runId, () => ApplyOpenedRun(opened)).ConfigureAwait(false);
+            if (opened is null || !OwnsDetail(version, runId)) return;
+            if (_comparison is not null)
+            {
+                var comparison = await _comparison.CompareToPreviousAsync(opened).ConfigureAwait(false);
+                await PublishDetailAsync(version, runId, () => ApplyComparison(comparison)).ConfigureAwait(false);
+            }
 
-        if (_dutHistory is null)
-        {
-            return;
+            if (_dutHistory is not null && OwnsDetail(version, runId))
+            {
+                var report = await _dutHistory.AnalyzeAsync(opened).ConfigureAwait(false);
+                await PublishDetailAsync(version, runId, () => ApplyDutHistory(report)).ConfigureAwait(false);
+            }
         }
-
-        var report = await _dutHistory.AnalyzeAsync(opened).ConfigureAwait(false);
-        await RunOnUiAsync(() => ApplyDutHistory(report)).ConfigureAwait(false);
+        catch (Exception error)
+        {
+            await PublishDetailAsync(version, runId, () => Status = $"Open failed: {error.Message}").ConfigureAwait(false);
+        }
     }
+
+    private Task PublishDetailAsync(long version, string? runId, Action publish)
+        => RunOnUiAsync(() =>
+        {
+            if (OwnsDetail(version, runId)) publish();
+        });
 
     private void ClearTimingPresentation()
     {
@@ -457,27 +471,35 @@ public partial class ResultsViewModel
 
     private async Task OpenDefaultReportAsync()
     {
-        var run = OpenedRun;
-        if (run is null && SelectedRun is not null)
+        var runId = SelectedRun?.RunId;
+        var version = Volatile.Read(ref _detailVersion);
+        try
         {
-            run = await _runStore.LoadAsync(SelectedRun.RunId);
-        }
+            var run = runId is null ? null : OpenedRun is { } open && string.Equals(open.RunId, runId, StringComparison.OrdinalIgnoreCase)
+                ? open : await _runStore.LoadAsync(runId).ConfigureAwait(false);
+            await PublishDetailAsync(version, runId, () =>
+            {
+                if (run is null)
+                {
+                    Status = "Select a run first.";
+                    return;
+                }
 
-        if (run is null)
+                var path = ResolveDefaultReportPath(run);
+                if (path is null || !File.Exists(path))
+                {
+                    Status = "Default report PDF not found.";
+                    return;
+                }
+
+                ReportOpened?.Invoke(this, path);
+                Status = $"Opened default report ({run.DefaultReportKind ?? ProgramCatalog.ResolveDefaultReportKind(run.PlanId)}).";
+            }).ConfigureAwait(false);
+        }
+        catch (InvalidDataException error)
         {
-            Status = "Select a run first.";
-            return;
+            await PublishDetailAsync(version, runId, () => Status = $"Cannot open this saved result. {error.Message}").ConfigureAwait(false);
         }
-
-        var path = ResolveDefaultReportPath(run);
-        if (path is null || !File.Exists(path))
-        {
-            Status = "Default report PDF not found.";
-            return;
-        }
-
-        ReportOpened?.Invoke(this, path);
-        Status = $"Opened default report ({run.DefaultReportKind ?? ProgramCatalog.ResolveDefaultReportKind(run.PlanId)}).";
     }
 
     /// Picks the catalog default working PDF, then status, then the first working artifact.
@@ -500,31 +522,29 @@ public partial class ResultsViewModel
 
     private async Task ReprintAsync()
     {
-        if (SelectedRun is null)
+        var runId = SelectedRun?.RunId;
+        var version = Volatile.Read(ref _detailVersion);
+        if (runId is null)
         {
             Status = "Select a run first.";
             return;
         }
 
         await _busyGate.WaitAsync().ConfigureAwait(false);
-        IsBusy = true;
         try
         {
-            var run = await _runStore.LoadAsync(SelectedRun.RunId);
-            if (run is null)
-            {
-                Status = "Run not found.";
-                return;
-            }
-
+            if (!OwnsDetail(version, runId)) return;
+            await RunOnUiAsync(() => IsBusy = true).ConfigureAwait(false);
             try
             {
-                DutHistoryReport? history = null;
-                if (_dutHistory is not null)
+                var run = await _runStore.LoadAsync(runId).ConfigureAwait(false);
+                if (run is null)
                 {
-                    history = await _dutHistory.AnalyzeAsync(run);
+                    await PublishDetailAsync(version, runId, () => Status = "Run not found.").ConfigureAwait(false);
+                    return;
                 }
 
+                var history = _dutHistory is null ? null : await _dutHistory.AnalyzeAsync(run).ConfigureAwait(false);
                 IReadOnlyList<string> kinds = run.Reports
                     .Where(r => ReportArtifactRoles.IsWorking(r.Role))
                     .Select(r => r.Kind)
@@ -534,26 +554,28 @@ public partial class ResultsViewModel
                 {
                     kinds = run.RequestedReportKinds.Count > 0 ? run.RequestedReportKinds : ProgramCatalog.ResolveReportKinds(run.PlanId);
                 }
-                var artifacts = await _reportService.GenerateReportsAsync(run, kinds, history);
-                OpenedRun = run;
-                LoadReportItems(run);
-                LoadAttestation(run);
-                Status = $"Regenerated {artifacts.Count} report(s).";
-                var primary = ResolveDefaultReportPath(run);
-                if (primary is not null)
+
+                if (!OwnsDetail(version, runId)) return;
+                var artifacts = await _reportService.GenerateReportsAsync(run, kinds, history).ConfigureAwait(false);
+                await PublishDetailAsync(version, runId, () =>
                 {
-                    ReportOpened?.Invoke(this, primary);
-                }
+                    OpenedRun = run;
+                    LoadReportItems(run);
+                    LoadAttestation(run);
+                    Status = $"Regenerated {artifacts.Count} report(s).";
+                    var primary = ResolveDefaultReportPath(run);
+                    if (primary is not null) ReportOpened?.Invoke(this, primary);
+                }).ConfigureAwait(false);
             }
-            catch (Exception ex)
+            catch (Exception error)
             {
-                Status = $"Regenerate failed: {ex.Message}";
+                await PublishDetailAsync(version, runId, () => Status = $"Regenerate failed: {error.Message}").ConfigureAwait(false);
             }
         }
         finally
         {
-            IsBusy = false;
-            _ = _busyGate.Release();
+            try { await RunOnUiAsync(() => IsBusy = false).ConfigureAwait(false); }
+            finally { _ = _busyGate.Release(); }
         }
     }
 }

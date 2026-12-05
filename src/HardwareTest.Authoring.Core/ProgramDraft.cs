@@ -7,6 +7,8 @@ public sealed record DraftWorkspace(
     AuthoringWorkspace Files,
     IReadOnlyList<ProgramDraft> Programs)
 {
+    internal IReadOnlyDictionary<string, string> LoadedSourceHashes { get; init; } = new Dictionary<string, string>();
+
     public IReadOnlySet<string> MeasureSectionMigrations { get; init; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 }
 

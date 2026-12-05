@@ -205,6 +205,62 @@ public sealed class OpenTapWorkerKillTests
         Assert.Equal(0, safety.SafeIdleCount);
     }
 
+    [Fact]
+    public async Task Each_forced_stop_returns_its_admitted_run_identity()
+    {
+        using var temp = new TempDataDirectory();
+        using var client = new OpenTapWorkerClient(new AppSettings
+        {
+            UseMockVisa = true,
+            CrashEnabled = false,
+            DataDirectory = temp.Path,
+        }, killTimeout: TimeSpan.FromMilliseconds(250));
+
+        foreach (var runId in new[] { "first-stop", "second-stop" })
+        {
+            await client.LoadPlanShapeAsync(PlanShapeFixtures.HangForeverName);
+            var planName = client.LoadedPlanName;
+            var run = client.RunAsync(runId: runId);
+            await WaitUntilAsync(() => client.IsExecuting, TimeSpan.FromSeconds(15));
+            client.Abort(safetyStop: true);
+
+            var stopped = await run.WaitAsync(TimeSpan.FromSeconds(20));
+            Assert.Equal(RunResult.Cancelled, stopped.Result);
+            Assert.Equal(runId, stopped.RunId);
+            Assert.Equal(planName, stopped.PlanName);
+            Assert.NotEqual(default, stopped.StartedAt);
+            Assert.True(stopped.StartedAt <= stopped.CompletedAt);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Worker_launch_or_interrupted_init_releases_the_bench(bool canLaunch)
+    {
+        using var temp = new TempDataDirectory();
+        var launcher = Path.Combine(temp.Path, OperatingSystem.IsWindows() ? "broken.exe" : "broken-worker");
+        if (canLaunch && OperatingSystem.IsWindows()) return;
+        await File.WriteAllTextAsync(launcher, canLaunch ? "#!/bin/sh\nexit 42\n" : "not a Worker");
+        if (canLaunch && !OperatingSystem.IsWindows())
+            File.SetUnixFileMode(launcher, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var bench = new Core.Hardware.BenchOperationCoordinator();
+        using var client = new OpenTapWorkerClient(new AppSettings { DataDirectory = temp.Path },
+            bench: bench, executablePath: launcher);
+
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var error = await Record.ExceptionAsync(async () =>
+                await client.RunAsync(runId: "worker-startup").WaitAsync(TimeSpan.FromSeconds(10)));
+            if (canLaunch) _ = Assert.IsType<OpenTapWorkerProcessException>(error);
+            else _ = Assert.IsType<System.ComponentModel.Win32Exception>(error);
+            Assert.False(client.IsExecuting);
+            Assert.Null(bench.Current);
+            Assert.True(bench.TryEnter(HardwareTest.Core.Hardware.BenchOperation.IdQuery, out var query, out _));
+            query!.Dispose();
+        }
+    }
+
     private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout)
     {
         var start = DateTime.UtcNow;

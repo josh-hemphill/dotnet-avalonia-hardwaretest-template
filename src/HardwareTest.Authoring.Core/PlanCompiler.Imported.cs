@@ -38,23 +38,29 @@ public sealed partial class PlanCompiler
     internal static string SerializedStepType(XElement element)
         => ResourceTypeId((string?)element.Attribute("type") ?? string.Empty).Split(',')[0];
 
-    private void SaveImported(ProgramDraft draft, string xml, string path)
+    private void SaveImported(ProgramDraft draft, string xml, string path, Func<SharedProcedurePeer[]>? preparePeers)
     {
         AuthoringPluginSearch.Search(LibraryHome is { } home ? [.. _extraPluginDirectories, home.Root] : _extraPluginDirectories);
         var directory = Path.GetDirectoryName(Path.GetFullPath(path))!;
-        _ = WithProcedureSnapshot(xml, directory, draft.ImportedData, (temporary, plan) =>
+        _ = Directory.CreateDirectory(directory);
+        // Check expectations and publish under the same lease, including other owners of changed tables.
+        var lockPath = Path.Combine(directory, ".authoring-procedure.lock");
+        AuthoringBuildService.EnsureContained(directory, AuthoringBuildService.ResolvedPath(lockPath));
+        using var lease = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        var peers = preparePeers?.Invoke() ?? [];
+        ValidateProcedure(xml, directory, draft.ImportedData);
+        foreach (var peer in peers)
+            ValidateProcedure(peer.CompiledDraft.ImportedPlanXml!, directory, peer.CompiledDraft.ImportedData);
+        WritePlanAndSidecar(stream => stream.Write(Encoding.UTF8.GetBytes(xml)), path,
+            CloneSidecar(draft.Sidecar), draft.ImportedData, peers);
+    }
+
+    private static void ValidateProcedure(string xml, string directory, IReadOnlyDictionary<string, string> assets)
+        => _ = WithProcedureSnapshot(xml, directory, assets, (_, plan) =>
         {
             foreach (var plugin in plan.ChildTestSteps.OfType<IProcedureAuthoring>()) plugin.ValidateAuthoring();
             return true;
         });
-        _ = Directory.CreateDirectory(directory);
-        // An exclusive lease serializes procedure publications that may share declared assets.
-        var lockPath = Path.Combine(directory, ".authoring-procedure.lock");
-        AuthoringBuildService.EnsureContained(directory, AuthoringBuildService.ResolvedPath(lockPath));
-        using var lease = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-        WritePlanAndSidecar(stream => stream.Write(Encoding.UTF8.GetBytes(xml)), path,
-            CloneSidecar(draft.Sidecar), draft.ImportedData);
-    }
 
     internal static T WithProcedureSnapshot<T>(string xml, string sourceDirectory, IReadOnlyDictionary<string, string> assets,
         Func<string, TestPlan, T> action)
