@@ -26,6 +26,7 @@ internal static class InstrumentComponentsScpiIo
             return false;
         }
 
+        if (nativeGpib is not null) NativeGpibAdapters.EnsureOpenTapProvider();
         var providerType = Nullable.GetUnderlyingType(providerProperty.PropertyType) ?? providerProperty.PropertyType;
         var provider = ScpiIoProviderProxy.Create(providerType, broker, nativeGpib);
         providerProperty.SetValue(null, provider);

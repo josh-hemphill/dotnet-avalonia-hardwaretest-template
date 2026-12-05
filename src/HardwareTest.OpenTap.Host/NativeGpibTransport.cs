@@ -1,5 +1,6 @@
 using System.Collections.Frozen;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Settings;
 using HardwareTest.OpenTap.Plugins.Instruments;
@@ -37,6 +38,7 @@ internal sealed class NativeGpibTransport
             }
         }
         _routes = routes.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
+        if (_routes.Count > 0) NativeGpibAdapters.EnsureConnector();
         lock (RegisteredBoards)
         {
             foreach (var route in _routes.Values)
@@ -58,7 +60,8 @@ internal sealed class NativeGpibTransport
             ? native.Open(context, route, timeout) : managed.Open(context);
     }
 
-    // Called only after OpenTapPluginSearch loaded the verified OpenTap plugin assembly.
+    // Keep compilation of this method behind the native route and adapter load.
+    [MethodImpl(MethodImplOptions.NoInlining)]
     internal DeviceHandle? OpenUpstreamDevice(string address, TimeSpan timeout, DriverSelection selection)
     {
         if (!_routes.TryGetValue(address, out var route)) return null;
@@ -89,6 +92,7 @@ internal sealed class NativeGpibTransport
     private static TextTermination ReadTermination(NativeGpibEndpoint station)
         => station.RequireTrailingLineFeed ? TextTermination.LineFeed : TextTermination.EndOfMessage;
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private IMessageIo Open(DriverOpenContext context, Route route, TimeSpan timeout)
     {
         var endpoint = context.Candidate.Endpoint with { Address = route.Settings.Address };

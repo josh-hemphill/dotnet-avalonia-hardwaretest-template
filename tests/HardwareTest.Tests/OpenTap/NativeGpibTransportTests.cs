@@ -87,6 +87,12 @@ public sealed class NativeGpibTransportTests
         Assert.True(InstrumentComponentsScpiIo.TryRegisterTransport(broker, native));
         try
         {
+            foreach (var name in new[] { "InstrumentComponents.Visa", "InstrumentComponents.OpenTap.Visa" })
+            {
+                var assembly = Assert.Single(AppDomain.CurrentDomain.GetAssemblies(), item => item.GetName().Name == name);
+                Assert.Empty(assembly.Location);
+                Assert.Equal(32, OwnedInstrumentLibrary.Fingerprint(assembly).Length);
+            }
             var providerType = library.GetType(InstrumentComponentsScpiIo.OpenTapScpiIoTypeName, throwOnError: true)!;
             var property = providerType.GetProperty("Provider")!;
             var open = property.PropertyType.GetMethod("Open")!;
