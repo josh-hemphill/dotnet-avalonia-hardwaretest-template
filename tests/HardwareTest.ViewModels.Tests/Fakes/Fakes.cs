@@ -1120,6 +1120,8 @@ public sealed class FakeOpenTapSession : IOpenTapSession
             ConsumeSimulatedInteraction(requestId);
     }
 
+    public void ResumeTransport() => _runControl.Resume(transportOnly: true);
+
     public Func<OperatorInteractionResponse, Task<bool>>? AcknowledgeOperatorResponse { get; set; }
 
     public async Task<bool> SubmitOperatorResponseAsync(OperatorInteractionResponse response)
