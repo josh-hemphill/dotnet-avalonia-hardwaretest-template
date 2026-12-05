@@ -6,6 +6,22 @@ namespace HardwareTest.Tests.OpenTap;
 
 public sealed class OpenTapRunControlStateTests
 {
+    [Fact]
+    public void Continue_only_refuses_a_prompt_cancel_and_accepts_a_run_abort()
+    {
+        using var control = new OpenTapRunControlState();
+        control.BeginRun(CancellationToken.None);
+        var request = OperatorInteractionRequest.ConfirmOnly("Safety instruction") with { ContinueOnly = true };
+        control.BeginPendingInteraction(request);
+
+        control.Resume(OperatorInteractionResponse.Cancel(request.Id));
+        Assert.Same(request, control.PendingInteraction);
+
+        control.Abort();
+        Assert.True(control.WaitForInteractionResponse(request.Id).Cancelled);
+        Assert.False(control.IsAwaitingOperator);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

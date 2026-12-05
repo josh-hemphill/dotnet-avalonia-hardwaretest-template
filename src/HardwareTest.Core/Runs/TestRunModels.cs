@@ -6,6 +6,7 @@ using HardwareTest.Core.Credentials;
 using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Reporting;
 using HardwareTest.Core.Serialization;
+using HardwareTest.Core.Spectra;
 
 namespace HardwareTest.Core.Runs;
 
@@ -56,6 +57,8 @@ public sealed class TestRunRecord
     public List<BenchReferenceRule> ReferenceRules { get; set; } = [];
     public List<BenchReferenceUse> ReferenceUses { get; set; } = [];
     public List<BenchReferenceEvaluation> ReferenceEvaluations { get; set; } = [];
+    public IReadOnlyList<SpectrumEnvelopeUse> SpectrumEnvelopes { get; set; } = [];
+    public IReadOnlyList<SpectrumEnvelopeResult> SpectrumEnvelopeResults { get; set; } = [];
     /// Raw backend result, kept distinct from additional reference-dependent operator acceptance.
     public RunResult? ReferenceBackendResult { get; set; }
     public string? DutSerial { get; set; }

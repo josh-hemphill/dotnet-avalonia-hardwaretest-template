@@ -6,7 +6,7 @@
              x:Name="Root"
              x:DataType="vm:RunTestViewModel">
   <!-- Continue and Show this step stay docked outside the body scroller so required actions stay visible at 900×600. -->
-  <Border BorderBrush="#FB8C00"
+  <Border BorderBrush="{Binding Interaction.PromptBorder}"
           BorderThickness="2"
           CornerRadius="4"
           Padding="8"
@@ -24,16 +24,20 @@
                    AutomationProperties.LiveSetting="Assertive"
                    AutomationProperties.Name="Operator prompt validation"
                    IsVisible="{Binding Interaction.InteractionValidationError, Converter={x:Static ObjectConverters.IsNotNull}}" />
-        <Button x:Name="ContinueButton"
-                Content="Continue"
-                Command="{Binding ContinueOperatorCommand}"
-                Classes="success"
-                IsDefault="True"
-                HorizontalAlignment="Left"
-                MinWidth="120"
-                MinHeight="{x:Static shell:OperatorTouchDensity.OperatorControlMinHeight}"
-                ToolTip.Tip="Submit the interaction response and continue the run"
-                AutomationProperties.Name="Continue operator prompt" />
+        <WrapPanel>
+          <Button x:Name="ContinueButton"
+                  Content="Continue"
+                  Command="{Binding ContinueOperatorCommand}"
+                  Classes="success"
+                  IsDefault="True"
+                  HorizontalAlignment="Left"
+                  MinWidth="120"
+                  MinHeight="{x:Static shell:OperatorTouchDensity.OperatorControlMinHeight}"
+                  ToolTip.Tip="Submit the interaction response and continue the run"
+                  AutomationProperties.Name="Continue operator prompt" />
+          <Button Content="Cancel prompt" Command="{Binding Run.CancelCommand}" IsVisible="{Binding !Interaction.ContinueOnly}"
+                  Margin="8,0,0,0" MinHeight="{x:Static shell:OperatorTouchDensity.OperatorControlMinHeight}"/>
+        </WrapPanel>
       </StackPanel>
 
       <DockPanel DockPanel.Dock="Top" LastChildFill="True" Margin="0,0,0,6">
@@ -71,6 +75,15 @@
           <TextBlock Text="{Binding Interaction.OperatorPromptMessage}"
                      FontWeight="SemiBold"
                      TextWrapping="Wrap" />
+          <TextBlock Text="{Binding Interaction.SeverityLabel}" FontWeight="Bold" Foreground="{Binding Interaction.PromptBorder}"
+                     IsVisible="{Binding Interaction.SeverityLabel, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+          <Image Source="{Binding Interaction.Diagram}" MaxHeight="140" Stretch="Uniform" HorizontalAlignment="Left"
+                 AutomationProperties.Name="{Binding Interaction.DiagramDescription}"
+                 IsVisible="{Binding Interaction.Diagram, Converter={x:Static ObjectConverters.IsNotNull}}"/>
+          <TextBlock Text="{Binding Interaction.DiagramDescription}" TextWrapping="Wrap"
+                     IsVisible="{Binding Interaction.DiagramDescription, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+          <TextBlock Text="{Binding Interaction.ReadoutText}" FontWeight="SemiBold" TextWrapping="Wrap"
+                     IsVisible="{Binding Interaction.ReadoutText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
           <ItemsControl x:Name="InteractionFieldsHost"
                         ItemsSource="{Binding Interaction.InteractionFields}"
                         IsVisible="{Binding Interaction.HasInteractionFields}">

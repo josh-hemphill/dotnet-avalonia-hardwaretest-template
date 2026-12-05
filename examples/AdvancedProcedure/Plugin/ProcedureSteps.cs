@@ -267,7 +267,15 @@ public sealed class FixtureChangeStep : RuntimeAwareTestStep
 {
     public string Message { get; set; } = string.Empty;
     public bool EnableSupplyAfterConfirmation { get; set; }
-    internal OperatorInteractionRequest Interaction() => OperatorInteractionRequest.ConfirmOnly(Message, Name);
+    public bool ShowFixtureDiagram { get; set; }
+    public bool ShowSimulatedAlignment { get; set; }
+    internal OperatorInteractionRequest Interaction() => OperatorInteractionRequest.ConfirmOnly(Message, Name) with
+    {
+        Severity = ShowFixtureDiagram ? OperatorPromptSeverity.Safety : OperatorPromptSeverity.Normal,
+        ContinueOnly = ShowFixtureDiagram,
+        Diagram = ShowFixtureDiagram ? new("prompts/fixture-handoffs.png", "Self-test uses the J9 loopback. DUT connection uses J1 power, J2 data and J3 serial.") : null,
+        Readout = ShowSimulatedAlignment ? new("Simulated alignment", "V") : null,
+    };
 
     public override void Run()
     {
@@ -275,7 +283,14 @@ public sealed class FixtureChangeStep : RuntimeAwareTestStep
         root.ResetFixture();
         var started = Stopwatch.StartNew();
         FixtureProcedureStep.RecordEvent(Results, "fixture.handoff", started, $"{Name} / {root.FixtureState()}");
-        var response = RequestInteraction(Interaction());
+        var request = Interaction();
+        var response = ShowSimulatedAlignment
+            ? RequestInteraction(request, token =>
+            {
+                token.ThrowIfCancellationRequested();
+                return 1 - (0.18 * Math.Exp(-started.Elapsed.TotalSeconds));
+            })
+            : RequestInteraction(request);
         TapThread.ThrowIfAborted();
         if (response.Cancelled)
         {

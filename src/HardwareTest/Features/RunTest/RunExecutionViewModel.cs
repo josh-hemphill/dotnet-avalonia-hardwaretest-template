@@ -481,6 +481,8 @@ public sealed partial class RunExecutionViewModel
             ReferenceRules = references?.Rules.Select(BenchReferenceEvaluator.CloneRule).ToList() ?? [],
             ReferenceUses = references?.Uses.Select(BenchReferenceEvaluator.CloneUse).ToList() ?? [],
             ReferenceEvaluations = referenceEvaluations,
+            SpectrumEnvelopes = summary.SpectrumEnvelopes,
+            SpectrumEnvelopeResults = summary.SpectrumEnvelopeResults,
             ReferenceBackendResult = references is null ? null : backendResult,
             DutSerial = summary.DutSerial ?? _session.DutSerial,
             DutPartNumber = summary.DutPartNumber ?? _session.DutPartNumber,

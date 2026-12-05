@@ -3,6 +3,7 @@ using System.Text.Json.Serialization;
 using HardwareTest.Core.BenchReferences;
 using HardwareTest.Core.Reporting;
 using HardwareTest.Core.Runs;
+using HardwareTest.Core.Spectra;
 using HardwareTest.Core.StationHealth;
 
 namespace HardwareTest.OpenTap.Host;
@@ -80,6 +81,7 @@ public sealed class ProgramSidecar
     public string? StationHealthProfileId { get; set; }
     /// Additional operator acceptance criteria evaluated against explicitly selected bench references.
     public List<BenchReferenceRule>? ReferenceRules { get; set; }
+    public SpectrumEnvelope[]? SpectrumEnvelopes { get; set; }
 }
 
 [JsonSourceGenerationOptions(

@@ -88,6 +88,50 @@
       "enum": ["warn", "block"],
       "description": "DUT gate level when requireStationHealth is true. Default warn."
     },
+    "spectrumEnvelopes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "revision", "metricKey", "unit", "editedBy", "editedAt", "changeReason", "knots", "bands"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$" },
+          "revision": { "type": "integer", "minimum": 1 },
+          "metricKey": { "type": "string", "minLength": 1 },
+          "unit": { "enum": ["dBm", "dBV"] },
+          "editedBy": { "type": "string", "minLength": 1 },
+          "editedAt": { "type": "string", "format": "date-time" },
+          "changeReason": { "type": "string", "minLength": 1 },
+          "knots": {
+            "type": "array", "minItems": 2, "maxItems": 4096,
+            "items": {
+              "type": "object", "additionalProperties": false, "required": ["hz", "golden", "lower", "upper"],
+              "properties": {
+                "hz": { "type": "number", "minimum": 0 },
+                "golden": { "type": "number" },
+                "lower": { "type": "number" },
+                "upper": { "type": "number" }
+              }
+            }
+          },
+          "bands": {
+            "type": "array", "minItems": 1, "maxItems": 64,
+            "items": {
+              "type": "object", "additionalProperties": false,
+              "required": ["name", "startHz", "endHz", "maximumDeviationDb", "maximumGapHz"],
+              "properties": {
+                "name": { "type": "string", "minLength": 1 },
+                "startHz": { "type": "number", "minimum": 0 },
+                "endHz": { "type": "number", "minimum": 0 },
+                "maximumDeviationDb": { "type": "number", "minimum": 0 },
+                "maximumGapHz": { "type": "number", "exclusiveMinimum": 0 },
+                "minimumPoints": { "type": "integer", "minimum": 2, "default": 2 }
+              }
+            }
+          }
+        }
+      }
+    },
     "referenceRules": {
       "type": ["array", "null"],
       "description": "Additional operator acceptance against explicitly selected bench reference values. Measurements and references use the arithmetic mean of all samples for the declared producer and metric.",

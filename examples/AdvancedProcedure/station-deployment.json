@@ -4,7 +4,7 @@
   "archiveDirectory": "release",
   "programId": "advanced-procedure",
   "programDirectory": "Program",
-  "programAssets": ["tables/advanced-procedure/station.json", "tables/advanced-procedure/tests.json", "reports/job-order.typ"],
+  "programAssets": ["tables/advanced-procedure/station.json", "tables/advanced-procedure/tests.json", "reports/job-order.typ", "prompts/fixture-handoffs.png"],
   "pluginFiles": [
     { "rid": "linux-x64", "source": "Plugin/bin/Release/net10.0/linux-x64/HardwareTest.Examples.AdvancedProcedure.dll", "destination": "AdvancedProcedure/HardwareTest.Examples.AdvancedProcedure.dll" },
     { "rid": "linux-x64", "source": "Plugin/bin/Release/net10.0/linux-x64/System.IO.Ports.dll", "destination": "AdvancedProcedure/System.IO.Ports.dll" },

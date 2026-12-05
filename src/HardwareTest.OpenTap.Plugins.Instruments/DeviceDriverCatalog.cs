@@ -138,12 +138,14 @@ public static partial class DeviceDriverCatalog
         return Operations(CreateFactory(metadata, new PassiveConnector()).Descriptor.Operations);
     }
 
-    public static IReadOnlyList<string> ManagedTextOperations(DeviceBinding binding)
+    public static IReadOnlyList<string> ManagedTextOperations(DeviceBinding binding) => TransportOperations(binding, new(BoundedQueries: true));
+
+    public static IReadOnlyList<string> TransportOperations(DeviceBinding binding, MessageCapabilities capabilities)
     {
         var metadata = string.IsNullOrWhiteSpace(binding.Address) ? binding with { Address = "UNBOUND" } : binding;
         try
         {
-            using var handle = Open(metadata, new TextCapabilityProbe());
+            using var handle = Open(metadata, new CapabilityProbe(capabilities));
             return Operations(handle.Operations);
         }
         catch (DriverException error) when (error.Kind == DriverErrorKind.UnsupportedOperation)
@@ -152,9 +154,9 @@ public static partial class DeviceDriverCatalog
         }
     }
 
-    private sealed class TextCapabilityProbe : IScpiConnector, IMessageIo
+    private sealed class CapabilityProbe(MessageCapabilities capabilities) : IScpiConnector, IMessageIo
     {
-        public MessageCapabilities Capabilities { get; } = new(BoundedQueries: true);
+        public MessageCapabilities Capabilities { get; } = capabilities;
         public IMessageIo Open(DriverOpenContext context) => this;
         public void Write(string message) => throw new InvalidOperationException("Capability inspection cannot send instrument commands.");
         public string Query(string message) => throw new InvalidOperationException("Capability inspection cannot query an instrument.");

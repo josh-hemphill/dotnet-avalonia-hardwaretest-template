@@ -74,12 +74,25 @@ internal static partial class ProcedureVerification
         var score = rows.Single(row => row.MetricKey == "diff-response.curveScore");
         Check(score.LimitLow == 93 && score.LimitHigh == 99.9, "Score bounds were not preserved.");
         var captured = full.Samples.Where(sample => sample.StepRunId == score.StepRunId && sample.SampleIndex.HasValue).ToArray();
-        var published = full.Samples.Where(sample => sample.SampleIndex.HasValue)
-            .Select(sample => (sample.StepRunId, sample.EffectiveMetricKey, sample.SampleIndex, sample.ElapsedMs, sample.Value,
-                sample.CaptureCoordinateBasis, sample.LimitLow, sample.LimitHigh));
-        Check(liveCapture.Select(sample => (sample.StepRunId, sample.EffectiveMetricKey, sample.SampleIndex, sample.ElapsedMs, sample.Value,
-                sample.CaptureCoordinateBasis, sample.LimitLow, sample.LimitHigh))
+        var envelope = full.SpectrumEnvelopeResults.Single();
+        bool IsScored(string? captureId, Guid? stepRunId)
+        {
+            return captureId == envelope.CaptureId && stepRunId == envelope.StepRunId;
+        }
+
+        var captures = full.Samples.Where(sample => sample.SampleIndex.HasValue).ToArray();
+        var published = captures.Select(sample => (sample.StepRunId, sample.EffectiveMetricKey, sample.SampleIndex,
+            sample.ElapsedMs, sample.Value, sample.CaptureCoordinateBasis));
+        Check(liveCapture.Select(sample => (sample.StepRunId, sample.EffectiveMetricKey, sample.SampleIndex,
+                sample.ElapsedMs, sample.Value, sample.CaptureCoordinateBasis))
             .SequenceEqual(published), "Live worker progress discarded or reordered capture points.");
+        Check(liveCapture.Where(sample => !IsScored(sample.CaptureId, sample.StepRunId))
+            .Select(sample => (sample.LimitLow, sample.LimitHigh)).SequenceEqual(captures
+                .Where(sample => !IsScored(sample.CaptureId, sample.StepRunId)).Select(sample => (sample.LimitLow, sample.LimitHigh))),
+            "Unscored capture limits changed between live progress and saved evidence.");
+        Check(envelope.Verdict == "Pass" && envelope.Bands.Count == 3
+            && captures.Count(sample => IsScored(sample.CaptureId, sample.StepRunId) && sample.LimitLow < sample.LimitHigh) == 1001,
+            "The golden spectrum did not produce its band scores and overlay.");
         Check(full.Steps.Count(step => step.Passed
             && step.StepPath.Contains("/Waveform and curve results/", StringComparison.Ordinal)) == 2,
             "The nested result group did not produce both expected successful results.");
@@ -264,6 +277,8 @@ internal static partial class ProcedureVerification
             Steps = summary.Steps,
             Events = summary.Events,
             Samples = summary.Samples,
+            SpectrumEnvelopes = summary.SpectrumEnvelopes,
+            SpectrumEnvelopeResults = summary.SpectrumEnvelopeResults,
         };
         await store.SaveAsync(record, cancellationToken);
         var saved = await store.LoadAsync(record.RunId, cancellationToken);

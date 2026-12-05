@@ -23,6 +23,8 @@ namespace HardwareTest.Core.Serialization;
 [JsonSerializable(typeof(PlanParameterOverride))]
 [JsonSerializable(typeof(List<PlanParameterOverride>))]
 [JsonSerializable(typeof(TestRunRecord))]
+[JsonSerializable(typeof(Spectra.SpectrumEnvelope))]
+[JsonSerializable(typeof(Spectra.SpectrumEnvelopeUse))]
 [JsonSerializable(typeof(SuiteRunRecord))]
 [JsonSerializable(typeof(StepResultRecord))]
 [JsonSerializable(typeof(StepAttemptSummary))]

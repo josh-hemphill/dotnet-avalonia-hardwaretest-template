@@ -493,6 +493,16 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             if (!progress.AwaitingOperator && !progress.IsCompleted && _pendingInteraction is not null)
                 return;
 
+            if (progress.IsInteractionUpdate)
+            {
+                if (progress.InteractionRequest is { } update && _pendingInteraction is { } pending
+                    && update.Id == pending.Id && update.ReadoutSequence > pending.ReadoutSequence)
+                {
+                    _pendingInteraction = update;
+                }
+                return;
+            }
+
             IsAwaitingOperator = progress.AwaitingOperator;
             OperatorPromptMessage = progress.OperatorPromptMessage;
             if (progress.InteractionRequest is not null)

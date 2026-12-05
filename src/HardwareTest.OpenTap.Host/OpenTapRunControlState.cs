@@ -95,6 +95,7 @@ public sealed class OpenTapRunControlState : IDisposable
         {
             // A delayed or duplicate response must not complete a newer request.
             if (response is not null && response.RequestId != PendingInteraction?.Id) return;
+            if (response is { Cancelled: true } && PendingInteraction is { ContinueOnly: true }) return;
             if (PendingInteraction is not null)
             {
                 LastInteractionResponse = response
@@ -177,7 +178,17 @@ public sealed class OpenTapRunControlState : IDisposable
         RaiseOperatorState();
     }
 
-    public OperatorInteractionResponse WaitForInteractionResponse(string requestId)
+    public bool UpdatePendingReadout(OperatorInteractionRequest update)
+    {
+        lock (_sync)
+        {
+            if (PendingInteraction?.Id != update.Id || _cts?.IsCancellationRequested == true) return false;
+            PendingInteraction = update;
+            return true;
+        }
+    }
+
+    public OperatorInteractionResponse WaitForInteractionResponse(string requestId, Action? read = null)
     {
         TaskCompletionSource<OperatorInteractionResponse> completion;
         lock (_sync)
@@ -188,6 +199,10 @@ public sealed class OpenTapRunControlState : IDisposable
 
         // A notification may already have published another request while this
         // request's waiter is returning. Consume only this request's completion.
+        if (read is not null)
+        {
+            while (!completion.Task.Wait(250)) read();
+        }
         var response = completion.Task.GetAwaiter().GetResult();
         var stateChanged = false;
         lock (_sync)

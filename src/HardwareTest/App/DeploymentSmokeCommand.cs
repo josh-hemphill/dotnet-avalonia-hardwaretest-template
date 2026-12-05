@@ -192,7 +192,9 @@ internal static class DeploymentSmokeCommand
             ErrorMessage = run.ErrorMessage,
             Steps = run.Steps,
             Events = run.Events,
-            Samples = run.Samples
+            Samples = run.Samples,
+            SpectrumEnvelopes = run.SpectrumEnvelopes,
+            SpectrumEnvelopeResults = run.SpectrumEnvelopeResults
         };
         await store.SaveAsync(record, token).ConfigureAwait(false);
         if (record.Result == RunResult.Passed)

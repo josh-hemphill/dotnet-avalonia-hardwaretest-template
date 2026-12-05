@@ -1,5 +1,6 @@
 #import "lib/sample-chart.typ": plotted-series, line-chart, evaluated-results, instrument-results
 #import "lib/plot/stored-capture.typ": stored-plot
+#import "lib/spectrum-acceptance.typ": spectrum-acceptance
 
 = Test Report
 #v(0.5em)
@@ -62,6 +63,7 @@
 
 #evaluated-results(json("run.json"))
 #instrument-results(json("run.json"))
+#spectrum-acceptance(json("run.json"))
 
 #if sys.inputs.includePlots == "true" [
   #let run = json("run.json")

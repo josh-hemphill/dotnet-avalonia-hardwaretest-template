@@ -10,5 +10,40 @@
   "reportKinds": ["status", "certification", "job-order"],
   "reportTemplates": { "job-order": "reports/job-order.typ" },
   "defaultReportKind": "status",
+  "spectrumEnvelopes": [
+    {
+      "id": "fixture-dbv",
+      "revision": 1,
+      "metricKey": "SpectrumAnalyzerFetchSpectrum",
+      "unit": "dBV",
+      "editedBy": "Advanced Procedure example",
+      "editedAt": "2026-12-05T09:15:00Z",
+      "changeReason": "Initial simulated fixture envelope",
+      "knots": [
+        { "hz": 9500, "golden": -54.989735, "lower": -57.489735, "upper": -52.489735 },
+        { "hz": 9750, "golden": -51.979539, "lower": -54.479539, "upper": -49.479539 },
+        { "hz": 9900, "golden": -48.000868, "lower": -50.500868, "upper": -45.500868 },
+        { "hz": 9950, "golden": -44.993172, "lower": -47.493172, "upper": -42.493172 },
+        { "hz": 9980, "golden": -41.031907, "lower": -43.531907, "upper": -38.531907 },
+        { "hz": 9990, "golden": -38.085167, "lower": -40.585167, "upper": -35.585167 },
+        { "hz": 9995, "golden": -35.311990, "lower": -37.811990, "upper": -32.811990 },
+        { "hz": 9998, "golden": -32.515450, "lower": -35.015450, "upper": -30.015450 },
+        { "hz": 10000, "golden": -31.010300, "lower": -33.510300, "upper": -28.510300 },
+        { "hz": 10002, "golden": -32.515450, "lower": -35.015450, "upper": -30.015450 },
+        { "hz": 10005, "golden": -35.311990, "lower": -37.811990, "upper": -32.811990 },
+        { "hz": 10010, "golden": -38.085167, "lower": -40.585167, "upper": -35.585167 },
+        { "hz": 10020, "golden": -41.031907, "lower": -43.531907, "upper": -38.531907 },
+        { "hz": 10050, "golden": -44.993172, "lower": -47.493172, "upper": -42.493172 },
+        { "hz": 10100, "golden": -48.000868, "lower": -50.500868, "upper": -45.500868 },
+        { "hz": 10250, "golden": -51.979539, "lower": -54.479539, "upper": -49.479539 },
+        { "hz": 10500, "golden": -54.989735, "lower": -57.489735, "upper": -52.489735 }
+      ],
+      "bands": [
+        { "name": "Lower flank", "startHz": 9500, "endHz": 9990, "maximumDeviationDb": 2, "maximumGapHz": 2 },
+        { "name": "Carrier", "startHz": 9990, "endHz": 10010, "maximumDeviationDb": 1, "maximumGapHz": 2 },
+        { "name": "Upper flank", "startHz": 10010, "endHz": 10500, "maximumDeviationDb": 2, "maximumGapHz": 2 }
+      ]
+    }
+  ],
   "selectionIncludesCleanup": true
 }

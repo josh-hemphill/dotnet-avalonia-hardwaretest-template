@@ -16,7 +16,7 @@ namespace HardwareTest.E2E.Tests;
 public sealed class AdvancedDemoSessionReportTests
 {
     [AvaloniaFact]
-    public async Task Operator_job_order_reaches_the_advanced_worker_saved_run_and_custom_pdf()
+    public async Task Advanced_worker_presents_operator_handoffs_and_saves_session_and_spectrum_reports()
     {
         var demo = Environment.GetEnvironmentVariable("HT_ADVANCED_DEMO_REVIEW_DIRECTORY");
         Assert.SkipWhen(string.IsNullOrWhiteSpace(demo), "Stage the Advanced Procedure and set HT_ADVANCED_DEMO_REVIEW_DIRECTORY.");
@@ -52,11 +52,27 @@ public sealed class AdvancedDemoSessionReportTests
         jobOrder.Text = order;
         await run.SessionPanel.ConfirmSessionCommand.ExecuteAsync();
         Assert.False(run.SessionPanel.SessionBlocked);
+        var diagramShown = false;
+        var liveReadoutUpdated = false;
+        string? firstReadout = null;
         var execute = run.Run.RunCommand.ExecuteAsync();
         await E2EHarness.WaitUntilAsync(() =>
         {
             if (run.Interaction.IsAwaitingOperator)
             {
+                if (run.CurrentStepName == "Install self-test loopback")
+                {
+                    diagramShown = run.Interaction.Diagram is not null && run.Interaction.ContinueOnly
+                        && run.Interaction.SeverityLabel == "Safety instruction";
+                }
+                if (run.CurrentStepName == "Connect the DUT" && !liveReadoutUpdated)
+                {
+                    var readout = run.Interaction.ReadoutText;
+                    if (readout is null || readout.Contains("unavailable", StringComparison.OrdinalIgnoreCase)) return false;
+                    firstReadout ??= readout;
+                    if (firstReadout == readout) return false;
+                    liveReadoutUpdated = true;
+                }
                 foreach (var field in run.Interaction.InteractionFields.Where(field => field.IsChoice))
                     field.SelectedChoice ??= field.Choices[0];
                 run.ContinueOperatorAttention();
@@ -64,6 +80,9 @@ public sealed class AdvancedDemoSessionReportTests
             return execute.IsCompleted;
         }, TimeSpan.FromMinutes(2), "The Advanced Procedure did not complete.");
         await execute;
+        Assert.True(diagramShown);
+        Assert.True(liveReadoutUpdated);
+        Assert.False(run.Interaction.IsAwaitingOperator);
 
         var store = app.Services.GetRequiredService<IRunStore>();
         Assert.NotNull(run.LastRunId);
@@ -72,9 +91,37 @@ public sealed class AdvancedDemoSessionReportTests
         Assert.Equal(RunResult.Passed, saved.Result);
         Assert.Equal(order, saved.SessionFields["jobOrderNumber"].GetString());
         Assert.Contains(saved.Events, entry => entry.Name == "session.job-order" && entry.Label == order);
+        var envelope = Assert.Single(saved.SpectrumEnvelopeResults);
+        Assert.Equal("Pass", envelope.Verdict);
+        Assert.Equal(3, envelope.Bands.Count);
+        var revision = Assert.Single(saved.SpectrumEnvelopes);
+        Assert.Equal("fixture-dbv", revision.Envelope.Id);
+        Assert.Equal(64, revision.ContentSha256.Length);
         var runDirectory = store.GetRunDirectory(saved.RunId);
+        var stationData = Path.GetDirectoryName(Path.GetDirectoryName(runDirectory))!;
+        _ = Assert.Single(Directory.GetFiles(Path.Combine(stationData, "spectrum-envelopes"), "*.json", SearchOption.AllDirectories));
+        var spectrum = saved.Samples.Where(sample => sample.IsCapture && sample.CaptureId == envelope.CaptureId
+            && sample.StepRunId == envelope.StepRunId).ToArray();
+        Assert.Equal(1_001, spectrum.Length);
+        Assert.All(spectrum, point => Assert.True(point.LimitLow < point.LimitHigh));
         using var json = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(runDirectory, "run.json")));
         Assert.Equal(order, json.RootElement.GetProperty("sessionFields").GetProperty("jobOrderNumber").GetString());
+        Assert.Equal("Pass", json.RootElement.GetProperty("spectrumEnvelopeResults")[0].GetProperty("verdict").GetString());
+        var status = Assert.Single(saved.Reports, report => report.Kind == "status");
+        using var statusPdf = PdfDocument.Open(await File.ReadAllBytesAsync(status.PdfPath));
+        Assert.Contains("Spectrum acceptance", PdfTextExtractor.ExtractText(statusPdf), StringComparison.Ordinal);
+
+        main.NavigateToPageId("Results");
+        await main.Results.OpenRunByIdAsync(saved.RunId);
+        var spectrumTile = Assert.Single(main.Results.WaveformTiles, tile => tile.MetricKey == envelope.MetricKey && tile.Unit == envelope.Unit);
+        main.Results.SelectedWaveform = spectrumTile;
+        Assert.Equal(spectrum.Length * 3, spectrumTile.YsLength);
+        var plottedLimits = Assert.IsType<Widgets.MeasurementPlot.PlotPointLimits>(spectrumTile.PointLimits);
+        Assert.Equal(spectrumTile.YsLength, plottedLimits.Lower.Length);
+        Assert.Equal(spectrumTile.YsLength, plottedLimits.Upper.Length);
+        Assert.Equal(spectrum[1].LimitLow, plottedLimits.Lower[3]);
+        Assert.Equal(spectrum[^1].LimitHigh, plottedLimits.Upper[^1]);
+        Assert.True(main.Results.WaveformOverlay.HasLimits);
 
         var artifact = Assert.Single(saved.Reports, report => report.Kind == "job-order");
         Assert.Equal("program", saved.ReportTemplates["job-order"].Source);

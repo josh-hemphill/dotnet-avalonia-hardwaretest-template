@@ -45,6 +45,12 @@ public partial class RunTestViewModel
 
     public void IngestProgress(OpenTapProgress progress)
     {
+        if (progress.IsInteractionUpdate)
+        {
+            IngestReadout(progress.InteractionRequest);
+            return;
+        }
+
         lock (_progressSync)
         {
             _pendingPercent = progress.OverallPercent;
@@ -117,6 +123,25 @@ public partial class RunTestViewModel
             }
         }
 
+        ScheduleUiFlush();
+    }
+
+    private void IngestReadout(OperatorInteractionRequest? update)
+    {
+        lock (_progressSync)
+        {
+            if (update is null || _runSession.PendingInteraction?.Id != update.Id)
+                return;
+            if (_pendingInteractionRequest is { } pending && pending.Id == update.Id
+                && pending.ReadoutSequence >= update.ReadoutSequence)
+            {
+                return;
+            }
+
+            _pendingAwaitingOperator = true;
+            _pendingInteractionRequest = update;
+            _pendingForceFlush = true;
+        }
         ScheduleUiFlush();
     }
 
@@ -284,9 +309,10 @@ public partial class RunTestViewModel
             Status = _runControl.IsPaused ? $"Paused — {frame.Status}" : frame.Awaiting ? $"Awaiting — {frame.Status}" : frame.Status;
         }
 
-        if (frame.Awaiting)
+        var pending = _runSession.PendingInteraction;
+        if (frame.Awaiting && (frame.InteractionRequest is null || frame.InteractionRequest.Id == pending?.Id))
         {
-            Interaction.Apply(frame.InteractionRequest ?? _runSession.PendingInteraction, frame.Prompt);
+            Interaction.Apply(pending ?? frame.InteractionRequest, frame.Prompt);
             Interaction.IsAwaitingOperator = true;
         }
 
@@ -304,7 +330,7 @@ public partial class RunTestViewModel
                 CurrentStepPath = frame.StepPath;
         }
 
-        if (frame.Awaiting)
+        if (frame.Awaiting && frame.Prompt is not null)
         {
             // Keep the operator's stage selection until they choose Show this step.
             ScheduleScrollToCurrentStep(changeScope: false);

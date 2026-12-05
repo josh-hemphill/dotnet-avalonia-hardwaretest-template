@@ -14,7 +14,8 @@ internal static class OpenTapPluginSearch
     public static void SearchSerialized(
         IEnumerable<string>? extraDirectories = null,
         IVisaBroker? visaBroker = null,
-        bool enablePhysicalExecution = false)
+        bool enablePhysicalExecution = false,
+        NativeGpibTransport? nativeGpib = null)
     {
         lock (SearchGate)
         {
@@ -35,7 +36,7 @@ internal static class OpenTapPluginSearch
             }
 
             PluginManager.Search();
-            if (enablePhysicalExecution && visaBroker is not null && !InstrumentComponentsScpiIo.TryRegisterProvider(visaBroker))
+            if (enablePhysicalExecution && visaBroker is not null && !InstrumentComponentsScpiIo.TryRegisterTransport(visaBroker, nativeGpib))
             {
                 throw new InvalidOperationException("Instrument Components broker provider could not be bound. Repair the selected execution library before running the plan.");
             }

@@ -4,6 +4,8 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Globalization;
 using System.Linq;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using HardwareTest.OpenTap.Plugins.Basic;
 using ReactiveUI;
 using ReactiveUI.SourceGenerators;
@@ -11,11 +13,21 @@ using ReactiveUI.SourceGenerators;
 namespace HardwareTest.Features.RunTest;
 
 /// Mid-run operator interaction card: prompt, typed fields and response validation.
-public partial class InteractionHostViewModel : ReactiveObject
+public partial class InteractionHostViewModel(Func<string?>? planPath = null) : ReactiveObject
 {
     public ObservableCollection<InteractionFieldViewModel> InteractionFields { get; } = [];
 
     private string? _requestId;
+    private long _readoutSequence = -1;
+    private static readonly IBrush NormalBrush = new SolidColorBrush(Color.Parse("#FB8C00"));
+    private static readonly IBrush SafetyBrush = new SolidColorBrush(Color.Parse("#C62828"));
+
+    [Reactive] private bool _continueOnly;
+    [Reactive] private IBrush _promptBorder = NormalBrush;
+    [Reactive] private string? _severityLabel;
+    [Reactive] private Bitmap? _diagram;
+    [Reactive] private string? _diagramDescription;
+    [Reactive] private string? _readoutText;
     private InteractionFieldViewModel? _invalidChoice;
 
     internal Guid? ProducerStepId { get; private set; }
@@ -36,10 +48,28 @@ public partial class InteractionHostViewModel : ReactiveObject
     {
         if (request is not null && request.Id == _requestId)
         {
+            ApplyReadout(request);
             return;
         }
 
         _requestId = request?.Id;
+        _readoutSequence = -1;
+        ReadoutText = null;
+        if (request is not null) ApplyReadout(request);
+        ContinueOnly = request?.ContinueOnly == true;
+        PromptBorder = request?.Severity == OperatorPromptSeverity.Safety ? SafetyBrush : NormalBrush;
+        SeverityLabel = request?.Severity switch
+        {
+            OperatorPromptSeverity.Safety => "Safety instruction",
+            OperatorPromptSeverity.Caution => "Caution",
+            _ => null,
+        };
+        var previousDiagram = Diagram;
+        Diagram = PromptDiagramFile.Load(planPath?.Invoke(), request?.Diagram?.Path);
+        previousDiagram?.Dispose();
+        DiagramDescription = request?.Diagram is { } diagram
+            ? Diagram is null ? $"Diagram unavailable. {diagram.Description}" : diagram.Description
+            : null;
         ProducerStepId = request?.ProducerStepId;
         ProducerStepName = request?.ProducerStepName;
         InteractionValidationError = null;
@@ -64,12 +94,30 @@ public partial class InteractionHostViewModel : ReactiveObject
     public void Clear()
     {
         _requestId = null;
+        _readoutSequence = -1;
+        ReadoutText = null;
+        ContinueOnly = false;
+        SeverityLabel = null;
+        PromptBorder = NormalBrush;
+        var previousDiagram = Diagram;
+        Diagram = null;
+        previousDiagram?.Dispose();
+        DiagramDescription = null;
         ProducerStepId = null;
         ProducerStepName = null;
         ClearFields();
         HasInteractionFields = false;
         InteractionTitle = "Operator attention";
         InteractionValidationError = null;
+    }
+
+    private void ApplyReadout(OperatorInteractionRequest request)
+    {
+        if (request.ReadoutSequence <= _readoutSequence || request.Readout is not { } readout) return;
+        _readoutSequence = request.ReadoutSequence;
+        ReadoutText = readout.Value is { } value
+            ? $"{readout.Label} · {value.ToString("G6", CultureInfo.CurrentCulture)} {readout.Unit}".TrimEnd()
+            : $"{readout.Label} · unavailable";
     }
 
     /// Validates fields and returns the values to send back to the host.

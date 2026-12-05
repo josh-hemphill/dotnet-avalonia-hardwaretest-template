@@ -99,6 +99,8 @@
                   </OpenTap.Mixins>
                   <Message>Simulated supplies are off. Leave the DUT disconnected, install the station loopback on J9 and check the J1 power and data harnesses. Continue when the fixture is in self-test mode.</Message>
                   <EnableSupplyAfterConfirmation>false</EnableSupplyAfterConfirmation>
+                  <ShowFixtureDiagram>true</ShowFixtureDiagram>
+                  <ShowSimulatedAlignment>false</ShowSimulatedAlignment>
                   <Name Metadata="Step Name">Install self-test loopback</Name>
                   <ChildTestSteps />
                   <HardwareTest.Presentation.ChannelKey>install-self-test-loopback</HardwareTest.Presentation.ChannelKey>
@@ -181,6 +183,8 @@
                   </OpenTap.Mixins>
                   <Message>Simulated supplies are off. Remove the J9 self-test loopback. Connect the DUT power, data, and serial leads at J1–J3. Continue when the DUT is seated.</Message>
                   <EnableSupplyAfterConfirmation>true</EnableSupplyAfterConfirmation>
+                  <ShowFixtureDiagram>true</ShowFixtureDiagram>
+                  <ShowSimulatedAlignment>true</ShowSimulatedAlignment>
                   <Name Metadata="Step Name">Connect the DUT</Name>
                   <ChildTestSteps />
                   <HardwareTest.Presentation.ChannelKey>connect-the-dut</HardwareTest.Presentation.ChannelKey>

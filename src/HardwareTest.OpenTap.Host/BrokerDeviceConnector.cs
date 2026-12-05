@@ -1,5 +1,4 @@
 using HardwareTest.Core.Hardware;
-using HardwareTest.OpenTap.Plugins.Instruments;
 using InstrumentComponents.Drivers;
 using InstrumentComponents.Scpi;
 
@@ -14,9 +13,6 @@ internal sealed class BrokerDeviceConnector(IVisaBroker broker, TimeSpan timeout
     internal static CancellationToken RunCancellation { get => Cancellation.Value; set => Cancellation.Value = value; }
     private int TimeoutMilliseconds => Math.Clamp((int)timeout.TotalMilliseconds,
         IviVisaSessionFactory.MinIoTimeoutMilliseconds, IviVisaSessionFactory.MaxIoTimeoutMilliseconds);
-
-    internal static void Register(IVisaBroker broker)
-        => RegisteredDevices.Connector = timeout => new BrokerDeviceConnector(broker, timeout);
 
     public IMessageIo Open(DriverOpenContext context)
     {

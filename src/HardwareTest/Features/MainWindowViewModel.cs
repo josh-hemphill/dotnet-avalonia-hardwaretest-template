@@ -222,7 +222,7 @@ public partial class MainWindowViewModel : ReactiveObject
         {
             if (IsSafetyStopping)
                 return StopRunCopy.CancelShutdownTip;
-            if (IsAwaitingOperator)
+            if (IsAwaitingOperator && _openTap.PendingInteraction?.ContinueOnly != true)
                 return StopRunCopy.CancelPromptTip;
             return StopRunCopy.CooperativeTip;
         }

@@ -16,7 +16,9 @@ dotnet run --project examples/AdvancedProcedure/Runner -c Release -- demo operat
 
 After the run, open the **Job Order Report** from **Results**. The PDF and `run.json` retain `00042` exactly. The procedure also records a `session.job-order` event from the value it receives in Worker. [Configure session fields and report templates](../../docs/session-fields-and-reports.md)
 
-The workspace and station evidence are kept under `artifacts/advanced-procedure-demo/<rid>/`. Save changes in Authoring and reopen the Operator demo to run the saved revision. The launcher reuses the workspace across runs. For an older demo workspace, use a fresh checkout to see the new sample, or merge the `sessionFields`, `reportKinds`, and `reportTemplates` changes into the saved sidecar. Copy `Program/reports/job-order.typ` into `workspace/plans/reports/` and add it to `programAssets` in that workspace’s `authoring.json`.
+The workspace and station evidence are kept under `artifacts/advanced-procedure-demo/<rid>/`. Save changes in Authoring and reopen the Operator demo to run the saved revision. The launcher reuses the workspace across runs. Start with a fresh workspace to see the updated sample or merge the program sidecar, the two fixture handoff steps and their assets into your saved workspace.
+
+**Install self-test loopback** displays the fixture diagram and a safety instruction. At **Connect the DUT**, watch the simulated voltage change before continuing. When the run completes, open the dBV spectrum in Results to see the envelope and view the three-band summary in the status PDF. [Configuration and authoring guide](../../docs/station-transport-and-acceptance.md)
 
 ## Deploy from a pinned release
 
