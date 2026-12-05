@@ -1789,7 +1789,9 @@ public sealed class FakeRunStore : IRunStore, IDisposable
 
     public void Seed(TestRunRecord run) => _runs[run.RunId] = run;
 
-    public Task SaveAsync(TestRunRecord run, CancellationToken cancellationToken = default)
+    public Func<Task>? BeforeTerminalSave { get; set; }
+
+    public async Task SaveAsync(TestRunRecord run, CancellationToken cancellationToken = default)
     {
         if (run.IsSchemaReadOnly)
         {
@@ -1804,8 +1806,8 @@ public sealed class FakeRunStore : IRunStore, IDisposable
         HardwareTest.Core.Serialization.DocumentSchemaGate.RequireWritable(
             HardwareTest.Core.Serialization.SchemaDocumentTypes.TestRunRecord, run.SchemaVersion,
             HardwareTest.Core.Serialization.SchemaVersions.TestRunRecord);
+        if (run.Result != RunResult.Unknown && BeforeTerminalSave is not null) await BeforeTerminalSave();
         _runs[run.RunId] = run;
-        return Task.CompletedTask;
     }
 
     public Task<TestRunRecord?> LoadAsync(string runId, CancellationToken cancellationToken = default)

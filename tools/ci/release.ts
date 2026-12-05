@@ -251,6 +251,31 @@ export async function packNativePayload(root: string, payload: string, rid: Rele
   return noticeFiles;
 }
 
+async function commitReleaseDirectory(staged: string, output: string): Promise<void> {
+  // A same-volume rename publishes all files. A non-empty destination stays intact.
+  try {
+    await fs.rename(staged, output);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOTEMPTY" || code === "EEXIST") {
+      throw new Error(`Choose an empty release output directory: ${output}`, { cause: error });
+    }
+    throw error;
+  }
+}
+
+export async function publishNativeDirectory(output: string, prepare: (stage: string) => Promise<void>): Promise<void> {
+  const parent = dirname(output);
+  await fs.mkdir(parent, { recursive: true });
+  const stage = await fs.mkdtemp(join(parent, ".hardwaretest-native-"));
+  try {
+    await prepare(stage);
+    await commitReleaseDirectory(stage, output);
+  } finally {
+    await fs.rm(stage, { recursive: true, force: true });
+  }
+}
+
 async function bundle(rid: ReleaseRid, directory: string, requestedTag?: string): Promise<void> {
   if (!releaseRids.includes(rid) || !isNativeRid(rid)) throw new Error(`Unsupported native release RID: ${rid}`);
   const root = repoRoot();
@@ -271,23 +296,24 @@ async function bundle(rid: ReleaseRid, directory: string, requestedTag?: string)
     });
     const noticeFiles = await packNativePayload(root, payload, rid, build, archive);
     await verifyExtracted(root, scratch, rid, archive, build, noticeFiles);
-    await fs.mkdir(directory, { recursive: true });
-    await fs.copyFile(archive, join(directory, file));
-    let sdk: SdkAsset | undefined;
-    if (rid === "linux-x64") {
-      await run(["dotnet", "pack", "src/HardwareTest.Deployment", "-c", "Release",
-        `-p:PackageVersion=${tag.slice(1)}`, "-o", scratch], { cwd: root });
-      const sdkName = sdkFileName(tag);
-      const packet = join(scratch, sdkName);
-      await validateSdk(packet, tag);
-      sdk = { file: sdkName, sha256: await hashFile(packet) };
-      await fs.copyFile(packet, join(directory, sdkName));
-    }
-    await writeJson(join(directory, "native-manifest.json"), {
-      ...build,
-      asset: { rid, file, sha256: await hashFile(archive) },
-      sdk,
-    } satisfies NativeManifest);
+    await publishNativeDirectory(directory, async (stage) => {
+      await fs.copyFile(archive, join(stage, file));
+      let sdk: SdkAsset | undefined;
+      if (rid === "linux-x64") {
+        await run(["dotnet", "pack", "src/HardwareTest.Deployment", "-c", "Release",
+          `-p:PackageVersion=${tag.slice(1)}`, "-o", scratch], { cwd: root });
+        const sdkName = sdkFileName(tag);
+        const packet = join(scratch, sdkName);
+        await validateSdk(packet, tag);
+        sdk = { file: sdkName, sha256: await hashFile(packet) };
+        await fs.copyFile(packet, join(stage, sdkName));
+      }
+      await writeJson(join(stage, "native-manifest.json"), {
+        ...build,
+        asset: { rid, file, sha256: await hashFile(archive) },
+        sdk,
+      } satisfies NativeManifest);
+    });
   } finally {
     await fs.rm(scratch, { recursive: true, force: true });
   }
@@ -353,15 +379,7 @@ async function collect(directory: string, output: string, tag: string): Promise<
     const files = [...release.assets.map(({ file }) => file), sdk, basename(starter), "release.json"];
     const checksums = await Promise.all(files.map(async (file) => `${await hashFile(join(staged, file))}  ${file}`));
     await fs.writeFile(join(staged, "SHA256SUMS.txt"), checksums.join("\n") + "\n");
-    // A same-volume rename publishes the complete release. A non-empty destination stays intact.
-    try {
-      await fs.rename(staged, output);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOTEMPTY" || (error as NodeJS.ErrnoException).code === "EEXIST") {
-        throw new Error(`Choose an empty release output directory: ${output}`, { cause: error });
-      }
-      throw error;
-    }
+    await commitReleaseDirectory(staged, output);
   } finally {
     await fs.rm(scratch, { recursive: true, force: true });
   }

@@ -371,6 +371,23 @@ public sealed class OpenTapWorkerKillTests
         Assert.True(summary.Result is RunResult.Passed or RunResult.Failed);
     }
 
+    [Fact]
+    public async Task Cancellation_before_context_execution_keeps_identity_and_executes_no_steps()
+    {
+        using var temp = new TempDataDirectory();
+        var session = new OpenTapSession(new AppSettings { DataDirectory = temp.Path, UseMockVisa = true, CrashEnabled = false });
+        await session.LoadSampleProgramAsync();
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+
+        var result = await session.RunAsync(cancellationToken: cancellation.Token, runId: "abort-before-context");
+
+        Assert.Equal("abort-before-context", result.RunId);
+        Assert.Equal(RunResult.Cancelled, result.Result);
+        Assert.Empty(result.Samples);
+        Assert.Empty(result.Steps);
+    }
+
     private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout)
     {
         var start = DateTime.UtcNow;

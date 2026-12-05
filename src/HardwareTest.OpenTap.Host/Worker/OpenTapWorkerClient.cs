@@ -504,6 +504,11 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
                 ClearPreadmissionPause();
                 return CancelledSummary(runId, planName, startedAt, "OpenTAP worker startup was cancelled.");
             }
+            catch
+            {
+                ClearPreadmissionPause();
+                throw;
+            }
             finally
             {
                 lock (_killLock) _runStartup = null;

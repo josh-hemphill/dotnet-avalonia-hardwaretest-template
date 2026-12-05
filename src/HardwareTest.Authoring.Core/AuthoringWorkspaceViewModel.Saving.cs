@@ -204,10 +204,29 @@ public sealed partial class AuthoringWorkspaceViewModel
                 using var publication = store.AcquirePublicationLease();
                 if (store.CatalogVersions() != _catalogPublicationVersions)
                     throw new AuthoringWorkspaceException("The saved workspace catalog changed since it was opened. Reopen the workspace to reconcile the catalog. Your edits remain open.");
-                AuthoringWorkspaceLoader.SaveManifest(Workspace.Root, Workspace.Manifest, WorkspaceManifestReplacement);
-                // If the source write fails, this window still owns the manifest it just published.
-                _catalogPublicationVersions.Manifest = store.CatalogVersions().Manifest;
-                store.SaveWorkspace(Workspace.Manifest);
+                var manifestPath = Path.Combine(Workspace.Root, AuthoringWorkspaceLoader.ManifestFileName);
+                var sourcePath = store.GetWorkspacePath();
+                var manifestBefore = File.ReadAllBytes(manifestPath);
+                var sourceBefore = File.Exists(sourcePath) ? File.ReadAllBytes(sourcePath) : null;
+                try
+                {
+                    AuthoringWorkspaceLoader.SaveManifest(Workspace.Root, Workspace.Manifest, WorkspaceManifestReplacement);
+                    store.SaveWorkspace(Workspace.Manifest);
+                }
+                catch (Exception publicationError)
+                {
+                    try
+                    {
+                        var (Manifest, Source) = store.CatalogVersions();
+                        if (Source != _catalogPublicationVersions.Source) AuthoringAtomicWriter.Restore(sourcePath, sourceBefore);
+                        if (Manifest != _catalogPublicationVersions.Manifest) AuthoringAtomicWriter.Restore(manifestPath, manifestBefore);
+                    }
+                    catch (Exception rollbackError)
+                    {
+                        throw new AuthoringWorkspaceException($"Catalog rollback failed after publication failed. Preserve the catalog backups. {rollbackError.Message}", publicationError);
+                    }
+                    throw;
+                }
                 _catalogPublicationVersions = store.CatalogVersions();
                 _workspaceHistory.RebaseCurrent(beforeManifestSave, CaptureWorkspace());
                 _savedManifestIdentity = ManifestIdentity();

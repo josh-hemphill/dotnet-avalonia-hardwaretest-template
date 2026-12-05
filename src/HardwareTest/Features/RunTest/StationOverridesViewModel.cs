@@ -147,7 +147,8 @@ public partial class StationOverridesViewModel : ReactiveObject
         foreach (var ov in overrides)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            _ = await _station.TrySetParameterAsync(ov.MemberKey, ov.Value ?? string.Empty, cancellationToken).ConfigureAwait(false);
+            if (!await _station.TrySetParameterAsync(ov.MemberKey, ov.Value ?? string.Empty, cancellationToken).ConfigureAwait(false))
+                throw new InvalidOperationException($"Saved parameter override '{ov.MemberKey}' could not be applied. Correct or remove it in station settings, then reload the program.");
         }
     }
 

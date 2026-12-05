@@ -58,6 +58,7 @@ public sealed class DanglingRunReconciler(IRunStore runStore, IClock? clock = nu
             }
 
             run.Result = RunResult.Cancelled;
+            run.IsInProgress = false;
             run.CompletedAt = _clock.UtcNow;
             var reason = ProcessInterruptedReason;
             if (!string.IsNullOrWhiteSpace(correlatedCrashDossierId))

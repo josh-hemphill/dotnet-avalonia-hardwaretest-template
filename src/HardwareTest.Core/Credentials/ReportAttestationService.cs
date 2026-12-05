@@ -134,8 +134,17 @@ public sealed class ReportAttestationService : IReportAttestationService
 
     public static bool HasIntactIssuedFiles(TestRunRecord run, RunReportArtifact artifact)
     {
-        if (artifact.RevisionId is null) return true;
         var stamp = FindForArtifact(run, artifact);
+        if (artifact.RevisionId is null)
+        {
+            if (!string.IsNullOrWhiteSpace(stamp?.PdfSha256))
+                return File.Exists(artifact.PdfPath) && string.Equals(HashFile(artifact.PdfPath), stamp.PdfSha256, StringComparison.OrdinalIgnoreCase);
+
+            // A changed legacy PDF may no longer match a stamp by hash. A known digest
+            // for this issued kind must have a matching artifact before it can be exported.
+            return !run.Attestations.Any(item => item.RevisionId is null && !string.IsNullOrWhiteSpace(item.PdfSha256)
+                && string.Equals(item.ReportKind, artifact.Kind, StringComparison.OrdinalIgnoreCase));
+        }
         return stamp is not null && File.Exists(artifact.PdfPath)
             && string.Equals(HashFile(artifact.PdfPath), stamp.PdfSha256, StringComparison.OrdinalIgnoreCase)
             && !string.IsNullOrWhiteSpace(artifact.RunSnapshotPath) && File.Exists(artifact.RunSnapshotPath)

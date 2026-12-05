@@ -450,8 +450,10 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         }
 
         RaiseOperatorState();
+        var startedAt = _clock.UtcNow;
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var deviceIssues = OpenTapStepTree.Flatten(plan).OfType<Plugins.Instruments.DeviceOperationStep>()
                 .Where(step => step.Enabled).Select(step => (Step: step.Name, Issue: step.ValidationIssue() ??
                     step.ConfiguredTransportIssue(step.Instrument is null ? null : _catalog.NativeGpib?.Capabilities(step.Instrument.VisaAddress)))).Where(item => item.Issue is not null).ToArray();
@@ -509,6 +511,20 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             _lastSamples = [.. summary.Samples];
             _lastEvents = [.. summary.Events];
             return summary;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            _lastSamples = [];
+            _lastEvents = [];
+            return new OpenTapRunSummary
+            {
+                RunId = runId ?? string.Empty,
+                PlanName = LoadedPlanName ?? plan.Name,
+                StartedAt = startedAt,
+                CompletedAt = _clock.UtcNow,
+                Result = RunResult.Cancelled,
+                Verdict = "Aborted",
+            };
         }
         finally
         {

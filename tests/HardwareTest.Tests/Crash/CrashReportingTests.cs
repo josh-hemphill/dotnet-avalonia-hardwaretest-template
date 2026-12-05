@@ -325,6 +325,7 @@ public sealed class DanglingRunReconcilerTests
         await store.SaveAsync(new TestRunRecord
         {
             RunId = "dangling-1",
+            IsInProgress = true,
             PlanName = "Plan",
             StartedAt = DateTimeOffset.UtcNow.AddMinutes(-5),
             Result = RunResult.Unknown,
@@ -337,6 +338,8 @@ public sealed class DanglingRunReconcilerTests
         var loaded = await store.LoadAsync("dangling-1");
         Assert.NotNull(loaded);
         Assert.Equal(RunResult.Cancelled, loaded.Result);
+        Assert.False(loaded.IsInProgress);
+        HardwareTest.Core.Credentials.ReportAttestationService.RequireCompletedAttempt(loaded);
         Assert.Equal(clock.UtcNow, loaded.CompletedAt);
         Assert.Contains(DanglingRunReconciler.ProcessInterruptedReason, loaded.ErrorMessage, StringComparison.Ordinal);
         Assert.Contains("abc12345", loaded.ErrorMessage, StringComparison.Ordinal);

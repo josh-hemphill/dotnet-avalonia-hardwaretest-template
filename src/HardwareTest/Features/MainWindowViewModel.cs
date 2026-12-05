@@ -79,6 +79,10 @@ public partial class MainWindowViewModel : ReactiveObject
 
         settingsStore.AppSettingsSaved += (_, _) => UiDispatch.Post(ApplyNavigationPolicy);
 
+        RunTest.Run.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(RunExecutionViewModel.AllowsTransportPause)) RaiseTransportProps();
+        };
         PauseResumeCommand = ReactiveCommand.Create(PauseResume);
         PauseCommand = ReactiveCommand.Create(Pause);
         ResumeCommand = ReactiveCommand.Create(Resume);
@@ -122,6 +126,7 @@ public partial class MainWindowViewModel : ReactiveObject
         openTap.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName is nameof(IOpenTapRunSession.IsAwaitingOperator)
+                or nameof(IOpenTapRunSession.IsExecuting)
                 or nameof(IOpenTapRunSession.OperatorPromptMessage)
                 or nameof(IOpenTapRunSession.PendingInteraction))
             {
@@ -155,7 +160,8 @@ public partial class MainWindowViewModel : ReactiveObject
     public bool IsAwaitingOperator => _openTap.IsAwaitingOperator;
 
     /// Footer Pause/Continue stays available during a prompt; both stay off while Stop is in progress.
-    public bool CanPauseResume => !IsSafetyStopping && (IsAwaitingOperator || IsRunning);
+    public bool CanPauseResume => !IsSafetyStopping && (IsAwaitingOperator
+        || (IsRunning && (RunTest.Run.AllowsTransportPause || _openTap.IsExecuting)));
 
     /// Footer Stop matches the Run header: abort a run or cancel an in-panel prompt.
     public bool CanSafetyStop => IsRunning || IsAwaitingOperator;
@@ -526,12 +532,14 @@ public partial class MainWindowViewModel : ReactiveObject
 
     private void Pause()
     {
+        if (!CanPauseResume || IsAwaitingOperator) return;
         RunControl.Pause();
         _openTap.Pause();
     }
 
     private void Resume()
     {
+        if (!CanPauseResume || IsAwaitingOperator) return;
         RunControl.Resume();
         _openTap.ResumeTransport();
     }

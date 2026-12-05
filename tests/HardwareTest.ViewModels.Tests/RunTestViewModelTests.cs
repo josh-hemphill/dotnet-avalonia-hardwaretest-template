@@ -122,6 +122,65 @@ public sealed class RunTestViewModelTests
     }
 
     [Fact]
+    public async Task A_rejected_saved_parameter_disables_the_program_instead_of_using_defaults()
+    {
+        using var store = new FakeRunStore();
+        var tap = new FakeOpenTapSession();
+        var settings = new AppSettings();
+        var vm = CreateVm(tap, settings: settings, store: store);
+        vm.UiScheduler = action => action();
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm);
+        settings.PlanParameterOverrides.Add(new PlanParameterOverride
+        {
+            PlanId = vm.ProgramSelection.SelectedProgram!.Id,
+            MemberKey = "obsolete.saved.parameter",
+            Value = "1",
+        });
+
+        await vm.Run.RunCommand.ExecuteAsync();
+
+        Assert.False(vm.IsSelectedProgramReady);
+        Assert.Contains("could not be applied", vm.ProgramDetailsText, StringComparison.Ordinal);
+        Assert.Equal(0, tap.RunCount);
+        Assert.Empty(await store.ListAsync());
+    }
+
+    [Fact]
+    public async Task Pause_is_available_during_execution_and_clears_before_terminal_evidence_is_saved()
+    {
+        using var store = new FakeRunStore();
+        var terminalSave = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        store.BeforeTerminalSave = () =>
+        {
+            _ = terminalSave.TrySetResult();
+            return release.Task;
+        };
+        var tap = new FakeOpenTapSession();
+        var vm = CreateVm(tap, store: store);
+        vm.UiScheduler = action => action();
+        var pauseWasAvailable = false;
+        tap.RunResponse = id =>
+        {
+            pauseWasAvailable = vm.Run.AllowsTransportPause;
+            return new OpenTapRunSummary { RunId = id, PlanName = "Plan", Result = RunResult.Passed };
+        };
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm);
+
+        var run = vm.Run.RunCommand.ExecuteAsync();
+        try
+        {
+            await terminalSave.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(pauseWasAvailable);
+            Assert.False(vm.Run.AllowsTransportPause);
+        }
+        finally { _ = release.TrySetResult(); }
+        await run.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
     public async Task Safety_stop_during_saved_parameter_replay_cancels_before_worker_execution()
     {
         using var store = new FakeRunStore();

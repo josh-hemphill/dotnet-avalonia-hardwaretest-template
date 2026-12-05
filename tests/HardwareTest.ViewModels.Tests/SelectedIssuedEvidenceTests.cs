@@ -40,11 +40,27 @@ public sealed class SelectedIssuedEvidenceTests : IDisposable
         }
         else
         {
-            // A previous successful historical print cannot authorize exporting the invalid latest issue.
+            // Historical print authorization does not authorize packaging the invalid latest issue.
             await vm.ExportPackageCommand.ExecuteAsync();
-            Assert.True(vm.ShowAttestationPrompt);
+            Assert.False(vm.ShowAttestationPrompt);
+            Assert.Contains("failed verification", vm.Status, StringComparison.Ordinal);
         }
         Assert.Equal(2, (await store.LoadAsync(run.RunId))!.Reports.Count(r => ReportArtifactRoles.IsIssued(r.Role)));
+    }
+
+    [Fact]
+    public async Task Package_rejects_an_altered_legacy_historical_report_with_a_recorded_digest()
+    {
+        var (store, run, service, older, latest) = await CreateIssuesAsync(unrevisioned: true);
+        await File.AppendAllTextAsync(older.PdfPath, "altered");
+        Assert.True(service.HasValidAttestationForPdf(run, ReportKinds.Certification, latest.PdfPath));
+        var vm = new ResultsViewModel(store, new FakeReportService(), attestation: service);
+        await vm.OpenRunByIdAsync(run.RunId);
+
+        await vm.ExportPackageCommand.ExecuteAsync();
+
+        Assert.False(vm.ShowAttestationPrompt);
+        Assert.Contains("failed verification", vm.Status, StringComparison.Ordinal);
     }
 
     [Theory]

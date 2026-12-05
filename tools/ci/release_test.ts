@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { stagePublishedNotices } from "./release-notices.ts";
-import { archiveName, combineManifests, parseReleaseTag, releaseRids } from "./release.ts";
+import { archiveName, combineManifests, parseReleaseTag, publishNativeDirectory, releaseRids } from "./release.ts";
 
 test("validates release tags and uses native archive formats", () => {
   assert.equal(parseReleaseTag("v0.1.0-preview.1"), "0.1.0");
@@ -37,6 +37,23 @@ test("combines only a complete pair for the exact tag, inventory, and commit", (
     manifests[0],
     { ...manifests[1], commit: "c".repeat(40) },
   ], tag, commit, repository), /metadata disagrees/);
+});
+
+test("native publication discards a verified archive if the SDK step fails", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "hardwaretest-native-test-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const output = join(root, "native");
+  const archive = archiveName("v0.1.0", "linux-x64");
+  const failAfterArchive = (stage: string) => writeFile(join(stage, archive), "new archive")
+    .then(() => { throw new Error("SDK packaging failed"); });
+
+  await assert.rejects(publishNativeDirectory(output, failAfterArchive), /SDK packaging failed/);
+  assert.deepEqual(await readdir(root), []);
+  await mkdir(output);
+  await writeFile(join(output, archive), "previous verified archive");
+  await assert.rejects(publishNativeDirectory(output, failAfterArchive), /SDK packaging failed/);
+  assert.equal(await readFile(join(output, archive), "utf8"), "previous verified archive");
+  assert.deepEqual(await readdir(root), ["native"]);
 });
 
 test("collect publishes a complete release in one step and preserves an existing release", async (t) => {

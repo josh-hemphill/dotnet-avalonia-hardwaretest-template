@@ -21,7 +21,7 @@ using Serilog.Context;
 namespace HardwareTest.Features.RunTest;
 
 /// Run / Run Selected / Cancel pipeline: station binding, execution, attempt ledger, persistence and reports.
-public sealed partial class RunExecutionViewModel
+public sealed partial class RunExecutionViewModel : ReactiveObject
 {
     private readonly IRunBoardHost _host;
     private readonly IOpenTapRunSession _runSession;
@@ -116,6 +116,12 @@ public sealed partial class RunExecutionViewModel
 
     public StepAttemptSummary? FindAttempt(string stepPath)
         => _attemptLedger.TryGetValue(stepPath, out var ledger) ? ledger : null;
+
+    public bool AllowsTransportPause
+    {
+        get;
+        private set => this.RaiseAndSetIfChanged(ref field, value);
+    }
 
     public void ClearAttempts() => _attemptLedger.Clear();
     public void Cancel()
@@ -264,6 +270,7 @@ public sealed partial class RunExecutionViewModel
         _host.BannerMessage = string.Empty;
         _host.IterationText = string.Empty;
         var cts = new CancellationTokenSource();
+        AllowsTransportPause = true;
         _runControl.AttachRun(cts);
 
         try
@@ -290,6 +297,7 @@ public sealed partial class RunExecutionViewModel
         {
             await _host.RunOnUiAsync(() =>
             {
+                EndTransportPause();
                 _runControl.DetachRun();
                 _host.IsRunning = false;
                 _interaction.IsAwaitingOperator = false;
@@ -301,6 +309,12 @@ public sealed partial class RunExecutionViewModel
             }).ConfigureAwait(false);
             cts.Dispose();
         }
+    }
+
+    private void EndTransportPause()
+    {
+        AllowsTransportPause = false;
+        if (!_runSession.IsExecuting) _runSession.ResumeTransport();
     }
 
     private void BlockStart(RunBannerSeverity severity, string message)
@@ -441,6 +455,8 @@ public sealed partial class RunExecutionViewModel
                 CompletedAt = _clock.UtcNow,
             };
         }
+
+        await _host.RunOnUiAsync(EndTransportPause).ConfigureAwait(false);
 
         // This attempt already owns a durable record and its report-template snapshot.
         summary = summary with

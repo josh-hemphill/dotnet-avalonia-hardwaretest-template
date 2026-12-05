@@ -93,7 +93,8 @@ public sealed record AuthoringBuildResult
 }
 internal sealed record BuildInputFile(string Path, string RelativePath, string Target, string Hash, byte[] Bytes, int? UnixMode = null);
 internal sealed record BuildInputTree(string Root, string StageRelativePath, bool Recursive,
-    IReadOnlyList<BuildInputFile> Files, IReadOnlyList<string> Links, bool Materialize = true);
+    IReadOnlyList<BuildInputFile> Files, IReadOnlyList<string> Links, bool Materialize = true,
+    Func<string, bool>? ShellFiles = null, Func<string, bool>? ShellDirectories = null);
 
 /// Owns isolated prepared artifacts until publication or disposal. No live paths or editable buffers are exposed.
 public sealed class AuthoringPreparedBuild : IDisposable

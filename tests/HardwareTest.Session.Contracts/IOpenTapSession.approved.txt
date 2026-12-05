@@ -3,6 +3,7 @@
 method void Abort(bool safetyStop)
 method System.Threading.Tasks.Task ApplyStationAndDutAsync(HardwareTest.OpenTap.Host.StationProfile station, HardwareTest.OpenTap.Host.DutIdentity dut, System.Threading.CancellationToken cancellationToken)
 method System.Collections.Generic.IReadOnlyList<HardwareTest.OpenTap.Host.OpenTapParameterInfo> EnumerateParameters(HardwareTest.OpenTap.Host.OpenTapParameterScope scope, string stepPath, bool includeReadOnly, HardwareTest.OpenTap.Host.OpenTapParameterListing listing)
+method System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<HardwareTest.OpenTap.Host.OpenTapParameterInfo>> EnumerateParametersAsync(HardwareTest.OpenTap.Host.OpenTapParameterScope scope, string stepPath, bool includeReadOnly, HardwareTest.OpenTap.Host.OpenTapParameterListing listing, System.Threading.CancellationToken cancellationToken)
 method System.Collections.Generic.IReadOnlyList<HardwareTest.OpenTap.Host.OpenTapDiscoveredAddress> ListDiscoveredDeviceAddresses()
 method System.Collections.Generic.IReadOnlyList<HardwareTest.OpenTap.Host.OpenTapPackageInfo> ListInstalledPackages()
 method System.Collections.Generic.IReadOnlyList<HardwareTest.OpenTap.Host.OpenTapPluginDirectoryInfo> ListPluginDirectories()
@@ -15,6 +16,7 @@ method System.Threading.Tasks.Task LoadSweepDemoProgramAsync(System.Threading.Ca
 method System.Threading.Tasks.Task LoadTimingDemoProgramAsync(System.Threading.CancellationToken cancellationToken)
 method void Pause()
 method void Resume(HardwareTest.OpenTap.Plugins.Basic.OperatorInteractionResponse response)
+method void ResumeTransport()
 method System.Threading.Tasks.Task<HardwareTest.OpenTap.Host.OpenTapRunSummary> RunAsync(System.IProgress<HardwareTest.OpenTap.Host.OpenTapProgress> progress, System.Threading.CancellationToken cancellationToken, string runId)
 method System.Threading.Tasks.Task<HardwareTest.OpenTap.Host.OpenTapRunSummary> RunSelectionAsync(string stepPath, System.IProgress<HardwareTest.OpenTap.Host.OpenTapProgress> progress, System.Threading.CancellationToken cancellationToken, string runId, bool includeCleanup)
 method bool TryBindSlotResource(string slotName, string resource)
@@ -23,6 +25,7 @@ method bool TryGetStepConditionSummary(string stepPath, out string summary)
 method bool TrySetAcquireSettings(string stepPath, System.Nullable<int> sampleCount, System.Nullable<int> intervalMs)
 method bool TrySetMeanGteThreshold(string stepPath, double threshold)
 method bool TrySetParameter(string memberKey, string value)
+method System.Threading.Tasks.Task<bool> TrySetParameterAsync(string memberKey, string value, System.Threading.CancellationToken cancellationToken)
 method bool TrySetStepEnabled(string stepPath, bool enabled)
 prop System.Collections.Generic.IReadOnlyList<HardwareTest.OpenTap.Host.OpenTapInstrumentSlot> InstrumentSlots { get; }
 prop bool IsAwaitingOperator { get; }

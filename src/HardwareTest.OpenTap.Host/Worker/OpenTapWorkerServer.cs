@@ -34,7 +34,8 @@ public static class OpenTapWorkerServer
         Action<long, string, string> writeError,
         Action<long, string, OpenTapProgress> writeEvent,
         Func<OpenTapSession> requireSession,
-        Func<WorkerSnapshot> requireSnapshot)
+        Func<WorkerSnapshot> requireSnapshot,
+        CancellationToken admittedRunToken)
     {
         var method = envelope.Method;
         switch (method)
@@ -199,10 +200,10 @@ public static class OpenTapWorkerServer
                               ?? new WorkerRunRequest();
                     var progress = new SynchronousProgress<OpenTapProgress>(
                         p => writeEvent(envelope.Id, WorkerProtocol.Progress, p));
-                    // Cooperative cancel is Abort (cancels OpenTapSession._runCts). Do not bind this
-                    // wait to a client token — abandoning IPC does not stop the plan thread.
+                    // The Worker owns this token before dispatch. Abort can cancel the attempt
+                    // even if the OpenTAP execution context has yet to be created.
                     var summary = await requireSession()
-                        .RunAsync(progress, CancellationToken.None, req.RunId)
+                        .RunAsync(progress, admittedRunToken, req.RunId)
                         .ConfigureAwait(false);
                     writeOk(
                         envelope.Id,
@@ -221,7 +222,7 @@ public static class OpenTapWorkerServer
                         p => writeEvent(envelope.Id, WorkerProtocol.Progress, p));
                     // Cooperative cancel is Abort; see Run above.
                     var summary = await requireSession()
-                        .RunSelectionAsync(req.StepPath, progress, CancellationToken.None, req.RunId, req.IncludeCleanup)
+                        .RunSelectionAsync(req.StepPath, progress, admittedRunToken, req.RunId, req.IncludeCleanup)
                         .ConfigureAwait(false);
                     writeOk(
                         envelope.Id,
@@ -416,6 +417,8 @@ public static class OpenTapWorkerServer
         private OpenTapSession? _session;
         private VisaModeController? _visa;
         private AppSettings _settings = new();
+        private readonly object _runAdmission = new();
+        private CancellationTokenSource? _admittedRun;
 
         [JsonRpcMethod("invoke")]
         public async Task<WorkerEnvelope> InvokeAsync(WorkerEnvelope envelope)
@@ -424,6 +427,21 @@ public static class OpenTapWorkerServer
             using var progressPump = envelope.Method is WorkerProtocol.Run or WorkerProtocol.RunSelection
                 ? new ProgressPump(rpc)
                 : null;
+
+            using var runCancellation = progressPump is null ? null : new CancellationTokenSource();
+            lock (_runAdmission)
+            {
+                if (runCancellation is not null)
+                {
+                    if (_admittedRun is not null)
+                        return new WorkerEnvelope { Id = envelope.Id, Method = envelope.Method, Ok = false, Error = "A run is already in progress." };
+                    _admittedRun = runCancellation;
+                }
+                else if (envelope.Method == WorkerProtocol.Abort)
+                {
+                    _admittedRun?.Cancel();
+                }
+            }
 
             void WriteOk(long id, string method, System.Text.Json.JsonElement? payload)
             {
@@ -469,7 +487,8 @@ public static class OpenTapWorkerServer
                                         WriteError,
                                         WriteEvent,
                                         RequireSession,
-                                        RequireSnapshot);
+                                        RequireSnapshot,
+                                        runCancellation?.Token ?? CancellationToken.None);
                 }
 
                 try
@@ -511,6 +530,14 @@ public static class OpenTapWorkerServer
             {
                 _log.Warning(ex, "OpenTAP worker request {Method} failed", envelope.Method);
                 WriteError(envelope.Id, envelope.Method, ex.Message);
+            }
+
+            if (runCancellation is not null)
+            {
+                lock (_runAdmission)
+                {
+                    if (ReferenceEquals(_admittedRun, runCancellation)) _admittedRun = null;
+                }
             }
 
             var result = response ?? new WorkerEnvelope

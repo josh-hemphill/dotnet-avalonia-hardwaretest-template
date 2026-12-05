@@ -54,9 +54,11 @@ public sealed class AuthoringBuildShellGraphTests : IDisposable
         var editorConfig = Path.Combine(fixture, ".editorconfig");
         if (changed == "editorconfig")
         {
-            File.WriteAllText(editorConfig, "root = true");
+            File.WriteAllText(editorConfig, "root = true\n[*.cs]\ndotnet_diagnostic.CS0168.severity = error");
+            var lower = Path.Combine(fixture, "src");
+            File.WriteAllText(Path.Combine(lower, ".editorconfig"), "[HardwareTest.ShellApps.Notes/*.cs]\nindent_style = space");
             if (OperatingSystem.IsLinux())
-                _ = Directory.CreateSymbolicLink(Path.Combine(fixture, "unrelated"), AuthoringBuildSnapshotTests.Temp());
+                _ = Directory.CreateSymbolicLink(Path.Combine(lower, "unrelated"), AuthoringBuildSnapshotTests.Temp());
         }
         var originalPackages = Environment.GetEnvironmentVariable("NUGET_PACKAGES");
         var sourcePackages = originalPackages ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nuget", "packages");
@@ -86,7 +88,13 @@ public sealed class AuthoringBuildShellGraphTests : IDisposable
             var workspace = WithShell(notes);
             var request = AuthoringBuildService.CaptureSaved(workspace, new PackOptions
             { Home = AuthoringBuildSnapshotTests.Home(workspace), Offline = true });
-            if (changed == "editorconfig") Assert.Contains(request.Inputs, input => input.Path == editorConfig);
+            if (changed == "editorconfig")
+            {
+                var source = Assert.Single(request.Trees, tree => tree.StageRelativePath == "shell");
+                Assert.Contains(source.Files, file => file.Path == editorConfig && file.RelativePath == ".editorconfig");
+                Assert.Contains(source.Files, file => file.RelativePath == Path.Combine("src", ".editorconfig"));
+                Assert.DoesNotContain(source.Files, file => file.Path.Contains("unrelated", StringComparison.Ordinal));
+            }
             var target = changed switch
             {
                 "editorconfig" => editorConfig,
