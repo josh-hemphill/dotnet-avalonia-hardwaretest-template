@@ -46,7 +46,11 @@ public sealed class AuthoringMeasureInspectorTests
         Assert.True(vm.ShowThreshold);
         Assert.Contains("Clear the criteria", vm.SelectedStepErrors, StringComparison.Ordinal);
 
+        vm.LimitHigh = "";
+        vm.LimitHigh = "-";
         vm.LimitLow = "";
+        Assert.True(vm.ShowBandLimits);
+        Assert.Equal("-", vm.LimitHigh);
         vm.LimitHigh = "";
         Assert.False(vm.ShowBandLimits);
         Assert.True(vm.ShowThreshold);
@@ -54,6 +58,27 @@ public sealed class AuthoringMeasureInspectorTests
 
         Assert.False(vm.HasPassDecision);
         Assert.DoesNotContain("Clear the criteria", vm.SelectedStepErrors, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Unit_aware_spectrum_shows_an_inherited_incomplete_threshold_without_a_committed_value()
+    {
+        var vm = OpenEmpty();
+        vm.CreateDemoProgram("spectrum-incomplete-threshold");
+        var node = new MetricNode(new MetricDraft("Spectrum", "spectrum", "timeseries", "", null, null,
+            new MeasureSource("DMM", "Device.SpectrumAnalyzerFetchSpectrum", new Dictionary<string, string>())));
+        var draft = vm.SelectedProgram!;
+        var state = draft.AuthoringState.Clone();
+        state.IncompleteNumericText[$"{node.NodeId:D}/Threshold"] = "-";
+        vm.ReplaceSelected(draft with { Measure = [node], AuthoringState = state });
+        _ = SelectMetric(vm, "spectrum");
+
+        Assert.True(vm.ShowThreshold);
+        Assert.Equal("-", vm.Threshold);
+        vm.Threshold = "";
+
+        Assert.False(vm.HasPassDecision);
+        Assert.Empty(vm.SelectedProgram!.AuthoringState.IncompleteNumericText);
     }
 
     [Fact]
