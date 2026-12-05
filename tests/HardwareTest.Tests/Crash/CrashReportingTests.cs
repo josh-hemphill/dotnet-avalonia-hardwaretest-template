@@ -333,7 +333,14 @@ public sealed class DanglingRunReconcilerTests
         });
 
         var clock = new Time.FakeClock(new DateTimeOffset(2026, 6, 1, 10, 0, 0, TimeSpan.Zero));
-        var count = await new DanglingRunReconciler(store, clock).ReconcileAsync("abc12345");
+        var reconcile = new DanglingRunReconciler(store, clock);
+        using (var owner = RunAttemptOwnership.TryAcquire(store.GetRunDirectory("dangling-1")))
+        {
+            Assert.NotNull(owner);
+            Assert.Equal(0, await reconcile.ReconcileAsync());
+            Assert.True((await store.LoadAsync("dangling-1"))!.IsInProgress);
+        }
+        var count = await reconcile.ReconcileAsync("abc12345");
         Assert.Equal(1, count);
         var loaded = await store.LoadAsync("dangling-1");
         Assert.NotNull(loaded);

@@ -372,6 +372,34 @@ public sealed class OpenTapWorkerKillTests
     }
 
     [Fact]
+    public async Task Abort_from_the_first_execution_notification_cancels_before_worker_dispatch()
+    {
+        using var temp = new TempDataDirectory();
+        using var client = new OpenTapWorkerClient(new AppSettings { DataDirectory = temp.Path, UseMockVisa = true, CrashEnabled = false });
+        await client.LoadPlanShapeAsync(PlanShapeFixtures.FlatLeavesName);
+        var abortNextRun = true;
+        client.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName != nameof(client.IsExecuting) || !client.IsExecuting || !abortNextRun) return;
+            abortNextRun = false;
+            client.Abort();
+        };
+
+        var cancelled = await client.RunAsync(runId: "notification-abort").WaitAsync(TimeSpan.FromSeconds(15));
+
+        Assert.Equal("notification-abort", cancelled.RunId);
+        Assert.Equal(RunResult.Cancelled, cancelled.Result);
+        Assert.Empty(cancelled.Samples);
+        Assert.Empty(cancelled.Steps);
+        Assert.False(client.IsExecuting);
+
+        var retry = await client.RunAsync(runId: "healthy-retry").WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.Equal("healthy-retry", retry.RunId);
+        Assert.Equal(RunResult.Passed, retry.Result);
+        Assert.NotEmpty(retry.Steps);
+    }
+
+    [Fact]
     public async Task Cancellation_before_context_execution_keeps_identity_and_executes_no_steps()
     {
         using var temp = new TempDataDirectory();

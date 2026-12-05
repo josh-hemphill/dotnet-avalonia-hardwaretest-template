@@ -148,7 +148,10 @@ public partial class StationOverridesViewModel : ReactiveObject
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (!await _station.TrySetParameterAsync(ov.MemberKey, ov.Value ?? string.Empty, cancellationToken).ConfigureAwait(false))
-                throw new InvalidOperationException($"Saved parameter override '{ov.MemberKey}' could not be applied. Correct or remove it in station settings, then reload the program.");
+            {
+                var settingsPath = _settingsStore?.SettingsPath ?? "settings.json";
+                throw new InvalidOperationException($"Saved parameter override '{ov.MemberKey}' could not be applied. Close Operator, then correct or remove the matching planParameterOverrides entry for plan '{planId}' in '{settingsPath}'. Reopen Operator and select the program again.");
+            }
         }
     }
 

@@ -200,7 +200,10 @@ public sealed partial class AuthoringWorkspaceViewModel
             {
                 EnsureWritableWorkspace("save the workspace catalog");
                 var beforeManifestSave = CaptureWorkspace();
-                var store = new AuthoringDocumentStore(Workspace!.Root, new AuthoringAtomicWriter(WorkspaceSourceReplacement));
+                string? publishedManifest = null;
+                string? publishedSource = null;
+                var store = new AuthoringDocumentStore(Workspace!.Root, new AuthoringAtomicWriter((temporary, destination) =>
+                    ReplaceCatalogFile(temporary, destination, _catalogPublicationVersions.Source, ref publishedSource, WorkspaceSourceReplacement)));
                 using var publication = store.AcquirePublicationLease();
                 if (store.CatalogVersions() != _catalogPublicationVersions)
                     throw new AuthoringWorkspaceException("The saved workspace catalog changed since it was opened. Reopen the workspace to reconcile the catalog. Your edits remain open.");
@@ -210,21 +213,25 @@ public sealed partial class AuthoringWorkspaceViewModel
                 var sourceBefore = File.Exists(sourcePath) ? File.ReadAllBytes(sourcePath) : null;
                 try
                 {
-                    AuthoringWorkspaceLoader.SaveManifest(Workspace.Root, Workspace.Manifest, WorkspaceManifestReplacement);
+                    AuthoringWorkspaceLoader.SaveManifest(Workspace.Root, Workspace.Manifest, (temporary, destination) =>
+                        ReplaceCatalogFile(temporary, destination, _catalogPublicationVersions.Manifest, ref publishedManifest, WorkspaceManifestReplacement));
                     store.SaveWorkspace(Workspace.Manifest);
                 }
                 catch (Exception publicationError)
                 {
+                    bool sourceReconciled;
+                    bool manifestReconciled;
                     try
                     {
-                        var (Manifest, Source) = store.CatalogVersions();
-                        if (Source != _catalogPublicationVersions.Source) AuthoringAtomicWriter.Restore(sourcePath, sourceBefore);
-                        if (Manifest != _catalogPublicationVersions.Manifest) AuthoringAtomicWriter.Restore(manifestPath, manifestBefore);
+                        sourceReconciled = RollBackCatalogFile(sourcePath, sourceBefore, _catalogPublicationVersions.Source, publishedSource);
+                        manifestReconciled = RollBackCatalogFile(manifestPath, manifestBefore, _catalogPublicationVersions.Manifest, publishedManifest);
                     }
                     catch (Exception rollbackError)
                     {
                         throw new AuthoringWorkspaceException($"Catalog rollback failed after publication failed. Preserve the catalog backups. {rollbackError.Message}", publicationError);
                     }
+                    if (!sourceReconciled || !manifestReconciled)
+                        throw new AuthoringWorkspaceException("The saved workspace catalog changed during publication. Newer files were retained. Reopen the workspace to reconcile the catalog. Your edits remain open.", publicationError);
                     throw;
                 }
                 _catalogPublicationVersions = store.CatalogVersions();
@@ -391,5 +398,24 @@ public sealed partial class AuthoringWorkspaceViewModel
         else if (!document.RequiresCompilation) _ = _saveCompilationWarnings.Remove(planId);
         UpdateSavePreviewWarning();
         Error = compilationFailure;
+    }
+
+    private static void ReplaceCatalogFile(string temporary, string destination, string? expectedVersion, ref string? publishedVersion,
+        Action<string, string>? replace)
+    {
+        if (AuthoringDocumentStore.ComputeHash(destination) != expectedVersion)
+            throw new AuthoringWorkspaceException("The saved workspace catalog changed during publication.");
+        publishedVersion = AuthoringDocumentStore.ComputeHash(temporary);
+        if (replace is null) File.Move(temporary, destination, overwrite: true);
+        else replace(temporary, destination);
+    }
+
+    private static bool RollBackCatalogFile(string path, byte[]? before, string? expectedVersion, string? publishedVersion)
+    {
+        var current = AuthoringDocumentStore.ComputeHash(path);
+        if (current == expectedVersion) return true;
+        if (publishedVersion is null || current != publishedVersion) return false;
+        AuthoringAtomicWriter.Restore(path, before);
+        return true;
     }
 }

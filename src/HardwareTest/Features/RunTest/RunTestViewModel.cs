@@ -96,7 +96,7 @@ public partial class RunTestViewModel : ReactiveObject, IRunBoardHost
             stationHealthGate);
         InitializeBenchReferences(benchReferenceStore, station, settingsStore);
 
-        ContinueOperatorCommand = ReactiveCommand.Create(ContinueOperator, ObserveAwaitingOperator(Interaction));
+        ContinueOperatorCommand = ReactiveCommand.CreateFromTask(ContinueOperatorAsync, ObserveAwaitingOperator(Interaction));
         ClearRunCommand = ReactiveCommand.Create(ClearRun, ObserveCanClearRun());
         ShowCurrentStepCommand = ReactiveCommand.Create(ShowCurrentStep);
         OpenLastRunResultsCommand = ReactiveCommand.Create(

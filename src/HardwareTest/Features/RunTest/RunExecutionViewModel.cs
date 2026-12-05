@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -396,8 +397,11 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
         _session.TouchActivity();
 
         var runId = Guid.NewGuid().ToString("N");
+        var runDirectory = _runStore.GetRunDirectory(runId);
+        using var activeAttempt = RunAttemptOwnership.TryAcquire(runDirectory)
+            ?? throw new IOException("Could not reserve this run's evidence directory.");
         var reportKinds = program.ReportKinds.ToList();
-        var reportTemplates = ReportTemplateSnapshot.Capture(_runStore.GetRunDirectory(runId), reportKinds,
+        var reportTemplates = ReportTemplateSnapshot.Capture(runDirectory, reportKinds,
             program.ReportTemplates, program.Path, _settings, cancellationToken);
         _host.LastRunId = runId;
         var startedAt = _clock.UtcNow;

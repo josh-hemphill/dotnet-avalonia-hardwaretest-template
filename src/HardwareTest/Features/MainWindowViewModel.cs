@@ -83,7 +83,7 @@ public partial class MainWindowViewModel : ReactiveObject
         {
             if (args.PropertyName == nameof(RunExecutionViewModel.AllowsTransportPause)) RaiseTransportProps();
         };
-        PauseResumeCommand = ReactiveCommand.Create(PauseResume);
+        PauseResumeCommand = ReactiveCommand.CreateFromTask(PauseResumeAsync);
         PauseCommand = ReactiveCommand.Create(Pause);
         ResumeCommand = ReactiveCommand.Create(Resume);
         SafetyStopCommand = ReactiveCommand.Create(SafetyStop);
@@ -494,7 +494,7 @@ public partial class MainWindowViewModel : ReactiveObject
         this.RaisePropertyChanged(nameof(CanSafetyStop));
     }
 
-    private void PauseResume()
+    private async Task PauseResumeAsync()
     {
         if (!CanPauseResume)
         {
@@ -503,7 +503,7 @@ public partial class MainWindowViewModel : ReactiveObject
 
         if (IsAwaitingOperator)
         {
-            ContinueOperator();
+            await ContinueOperatorAsync().ConfigureAwait(true);
             return;
         }
 
@@ -518,7 +518,7 @@ public partial class MainWindowViewModel : ReactiveObject
 
     private bool IsOnRunPage => SelectedItem?.Id == ShellNavigationPolicy.RunTest;
 
-    private void ContinueOperator()
+    private async Task ContinueOperatorAsync()
     {
         if (!IsOnRunPage)
         {
@@ -527,7 +527,7 @@ public partial class MainWindowViewModel : ReactiveObject
             return;
         }
 
-        RunTest.ContinueOperatorAttention();
+        await RunTest.ContinueOperatorAttentionAsync().ConfigureAwait(true);
     }
 
     private void Pause()

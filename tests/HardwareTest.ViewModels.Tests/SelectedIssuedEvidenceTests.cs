@@ -48,11 +48,15 @@ public sealed class SelectedIssuedEvidenceTests : IDisposable
         Assert.Equal(2, (await store.LoadAsync(run.RunId))!.Reports.Count(r => ReportArtifactRoles.IsIssued(r.Role)));
     }
 
-    [Fact]
-    public async Task Package_rejects_an_altered_legacy_historical_report_with_a_recorded_digest()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Package_rejects_altered_legacy_historical_evidence(bool alterSidecar)
     {
         var (store, run, service, older, latest) = await CreateIssuesAsync(unrevisioned: true);
-        await File.AppendAllTextAsync(older.PdfPath, "altered");
+        Assert.True(ReportAttestationService.HasIntactIssuedFiles(run, older));
+        var path = alterSidecar ? Path.ChangeExtension(older.PdfPath, ".attestation.json") : older.PdfPath;
+        await File.AppendAllTextAsync(path, "altered");
         Assert.True(service.HasValidAttestationForPdf(run, ReportKinds.Certification, latest.PdfPath));
         var vm = new ResultsViewModel(store, new FakeReportService(), attestation: service);
         await vm.OpenRunByIdAsync(run.RunId);
@@ -61,6 +65,21 @@ public sealed class SelectedIssuedEvidenceTests : IDisposable
 
         Assert.False(vm.ShowAttestationPrompt);
         Assert.Contains("failed verification", vm.Status, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_stamp_on_a_legacy_report_does_not_apply_to_other_reports_of_that_kind()
+    {
+        var (_, run, _, older, latest) = await CreateIssuesAsync(unrevisioned: true);
+        var olderStamp = ReportAttestationService.FindRecordedAttestation(run, older)!;
+        Assert.True(run.Attestations.Remove(olderStamp));
+
+        Assert.True(ReportAttestationService.HasIntactIssuedFiles(run, older));
+        Assert.True(ReportAttestationService.HasIntactIssuedFiles(run, latest));
+
+        await File.AppendAllTextAsync(latest.PdfPath, "altered");
+        Assert.True(ReportAttestationService.HasIntactIssuedFiles(run, older));
+        Assert.False(ReportAttestationService.HasIntactIssuedFiles(run, latest));
     }
 
     [Theory]

@@ -36,6 +36,19 @@ public sealed class DanglingRunReconciler(IRunStore runStore, IClock? clock = nu
                 continue;
             }
 
+            IDisposable? ownership;
+            try
+            {
+                ownership = RunAttemptOwnership.TryAcquire(_runStore.GetRunDirectory(summary.RunId));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Log.Warning(ex, "Could not check run ownership for {RunId}", summary.RunId);
+                continue;
+            }
+            if (ownership is null) continue;
+            using var lease = ownership;
+
             TestRunRecord? run;
             try
             {

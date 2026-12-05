@@ -134,16 +134,18 @@ public sealed class ReportAttestationService : IReportAttestationService
 
     public static bool HasIntactIssuedFiles(TestRunRecord run, RunReportArtifact artifact)
     {
-        var stamp = FindForArtifact(run, artifact);
+        var stamp = FindRecordedAttestation(run, artifact);
         if (artifact.RevisionId is null)
         {
-            if (!string.IsNullOrWhiteSpace(stamp?.PdfSha256))
-                return File.Exists(artifact.PdfPath) && string.Equals(HashFile(artifact.PdfPath), stamp.PdfSha256, StringComparison.OrdinalIgnoreCase);
-
-            // A changed legacy PDF may no longer match a stamp by hash. A known digest
-            // for this issued kind must have a matching artifact before it can be exported.
-            return !run.Attestations.Any(item => item.RevisionId is null && !string.IsNullOrWhiteSpace(item.PdfSha256)
-                && string.Equals(item.ReportKind, artifact.Kind, StringComparison.OrdinalIgnoreCase));
+            if (stamp is null) return true;
+            if (!SidecarMatches(stamp, artifact.SidecarSha256, requireHash: false)) return false;
+            if (string.IsNullOrWhiteSpace(stamp.PdfSha256)) return true;
+            if (!File.Exists(artifact.PdfPath) || !string.Equals(HashFile(artifact.PdfPath), stamp.PdfSha256, StringComparison.OrdinalIgnoreCase))
+                return false;
+            if (!string.Equals(stamp.Kind, AttestationKind.Signed, StringComparison.OrdinalIgnoreCase)) return true;
+            return stamp.EmbeddedInPdf
+                ? EmbeddedSignatureMatches(stamp, artifact.PdfPath, stamp.PdfSha256)
+                : SignatureMatches(stamp, stamp.PdfSha256);
         }
         return stamp is not null && File.Exists(artifact.PdfPath)
             && string.Equals(HashFile(artifact.PdfPath), stamp.PdfSha256, StringComparison.OrdinalIgnoreCase)
@@ -475,14 +477,19 @@ public sealed class ReportAttestationService : IReportAttestationService
         try
         {
             var hash = HashFile(artifact.PdfPath);
-            var sidecarPath = Path.ChangeExtension(artifact.PdfPath, ".attestation.json");
-            return run.Attestations.LastOrDefault(a =>
-                string.Equals(a.ReportKind, artifact.Kind, StringComparison.OrdinalIgnoreCase)
-                && a.RevisionId == artifact.RevisionId
-                && PathEquals(a.SidecarPath, sidecarPath)
-                && string.Equals(a.PdfSha256, hash, StringComparison.OrdinalIgnoreCase));
+            var stamp = FindRecordedAttestation(run, artifact);
+            return string.Equals(stamp?.PdfSha256, hash, StringComparison.OrdinalIgnoreCase) ? stamp : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    public static ReportAttestation? FindRecordedAttestation(TestRunRecord run, RunReportArtifact artifact)
+    {
+        if (string.IsNullOrWhiteSpace(artifact.PdfPath)) return null;
+        var sidecarPath = Path.ChangeExtension(artifact.PdfPath, ".attestation.json");
+        return run.Attestations.LastOrDefault(a => a.RevisionId == artifact.RevisionId
+            && string.Equals(a.ReportKind, artifact.Kind, StringComparison.OrdinalIgnoreCase)
+            && PathEquals(a.SidecarPath, sidecarPath));
     }
 
     /// Validates the run and its persisted header before touching report files or stamps.
@@ -653,12 +660,18 @@ public sealed class ReportAttestationService : IReportAttestationService
         return false;
     }
 
-    private static bool SidecarMatches(ReportAttestation attestation, string? expectedHash)
+    private static bool SidecarMatches(ReportAttestation attestation, string? expectedHash, bool requireHash = true)
     {
-        if (string.IsNullOrWhiteSpace(attestation.SidecarPath) || string.IsNullOrWhiteSpace(expectedHash)) return false;
+        if (string.IsNullOrWhiteSpace(attestation.SidecarPath) || (requireHash && string.IsNullOrWhiteSpace(expectedHash)))
+            return false;
         try
         {
-            if (!string.Equals(HashFile(attestation.SidecarPath), expectedHash, StringComparison.OrdinalIgnoreCase)) return false;
+            if (!string.IsNullOrWhiteSpace(expectedHash)
+                && !string.Equals(HashFile(attestation.SidecarPath), expectedHash, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
             using var stream = File.OpenRead(attestation.SidecarPath);
             var sidecar = JsonSerializer.Deserialize(stream, AppJsonContext.Default.ReportAttestationSidecar);
             return sidecar is not null && JsonSerializer.Serialize(sidecar.Attestation, AppJsonContext.Default.ReportAttestation)

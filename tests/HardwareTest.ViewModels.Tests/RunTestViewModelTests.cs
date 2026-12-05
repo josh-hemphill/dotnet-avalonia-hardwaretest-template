@@ -126,12 +126,12 @@ public sealed class RunTestViewModelTests
     {
         using var store = new FakeRunStore();
         var tap = new FakeOpenTapSession();
-        var settings = new AppSettings();
-        var vm = CreateVm(tap, settings: settings, store: store);
+        var settings = new FakeSettingsStore();
+        var vm = CreateVm(tap, settingsStore: settings, store: store);
         vm.UiScheduler = action => action();
         await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
         await ConfirmReadyAsync(vm);
-        settings.PlanParameterOverrides.Add(new PlanParameterOverride
+        settings.AppSettings.PlanParameterOverrides.Add(new PlanParameterOverride
         {
             PlanId = vm.ProgramSelection.SelectedProgram!.Id,
             MemberKey = "obsolete.saved.parameter",
@@ -142,8 +142,19 @@ public sealed class RunTestViewModelTests
 
         Assert.False(vm.IsSelectedProgramReady);
         Assert.Contains("could not be applied", vm.ProgramDetailsText, StringComparison.Ordinal);
+        Assert.Contains(settings.SettingsPath, vm.ProgramDetailsText, StringComparison.Ordinal);
+        Assert.Contains("obsolete.saved.parameter", vm.ProgramDetailsText, StringComparison.Ordinal);
         Assert.Equal(0, tap.RunCount);
         Assert.Empty(await store.ListAsync());
+
+        settings.AppSettings.PlanParameterOverrides.Clear();
+        var reopened = CreateVm(tap, settingsStore: settings, store: store);
+        reopened.UiScheduler = action => action();
+        await reopened.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(reopened);
+        await reopened.Run.RunCommand.ExecuteAsync();
+        Assert.True(reopened.IsSelectedProgramReady);
+        Assert.Equal(1, tap.RunCount);
     }
 
     [Fact]
@@ -914,6 +925,57 @@ public sealed class RunTestViewModelTests
         Assert.NotNull(openTap.LastInteractionResponse);
         Assert.False(openTap.LastInteractionResponse.Cancelled);
         Assert.Equal("FIXTURE-9", openTap.LastInteractionResponse.Values["fixtureId"]);
+    }
+
+    [Fact]
+    public async Task Continue_keeps_typed_input_visible_when_the_transport_does_not_acknowledge()
+    {
+        var openTap = new FakeOpenTapSession();
+        var firstReply = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var submitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        openTap.AcknowledgeOperatorResponse = response =>
+        {
+            _ = submitted.TrySetResult();
+            return firstReply.Task;
+        };
+        var request = new OperatorInteractionRequest
+        {
+            Id = "required-retry",
+            Title = "Fixture",
+            Message = "Enter the fixture ID",
+            Fields = [new OperatorInteractionField
+            {
+                Id = "fixture",
+                Label = "Fixture ID",
+                Kind = OperatorInteractionFieldKind.String,
+                Required = true,
+            }],
+        };
+        var vm = CreateVm(openTap);
+        vm.UiScheduler = action => action();
+        openTap.BeginInteraction(request);
+        vm.RevealWaitingOperatorRequest();
+        var input = Assert.Single(vm.Interaction.InteractionFields);
+        input.Value = "FIXTURE-0042";
+
+        var first = vm.ContinueOperatorCommand.ExecuteAsync();
+        await submitted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(vm.Interaction.IsAwaitingOperator);
+        Assert.Same(input, Assert.Single(vm.Interaction.InteractionFields));
+        firstReply.SetResult(false);
+        await first;
+
+        Assert.True(openTap.IsAwaitingOperator);
+        Assert.True(vm.Interaction.IsAwaitingOperator);
+        Assert.Equal("FIXTURE-0042", input.Value);
+        Assert.Contains("retry", vm.Interaction.InteractionValidationError, StringComparison.Ordinal);
+
+        openTap.AcknowledgeOperatorResponse = null;
+        await vm.ContinueOperatorCommand.ExecuteAsync();
+
+        Assert.False(vm.Interaction.IsAwaitingOperator);
+        Assert.False(openTap.IsAwaitingOperator);
+        Assert.Equal("FIXTURE-0042", openTap.LastInteractionResponse!.Values["fixture"]);
     }
 
     [Fact]

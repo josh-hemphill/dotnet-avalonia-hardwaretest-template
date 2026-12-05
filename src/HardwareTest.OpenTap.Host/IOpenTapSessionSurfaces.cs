@@ -44,6 +44,11 @@ public interface IOpenTapRunSession : INotifyPropertyChanged
         bool includeCleanup = true);
     void Pause();
     void Resume(OperatorInteractionResponse? response = null);
+    Task<bool> SubmitOperatorResponseAsync(OperatorInteractionResponse response)
+    {
+        Resume(response);
+        return Task.FromResult(PendingInteraction?.Id != response.RequestId);
+    }
     void ResumeTransport()
     {
         if (!IsAwaitingOperator) Resume();

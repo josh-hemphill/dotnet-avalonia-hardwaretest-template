@@ -1120,6 +1120,15 @@ public sealed class FakeOpenTapSession : IOpenTapSession
             ConsumeSimulatedInteraction(requestId);
     }
 
+    public Func<OperatorInteractionResponse, Task<bool>>? AcknowledgeOperatorResponse { get; set; }
+
+    public async Task<bool> SubmitOperatorResponseAsync(OperatorInteractionResponse response)
+    {
+        if (AcknowledgeOperatorResponse is not null && !await AcknowledgeOperatorResponse(response)) return false;
+        Resume(response);
+        return PendingInteraction?.Id != response.RequestId;
+    }
+
     /// Simulates a step requesting interaction (for ViewModel tests without OpenTAP).
     public void BeginInteraction(OperatorInteractionRequest request)
     {

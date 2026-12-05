@@ -410,9 +410,7 @@ public partial class ResultsViewModel
                          .ThenBy(a => ReportArtifactRoles.IsIssued(a.Role) ? 1 : 0))
             {
                 var issued = ReportArtifactRoles.IsIssued(artifact.Role);
-                var stamp = issued ? run.Attestations.LastOrDefault(a => a.RevisionId == artifact.RevisionId
-                    && string.Equals(a.ReportKind, artifact.Kind, StringComparison.OrdinalIgnoreCase)
-                    && ReportAttestationService.PathEquals(a.SidecarPath, Path.ChangeExtension(artifact.PdfPath, ".attestation.json"))) : null;
+                var stamp = issued ? ReportAttestationService.FindRecordedAttestation(run, artifact) : null;
                 ReportItems.Add(new RunReportItemViewModel
                 {
                     Kind = artifact.Kind,

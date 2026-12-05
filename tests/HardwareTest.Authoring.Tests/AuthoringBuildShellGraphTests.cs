@@ -52,11 +52,12 @@ public sealed class AuthoringBuildShellGraphTests : IDisposable
             CopyDirectory(Path.Combine(repository, "src", name), Path.Combine(fixture, "src", name), excludeBuild: true);
         var notes = Path.Combine(fixture, "src", "HardwareTest.ShellApps.Notes", "HardwareTest.ShellApps.Notes.csproj");
         var editorConfig = Path.Combine(fixture, ".editorconfig");
+        var lower = Path.Combine(fixture, "src");
+        var nestedEditorConfig = Path.Combine(lower, ".editorconfig");
         if (changed == "editorconfig")
         {
             File.WriteAllText(editorConfig, "root = true\n[*.cs]\ndotnet_diagnostic.CS0168.severity = error");
-            var lower = Path.Combine(fixture, "src");
-            File.WriteAllText(Path.Combine(lower, ".editorconfig"), "[HardwareTest.ShellApps.Notes/*.cs]\nindent_style = space");
+            File.WriteAllText(nestedEditorConfig, "[HardwareTest.ShellApps.Notes/*.cs]\nindent_style = space");
             if (OperatingSystem.IsLinux())
                 _ = Directory.CreateSymbolicLink(Path.Combine(lower, "unrelated"), AuthoringBuildSnapshotTests.Temp());
         }
@@ -91,8 +92,8 @@ public sealed class AuthoringBuildShellGraphTests : IDisposable
             if (changed == "editorconfig")
             {
                 var source = Assert.Single(request.Trees, tree => tree.StageRelativePath == "shell");
-                Assert.Contains(source.Files, file => file.Path == editorConfig && file.RelativePath == ".editorconfig");
-                Assert.Contains(source.Files, file => file.RelativePath == Path.Combine("src", ".editorconfig"));
+                Assert.Contains(source.Files, file => file.Path == editorConfig && file.RelativePath == Path.GetRelativePath(source.Root, editorConfig));
+                Assert.Contains(source.Files, file => file.Path == nestedEditorConfig && file.RelativePath == Path.GetRelativePath(source.Root, nestedEditorConfig));
                 Assert.DoesNotContain(source.Files, file => file.Path.Contains("unrelated", StringComparison.Ordinal));
             }
             var target = changed switch

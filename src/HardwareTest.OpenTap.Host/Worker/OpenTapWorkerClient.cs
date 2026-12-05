@@ -200,6 +200,12 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         });
     }
 
+    public Task<bool> SubmitOperatorResponseAsync(OperatorInteractionResponse response)
+    {
+        ClearPreadmissionPause();
+        return SendRunControlAsync(WorkerProtocol.Resume, new WorkerResumeRequest { Response = response });
+    }
+
     public void ResumeTransport()
     {
         ClearPreadmissionPause();
@@ -215,7 +221,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         }
     }
 
-    private async Task SendRunControlAsync(string method, WorkerResumeRequest? resume = null)
+    private async Task<bool> SendRunControlAsync(string method, WorkerResumeRequest? resume = null)
     {
         var version = Volatile.Read(ref _runVersion);
         try
@@ -223,7 +229,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             await _runControlGate.WaitAsync(_shutdownToken).ConfigureAwait(false);
             try
             {
-                if (!IsExecuting || Volatile.Read(ref _runVersion) != version) return;
+                if (!IsExecuting || Volatile.Read(ref _runVersion) != version) return false;
                 var interactionVersion = InteractionVersion;
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_shutdownToken);
                 timeout.CancelAfter(TimeSpan.FromSeconds(5));
@@ -235,7 +241,9 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
                 {
                     ThrowIfFailed(envelope);
                     ApplySnapshotEnvelope(envelope, interactionVersion);
+                    return resume?.Response is not { } response || PendingInteraction?.Id != response.RequestId;
                 }
+                return false;
             }
             finally { _ = _runControlGate.Release(); }
         }
@@ -246,6 +254,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         {
             _logger.Warning(ex, "OpenTAP worker {Method} failed.", method);
         }
+        return false;
     }
 
     public void Abort(bool safetyStop = false)
@@ -474,60 +483,57 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         using var admittedBench = benchLease;
         var startedAt = _clock.UtcNow;
         var planName = LoadedPlanName ?? Path.GetFileNameWithoutExtension(LoadedPlanPath) ?? string.Empty;
-        using (var startup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
-        {
-            lock (_killLock) _runStartup = startup;
-            try
-            {
-                await EnsureStartedAsync(startup.Token).ConfigureAwait(false);
-                while (true)
-                {
-                    Task? paused;
-                    lock (_killLock)
-                    {
-                        startup.Token.ThrowIfCancellationRequested();
-                        paused = _pausedBeforeRun?.Task;
-                        if (paused is null)
-                        {
-                            _ = Interlocked.Increment(ref _runVersion);
-                            _killEligible = true;
-                            IsExecuting = true;
-                            _runStartup = null;
-                            break;
-                        }
-                    }
-                    await paused.WaitAsync(startup.Token).ConfigureAwait(false);
-                }
-            }
-            catch (OperationCanceledException) when (startup.IsCancellationRequested)
-            {
-                ClearPreadmissionPause();
-                return CancelledSummary(runId, planName, startedAt, "OpenTAP worker startup was cancelled.");
-            }
-            catch
-            {
-                ClearPreadmissionPause();
-                throw;
-            }
-            finally
-            {
-                lock (_killLock) _runStartup = null;
-            }
-        }
-
         try
         {
-            Raise(nameof(IsExecuting));
-            // Do not pass the caller token into the IPC wait. RequestSafetyStop cancels that
-            // token, but the worker run only stops via Abort (it uses CancellationToken.None).
-            // Cancelling the wait would throw, skip DisarmKillTimer, and leave a kill timer
-            // that can tear down a later run.
-            var requestTask = _process.Request(
-                    method,
-                    payload,
-                    typeInfo,
-                    CancellationToken.None,
-                    onEvent: ev => HandleRunEvent(ev, progress));
+            Task<WorkerEnvelope> requestTask;
+            using (var startup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+            {
+                lock (_killLock) _runStartup = startup;
+                try
+                {
+                    await EnsureStartedAsync(startup.Token).ConfigureAwait(false);
+                    while (true)
+                    {
+                        Task? paused;
+                        lock (_killLock)
+                        {
+                            startup.Token.ThrowIfCancellationRequested();
+                            paused = _pausedBeforeRun?.Task;
+                            if (paused is null && IsExecuting)
+                            {
+                                // Queue Run under the same lock that owns pre-dispatch Abort.
+                                requestTask = _process.Request(method, payload, typeInfo, CancellationToken.None,
+                                    onEvent: ev => HandleRunEvent(ev, progress));
+                                _killEligible = true;
+                                _runStartup = null;
+                                break;
+                            }
+                            if (paused is null)
+                            {
+                                _ = Interlocked.Increment(ref _runVersion);
+                                IsExecuting = true;
+                            }
+                        }
+                        if (paused is null) Raise(nameof(IsExecuting));
+                        else await paused.WaitAsync(startup.Token).ConfigureAwait(false);
+                    }
+                }
+                catch (OperationCanceledException) when (startup.IsCancellationRequested)
+                {
+                    ClearPreadmissionPause();
+                    return CancelledSummary(runId, planName, startedAt, "OpenTAP worker startup was cancelled.");
+                }
+                catch
+                {
+                    ClearPreadmissionPause();
+                    throw;
+                }
+                finally
+                {
+                    lock (_killLock) _runStartup = null;
+                }
+            }
+
             using (cancellationToken.Register(() => Abort(safetyStop: false)))
             {
                 if (cancellationToken.IsCancellationRequested)
@@ -726,7 +732,8 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             LoadedPlanName = snapshot.LoadedPlanName;
             _stepTree = snapshot.StepTree;
             _slots = snapshot.InstrumentSlots;
-            IsExecuting = snapshot.IsExecuting;
+            // Execution belongs to the admitted request. A control reply can describe
+            // the Worker immediately before it begins that request.
             IsAwaitingOperator = snapshot.IsAwaitingOperator;
             OperatorPromptMessage = snapshot.OperatorPromptMessage;
             if (_pendingInteraction?.Id != snapshot.PendingInteraction?.Id)
@@ -738,7 +745,6 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         Raise(nameof(LoadedPlanName));
         Raise(nameof(StepTree));
         Raise(nameof(InstrumentSlots));
-        Raise(nameof(IsExecuting));
         RaiseInteractionState();
     }
 
