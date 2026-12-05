@@ -1,3 +1,5 @@
+using InstrumentComponents.Drivers.Catalog;
+
 namespace HardwareTest.Authoring;
 
 /// Recipe criteria are independent of Presentation. Bounds are inclusive and finite.
@@ -45,6 +47,15 @@ public static class AuthoringCriteria
         }
 
         if (limits is null) return;
+        if (metric.Source is MeasureSource
+            {
+                FunctionId: "Device." + nameof(CatalogOperation.SpectrumAnalyzerFetchSpectrum)
+            }
+            && (limits.Low.HasValue || limits.High.HasValue || limits.Threshold.HasValue))
+        {
+            throw new AuthoringWorkspaceException($"{AuthoringCompileCodes.MissingLimits}: '{metric.ChannelKey}' requires a separate analysis with limits in the reported dBm or dBV unit.");
+        }
+
         foreach (var value in new[] { limits.Low, limits.High, limits.Threshold })
         {
             if (value is { } number && !double.IsFinite(number))

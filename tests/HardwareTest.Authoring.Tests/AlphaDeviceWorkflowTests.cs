@@ -100,6 +100,50 @@ public sealed class AlphaDeviceWorkflowTests : IDisposable
         var metric = Assert.Single(AuthoringRecipeCatalog.EnumerateMetrics(compiler.Load(path).Measure));
         Assert.Equal("Device." + capture, Assert.IsType<MeasureSource>(metric.Source).FunctionId);
         Assert.Equal("timeseries", metric.DisplayRole);
+
+        var previous = File.ReadAllBytes(path);
+        foreach (var limits in new[] { new LimitSpec(-40, 0, null), new LimitSpec(null, null, -20) })
+        {
+            var bounded = draft with { Measure = [new MetricNode(metric with { Limits = limits })] };
+            var error = Assert.Throws<AuthoringWorkspaceException>(() => compiler.Save(bounded, path));
+            Assert.Contains("separate analysis", error.Message);
+            Assert.Equal(previous, File.ReadAllBytes(path));
+        }
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData(0.0005, false)]
+    [InlineData(0.001, true)]
+    [InlineData(0.001001, false)]
+    [InlineData(0.09999, true)]
+    [InlineData(0.10001, false)]
+    [InlineData(10.0, true)]
+    [InlineData(10.001, false)]
+    public void Authoring_checks_commissioned_counter_stop_delay_before_execution(double? seconds, bool accepted)
+    {
+        var binding = new DeviceBinding("keysight.53132a", "GPIB0::3::INSTR", Commissioning: "GpibScpiConfirmed");
+        var request = new CounterSetTimeIntervalStopDelayRequest(seconds);
+        if (accepted)
+            DeviceDriverCatalog.ValidateRequest(binding, request);
+        else
+            Assert.Contains("1 ms to 10 s", Assert.Throws<ArgumentException>(() => DeviceDriverCatalog.ValidateRequest(binding, request)).Message);
+    }
+
+    [Theory]
+    [InlineData(-138.0, true)]
+    [InlineData(-137.9, false)]
+    [InlineData(-99.9, true)]
+    [InlineData(60.0, true)]
+    [InlineData(60.1, false)]
+    public void Authoring_checks_reference_level_remote_format_before_execution(double level, bool accepted)
+    {
+        var binding = new DeviceBinding("keysight.hp3585b", "GPIB0::4::INSTR", Commissioning: "QualifiedNativeTraceNormalModeConfirmed");
+        var request = new SpectrumAnalyzerSetReferenceLevelRequest(level, SpectrumAmplitudeUnit.Dbv);
+        if (accepted)
+            DeviceDriverCatalog.ValidateRequest(binding, request);
+        else
+            Assert.Contains("three-digit remote format", Assert.Throws<ArgumentException>(() => DeviceDriverCatalog.ValidateRequest(binding, request)).Message);
     }
 
     [Theory]

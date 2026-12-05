@@ -34,7 +34,8 @@ public sealed class InstrumentEvidenceStep : TestStep
         var bins = frequencies.Select(hz => -18 - (5 * Math.Log10(1 + Math.Pow((hz - 10000) / 2, 2)))).ToArray();
         TypedResults.PublishSpectrum(Results, new(frequencies, bins, frequencies[0], frequencies[^1], 10, null, null,
             0, 10, SpectrumRepresentation.PeakBins, 1, 50, 50), request: new SpectrumAnalyzerFetchTraceRequest());
-        var dbvBins = bins.Select(dbm => dbm + 10 * Math.Log10(50.0 / 1000)).ToArray();
+        var dbvOffset = 10 * Math.Log10(50.0 / 1000);
+        var dbvBins = bins.Select(dbm => dbm + dbvOffset).ToArray();
         TypedResults.PublishSpectrumCapture(Results, new(frequencies, dbvBins, frequencies[0], frequencies[^1],
             10, null, null, -20, 10, SpectrumAmplitudeUnit.Dbv, SpectrumRepresentation.PeakBins,
             BinWidthHz: 1, InputImpedanceOhms: 50, ReportedSweepTimeSeconds: 2),
