@@ -149,6 +149,9 @@ public partial class ProgramSelectionViewModel : ReactiveObject
         LoadKind = entry.LoadKind,
         Requirements = entry.Requirements,
         ReportKinds = entry.ReportKinds,
+        DefaultReportKind = entry.DefaultReportKind,
+        ReportTemplates = entry.ReportTemplates,
+        ReportDeclarationError = entry.ReportDeclarationError,
         SelectionIncludesCleanup = entry.SelectionIncludesCleanup,
         ProgramKind = entry.ProgramKind,
         StationHealthProfileId = entry.StationHealthProfileId,
@@ -157,6 +160,7 @@ public partial class ProgramSelectionViewModel : ReactiveObject
         StationHealthGate = entry.StationHealthGate,
         ReferenceRules = entry.ReferenceRules,
         ReferenceDeclarationError = entry.ReferenceDeclarationError,
+        SessionFieldDeclarationError = entry.SessionFieldDeclarationError,
         PlanSha256 = entry.PlanSha256,
         SidecarSha256 = entry.SidecarSha256,
     };

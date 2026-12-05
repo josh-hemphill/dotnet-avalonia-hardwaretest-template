@@ -2,6 +2,7 @@ using System.Text.Json;
 using HardwareTest.Core.Logging;
 using HardwareTest.Core.Reporting;
 using HardwareTest.Core.Runs;
+using HardwareTest.Core.Serialization;
 using HardwareTest.Core.Settings;
 using HardwareTest.Deployment;
 using HardwareTest.OpenTap.Host;
@@ -70,10 +71,24 @@ internal static class DeploymentSmokeCommand
         var workerPath = Path.Combine(app, OperatingSystem.IsWindows() ? "HardwareTest.OpenTap.Worker.exe" : "HardwareTest.OpenTap.Worker");
         using var worker = new OpenTapWorkerClient(settings, executablePath: workerPath);
         var token = timeout.Token;
+        var program = ProgramCatalog.FromFile(plan);
+        var session = new OperatorSession();
+        var requirements = new ProgramRequirements { SessionFields = program.Requirements.SessionFields };
+        if (!session.TryConfirm(requirements, request.Smoke.DutSerial, null, null, "Deployment smoke test",
+                program.DutFamily, request.Smoke.SessionFields, out var fieldError, out _))
+            throw new InvalidDataException(fieldError);
+        var dut = session.ToDutIdentity();
+        var installedData = Path.GetDirectoryName(installedPlugins)!;
+        var installedSettings = Path.Combine(installedData, "settings.json");
+        var reportSettings = File.Exists(installedSettings)
+            ? JsonSerializer.Deserialize(File.ReadAllText(installedSettings), AppJsonContext.Default.AppSettings)
+                ?? throw new InvalidDataException("The installed settings document is empty.")
+            : new AppSettings();
+        reportSettings.DataDirectory = installedData;
         await worker.LoadPlanAsync(plan, token).ConfigureAwait(false);
-        await worker.ApplyStationAndDutAsync(new StationProfile(request.Smoke.Slots), new DutIdentity(request.Smoke.DutSerial), token).ConfigureAwait(false);
+        await worker.ApplyStationAndDutAsync(new StationProfile(request.Smoke.Slots), dut, token).ConfigureAwait(false);
         var run = await RespondAsync(worker, request.Smoke, token).ConfigureAwait(false);
-        var receipt = await SaveAsync(plan, run, settings, request.Smoke, token).ConfigureAwait(false);
+        var receipt = await SaveAsync(program, dut, run, settings, reportSettings, request.Smoke, token).ConfigureAwait(false);
         Console.WriteLine($"Smoke run {receipt.RunId}: {receipt.Result}. {run.ErrorMessage}");
         return run.Result == RunResult.Passed ? 0 : 1;
     }
@@ -152,16 +167,21 @@ internal static class DeploymentSmokeCommand
             && response.Values.Keys.All(key => request.Fields.Any(field => field.Id == key))
             && request.Fields.All(field => !field.Required || response.Values.ContainsKey(field.Id) || field.DefaultValue is not null);
 
-    private static async Task<StationSmokeReceipt> SaveAsync(string plan, OpenTapRunSummary run, AppSettings settings,
-        StationSmoke smoke, CancellationToken token)
+    private static async Task<StationSmokeReceipt> SaveAsync(ProgramCatalogEntry program, DutIdentity dut, OpenTapRunSummary run,
+        AppSettings settings, AppSettings reportSettings, StationSmoke smoke, CancellationToken token)
     {
         var store = new FileRunStore(Path.Combine(settings.DataDirectory, "runs"));
         var record = new TestRunRecord
         {
             RunId = run.RunId,
-            PlanId = Path.GetFileNameWithoutExtension(plan),
+            PlanId = program.Id,
             PlanName = run.PlanName,
             DutSerial = run.DutSerial,
+            SessionFields = new(dut.SessionFields, StringComparer.OrdinalIgnoreCase),
+            RequestedReportKinds = [.. smoke.Reports],
+            DefaultReportKind = program.DefaultReportKind,
+            ReportTemplates = ReportTemplateSnapshot.Capture(store.GetRunDirectory(run.RunId), smoke.Reports,
+                program.ReportTemplates, program.Path, reportSettings, token),
             OperatorName = "Deployment smoke test",
             StartedAt = run.StartedAt,
             CompletedAt = run.CompletedAt,

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using HardwareTest.Core.BenchReferences;
+using HardwareTest.Core.Reporting;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.StationHealth;
 
@@ -31,6 +32,8 @@ public sealed class ProgramCatalogEntry
     public IReadOnlyList<string> ReportKinds { get; init; } = [HardwareTest.Core.Runs.ReportKinds.Status];
     /// Kind opened by Results double-click / primary open (default status).
     public string DefaultReportKind { get; init; } = HardwareTest.Core.Runs.ReportKinds.Status;
+    public IReadOnlyDictionary<string, string> ReportTemplates { get; init; } = new Dictionary<string, string>();
+    public string? ReportDeclarationError { get; init; }
     /// When true (default), Run Selected keeps SafeShutdown enabled. Set false only for software-only selection scopes.
     public bool SelectionIncludesCleanup { get; init; } = true;
     public string ProgramKind { get; init; } = ProgramKinds.Dut;
@@ -40,6 +43,7 @@ public sealed class ProgramCatalogEntry
     public string? StationHealthGate { get; init; }
     public IReadOnlyList<BenchReferenceRule> ReferenceRules { get; init; } = [];
     public string? ReferenceDeclarationError { get; init; }
+    public string? SessionFieldDeclarationError { get; init; }
     public string? PlanSha256 { get; init; }
     public string? SidecarSha256 { get; init; }
 }
@@ -57,8 +61,10 @@ public sealed class ProgramSidecar
     public bool? RequireRevision { get; set; }
     public bool? RequireOperator { get; set; }
     public string[]? RequiredFields { get; set; }
+    public ProgramSessionField[]? SessionFields { get; set; }
     public string[]? ReportKinds { get; set; }
     public string? DefaultReportKind { get; set; }
+    public Dictionary<string, string>? ReportTemplates { get; set; }
     /// When false, Run Selected excludes SafeShutdownStep (suite-scoped cleanup only). Default true.
     public bool? SelectionIncludesCleanup { get; set; }
     /// When true, Safe Shutdown is in the compiled plan. Distinct from which slots are explicit vs unioned.
@@ -81,6 +87,9 @@ public sealed class ProgramSidecar
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(ProgramSidecar))]
+[JsonSerializable(typeof(string))]
+[JsonSerializable(typeof(decimal))]
+[JsonSerializable(typeof(bool))]
 public partial class ProgramCatalogJsonContext : JsonSerializerContext;
 
 /// Discovers built-in factories and on-disk TapPlans for the shell.
@@ -342,6 +351,8 @@ public static class ProgramCatalog
             IsBuiltIn = false,
             ReportKinds = kinds,
             DefaultReportKind = defaultKind,
+            ReportTemplates = sidecar?.ReportTemplates ?? new(),
+            ReportDeclarationError = sidecar is null ? null : PlanContractSidecar.ReportDeclarationError(sidecar),
             SelectionIncludesCleanup = sidecar?.SelectionIncludesCleanup ?? true,
             ProgramKind = ResolveProgramKind(sidecar),
             StationHealthProfileId = string.IsNullOrWhiteSpace(sidecar?.StationHealthProfileId)
@@ -352,6 +363,7 @@ public static class ProgramCatalog
             StationHealthGate = sidecar?.StationHealthGate,
             ReferenceRules = sidecar?.ReferenceRules?.ToArray() ?? [],
             ReferenceDeclarationError = declarationError,
+            SessionFieldDeclarationError = ProgramSessionField.DeclarationError(sidecar?.SessionFields),
             PlanSha256 = planHash,
             SidecarSha256 = sidecarHash,
         };
@@ -380,6 +392,7 @@ public static class ProgramCatalog
                 RequirePartNumber = RequiredFieldIds.Contains(fields, RequiredFieldIds.PartNumber),
                 RequireRevision = RequiredFieldIds.Contains(fields, RequiredFieldIds.Revision),
                 RequireOperator = RequiredFieldIds.Contains(fields, RequiredFieldIds.Operator),
+                SessionFields = sidecar.SessionFields ?? [],
             };
         }
 
@@ -389,6 +402,7 @@ public static class ProgramCatalog
             RequirePartNumber = sidecar.RequirePartNumber ?? baseline.RequirePartNumber,
             RequireRevision = sidecar.RequireRevision ?? baseline.RequireRevision,
             RequireOperator = sidecar.RequireOperator ?? baseline.RequireOperator,
+            SessionFields = sidecar.SessionFields ?? [],
         };
     }
 

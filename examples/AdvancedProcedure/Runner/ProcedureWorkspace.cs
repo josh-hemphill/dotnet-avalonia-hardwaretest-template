@@ -9,6 +9,8 @@ namespace HardwareTest.Examples.AdvancedProcedure;
 
 internal static class ProcedureWorkspace
 {
+    private const string JobOrderReport = "reports/job-order.typ";
+
     internal static string Stage(string source, string app, string data)
     {
         var programs = Path.Combine(app, "Programs");
@@ -20,6 +22,12 @@ internal static class ProcedureWorkspace
             File.Copy(Path.Combine(source, file), Path.Combine(programs, file), overwrite: true);
         foreach (var file in new[] { "station.json", "tests.json" })
             File.Copy(Path.Combine(source, "tables", "advanced-procedure", file), Path.Combine(tables, file), overwrite: true);
+        var catalog = ProgramCatalog.FromFile(Path.Combine(source, ProcedurePlan.PlanName));
+        if (catalog.ReportTemplates.Values.Contains(JobOrderReport, StringComparer.Ordinal))
+        {
+            _ = Directory.CreateDirectory(Path.Combine(programs, "reports"));
+            File.Copy(Path.Combine(source, JobOrderReport), Path.Combine(programs, JobOrderReport), overwrite: true);
+        }
         foreach (var file in new[] { "HardwareTest.Examples.AdvancedProcedure.dll", "System.IO.Ports.dll" })
             File.Copy(Path.Combine(AppContext.BaseDirectory, file), Path.Combine(plugins, file), overwrite: true);
         foreach (var file in Directory.EnumerateFiles(AppContext.BaseDirectory, "*System.IO.Ports.Native*"))
@@ -35,9 +43,10 @@ internal static class ProcedureWorkspace
         const string packName = "HardwareTest Advanced Fixture";
         const string tableDirectory = "tables/advanced-procedure";
         const string planId = "advanced-procedure";
-        var assets = new[] { tableDirectory + "/station.json", tableDirectory + "/tests.json" };
+        var assets = new[] { tableDirectory + "/station.json", tableDirectory + "/tests.json", JobOrderReport };
         var plans = Path.Combine(workspace, "plans");
         _ = Directory.CreateDirectory(Path.Combine(plans, tableDirectory));
+        _ = Directory.CreateDirectory(Path.Combine(plans, "reports"));
         foreach (var file in assets.Concat([planId + ".TapPlan", planId + ".program.json"]))
             File.Copy(Path.Combine(sourceDirectory, file), Path.Combine(plans, file));
 

@@ -18,12 +18,16 @@ public partial class ProgramItemViewModel : ReactiveObject
     public string DutFamily { get; init; } = "generic";
     public IReadOnlyList<BenchReferenceRule> ReferenceRules { get; init; } = [];
     public string? ReferenceDeclarationError { get; init; }
+    public string? SessionFieldDeclarationError { get; init; }
     public string? PlanSha256 { get; init; }
     public string? SidecarSha256 { get; init; }
     public bool IsSample { get; init; }
     public ProgramLoadKind LoadKind { get; init; } = ProgramLoadKind.TapPlanFile;
     public ProgramRequirements Requirements { get; init; } = ProgramRequirements.Sample;
     public IReadOnlyList<string> ReportKinds { get; init; } = [HardwareTest.Core.Runs.ReportKinds.Status];
+    public string DefaultReportKind { get; init; } = HardwareTest.Core.Runs.ReportKinds.Status;
+    public IReadOnlyDictionary<string, string> ReportTemplates { get; init; } = new Dictionary<string, string>();
+    public string? ReportDeclarationError { get; init; }
     /// When true (default), Run Selected keeps SafeShutdown enabled.
     public bool SelectionIncludesCleanup { get; init; } = true;
     public string ProgramKind { get; init; } = ProgramKinds.Dut;

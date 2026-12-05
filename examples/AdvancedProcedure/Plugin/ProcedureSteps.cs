@@ -45,6 +45,8 @@ public sealed partial class FixtureProcedureStep : RuntimeAwareTestStep, IProced
                 throw;
             }
             if (_sourceHash is { } hash) RecordEvent(Results, "procedure.source", started, $"Plan SHA-256 {hash}");
+            if (SessionFields.TryGetValue("jobOrderNumber", out var jobOrder))
+                RecordEvent(Results, "session.job-order", started, jobOrder.GetString()!);
             RecordEvent(Results, "tables", started, $"{Tables.DescribeProfile()} / {Tables.FileHashes()}");
 
             _sectionVerdicts.Clear();

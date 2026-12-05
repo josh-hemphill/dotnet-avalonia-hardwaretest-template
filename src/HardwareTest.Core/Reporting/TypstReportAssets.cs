@@ -60,6 +60,14 @@ internal sealed record TypstReportAssets(string Template, IReadOnlyDictionary<st
             ? bytes : throw new InvalidOperationException($"Embedded Typst resource '{name}' was not found."));
     }
 
+    internal static SortedDictionary<string, byte[]> BundledLibraries()
+    {
+        var libraries = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
+        foreach (var (path, bytes) in Bundled.Value)
+            if (path.StartsWith(LibraryPrefix, StringComparison.Ordinal)) libraries.Add(path, bytes);
+        return libraries;
+    }
+
     public static string DecodeSource(byte[] bytes)
     {
         using var source = new MemoryStream(bytes);

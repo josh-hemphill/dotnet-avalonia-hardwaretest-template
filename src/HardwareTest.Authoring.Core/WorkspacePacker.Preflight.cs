@@ -103,9 +103,15 @@ public static partial class WorkspacePacker
             {
                 foreach (var planPath in includedPaths)
                 {
+                    var entry = ProgramCatalog.FromFile(planPath);
+                    var declared = AuthoringProgramAssets.ForPlan(workspace.Manifest, entry.Id);
+                    foreach (var template in entry.ReportTemplates.Values)
+                    {
+                        if (!declared.Contains(template, StringComparer.Ordinal))
+                            findings.Add(new("REPORT_ASSET", $"Declare '{template}' for '{entry.Id}' in programAssets.", true, planPath));
+                    }
                     if (PlanCompiler.TryLoadImported(planPath) is not { } draft) continue;
                     var plan = PlanCompiler.ReadImportedForAuthoring(planPath, validate: false);
-                    var declared = AuthoringProgramAssets.ForPlan(workspace.Manifest, draft.PlanId);
                     foreach (var asset in plan.ChildTestSteps.OfType<IProcedureAuthoring>().SelectMany(plugin => plugin.EditorProfile.DataFiles))
                     {
                         if (!declared.Contains(asset.Path, StringComparer.Ordinal))

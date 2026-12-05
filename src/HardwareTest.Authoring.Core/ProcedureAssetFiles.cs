@@ -9,6 +9,8 @@ internal static class ProcedureAssetFiles
         var files = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var relative in AuthoringProgramAssets.ForPlan(manifest, draft.PlanId))
         {
+            // Report assets are packaged as files and may contain binary data.
+            if (relative.StartsWith("reports/", StringComparison.Ordinal)) continue;
             var full = AuthoringProgramAssets.ResolvePath(root, relative);
             if (File.Exists(full)) files.Add(relative, File.ReadAllText(full));
         }

@@ -144,7 +144,7 @@ DUT serial is the operator session. Library *Identity Query* does not need `Hard
 | Writable `VisaAddress` / `ResourceName` / `Address` | Error |
 | `DialogStep` / OS dialog | Error — use Basic operator steps |
 | Presentation on function leaves | Warning if missing; empty/duplicate `ChannelKey` is an error; band roles without limits warn |
-| Sidecar | Missing: warning, or **error** under `--strict`. Invalid JSON / unknown `reportKinds`: error |
+| Sidecar | Missing: warning, or **error** under `--strict`. Invalid JSON and malformed declarations are errors. A custom report kind with no program template requires a station mapping. |
 | `requireSerial` | Needs *Identity Query* or `IdentityCheckStep`. `HardwareDut` required only on Basic Identity Check |
 
 Repeat/Sweep loops show innermost `iter i/N` on the Run hero; edit bounds in Authoring (or TUI) or station overrides — not in the operator Avalonia shell.
@@ -165,6 +165,8 @@ Use Avalonia-owned mid-run prompts only:
 
 - **Confirm-only:** `OperatorPromptStep` or `IStepRuntime.RequestOperatorAttention(message)`.
 - **Typed input:** `OperatorInputStep` (string + optional number) or a custom step calling `IStepRuntime.RequestInteraction` with `OperatorInteractionField`s.
+- **Session confirmation:** Use typed `sessionFields` in the program sidecar for values needed before the run. The confirmed values go to the worker and are available in `run.json` and Typst. [Session fields and reports](session-fields-and-reports.md)
+
 - The Run board shows an in-panel host (title, message, fields). Continue / Cancel are toolbar actions — never OpenTAP `DialogStep`, WinForms/WPF message boxes, or a second window.
 
 Keep technician prompts separate from engineer overrides:

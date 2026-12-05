@@ -92,6 +92,28 @@
               <TextBlock Text="{Binding SessionPanel.CredentialStatus}" TextWrapping="Wrap"/>
             </StackPanel>
           </Grid>
+          <ItemsControl x:Name="CustomSessionFieldControls" ItemsSource="{Binding SessionPanel.CustomSessionFields}"
+                        IsVisible="{Binding SessionPanel.NeedsDutConfirm}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="vm:InteractionFieldViewModel">
+                <StackPanel Margin="0,0,0,12" Spacing="4">
+                  <TextBlock x:Name="FieldLabel" Text="{Binding DisplayLabel}" TextWrapping="Wrap"/>
+                  <TextBox Tag="{Binding Id}" Text="{Binding Value, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                           IsVisible="{Binding IsTextOrNumber}" KeyDown="OnSessionFieldKeyDown"
+                           MinHeight="{x:Static shell:OperatorTouchDensity.OperatorControlMinHeight}"
+                           AutomationProperties.Name="{Binding Label}" AutomationProperties.LabeledBy="{Binding #FieldLabel}"
+                           AutomationProperties.IsRequiredForForm="{Binding Required}" AutomationProperties.HelpText="{Binding ValidationHint}"/>
+                  <ComboBox Tag="{Binding Id}" ItemsSource="{Binding Choices}" SelectedItem="{Binding SelectedChoice, Mode=TwoWay}"
+                            IsVisible="{Binding IsChoice}" HorizontalAlignment="Stretch"
+                            MinHeight="{x:Static shell:OperatorTouchDensity.OperatorControlMinHeight}"
+                            AutomationProperties.Name="{Binding Label}" AutomationProperties.LabeledBy="{Binding #FieldLabel}"
+                            AutomationProperties.IsRequiredForForm="{Binding Required}"/>
+                  <TextBlock Text="{Binding ValidationError}" IsVisible="{Binding !!ValidationError}"
+                             Foreground="{DynamicResource OperatorErrorText}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Assertive"/>
+                </StackPanel>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
         </StackPanel>
       </ScrollViewer>
     </DockPanel>

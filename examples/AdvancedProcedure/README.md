@@ -12,9 +12,11 @@ dotnet run --project examples/AdvancedProcedure/Runner -c Release -- demo operat
 ```
 
 - **Authoring** builds and opens the demo workspace with its plugin already installed. Go to **Sequence** and switch between **Procedure** and **Data tables**. Search for `rail-logic` to explore a measurement, its route, and its bounds.
-- **Operator** builds a separate app copy, stages the saved plan and tables, and enables simulated instruments. In **Run**, select **Advanced Fixture Procedure (Simulation)** and run the full procedure. Confirm the simulated handoffs and choose **Crossed**, **Terminated**, and **Loopback** in any order.
+- **Operator** builds a separate app copy, stages the saved plan and tables, and enables simulated instruments. In **Run**, select **Advanced Fixture Procedure (Simulation)**, enter a job order number such as `00042` at session confirmation, and run the full procedure. Confirm the simulated handoffs and choose **Crossed**, **Terminated**, and **Loopback** in any order.
 
-The workspace and station evidence are kept under `artifacts/advanced-procedure-demo/<rid>/`. Save changes in Authoring and reopen the Operator demo to run the saved revision. The launcher reuses the workspace across runs.
+After the run, open the **Job Order Report** from **Results**. The PDF and `run.json` retain `00042` exactly. The procedure also records a `session.job-order` event from the value it receives in Worker. [Configure session fields and report templates](../../docs/session-fields-and-reports.md)
+
+The workspace and station evidence are kept under `artifacts/advanced-procedure-demo/<rid>/`. Save changes in Authoring and reopen the Operator demo to run the saved revision. The launcher reuses the workspace across runs. For an older demo workspace, use a fresh checkout to see the new sample, or merge the `sessionFields`, `reportKinds`, and `reportTemplates` changes into the saved sidecar. Copy `Program/reports/job-order.typ` into `workspace/plans/reports/` and add it to `programAssets` in that workspace’s `authoring.json`.
 
 ## Deploy from a pinned release
 

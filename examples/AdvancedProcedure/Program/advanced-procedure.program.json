@@ -4,7 +4,11 @@
   "dutFamily": "demo",
   "requireSerial": true,
   "requireOperator": true,
-  "reportKinds": ["status", "certification"],
+  "sessionFields": [
+    { "id": "jobOrderNumber", "label": "Job order number", "kind": "string", "required": true }
+  ],
+  "reportKinds": ["status", "certification", "job-order"],
+  "reportTemplates": { "job-order": "reports/job-order.typ" },
   "defaultReportKind": "status",
   "selectionIncludesCleanup": true
 }

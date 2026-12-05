@@ -19,13 +19,35 @@
     "requiredFields": {
       "type": "array",
       "items": { "type": "string", "minLength": 1 },
-      "description": "DUT/session fields this program requires. serial, partNumber, revision, and operator map to the require* flags; additional ids are stored for later operator surfaces."
+      "description": "Built-in session requirements. serial, partNumber, revision and operator map to the require* flags. Define custom fields under sessionFields."
+    },
+    "sessionFields": {
+      "type": "array",
+      "description": "Typed inputs shown at Operator session confirmation and persisted as JSON scalars.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "label", "kind"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$" },
+          "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "kind": { "enum": ["string", "number", "boolean"] },
+          "required": { "type": "boolean", "default": false }
+        }
+      }
     },
     "reportKinds": {
       "type": "array",
       "minItems": 1,
-      "items": { "type": "string", "minLength": 1 },
-      "description": "Typst PDFs to generate after a run. status and certification are shipped; additional ids are stored for this workspace."
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$" },
+      "description": "Typst PDFs to generate after a run. Custom kinds need a program or station template mapping."
+    },
+    "reportTemplates": {
+      "type": "object",
+      "description": "Kind to plan-relative Typst template. Declare the template and its library files in programAssets when packaging.",
+      "propertyNames": { "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$" },
+      "additionalProperties": { "type": "string", "pattern": "^reports/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\\.typ$" }
     },
     "defaultReportKind": {
       "type": "string",

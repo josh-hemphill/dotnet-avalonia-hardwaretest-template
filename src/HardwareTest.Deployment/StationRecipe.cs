@@ -15,6 +15,7 @@ public sealed record StationRecipe
     public string[] ProgramAssets { get; set; } = [];
     public StationPluginFile[] PluginFiles { get; set; } = [];
     public string? StationSettings { get; set; }
+    public string[] ReportAssets { get; set; } = [];
     public StationSmoke? Smoke { get; set; }
     public StationArtifact[] Artifacts { get; set; } = [];
 }
@@ -28,6 +29,7 @@ public sealed record StationSmoke
     public bool ConfirmPrompts { get; set; }
     public int TimeoutSeconds { get; set; } = 90;
     public string DutSerial { get; set; } = "SMOKE";
+    public Dictionary<string, string> SessionFields { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, string> Slots { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public StationPromptResponse[] Responses { get; set; } = [];
     public string[] RequireTables { get; set; } = [];

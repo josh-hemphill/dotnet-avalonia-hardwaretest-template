@@ -87,6 +87,10 @@ public partial class RunTestViewModel
             await _programLoadGate.WaitAsync(cancellationToken).ConfigureAwait(false);
             held = true;
             if (!IsCurrent()) return;
+            if (!string.IsNullOrWhiteSpace(program.ReportDeclarationError))
+                throw new InvalidOperationException(program.ReportDeclarationError);
+            if (!string.IsNullOrWhiteSpace(program.SessionFieldDeclarationError))
+                throw new InvalidOperationException(program.SessionFieldDeclarationError);
             if (!string.IsNullOrWhiteSpace(program.ReferenceDeclarationError))
                 throw new InvalidOperationException(program.ReferenceDeclarationError);
             var beforeArtifacts = ReadReferenceArtifactHashes(program);

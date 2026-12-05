@@ -1,3 +1,5 @@
+using System.Collections.Frozen;
+using System.Text.Json;
 using OpenTap;
 
 namespace HardwareTest.OpenTap.Plugins.Basic;
@@ -19,6 +21,9 @@ public abstract class RuntimeAwareTestStep : TestStep, IRuntimeAwareStep
 
     public void AttachRuntime(IStepRuntime runtime)
         => _runtime = runtime ?? throw new ArgumentNullException(nameof(runtime));
+
+    protected IReadOnlyDictionary<string, JsonElement> SessionFields =>
+        _runtime?.SessionFields ?? FrozenDictionary<string, JsonElement>.Empty;
 
     protected void WaitIfPaused() => _runtime?.WaitIfPaused();
 

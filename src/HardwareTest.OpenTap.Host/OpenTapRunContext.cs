@@ -1,3 +1,5 @@
+using System.Collections.Frozen;
+using System.Text.Json;
 using HardwareTest.Core.IO;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Settings;
@@ -39,6 +41,8 @@ public sealed class OpenTapRunContext : IStepRuntime, IOperatorReferenceAcceptan
         IsReferenceAcquisition = referenceAcceptancePrepared && referenceAcquisition;
         Control.OperatorStateChanged += () => OperatorStateChanged?.Invoke();
     }
+
+    public IReadOnlyDictionary<string, JsonElement> SessionFields { get; private set; } = FrozenDictionary<string, JsonElement>.Empty;
 
     public OpenTapRunControlState Control { get; } = new();
     public bool IsOperatorReferenceAcceptancePrepared { get; }
@@ -98,6 +102,7 @@ public sealed class OpenTapRunContext : IStepRuntime, IOperatorReferenceAcceptan
         IReadOnlyList<StoredEvent>? preservedEvents,
         IReadOnlyList<string>? sampleScopePaths)
     {
+        SessionFields = dutIdentity?.SessionFields ?? FrozenDictionary<string, JsonElement>.Empty;
         _progress = progress;
         _samples.Clear();
         _events.Clear();

@@ -4,7 +4,7 @@
   "archiveDirectory": "release",
   "programId": "advanced-procedure",
   "programDirectory": "Program",
-  "programAssets": ["tables/advanced-procedure/station.json", "tables/advanced-procedure/tests.json"],
+  "programAssets": ["tables/advanced-procedure/station.json", "tables/advanced-procedure/tests.json", "reports/job-order.typ"],
   "pluginFiles": [
     { "rid": "linux-x64", "source": "Plugin/bin/Release/net10.0/linux-x64/HardwareTest.Examples.AdvancedProcedure.dll", "destination": "AdvancedProcedure/HardwareTest.Examples.AdvancedProcedure.dll" },
     { "rid": "linux-x64", "source": "Plugin/bin/Release/net10.0/linux-x64/System.IO.Ports.dll", "destination": "AdvancedProcedure/System.IO.Ports.dll" },
@@ -16,12 +16,13 @@
     "confirmPrompts": true,
     "timeoutSeconds": 90,
     "dutSerial": "EXAMPLE-01",
+    "sessionFields": { "jobOrderNumber": "00042" },
     "responses": [
       { "stepId": "6feacbd3-10f7-b300-1be1-07889678a822", "values": { "configuration": "Loopback" } },
       { "stepId": "6feacbd3-10f7-b300-1be1-07889678a822", "values": { "configuration": "Crossed" } },
       { "stepId": "6feacbd3-10f7-b300-1be1-07889678a822", "values": { "configuration": "Terminated" } }
     ],
     "requireTables": ["Capture.csv", "Evaluated.csv", "InstrumentComponents.Publications.csv", "InstrumentComponents.Amplitude.v1.csv", "InstrumentComponents.Waveform.v1.csv", "InstrumentComponents.Envelope.v1.csv", "InstrumentComponents.Spectrum.v1.csv", "InstrumentComponents.Spectrum.v2.csv", "InstrumentComponents.Quantity.v1.csv", "InstrumentComponents.Count.v1.csv", "InstrumentComponents.Boolean.v1.csv"],
-    "reports": ["status", "certification"]
+    "reports": ["status", "certification", "job-order"]
   }
 }

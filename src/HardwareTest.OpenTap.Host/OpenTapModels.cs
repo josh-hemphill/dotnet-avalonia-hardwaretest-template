@@ -1,10 +1,15 @@
+using System.Collections.Frozen;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using HardwareTest.Core.Runs;
 using HardwareTest.OpenTap.Plugins.Basic;
 
 namespace HardwareTest.OpenTap.Host;
 
-public sealed record DutIdentity(string Serial, string? PartNumber = null, string? Revision = null, string Family = "generic");
+public sealed record DutIdentity(string Serial, string? PartNumber = null, string? Revision = null, string Family = "generic")
+{
+    public IReadOnlyDictionary<string, JsonElement> SessionFields { get; init; } = FrozenDictionary<string, JsonElement>.Empty;
+}
 
 public sealed record StationProfile
 {

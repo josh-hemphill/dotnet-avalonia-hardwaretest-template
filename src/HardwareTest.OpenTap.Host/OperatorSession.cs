@@ -1,5 +1,7 @@
+using System.Collections.Frozen;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using HardwareTest.Core.Time;
 
 namespace HardwareTest.OpenTap.Host;
@@ -128,14 +130,35 @@ public sealed class OperatorSession(IClock? clock = null) : INotifyPropertyChang
     /// Current program requirements. Default Sample still requires a DUT serial.
     public ProgramRequirements Requirements { get; private set; } = ProgramRequirements.Sample;
 
-    public bool CanRun => State == OperatorSessionState.Active
-        && (!Requirements.RequireSerial || !string.IsNullOrWhiteSpace(DutSerial));
+    public IReadOnlyDictionary<string, JsonElement> SessionFields { get; private set; } = FrozenDictionary<string, JsonElement>.Empty;
+    private IReadOnlyList<ProgramSessionField> ConfirmedFieldDefinitions { get; set; } = [];
 
-    public DutIdentity ToDutIdentity() => new(DutSerial, DutPartNumber, DutRevision, DutFamily);
+    public bool HasConfirmedSessionFields => Requirements.SessionFields.SequenceEqual(ConfirmedFieldDefinitions);
+
+    public bool CanRun => State == OperatorSessionState.Active
+        && (!Requirements.RequireSerial || !string.IsNullOrWhiteSpace(DutSerial))
+        && HasConfirmedSessionFields;
+
+    public DutIdentity ToDutIdentity() => new(DutSerial, DutPartNumber, DutRevision, DutFamily)
+    {
+        SessionFields = SessionFields,
+    };
 
     /// Validates required session fields for the active program and activates the session.
     public bool TryConfirm(ProgramRequirements requirements, string serial, string? partNumber, string? revision, string? operatorName, string family, out string error)
+        => TryConfirm(requirements, serial, partNumber, revision, operatorName, family, null, out error, out _);
+
+    public bool TryConfirm(ProgramRequirements requirements, string serial, string? partNumber, string? revision,
+        string? operatorName, string family, IReadOnlyDictionary<string, string>? customFields,
+        out string error, out string? invalidFieldId)
     {
+        invalidFieldId = null;
+        if (ProgramSessionField.DeclarationError(requirements.SessionFields) is { } declarationError)
+        {
+            error = declarationError;
+            return false;
+        }
+
         if (requirements.RequireSerial && string.IsNullOrWhiteSpace(serial))
         {
             error = "DUT serial is required.";
@@ -160,7 +183,22 @@ public sealed class OperatorSession(IClock? clock = null) : INotifyPropertyChang
             return false;
         }
 
+        var values = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+        foreach (var field in requirements.SessionFields)
+        {
+            var input = customFields?.GetValueOrDefault(field.Id);
+            if (!field.TryParse(input, out var value, out var fieldError))
+            {
+                error = fieldError!;
+                invalidFieldId = field.Id;
+                return false;
+            }
+            if (value.ValueKind != JsonValueKind.Undefined) values.Add(field.Id, value);
+        }
+
         ApplyProgramRequirements(requirements);
+        SessionFields = values.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
+        ConfirmedFieldDefinitions = [.. requirements.SessionFields];
         ConfirmDut(serial, partNumber, revision, family);
         OperatorName = string.IsNullOrWhiteSpace(operatorName) ? null : operatorName.Trim();
         error = string.Empty;
@@ -171,6 +209,7 @@ public sealed class OperatorSession(IClock? clock = null) : INotifyPropertyChang
     public void ApplyProgramRequirements(ProgramRequirements requirements)
     {
         ArgumentNullException.ThrowIfNull(requirements);
+        if (!Requirements.SessionFields.SequenceEqual(requirements.SessionFields)) ClearSessionFields();
         Requirements = requirements;
         Raise(nameof(CanRun));
     }
@@ -215,6 +254,7 @@ public sealed class OperatorSession(IClock? clock = null) : INotifyPropertyChang
 
     public void ChangeDut()
     {
+        ClearSessionFields();
         DutSerial = string.Empty;
         DutPartNumber = null;
         DutRevision = null;
@@ -237,6 +277,11 @@ public sealed class OperatorSession(IClock? clock = null) : INotifyPropertyChang
             Raise(nameof(CanRun));
         }
 
+        if (!string.Equals(ProgramId, id, StringComparison.OrdinalIgnoreCase))
+        {
+            ClearSessionFields();
+            Raise(nameof(CanRun));
+        }
         ProgramId = id;
         ProgramPath = path;
         ProgramDisplayName = displayName;
@@ -254,6 +299,12 @@ public sealed class OperatorSession(IClock? clock = null) : INotifyPropertyChang
             ClearIdleCountdown();
             Raise(nameof(CanRun));
         }
+    }
+
+    private void ClearSessionFields()
+    {
+        SessionFields = FrozenDictionary<string, JsonElement>.Empty;
+        ConfirmedFieldDefinitions = [];
     }
 
     public void ConfirmSameDut()

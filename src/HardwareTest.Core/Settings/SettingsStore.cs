@@ -433,6 +433,8 @@ public sealed class SettingsStore : ISettingsStore
         target.IsEngineerDebugMode = source.IsEngineerDebugMode;
         target.OpenTapPluginDirectories = CloneList(source.OpenTapPluginDirectories, static s => s);
         target.ReportTemplateName = source.ReportTemplateName;
+        target.ReportTemplates = source.ReportTemplates is null ? new(StringComparer.OrdinalIgnoreCase)
+            : new(source.ReportTemplates, StringComparer.Ordinal);
         target.PlanSlotOverrides = CloneList(source.PlanSlotOverrides, static o => new PlanSlotOverride
         {
             PlanId = o.PlanId,
