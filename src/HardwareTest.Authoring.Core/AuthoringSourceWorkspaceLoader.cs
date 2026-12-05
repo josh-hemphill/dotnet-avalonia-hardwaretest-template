@@ -6,8 +6,9 @@ public static class AuthoringSourceWorkspaceLoader
     public static DraftWorkspace Load(string root, IPlanCompiler? compiler = null)
     {
         compiler ??= new PlanCompiler();
+        var store = new AuthoringDocumentStore(root);
+        var catalogVersions = store.CatalogVersions();
         var files = AuthoringWorkspaceLoader.Load(root);
-        var store = new AuthoringDocumentStore(files.Root);
         // Filenames establish source ownership and inclusion before any source is read.
         var sourceIds = store.ListDocumentIds().ToHashSet(StringComparer.OrdinalIgnoreCase);
         var imports = files with
@@ -27,7 +28,11 @@ public static class AuthoringSourceWorkspaceLoader
             return normalized;
         }).ToArray();
         loaded = loaded with { Programs = programs, MeasureSectionMigrations = migrations };
-        return OverlaySources(loaded with { Files = files with { IsReadOnly = files.IsReadOnly || loaded.Files.IsReadOnly } });
+        return OverlaySources(loaded with
+        {
+            Files = files with { IsReadOnly = files.IsReadOnly || loaded.Files.IsReadOnly },
+            LoadedCatalogVersions = catalogVersions,
+        });
     }
 
     private static DraftWorkspace OverlaySources(DraftWorkspace loaded)

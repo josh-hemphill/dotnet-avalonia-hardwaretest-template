@@ -38,6 +38,10 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
     private int _killCallbackThreadId;
     private bool _workerUseMockVisa;
     private int _disposed;
+    private readonly SemaphoreSlim _startupGate = new(1, 1);
+    private readonly CancellationTokenSource _shutdown = new();
+    private readonly CancellationToken _shutdownToken;
+    private CancellationTokenSource? _runStartup;
 
     public OpenTapWorkerClient(
         AppSettings settings,
@@ -48,9 +52,11 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         BuildInfo? buildInfo = null,
         TimeSpan? killTimeout = null,
         string? executablePath = null,
-        IClock? clock = null)
+        IClock? clock = null,
+        TimeSpan? initializationTimeout = null)
     {
         _settings = settings;
+        _shutdownToken = _shutdown.Token;
         _logger = logger ?? Log.ForContext<OpenTapWorkerClient>();
         _safety = safety ?? new NoOpSafetyController();
         _bench = bench;
@@ -63,7 +69,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
                 settings.OpenTapWorkerKillTimeoutMilliseconds,
                 AppSettings.MinOpenTapWorkerKillTimeoutMilliseconds,
                 AppSettings.MaxOpenTapWorkerKillTimeoutMilliseconds));
-        _process = new OpenTapWorkerProcess(_logger, executablePath);
+        _process = new OpenTapWorkerProcess(_logger, executablePath, initializationTimeout);
     }
 
     public string? LoadedPlanPath { get; private set; }
@@ -213,6 +219,15 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             TrySafeIdle("ISafetyController.SafeIdle failed during safety abort.");
         }
 
+        lock (_killLock)
+        {
+            if (_runStartup is { } startup)
+            {
+                startup.Cancel();
+                return;
+            }
+        }
+
         try
         {
             if (_process.IsAlive)
@@ -345,6 +360,8 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             return;
         }
 
+        _shutdown.Cancel();
+        lock (_killLock) _runStartup?.Cancel();
         var killCompletion = CompleteRunKillTimerAsync();
         if (Volatile.Read(ref _killCallbackThreadId) == Environment.CurrentManagedThreadId)
         {
@@ -352,13 +369,12 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             return;
         }
 
-        killCompletion.GetAwaiter().GetResult();
-        _process.Dispose();
+        DisposeProcessAfterKillAsync(killCompletion).GetAwaiter().GetResult();
     }
 
     private async Task MutateAsync(string method, CancellationToken cancellationToken)
     {
-        EnsureStarted();
+        await EnsureStartedAsync(cancellationToken).ConfigureAwait(false);
         var interactionVersion = InteractionVersion;
         var envelope = await _process.Request(method, cancellationToken).ConfigureAwait(false);
         ThrowIfFailed(envelope);
@@ -371,7 +387,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> typeInfo,
         CancellationToken cancellationToken)
     {
-        EnsureStarted();
+        await EnsureStartedAsync(cancellationToken).ConfigureAwait(false);
         var interactionVersion = InteractionVersion;
         var envelope = await _process.Request(method, payload, typeInfo, cancellationToken).ConfigureAwait(false);
         ThrowIfFailed(envelope);
@@ -415,15 +431,33 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         }
 
         using var admittedBench = benchLease;
-        EnsureStarted();
         var startedAt = _clock.UtcNow;
         var planName = LoadedPlanName ?? Path.GetFileNameWithoutExtension(LoadedPlanPath) ?? string.Empty;
+        using (var startup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+        {
+            lock (_killLock) _runStartup = startup;
+            try
+            {
+                await EnsureStartedAsync(startup.Token).ConfigureAwait(false);
+                lock (_killLock)
+                {
+                    startup.Token.ThrowIfCancellationRequested();
+                    _killEligible = true;
+                    _runStartup = null;
+                }
+            }
+            catch (OperationCanceledException) when (startup.IsCancellationRequested)
+            {
+                return CancelledSummary(runId, planName, startedAt, "OpenTAP worker startup was cancelled.");
+            }
+            finally
+            {
+                lock (_killLock) _runStartup = null;
+            }
+        }
+
         try
         {
-            lock (_killLock)
-            {
-                _killEligible = true;
-            }
             IsExecuting = true;
             Raise(nameof(IsExecuting));
             // Do not pass the caller token into the IPC wait. RequestSafetyStop cancels that
@@ -573,21 +607,25 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         }
     }
 
-    private void EnsureStarted()
+    private void EnsureStarted() => EnsureStartedAsync(CancellationToken.None).GetAwaiter().GetResult();
+
+    private async Task EnsureStartedAsync(CancellationToken cancellationToken)
     {
-        if (_process.IsAlive
-            && _workerUseMockVisa == _settings.UseMockVisa)
+        using var startup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdownToken);
+        await _startupGate.WaitAsync(startup.Token).ConfigureAwait(false);
+        try
         {
-            return;
-        }
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            var useMockVisa = _settings.UseMockVisa;
+            if (_process.IsAlive && (_workerUseMockVisa == useMockVisa || IsExecuting)) return;
 
-        if (_process.IsAlive && !IsExecuting)
+            await _process.StartAsync(_settings, startup.Token).ConfigureAwait(false);
+            _workerUseMockVisa = useMockVisa;
+        }
+        finally
         {
-            _process.Stop(writeDossier: false);
+            _ = _startupGate.Release();
         }
-
-        _process.EnsureStarted(_settings);
-        _workerUseMockVisa = _settings.UseMockVisa;
     }
 
     private void ApplySnapshotEnvelope(WorkerEnvelope envelope, int interactionVersion)
@@ -678,7 +716,16 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         }
         finally
         {
-            _process.Dispose();
+            await _startupGate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                _process.Dispose();
+                _shutdown.Dispose();
+            }
+            finally
+            {
+                _ = _startupGate.Release();
+            }
         }
     }
 
@@ -800,13 +847,14 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         }
     }
 
-    private OpenTapRunSummary CancelledSummary(string runId, string planName, DateTimeOffset startedAt)
+    private OpenTapRunSummary CancelledSummary(string runId, string planName, DateTimeOffset startedAt,
+        string reason = "OpenTAP worker was terminated.")
         => new()
         {
             RunId = runId,
             PlanName = planName,
             Result = RunResult.Cancelled,
-            ErrorMessage = "OpenTAP worker was terminated.",
+            ErrorMessage = reason,
             StartedAt = startedAt,
             CompletedAt = _clock.UtcNow,
             Verdict = "Aborted",

@@ -5,7 +5,7 @@ namespace HardwareTest.Authoring;
 
 internal sealed record SharedProcedurePeer(ProgramDraft CompiledDraft, string SourcePath,
     AuthoringDocumentDto? Source, string? PreviousSourceHash, byte[]? SourceBytes,
-    IReadOnlyDictionary<string, string> ChangedAssets);
+    IReadOnlyDictionary<string, (string? Original, string Updated)> ChangedAssets);
 
 public sealed partial class AuthoringWorkspaceViewModel
 {
@@ -18,6 +18,17 @@ public sealed partial class AuthoringWorkspaceViewModel
             if (baseline is not null && CompiledChanged(baseline))
                 throw new AuthoringWorkspaceException("External compiled edits require reconciliation before export.");
             peers = CaptureSharedPeers(store, workspace, draft, path);
+            foreach (var peer in peers)
+            {
+                if (CurrentSharedPeerSession(peer) is not { } session) continue;
+                var current = session.Draft.ImportedData;
+                foreach (var (name, change) in peer.ChangedAssets)
+                {
+                    var value = current.GetValueOrDefault(name);
+                    if (value != change.Original && value != change.Updated)
+                        throw new AuthoringWorkspaceException($"'{peer.CompiledDraft.PlanId}' also has a pending edit to shared table '{name}'. Resolve that edit before publishing this table.");
+                }
+            }
             return peers;
         });
 
@@ -25,25 +36,33 @@ public sealed partial class AuthoringWorkspaceViewModel
         {
             var id = peer.CompiledDraft.PlanId;
             if (peer.Source is { } source) _sourceDocuments[id] = source;
-            if (!_documents.TryGetValue(id, out var session) || session.IsDirty
-                || _publicationBaselines.GetValueOrDefault(id) != peer.PreviousSourceHash)
-            {
-                continue;
-            }
+            if (CurrentSharedPeerSession(peer) is not { } session) continue;
 
-            var current = session.Draft;
-            var assets = new Dictionary<string, string>(current.ImportedData, StringComparer.Ordinal);
-            foreach (var (name, contents) in peer.ChangedAssets) assets[name] = contents;
-            session.AcceptSavedContent(current with { ImportedData = assets });
+            session.RebasePublishedTables(draft =>
+            {
+                var assets = new Dictionary<string, string>(draft.ImportedData, StringComparer.Ordinal);
+                foreach (var (name, change) in peer.ChangedAssets)
+                    if (assets.GetValueOrDefault(name) == change.Original) assets[name] = change.Updated;
+                return draft with { ImportedData = assets };
+            });
             _publicationBaselines[id] = peer.SourceBytes is { } bytes ? AuthoringDocumentStore.Fingerprint(bytes) : null;
             if (_compiledOnlyBaselines.TryGetValue(id, out var compiledBaseline))
             {
                 var hashes = compiledBaseline.CompiledAssetHashes ??= new(StringComparer.Ordinal);
-                foreach (var (name, contents) in peer.ChangedAssets)
-                    hashes[name] = AuthoringDocumentStore.Fingerprint(Encoding.UTF8.GetBytes(contents));
+                foreach (var (name, change) in peer.ChangedAssets)
+                    hashes[name] = AuthoringDocumentStore.Fingerprint(Encoding.UTF8.GetBytes(change.Updated));
             }
-            PresentSession(session);
+            if (string.Equals(SelectedProgram?.PlanId, id, StringComparison.OrdinalIgnoreCase)) PresentSession(session);
+            else Programs = Programs.Select(program => program.PlanId == id ? session.Draft : program).ToArray();
         }
+    }
+
+    private AuthoringDocumentSession? CurrentSharedPeerSession(SharedProcedurePeer peer)
+    {
+        var id = peer.CompiledDraft.PlanId;
+        if (!_documents.TryGetValue(id, out var session) || _publicationBaselines.GetValueOrDefault(id) != peer.PreviousSourceHash)
+            return null;
+        return session;
     }
 
     private static void RequireCurrentSharedTables(AuthoringWorkspace workspace, AuthoringDocumentDto? baseline, string plan)
@@ -90,7 +109,7 @@ public sealed partial class AuthoringWorkspaceViewModel
             }
 
             var shared = AuthoringProgramAssets.ForPlan(workspace.Manifest, id).Where(changed.ContainsKey)
-                .ToDictionary(name => name, name => changed[name].Updated, StringComparer.Ordinal);
+                .ToDictionary(name => name, name => changed[name], StringComparer.Ordinal);
             if (shared.Count == 0 || PlanCompiler.TryLoadImported(peerPath) is not { } imported) continue;
             var compiled = ProcedureAssetFiles.Load(imported, workspace.Manifest, peerPath);
             var compiledAssets = new Dictionary<string, string>(compiled.ImportedData, StringComparer.Ordinal);
@@ -100,11 +119,11 @@ public sealed partial class AuthoringWorkspaceViewModel
             var source = loaded.Document;
             if (source is { ImportedPlanXml: null })
                 throw new AuthoringWorkspaceException($"Cannot update a table shared by '{id}' while its saved source is being redesigned.");
-            foreach (var (name, contents) in shared)
+            foreach (var (name, change) in shared)
             {
+                var (original, contents) = change;
                 compiledAssets[name] = contents;
                 if (source is null) continue;
-                var original = changed[name].Original;
                 var assetHash = AuthoringDocumentStore.ComputeHash(AuthoringProgramAssets.ResolvePath(directory, name));
                 if ((source.ImportedData?.TryGetValue(name, out var authored) == true && authored != original && authored != contents)
                     || (source.CompiledAssetHashes?.TryGetValue(name, out var expected) == true && expected != assetHash))

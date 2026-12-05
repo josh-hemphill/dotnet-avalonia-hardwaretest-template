@@ -73,6 +73,43 @@ public sealed class ResultsExportDestinationTests
     }
 
     [Fact]
+    public async Task Export_from_a_stale_detail_uses_the_same_committed_json_and_pdf_generation()
+    {
+        var root = Directory.CreateTempSubdirectory("export-generation-");
+        try
+        {
+            var store = new FileRunStore(Path.Combine(root.FullName, "runs"));
+            const string id = "same-generation";
+            var directory = store.GetRunDirectory(id);
+            var first = Path.Combine(directory, "first.pdf");
+            var newer = Path.Combine(directory, "newer.pdf");
+            await File.WriteAllTextAsync(first, "%PDF-first");
+            await File.WriteAllTextAsync(newer, "%PDF-updated");
+            var run = new TestRunRecord
+            {
+                RunId = id,
+                Reports = [new() { Kind = ReportKinds.Status, Role = ReportArtifactRoles.Working, PdfPath = first }],
+            };
+            await store.SaveAsync(run);
+            var output = Path.Combine(root.FullName, "export");
+            var targets = new ExportTargetService(new AppSettings { ExportDirectory = output }, root.FullName, removableRoots: () => []);
+            var vm = new ResultsViewModel(store, new FakeReportService(), exportTargets: targets) { UiScheduler = action => action() };
+            await vm.OpenRunByIdAsync(id);
+            Assert.Equal(first, ReportAttestationService.ResolveWorkingPdfPath(vm.OpenedRun!, ReportKinds.Status));
+
+            run.Reports = [new() { Kind = ReportKinds.Status, Role = ReportArtifactRoles.Working, PdfPath = newer }];
+            await store.PublishWorkingReportsAsync(run, [ReportKinds.Status]);
+            var exactJson = await File.ReadAllBytesAsync(Path.Combine(directory, "run.json"));
+            await vm.ExportPackageCommand.ExecuteAsync();
+
+            var package = Path.Combine(output, "run-" + id);
+            Assert.Equal(exactJson, await File.ReadAllBytesAsync(Path.Combine(package, "run.json")));
+            Assert.Equal("%PDF-updated", await File.ReadAllTextAsync(Path.Combine(package, "status.pdf")));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
     public async Task Selected_nonfirst_destination_receives_the_opened_run_package_after_target_refresh()
     {
         using var fixture = new ExportFixture();

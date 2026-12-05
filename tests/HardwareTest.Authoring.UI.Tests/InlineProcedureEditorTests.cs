@@ -81,6 +81,49 @@ public sealed class InlineProcedureEditorTests
     }
 
     [AvaloniaFact]
+    public void Publishing_a_shared_table_rebases_the_other_programs_pending_edits_and_history()
+    {
+        using var fixture = new AuthoringUiFixture(rememberWorkspace: true);
+        var root = fixture.WorkspaceRoot;
+        InstallFixture(root);
+        File.Copy(Path.Combine(root, "inline-fixture.TapPlan"), Path.Combine(root, "peer.TapPlan"));
+        var manifest = AuthoringWorkspaceLoader.Load(root).Manifest;
+        manifest.ProgramAssets["peer"] = ["tables/routes.json"];
+        AuthoringWorkspaceLoader.SaveManifest(root, manifest);
+        var workspace = fixture.ViewModel;
+        workspace.Open(root);
+        workspace.SelectProgram("peer");
+        workspace.SaveSidecar();
+        workspace.DisplayName = "First peer edit";
+        workspace.DisplayName = "Second peer edit";
+        workspace.SelectProgram("inline-fixture");
+        var original = workspace.SelectedProgram!;
+        const string asset = "tables/routes.json";
+        var edited = original.ImportedData[asset].Replace("1.8", "1.82", StringComparison.Ordinal);
+        workspace.ApplyProcedureEdit(original, original with { ImportedData = new Dictionary<string, string> { [asset] = edited } });
+        workspace.SaveProgram("inline-fixture");
+
+        Assert.Equal("inline-fixture", workspace.SelectedProgram?.PlanId);
+        workspace.SelectProgram("peer");
+        Assert.Equal("Second peer edit", workspace.DisplayName);
+        Assert.Equal(edited, workspace.SelectedProgram!.ImportedData[asset]);
+        Assert.True(workspace.HasUnsavedChanges);
+        workspace.Undo();
+        Assert.Equal("First peer edit", workspace.DisplayName);
+        workspace.Undo();
+        Assert.Equal(edited, workspace.SelectedProgram!.ImportedData[asset]);
+        Assert.False(workspace.HasUnsavedChanges);
+        workspace.Redo();
+        workspace.Redo();
+        workspace.SaveProgram("peer");
+        Assert.False(workspace.HasUnsavedChanges);
+        workspace.Open(root);
+        workspace.SelectProgram("peer");
+        Assert.Equal("Second peer edit", workspace.DisplayName);
+        Assert.Equal(edited, workspace.SelectedProgram!.ImportedData[asset]);
+    }
+
+    [AvaloniaFact]
     public void Sequence_switches_between_procedure_and_data_and_preserves_the_pending_edit()
     {
         using var fixture = new AuthoringUiFixture(rememberWorkspace: true);

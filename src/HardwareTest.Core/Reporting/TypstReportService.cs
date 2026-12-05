@@ -113,7 +113,7 @@ public sealed class TypstReportService(
 
             MergeGeneratedArtifacts(run, artifacts);
             saveAttempted = true;
-            await _runStore.SaveAsync(run, cancellationToken).ConfigureAwait(false);
+            await _runStore.PublishWorkingReportsAsync(run, kinds, cancellationToken).ConfigureAwait(false);
         }
         catch
         {

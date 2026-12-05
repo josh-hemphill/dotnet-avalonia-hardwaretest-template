@@ -161,7 +161,7 @@ public partial class ResultsViewModel
                 finally { capture.Dispose(); }
             }).ConfigureAwait(true);
             if (version != _pendingAttestationVersion || token.IsCancellationRequested) return;
-            LoadAttestation(run);
+            if (OpenedRun?.RunId == run.RunId) LoadAttestation(run);
             if (result.PinRequired && !skipSigning)
             {
                 _capturedAttestationCredential = result.Credential;
@@ -180,9 +180,13 @@ public partial class ResultsViewModel
             }
 
             Status = result.Message;
-            LoadReportItems(run);
+            if (OpenedRun?.RunId == run.RunId)
+            {
+                OpenedRun = run;
+                LoadReportItems(run);
+            }
             DismissAttestationPrompt();
-            ContinuePendingAction(pending, kind, run, result.Attestation?.RevisionId);
+            await ContinuePendingActionAsync(pending, kind, run, result.Attestation?.RevisionId).ConfigureAwait(true);
         }
         catch (OperationCanceledException)
         {
@@ -198,11 +202,13 @@ public partial class ResultsViewModel
         }
     }
 
-    private void ContinuePendingAction(string? pending, string reportKind, TestRunRecord run, string? revisionId)
+    private async Task ContinuePendingActionAsync(string? pending, string reportKind, TestRunRecord run, string? revisionId)
     {
         if (string.Equals(pending, PendingExport, StringComparison.Ordinal))
         {
-            ExportPackageCore(run);
+            var target = _requestedExportTarget;
+            _requestedExportTarget = null;
+            await ExportPackageCoreAsync(run.RunId, target).ConfigureAwait(true);
             return;
         }
 
@@ -243,8 +249,11 @@ public partial class ResultsViewModel
         }
 
         if (requestVersion != _pendingAttestationVersion) return;
-        OpenedRun = run;
-        LoadReportItems(run);
+        if (SelectedRun is null || SelectedRun.RunId == run.RunId)
+        {
+            OpenedRun = run;
+            LoadReportItems(run);
+        }
         var kind = ReportAttestationService.KindForPdf(run, pdfPath);
         var printPath = ReportAttestationService.ResolvePrintOrExportPdfPath(run, pdfPath);
         _pendingPrintPath = printPath;

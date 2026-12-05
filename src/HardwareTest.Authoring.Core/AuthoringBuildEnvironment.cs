@@ -87,7 +87,7 @@ public static partial class AuthoringBuildService
     }
     // Platform/session state is preserved in the snapshot; these names do not redirect SDK inputs or outputs.
     private static readonly HashSet<string> PlatformPrivateEnvironmentNames = new(StringComparer.OrdinalIgnoreCase)
-        { "__CF_USER_TEXT_ENCODING", "__CFBundleIdentifier", "__COMPAT_LAYER", "__PSLockDownPolicy", "_JAVA_OPTIONS", "_MSBUILDTLENABLED" };
+        { "__CF_USER_TEXT_ENCODING", "__CFBundleIdentifier", "__COMPAT_LAYER", "__PSLockDownPolicy", "_JAVA_OPTIONS", "_JAVA_AWT_WM_NONREPARENTING", "_MSBUILDTLENABLED" };
     private static readonly HashSet<string> ShellOutputIdentityProperties = new(StringComparer.OrdinalIgnoreCase)
     {
         "AssemblyName", "PackageId", "TargetFramework", "TargetFrameworks", "TargetFrameworkMoniker",

@@ -67,6 +67,31 @@ public sealed class ReportRevisionTests : IDisposable
     }
 
     [Fact]
+    public async Task Stale_saves_and_other_report_kinds_keep_current_working_paths()
+    {
+        var store = new FileRunStore(_root);
+        var run = new TestRunRecord { RunId = "working-stale", PlanName = "Working report fixtures" };
+        await store.SaveAsync(run);
+        using var service = new TypstReportService(store, new AppSettings { EmbedPlotsInReport = false });
+        _ = await service.GenerateReportsAsync(run, [ReportKinds.Status, ReportKinds.Certification]);
+        var stale = Assert.IsType<TestRunRecord>(await store.LoadAsync(run.RunId));
+        var status = Assert.Single(await service.GenerateReportsAsync(run, [ReportKinds.Status]));
+        var cert = Assert.Single(await service.GenerateReportsAsync(stale, [ReportKinds.Certification]));
+
+        await store.SaveAsync(run);
+        var issued = new FileReportRevisionStore(store);
+        await issued.CommitAsync(run, ReportKinds.Certification, "%PDF-issued"u8.ToArray(), new ReportAttestationSidecar
+        {
+            Attestation = new ReportAttestation { ReportKind = ReportKinds.Certification, DisplayName = "Fixture" },
+        });
+
+        var committed = Assert.IsType<TestRunRecord>(await store.LoadAsync(run.RunId));
+        Assert.Equal(status.PdfPath, ReportAttestationService.ResolveWorkingPdfPath(committed, ReportKinds.Status));
+        Assert.Equal(cert.PdfPath, ReportAttestationService.ResolveWorkingPdfPath(committed, ReportKinds.Certification));
+        Assert.NotNull(ReportAttestationService.ResolveIssuedPdfPath(committed, ReportKinds.Certification));
+    }
+
+    [Fact]
     public void Latest_uses_creation_number_then_timestamp_for_unrevisioned_artifacts()
     {
         var run = new TestRunRecord();

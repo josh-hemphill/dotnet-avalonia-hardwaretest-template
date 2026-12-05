@@ -124,7 +124,7 @@ async function verifyWorkspaceDeployment(deploy: string, scratch: string, worksp
   await writeJson(manifestPath, manifest);
   const rejected = join(scratch, "rejected-starter-payload");
   const result = await runCapture([deploy, "assemble", recipe, rejected], { cwd: scratch });
-  if (result.code === 0 || !`${result.stdout}\n${result.stderr}`.includes("SOURCE_READ_ONLY")) {
+  if (result.code === 0 || !`${result.stdout}\n${result.stderr}`.includes(`BUILD_SOURCE: '${excluded}' is corrupt or unsupported.`)) {
     throw new Error(`Workspace deployment did not reject the included corrupt draft: ${result.stdout} ${result.stderr}`);
   }
   if ((await fs.readdir(scratch)).includes(basename(rejected))) {

@@ -64,6 +64,24 @@ public sealed class ResultsViewModelTests
         Assert.Empty(vm.ComparisonSummary);
     }
 
+    [Fact]
+    public async Task A_filtered_out_row_keeps_working_report_actions_bound_to_the_visible_detail()
+    {
+        using var fixture = new DeferredResultsStore();
+        var reports = new FakeReportService();
+        var vm = new ResultsViewModel(fixture, reports) { UiScheduler = action => action() };
+        await vm.OpenRunByIdAsync("second");
+        vm.SearchText = "matches neither run";
+        Assert.Null(vm.SelectedRun);
+        Assert.Equal("second", vm.OpenedRun?.RunId);
+        Assert.True(vm.ShowDetail);
+
+        await vm.ReprintCommand.ExecuteAsync();
+        Assert.Equal([ReportKinds.Status], reports.LastKinds);
+        Assert.Contains("Regenerated", vm.Status, StringComparison.Ordinal);
+        Assert.Equal("second", vm.OpenedRun?.RunId);
+    }
+
     private sealed class DeferredComparison : IRunComparisonService
     {
         public TaskCompletionSource<RunComparisonReport> Pending { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -720,6 +738,8 @@ public sealed class ResultsViewModelTests
             ],
         };
         store.Seed(run);
+        await File.WriteAllTextAsync(Path.Combine(store.GetRunDirectory(run.RunId), "run.json"),
+            JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord));
         var settings = new AppSettings
         {
             RequireAttestationBeforeExport = true,
@@ -853,6 +873,8 @@ public sealed class ResultsViewModelTests
             ],
         };
         store.Seed(run);
+        await File.WriteAllTextAsync(Path.Combine(store.GetRunDirectory(run.RunId), "run.json"),
+            JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord));
         var settings = new AppSettings
         {
             RequireAttestationBeforeExport = true,
@@ -903,6 +925,8 @@ public sealed class ResultsViewModelTests
             ],
         };
         store.Seed(run);
+        await File.WriteAllTextAsync(Path.Combine(store.GetRunDirectory(run.RunId), "run.json"),
+            JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord));
         var settings = new AppSettings
         {
             RequireAttestationBeforeExport = true,

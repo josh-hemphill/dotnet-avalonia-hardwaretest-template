@@ -69,14 +69,15 @@ public static class ReportRevisions
         return copy;
     }
 
-    public static async Task RefreshHistoryAsync(TestRunRecord run, IRunStore store, CancellationToken cancellationToken)
+    public static async Task RefreshHistoryAsync(TestRunRecord run, IRunStore store, CancellationToken cancellationToken,
+        IReadOnlyList<string>? publishedWorkingKinds = null)
     {
         var committed = await store.LoadAsync(run.RunId, cancellationToken).ConfigureAwait(false);
         if (committed is null) return;
-        MergeHistory(run, committed);
+        MergeHistory(run, committed, publishedWorkingKinds);
     }
 
-    internal static void MergeHistory(TestRunRecord run, TestRunRecord committed)
+    internal static void MergeHistory(TestRunRecord run, TestRunRecord committed, IReadOnlyList<string>? publishedWorkingKinds = null)
     {
         if (committed.IsSchemaReadOnly)
         {
@@ -88,7 +89,16 @@ public static class ReportRevisions
         issued.AddRange(run.Reports.Where(r => ReportArtifactRoles.IsIssued(r.Role)
             && !issued.Any(c => c.RevisionId == r.RevisionId && (r.RevisionId is not null || c.PdfPath == r.PdfPath)
                 && string.Equals(c.Kind, r.Kind, StringComparison.OrdinalIgnoreCase))));
-        run.Reports = [.. run.Reports.Where(r => !ReportArtifactRoles.IsIssued(r.Role)), .. issued];
+        var replacements = (publishedWorkingKinds ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var currentWorking = committed.Reports.Where(r => ReportArtifactRoles.IsWorking(r.Role) && !replacements.Contains(r.Kind)).ToArray();
+        var currentKinds = currentWorking.Select(r => r.Kind).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        run.Reports =
+        [
+            .. run.Reports.Where(r => !ReportArtifactRoles.IsIssued(r.Role) &&
+                (!ReportArtifactRoles.IsWorking(r.Role) || !currentKinds.Contains(r.Kind))),
+            .. currentWorking,
+            .. issued,
+        ];
         var stamps = committed.Attestations.ToList();
         stamps.AddRange(run.Attestations.Where(a => !stamps.Any(c => c.RevisionId == a.RevisionId
             && string.Equals(c.ReportKind, a.ReportKind, StringComparison.OrdinalIgnoreCase)

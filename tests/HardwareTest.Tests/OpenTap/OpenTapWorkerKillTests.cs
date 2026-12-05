@@ -261,6 +261,55 @@ public sealed class OpenTapWorkerKillTests
         }
     }
 
+    [Theory]
+    [InlineData("caller")]
+    [InlineData("safety-stop")]
+    [InlineData("deadline")]
+    public async Task Unresponsive_init_stops_the_owned_process_and_readmits_the_bench(string stop)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var temp = new TempDataDirectory();
+        var launcher = Path.Combine(temp.Path, "stalled-worker");
+        var pidFile = launcher + ".pid";
+        await File.WriteAllTextAsync(launcher, """
+            #!/bin/sh
+            echo "$$" > "$0.pid"
+            exec sleep 60
+            """);
+        File.SetUnixFileMode(launcher, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var bench = new Core.Hardware.BenchOperationCoordinator();
+        var settings = new AppSettings { DataDirectory = temp.Path, UseMockVisa = true, CrashEnabled = false };
+        using var stalled = new OpenTapWorkerClient(settings, bench: bench, executablePath: launcher,
+            initializationTimeout: stop == "deadline" ? TimeSpan.FromSeconds(1) : TimeSpan.FromSeconds(15));
+        using var cancellation = new CancellationTokenSource();
+        const string id = "stalled-init";
+        var run = stalled.RunAsync(cancellationToken: cancellation.Token, runId: id);
+        await WaitUntilAsync(() => File.Exists(pidFile) && new FileInfo(pidFile).Length > 0, TimeSpan.FromSeconds(5));
+        var child = int.Parse(await File.ReadAllTextAsync(pidFile), System.Globalization.CultureInfo.InvariantCulture);
+        if (stop == "caller") cancellation.Cancel();
+        if (stop == "safety-stop") stalled.Abort(safetyStop: true);
+
+        if (stop == "deadline")
+        {
+            _ = await Assert.ThrowsAsync<TimeoutException>(() => run.WaitAsync(TimeSpan.FromSeconds(10)));
+        }
+        else
+        {
+            var summary = await run.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(id, summary.RunId);
+            Assert.Equal(RunResult.Cancelled, summary.Result);
+        }
+
+        Assert.False(Directory.Exists($"/proc/{child}"));
+        Assert.False(stalled.IsExecuting);
+        Assert.Null(bench.Current);
+        using var healthy = new OpenTapWorkerClient(settings, bench: bench);
+        await healthy.LoadPlanShapeAsync(PlanShapeFixtures.FlatLeavesName);
+        var next = await healthy.RunAsync().WaitAsync(TimeSpan.FromSeconds(60));
+        Assert.True(next.Result is RunResult.Passed or RunResult.Failed);
+        Assert.Null(bench.Current);
+    }
+
     private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout)
     {
         var start = DateTime.UtcNow;

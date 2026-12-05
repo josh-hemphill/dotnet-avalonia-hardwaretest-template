@@ -64,43 +64,44 @@ public partial class ResultsViewModel
 
     private Task ExportPackageAsync()
     {
-        if (OpenedRun is null)
+        if (OpenedRun is not { } opened)
         {
             Status = "Open a run first.";
             return Task.CompletedTask;
         }
 
-        // Keep this destination with the request while a badge/PIN may be pending.
-        _requestedExportTarget = SelectedExportTarget;
-        _pendingPrintPath = null;
-        if (!TryBeginCertifiedAction(OpenedRun, ReportAttestationService.PackageKind, PendingExport))
-        {
-            return Task.CompletedTask;
-        }
-
-        ExportPackageCore();
-        return Task.CompletedTask;
+        return ExportPackageCoreAsync(opened.RunId, SelectedExportTarget);
     }
 
-    private void ExportPackageCore(TestRunRecord? requestedRun = null)
+    private async Task ExportPackageCoreAsync(string runId, ExportTarget? requestedTarget)
     {
-        var run = requestedRun ?? OpenedRun;
-        if (run is null)
-        {
-            Status = "Open a run first.";
-            return;
-        }
-
-        if (!_busyGate.Wait(0))
-        {
-            return;
-        }
+        if (!_busyGate.Wait(0)) return;
 
         IsBusy = true;
         try
         {
-            var requestedTarget = _requestedExportTarget;
-            _requestedExportTarget = null;
+            var snapshot = await _runStore.LoadEvidenceSnapshotAsync(runId).ConfigureAwait(true);
+            if (snapshot is null)
+            {
+                Status = $"Export blocked: saved run.json is missing for {runId}. Restore this run's saved data or choose another run, then retry export. No package was written.";
+                return;
+            }
+
+            var run = snapshot.Run;
+            var runDir = _runStore.GetRunDirectory(runId);
+            var incomplete = ExportEvidenceProblem(run);
+            if (incomplete is not null)
+            {
+                Status = incomplete;
+                return;
+            }
+            _pendingPrintPath = null;
+            if (!TryBeginCertifiedAction(run, ReportAttestationService.PackageKind, PendingExport))
+            {
+                _requestedExportTarget = requestedTarget;
+                return;
+            }
+
             RefreshExportTargets(requestedTarget, selectDefault: false);
             var target = SelectedExportTarget;
             if (target is null || _exportTargets is null)
@@ -113,48 +114,35 @@ public partial class ResultsViewModel
                 return;
             }
 
+            var files = new List<(string SourcePath, string RelativeName)>(CollectExportReportFiles(run, includeMissing: true));
+            var csvDir = Path.Combine(runDir, "opentap-results");
+            if (Directory.Exists(csvDir))
+            {
+                files.AddRange(Directory.EnumerateFiles(csvDir, "*.csv")
+                    .Select(csv => (csv, Path.Combine("opentap-results", Path.GetFileName(csv)))));
+            }
+
+            var scratch = Path.Combine(Path.GetTempPath(), $"hwtest-export-{Guid.NewGuid():N}");
+            var snapshotPath = scratch + ".json";
+            var diagnosticsPath = scratch + ".txt";
             try
             {
-                var runDir = _runStore.GetRunDirectory(run.RunId);
-                var files = new List<(string SourcePath, string RelativeName)>();
-                var runJson = Path.Combine(runDir, "run.json");
-                var incomplete = ExportEvidenceProblem(run, runJson);
-                if (incomplete is not null)
-                {
-                    Status = incomplete;
-                    return;
-                }
-
-                files.Add((runJson, "run.json"));
-                files.AddRange(CollectExportReportFiles(run));
-
-                var csvDir = Path.Combine(runDir, "opentap-results");
-                if (Directory.Exists(csvDir))
-                {
-                    files.AddRange(
-                        Directory.EnumerateFiles(csvDir, "*.csv")
-                            .Select(csv => (csv, Path.Combine("opentap-results", Path.GetFileName(csv)))));
-                }
-
-                var diagnosticsPath = Path.Combine(Path.GetTempPath(), $"hwtest-diag-{run.RunId}.txt");
-                try
-                {
-                    File.WriteAllText(diagnosticsPath, BuildExportDiagnostics(run));
-                    files.Add((diagnosticsPath, "diagnostics.txt"));
-
-                    var packageName = $"run-{run.RunId}";
-                    var dest = _exportTargets.ExportPackage(target, packageName, files);
-                    Status = $"Exported package to {dest}";
-                }
-                finally
-                {
-                    TryDeleteTemp(diagnosticsPath);
-                }
+                File.WriteAllBytes(snapshotPath, snapshot.Json);
+                File.WriteAllText(diagnosticsPath, BuildExportDiagnostics(run));
+                files.Add((snapshotPath, "run.json"));
+                files.Add((diagnosticsPath, "diagnostics.txt"));
+                var dest = _exportTargets.ExportPackage(target, $"run-{run.RunId}", files);
+                Status = $"Exported package to {dest}";
             }
-            catch (Exception ex)
+            finally
             {
-                Status = $"Export failed: {ex.Message}";
+                TryDeleteTemp(snapshotPath);
+                TryDeleteTemp(diagnosticsPath);
             }
+        }
+        catch (Exception ex)
+        {
+            Status = $"Export failed: {ex.Message}";
         }
         finally
         {
@@ -163,13 +151,8 @@ public partial class ResultsViewModel
         }
     }
 
-    private static string? ExportEvidenceProblem(TestRunRecord run, string runJson)
+    private static string? ExportEvidenceProblem(TestRunRecord run)
     {
-        if (!File.Exists(runJson))
-        {
-            return $"Export blocked: saved run.json is missing for {run.RunId}. Restore this run's saved data or choose another run, then retry export. No package was written.";
-        }
-
         // The package includes declared history as well as the current report. Do not
         // silently replace missing issued evidence with a working PDF or a partial copy.
         foreach (var report in run.Reports)
@@ -235,12 +218,15 @@ public partial class ResultsViewModel
 
     /// Latest issued PDFs export as `{kind}.pdf`, working copies under `working/`, and revision evidence under `history/`.
     public static IEnumerable<(string SourcePath, string RelativeName)> CollectExportReportFiles(TestRunRecord run)
+        => CollectExportReportFiles(run, includeMissing: false);
+
+    private static IEnumerable<(string SourcePath, string RelativeName)> CollectExportReportFiles(TestRunRecord run, bool includeMissing)
     {
         var files = new List<(string SourcePath, string RelativeName)>();
         var destinations = new HashSet<string>(StringComparer.Ordinal);
         void Add(string? source, string destination)
         {
-            if (!string.IsNullOrWhiteSpace(source) && File.Exists(source) && destinations.Add(destination))
+            if (!string.IsNullOrWhiteSpace(source) && (includeMissing || File.Exists(source)) && destinations.Add(destination))
                 files.Add((source, destination));
         }
         foreach (var group in run.Reports.GroupBy(r => r.Kind, StringComparer.OrdinalIgnoreCase))

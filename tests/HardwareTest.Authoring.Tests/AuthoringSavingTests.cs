@@ -43,6 +43,23 @@ public sealed class AuthoringSavingTests : IDisposable
     }
 
     [Fact]
+    public void Stale_workspace_catalog_save_cannot_reinclude_another_editors_excluded_program()
+    {
+        var first = Open();
+        var stale = Open();
+        first.SetBuildProgramIncluded("sample", false);
+        stale.SetBuildProgramIncluded("board-demo", false);
+        Assert.True(first.SaveAll().Succeeded);
+
+        var result = stale.SaveAll();
+        Assert.False(result.Succeeded);
+        Assert.Contains("catalog changed", result.WorkspaceCatalogFailure, StringComparison.OrdinalIgnoreCase);
+        Assert.True(stale.WorkspaceCatalogDirty);
+        Assert.Contains("board-demo", stale.Workspace!.Manifest.ExcludedProgramIds);
+        Assert.Equal(["sample"], Open().Workspace!.Manifest.ExcludedProgramIds);
+    }
+
+    [Fact]
     public void Save_one_then_all_preserves_drafts_rows_and_selected_sequence()
     {
         var compiler = new RecordingCompiler();

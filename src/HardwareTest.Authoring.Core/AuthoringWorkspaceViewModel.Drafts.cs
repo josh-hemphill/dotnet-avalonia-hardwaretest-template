@@ -7,9 +7,11 @@ public sealed partial class AuthoringWorkspaceViewModel
     // Preserved across build/validation reads. This is the last source accepted by the editor.
     private readonly Dictionary<string, string?> _publicationBaselines = new(StringComparer.OrdinalIgnoreCase);
 
-    private void RequireCurrentSource(AuthoringDocumentStore store, string planId)
+    private void RequireCurrentSource(AuthoringDocumentStore store, string planId, bool restoreRetainedSource = false)
     {
-        if (AuthoringDocumentStore.ComputeHash(store.GetDocumentPath(planId)) != _publicationBaselines.GetValueOrDefault(planId))
+        var committed = AuthoringDocumentStore.ComputeHash(store.GetDocumentPath(planId));
+        if (committed is null && restoreRetainedSource) return;
+        if (committed != _publicationBaselines.GetValueOrDefault(planId))
             throw new AuthoringWorkspaceException($"The saved authoring source for '{planId}' changed since it was opened. Reopen the workspace to reconcile the source. Your draft is still open.");
     }
 
@@ -341,7 +343,7 @@ public sealed partial class AuthoringWorkspaceViewModel
         if (!_compiledConflicts.Contains(planId)) return;
         var store = new AuthoringDocumentStore(Workspace!.Root);
         using var publication = store.AcquirePublicationLease();
-        RequireCurrentSource(store, planId);
+        RequireCurrentSource(store, planId, restoreRetainedSource: !useCompiledContent && _uncompiledDocuments.Contains(planId));
         var path = TryExistingTapPlanPath(planId);
         if (useCompiledContent && path is null) throw new AuthoringWorkspaceException("Compiled plan was removed; retain the source to export it again.");
         var importedNeedsCompilation = false;

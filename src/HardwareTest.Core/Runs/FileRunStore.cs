@@ -8,10 +8,23 @@ namespace HardwareTest.Core.Runs;
 public interface IRunStore
 {
     Task SaveAsync(TestRunRecord run, CancellationToken cancellationToken = default);
+    Task PublishWorkingReportsAsync(TestRunRecord run, IReadOnlyList<string> kinds, CancellationToken cancellationToken = default)
+        => SaveAsync(run, cancellationToken);
     Task<TestRunRecord?> LoadAsync(string runId, CancellationToken cancellationToken = default);
+    async Task<RunEvidenceSnapshot?> LoadEvidenceSnapshotAsync(string runId, CancellationToken cancellationToken = default)
+    {
+        var directory = GetRunDirectory(runId);
+        using var lease = await ReportRevisions.LockWriteAsync(directory, cancellationToken).ConfigureAwait(false);
+        var path = Path.Combine(directory, "run.json");
+        if (!File.Exists(path)) return null;
+        var run = await LoadAsync(runId, cancellationToken).ConfigureAwait(false);
+        return run is null ? null : new RunEvidenceSnapshot(run, await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false));
+    }
     Task<IReadOnlyList<TestRunSummary>> ListAsync(CancellationToken cancellationToken = default);
     string GetRunDirectory(string runId);
 }
+
+public sealed record RunEvidenceSnapshot(TestRunRecord Run, byte[] Json);
 
 public sealed class TestRunSummary
 {
@@ -48,7 +61,13 @@ public sealed class FileRunStore : IRunStore
         return dir;
     }
 
-    public async Task SaveAsync(TestRunRecord run, CancellationToken cancellationToken = default)
+    public Task SaveAsync(TestRunRecord run, CancellationToken cancellationToken = default)
+        => SaveAsync(run, publishedKinds: [], cancellationToken);
+
+    public Task PublishWorkingReportsAsync(TestRunRecord run, IReadOnlyList<string> kinds, CancellationToken cancellationToken = default)
+        => SaveAsync(run, kinds, cancellationToken);
+
+    private async Task SaveAsync(TestRunRecord run, IReadOnlyList<string> publishedKinds, CancellationToken cancellationToken)
     {
         if (run.IsSchemaReadOnly)
         {
@@ -66,7 +85,7 @@ public sealed class FileRunStore : IRunStore
             SchemaVersions.TestRunRecord, Path.Combine(dir, "run.json"), run.AppVersion);
         using var write = await ReportRevisions.LockWriteAsync(dir, cancellationToken).ConfigureAwait(false);
         var candidate = ReportRevisions.Clone(run);
-        await ReportRevisions.RefreshHistoryAsync(candidate, this, cancellationToken).ConfigureAwait(false);
+        await ReportRevisions.RefreshHistoryAsync(candidate, this, cancellationToken, publishedKinds).ConfigureAwait(false);
         var path = Path.Combine(dir, "run.json");
         await CurrentDocumentFile.WriteAsync(path, candidate, AppJsonContext.Default.TestRunRecord,
                 SchemaDocumentTypes.TestRunRecord, run.SchemaVersion, SchemaVersions.TestRunRecord, cancellationToken)
@@ -83,6 +102,18 @@ public sealed class FileRunStore : IRunStore
         RequireReadableReferenceEvidence(run, path);
         ApplySchemaStatus(run, status);
         return run;
+    }
+
+    public async Task<RunEvidenceSnapshot?> LoadEvidenceSnapshotAsync(string runId, CancellationToken cancellationToken = default)
+    {
+        var path = Path.Combine(GetRunDirectory(runId), "run.json");
+        if (!File.Exists(path)) return null;
+        var (run, status, bytes) = await CurrentDocumentFile.ReadWithBytesAsync(path, AppJsonContext.Default.TestRunRecord,
+            SchemaDocumentTypes.TestRunRecord, SchemaVersions.TestRunRecord, cancellationToken).ConfigureAwait(false);
+        if (run is null || bytes is null) return null;
+        RequireReadableReferenceEvidence(run, path);
+        ApplySchemaStatus(run, status);
+        return new RunEvidenceSnapshot(run, bytes);
     }
 
     public async Task<IReadOnlyList<TestRunSummary>> ListAsync(CancellationToken cancellationToken = default)

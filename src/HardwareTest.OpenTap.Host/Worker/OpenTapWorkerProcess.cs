@@ -13,7 +13,7 @@ public sealed class OpenTapWorkerProcessException(string message) : InvalidOpera
 }
 
 /// Owns the OpenTAP worker child process and its StreamJsonRpc channel.
-public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executablePath = null) : IDisposable
+public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executablePath = null, TimeSpan? initializationTimeout = null) : IDisposable
 {
     public const string ExecutableName = "HardwareTest.OpenTap.Worker";
 
@@ -88,14 +88,14 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
 
     public void EnsureStarted(AppSettings settings)
     {
-        if (!IsAlive)
-        {
-            Start(settings);
-        }
+        if (!IsAlive) Start(settings);
     }
 
-    public void Start(AppSettings settings)
+    public void Start(AppSettings settings) => StartAsync(settings, CancellationToken.None).GetAwaiter().GetResult();
+
+    public async Task StartAsync(AppSettings settings, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         Stop(writeDossier: false);
         var exe = ResolveExecutablePath(ExecutablePath);
         var psi = new ProcessStartInfo
@@ -147,15 +147,19 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
             rpc.AddLocalRpcTarget(new CallbackTarget(this));
             rpc.StartListening();
 
-            var init = Request(
-                    WorkerProtocol.Init,
-                    new WorkerInitRequest { Settings = settings },
-                    WorkerJsonContext.Default.WorkerInitRequest,
-                    CancellationToken.None)
-                .GetAwaiter()
-                .GetResult();
-            if (!init.Ok)
-                throw new InvalidOperationException(init.Error ?? "OpenTAP worker init failed.");
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(initializationTimeout ?? TimeSpan.FromSeconds(15));
+            try
+            {
+                var request = Request(WorkerProtocol.Init, new WorkerInitRequest { Settings = settings },
+                    WorkerJsonContext.Default.WorkerInitRequest, deadline.Token);
+                var init = await request.WaitAsync(deadline.Token).ConfigureAwait(false);
+                if (!init.Ok) throw new InvalidOperationException(init.Error ?? "OpenTAP worker init failed.");
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                throw new TimeoutException($"OpenTAP worker did not finish initialization: '{exe}'.");
+            }
         }
         catch
         {

@@ -469,15 +469,27 @@ public partial class ResultsViewModel
         AttestationSummary = attestation is null ? string.Empty : ReportAttestationStamp.FormatSummary(attestation);
     }
 
+    private string? DetailActionRunId => SelectedRun?.RunId ?? (ShowDetail ? OpenedRun?.RunId : null);
+
+    private bool OwnsDetailAction(long version, string? runId)
+        => Volatile.Read(ref _detailVersion) == version
+            && string.Equals(DetailActionRunId, runId, StringComparison.OrdinalIgnoreCase);
+
+    private Task PublishDetailActionAsync(long version, string? runId, Action publish)
+        => RunOnUiAsync(() =>
+        {
+            if (OwnsDetailAction(version, runId)) publish();
+        });
+
     private async Task OpenDefaultReportAsync()
     {
-        var runId = SelectedRun?.RunId;
+        var runId = DetailActionRunId;
         var version = Volatile.Read(ref _detailVersion);
         try
         {
             var run = runId is null ? null : OpenedRun is { } open && string.Equals(open.RunId, runId, StringComparison.OrdinalIgnoreCase)
                 ? open : await _runStore.LoadAsync(runId).ConfigureAwait(false);
-            await PublishDetailAsync(version, runId, () =>
+            await PublishDetailActionAsync(version, runId, () =>
             {
                 if (run is null)
                 {
@@ -496,9 +508,9 @@ public partial class ResultsViewModel
                 Status = $"Opened default report ({run.DefaultReportKind ?? ProgramCatalog.ResolveDefaultReportKind(run.PlanId)}).";
             }).ConfigureAwait(false);
         }
-        catch (InvalidDataException error)
+        catch (Exception error) when (error is InvalidDataException or IOException or System.Text.Json.JsonException or UnauthorizedAccessException)
         {
-            await PublishDetailAsync(version, runId, () => Status = $"Cannot open this saved result. {error.Message}").ConfigureAwait(false);
+            await PublishDetailActionAsync(version, runId, () => Status = $"Cannot open this saved result. {error.Message}").ConfigureAwait(false);
         }
     }
 
@@ -522,7 +534,7 @@ public partial class ResultsViewModel
 
     private async Task ReprintAsync()
     {
-        var runId = SelectedRun?.RunId;
+        var runId = DetailActionRunId;
         var version = Volatile.Read(ref _detailVersion);
         if (runId is null)
         {
@@ -533,14 +545,14 @@ public partial class ResultsViewModel
         await _busyGate.WaitAsync().ConfigureAwait(false);
         try
         {
-            if (!OwnsDetail(version, runId)) return;
+            if (!OwnsDetailAction(version, runId)) return;
             await RunOnUiAsync(() => IsBusy = true).ConfigureAwait(false);
             try
             {
                 var run = await _runStore.LoadAsync(runId).ConfigureAwait(false);
                 if (run is null)
                 {
-                    await PublishDetailAsync(version, runId, () => Status = "Run not found.").ConfigureAwait(false);
+                    await PublishDetailActionAsync(version, runId, () => Status = "Run not found.").ConfigureAwait(false);
                     return;
                 }
 
@@ -555,9 +567,9 @@ public partial class ResultsViewModel
                     kinds = run.RequestedReportKinds.Count > 0 ? run.RequestedReportKinds : ProgramCatalog.ResolveReportKinds(run.PlanId);
                 }
 
-                if (!OwnsDetail(version, runId)) return;
+                if (!OwnsDetailAction(version, runId)) return;
                 var artifacts = await _reportService.GenerateReportsAsync(run, kinds, history).ConfigureAwait(false);
-                await PublishDetailAsync(version, runId, () =>
+                await PublishDetailActionAsync(version, runId, () =>
                 {
                     OpenedRun = run;
                     LoadReportItems(run);
@@ -569,7 +581,7 @@ public partial class ResultsViewModel
             }
             catch (Exception error)
             {
-                await PublishDetailAsync(version, runId, () => Status = $"Regenerate failed: {error.Message}").ConfigureAwait(false);
+                await PublishDetailActionAsync(version, runId, () => Status = $"Regenerate failed: {error.Message}").ConfigureAwait(false);
             }
         }
         finally

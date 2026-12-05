@@ -24,6 +24,9 @@ public sealed partial class AuthoringDocumentStore
 
     public string GetWorkspacePath() => ValidatePath(Path.Combine(_root, "authoring-drafts", "workspace.authoring.json"));
 
+    internal (string? Manifest, string? Source) CatalogVersions()
+        => (ComputeHash(ValidatePath(Path.Combine(_root, AuthoringWorkspaceLoader.ManifestFileName))), ComputeHash(GetWorkspacePath()));
+
     public AuthoringWorkspaceLoadResult LoadWorkspace()
     {
         var path = GetWorkspacePath();
