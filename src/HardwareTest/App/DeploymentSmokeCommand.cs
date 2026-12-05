@@ -76,7 +76,10 @@ internal static class DeploymentSmokeCommand
         var requirements = new ProgramRequirements { SessionFields = program.Requirements.SessionFields };
         if (!session.TryConfirm(requirements, request.Smoke.DutSerial, null, null, "Deployment smoke test",
                 program.DutFamily, request.Smoke.SessionFields, out var fieldError, out _))
+        {
             throw new InvalidDataException(fieldError);
+        }
+
         var dut = session.ToDutIdentity();
         var installedData = Path.GetDirectoryName(installedPlugins)!;
         var installedSettings = Path.Combine(installedData, "settings.json");

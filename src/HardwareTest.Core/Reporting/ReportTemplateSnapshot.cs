@@ -125,11 +125,11 @@ public static class ReportTemplateSnapshot
     {
         if (!IsAssetPath(relative)) throw new InvalidDataException($"Invalid report asset path '{relative}'.");
         var path = Path.GetFullPath(root);
-        RejectLink(path);
+        _ = RejectLink(path);
         foreach (var segment in relative.Split('/'))
         {
             path = Path.Combine(path, segment);
-            RejectLink(path);
+            _ = RejectLink(path);
         }
         return path;
     }

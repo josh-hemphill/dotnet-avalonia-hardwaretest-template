@@ -35,8 +35,12 @@ public sealed class AdvancedDemoSessionReportTests
             TimeSpan.FromSeconds(30), run.ProgramAvailabilityMessage);
         Dispatcher.UIThread.RunJobs();
 
-        TextBox Input(Func<TextBox, bool> matches) => Assert.Single(shown.Window.GetVisualDescendants()
+        TextBox Input(Func<TextBox, bool> matches)
+        {
+            return Assert.Single(shown.Window.GetVisualDescendants()
             .OfType<TextBox>(), box => box.IsEffectivelyVisible && matches(box));
+        }
+
         Input(box => box.Name == "DutSerialBox").Text = "ADV-SESSION-01";
         Input(box => box.Name == "TechnicianBox").Text = "Demo operator";
         var jobOrder = Input(box => Equals(box.Tag, "jobOrderNumber"));

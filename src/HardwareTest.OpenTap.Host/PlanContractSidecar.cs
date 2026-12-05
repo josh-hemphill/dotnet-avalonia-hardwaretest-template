@@ -182,7 +182,10 @@ internal static class PlanContractSidecar
         var kinds = sidecar.ReportKinds ?? [ReportKinds.Status];
         if (kinds.Length == 0 || kinds.Any(kind => !ReportTemplateSnapshot.IsKindId(kind))
             || kinds.Distinct(StringComparer.OrdinalIgnoreCase).Count() != kinds.Length)
+        {
             return "reportKinds must list unique IDs using letters, digits, hyphens or underscores.";
+        }
+
         if (sidecar.ReportTemplates is not { } templates) return null;
         if (templates.Keys.Distinct(StringComparer.OrdinalIgnoreCase).Count() != templates.Count)
             return "reportTemplates cannot declare the same kind twice.";
@@ -205,12 +208,14 @@ internal static class PlanContractSidecar
         }
 
         var kinds = parsed.ReportKinds ?? [ReportKinds.Status];
-        var templates = parsed.ReportTemplates ?? new();
+        var templates = parsed.ReportTemplates ?? [];
         foreach (var (kind, path) in templates)
         {
             if (!File.Exists(Path.Combine(Path.GetDirectoryName(sidecarPath)!, path)))
+            {
                 findings.Add(Error(PlanContractValidator.Codes.SidecarReportKinds,
                     $"Sidecar {planId}.program.json report kind '{kind}' is missing its template '{path}'."));
+            }
         }
 
         foreach (var kind in kinds.Where(kind => !IsKnownReportKind(kind)

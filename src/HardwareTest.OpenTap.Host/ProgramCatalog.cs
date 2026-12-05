@@ -351,7 +351,7 @@ public static class ProgramCatalog
             IsBuiltIn = false,
             ReportKinds = kinds,
             DefaultReportKind = defaultKind,
-            ReportTemplates = sidecar?.ReportTemplates ?? new(),
+            ReportTemplates = sidecar?.ReportTemplates ?? [],
             ReportDeclarationError = sidecar is null ? null : PlanContractSidecar.ReportDeclarationError(sidecar),
             SelectionIncludesCleanup = sidecar?.SelectionIncludesCleanup ?? true,
             ProgramKind = ResolveProgramKind(sidecar),

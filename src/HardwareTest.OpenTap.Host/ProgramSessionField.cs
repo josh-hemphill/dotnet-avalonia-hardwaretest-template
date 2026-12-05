@@ -20,7 +20,10 @@ public sealed record ProgramSessionField(string Id, string Label, string Kind, b
                 || !char.IsAsciiLetter(field.Id[0])
                 || field.Id.Any(ch => !char.IsAsciiLetterOrDigit(ch) && ch is not ('-' or '_'))
                 || RequiredFieldIds.IsKnown(field.Id) || !ids.Add(field.Id))
+            {
                 return "Session field IDs must be unique, start with a letter, use letters, digits, hyphens or underscores, and differ from built-in IDs.";
+            }
+
             if (string.IsNullOrWhiteSpace(field.Label) || field.Label.Length > 120 || field.Label.Any(char.IsControl))
                 return $"Session field '{field.Id}' needs a printable label of at most 120 characters.";
             if (field.Kind is not (Text or Number or Boolean))
@@ -35,9 +38,13 @@ public sealed record ProgramSessionField(string Id, string Label, string Kind, b
         error = null;
         var text = input?.Trim();
         if (string.IsNullOrEmpty(text))
+        {
             error = Required ? $"{Label} is required." : null;
+        }
         else if (text.Length > 1024 || text.Any(char.IsControl))
+        {
             error = $"{Label} must contain at most 1,024 printable characters.";
+        }
         else
         {
             switch (Kind)

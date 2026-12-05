@@ -41,8 +41,8 @@ public sealed class ReportTemplateSnapshotTests
         Assert.Contains("Station shift template", PdfTextExtractor.ExtractText(shift), StringComparison.Ordinal);
 
         _ = Write(runDirectory, "report-assets/job/lib/entry.typ", "#let entry = [Edited evidence]");
-        await Assert.ThrowsAsync<InvalidDataException>(() => service.CompileReportAsync(saved, "job"));
-        await Assert.ThrowsAsync<InvalidDataException>(() => service.CompileReportAsync(saved, "unknown"));
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => service.CompileReportAsync(saved, "job"));
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => service.CompileReportAsync(saved, "unknown"));
     }
 
     [Theory]
@@ -52,7 +52,7 @@ public sealed class ReportTemplateSnapshotTests
     public void Program_templates_cannot_leave_the_program_reports_directory(string path)
     {
         using var temp = new TempDataDirectory();
-        Assert.Throws<InvalidDataException>(() => ReportTemplateSnapshot.Capture(temp.RunsDirectory, ["job"],
+        _ = Assert.Throws<InvalidDataException>(() => ReportTemplateSnapshot.Capture(temp.RunsDirectory, ["job"],
             new Dictionary<string, string> { ["job"] = path }, Path.Combine(temp.Path, "demo.TapPlan"), new AppSettings()));
         Assert.False(Directory.Exists(Path.Combine(temp.RunsDirectory, ReportTemplateSnapshot.DirectoryName)));
     }

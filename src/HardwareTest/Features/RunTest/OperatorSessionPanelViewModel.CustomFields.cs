@@ -19,7 +19,11 @@ public partial class OperatorSessionPanelViewModel
     {
         var programId = _getSelectedProgram()?.Id;
         if (string.Equals(_fieldProgram, programId, StringComparison.OrdinalIgnoreCase)
-            && _fieldDefinitions.SequenceEqual(requirements.SessionFields)) return;
+            && _fieldDefinitions.SequenceEqual(requirements.SessionFields))
+        {
+            return;
+        }
+
         _fieldProgram = programId;
         _fieldDefinitions = [.. requirements.SessionFields];
         CustomSessionFields.Clear();
