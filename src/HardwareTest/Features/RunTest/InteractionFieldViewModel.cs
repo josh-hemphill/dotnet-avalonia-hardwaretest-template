@@ -25,7 +25,7 @@ public partial class InteractionFieldViewModel : ReactiveObject
         }
         PropertyChanged += (_, change) =>
         {
-            if (change.PropertyName is nameof(Value) or nameof(BoolValue)) ValidationError = string.Empty;
+            if (change.PropertyName is nameof(Value) or nameof(BoolValue) or nameof(SelectedChoice)) ValidationError = string.Empty;
         };
     }
 

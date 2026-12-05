@@ -60,6 +60,12 @@ public static class TestAppBuilder
         var store = new SettingsStore(root);
         store.LoadAsync().GetAwaiter().GetResult();
         store.AppSettings.UseMockVisa = true;
+        if (Environment.GetEnvironmentVariable("HT_ADVANCED_DEMO_REVIEW_DIRECTORY") is { Length: > 0 } demo)
+        {
+            store.AppSettings.OpenTapPluginDirectories = [Path.Combine(demo, "station", "plugins", "AdvancedProcedure")];
+            store.AppSettings.UseMockOperatorCredential = true;
+            store.AppSettings.IsEngineerDebugMode = true;
+        }
         return store;
     }
 }

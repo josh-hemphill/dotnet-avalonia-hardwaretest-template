@@ -237,7 +237,7 @@ public partial class ReportPreviewViewModel : ReactiveObject
             }
             if (version != _selectionVersion) return;
 
-            var path = ReportAttestationService.ResolveDefaultWorkingPdfPath(run, ProgramCatalog.ResolveDefaultReportKind(run.PlanId));
+            var path = ReportAttestationService.ResolveDefaultWorkingPdfPath(run, run.DefaultReportKind ?? ProgramCatalog.ResolveDefaultReportKind(run.PlanId));
             if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
             {
                 if (run.IsSchemaReadOnly)
@@ -245,8 +245,9 @@ public partial class ReportPreviewViewModel : ReactiveObject
                     await RunOnUiAsync(() => { if (version == _selectionVersion) Status = "This run is read-only; its working report is unavailable."; }).ConfigureAwait(false);
                     return;
                 }
-                _ = await _reportService.GenerateReportsAsync(run, ProgramCatalog.ResolveReportKinds(run.PlanId)).ConfigureAwait(false);
-                path = ReportAttestationService.ResolveDefaultWorkingPdfPath(run, ProgramCatalog.ResolveDefaultReportKind(run.PlanId));
+                var kinds = run.RequestedReportKinds.Count > 0 ? run.RequestedReportKinds : ProgramCatalog.ResolveReportKinds(run.PlanId);
+                _ = await _reportService.GenerateReportsAsync(run, kinds).ConfigureAwait(false);
+                path = ReportAttestationService.ResolveDefaultWorkingPdfPath(run, run.DefaultReportKind ?? ProgramCatalog.ResolveDefaultReportKind(run.PlanId));
             }
             if (string.IsNullOrWhiteSpace(path))
             {

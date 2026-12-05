@@ -1,5 +1,6 @@
 using System.Text.Json;
 using HardwareTest.Core.BenchReferences;
+using HardwareTest.Core.Reporting;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.StationHealth;
 
@@ -24,7 +25,9 @@ internal static class PlanContractSidecar
         "requireRevision",
         "requireOperator",
         "requiredFields",
+        "sessionFields",
         "reportKinds",
+        "reportTemplates",
         "defaultReportKind",
         "selectionIncludesCleanup",
         "includeSafeShutdown",
@@ -120,8 +123,10 @@ internal static class PlanContractSidecar
             return null;
         }
 
-        AnalyzeReportKinds(parsed, planId, findings);
+        AnalyzeReportKinds(parsed, sidecarPath, planId, findings);
         AnalyzeRequiredFields(parsed, planId, findings);
+        if (ProgramSessionField.DeclarationError(parsed.SessionFields) is { } sessionError)
+            findings.Add(Error(PlanContractValidator.Codes.SidecarRequiredFields, $"Sidecar {planId}.program.json: {sessionError}"));
         AnalyzeStationHealth(parsed, planId, findings);
         foreach (var error in BenchReferenceEvaluator.ValidateRules(parsed.ReferenceRules ?? []))
         {
@@ -149,11 +154,12 @@ internal static class PlanContractSidecar
                 continue;
             }
 
-            if (!RequiredFieldIds.IsKnown(raw))
+            if (!RequiredFieldIds.IsKnown(raw) && !(parsed.SessionFields?.Any(field => field is not null
+                    && string.Equals(field.Id, raw.Trim(), StringComparison.OrdinalIgnoreCase) && field.Required) ?? false))
             {
                 findings.Add(Warning(
                     PlanContractValidator.Codes.SidecarRequiredFields,
-                    $"Sidecar {planId}.program.json requiredFields contains '{raw.Trim()}'. Operator session currently enforces serial, partNumber, revision, and operator."));
+                    $"Sidecar {planId}.program.json requiredFields contains '{raw.Trim()}'. Use sessionFields to define custom Operator entries."));
             }
         }
     }
@@ -171,52 +177,59 @@ internal static class PlanContractSidecar
         }
     }
 
-    private static void AnalyzeReportKinds(ProgramSidecar parsed, string planId, List<PlanContractFinding> findings)
+    public static string? ReportDeclarationError(ProgramSidecar sidecar)
     {
-        var declared = parsed.ReportKinds;
-        if (declared is { Length: 0 })
+        var kinds = sidecar.ReportKinds ?? [ReportKinds.Status];
+        if (kinds.Length == 0 || kinds.Any(kind => !ReportTemplateSnapshot.IsKindId(kind))
+            || kinds.Distinct(StringComparer.OrdinalIgnoreCase).Count() != kinds.Length)
         {
-            findings.Add(Error(
-                PlanContractValidator.Codes.SidecarReportKinds,
-                $"Sidecar {planId}.program.json reportKinds must not be empty."));
+            return "reportKinds must list unique IDs using letters, digits, hyphens or underscores.";
+        }
+
+        if (sidecar.ReportTemplates is not { } templates) return null;
+        if (templates.Keys.Distinct(StringComparer.OrdinalIgnoreCase).Count() != templates.Count)
+            return "reportTemplates cannot declare the same kind twice.";
+        foreach (var (kind, path) in templates)
+        {
+            if (!kinds.Contains(kind, StringComparer.OrdinalIgnoreCase))
+                return $"reportTemplates kind '{kind}' must be listed in reportKinds.";
+            if (!ReportTemplateSnapshot.IsTemplatePath(path) || !path.StartsWith("reports/", StringComparison.Ordinal))
+                return $"reportTemplates kind '{kind}' must name a plan-relative .typ file under reports/.";
+        }
+        return null;
+    }
+
+    private static void AnalyzeReportKinds(ProgramSidecar parsed, string sidecarPath, string planId, List<PlanContractFinding> findings)
+    {
+        if (ReportDeclarationError(parsed) is { } error)
+        {
+            findings.Add(Error(PlanContractValidator.Codes.SidecarReportKinds, $"Sidecar {planId}.program.json: {error}"));
             return;
         }
 
-        if (declared is not null)
+        var kinds = parsed.ReportKinds ?? [ReportKinds.Status];
+        var templates = parsed.ReportTemplates ?? [];
+        foreach (var (kind, path) in templates)
         {
-            foreach (var kind in declared)
+            if (!File.Exists(Path.Combine(Path.GetDirectoryName(sidecarPath)!, path)))
             {
-                if (!IsKnownReportKind(kind))
-                {
-                    findings.Add(Warning(
-                        PlanContractValidator.Codes.SidecarReportKinds,
-                        $"Sidecar {planId}.program.json reportKinds contains '{kind}' outside status/certification. Typst still only ships those two templates."));
-                }
+                findings.Add(Error(PlanContractValidator.Codes.SidecarReportKinds,
+                    $"Sidecar {planId}.program.json report kind '{kind}' is missing its template '{path}'."));
             }
         }
 
-        var effective = declared is { Length: > 0 }
-            ? declared
-            : [ReportKinds.Status];
-
-        if (string.IsNullOrWhiteSpace(parsed.DefaultReportKind))
+        foreach (var kind in kinds.Where(kind => !IsKnownReportKind(kind)
+                     && !templates.Keys.Contains(kind, StringComparer.OrdinalIgnoreCase)))
         {
-            return;
+            findings.Add(Warning(PlanContractValidator.Codes.SidecarReportKinds,
+                $"Sidecar {planId}.program.json report kind '{kind}' requires a station reportTemplates mapping."));
         }
 
-        if (!effective.Any(k => string.Equals(k, parsed.DefaultReportKind, StringComparison.OrdinalIgnoreCase)))
+        if (!string.IsNullOrWhiteSpace(parsed.DefaultReportKind)
+            && !kinds.Contains(parsed.DefaultReportKind, StringComparer.OrdinalIgnoreCase))
         {
-            findings.Add(Error(
-                PlanContractValidator.Codes.SidecarDefaultReportKind,
+            findings.Add(Error(PlanContractValidator.Codes.SidecarDefaultReportKind,
                 $"Sidecar {planId}.program.json defaultReportKind '{parsed.DefaultReportKind}' must be listed in reportKinds."));
-            return;
-        }
-
-        if (!IsKnownReportKind(parsed.DefaultReportKind))
-        {
-            findings.Add(Warning(
-                PlanContractValidator.Codes.SidecarDefaultReportKind,
-                $"Sidecar {planId}.program.json defaultReportKind '{parsed.DefaultReportKind}' is outside status/certification. Typst still only ships those two templates."));
         }
     }
 

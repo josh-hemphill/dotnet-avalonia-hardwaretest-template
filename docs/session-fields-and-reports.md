@@ -1,0 +1,70 @@
+# Session fields and Typst reports
+
+A program can collect typed values during Operator session confirmation and register its own report kinds. The [Advanced Fixture Procedure](../examples/AdvancedProcedure/README.md) uses a required job order number and renders it in a separate Job Order Report.
+
+## Collect a value before Run
+
+Add field definitions to the `<plan-id>.program.json` sidecar beside the saved TapPlan.
+
+```json
+{
+  "requireSerial": true,
+  "requireOperator": true,
+  "sessionFields": [
+    { "id": "jobOrderNumber", "label": "Job order number", "kind": "string", "required": true },
+    { "id": "lotSize", "label": "Lot size", "kind": "number" },
+    { "id": "retest", "label": "Retest", "kind": "boolean" }
+  ],
+  "reportKinds": ["status", "job-order"],
+  "defaultReportKind": "status",
+  "reportTemplates": { "job-order": "reports/job-order.typ" }
+}
+```
+
+Field IDs are case-insensitively unique and cannot reuse `serial`, `partNumber`, `revision`, or `operator`. Enter numbers with a decimal point. Boolean entries allow either true or false. Blank optional fields are omitted. Use strings for identifiers such as an FT number or job order number to preserve leading zeros. The legacy `requiredFields` list still controls the built-in fields. Authoring preserves the custom definitions when saving the sidecar.
+
+The values are frozen when the operator confirms the session. A new session or program selection clears the prior program's confirmed entries. A procedure step can read `IStepRuntime.SessionFields` or the protected `SessionFields` property on `RuntimeAwareTestStep`. With a bound `HardwareDut`, the same values are available through `HardwareDut.SessionFields`. These dictionaries contain JSON scalar values, so a step can use `GetString()`, `GetDecimal()`, or `GetBoolean()` as appropriate. The application persists the values as `sessionFields` in `run.json`. For input collected at a particular execution step, use `IStepRuntime.RequestInteraction`.
+
+## Bind a report kind to a template
+
+List the kinds the program should generate in `reportKinds`. Select the kind Results opens first with `defaultReportKind`. Add the plan-relative entry point of each program-provided kind to `reportTemplates`. The entry point must be a `.typ` file under `reports/`.
+
+```typst
+#let run = json("run.json")
+#let fields = run.at("sessionFields", default: (:))
+= Job Order Report
+
+*Job order number:* #fields.at("jobOrderNumber", default: "Unavailable")
+```
+
+Place imports and their assets in `lib/` beside the entry point. For example, `reports/job-order.typ` can import `lib/header.typ`, stored at `reports/lib/header.typ`. Include every shipped entry point and library file in the plan's `programAssets` in Authoring's `authoring.json` or a compiled program's `station-deployment.json`. Use **Build & package** or the station deployment recipe to distribute the assets with the plan.
+
+A station can supply a fallback for a requested kind by adding `reportTemplates` to its `settings.json`. Its paths are relative to the station data directory's `reports/` folder. When building a deployment recipe, list the files to install under `reportAssets` and point `stationSettings` at the settings seed.
+
+```text
+station-deployment.json
+station-settings.json       reportTemplates maps job-order to job-order.typ
+reports/
+  job-order.typ
+  lib/header.typ
+```
+
+The program mapping takes precedence over the station mapping. The existing built-in status and certification templates apply when those kinds have no explicit mapping. An unmapped custom kind blocks Run with a configuration error. Explicit template assets are copied into the run's `report-assets/` directory at startup and recorded by SHA-256 in `run.json`. Keep that directory with the saved run to regenerate its custom PDFs after a program or station update. The bundled [Typst plot library](typst-report-chart-generation.md) is available to custom templates.
+
+## Verify the example
+
+1. Run the Advanced Procedure Operator demo. Select **Advanced Fixture Procedure (Simulation)** and enter `00042` in **Job order number** while confirming the session.
+2. Run the full simulation and complete the handoffs and three configuration prompts.
+3. Open the **Job Order Report** under **Results**. Check that it prints `00042`. The run JSON contains `"jobOrderNumber": "00042"`, and the `session.job-order` event shows what the procedure read in Worker.
+
+To run the automated Operator journey on Linux x64, stage the demo and point the headless test at the staged tree.
+
+```sh
+dotnet build examples/AdvancedProcedure/Runner -c Release -r linux-x64
+stage="$PWD/artifacts/session-report-verification"
+dotnet run --no-build --project examples/AdvancedProcedure/Runner -c Release -r linux-x64 -- \
+  stage examples/AdvancedProcedure/Program "$stage/operator" "$stage/station"
+HT_ADVANCED_DEMO_REVIEW_DIRECTORY="$stage" \
+  dotnet test tests/HardwareTest.E2E.Tests -c Release -r linux-x64 \
+  --filter FullyQualifiedName~AdvancedDemoSessionReportTests
+```

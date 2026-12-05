@@ -46,6 +46,11 @@ public sealed partial class StationDeployment(string recipePath)
             await ValidatePlanAsync(app, plan, plugins, cancellationToken).ConfigureAwait(false);
             if (recipe.StationSettings is not null)
                 DeploymentFiles.Copy(Resolve(input, recipe.StationSettings), Path.Combine(stage, "seed", "settings.json"));
+            foreach (var relative in recipe.ReportAssets)
+            {
+                DeploymentFiles.Copy(DeploymentFiles.Under(Path.Combine(input, "reports"), relative),
+                    DeploymentFiles.Under(Path.Combine(stage, "seed", "reports"), relative));
+            }
 
             var receipt = new StationReceipt(1, rid, release.AppVersion, asset.Sha256.ToLowerInvariant(),
                 DeploymentFiles.Relative(stage, plan), plugins, recipe.Smoke, await InventoryAsync(stage, cancellationToken).ConfigureAwait(false));

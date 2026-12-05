@@ -32,6 +32,8 @@ public sealed class AppSettings
     public List<string> OpenTapPluginDirectories { get; set; } = [];
     /// Embedded Typst template file name (override via DataDirectory/reports/{name}).
     public string ReportTemplateName { get; set; } = "test-report.typ";
+    /// Typst entries for explicitly requested report kinds, relative to DataDirectory/reports.
+    public Dictionary<string, string> ReportTemplates { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     /// Per-plan OpenTAP slot → VISA resource overrides (station overlay).
     public List<PlanSlotOverride> PlanSlotOverrides { get; set; } = [];
     /// Per-plan OpenTAP parameter overrides (station overlay; does not mutate TapPlan files).

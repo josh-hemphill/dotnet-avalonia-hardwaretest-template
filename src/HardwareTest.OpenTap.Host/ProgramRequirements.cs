@@ -7,6 +7,7 @@ public sealed class ProgramRequirements
     public bool RequirePartNumber { get; init; }
     public bool RequireRevision { get; init; }
     public bool RequireOperator { get; init; }
+    public IReadOnlyList<ProgramSessionField> SessionFields { get; init; } = [];
 
     /// Sample / demo programs require serial + technician.
     public static ProgramRequirements Sample { get; } = new()
@@ -28,6 +29,7 @@ public sealed class ProgramRequirements
             RequirePartNumber = RequirePartNumber || hasPartNumberField,
             RequireRevision = RequireRevision || hasRevisionField,
             RequireOperator = RequireOperator,
+            SessionFields = SessionFields,
         };
 }
 

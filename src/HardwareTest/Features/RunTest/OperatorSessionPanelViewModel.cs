@@ -205,6 +205,11 @@ public partial class OperatorSessionPanelViewModel : ReactiveObject
             return SessionFieldTechnician;
         }
 
+        foreach (var field in CustomSessionFields)
+        {
+            if (field.Required && string.IsNullOrWhiteSpace(field.ToResponseValue())) return CustomFieldPrefix + field.Id;
+        }
+
         return null;
     }
 
@@ -243,6 +248,7 @@ public partial class OperatorSessionPanelViewModel : ReactiveObject
     {
         var req = CurrentRequirements;
         Session.ApplyProgramRequirements(req);
+        RefreshCustomSessionFields(req);
         ApplyRequirementFlags(req);
         RefreshSessionSummary();
     }
@@ -271,7 +277,7 @@ public partial class OperatorSessionPanelViewModel : ReactiveObject
             var missingActiveIdentity = Session.State == OperatorSessionState.Active
                 && ((req.RequireOperator && string.IsNullOrWhiteSpace(Session.OperatorName))
                     || !TryRequireCredential(req, out _));
-            if (missingDutInfo || missingActiveIdentity)
+            if (missingDutInfo || missingActiveIdentity || !Session.HasConfirmedSessionFields)
             {
                 // Filling a new requirement or presenting a badge does not itself
                 // reconfirm a context whose earlier confirmation was insufficient.
@@ -400,6 +406,7 @@ public partial class OperatorSessionPanelViewModel : ReactiveObject
 
     private void ClearFieldErrors()
     {
+        foreach (var field in CustomSessionFields) field.ValidationError = string.Empty;
         DutSerialError = string.Empty;
         DutPartError = string.Empty;
         DutRevisionError = string.Empty;

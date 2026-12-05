@@ -138,7 +138,7 @@ public partial class RunPreparationView : UserControl
                 nameof(DutPartBox) => OperatorSessionPanelViewModel.SessionFieldDutPart,
                 nameof(DutRevisionBox) => OperatorSessionPanelViewModel.SessionFieldDutRevision,
                 nameof(TechnicianBox) => OperatorSessionPanelViewModel.SessionFieldTechnician,
-                _ => control.Name,
+                _ => control.Tag is string id ? OperatorSessionPanelViewModel.CustomFieldPrefix + id : control.Name,
             }
             : null;
 
@@ -151,6 +151,10 @@ public partial class RunPreparationView : UserControl
             OperatorSessionPanelViewModel.SessionFieldDutRevision => DutRevisionBox,
             OperatorSessionPanelViewModel.SessionFieldTechnician => TechnicianBox.IsEffectivelyVisible ? TechnicianBox : StaleTechnicianBox,
             OperatorSessionPanelViewModel.SessionFieldCredential => CredentialCaptureButton.IsEffectivelyVisible ? CredentialCaptureButton : StaleCredentialCaptureButton,
+            _ when field.StartsWith(OperatorSessionPanelViewModel.CustomFieldPrefix, StringComparison.Ordinal) =>
+                CustomSessionFieldControls.GetVisualDescendants().OfType<Control>()
+                    .FirstOrDefault(control => control.IsEffectivelyVisible && control.Tag is string id
+                        && string.Equals(OperatorSessionPanelViewModel.CustomFieldPrefix + id, field, StringComparison.Ordinal)),
             _ => null,
         };
         if (target is null || !target.IsEffectivelyVisible || !target.IsEffectivelyEnabled)

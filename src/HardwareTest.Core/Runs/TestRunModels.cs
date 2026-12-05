@@ -1,8 +1,10 @@
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using HardwareTest.Core.BenchReferences;
 using HardwareTest.Core.Credentials;
 using HardwareTest.Core.Hardware;
+using HardwareTest.Core.Reporting;
 using HardwareTest.Core.Serialization;
 
 namespace HardwareTest.Core.Runs;
@@ -60,6 +62,7 @@ public sealed class TestRunRecord
     public string? DutPartNumber { get; set; }
     public string? DutRevision { get; set; }
     public string? SessionId { get; set; }
+    public Dictionary<string, JsonElement> SessionFields { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public string? OperatorName { get; set; }
     public List<ReportAttestation> Attestations { get; set; } = [];
     public string? Resource { get; set; }
@@ -76,6 +79,9 @@ public sealed class TestRunRecord
     public List<StoredSample> Samples { get; set; } = [];
     public List<StoredEvent> Events { get; set; } = [];
     public Dictionary<string, string> Variables { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public List<string> RequestedReportKinds { get; set; } = [];
+    public string? DefaultReportKind { get; set; }
+    public Dictionary<string, ReportTemplateIdentity> ReportTemplates { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public List<RunReportArtifact> Reports { get; set; } = [];
     public List<string> PlotImagePaths { get; set; } = [];
 

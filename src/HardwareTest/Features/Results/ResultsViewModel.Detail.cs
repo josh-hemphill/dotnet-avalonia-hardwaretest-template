@@ -387,7 +387,7 @@ public partial class ResultsViewModel
     {
         var selectedPath = SelectedReportItem?.PdfPath;
         ReportItems.Clear();
-        var defaultKind = ProgramCatalog.ResolveDefaultReportKind(run.PlanId);
+        var defaultKind = run.DefaultReportKind ?? ProgramCatalog.ResolveDefaultReportKind(run.PlanId);
         if (run.Reports.Count > 0)
         {
             foreach (var artifact in run.Reports
@@ -477,13 +477,13 @@ public partial class ResultsViewModel
         }
 
         ReportOpened?.Invoke(this, path);
-        Status = $"Opened default report ({ProgramCatalog.ResolveDefaultReportKind(run.PlanId)}).";
+        Status = $"Opened default report ({run.DefaultReportKind ?? ProgramCatalog.ResolveDefaultReportKind(run.PlanId)}).";
     }
 
     /// Picks the catalog default working PDF, then status, then the first working artifact.
     public static string? ResolveDefaultReportPath(TestRunRecord run)
         => ReportAttestationService.ResolveDefaultWorkingPdfPath(run,
-            ProgramCatalog.ResolveDefaultReportKind(run.PlanId));
+            run.DefaultReportKind ?? ProgramCatalog.ResolveDefaultReportKind(run.PlanId));
 
     private Task OpenReportAsync(RunReportItemViewModel? item)
     {
@@ -532,7 +532,7 @@ public partial class ResultsViewModel
                     .ToArray();
                 if (kinds.Count == 0)
                 {
-                    kinds = ProgramCatalog.ResolveReportKinds(run.PlanId);
+                    kinds = run.RequestedReportKinds.Count > 0 ? run.RequestedReportKinds : ProgramCatalog.ResolveReportKinds(run.PlanId);
                 }
                 var artifacts = await _reportService.GenerateReportsAsync(run, kinds, history);
                 OpenedRun = run;

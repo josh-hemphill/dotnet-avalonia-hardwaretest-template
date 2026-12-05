@@ -366,10 +366,14 @@ public sealed partial class RunExecutionViewModel
             ? await referenceBoard.FreezeBenchReferencesAsync(program, selectionOnly).ConfigureAwait(false) : null;
         if (references is not null)
             station = station with { ReferenceAcceptancePrepared = true, ReferenceAcquisition = references.IsAcquisition };
-        await _station.ApplyStationAndDutAsync(station, _session.ToDutIdentity());
+        var dut = _session.ToDutIdentity();
+        await _station.ApplyStationAndDutAsync(station, dut);
         _session.TouchActivity();
 
         var runId = Guid.NewGuid().ToString("N");
+        var reportKinds = program.ReportKinds.ToList();
+        var reportTemplates = ReportTemplateSnapshot.Capture(_runStore.GetRunDirectory(runId), reportKinds,
+            program.ReportTemplates, program.Path, _settings, cancellationToken);
         _host.LastRunId = runId;
         await _runStore.SaveAsync(new TestRunRecord
         {
@@ -386,6 +390,10 @@ public sealed partial class RunExecutionViewModel
             DutPartNumber = _session.DutPartNumber,
             DutRevision = _session.DutRevision,
             SessionId = _session.SessionId,
+            SessionFields = new(dut.SessionFields, StringComparer.OrdinalIgnoreCase),
+            RequestedReportKinds = reportKinds,
+            DefaultReportKind = program.DefaultReportKind,
+            ReportTemplates = reportTemplates,
             OperatorName = _session.OperatorName,
             StartedAt = _clock.UtcNow,
             Result = RunResult.Unknown,
@@ -478,6 +486,10 @@ public sealed partial class RunExecutionViewModel
             DutPartNumber = summary.DutPartNumber ?? _session.DutPartNumber,
             DutRevision = summary.DutRevision ?? _session.DutRevision,
             SessionId = _session.SessionId,
+            SessionFields = new(dut.SessionFields, StringComparer.OrdinalIgnoreCase),
+            RequestedReportKinds = reportKinds,
+            DefaultReportKind = program.DefaultReportKind,
+            ReportTemplates = reportTemplates,
             OperatorName = _session.OperatorName,
             StartedAt = summary.StartedAt,
             CompletedAt = summary.CompletedAt,

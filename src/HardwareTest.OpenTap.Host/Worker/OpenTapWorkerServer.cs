@@ -274,7 +274,10 @@ public static class OpenTapWorkerServer
                                 ReferenceAcceptancePrepared = req.ReferenceAcceptancePrepared,
                                 ReferenceAcquisition = req.ReferenceAcquisition,
                             },
-                            new DutIdentity(req.Serial, req.PartNumber, req.Revision, req.Family))
+                            new DutIdentity(req.Serial, req.PartNumber, req.Revision, req.Family)
+                            {
+                                SessionFields = req.SessionFields,
+                            })
                         .ConfigureAwait(false);
                     writeOk(
                         envelope.Id,

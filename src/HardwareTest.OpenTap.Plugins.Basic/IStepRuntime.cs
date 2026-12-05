@@ -1,9 +1,15 @@
+using System.Collections.Frozen;
+using System.Text.Json;
+
 namespace HardwareTest.OpenTap.Plugins.Basic;
 
 /// Per-run pause and operator interaction. Assigned onto steps before Execute — not process-global.
 /// Called on the OpenTAP plan thread; must not touch Avalonia controls directly.
 public interface IStepRuntime
 {
+    /// Confirmed custom Operator entries, keyed by the sidecar field ID.
+    IReadOnlyDictionary<string, JsonElement> SessionFields => FrozenDictionary<string, JsonElement>.Empty;
+
     void WaitIfPaused();
 
     /// Blocks until the host returns a response (typically after Avalonia Continue).

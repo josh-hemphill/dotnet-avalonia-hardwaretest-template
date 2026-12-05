@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
@@ -229,13 +230,14 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             // Failed station preparation must not leave a previous capability available.
             _referenceAcceptancePrepared = false;
             _referenceAcquisition = false;
-            _dutIdentity = dut;
+            _dutIdentity = dut with { SessionFields = dut.SessionFields.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase) };
             if (_dut is not null)
             {
                 _dut.SerialNumber = dut.Serial;
                 _dut.PartNumber = dut.PartNumber ?? string.Empty;
                 _dut.Revision = dut.Revision ?? string.Empty;
                 _dut.Family = dut.Family;
+                _dut.SetSessionFields(_dutIdentity.SessionFields);
             }
 
             foreach (var slot in _slots)

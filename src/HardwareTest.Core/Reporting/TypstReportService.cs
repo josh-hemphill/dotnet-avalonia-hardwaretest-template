@@ -81,10 +81,9 @@ public sealed class TypstReportService(
         var compiled = new List<(string Kind, string Title, byte[] Pdf)>();
         foreach (var kind in kinds)
         {
-            var templateName = ResolveTemplateName(kind);
             var title = KindTitle(kind);
             var pdfBytes = await Task.Run(
-                    () => CompileTemplateCore(run, templateName, kind, history, title, cancellationToken, compileIdentity),
+                    () => CompileTemplateCore(run, kind, history, title, cancellationToken, compileIdentity),
                     cancellationToken)
                 .ConfigureAwait(false);
             compiled.Add((kind, title, pdfBytes));
@@ -167,7 +166,6 @@ public sealed class TypstReportService(
         => Task.Run(
             () => CompileTemplateCore(
                 run,
-                ResolveTemplateName(ReportKinds.Status),
                 ReportKinds.Status,
                 history: null,
                 KindTitle(ReportKinds.Status),
@@ -185,7 +183,6 @@ public sealed class TypstReportService(
         return Task.Run(
             () => CompileTemplateCore(
                 run,
-                ResolveTemplateName(resolved),
                 resolved,
                 history: null,
                 KindTitle(resolved),
@@ -225,6 +222,7 @@ public sealed class TypstReportService(
             }
 
             var kind = raw.Trim().ToLowerInvariant();
+            if (!ReportTemplateSnapshot.IsKindId(kind)) throw new InvalidDataException($"Invalid report kind '{raw}'.");
             if (!list.Contains(kind, StringComparer.OrdinalIgnoreCase))
             {
                 list.Add(kind);
@@ -255,7 +253,6 @@ public sealed class TypstReportService(
 
     private byte[] CompileTemplateCore(
         TestRunRecord run,
-        string templateName,
         string kind,
         DutHistoryReport? history,
         string title,
@@ -263,7 +260,11 @@ public sealed class TypstReportService(
         ReportAttestation? compileIdentity = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var assets = TypstReportAssets.Load(templateName, _settings.DataDirectory, cancellationToken);
+        var assets = run.ReportTemplates.TryGetValue(kind, out var template)
+            ? ReportTemplateSnapshot.Read(_runStore.GetRunDirectory(run.RunId), kind, template, cancellationToken)
+            : kind is ReportKinds.Status or ReportKinds.Certification
+                ? TypstReportAssets.Load(ResolveTemplateName(kind), _settings.DataDirectory, cancellationToken)
+                : throw new InvalidDataException($"Report kind '{kind}' has no saved Typst template.");
         var snapshot = JsonSerializer.Deserialize(
             JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord),
             AppJsonContext.Default.TestRunRecord)

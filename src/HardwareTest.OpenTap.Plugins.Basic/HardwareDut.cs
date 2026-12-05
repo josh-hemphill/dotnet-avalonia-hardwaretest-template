@@ -1,3 +1,7 @@
+using System.Collections.Frozen;
+using System.ComponentModel;
+using System.Text.Json;
+using System.Xml.Serialization;
 using OpenTap;
 
 namespace HardwareTest.OpenTap.Plugins.Basic;
@@ -16,4 +20,11 @@ public sealed class HardwareDut : Dut
 
     [Display("Family", Order: 4, Description: "Used for program-family session re-confirm.")]
     public string Family { get; set; } = "generic";
+
+    /// Confirmed Operator entries for this execution. They are not serialized into a TapPlan.
+    [Browsable(false), XmlIgnore]
+    public IReadOnlyDictionary<string, JsonElement> SessionFields { get; private set; } = FrozenDictionary<string, JsonElement>.Empty;
+
+    public void SetSessionFields(IReadOnlyDictionary<string, JsonElement> values)
+        => SessionFields = values.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
 }

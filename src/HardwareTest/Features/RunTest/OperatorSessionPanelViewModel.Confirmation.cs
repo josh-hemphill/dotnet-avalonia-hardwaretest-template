@@ -27,9 +27,11 @@ public partial class OperatorSessionPanelViewModel
             return;
         }
 
-        if (!Session.TryConfirm(req, DutSerialInput, DutPartInput, DutRevisionInput, OperatorInput, family, out var error))
+        if (!Session.TryConfirm(req, DutSerialInput, DutPartInput, DutRevisionInput, OperatorInput, family,
+                ReadCustomSessionFields(), out var error, out var invalidField))
         {
-            ApplyFieldError(error, NextIncompleteSessionField());
+            if (invalidField is null) ApplyFieldError(error, NextIncompleteSessionField());
+            else ShowCustomSessionFieldError(invalidField, error);
             _setStatus(error);
             SessionBlocked = true;
             return;
@@ -188,6 +190,11 @@ public partial class OperatorSessionPanelViewModel
             DutPartInput = string.Empty;
             DutRevisionInput = string.Empty;
             OperatorInput = string.Empty;
+            foreach (var field in CustomSessionFields)
+            {
+                field.Value = string.Empty;
+                field.SelectedChoice = null;
+            }
         }
         CredentialStatus = _credentialBroker?.StatusText ?? string.Empty;
         ShowSessionForm = true;
