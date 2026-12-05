@@ -243,7 +243,9 @@ public static class OpenTapWorkerServer
             case WorkerProtocol.Resume:
                 {
                     var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerResumeRequest);
-                    requireSession().Resume(req?.Response);
+                    var session = requireSession();
+                    if (req?.TransportOnly == true) session.ResumeTransport();
+                    else session.Resume(req?.Response);
                     writeOk(
                         envelope.Id,
                         method,

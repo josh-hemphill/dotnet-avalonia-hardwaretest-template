@@ -537,12 +537,16 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         }
     }
 
-    public void Resume(OperatorInteractionResponse? response = null)
+    public void Resume(OperatorInteractionResponse? response = null) => Resume(response, transportOnly: false);
+
+    public void ResumeTransport() => Resume(null, transportOnly: true);
+
+    private void Resume(OperatorInteractionResponse? response, bool transportOnly)
     {
         lock (_sync)
         {
             _pausedBeforeRun = false;
-            _activeContext?.Resume(response);
+            _activeContext?.Resume(response, transportOnly);
         }
 
         RaiseOperatorState();

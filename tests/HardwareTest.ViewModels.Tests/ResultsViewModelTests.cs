@@ -102,7 +102,10 @@ public sealed class ResultsViewModelTests
         var attempt = vm.ExportPackageCommand.ExecuteAsync();
         Assert.Equal(old.RunId, await fixture.EvidenceRequested.Task.WaitAsync(TimeSpan.FromSeconds(5)));
 
-        if (close) await vm.CloseDetailCommand.ExecuteAsync();
+        if (close)
+        {
+            await vm.CloseDetailCommand.ExecuteAsync();
+        }
         else
         {
             vm.SelectedRun = vm.Runs.Single(run => run.RunId == fixture.First.RunId);
@@ -145,7 +148,7 @@ public sealed class ResultsViewModelTests
 
         public Task<RunEvidenceSnapshot?> LoadEvidenceSnapshotAsync(string runId, CancellationToken cancellationToken = default)
         {
-            EvidenceRequested.TrySetResult(runId);
+            _ = EvidenceRequested.TrySetResult(runId);
             return PendingEvidence.Task;
         }
 

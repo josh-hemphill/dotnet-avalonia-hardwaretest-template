@@ -156,6 +156,7 @@ public sealed class WorkerRunSelectionRequest
 
 public sealed class WorkerResumeRequest
 {
+    public bool TransportOnly { get; set; }
     public OperatorInteractionResponse? Response { get; set; }
 }
 

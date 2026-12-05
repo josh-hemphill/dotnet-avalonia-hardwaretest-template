@@ -320,7 +320,7 @@ public sealed class OpenTapWorkerKillTests
         var target = OpenTapWorkerProcess.ResolveExecutablePath().Replace("'", "'\\''", StringComparison.Ordinal);
         await File.WriteAllTextAsync(launcher, "#!/bin/sh\necho \"$$\" > \"$0.pid\"\nexec '" + target + "'\n");
         File.SetUnixFileMode(launcher, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        var bench = new HardwareTest.Core.Hardware.BenchOperationCoordinator();
+        var bench = new Core.Hardware.BenchOperationCoordinator();
         var safety = new RecordingSafetyController();
         using var client = new OpenTapWorkerClient(new AppSettings { DataDirectory = temp.Path, UseMockVisa = true, CrashEnabled = false },
             safety: safety, bench: bench, killTimeout: TimeSpan.FromMilliseconds(300), executablePath: launcher);
@@ -329,7 +329,7 @@ public sealed class OpenTapWorkerKillTests
         var run = client.RunAsync(runId: "unresponsive-controls");
         await WaitUntilAsync(() => client.IsExecuting, TimeSpan.FromSeconds(10));
         using (var suspend = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("kill")
-               { ArgumentList = { "-STOP", child }, UseShellExecute = false }))
+        { ArgumentList = { "-STOP", child }, UseShellExecute = false }))
         {
             Assert.NotNull(suspend);
             await suspend.WaitForExitAsync();
@@ -347,6 +347,28 @@ public sealed class OpenTapWorkerKillTests
         Assert.Equal("unresponsive-controls", summary.RunId);
         Assert.True(safety.SafeIdleCount > 0);
         Assert.Null(bench.Current);
+    }
+
+    [Fact]
+    public async Task Worker_honors_pause_requested_before_admission_until_transport_resume()
+    {
+        using var temp = new TempDataDirectory();
+        var bench = new Core.Hardware.BenchOperationCoordinator();
+        using var client = new OpenTapWorkerClient(new AppSettings { DataDirectory = temp.Path, UseMockVisa = true, CrashEnabled = false },
+            bench: bench);
+        await client.LoadPlanShapeAsync(PlanShapeFixtures.FlatLeavesName);
+
+        client.Pause();
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var run = client.RunAsync(cancellationToken: cancellation.Token, runId: "admitted-paused");
+        await WaitUntilAsync(() => bench.Current == Core.Hardware.BenchOperation.Run, TimeSpan.FromSeconds(5));
+        Assert.False(client.IsExecuting);
+        Assert.False(run.IsCompleted);
+
+        client.ResumeTransport();
+        var summary = await run.WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.Equal("admitted-paused", summary.RunId);
+        Assert.True(summary.Result is RunResult.Passed or RunResult.Failed);
     }
 
     private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout)

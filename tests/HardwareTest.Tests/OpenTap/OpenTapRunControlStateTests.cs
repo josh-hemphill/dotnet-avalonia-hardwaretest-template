@@ -22,6 +22,25 @@ public sealed class OpenTapRunControlStateTests
         Assert.False(control.IsAwaitingOperator);
     }
 
+    [Fact]
+    public void Delayed_transport_resume_does_not_acknowledge_a_new_safety_prompt()
+    {
+        using var control = new OpenTapRunControlState();
+        control.BeginRun(CancellationToken.None);
+        control.Pause();
+        var request = OperatorInteractionRequest.ConfirmOnly("Confirm the guarded setup") with { ContinueOnly = true };
+        control.BeginPendingInteraction(request);
+
+        control.Resume(transportOnly: true);
+        Assert.Same(request, control.PendingInteraction);
+        Assert.True(control.IsAwaitingOperator);
+        Assert.False(control.WaitPauseGate(0));
+
+        control.Resume(OperatorInteractionResponse.Continue(request.Id));
+        Assert.Equal(request.Id, control.WaitForInteractionResponse(request.Id).RequestId);
+        Assert.True(control.WaitPauseGate(0));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

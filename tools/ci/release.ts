@@ -13,7 +13,8 @@ export const releaseRids = ["win-x64", "linux-x64"] as const;
 export type ReleaseRid = (typeof releaseRids)[number];
 export type Asset = { rid: ReleaseRid; file: string; sha256: string };
 export type Build = { tag: string; commit: string; appVersion: string; repository: string };
-type NativeManifest = Build & { asset: Asset };
+type SdkAsset = { file: string; sha256: string };
+type NativeManifest = Build & { asset: Asset; sdk?: SdkAsset };
 type DeploymentRecipe = {
   releaseLock: string;
   archiveDirectory: string;
@@ -49,6 +50,20 @@ export async function hashFile(file: string): Promise<string> {
     hash.update(chunk);
   }
   return hash.digest("hex");
+}
+
+function sdkFileName(tag: string): string {
+  return `HardwareTest.Deployment.${tag.slice(1)}.nupkg`;
+}
+
+async function validateSdk(path: string, tag: string): Promise<void> {
+  await run(["unzip", "-tq", path]);
+  const spec = await runCapture(["unzip", "-p", path, "HardwareTest.Deployment.nuspec"]);
+  const id = spec.stdout.match(/<id>\s*([^<]+?)\s*<\/id>/)?.[1];
+  const version = spec.stdout.match(/<version>\s*([^<]+?)\s*<\/version>/)?.[1];
+  if (spec.code !== 0 || id !== "HardwareTest.Deployment" || version !== tag.slice(1)) {
+    throw new Error("Deployment SDK package identity differs from the native release.");
+  }
 }
 
 export async function stageSample(root: string, workspace: string): Promise<void> {
@@ -258,13 +273,20 @@ async function bundle(rid: ReleaseRid, directory: string, requestedTag?: string)
     await verifyExtracted(root, scratch, rid, archive, build, noticeFiles);
     await fs.mkdir(directory, { recursive: true });
     await fs.copyFile(archive, join(directory, file));
+    let sdk: SdkAsset | undefined;
     if (rid === "linux-x64") {
       await run(["dotnet", "pack", "src/HardwareTest.Deployment", "-c", "Release",
-        `-p:PackageVersion=${tag.slice(1)}`, "-o", directory], { cwd: root });
+        `-p:PackageVersion=${tag.slice(1)}`, "-o", scratch], { cwd: root });
+      const sdkName = sdkFileName(tag);
+      const packet = join(scratch, sdkName);
+      await validateSdk(packet, tag);
+      sdk = { file: sdkName, sha256: await hashFile(packet) };
+      await fs.copyFile(packet, join(directory, sdkName));
     }
     await writeJson(join(directory, "native-manifest.json"), {
       ...build,
       asset: { rid, file, sha256: await hashFile(archive) },
+      sdk,
     } satisfies NativeManifest);
   } finally {
     await fs.rm(scratch, { recursive: true, force: true });
@@ -312,8 +334,15 @@ async function collect(directory: string, output: string, tag: string): Promise<
       if (await hashFile(destination) !== asset.sha256) throw new Error(`Archive checksum mismatch: ${asset.file}`);
     }
     await writeJson(join(staged, "release.json"), release);
-    const sdk = `HardwareTest.Deployment.${release.tag.slice(1)}.nupkg`;
-    await fs.copyFile(join(directory, "release-linux-x64", sdk), join(staged, sdk));
+    const sdk = sdkFileName(release.tag);
+    const declaredSdk = manifests.find((manifest) => manifest.asset.rid === "linux-x64")?.sdk;
+    if (declaredSdk?.file !== sdk || !/^[0-9a-f]{64}$/.test(declaredSdk.sha256)) {
+      throw new Error("Linux native manifest does not bind the Deployment SDK.");
+    }
+    const stagedSdk = join(staged, sdk);
+    await fs.copyFile(join(directory, "release-linux-x64", sdk), stagedSdk);
+    if (await hashFile(stagedSdk) !== declaredSdk.sha256) throw new Error(`SDK checksum mismatch: ${sdk}`);
+    await validateSdk(stagedSdk, release.tag);
     await fs.cp(join(root, "starters", "test-set"), starterSource, { recursive: true });
     await fs.copyFile(join(root, "global.json"), join(starterSource, "global.json"));
     await fs.copyFile(join(root, "LICENSE"), join(starterSource, "LICENSE"));

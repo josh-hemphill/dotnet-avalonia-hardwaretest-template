@@ -1454,6 +1454,15 @@ public sealed class FakeOpenTapSession : IOpenTapSession
         return true;
     }
 
+    public Func<CancellationToken, Task>? BeforeParameterOverride { get; set; }
+
+    public async Task<bool> TrySetParameterAsync(string memberKey, string value, CancellationToken cancellationToken = default)
+    {
+        if (BeforeParameterOverride is not null) await BeforeParameterOverride(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        return TrySetParameter(memberKey, value);
+    }
+
     public bool TrySetParameter(string memberKey, string value)
     {
         if (IsExecuting)

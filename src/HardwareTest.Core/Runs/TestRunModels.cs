@@ -42,6 +42,8 @@ public static class RunExecutionScopes
 
 public sealed class TestRunRecord
 {
+    public bool IsInProgress { get; set; }
+
     /// Persisted document schema version (see SchemaVersions.TestRunRecord).
     public int SchemaVersion { get; set; } = SchemaVersions.TestRunRecord;
     public string RunId { get; set; } = string.Empty;

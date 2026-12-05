@@ -100,8 +100,11 @@ public sealed class ReportRevisionTests : IDisposable
         await store.SaveAsync(provisional);
         var completed = new TestRunRecord
         {
-            RunId = provisional.RunId, PlanName = "Published terminal plan", Result = RunResult.Passed,
-            CompletedAt = DateTimeOffset.UtcNow, Steps = [new() { StepId = "verified", Passed = true }],
+            RunId = provisional.RunId,
+            PlanName = "Published terminal plan",
+            Result = RunResult.Passed,
+            CompletedAt = DateTimeOffset.UtcNow,
+            Steps = [new() { StepId = "verified", Passed = true }],
         };
         await store.SaveAsync(completed);
         using var service = new TypstReportService(store, new AppSettings { EmbedPlotsInReport = false });
@@ -123,7 +126,10 @@ public sealed class ReportRevisionTests : IDisposable
         await store.SaveAsync(provisional);
         var intercepted = new InterceptReportPublication(store, () => store.SaveAsync(new TestRunRecord
         {
-            RunId = provisional.RunId, PlanName = "Terminal plan", Result = RunResult.Passed, CompletedAt = DateTimeOffset.UtcNow,
+            RunId = provisional.RunId,
+            PlanName = "Terminal plan",
+            Result = RunResult.Passed,
+            CompletedAt = DateTimeOffset.UtcNow,
         }));
         using var service = new TypstReportService(intercepted, new AppSettings { EmbedPlotsInReport = false });
 
@@ -149,6 +155,54 @@ public sealed class ReportRevisionTests : IDisposable
             await beforePublication();
             await store.PublishReportEvidenceAsync(run, baseline, kinds, cancellationToken);
         }
+    }
+
+    [Fact]
+    public async Task Live_attempt_cannot_publish_or_certify_a_working_report_until_terminal_save()
+    {
+        var store = new FileRunStore(_root);
+        var run = new TestRunRecord { RunId = "active-record", Result = RunResult.Unknown, IsInProgress = true };
+        await store.SaveAsync(run);
+        var settings = new AppSettings { EmbedPlotsInReport = false, RequireAttestationBeforeExport = true };
+        using var reports = new TypstReportService(store, settings);
+        var certification = new ReportAttestationService(new MockOperatorCredentialBroker(), store, settings);
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => reports.GeneratePdfAsync(run));
+        Assert.False((await certification.AttestAsync(run, ReportKinds.Certification)).Succeeded);
+        Assert.Empty((await store.LoadAsync(run.RunId))!.Reports);
+
+        run.IsInProgress = false;
+        run.Result = RunResult.Passed;
+        run.CompletedAt = DateTimeOffset.UtcNow;
+        await store.SaveAsync(run);
+        _ = await reports.GenerateReportsAsync(run, [ReportKinds.Certification]);
+        Assert.True((await certification.AttestAsync(run, ReportKinds.Certification)).Succeeded);
+        Assert.True(certification.HasValidAttestation((await store.LoadAsync(run.RunId))!, ReportAttestationService.PackageKind));
+    }
+
+    [Fact]
+    public async Task Suite_regeneration_uses_the_revised_aggregate_verdict()
+    {
+        var runStore = new FileRunStore(_root);
+        var suiteStore = new FileSuiteRunStore(runStore, _root);
+        var suite = new SuiteRunRecord
+        {
+            SuiteRunId = "regenerated-suite",
+            SuiteName = "Original suite",
+            Result = RunResult.Passed,
+            PlanRuns = [new TestRunRecord { RunId = "suite-child", Result = RunResult.Passed }],
+        };
+        using var reports = new TypstReportService(runStore, new AppSettings { EmbedPlotsInReport = false }, suiteStore);
+        _ = await reports.GenerateSuitePdfAsync(suite);
+
+        suite.SuiteName = "Revised suite after child failure";
+        suite.Result = RunResult.Failed;
+        suite.PlanRuns[0].Result = RunResult.Failed;
+        var replacement = await reports.GenerateSuitePdfAsync(suite);
+
+        Assert.Equal(RunResult.Failed, (await suiteStore.LoadAsync(suite.SuiteRunId))!.Result);
+        Assert.Equal(RunResult.Failed, (await runStore.LoadAsync(suite.SuiteRunId))!.Result);
+        using var document = MiPdf.PdfDocument.Open(await File.ReadAllBytesAsync(replacement));
+        Assert.Contains(suite.SuiteName, MiPdf.Text.PdfTextExtractor.ExtractText(document), StringComparison.Ordinal);
     }
 
     [Fact]

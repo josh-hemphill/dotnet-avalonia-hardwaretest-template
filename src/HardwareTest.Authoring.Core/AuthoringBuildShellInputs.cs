@@ -46,20 +46,20 @@ public static partial class AuthoringBuildService
             foreach (var import in evaluation.Imports) _ = imports.Add(import);
         }
         var root = Path.GetDirectoryName(projects.Keys.First())!;
+        bool IsSharedAncestorConfiguration(string path)
+        {
+            return ShellConfigurationNames.Contains(Path.GetFileName(path), StringComparer.Ordinal)
+                        && projects.Keys.All(project => ShellContains(Path.GetDirectoryName(path)!, project));
+        }
+
         foreach (var path in projects.Keys.Concat(imports).Concat(projects.Values.SelectMany(p => p.Inputs))
-            .Where(p => !ShellContains(sdkRoot!, p) && !packageFolders.Any(f => ShellContains(f, p))))
+            .Where(p => !IsSharedAncestorConfiguration(p) && !ShellContains(sdkRoot!, p) && !packageFolders.Any(f => ShellContains(f, p))))
         {
             while (!ShellContains(root, path))
             {
                 root = Path.GetDirectoryName(root)
                 ?? throw new AuthoringWorkspaceException("BUILD_SHELL_INPUTS: Shell graph has no bounded common source root.");
             }
-        }
-
-        for (var directory = Path.GetDirectoryName(root); directory is not null; directory = Path.GetDirectoryName(directory))
-        {
-            if (File.Exists(Path.Combine(directory, ".editorconfig")) || File.Exists(Path.Combine(directory, ".globalconfig")))
-                root = directory;
         }
 
         if (Path.GetDirectoryName(root) is null) Unsupported(root, "shell graph spanning a filesystem root cannot be captured safely");
@@ -70,7 +70,8 @@ public static partial class AuthoringBuildService
         foreach (var tree in ancestors)
             foreach (var file in tree.Files) ValidateShellConfiguration(file.Path);
         var source = CaptureTree(root, "shell", true, ShellInput);
-        var captured = source.Files.Select(f => f.Path).ToHashSet(StringComparer.Ordinal);
+        var captured = source.Files.Concat(ancestors.SelectMany(tree => tree.Files))
+            .Select(f => f.Path).ToHashSet(StringComparer.Ordinal);
         foreach (var input in projects.Values.SelectMany(p => p.Inputs).Concat(imports).Concat(projects.Keys))
         {
             if (!captured.Contains(input) && !ShellContains(sdkRoot!, input) && !packageFolders.Any(f => ShellContains(f, input)))

@@ -73,6 +73,29 @@ public sealed class ResultsExportDestinationTests
     }
 
     [Fact]
+    public async Task Export_blocks_tampered_historical_evidence_even_when_the_latest_revision_is_valid()
+    {
+        using var fixture = new ExportFixture();
+        Assert.True((await fixture.IssueAsync()).Succeeded);
+        Assert.True((await fixture.IssueAsync()).Succeeded);
+        fixture.PersistRecord();
+        var historical = fixture.Record.Reports.Where(report => ReportArtifactRoles.IsIssued(report.Role))
+            .OrderBy(report => report.RevisionNumber).First();
+        var vm = await fixture.OpenAsync();
+        var snapshot = historical.RunSnapshotPath!;
+        var original = await File.ReadAllBytesAsync(snapshot);
+        await File.AppendAllTextAsync(snapshot, " ");
+
+        await vm.ExportPackageCommand.ExecuteAsync();
+        Assert.Contains("failed verification", vm.Status, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(fixture.FirstRoot));
+
+        await File.WriteAllBytesAsync(snapshot, original);
+        await vm.ExportPackageCommand.ExecuteAsync();
+        fixture.AssertPackage(fixture.FirstRoot);
+    }
+
+    [Fact]
     public async Task Export_from_a_stale_detail_uses_the_same_committed_json_and_pdf_generation()
     {
         var root = Directory.CreateTempSubdirectory("export-generation-");

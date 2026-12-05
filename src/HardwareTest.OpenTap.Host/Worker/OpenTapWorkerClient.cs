@@ -41,6 +41,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
     private readonly SemaphoreSlim _startupGate = new(1, 1);
     private readonly SemaphoreSlim _runControlGate = new(1, 1);
     private long _runVersion;
+    private TaskCompletionSource? _pausedBeforeRun;
     private readonly CancellationTokenSource _shutdown = new();
     private readonly CancellationToken _shutdownToken;
     private CancellationTokenSource? _runStartup;
@@ -174,10 +175,45 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             id);
     }
 
-    public void Pause() => _ = SendRunControlAsync(WorkerProtocol.Pause);
+    public void Pause()
+    {
+        lock (_killLock)
+        {
+            if (!_killEligible)
+            {
+                _pausedBeforeRun ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+                return;
+            }
+        }
+        _ = SendRunControlAsync(WorkerProtocol.Pause);
+    }
 
     public void Resume(OperatorInteractionResponse? response = null)
-        => _ = SendRunControlAsync(WorkerProtocol.Resume, new WorkerResumeRequest { Response = response });
+    {
+        if (response is null && PendingInteraction is { } current)
+            response = OperatorInteractionResponse.Continue(current.Id);
+        ClearPreadmissionPause();
+        _ = SendRunControlAsync(WorkerProtocol.Resume, new WorkerResumeRequest
+        {
+            Response = response,
+            TransportOnly = response is null,
+        });
+    }
+
+    public void ResumeTransport()
+    {
+        ClearPreadmissionPause();
+        _ = SendRunControlAsync(WorkerProtocol.Resume, new WorkerResumeRequest { TransportOnly = true });
+    }
+
+    private void ClearPreadmissionPause()
+    {
+        lock (_killLock)
+        {
+            _ = _pausedBeforeRun?.TrySetResult();
+            _pausedBeforeRun = null;
+        }
+    }
 
     private async Task SendRunControlAsync(string method, WorkerResumeRequest? resume = null)
     {
@@ -221,6 +257,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
 
         lock (_killLock)
         {
+            ClearPreadmissionPause();
             if (_runStartup is { } startup)
             {
                 startup.Cancel();
@@ -294,29 +331,28 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
     {
         try
         {
-            EnsureStarted();
-            var envelope = _process.Request(
-                    WorkerProtocol.EnumerateParameters,
-                    new WorkerEnumerateParametersRequest
-                    {
-                        Scope = scope,
-                        StepPath = stepPath,
-                        IncludeReadOnly = includeReadOnly,
-                        Listing = listing,
-                    },
-                    WorkerJsonContext.Default.WorkerEnumerateParametersRequest,
-                    CancellationToken.None)
-                .GetAwaiter()
-                .GetResult();
-            ThrowIfFailed(envelope);
-            return WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerParameterListResult)?.Items
-                   ?? [];
+            return EnumerateParametersAsync(scope, stepPath, includeReadOnly, listing).GetAwaiter().GetResult();
         }
         catch (Exception ex)
         {
             _logger.Warning(ex, "OpenTAP worker enumerate parameters failed.");
             return [];
         }
+    }
+
+    public async Task<IReadOnlyList<OpenTapParameterInfo>> EnumerateParametersAsync(OpenTapParameterScope scope,
+        string? stepPath, bool includeReadOnly, OpenTapParameterListing listing, CancellationToken cancellationToken = default)
+    {
+        var envelope = await RequestControlAsync(WorkerProtocol.EnumerateParameters, token => _process.Request(
+            WorkerProtocol.EnumerateParameters, new WorkerEnumerateParametersRequest
+            {
+                Scope = scope,
+                StepPath = stepPath,
+                IncludeReadOnly = includeReadOnly,
+                Listing = listing,
+            }, WorkerJsonContext.Default.WorkerEnumerateParametersRequest, token), cancellationToken).ConfigureAwait(false);
+        ThrowIfFailed(envelope);
+        return WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerParameterListResult)?.Items ?? [];
     }
 
     public bool TryGetParameter(string memberKey, out string? value)
@@ -334,6 +370,11 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             WorkerProtocol.TrySetParameter,
             new WorkerMemberKeyRequest { MemberKey = memberKey, Value = value },
             WorkerJsonContext.Default.WorkerMemberKeyRequest);
+
+    public async Task<bool> TrySetParameterAsync(string memberKey, string value, CancellationToken cancellationToken = default)
+        => (await TryBoolResultAsync(WorkerProtocol.TrySetParameter,
+            new WorkerMemberKeyRequest { MemberKey = memberKey, Value = value },
+            WorkerJsonContext.Default.WorkerMemberKeyRequest, cancellationToken).ConfigureAwait(false))?.Ok == true;
 
     public IReadOnlyList<OpenTapPluginDirectoryInfo> ListPluginDirectories()
         => List(
@@ -439,16 +480,28 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             try
             {
                 await EnsureStartedAsync(startup.Token).ConfigureAwait(false);
-                lock (_killLock)
+                while (true)
                 {
-                    startup.Token.ThrowIfCancellationRequested();
-                    _ = Interlocked.Increment(ref _runVersion);
-                    _killEligible = true;
-                    _runStartup = null;
+                    Task? paused;
+                    lock (_killLock)
+                    {
+                        startup.Token.ThrowIfCancellationRequested();
+                        paused = _pausedBeforeRun?.Task;
+                        if (paused is null)
+                        {
+                            _ = Interlocked.Increment(ref _runVersion);
+                            _killEligible = true;
+                            IsExecuting = true;
+                            _runStartup = null;
+                            break;
+                        }
+                    }
+                    await paused.WaitAsync(startup.Token).ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException) when (startup.IsCancellationRequested)
             {
+                ClearPreadmissionPause();
                 return CancelledSummary(runId, planName, startedAt, "OpenTAP worker startup was cancelled.");
             }
             finally
@@ -459,7 +512,6 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
 
         try
         {
-            IsExecuting = true;
             Raise(nameof(IsExecuting));
             // Do not pass the caller token into the IPC wait. RequestSafetyStop cancels that
             // token, but the worker run only stops via Abort (it uses CancellationToken.None).
@@ -567,24 +619,45 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
     {
         try
         {
-            EnsureStarted();
-            var interactionVersion = InteractionVersion;
-            var envelope = _process.Request(method, payload, typeInfo, CancellationToken.None)
-                .GetAwaiter()
-                .GetResult();
-            ThrowIfFailed(envelope);
-            var result = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerBoolResult);
-            if (result?.Snapshot is not null)
-            {
-                ApplySnapshot(result.Snapshot, interactionVersion);
-            }
-
-            return result;
+            return TryBoolResultAsync(method, payload, typeInfo, CancellationToken.None).GetAwaiter().GetResult();
         }
         catch (Exception ex)
         {
             _logger.Warning(ex, "OpenTAP worker {Method} failed.", method);
             return null;
+        }
+    }
+
+    private async Task<WorkerBoolResult?> TryBoolResultAsync<T>(string method, T payload,
+        System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> typeInfo, CancellationToken cancellationToken)
+    {
+        var interactionVersion = InteractionVersion;
+        var envelope = await RequestControlAsync(method, token => _process.Request(method, payload, typeInfo, token), cancellationToken)
+            .ConfigureAwait(false);
+        if (!envelope.Ok)
+        {
+            _logger.Warning("OpenTAP worker {Method} failed: {Message}", method, envelope.Error);
+            return null;
+        }
+
+        var result = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerBoolResult);
+        if (result?.Snapshot is not null) ApplySnapshot(result.Snapshot, interactionVersion);
+        return result;
+    }
+
+    private async Task<WorkerEnvelope> RequestControlAsync(string method, Func<CancellationToken, Task<WorkerEnvelope>> request,
+        CancellationToken cancellationToken)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdownToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(5));
+        try
+        {
+            await EnsureStartedAsync(deadline.Token).ConfigureAwait(false);
+            return await request(deadline.Token).WaitAsync(deadline.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && !_shutdownToken.IsCancellationRequested)
+        {
+            throw new TimeoutException($"OpenTAP worker did not respond to {method}.");
         }
     }
 
@@ -595,8 +668,8 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
     {
         try
         {
-            EnsureStarted();
-            var envelope = _process.Request(method, CancellationToken.None).GetAwaiter().GetResult();
+            var envelope = RequestControlAsync(method, token => _process.Request(method, token), CancellationToken.None)
+                .GetAwaiter().GetResult();
             ThrowIfFailed(envelope);
             var result = WorkerProtocol.ReadPayload(envelope, typeInfo);
             return result is null ? [] : select(result) ?? [];
@@ -607,8 +680,6 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             return [];
         }
     }
-
-    private void EnsureStarted() => EnsureStartedAsync(CancellationToken.None).GetAwaiter().GetResult();
 
     private async Task EnsureStartedAsync(CancellationToken cancellationToken)
     {

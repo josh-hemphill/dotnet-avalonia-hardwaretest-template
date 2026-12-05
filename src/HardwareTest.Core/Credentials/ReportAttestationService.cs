@@ -94,7 +94,8 @@ public sealed class ReportAttestationService : IReportAttestationService
         var artifact = revisionId is null ? ReportRevisions.Latest(run, lookupKind) : run.Reports.FirstOrDefault(r =>
             ReportArtifactRoles.IsIssued(r.Role) && string.Equals(r.Kind, lookupKind, StringComparison.OrdinalIgnoreCase)
             && r.RevisionId == revisionId);
-        return HasValidArtifact(run, artifact);
+        return HasValidArtifact(run, artifact)
+            && (!string.Equals(reportKind, PackageKind, StringComparison.OrdinalIgnoreCase) || MatchesCurrentRun(run, artifact!));
     }
 
     public bool HasValidAttestationForPdf(TestRunRecord run, string reportKind, string pdfPath)
@@ -105,6 +106,41 @@ public sealed class ReportAttestationService : IReportAttestationService
             && string.Equals(r.Kind, kind, StringComparison.OrdinalIgnoreCase)
             && PathEquals(r.PdfPath, pdfPath));
         return HasValidArtifact(run, artifact);
+    }
+
+    public static void RequireCompletedAttempt(TestRunRecord run)
+    {
+        if (run.IsInProgress) throw new InvalidOperationException("Wait for the run to finish before generating, certifying, or exporting reports.");
+    }
+
+    public static bool MatchesCurrentRun(TestRunRecord run, RunReportArtifact artifact)
+    {
+        if (artifact.RevisionId is null) return true;
+        if (string.IsNullOrWhiteSpace(artifact.RunSnapshotPath)) return false;
+        try
+        {
+            var saved = JsonSerializer.Deserialize(File.ReadAllBytes(artifact.RunSnapshotPath), AppJsonContext.Default.TestRunRecord);
+            if (saved is null) return false;
+            var stamp = FindForArtifact(run, artifact);
+            if (string.IsNullOrWhiteSpace(saved.OperatorName) && stamp?.DisplayName == run.OperatorName)
+                saved.OperatorName = run.OperatorName;
+            return ReportRevisions.SameRenderedEvidence(run, saved);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return false;
+        }
+    }
+
+    public static bool HasIntactIssuedFiles(TestRunRecord run, RunReportArtifact artifact)
+    {
+        if (artifact.RevisionId is null) return true;
+        var stamp = FindForArtifact(run, artifact);
+        return stamp is not null && File.Exists(artifact.PdfPath)
+            && string.Equals(HashFile(artifact.PdfPath), stamp.PdfSha256, StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrWhiteSpace(artifact.RunSnapshotPath) && File.Exists(artifact.RunSnapshotPath)
+            && string.Equals(HashFile(artifact.RunSnapshotPath), stamp.RunJsonSha256, StringComparison.OrdinalIgnoreCase)
+            && SidecarMatches(stamp, artifact.SidecarSha256);
     }
 
     private bool HasValidArtifact(TestRunRecord run, RunReportArtifact? artifact)
@@ -161,6 +197,7 @@ public sealed class ReportAttestationService : IReportAttestationService
         RequireReportWritable(run, _runStore.GetRunDirectory(run.RunId));
         using var operation = await ReportRevisions.LockAsync(_runStore.GetRunDirectory(run.RunId), cancellationToken).ConfigureAwait(false);
         var (candidate, baseline) = await ReportRevisions.CaptureInputsAsync(run, _runStore, cancellationToken).ConfigureAwait(false);
+        if (candidate.IsInProgress) return Failure(credential, "Wait for the run to finish before certifying a report.");
         var result = await AttestCoreAsync(candidate, reportKind, credential, pin, skipSigning, baseline, cancellationToken).ConfigureAwait(false);
         if (result.Succeeded) ReportRevisions.PublishHistory(run, candidate);
         return result;

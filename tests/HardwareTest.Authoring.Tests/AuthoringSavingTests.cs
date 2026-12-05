@@ -81,6 +81,36 @@ public sealed class AuthoringSavingTests : IDisposable
     }
 
     [Fact]
+    public void Reconcile_keeps_the_conflict_when_the_compiled_sidecar_changes_during_import()
+    {
+        var compiler = new RecordingCompiler();
+        var vm = Open(compiler);
+        vm.Apply();
+        var actual = new PlanCompiler();
+        var path = Path.Combine(_root, "sample.TapPlan");
+        var sidecar = actual.Load(path).Sidecar;
+        var opened = vm.DisplayName;
+        sidecar.DisplayName = "Edited before reconciliation";
+        actual.SaveSidecar(path, sidecar);
+        _ = Assert.Throws<AuthoringWorkspaceException>(() => vm.Validate());
+        Assert.Contains("sample", vm.CompiledConflictProgramIds);
+        compiler.AfterSingleLoad = () =>
+        {
+            sidecar.DisplayName = "Edited again while reconciling";
+            actual.SaveSidecar(path, sidecar);
+        };
+
+        _ = Assert.Throws<AuthoringWorkspaceException>(() => vm.ReconcileCompiled("sample", useCompiledContent: true));
+        Assert.Contains("sample", vm.CompiledConflictProgramIds);
+        Assert.Equal(opened, vm.DisplayName);
+        Assert.Equal(sidecar.DisplayName, actual.Load(path).Sidecar.DisplayName);
+
+        compiler.AfterSingleLoad = null;
+        vm.ReconcileCompiled("sample", useCompiledContent: true);
+        Assert.Equal(sidecar.DisplayName, vm.DisplayName);
+    }
+
+    [Fact]
     public void Save_one_then_all_preserves_drafts_rows_and_selected_sequence()
     {
         var compiler = new RecordingCompiler();
@@ -413,6 +443,7 @@ public sealed class AuthoringSavingTests : IDisposable
         private readonly PlanCompiler _inner = new();
         public string? FailId { get; init; }
         public Action? AfterLoad { get; init; }
+        public Action? AfterSingleLoad { get; set; }
         public List<string> PlanSaves { get; } = [];
         public List<string> SidecarSaves { get; } = [];
         public int LoadCount { get; private set; }
@@ -422,7 +453,12 @@ public sealed class AuthoringSavingTests : IDisposable
             _inner.Save(draft, path);
             PlanSaves.Add(draft.PlanId);
         }
-        public ProgramDraft Load(string path) => _inner.Load(path);
+        public ProgramDraft Load(string path)
+        {
+            var draft = _inner.Load(path);
+            AfterSingleLoad?.Invoke();
+            return draft;
+        }
         public DraftWorkspace LoadAll(AuthoringWorkspace workspace)
         {
             LoadCount++;

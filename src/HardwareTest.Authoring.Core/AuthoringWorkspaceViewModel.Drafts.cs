@@ -350,18 +350,24 @@ public sealed partial class AuthoringWorkspaceViewModel
         RequireCurrentSource(store, planId, restoreRetainedSource: !useCompiledContent && _uncompiledDocuments.Contains(planId));
         var path = TryExistingTapPlanPath(planId);
         if (useCompiledContent && path is null) throw new AuthoringWorkspaceException("Compiled plan was removed; retain the source to export it again.");
+        var manifest = Workspace!.Manifest;
+        var compiled = path is null ? null : CompiledAuthoringInputs.Capture(path, manifest);
         var importedNeedsCompilation = false;
         if (useCompiledContent)
         {
-            var imported = ProcedureAssetFiles.Load(_compiler.Load(path!), Workspace!.Manifest, path!);
+            var imported = ProcedureAssetFiles.Load(_compiler.Load(path!), manifest, path!);
             var normalized = AuthoringMeasureSections.HasCompiledLayout(path!) ? imported : AuthoringMeasureSections.Initialize(imported);
+            if (!compiled!.Matches(CompiledAuthoringInputs.Capture(path!, manifest)))
+                throw new AuthoringWorkspaceException($"Compiled inputs for '{planId}' changed during reconciliation. Retry with the current inputs.");
             importedNeedsCompilation = !ReferenceEquals(imported, normalized);
             _ = _documents[planId].ApplyEdit("Import external compiled changes", _ => normalized);
             PresentSession(_documents[planId]);
         }
         _sourceDocuments[planId] = AuthoringDocumentDto.FromDraft(_documents[planId].Draft, _documents[planId].Revision,
-            compiledPlanHash: AuthoringDocumentStore.ComputeHash(path), compiledSidecarHash: AuthoringDocumentStore.ComputeHash(path is null ? null : PlanCompiler.SidecarPath(path)));
-        _sourceDocuments[planId].CompiledAssetHashes = ProcedureAssetFiles.Hashes(_documents[planId].Draft.ImportedData.Keys, path);
+            compiledPlanHash: compiled?.Plan, compiledSidecarHash: compiled?.Sidecar);
+        var assets = _documents[planId].Draft.ImportedData.Keys;
+        _sourceDocuments[planId].CompiledAssetHashes = compiled is null || !assets.Any() ? null
+            : assets.ToDictionary(name => name, name => compiled.Assets.GetValueOrDefault(name), StringComparer.Ordinal);
         if (importedNeedsCompilation)
         {
             _ = _measureSectionMigrations.Add(planId);

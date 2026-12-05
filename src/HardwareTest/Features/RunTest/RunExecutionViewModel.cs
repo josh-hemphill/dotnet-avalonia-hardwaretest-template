@@ -325,7 +325,6 @@ public sealed partial class RunExecutionViewModel
                 .ConfigureAwait(false);
             return;
         }
-        _stationOverrides.ApplySavedParameterOverrides();
         var station = _stationOverrides.BuildStationProfile();
         if (_host.IsEngineerDebugMode && !string.IsNullOrWhiteSpace(selectionPath) && program.ReferenceRules.Count == 0)
         {
@@ -410,6 +409,7 @@ public sealed partial class RunExecutionViewModel
             OperatorName = operatorName,
             StartedAt = startedAt,
             Result = RunResult.Unknown,
+            IsInProgress = true,
             AppVersion = _buildInfo.InformationalVersion,
             AppCommitSha = _buildInfo.CommitSha,
         }).ConfigureAwait(false);

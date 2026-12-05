@@ -122,6 +122,41 @@ public sealed class RunTestViewModelTests
     }
 
     [Fact]
+    public async Task Safety_stop_during_saved_parameter_replay_cancels_before_worker_execution()
+    {
+        using var store = new FakeRunStore();
+        var tap = new FakeOpenTapSession();
+        var settings = new AppSettings();
+        var vm = CreateVm(tap, settings: settings, store: store);
+        vm.UiScheduler = action => action();
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm);
+        settings.PlanParameterOverrides.Add(new PlanParameterOverride
+        {
+            PlanId = vm.ProgramSelection.SelectedProgram!.Id,
+            MemberKey = "fixture:parameter",
+            Value = "saved",
+        });
+
+        var overrideStarted = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        tap.BeforeParameterOverride = token =>
+        {
+            _ = overrideStarted.TrySetResult(token);
+            return Task.Delay(Timeout.InfiniteTimeSpan, token);
+        };
+        var run = vm.Run.RunCommand.ExecuteAsync();
+        var token = await overrideStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(token.CanBeCanceled);
+        vm.Run.Cancel();
+        await run.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(token.IsCancellationRequested);
+        Assert.Equal("Run cancelled.", vm.Status);
+        Assert.Equal(0, tap.RunCount);
+        Assert.Empty(await store.ListAsync());
+    }
+
+    [Fact]
     public async Task Safety_stop_during_station_preparation_cancels_before_creating_a_run_record()
     {
         using var store = new FakeRunStore();
@@ -130,7 +165,7 @@ public sealed class RunTestViewModelTests
         {
             BeforeStationApply = token =>
             {
-                stationStarted.TrySetResult(token);
+                _ = stationStarted.TrySetResult(token);
                 return Task.Delay(Timeout.InfiniteTimeSpan, token);
             },
         };

@@ -533,7 +533,7 @@ public partial class MainWindowViewModel : ReactiveObject
     private void Resume()
     {
         RunControl.Resume();
-        _openTap.Resume();
+        _openTap.ResumeTransport();
     }
 
     private void SafetyStop()

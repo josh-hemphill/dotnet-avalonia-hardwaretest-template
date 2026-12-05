@@ -89,10 +89,11 @@ public sealed class OpenTapRunControlState : IDisposable
         }
     }
 
-    public void Resume(OperatorInteractionResponse? response = null)
+    public void Resume(OperatorInteractionResponse? response = null, bool transportOnly = false)
     {
         lock (_sync)
         {
+            if (transportOnly && PendingInteraction is not null) return;
             // A delayed or duplicate response must not complete a newer request.
             if (response is not null && response.RequestId != PendingInteraction?.Id) return;
             if (response is { Cancelled: true } && PendingInteraction is { ContinueOnly: true }) return;

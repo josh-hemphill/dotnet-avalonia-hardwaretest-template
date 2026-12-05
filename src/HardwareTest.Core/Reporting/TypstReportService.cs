@@ -51,16 +51,27 @@ public sealed class TypstReportService(
         return artifacts.Single(a => string.Equals(a.Kind, ReportKinds.Status, StringComparison.OrdinalIgnoreCase)).PdfPath;
     }
 
-    public async Task<IReadOnlyList<RunReportArtifact>> GenerateReportsAsync(
+    public Task<IReadOnlyList<RunReportArtifact>> GenerateReportsAsync(
         TestRunRecord run,
         IReadOnlyList<string> kinds,
         DutHistoryReport? history = null,
         CancellationToken cancellationToken = default,
         ReportAttestation? compileIdentity = null)
+        => GenerateReportsAsync(run, kinds, history, compileIdentity, useSuiteAggregate: false, cancellationToken);
+
+    private async Task<IReadOnlyList<RunReportArtifact>> GenerateReportsAsync(
+        TestRunRecord run, IReadOnlyList<string> kinds, DutHistoryReport? history, ReportAttestation? compileIdentity,
+        bool useSuiteAggregate, CancellationToken cancellationToken)
     {
         ReportAttestationService.RequireReportWritable(run, _runStore.GetRunDirectory(run.RunId));
         using var operation = await ReportRevisions.LockAsync(_runStore.GetRunDirectory(run.RunId), cancellationToken).ConfigureAwait(false);
         var (candidate, baseline) = await ReportRevisions.CaptureInputsAsync(run, _runStore, cancellationToken).ConfigureAwait(false);
+        if (useSuiteAggregate)
+        {
+            candidate = ReportRevisions.Clone(run);
+            if (baseline is not null) ReportRevisions.MergeHistory(candidate, baseline.Run);
+        }
+        ReportAttestationService.RequireCompletedAttempt(candidate);
         var normalized = NormalizeKinds(kinds);
         var artifacts = await GenerateReportsCoreAsync(candidate, normalized, history, compileIdentity, baseline, cancellationToken).ConfigureAwait(false);
         ReportRevisions.PublishHistory(run, candidate);
@@ -181,7 +192,9 @@ public sealed class TypstReportService(
             Steps = [.. suiteRun.PlanRuns.SelectMany(p => p.Steps)],
         };
 
-        var path = await GeneratePdfAsync(aggregate, cancellationToken).ConfigureAwait(false);
+        var reports = await GenerateReportsAsync(aggregate, [ReportKinds.Status], history: null, compileIdentity: null,
+            useSuiteAggregate: true, cancellationToken).ConfigureAwait(false);
+        var path = reports.Single().PdfPath;
         suiteRun.ReportPdfPath = path;
         if (_suiteRunStore is not null)
         {

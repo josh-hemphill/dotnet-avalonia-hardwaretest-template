@@ -125,7 +125,7 @@ public partial class ResultsViewModel
                 return;
             }
 
-            var files = new List<(string SourcePath, string RelativeName)>(CollectExportReportFiles(run, includeMissing: true));
+            var files = new List<(string SourcePath, string RelativeName)>(CollectExportReportFiles(run, includeMissing: true, requireCurrentCanonicalReport: true));
             var csvDir = Path.Combine(runDir, "opentap-results");
             if (Directory.Exists(csvDir))
             {
@@ -164,6 +164,13 @@ public partial class ResultsViewModel
 
     private static string? ExportEvidenceProblem(TestRunRecord run)
     {
+        if (run.IsInProgress) return "Export blocked: wait for the run to finish.";
+
+        if (run.Attestations.Any(stamp => !string.IsNullOrWhiteSpace(stamp.SidecarPath) && !File.Exists(stamp.SidecarPath)))
+        {
+            return "Export blocked: a declared report attestation sidecar is missing. Restore the original report evidence or choose another run, then retry export. No package was written.";
+        }
+
         // The package includes declared history as well as the current report. Do not
         // silently replace missing issued evidence with a working PDF or a partial copy.
         foreach (var report in run.Reports)
@@ -180,11 +187,9 @@ public partial class ResultsViewModel
             {
                 return "Export blocked: a declared issued report snapshot is missing. Restore the original report evidence or choose another run, then retry export. No package was written.";
             }
-        }
 
-        if (run.Attestations.Any(stamp => !string.IsNullOrWhiteSpace(stamp.SidecarPath) && !File.Exists(stamp.SidecarPath)))
-        {
-            return "Export blocked: a declared report attestation sidecar is missing. Restore the original report evidence or choose another run, then retry export. No package was written.";
+            if (issued && !ReportAttestationService.HasIntactIssuedFiles(run, report))
+                return "Export blocked: a declared issued report or its evidence failed verification. Restore the original evidence or choose another run.";
         }
 
         return null;
@@ -229,9 +234,9 @@ public partial class ResultsViewModel
 
     /// Latest issued PDFs export as `{kind}.pdf`, working copies under `working/`, and revision evidence under `history/`.
     public static IEnumerable<(string SourcePath, string RelativeName)> CollectExportReportFiles(TestRunRecord run)
-        => CollectExportReportFiles(run, includeMissing: false);
+        => CollectExportReportFiles(run, includeMissing: false, requireCurrentCanonicalReport: false);
 
-    private static IEnumerable<(string SourcePath, string RelativeName)> CollectExportReportFiles(TestRunRecord run, bool includeMissing)
+    private static IEnumerable<(string SourcePath, string RelativeName)> CollectExportReportFiles(TestRunRecord run, bool includeMissing, bool requireCurrentCanonicalReport)
     {
         var files = new List<(string SourcePath, string RelativeName)>();
         var destinations = new HashSet<string>(StringComparer.Ordinal);
@@ -243,6 +248,8 @@ public partial class ResultsViewModel
         foreach (var group in run.Reports.GroupBy(r => r.Kind, StringComparer.OrdinalIgnoreCase))
         {
             var issued = ReportRevisions.Latest(run, group.Key);
+            if (requireCurrentCanonicalReport && issued is not null && !ReportAttestationService.MatchesCurrentRun(run, issued))
+                issued = null;
             var working = group.FirstOrDefault(r => ReportArtifactRoles.IsWorking(r.Role));
             var kind = Uri.EscapeDataString(group.Key);
             if (issued is not null)

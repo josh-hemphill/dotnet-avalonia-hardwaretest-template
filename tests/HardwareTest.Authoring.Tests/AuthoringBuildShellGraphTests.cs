@@ -38,6 +38,7 @@ public sealed class AuthoringBuildShellGraphTests : IDisposable
     [InlineData("project")]
     [InlineData("reference")]
     [InlineData("configuration")]
+    [InlineData("editorconfig")]
     [InlineData("lock")]
     [InlineData("package")]
     [Trait("Category", "AuthoringIntegration")]
@@ -50,6 +51,13 @@ public sealed class AuthoringBuildShellGraphTests : IDisposable
         foreach (var name in new[] { "HardwareTest.ShellApps.Notes", "HardwareTest.Shell.Abstractions" })
             CopyDirectory(Path.Combine(repository, "src", name), Path.Combine(fixture, "src", name), excludeBuild: true);
         var notes = Path.Combine(fixture, "src", "HardwareTest.ShellApps.Notes", "HardwareTest.ShellApps.Notes.csproj");
+        var editorConfig = Path.Combine(fixture, ".editorconfig");
+        if (changed == "editorconfig")
+        {
+            File.WriteAllText(editorConfig, "root = true");
+            if (OperatingSystem.IsLinux())
+                _ = Directory.CreateSymbolicLink(Path.Combine(fixture, "unrelated"), AuthoringBuildSnapshotTests.Temp());
+        }
         var originalPackages = Environment.GetEnvironmentVariable("NUGET_PACKAGES");
         var sourcePackages = originalPackages ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nuget", "packages");
         var packageRoot = changed == "package" ? AuthoringBuildSnapshotTests.Temp() : sourcePackages;
@@ -78,8 +86,10 @@ public sealed class AuthoringBuildShellGraphTests : IDisposable
             var workspace = WithShell(notes);
             var request = AuthoringBuildService.CaptureSaved(workspace, new PackOptions
             { Home = AuthoringBuildSnapshotTests.Home(workspace), Offline = true });
+            if (changed == "editorconfig") Assert.Contains(request.Inputs, input => input.Path == editorConfig);
             var target = changed switch
             {
+                "editorconfig" => editorConfig,
                 "project" => notes,
                 "reference" => Path.Combine(fixture, "src", "HardwareTest.Shell.Abstractions", "HardwareTest.Shell.Abstractions.csproj"),
                 "configuration" => Path.Combine(fixture, "Directory.Packages.props"),
