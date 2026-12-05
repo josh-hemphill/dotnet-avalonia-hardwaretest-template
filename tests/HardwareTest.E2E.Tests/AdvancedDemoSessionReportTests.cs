@@ -5,9 +5,9 @@ using Avalonia.Threading;
 using Avalonia.VisualTree;
 using HardwareTest.Core.Runs;
 using HardwareTest.Features.RunTest;
+using Microsoft.Extensions.DependencyInjection;
 using MiPdf;
 using MiPdf.Text;
-using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace HardwareTest.E2E.Tests;
