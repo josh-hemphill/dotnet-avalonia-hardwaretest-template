@@ -217,6 +217,7 @@ public sealed class TypstReportServiceTests
             Serial = "OLD-CARD",
             SidecarPath = sidecar,
         });
+        await runStore.SaveAsync(run);
 
         using var reports = new TypstReportService(
             runStore,

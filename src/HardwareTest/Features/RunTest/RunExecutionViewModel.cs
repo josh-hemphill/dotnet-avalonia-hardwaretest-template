@@ -270,6 +270,14 @@ public sealed partial class RunExecutionViewModel
         {
             await RunPipelineAsync(selectionOnly, selectionPath, selectionName, stagePath, program, cts.Token);
         }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+            await _host.RunOnUiAsync(() =>
+            {
+                _host.Status = "Run cancelled.";
+                _host.SetBanner(RunBannerSeverity.Warning, _host.Status);
+            }).ConfigureAwait(false);
+        }
         catch (Exception ex)
         {
             await _host.RunOnUiAsync(() =>
@@ -309,7 +317,8 @@ public sealed partial class RunExecutionViewModel
         ProgramItemViewModel program,
         CancellationToken cancellationToken)
     {
-        await _host.LoadSelectedProgramAsync(stagePath, selectionPath);
+        await _host.LoadSelectedProgramAsync(stagePath, selectionPath, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         if (_host is RunTestViewModel loadedBoard && !loadedBoard.IsProgramReadyFor(program))
         {
             await _host.RunOnUiAsync(() => _host.Status = loadedBoard.ProgramAvailabilityMessage)
@@ -369,7 +378,8 @@ public sealed partial class RunExecutionViewModel
         var dut = _session.ToDutIdentity();
         var sessionId = _session.SessionId;
         var operatorName = _session.OperatorName;
-        await _station.ApplyStationAndDutAsync(station, dut);
+        await _station.ApplyStationAndDutAsync(station, dut, cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
         _session.TouchActivity();
 
         var runId = Guid.NewGuid().ToString("N");

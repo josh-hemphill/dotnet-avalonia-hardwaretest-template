@@ -1,7 +1,25 @@
 namespace HardwareTest.Authoring;
 
+internal sealed record CompiledAuthoringInputs(string? Plan, string? Sidecar, IReadOnlyDictionary<string, string?> Assets)
+{
+    internal static CompiledAuthoringInputs Capture(string path, AuthoringManifest manifest)
+    {
+        var names = AuthoringProgramAssets.ForPlan(manifest, Path.GetFileNameWithoutExtension(path))
+            .Where(ProcedureAssetFiles.IsEditableData);
+        return new(AuthoringDocumentStore.ComputeHash(path), AuthoringDocumentStore.ComputeHash(PlanCompiler.SidecarPath(path)),
+            ProcedureAssetFiles.Hashes(names, path) ?? new(StringComparer.Ordinal));
+    }
+
+    internal bool Matches(CompiledAuthoringInputs other) => Plan == other.Plan && Sidecar == other.Sidecar
+        && Assets.Count == other.Assets.Count && Assets.All(pair => other.Assets.TryGetValue(pair.Key, out var value) && value == pair.Value);
+}
+
 internal static class ProcedureAssetFiles
 {
+    // Report and prompt assets are packaged as files and may contain binary data.
+    internal static bool IsEditableData(string relative)
+        => !relative.StartsWith("reports/", StringComparison.Ordinal) && !relative.StartsWith("prompts/", StringComparison.Ordinal);
+
     internal static ProgramDraft Load(ProgramDraft draft, AuthoringManifest manifest, string path)
     {
         if (draft.ImportedPlanXml is null) return draft;
@@ -9,9 +27,7 @@ internal static class ProcedureAssetFiles
         var files = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var relative in AuthoringProgramAssets.ForPlan(manifest, draft.PlanId))
         {
-            // Report and prompt assets are packaged as files and may contain binary data.
-            if (relative.StartsWith("reports/", StringComparison.Ordinal) || relative.StartsWith("prompts/", StringComparison.Ordinal))
-                continue;
+            if (!IsEditableData(relative)) continue;
             var full = AuthoringProgramAssets.ResolvePath(root, relative);
             if (File.Exists(full)) files.Add(relative, File.ReadAllText(full));
         }

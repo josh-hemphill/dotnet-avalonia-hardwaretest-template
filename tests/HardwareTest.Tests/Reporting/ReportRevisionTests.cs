@@ -46,6 +46,7 @@ public sealed class ReportRevisionTests : IDisposable
         var originalBytes = original.Select(artifact => File.ReadAllBytes(artifact.PdfPath)).ToArray();
 
         run.PlanName = "Updated plan";
+        await store.SaveAsync(run);
         using var failingReports = new TypstReportService(new FailingStore(store, cancel: false), settings);
         _ = await Assert.ThrowsAsync<IOException>(() =>
             failingReports.GenerateReportsAsync(run, [ReportKinds.Status, ReportKinds.Certification]));
@@ -89,6 +90,65 @@ public sealed class ReportRevisionTests : IDisposable
         Assert.Equal(status.PdfPath, ReportAttestationService.ResolveWorkingPdfPath(committed, ReportKinds.Status));
         Assert.Equal(cert.PdfPath, ReportAttestationService.ResolveWorkingPdfPath(committed, ReportKinds.Certification));
         Assert.NotNull(ReportAttestationService.ResolveIssuedPdfPath(committed, ReportKinds.Certification));
+    }
+
+    [Fact]
+    public async Task Regenerating_through_a_provisional_record_compiles_from_the_completed_run()
+    {
+        var store = new FileRunStore(_root);
+        var provisional = new TestRunRecord { RunId = "report-terminal", PlanName = "Pending plan", Result = RunResult.Unknown };
+        await store.SaveAsync(provisional);
+        var completed = new TestRunRecord
+        {
+            RunId = provisional.RunId, PlanName = "Published terminal plan", Result = RunResult.Passed,
+            CompletedAt = DateTimeOffset.UtcNow, Steps = [new() { StepId = "verified", Passed = true }],
+        };
+        await store.SaveAsync(completed);
+        using var service = new TypstReportService(store, new AppSettings { EmbedPlotsInReport = false });
+        var pdf = await service.GeneratePdfAsync(provisional);
+
+        var persisted = Assert.IsType<TestRunRecord>(await store.LoadAsync(provisional.RunId));
+        Assert.Equal(RunResult.Passed, persisted.Result);
+        Assert.Equal("verified", Assert.Single(persisted.Steps).StepId);
+        Assert.Equal(pdf, ReportAttestationService.ResolveWorkingPdfPath(persisted, ReportKinds.Status));
+        using var pdfDocument = MiPdf.PdfDocument.Open(await File.ReadAllBytesAsync(pdf));
+        Assert.Contains("Published terminal plan", MiPdf.Text.PdfTextExtractor.ExtractText(pdfDocument), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_run_change_between_report_render_and_commit_keeps_terminal_evidence()
+    {
+        var store = new FileRunStore(_root);
+        var provisional = new TestRunRecord { RunId = "report-commit-race", PlanName = "Pending plan", Result = RunResult.Unknown };
+        await store.SaveAsync(provisional);
+        var intercepted = new InterceptReportPublication(store, () => store.SaveAsync(new TestRunRecord
+        {
+            RunId = provisional.RunId, PlanName = "Terminal plan", Result = RunResult.Passed, CompletedAt = DateTimeOffset.UtcNow,
+        }));
+        using var service = new TypstReportService(intercepted, new AppSettings { EmbedPlotsInReport = false });
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => service.GeneratePdfAsync(provisional));
+        Assert.Contains("saved run changed", error.Message, StringComparison.OrdinalIgnoreCase);
+        var persisted = Assert.IsType<TestRunRecord>(await store.LoadAsync(provisional.RunId));
+        Assert.Equal(RunResult.Passed, persisted.Result);
+        Assert.Empty(persisted.Reports);
+        Assert.Empty(Directory.EnumerateFiles(store.GetRunDirectory(provisional.RunId), "*.pdf"));
+    }
+
+    private sealed class InterceptReportPublication(FileRunStore store, Func<Task> beforePublication) : IRunStore
+    {
+        public Task SaveAsync(TestRunRecord run, CancellationToken cancellationToken = default) => store.SaveAsync(run, cancellationToken);
+        public Task<TestRunRecord?> LoadAsync(string runId, CancellationToken cancellationToken = default) => store.LoadAsync(runId, cancellationToken);
+        public Task<RunEvidenceSnapshot?> LoadEvidenceSnapshotAsync(string runId, CancellationToken cancellationToken = default)
+            => store.LoadEvidenceSnapshotAsync(runId, cancellationToken);
+        public Task<IReadOnlyList<TestRunSummary>> ListAsync(CancellationToken cancellationToken = default) => store.ListAsync(cancellationToken);
+        public string GetRunDirectory(string runId) => store.GetRunDirectory(runId);
+        public async Task PublishReportEvidenceAsync(TestRunRecord run, RunEvidenceSnapshot? baseline, IReadOnlyList<string> kinds,
+            CancellationToken cancellationToken = default)
+        {
+            await beforePublication();
+            await store.PublishReportEvidenceAsync(run, baseline, kinds, cancellationToken);
+        }
     }
 
     [Fact]

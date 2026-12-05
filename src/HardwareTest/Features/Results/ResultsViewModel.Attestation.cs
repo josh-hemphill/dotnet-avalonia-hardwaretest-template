@@ -99,6 +99,7 @@ public partial class ResultsViewModel
         _pendingAttestationAction = null;
         _pendingAttestationKind = null;
         _pendingPrintPath = null;
+        _pendingExportRequest = null;
         AttestationPromptStatus = string.Empty;
     }
 
@@ -133,6 +134,7 @@ public partial class ResultsViewModel
         var token = _pendingAttestationCancellation!.Token;
         var kind = _pendingAttestationKind ?? ReportKinds.Certification;
         var pending = _pendingAttestationAction;
+        var export = _pendingExportRequest;
         var pin = ShowAttestationPin ? AttestationPin : null;
         var credential = _capturedAttestationCredential;
         IsCapturingAttestation = true;
@@ -161,6 +163,11 @@ public partial class ResultsViewModel
                 finally { capture.Dispose(); }
             }).ConfigureAwait(true);
             if (version != _pendingAttestationVersion || token.IsCancellationRequested) return;
+            if (export is not null && !OwnsExportRequest(export))
+            {
+                DismissAttestationPrompt();
+                return;
+            }
             if (OpenedRun?.RunId == run.RunId) LoadAttestation(run);
             if (result.PinRequired && !skipSigning)
             {
@@ -186,7 +193,7 @@ public partial class ResultsViewModel
                 LoadReportItems(run);
             }
             DismissAttestationPrompt();
-            await ContinuePendingActionAsync(pending, kind, run, result.Attestation?.RevisionId).ConfigureAwait(true);
+            await ContinuePendingActionAsync(pending, kind, run, result.Attestation?.RevisionId, export).ConfigureAwait(true);
         }
         catch (OperationCanceledException)
         {
@@ -202,13 +209,12 @@ public partial class ResultsViewModel
         }
     }
 
-    private async Task ContinuePendingActionAsync(string? pending, string reportKind, TestRunRecord run, string? revisionId)
+    private async Task ContinuePendingActionAsync(string? pending, string reportKind, TestRunRecord run, string? revisionId,
+        ExportRequest? export)
     {
         if (string.Equals(pending, PendingExport, StringComparison.Ordinal))
         {
-            var target = _requestedExportTarget;
-            _requestedExportTarget = null;
-            await ExportPackageCoreAsync(run.RunId, target).ConfigureAwait(true);
+            if (export is not null) await ExportPackageCoreAsync(export).ConfigureAwait(true);
             return;
         }
 
@@ -230,6 +236,7 @@ public partial class ResultsViewModel
     {
         DismissAttestationPrompt();
         var requestVersion = _pendingAttestationVersion;
+        var detailVersion = Volatile.Read(ref _detailVersion);
         if (string.IsNullOrWhiteSpace(pdfPath) || !File.Exists(pdfPath))
         {
             Status = "Report PDF not found.";
@@ -242,13 +249,13 @@ public partial class ResultsViewModel
             run = await LoadRunForPdfAsync(pdfPath).ConfigureAwait(true);
         }
 
+        if (requestVersion != _pendingAttestationVersion || detailVersion != Volatile.Read(ref _detailVersion)) return;
         if (run is null)
         {
             Status = "Open a run first.";
             return;
         }
 
-        if (requestVersion != _pendingAttestationVersion) return;
         if (SelectedRun is null || SelectedRun.RunId == run.RunId)
         {
             OpenedRun = run;

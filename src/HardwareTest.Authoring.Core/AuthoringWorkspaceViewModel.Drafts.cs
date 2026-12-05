@@ -163,7 +163,7 @@ public sealed partial class AuthoringWorkspaceViewModel
         Dictionary<string, string?> SourceHashes, HashSet<string> Conflicts, HashSet<string> Uncompiled, HashSet<string> MeasureSectionMigrations, string? Error);
 
     internal static PreparedSourceState PrepareSourceState(AuthoringWorkspace workspace, IReadOnlyList<ProgramDraft> programs,
-        IReadOnlySet<string>? measureSectionMigrations = null)
+        IReadOnlySet<string>? measureSectionMigrations = null, IReadOnlyDictionary<string, CompiledAuthoringInputs>? importedInputs = null)
     {
         var baselines = new Dictionary<string, AuthoringDocumentDto>(StringComparer.OrdinalIgnoreCase);
         var sources = new Dictionary<string, AuthoringDocumentDto>(StringComparer.OrdinalIgnoreCase);
@@ -205,10 +205,14 @@ public sealed partial class AuthoringWorkspaceViewModel
             else
             {
                 var path = PathFor(draft.PlanId);
+                var imported = path is null ? null : importedInputs?.GetValueOrDefault(Path.GetFullPath(path));
                 baselines[draft.PlanId] = AuthoringDocumentDto.FromDraft(draft,
-                    compiledPlanHash: AuthoringDocumentStore.ComputeHash(path),
-                    compiledSidecarHash: AuthoringDocumentStore.ComputeHash(path is null ? null : PlanCompiler.SidecarPath(path)));
-                baselines[draft.PlanId].CompiledAssetHashes = ProcedureAssetFiles.Hashes(draft.ImportedData.Keys, path);
+                    compiledPlanHash: imported is null ? AuthoringDocumentStore.ComputeHash(path) : imported.Plan,
+                    compiledSidecarHash: imported is not null ? imported.Sidecar
+                        : AuthoringDocumentStore.ComputeHash(path is null ? null : PlanCompiler.SidecarPath(path)));
+                baselines[draft.PlanId].CompiledAssetHashes = imported is not null && draft.ImportedData.Count > 0
+                    ? draft.ImportedData.Keys.ToDictionary(name => name, name => imported.Assets.GetValueOrDefault(name), StringComparer.Ordinal)
+                    : ProcedureAssetFiles.Hashes(draft.ImportedData.Keys, path);
                 if (measureSectionMigrations?.Contains(draft.PlanId) == true)
                 {
                     baselines[draft.PlanId].RequiresCompilation = true;

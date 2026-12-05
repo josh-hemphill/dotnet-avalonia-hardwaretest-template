@@ -97,8 +97,9 @@ public sealed class ResultsExportDestinationTests
             await vm.OpenRunByIdAsync(id);
             Assert.Equal(first, ReportAttestationService.ResolveWorkingPdfPath(vm.OpenedRun!, ReportKinds.Status));
 
+            var baseline = await store.LoadEvidenceSnapshotAsync(id);
             run.Reports = [new() { Kind = ReportKinds.Status, Role = ReportArtifactRoles.Working, PdfPath = newer }];
-            await store.PublishWorkingReportsAsync(run, [ReportKinds.Status]);
+            await store.PublishReportEvidenceAsync(run, baseline, [ReportKinds.Status]);
             var exactJson = await File.ReadAllBytesAsync(Path.Combine(directory, "run.json"));
             await vm.ExportPackageCommand.ExecuteAsync();
 

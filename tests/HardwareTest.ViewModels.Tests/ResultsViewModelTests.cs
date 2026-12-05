@@ -82,6 +82,40 @@ public sealed class ResultsViewModelTests
         Assert.Equal("second", vm.OpenedRun?.RunId);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Leaving_detail_during_export_snapshot_load_does_not_request_certification_for_the_old_run(bool close)
+    {
+        using var fixture = new DeferredResultsStore();
+        var old = fixture.Second;
+        var statusPdf = Assert.Single(old.Reports).PdfPath;
+        old.Reports = [new() { Kind = ReportKinds.Certification, Role = ReportArtifactRoles.Working, PdfPath = statusPdf }];
+        fixture.FirstLoad.SetResult(fixture.First);
+        var settings = new AppSettings { RequireAttestationBeforeExport = true };
+        var attestation = new ReportAttestationService(new MockOperatorCredentialBroker(), fixture, settings);
+        var vm = new ResultsViewModel(fixture, new FakeReportService(), settings: settings, attestation: attestation)
+        {
+            UiScheduler = action => action(),
+        };
+        await vm.OpenRunByIdAsync(old.RunId);
+        var attempt = vm.ExportPackageCommand.ExecuteAsync();
+        Assert.Equal(old.RunId, await fixture.EvidenceRequested.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        if (close) await vm.CloseDetailCommand.ExecuteAsync();
+        else
+        {
+            vm.SelectedRun = vm.Runs.Single(run => run.RunId == fixture.First.RunId);
+            await vm.OpenSelectedRunAsync();
+            Assert.Equal(fixture.First.RunId, vm.OpenedRun?.RunId);
+        }
+        var status = vm.Status;
+        fixture.PendingEvidence.SetResult(new RunEvidenceSnapshot(old, "{}"u8.ToArray()));
+        await attempt;
+        Assert.False(vm.ShowAttestationPrompt);
+        Assert.Equal(status, vm.Status);
+    }
+
     private sealed class DeferredComparison : IRunComparisonService
     {
         public TaskCompletionSource<RunComparisonReport> Pending { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -106,12 +140,21 @@ public sealed class ResultsViewModelTests
         public TestRunRecord First { get; }
         public TestRunRecord Second { get; }
         public TaskCompletionSource<TestRunRecord?> FirstLoad { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<string> EvidenceRequested { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<RunEvidenceSnapshot?> PendingEvidence { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task<RunEvidenceSnapshot?> LoadEvidenceSnapshotAsync(string runId, CancellationToken cancellationToken = default)
+        {
+            EvidenceRequested.TrySetResult(runId);
+            return PendingEvidence.Task;
+        }
 
         private TestRunRecord Seed(string id)
         {
             var directory = Directory.CreateDirectory(_inner.GetRunDirectory(id)).FullName;
             var pdf = Path.Combine(directory, "status.pdf");
             File.WriteAllText(pdf, "%PDF-fixture");
+            File.WriteAllText(Path.Combine(directory, "run.json"), "{}");
             var run = new TestRunRecord
             {
                 RunId = id,

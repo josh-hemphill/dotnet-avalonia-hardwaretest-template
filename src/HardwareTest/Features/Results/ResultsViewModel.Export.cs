@@ -7,7 +7,8 @@ namespace HardwareTest.Features.Results;
 
 public partial class ResultsViewModel
 {
-    private ExportTarget? _requestedExportTarget;
+    private sealed record ExportRequest(string RunId, long DetailVersion, ExportTarget? Target);
+    private ExportRequest? _pendingExportRequest;
 
     private async Task RefreshResultsAndExportTargetsAsync()
     {
@@ -70,17 +71,27 @@ public partial class ResultsViewModel
             return Task.CompletedTask;
         }
 
-        return ExportPackageCoreAsync(opened.RunId, SelectedExportTarget);
+        return ExportPackageCoreAsync(new ExportRequest(opened.RunId, Volatile.Read(ref _detailVersion), SelectedExportTarget));
     }
 
-    private async Task ExportPackageCoreAsync(string runId, ExportTarget? requestedTarget)
+    private bool OwnsExportRequest(ExportRequest request)
+        => Volatile.Read(ref _detailVersion) == request.DetailVersion
+            && string.Equals(OpenedRun?.RunId, request.RunId, StringComparison.OrdinalIgnoreCase)
+            && (SelectedRun is null || string.Equals(SelectedRun.RunId, request.RunId, StringComparison.OrdinalIgnoreCase));
+
+    private async Task ExportPackageCoreAsync(ExportRequest request)
     {
-        if (!_busyGate.Wait(0)) return;
+        if (!OwnsExportRequest(request) || !_busyGate.Wait(0)) return;
 
         IsBusy = true;
         try
         {
-            var snapshot = await _runStore.LoadEvidenceSnapshotAsync(runId).ConfigureAwait(true);
+            var runId = request.RunId;
+            var runDir = _runStore.GetRunDirectory(runId);
+            var snapshot = File.Exists(Path.Combine(runDir, "run.json"))
+                ? await _runStore.LoadEvidenceSnapshotAsync(runId).ConfigureAwait(true)
+                : null;
+            if (!OwnsExportRequest(request)) return;
             if (snapshot is null)
             {
                 Status = $"Export blocked: saved run.json is missing for {runId}. Restore this run's saved data or choose another run, then retry export. No package was written.";
@@ -88,7 +99,6 @@ public partial class ResultsViewModel
             }
 
             var run = snapshot.Run;
-            var runDir = _runStore.GetRunDirectory(runId);
             var incomplete = ExportEvidenceProblem(run);
             if (incomplete is not null)
             {
@@ -98,10 +108,11 @@ public partial class ResultsViewModel
             _pendingPrintPath = null;
             if (!TryBeginCertifiedAction(run, ReportAttestationService.PackageKind, PendingExport))
             {
-                _requestedExportTarget = requestedTarget;
+                _pendingExportRequest = ShowAttestationPrompt ? request : null;
                 return;
             }
 
+            var requestedTarget = request.Target;
             RefreshExportTargets(requestedTarget, selectDefault: false);
             var target = SelectedExportTarget;
             if (target is null || _exportTargets is null)
@@ -142,7 +153,7 @@ public partial class ResultsViewModel
         }
         catch (Exception ex)
         {
-            Status = $"Export failed: {ex.Message}";
+            if (OwnsExportRequest(request)) Status = $"Export failed: {ex.Message}";
         }
         finally
         {

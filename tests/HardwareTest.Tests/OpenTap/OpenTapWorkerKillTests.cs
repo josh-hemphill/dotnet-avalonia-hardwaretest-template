@@ -310,6 +310,45 @@ public sealed class OpenTapWorkerKillTests
         Assert.Null(bench.Current);
     }
 
+    [Fact]
+    public async Task Pause_and_resume_return_control_so_safety_stop_can_kill_a_silent_running_worker()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var temp = new TempDataDirectory();
+        var launcher = Path.Combine(temp.Path, "record-worker");
+        var pidFile = launcher + ".pid";
+        var target = OpenTapWorkerProcess.ResolveExecutablePath().Replace("'", "'\\''", StringComparison.Ordinal);
+        await File.WriteAllTextAsync(launcher, "#!/bin/sh\necho \"$$\" > \"$0.pid\"\nexec '" + target + "'\n");
+        File.SetUnixFileMode(launcher, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var bench = new HardwareTest.Core.Hardware.BenchOperationCoordinator();
+        var safety = new RecordingSafetyController();
+        using var client = new OpenTapWorkerClient(new AppSettings { DataDirectory = temp.Path, UseMockVisa = true, CrashEnabled = false },
+            safety: safety, bench: bench, killTimeout: TimeSpan.FromMilliseconds(300), executablePath: launcher);
+        await client.LoadPlanShapeAsync(PlanShapeFixtures.HangForeverName);
+        var child = (await File.ReadAllTextAsync(pidFile)).Trim();
+        var run = client.RunAsync(runId: "unresponsive-controls");
+        await WaitUntilAsync(() => client.IsExecuting, TimeSpan.FromSeconds(10));
+        using (var suspend = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("kill")
+               { ArgumentList = { "-STOP", child }, UseShellExecute = false }))
+        {
+            Assert.NotNull(suspend);
+            await suspend.WaitForExitAsync();
+            Assert.Equal(0, suspend.ExitCode);
+        }
+
+        await Task.Run(() =>
+        {
+            client.Pause();
+            client.Resume();
+            client.Abort(safetyStop: true);
+        }).WaitAsync(TimeSpan.FromSeconds(2));
+        var summary = await run.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(RunResult.Cancelled, summary.Result);
+        Assert.Equal("unresponsive-controls", summary.RunId);
+        Assert.True(safety.SafeIdleCount > 0);
+        Assert.Null(bench.Current);
+    }
+
     private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout)
     {
         var start = DateTime.UtcNow;

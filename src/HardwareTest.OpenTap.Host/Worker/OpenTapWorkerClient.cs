@@ -39,6 +39,8 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
     private bool _workerUseMockVisa;
     private int _disposed;
     private readonly SemaphoreSlim _startupGate = new(1, 1);
+    private readonly SemaphoreSlim _runControlGate = new(1, 1);
+    private long _runVersion;
     private readonly CancellationTokenSource _shutdown = new();
     private readonly CancellationToken _shutdownToken;
     private CancellationTokenSource? _runStartup;
@@ -172,43 +174,41 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             id);
     }
 
-    public void Pause()
-    {
-        try
-        {
-            EnsureStarted();
-            var interactionVersion = InteractionVersion;
-            var envelope = _process.Request(
-                    WorkerProtocol.Pause,
-                    CancellationToken.None)
-                .GetAwaiter()
-                .GetResult();
-            ApplySnapshotEnvelope(envelope, interactionVersion);
-        }
-        catch (Exception ex)
-        {
-            _logger.Warning(ex, "OpenTAP worker pause failed.");
-        }
-    }
+    public void Pause() => _ = SendRunControlAsync(WorkerProtocol.Pause);
 
     public void Resume(OperatorInteractionResponse? response = null)
+        => _ = SendRunControlAsync(WorkerProtocol.Resume, new WorkerResumeRequest { Response = response });
+
+    private async Task SendRunControlAsync(string method, WorkerResumeRequest? resume = null)
     {
+        var version = Volatile.Read(ref _runVersion);
         try
         {
-            EnsureStarted();
-            var interactionVersion = InteractionVersion;
-            var envelope = _process.Request(
-                    WorkerProtocol.Resume,
-                    new WorkerResumeRequest { Response = response },
-                    WorkerJsonContext.Default.WorkerResumeRequest,
-                    CancellationToken.None)
-                .GetAwaiter()
-                .GetResult();
-            ApplySnapshotEnvelope(envelope, interactionVersion);
+            await _runControlGate.WaitAsync(_shutdownToken).ConfigureAwait(false);
+            try
+            {
+                if (!IsExecuting || Volatile.Read(ref _runVersion) != version) return;
+                var interactionVersion = InteractionVersion;
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_shutdownToken);
+                timeout.CancelAfter(TimeSpan.FromSeconds(5));
+                var request = resume is null
+                    ? _process.Request(method, timeout.Token)
+                    : _process.Request(method, resume, WorkerJsonContext.Default.WorkerResumeRequest, timeout.Token);
+                var envelope = await request.WaitAsync(timeout.Token).ConfigureAwait(false);
+                if (IsExecuting && Volatile.Read(ref _runVersion) == version)
+                {
+                    ThrowIfFailed(envelope);
+                    ApplySnapshotEnvelope(envelope, interactionVersion);
+                }
+            }
+            finally { _ = _runControlGate.Release(); }
+        }
+        catch (OperationCanceledException) when (_shutdownToken.IsCancellationRequested)
+        {
         }
         catch (Exception ex)
         {
-            _logger.Warning(ex, "OpenTAP worker resume failed.");
+            _logger.Warning(ex, "OpenTAP worker {Method} failed.", method);
         }
     }
 
@@ -442,6 +442,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
                 lock (_killLock)
                 {
                     startup.Token.ThrowIfCancellationRequested();
+                    _ = Interlocked.Increment(ref _runVersion);
                     _killEligible = true;
                     _runStartup = null;
                 }

@@ -69,6 +69,28 @@ public static class ReportRevisions
         return copy;
     }
 
+    internal static async Task<(TestRunRecord Run, RunEvidenceSnapshot? Baseline)> CaptureInputsAsync(
+        TestRunRecord run, IRunStore store, CancellationToken cancellationToken)
+    {
+        var baseline = await store.LoadEvidenceSnapshotAsync(run.RunId, cancellationToken).ConfigureAwait(false);
+        if (baseline is not null) return (Clone(baseline.Run), baseline);
+
+        var candidate = Clone(run);
+        await RefreshHistoryAsync(candidate, store, cancellationToken).ConfigureAwait(false);
+        return (candidate, null);
+    }
+
+    private static byte[] RenderedEvidenceIdentity(TestRunRecord run)
+    {
+        var copy = Clone(run);
+        copy.Attestations = [];
+        copy.Reports = [];
+        return JsonSerializer.SerializeToUtf8Bytes(copy, AppJsonContext.Default.TestRunRecord);
+    }
+
+    internal static bool SameRenderedEvidence(TestRunRecord a, TestRunRecord b)
+        => RenderedEvidenceIdentity(a).AsSpan().SequenceEqual(RenderedEvidenceIdentity(b));
+
     public static async Task RefreshHistoryAsync(TestRunRecord run, IRunStore store, CancellationToken cancellationToken,
         IReadOnlyList<string>? publishedWorkingKinds = null)
     {
@@ -129,6 +151,10 @@ public interface IReportRevisionStore
 {
     Task CommitAsync(TestRunRecord run, string kind, byte[] pdf, ReportAttestationSidecar sidecar,
         CancellationToken cancellationToken = default, bool operationLockHeld = false);
+
+    Task CommitFromEvidenceAsync(TestRunRecord run, string kind, byte[] pdf, ReportAttestationSidecar sidecar,
+        RunEvidenceSnapshot? baseline, CancellationToken cancellationToken = default, bool operationLockHeld = false)
+        => CommitAsync(run, kind, pdf, sidecar, cancellationToken, operationLockHeld);
 }
 
 /// Publishes a revision by saving its files first and the authoritative run record last.
@@ -138,6 +164,16 @@ public sealed class FileReportRevisionStore(IRunStore runs, IClock? clock = null
 {
     public async Task CommitAsync(TestRunRecord run, string kind, byte[] pdf, ReportAttestationSidecar sidecar,
         CancellationToken cancellationToken = default, bool operationLockHeld = false)
+    {
+        using var operation = operationLockHeld ? null : await ReportRevisions.LockAsync(runs.GetRunDirectory(run.RunId), cancellationToken).ConfigureAwait(false);
+        var baseline = await runs.LoadEvidenceSnapshotAsync(run.RunId, cancellationToken).ConfigureAwait(false);
+        if (baseline is not null && !ReportRevisions.SameRenderedEvidence(run, baseline.Run))
+            throw new InvalidOperationException("The saved run changed before the issued report could be published. Reload the run and retry.");
+        await CommitFromEvidenceAsync(run, kind, pdf, sidecar, baseline, cancellationToken, operationLockHeld: true).ConfigureAwait(false);
+    }
+
+    public async Task CommitFromEvidenceAsync(TestRunRecord run, string kind, byte[] pdf, ReportAttestationSidecar sidecar,
+        RunEvidenceSnapshot? baseline, CancellationToken cancellationToken = default, bool operationLockHeld = false)
     {
         using var operation = operationLockHeld ? null : await ReportRevisions.LockAsync(runs.GetRunDirectory(run.RunId), cancellationToken).ConfigureAwait(false);
         if (PortableFileNames.Sanitize(kind) != kind || kind is "." or "..")
@@ -181,7 +217,7 @@ public sealed class FileReportRevisionStore(IRunStore runs, IClock? clock = null
                 await File.ReadAllBytesAsync(Path.Combine(stage, kind + "-" + id + ".attestation.json"), cancellationToken).ConfigureAwait(false)));
             cancellationToken.ThrowIfCancellationRequested();
             Directory.Move(stage, destination);
-            await runs.SaveAsync(candidate, cancellationToken).ConfigureAwait(false);
+            await runs.PublishReportEvidenceAsync(candidate, baseline, workingKinds: [], cancellationToken).ConfigureAwait(false);
             run.Reports = candidate.Reports;
             run.Attestations = candidate.Attestations;
             run.OperatorName = candidate.OperatorName;

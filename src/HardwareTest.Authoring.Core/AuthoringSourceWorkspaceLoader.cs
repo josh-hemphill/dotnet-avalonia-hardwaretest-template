@@ -16,6 +16,8 @@ public static class AuthoringSourceWorkspaceLoader
             TapPlanPaths = files.TapPlanPaths.Where(path =>
             !sourceIds.Contains(Path.GetFileNameWithoutExtension(path))).ToArray()
         };
+        var compiledInputs = imports.TapPlanPaths.ToDictionary(Path.GetFullPath,
+            path => CompiledAuthoringInputs.Capture(path, files.Manifest), StringComparer.Ordinal);
         var loaded = compiler.LoadAll(imports);
         var migrations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var programs = loaded.Programs.Select(program =>
@@ -32,6 +34,7 @@ public static class AuthoringSourceWorkspaceLoader
         {
             Files = files with { IsReadOnly = files.IsReadOnly || loaded.Files.IsReadOnly },
             LoadedCatalogVersions = catalogVersions,
+            LoadedCompiledInputs = compiledInputs,
         });
     }
 

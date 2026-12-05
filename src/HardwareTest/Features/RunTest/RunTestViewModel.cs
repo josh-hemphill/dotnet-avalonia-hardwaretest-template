@@ -497,8 +497,8 @@ public partial class RunTestViewModel : ReactiveObject, IRunBoardHost
 
     void IRunBoardUiPump.ResetPumpForRun() => ResetPumpForRun();
 
-    Task IRunBoardHost.LoadSelectedProgramAsync(string? preserveStagePath, string? preserveStepPath)
-        => LoadSelectedProgramAsync(preserveStagePath, preserveStepPath);
+    Task IRunBoardHost.LoadSelectedProgramAsync(string? preserveStagePath, string? preserveStepPath, CancellationToken cancellationToken)
+        => LoadSelectedProgramAsync(preserveStagePath, preserveStepPath, cancellationToken);
 
     void IRunBoardHost.SyncHierarchyLive() => SyncHierarchyLive();
 

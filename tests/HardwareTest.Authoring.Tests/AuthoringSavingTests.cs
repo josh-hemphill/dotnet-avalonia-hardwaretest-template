@@ -60,6 +60,27 @@ public sealed class AuthoringSavingTests : IDisposable
     }
 
     [Fact]
+    public void Compiled_sidecar_changed_during_open_cannot_become_the_saved_baseline_for_an_older_draft()
+    {
+        var path = Path.Combine(_root, "sample.TapPlan");
+        var actual = new PlanCompiler();
+        var racing = new RecordingCompiler
+        {
+            AfterLoad = () =>
+            {
+                var sidecar = actual.Load(path).Sidecar;
+                sidecar.DisplayName = "Other editor's committed display name";
+                actual.SaveSidecar(path, sidecar);
+            },
+        };
+
+        var error = Assert.Throws<AuthoringWorkspaceException>(() => Open(racing));
+        Assert.Contains("changed while the workspace was loading", error.Message);
+        Assert.Equal("Other editor's committed display name", Open().DisplayName);
+        Assert.False(File.Exists(new AuthoringDocumentStore(_root).GetDocumentPath("sample")));
+    }
+
+    [Fact]
     public void Save_one_then_all_preserves_drafts_rows_and_selected_sequence()
     {
         var compiler = new RecordingCompiler();
@@ -391,6 +412,7 @@ public sealed class AuthoringSavingTests : IDisposable
     {
         private readonly PlanCompiler _inner = new();
         public string? FailId { get; init; }
+        public Action? AfterLoad { get; init; }
         public List<string> PlanSaves { get; } = [];
         public List<string> SidecarSaves { get; } = [];
         public int LoadCount { get; private set; }
@@ -401,7 +423,13 @@ public sealed class AuthoringSavingTests : IDisposable
             PlanSaves.Add(draft.PlanId);
         }
         public ProgramDraft Load(string path) => _inner.Load(path);
-        public DraftWorkspace LoadAll(AuthoringWorkspace workspace) { LoadCount++; return _inner.LoadAll(workspace); }
+        public DraftWorkspace LoadAll(AuthoringWorkspace workspace)
+        {
+            LoadCount++;
+            var loaded = _inner.LoadAll(workspace);
+            AfterLoad?.Invoke();
+            return loaded;
+        }
         public void SaveSidecar(string path, ProgramSidecar sidecar) { _inner.SaveSidecar(path, sidecar); SidecarSaves.Add(Path.GetFileNameWithoutExtension(path)); }
     }
 }

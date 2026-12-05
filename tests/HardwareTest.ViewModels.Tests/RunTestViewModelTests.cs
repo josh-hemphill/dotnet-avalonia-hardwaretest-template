@@ -121,6 +121,35 @@ public sealed class RunTestViewModelTests
         }
     }
 
+    [Fact]
+    public async Task Safety_stop_during_station_preparation_cancels_before_creating_a_run_record()
+    {
+        using var store = new FakeRunStore();
+        var stationStarted = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tap = new FakeOpenTapSession
+        {
+            BeforeStationApply = token =>
+            {
+                stationStarted.TrySetResult(token);
+                return Task.Delay(Timeout.InfiniteTimeSpan, token);
+            },
+        };
+        var vm = CreateVm(tap, store: store);
+        vm.UiScheduler = action => action();
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm);
+        var run = vm.Run.RunCommand.ExecuteAsync();
+        var token = await stationStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(token.CanBeCanceled);
+
+        vm.Run.Cancel();
+        await run.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(token.IsCancellationRequested);
+        Assert.Equal("Run cancelled.", vm.Status);
+        Assert.Equal(0, tap.RunCount);
+        Assert.Empty(await store.ListAsync());
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

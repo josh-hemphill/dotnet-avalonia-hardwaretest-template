@@ -9,8 +9,15 @@ public sealed class PreparedAuthoringWorkspace
         PackPreview = packPreview;
         Datasets = datasets;
         ImportedPlanHashes = draft.Files.TapPlanPaths.ToDictionary(path => Path.GetFileNameWithoutExtension(path),
-            path => AuthoringDocumentStore.ComputeHash(path), StringComparer.OrdinalIgnoreCase);
-        SourceState = AuthoringWorkspaceViewModel.PrepareSourceState(draft.Files, draft.Programs, draft.MeasureSectionMigrations);
+            path => draft.LoadedCompiledInputs.TryGetValue(Path.GetFullPath(path), out var loaded) ? loaded.Plan
+                : AuthoringDocumentStore.ComputeHash(path), StringComparer.OrdinalIgnoreCase);
+        SourceState = AuthoringWorkspaceViewModel.PrepareSourceState(draft.Files, draft.Programs, draft.MeasureSectionMigrations,
+            draft.LoadedCompiledInputs);
+        foreach (var (path, initial) in draft.LoadedCompiledInputs)
+        {
+            if (!initial.Matches(CompiledAuthoringInputs.Capture(path, draft.Files.Manifest)))
+                throw new AuthoringWorkspaceException($"Compiled inputs for '{Path.GetFileNameWithoutExtension(path)}' changed while the workspace was loading. Reopen the workspace to load the current inputs.");
+        }
         CatalogVersions = new AuthoringDocumentStore(draft.Files.Root).CatalogVersions();
         if (draft.LoadedCatalogVersions is { } loaded && loaded != CatalogVersions)
             throw new AuthoringWorkspaceException("The workspace catalog changed while it was loading. Reopen the workspace to load the current catalog.");

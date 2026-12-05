@@ -689,8 +689,11 @@ public sealed class FakeOpenTapSession : IOpenTapSession
                 Leaf("ss", "Safe Shutdown", $"{root}/Safety/Safe Shutdown")));
     }
 
-    public Task ApplyStationAndDutAsync(StationProfile station, DutIdentity dut, CancellationToken cancellationToken = default)
+    public Func<CancellationToken, Task>? BeforeStationApply { get; set; }
+
+    public async Task ApplyStationAndDutAsync(StationProfile station, DutIdentity dut, CancellationToken cancellationToken = default)
     {
+        if (BeforeStationApply is not null) await BeforeStationApply(cancellationToken);
         if (IsExecuting)
         {
             throw new InvalidOperationException("Cannot apply station or DUT bindings while a run is in progress.");
@@ -705,7 +708,6 @@ public sealed class FakeOpenTapSession : IOpenTapSession
             }
         }
         LastDut = dut;
-        return Task.CompletedTask;
     }
 
     public async Task<OpenTapRunSummary> RunAsync(

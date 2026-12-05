@@ -1584,7 +1584,7 @@ public sealed class RunBoardChildViewModelTests
         {
         }
 
-        public Task LoadSelectedProgramAsync(string? preserveStagePath = null, string? preserveStepPath = null)
+        public Task LoadSelectedProgramAsync(string? preserveStagePath = null, string? preserveStepPath = null, CancellationToken cancellationToken = default)
             => Task.CompletedTask;
 
         public void SyncHierarchyLive()

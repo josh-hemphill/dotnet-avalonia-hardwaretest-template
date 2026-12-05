@@ -160,16 +160,15 @@ public sealed class ReportAttestationService : IReportAttestationService
     {
         RequireReportWritable(run, _runStore.GetRunDirectory(run.RunId));
         using var operation = await ReportRevisions.LockAsync(_runStore.GetRunDirectory(run.RunId), cancellationToken).ConfigureAwait(false);
-        var candidate = ReportRevisions.Clone(run);
-        await ReportRevisions.RefreshHistoryAsync(candidate, _runStore, cancellationToken).ConfigureAwait(false);
-        var result = await AttestCoreAsync(candidate, reportKind, credential, pin, skipSigning, cancellationToken).ConfigureAwait(false);
+        var (candidate, baseline) = await ReportRevisions.CaptureInputsAsync(run, _runStore, cancellationToken).ConfigureAwait(false);
+        var result = await AttestCoreAsync(candidate, reportKind, credential, pin, skipSigning, baseline, cancellationToken).ConfigureAwait(false);
         if (result.Succeeded) ReportRevisions.PublishHistory(run, candidate);
         return result;
     }
 
     private async Task<ReportAttestationResult> AttestCoreAsync(
         TestRunRecord run, string reportKind, OperatorCredential? credential, string? pin,
-        bool skipSigning, CancellationToken cancellationToken)
+        bool skipSigning, RunEvidenceSnapshot? baseline, CancellationToken cancellationToken)
     {
         RequireReportWritable(run, _runStore.GetRunDirectory(run.RunId));
         var broker = _broker is SettingsBackedCredentialBroker configured ? configured.Snapshot() : _broker;
@@ -190,7 +189,7 @@ public sealed class ReportAttestationService : IReportAttestationService
 
         if (skipSigning || !broker.CanSign)
         {
-            return await AttestPresenceAsync(run, targetKind, captured, allowPresence, cancellationToken)
+            return await AttestPresenceAsync(run, targetKind, captured, allowPresence, baseline, cancellationToken)
                 .ConfigureAwait(false);
         }
         if (!broker.IsMock && (!broker.CanSignPdf || broker is not IEmbeddedPdfSigningBroker))
@@ -207,7 +206,7 @@ public sealed class ReportAttestationService : IReportAttestationService
             if (failure.PinRequired || failure.PinRetriesRemaining is not null)
                 return Failure(captured, failure.Error ?? "Enter badge PIN to sign.", pinRequired: failure.PinRetriesRemaining != 0);
             return failure.PresenceFallbackAllowed
-                ? await AttestPresenceAsync(run, targetKind, captured, allowPresence, cancellationToken).ConfigureAwait(false)
+                ? await AttestPresenceAsync(run, targetKind, captured, allowPresence, baseline, cancellationToken).ConfigureAwait(false)
                 : Failure(captured, failure.Error ?? "Signing preparation failed.");
         }
         if (signer.IsMock != broker.IsMock || !signer.CanSign
@@ -238,7 +237,7 @@ public sealed class ReportAttestationService : IReportAttestationService
             if (!sign.Succeeded)
             {
                 return sign.PresenceFallbackAllowed
-                    ? await AttestPresenceAsync(run, targetKind, captured, allowPresence, cancellationToken).ConfigureAwait(false)
+                    ? await AttestPresenceAsync(run, targetKind, captured, allowPresence, baseline, cancellationToken).ConfigureAwait(false)
                     : Failure(captured, sign.Error ?? "Signing failed.");
             }
             if (!PhysicalResultMatches(sign, captured, out var error))
@@ -246,7 +245,7 @@ public sealed class ReportAttestationService : IReportAttestationService
                 return Failure(captured, error ?? "Embedded PDF signature did not verify.");
             }
             return await PublishAsync(run, targetKind, sign.Credential!, sign.SignedPdf!, runHash,
-                AttestationKind.Signed, sign, embedded: true, cancellationToken).ConfigureAwait(false);
+                AttestationKind.Signed, sign, embedded: true, baseline, cancellationToken).ConfigureAwait(false);
         }
 
         var payload = Encoding.UTF8.GetBytes($"{HashBytes(Pdf)}:{runHash}");
@@ -258,7 +257,7 @@ public sealed class ReportAttestationService : IReportAttestationService
         if (!mockSign.Succeeded)
         {
             return mockSign.PresenceFallbackAllowed
-                ? await AttestPresenceAsync(run, targetKind, captured, allowPresence, cancellationToken).ConfigureAwait(false)
+                ? await AttestPresenceAsync(run, targetKind, captured, allowPresence, baseline, cancellationToken).ConfigureAwait(false)
                 : Failure(captured, mockSign.Error ?? "Signing failed.");
         }
         if (!string.Equals(mockSign.Algorithm, AttestationAlgorithm.MockHmac, StringComparison.Ordinal)
@@ -268,7 +267,7 @@ public sealed class ReportAttestationService : IReportAttestationService
             return Failure(captured, "The mock report signature did not verify.");
         }
         return await PublishAsync(run, targetKind, mockSign.Credential ?? captured, Pdf, runHash,
-            AttestationKind.Signed, mockSign, embedded: false, cancellationToken).ConfigureAwait(false);
+            AttestationKind.Signed, mockSign, embedded: false, baseline, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<(byte[]? Pdf, string? Error)> CompileCandidateAsync(
@@ -288,7 +287,7 @@ public sealed class ReportAttestationService : IReportAttestationService
     }
 
     private async Task<ReportAttestationResult> AttestPresenceAsync(
-        TestRunRecord run, string kind, OperatorCredential captured, bool allowPresence,
+        TestRunRecord run, string kind, OperatorCredential captured, bool allowPresence, RunEvidenceSnapshot? baseline,
         CancellationToken cancellationToken)
     {
         if (!allowPresence)
@@ -303,7 +302,7 @@ public sealed class ReportAttestationService : IReportAttestationService
         }
         var runHash = HashBytes(JsonSerializer.SerializeToUtf8Bytes(run, AppJsonContext.Default.TestRunRecord));
         return await PublishAsync(run, kind, captured, Pdf, runHash,
-            AttestationKind.Presence, null, embedded: false, cancellationToken).ConfigureAwait(false);
+            AttestationKind.Presence, null, embedded: false, baseline, cancellationToken).ConfigureAwait(false);
     }
 
     private static bool PhysicalResultMatches(CredentialSignResult sign, OperatorCredential captured, out string? error)
@@ -329,7 +328,7 @@ public sealed class ReportAttestationService : IReportAttestationService
 
     private async Task<ReportAttestationResult> PublishAsync(
         TestRunRecord run, string kind, OperatorCredential party, byte[] pdf, string runHash,
-        string attestationKind, CredentialSignResult? sign, bool embedded, CancellationToken cancellationToken)
+        string attestationKind, CredentialSignResult? sign, bool embedded, RunEvidenceSnapshot? baseline, CancellationToken cancellationToken)
     {
         var dir = _runStore.GetRunDirectory(run.RunId);
         RequireReportWritable(run, dir);
@@ -358,7 +357,7 @@ public sealed class ReportAttestationService : IReportAttestationService
         };
         try
         {
-            await _revisions.CommitAsync(run, kind, pdf, sidecar, cancellationToken, operationLockHeld: true).ConfigureAwait(false);
+            await _revisions.CommitFromEvidenceAsync(run, kind, pdf, sidecar, baseline, cancellationToken, operationLockHeld: true).ConfigureAwait(false);
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex) { return Failure(party, "Could not publish the issued report. " + ex.Message); }

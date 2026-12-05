@@ -60,10 +60,9 @@ public sealed class TypstReportService(
     {
         ReportAttestationService.RequireReportWritable(run, _runStore.GetRunDirectory(run.RunId));
         using var operation = await ReportRevisions.LockAsync(_runStore.GetRunDirectory(run.RunId), cancellationToken).ConfigureAwait(false);
-        var candidate = ReportRevisions.Clone(run);
-        await ReportRevisions.RefreshHistoryAsync(candidate, _runStore, cancellationToken).ConfigureAwait(false);
+        var (candidate, baseline) = await ReportRevisions.CaptureInputsAsync(run, _runStore, cancellationToken).ConfigureAwait(false);
         var normalized = NormalizeKinds(kinds);
-        var artifacts = await GenerateReportsCoreAsync(candidate, normalized, history, compileIdentity, cancellationToken).ConfigureAwait(false);
+        var artifacts = await GenerateReportsCoreAsync(candidate, normalized, history, compileIdentity, baseline, cancellationToken).ConfigureAwait(false);
         ReportRevisions.PublishHistory(run, candidate);
         return artifacts;
     }
@@ -73,6 +72,7 @@ public sealed class TypstReportService(
         IReadOnlyList<string> kinds,
         DutHistoryReport? history,
         ReportAttestation? compileIdentity,
+        RunEvidenceSnapshot? baseline,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -113,7 +113,7 @@ public sealed class TypstReportService(
 
             MergeGeneratedArtifacts(run, artifacts);
             saveAttempted = true;
-            await _runStore.PublishWorkingReportsAsync(run, kinds, cancellationToken).ConfigureAwait(false);
+            await _runStore.PublishReportEvidenceAsync(run, baseline, kinds, cancellationToken).ConfigureAwait(false);
         }
         catch
         {

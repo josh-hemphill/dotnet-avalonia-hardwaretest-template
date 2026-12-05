@@ -9,6 +9,9 @@ public sealed record DraftWorkspace(
 {
     internal (string? Manifest, string? Source)? LoadedCatalogVersions { get; init; }
 
+    internal IReadOnlyDictionary<string, CompiledAuthoringInputs> LoadedCompiledInputs { get; init; } =
+        new Dictionary<string, CompiledAuthoringInputs>();
+
     internal IReadOnlyDictionary<string, string> LoadedSourceHashes { get; init; } = new Dictionary<string, string>();
 
     public IReadOnlySet<string> MeasureSectionMigrations { get; init; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
