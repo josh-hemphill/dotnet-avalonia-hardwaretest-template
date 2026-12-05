@@ -33,6 +33,30 @@ public sealed class AuthoringMeasureInspectorTests
     }
 
     [Fact]
+    public void Unit_aware_spectrum_shows_existing_criteria_until_the_author_clears_them()
+    {
+        var vm = OpenEmpty();
+        vm.CreateDemoProgram("spectrum-criteria");
+        var metric = new MetricDraft("Spectrum", "spectrum", "timeseries", "", new LimitSpec(-40, 0, -20), null,
+            new MeasureSource("DMM", "Device.SpectrumAnalyzerFetchSpectrum", new Dictionary<string, string>()));
+        vm.ReplaceSelected(vm.SelectedProgram! with { Measure = [new MetricNode(metric)] });
+        _ = SelectMetric(vm, "spectrum");
+
+        Assert.True(vm.ShowBandLimits);
+        Assert.True(vm.ShowThreshold);
+        Assert.Contains("Clear the criteria", vm.SelectedStepErrors, StringComparison.Ordinal);
+
+        vm.LimitLow = "";
+        vm.LimitHigh = "";
+        Assert.False(vm.ShowBandLimits);
+        Assert.True(vm.ShowThreshold);
+        vm.Threshold = "";
+
+        Assert.False(vm.HasPassDecision);
+        Assert.DoesNotContain("Clear the criteria", vm.SelectedStepErrors, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Acquire_inspector_edits_sample_count_and_function_id()
     {
         var vm = OpenEmpty();

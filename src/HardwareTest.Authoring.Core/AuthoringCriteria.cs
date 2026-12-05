@@ -8,6 +8,9 @@ public sealed record CriterionRequirements(bool RequiresThreshold, bool Requires
 
 public static class AuthoringCriteria
 {
+    internal static bool UsesUnitAwareSpectrum(MetricDraft metric)
+        => metric.Source is MeasureSource { FunctionId: "Device." + nameof(CatalogOperation.SpectrumAnalyzerFetchSpectrum) };
+
     public static CriterionRequirements? Requirements(MetricDraft metric)
     {
         var id = metric.Source switch
@@ -47,13 +50,9 @@ public static class AuthoringCriteria
         }
 
         if (limits is null) return;
-        if (metric.Source is MeasureSource
-            {
-                FunctionId: "Device." + nameof(CatalogOperation.SpectrumAnalyzerFetchSpectrum)
-            }
-            && (limits.Low.HasValue || limits.High.HasValue || limits.Threshold.HasValue))
+        if (UsesUnitAwareSpectrum(metric) && (limits.Low.HasValue || limits.High.HasValue || limits.Threshold.HasValue))
         {
-            throw new AuthoringWorkspaceException($"{AuthoringCompileCodes.MissingLimits}: '{metric.ChannelKey}' requires a separate analysis with limits in the reported dBm or dBV unit.");
+            throw new AuthoringWorkspaceException($"{AuthoringCompileCodes.SpectrumCaptureLimits}: Clear the criteria on '{metric.ChannelKey}'. Use a separate analysis with limits in the reported dBm or dBV unit.");
         }
 
         foreach (var value in new[] { limits.Low, limits.High, limits.Threshold })

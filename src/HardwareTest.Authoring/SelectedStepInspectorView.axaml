@@ -94,7 +94,7 @@
                   <TextBlock Grid.Row="1" x:Name="LimitHighLabel" Text="Limit high" MaxWidth="110" VerticalAlignment="Center" IsVisible="{Binding ShowBandLimits}" TextWrapping="Wrap"/>
                   <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding LimitHigh}" IsVisible="{Binding ShowBandLimits}" AutomationProperties.Name="Limit high" AutomationProperties.LabeledBy="{Binding #LimitHighLabel}"/>
                   <TextBlock Grid.Row="2" x:Name="ThresholdLabel" Text="Threshold" MaxWidth="110" VerticalAlignment="Center" IsVisible="{Binding ShowThreshold}" TextWrapping="Wrap"/>
-                  <TextBox Grid.Row="2" Grid.Column="1" x:Name="ThresholdBox" Text="{Binding Threshold}" IsVisible="{Binding ShowThreshold}" AutomationProperties.Name="Threshold" AutomationProperties.LabeledBy="{Binding #ThresholdLabel}" ToolTip.Tip="Mean GTE passes when the mean meets this threshold"/>
+                  <TextBox Grid.Row="2" Grid.Column="1" x:Name="ThresholdBox" Text="{Binding Threshold}" IsVisible="{Binding ShowThreshold}" AutomationProperties.Name="Threshold" AutomationProperties.LabeledBy="{Binding #ThresholdLabel}"/>
                 </Grid>
               </StackPanel>
             </Border>

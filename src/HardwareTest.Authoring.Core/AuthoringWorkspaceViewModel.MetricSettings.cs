@@ -20,12 +20,14 @@ public sealed partial class AuthoringWorkspaceViewModel
     public bool HasCleanupEditor => SelectedSequence?.Kind == SequenceRowKind.Cleanup;
 
     public bool ShowThreshold
-        => HasMetricPresentation
-           && AuthoringCriteria.Requirements(SelectedMetric!)?.RequiresThreshold == true;
+        => HasMetricPresentation && SelectedMetric is { } metric
+           && (AuthoringCriteria.Requirements(metric)?.RequiresThreshold == true
+               || (AuthoringCriteria.UsesUnitAwareSpectrum(metric) && metric.Limits?.Threshold is not null));
 
     public bool ShowBandLimits
-        => HasMetricPresentation
-           && AuthoringCriteria.Requirements(SelectedMetric!)?.RequiresBand == true;
+        => HasMetricPresentation && SelectedMetric is { } metric
+           && (AuthoringCriteria.Requirements(metric)?.RequiresBand == true
+               || (AuthoringCriteria.UsesUnitAwareSpectrum(metric) && metric.Limits is { Low: not null } or { High: not null }));
 
     public bool HasPassDecision => ShowBandLimits || ShowThreshold;
 
