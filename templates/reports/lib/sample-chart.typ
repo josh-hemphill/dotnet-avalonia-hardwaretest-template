@@ -253,7 +253,9 @@
         let status = row.at("instrumentStatus", default: none)
         let unit = row.at("unit", default: none)
         let value = if status == "Overload" { "—" }
-          else if row.at("isCapture", default: false) { parameters.at("Representation", default: "Unreported") }
+          else if row.at("isCapture", default: false) {
+            parameters.at("Representation", default: "Unreported") + if unit in (none, "") { "" } else { " (" + unit + ")" }
+          }
           else if meta.table == "InstrumentComponents.Boolean.v1" { if row.at("instrumentBoolean", default: false) { "True" } else { "False" } }
           else if meta.table == "InstrumentComponents.Count.v1" { str(row.at("instrumentCount", default: int(row.value))) }
           else { report-number(row.value) + if unit == none { "" } else { " " + unit } }

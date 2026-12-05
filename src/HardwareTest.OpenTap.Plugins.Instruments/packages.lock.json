@@ -4,75 +4,75 @@
     "net10.0": {
       "InstrumentComponents.Drivers.Keithley": {
         "type": "Direct",
-        "requested": "[0.4.0-alpha.1, 0.4.0-alpha.1]",
-        "resolved": "0.4.0-alpha.1",
-        "contentHash": "y9q51lshbT0CThqs/s4gslz3EgRzOYLDC5jGLzgRCMTRnYNJkrTmlhzHrY3Bw5RtR8EmCtDYGSajgaLb78WRTg==",
+        "requested": "[0.4.0-alpha.2, 0.4.0-alpha.2]",
+        "resolved": "0.4.0-alpha.2",
+        "contentHash": "FB/TAfmdV0p1uWzhvGdrQ3IscJpy92ZUSqU0ry/UYWVwB6wn8MY+J7N2bw6ebgqTeH6HMhZarB5AufaXqInExQ==",
         "dependencies": {
-          "InstrumentComponents.Scpi": "[0.4.0-alpha.1]"
+          "InstrumentComponents.Scpi": "[0.4.0-alpha.2]"
         }
       },
       "InstrumentComponents.Drivers.Keysight": {
         "type": "Direct",
-        "requested": "[0.4.0-alpha.1, 0.4.0-alpha.1]",
-        "resolved": "0.4.0-alpha.1",
-        "contentHash": "A/S6S2sN4ifhyhGEPk0uVz6TZZXinTBVA8WeKgXLB8DGZ0Pq616ZCgtv4fKypJmjaF21fS/00EkugiztuYvZxw==",
+        "requested": "[0.4.0-alpha.2, 0.4.0-alpha.2]",
+        "resolved": "0.4.0-alpha.2",
+        "contentHash": "E6mXpco0vE6vbHy6Sh+VDU+/4hrvRDE7z/Zsw0fOh57m9Tjz/aG1VxZG4gXAWBZu5057r3lmhLRDSpvM1Bcg7A==",
         "dependencies": {
-          "InstrumentComponents.Scpi": "[0.4.0-alpha.1]"
+          "InstrumentComponents.Scpi": "[0.4.0-alpha.2]"
         }
       },
       "InstrumentComponents.Drivers.Rigol": {
         "type": "Direct",
-        "requested": "[0.4.0-alpha.1, 0.4.0-alpha.1]",
-        "resolved": "0.4.0-alpha.1",
-        "contentHash": "C3caNg3BAFs/+b9QgLi/YmyZFldwo291oc7kbXiLesXxtsUSnakmtypUFDrpPr5WZGPEOeVr4kjz9ZMfTHSfzg==",
+        "requested": "[0.4.0-alpha.2, 0.4.0-alpha.2]",
+        "resolved": "0.4.0-alpha.2",
+        "contentHash": "29oVOyf2g8nFP5sfK9x3OKpffT9Crzr5lxDSmwDNBJEA1qZdaHidVIifCQw+aHKrXiZ3oXZis4PuGJM6yuGH1g==",
         "dependencies": {
-          "InstrumentComponents.Scpi": "[0.4.0-alpha.1]"
+          "InstrumentComponents.Scpi": "[0.4.0-alpha.2]"
         }
       },
       "InstrumentComponents.Drivers.Siglent": {
         "type": "Direct",
-        "requested": "[0.4.0-alpha.1, 0.4.0-alpha.1]",
-        "resolved": "0.4.0-alpha.1",
-        "contentHash": "6iPrbrJTpoMeDMgBwN1dsBrpDwHJ0JLjkdHiFSU8xEgJi+uRF9uGFZ/wmDmzaPCw1YvUqlOTHS0alDv0ybZjmg==",
+        "requested": "[0.4.0-alpha.2, 0.4.0-alpha.2]",
+        "resolved": "0.4.0-alpha.2",
+        "contentHash": "cMDYgSjvCmqfmzcru22QViMWJzfGMx8msJmJtUunZxIZkeU9XmshY8SSVSWBQJwsfDW03lezqW+edS/AayeAjg==",
         "dependencies": {
-          "InstrumentComponents.Scpi": "[0.4.0-alpha.1]"
+          "InstrumentComponents.Scpi": "[0.4.0-alpha.2]"
         }
       },
       "InstrumentComponents.Drivers.Tektronix": {
         "type": "Direct",
-        "requested": "[0.4.0-alpha.1, 0.4.0-alpha.1]",
-        "resolved": "0.4.0-alpha.1",
-        "contentHash": "tVK6b/ksDN89OF0JdCafMdUexU+2nxqb9MgO/UqTNVvhIkZ3QyOjS+Rwv/AqNTve9321N+9zG9McVwDeq+hLnw==",
+        "requested": "[0.4.0-alpha.2, 0.4.0-alpha.2]",
+        "resolved": "0.4.0-alpha.2",
+        "contentHash": "1wEmaA3jadaCur00yKGpekrxN+Cc5t7DdrzpNcR83NLQ/4bGFFHCOHfKN0RbVq0Kl8gdID3mK1isd3afzGO5Jw==",
         "dependencies": {
-          "InstrumentComponents.Scpi": "[0.4.0-alpha.1]"
+          "InstrumentComponents.Scpi": "[0.4.0-alpha.2]"
         }
       },
       "InstrumentComponents.OpenTap": {
         "type": "Direct",
-        "requested": "[0.4.0-alpha.1, 0.4.0-alpha.1]",
-        "resolved": "0.4.0-alpha.1",
-        "contentHash": "3acHrHK9Q/vhh1BSGi60KpsTqeQf/Ozddj3G8ht9paSLorTXz+y9i751ZIPCvdRy9IFsPj2+tCsSZBDm+/HnhA==",
+        "requested": "[0.4.0-alpha.2, 0.4.0-alpha.2]",
+        "resolved": "0.4.0-alpha.2",
+        "contentHash": "331FDmddqbMwlC0VnPhzTAEQvVqnEe3p1iu8kJxbZzBpen2/g1PNCxnJ3PJmKliK3rYewNJcyJeEgJlblgmgiA==",
         "dependencies": {
-          "InstrumentComponents": "[0.4.0-alpha.1]",
+          "InstrumentComponents": "[0.4.0-alpha.2]",
           "OpenTAP": "9.32.2"
         }
       },
       "InstrumentComponents.Runtime": {
         "type": "Direct",
-        "requested": "[0.4.0-alpha.1, 0.4.0-alpha.1]",
-        "resolved": "0.4.0-alpha.1",
-        "contentHash": "fNeUHve5JfLMGMzpqTRE5pONyXmfTXiv4IFEuPhwNLDJUdry3X4gCmUefUJwNmoTrbPwgn5OAM4r4R4dpLA4dA==",
+        "requested": "[0.4.0-alpha.2, 0.4.0-alpha.2]",
+        "resolved": "0.4.0-alpha.2",
+        "contentHash": "HZDdt7HZmAsoJnJKmiTCQPFpjf0sZywiij8vdnySDeG2D1ak4oH/9JVpPZ//857L3d3/UV9WOowe6BGFHbrn5w==",
         "dependencies": {
-          "InstrumentComponents.Abstractions": "[0.4.0-alpha.1]"
+          "InstrumentComponents.Abstractions": "[0.4.0-alpha.2]"
         }
       },
       "InstrumentComponents.Scpi": {
         "type": "Direct",
-        "requested": "[0.4.0-alpha.1, 0.4.0-alpha.1]",
-        "resolved": "0.4.0-alpha.1",
-        "contentHash": "I9OpyJ9Wk3O8+TKfTzLJLChaFgoi7NPCYbSq1XWZZyn5GfxcT6tMdc3iqvgOBuuGPGzhrn95H/0lPujw86NjUg==",
+        "requested": "[0.4.0-alpha.2, 0.4.0-alpha.2]",
+        "resolved": "0.4.0-alpha.2",
+        "contentHash": "mc4Z1H5ZkJAwWkpxeeDzIF6KqcHmhnWryZyi+aBdm5teWVbPLwZ6mjUdoLl9wNQoG1qdnuUczqHLD/MomBgzxA==",
         "dependencies": {
-          "InstrumentComponents.Abstractions": "[0.4.0-alpha.1]"
+          "InstrumentComponents.Abstractions": "[0.4.0-alpha.2]"
         }
       },
       "OpenTAP": {
@@ -83,18 +83,18 @@
       },
       "InstrumentComponents": {
         "type": "CentralTransitive",
-        "requested": "[0.4.0-alpha.1, 0.4.0-alpha.1]",
-        "resolved": "0.4.0-alpha.1",
-        "contentHash": "qPau9pbi4/XT3nOqgYw+092OAAB3IjUaJszF6cIVdkKesxm43RirZN7c9HNvroPs8kWJBosTvugDYW9CSa8T3w==",
+        "requested": "[0.4.0-alpha.2, 0.4.0-alpha.2]",
+        "resolved": "0.4.0-alpha.2",
+        "contentHash": "vJAhLNvZ7Q8bC0V1sNCekpnuaEMB9lgj41wde9QguvzvPRse/IGrVe0cWLKGQ/HCkeInCkF4vELoYoMCeOwEfw==",
         "dependencies": {
-          "InstrumentComponents.Runtime": "[0.4.0-alpha.1]"
+          "InstrumentComponents.Runtime": "[0.4.0-alpha.2]"
         }
       },
       "InstrumentComponents.Abstractions": {
         "type": "CentralTransitive",
-        "requested": "[0.4.0-alpha.1, 0.4.0-alpha.1]",
-        "resolved": "0.4.0-alpha.1",
-        "contentHash": "yJ4jMFP17BpG0V5tmlyl//HmVVC7yoF7xK9b/6YmrwFPQ6h5ACIW2jKSgbS+r8UNTNGLi0ajuIWHsrUSM902GA=="
+        "requested": "[0.4.0-alpha.2, 0.4.0-alpha.2]",
+        "resolved": "0.4.0-alpha.2",
+        "contentHash": "nfKTsyFj79W38jf1OSRLhnBeU6xTgWHFmYr32LmTA1E/4hGfaN8ZsVXtSFjPDax/d04B0l8va0zUlnqcXE4kQQ=="
       }
     },
     "net10.0/linux-x64": {},

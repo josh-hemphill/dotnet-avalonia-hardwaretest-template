@@ -33,11 +33,12 @@ public sealed class StandaloneVisaBootstrapTests : IDisposable
     [Theory]
     [InlineData("0.1.0")]
     [InlineData("0.1.1")]
+    [InlineData("0.4.0-alpha.1")]
     public void Unsupported_selected_dependency_versions_fail_preparation_and_preserve_home(string legacyVersion)
     {
         var home = Prepare(Workspace());
         var metadata = Path.Combine(home.Root, "Packages", PublishedInstrumentComponents.PackageName, "package.xml");
-        File.WriteAllText(metadata, File.ReadAllText(metadata).Replace("Version=\"0.4.0-alpha.1\"", $"Version=\"{legacyVersion}\"", StringComparison.Ordinal));
+        File.WriteAllText(metadata, File.ReadAllText(metadata).Replace("Version=\"0.4.0-alpha.2\"", $"Version=\"{legacyVersion}\"", StringComparison.Ordinal));
         var before = Directory.GetFiles(home.Root, "*", SearchOption.AllDirectories).ToDictionary(path => Path.GetRelativePath(home.Root, path), File.ReadAllBytes);
         var error = Assert.Throws<AuthoringWorkspaceException>(() => Prepare(Workspace(), "missing-override.TapPackage"));
         Assert.Contains("unsupported", error.Message);

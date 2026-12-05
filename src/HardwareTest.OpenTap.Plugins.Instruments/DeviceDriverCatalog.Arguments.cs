@@ -38,6 +38,7 @@ public static partial class DeviceDriverCatalog
         request.Validate();
         if (!AvailableOperations(binding).Contains(request.Operation.ToString(), StringComparer.Ordinal))
             throw new ArgumentException($"{Find(binding.DriverId).DisplayName} does not advertise {request.Operation} for this inventory.");
+        ValidateCommissionedRequest(binding.DriverId, request);
         if (GenericProfile(binding) is not { } profile) return;
         var plan = profile.OperationPlans.Single(plan => plan.Operation == request.Operation);
         var tokens = plan.Tokens;
@@ -55,6 +56,24 @@ public static partial class DeviceDriverCatalog
             var value = argument.Kind == ArgumentKind.Boolean ? argument.Bool ? "true" : "false" : argument.Token;
             if (value is null || !choices.ContainsKey(value))
                 throw new ArgumentException($"{name}: choose {string.Join(", ", choices.Keys)}.");
+        }
+    }
+
+    private static void ValidateCommissionedRequest(string driverId, CatalogRequest request)
+    {
+        if (driverId == "keysight.53132a" && request is CounterSetTimeIntervalStopDelayRequest { Seconds: { } seconds })
+        {
+            // Match the pinned driver's representable stop-arm intervals without opening a session.
+            var ticks = Math.Round(seconds * 100_000, MidpointRounding.AwayFromZero);
+            if (seconds is < 0.001 or > 10 || seconds != ticks / 100_000.0 || (ticks >= 10_000 && ticks % 100 != 0))
+                throw new ArgumentException("seconds must be 1 ms to 10 s, in 10 µs steps below 100 ms and 1 ms steps from 100 ms.");
+        }
+
+        if (driverId == "keysight.hp3585b" && request is SpectrumAnalyzerSetReferenceLevelRequest { Level: var level }
+            && (level is < -160 or > 60 || level != Math.Round(level * 10) / 10
+                || (Math.Abs(level) >= 100 && level != Math.Truncate(level))))
+        {
+            throw new ArgumentException("level must be between -160 and 60 and representable in the HP 3585B three-digit remote format.");
         }
     }
 
@@ -87,6 +106,13 @@ public static partial class DeviceDriverCatalog
         }));
         var transport = ManagedTextOperations(binding).Contains(operation, StringComparer.Ordinal)
             ? string.Empty : "Requires a commissioned station connector with capabilities beyond the built-in managed VISA text session.";
-        return string.Join("  ", new[] { arguments, transport }.Where(text => text.Length > 0));
+        var guidance = operation switch
+        {
+            nameof(CatalogOperation.CounterSetTimeIntervalStopDelay) => "HP 53132A ignores stop events for 1 ms to 10 s after the start event. Use 10 µs steps below 100 ms and 1 ms steps from 100 ms. Omit seconds to restore immediate stop arming. This setting is independent of gate time and the transfer timeout.",
+            nameof(CatalogOperation.SpectrumAnalyzerSetReferenceLevel) => "Use Dbm or Dbv for amplitude_unit. The HP 3585B accepts only values representable in its native remote format and range.",
+            nameof(CatalogOperation.SpectrumAnalyzerFetchSpectrum) => "The capture reports dBm or dBV with its native peak bins and reported sweep time, when available. Use a separate analysis for limits in the reported unit.",
+            _ => string.Empty
+        };
+        return string.Join("  ", new[] { arguments, guidance, transport }.Where(text => text.Length > 0));
     }
 }

@@ -15,7 +15,7 @@ public sealed class AuthoringImportBoundaryTests : IDisposable
         var root = AuthoringBuildSnapshotTests.Workspace(); var workspace = AuthoringWorkspaceLoader.Load(root);
         var home = AuthoringBuildSnapshotTests.Home(workspace);
         workspace.Manifest.Dependencies.Add(new() { Package = "First", Version = "^1.0.0" });
-        workspace.Manifest.Dependencies.Add(new() { Package = OpenTapHomeBootstrapper.InstrumentComponentsPackageName, Version = "0.4.0-alpha.1" });
+        workspace.Manifest.Dependencies.Add(new() { Package = OpenTapHomeBootstrapper.InstrumentComponentsPackageName, Version = "0.4.0-alpha.2" });
         AuthoringWorkspaceLoader.SaveManifest(root, workspace.Manifest);
         using var coordinator = Coordinator();
         foreach (var name in new[] { "First", OpenTapHomeBootstrapper.InstrumentComponentsPackageName })
@@ -219,7 +219,7 @@ public sealed class AuthoringImportBoundaryTests : IDisposable
     {
         var root = AuthoringBuildSnapshotTests.Workspace(); var workspace = AuthoringWorkspaceLoader.Load(root); var home = AuthoringBuildSnapshotTests.Home(workspace);
         workspace.Manifest.Dependencies.Add(new() { Package = "Unpacked", Version = "^1.0.0" });
-        workspace.Manifest.Dependencies.Add(new() { Package = OpenTapHomeBootstrapper.InstrumentComponentsPackageName, Version = "0.4.0-alpha.1" });
+        workspace.Manifest.Dependencies.Add(new() { Package = OpenTapHomeBootstrapper.InstrumentComponentsPackageName, Version = "0.4.0-alpha.2" });
         var folder = Path.Combine(root, "unpacked"); _ = Directory.CreateDirectory(folder);
         File.WriteAllText(Path.Combine(folder, "package.xml"), "<Package Name=\"Unpacked\" Version=\"1.2.0\"><Files><File Path=\"payload.txt\"/></Files></Package>");
         File.WriteAllText(Path.Combine(folder, "payload.txt"), "complete owned package");

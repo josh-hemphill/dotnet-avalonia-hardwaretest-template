@@ -269,7 +269,7 @@ internal static partial class ProcedureVerification
         var saved = await store.LoadAsync(record.RunId, cancellationToken);
         Check(saved?.Samples.Count == record.Samples.Count
               && saved.Samples.Zip(record.Samples).All(pair => pair.First.Timestamp == pair.Second.Timestamp
-                  && pair.First.RowVerdict == pair.Second.RowVerdict), "run.json changed row timestamps or verdicts.");
+                  && pair.First.RowVerdict == pair.Second.RowVerdict && pair.First.Unit == pair.Second.Unit), "run.json changed row timestamps, verdicts or units.");
         var runDirectory = store.GetRunDirectory(record.RunId);
         var instrumentTables = record.Samples.Select(sample => sample.InstrumentResult?.Table).OfType<string>().Distinct()
             .Select(table => table + ".csv").ToList();
@@ -287,7 +287,8 @@ internal static partial class ProcedureVerification
             {
                 using var pdf = MiPdf.PdfDocument.Open(artifact.PdfPath);
                 var text = MiPdf.Text.PdfTextExtractor.ExtractText(pdf);
-                Check(new[] { "Simulation evidence", "2500 samples", "1250 intervals", "1001 bins", "Acquisition time (µs)", "Frequency (kHz)", "Received" }
+                Check(new[] { "Simulation evidence", "2500 samples", "1250 intervals", "1001 bins", "Acquisition time (µs)", "Frequency (kHz)",
+                    "SpectrumAnalyzerFetchTrace (dBm)", "SpectrumAnalyzerFetchSpectrum (dBV)", "Received" }
                     .All(label => text.Contains(label, StringComparison.Ordinal)), $"The {artifact.Kind} PDF omitted typed plots or their evidence.");
             }
         }

@@ -9,21 +9,27 @@ internal static partial class ProcedureVerification
             .ToDictionary(sample => sample.InstrumentResult!.Table, StringComparer.Ordinal);
         Check(publications.Values.All(sample => sample.InstrumentResult!.Parameters.GetValueOrDefault("HardwareTestSimulation") == "True"),
             "Typed publications lost their simulation marker.");
-        Check(publications.Count == 7, "Expected all seven typed Instrument Components result schemas.");
+        Check(publications.Count == 8, "Expected all eight typed Instrument Components result schemas.");
         Check(captures.Count(sample => sample.CaptureCoordinateBasis == "InstrumentComponents Samples") == 2500
             && captures.Count(sample => sample.CaptureCoordinateBasis == "InstrumentComponents MinMaxEnvelope") == 1250
-            && captures.Count(sample => sample.CaptureCoordinateBasis == "InstrumentComponents PeakBins") == 1001,
+            && captures.Count(sample => sample.CaptureCoordinateBasis == "InstrumentComponents PeakBins" && sample.Unit == "dBm") == 1001
+            && captures.Count(sample => sample.CaptureCoordinateBasis == "InstrumentComponents PeakBins" && sample.Unit == "dBV") == 1001,
             "Typed capture rows were dropped or recategorized.");
         Check(captures.Where(sample => sample.CaptureCoordinateBasis == "InstrumentComponents MinMaxEnvelope").All(sample =>
                 sample.CaptureMaximum >= sample.Value && sample.CaptureCoordinate == sample.CaptureIntervalStart
                 && sample.CaptureCoordinateEnd > sample.CaptureIntervalStart && sample.CaptureCoordinateUnit == "s")
             && captures.Where(sample => sample.CaptureCoordinateBasis == "InstrumentComponents PeakBins").All(sample =>
                 sample.CaptureCoordinate == sample.CaptureIntervalStart && sample.CaptureCoordinateEnd > sample.CaptureCoordinate
-                && sample.CaptureCoordinateUnit == "Hz" && sample.Unit == "dBm"), "Typed intervals or spectrum units were lost.");
+                && sample.CaptureCoordinateUnit == "Hz"), "Typed interval or spectrum coordinates were lost.");
         Check(liveCapture.Where(sample => sample.CaptureCoordinateBasis?.StartsWith("InstrumentComponents ", StringComparison.Ordinal) == true)
-            .Select(sample => (sample.CaptureId, sample.CaptureCoordinate, sample.CaptureIntervalStart, sample.CaptureCoordinateEnd, sample.CaptureMaximum))
-            .SequenceEqual(captures.Select(sample => (sample.CaptureId, sample.CaptureCoordinate, sample.CaptureIntervalStart,
+            .Select(sample => (sample.CaptureId, sample.Unit, sample.CaptureCoordinate, sample.CaptureIntervalStart, sample.CaptureCoordinateEnd, sample.CaptureMaximum))
+            .SequenceEqual(captures.Select(sample => (sample.CaptureId, sample.Unit, sample.CaptureCoordinate, sample.CaptureIntervalStart,
                 sample.CaptureCoordinateEnd, sample.CaptureMaximum))), "Live result projection changed interval geometry or provenance.");
+        var spectrum = publications["InstrumentComponents.Spectrum.v2"];
+        Check(spectrum.Unit == "dBV" && spectrum.InstrumentResult!.Parameters["AmplitudeUnit"] == "dBV"
+            && spectrum.InstrumentResult.Parameters["ReportedSweepTimeSeconds"] == "2"
+            && spectrum.InstrumentResult.Parameters["ReferenceLevel"] == "-20",
+            "The unit-aware spectrum lost its reported unit, sweep time or reference level.");
         var amplitude = publications["InstrumentComponents.Amplitude.v1"];
         var parameters = amplitude.InstrumentResult!.Parameters;
         Check(amplitude.Value == 0.501 && amplitude.Unit == "Vrms" && parameters["RequestedValue"] == "0.5"

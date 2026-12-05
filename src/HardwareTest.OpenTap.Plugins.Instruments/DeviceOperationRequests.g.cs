@@ -1,5 +1,5 @@
-// Generated from Instrument Components 0.4.0-alpha.1 CatalogGenerated.cs.
-// Source SHA256: 4d6aa58e2fc983b8e032603bd7a145e098b9cc8ddb6fa6093d25e3810defbebb
+// Generated from Instrument Components 0.4.0-alpha.2 CatalogGenerated.cs.
+// Source SHA256: 32f919735f301e2ab79032fd86357f1e03f124a18a897a16c46cc68c9810d617
 using InstrumentComponents.Drivers.Catalog;
 
 namespace HardwareTest.OpenTap.Plugins.Instruments;
@@ -169,6 +169,9 @@ public static partial class DeviceOperationRequests
         "DigitalIoProgramClockFrequency" => new DigitalIoProgramClockFrequencyRequest(Unsigned(values, "module"), Number(values, "hz"), Number(values, "maximum_error")),
         "OscilloscopeSetTriggerHoldoff" => new OscilloscopeSetTriggerHoldoffRequest(Number(values, "seconds")),
         "OscilloscopeReadTriggerHoldoff" => new OscilloscopeReadTriggerHoldoffRequest(),
+        "CounterSetTimeIntervalStopDelay" => new CounterSetTimeIntervalStopDelayRequest(Optional(values, "seconds")),
+        "SpectrumAnalyzerSetReferenceLevel" => new SpectrumAnalyzerSetReferenceLevelRequest(Number(values, "level"), EnumValue<SpectrumAmplitudeUnit>(values, "amplitude_unit")),
+        "SpectrumAnalyzerFetchSpectrum" => new SpectrumAnalyzerFetchSpectrumRequest(),
         _ => throw new ArgumentException($"Unknown operation: {operation}.")
     };
 }

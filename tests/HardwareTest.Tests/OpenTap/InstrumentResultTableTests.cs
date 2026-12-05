@@ -45,6 +45,65 @@ public sealed class InstrumentResultTableTests
         Assert.False(reading.HistoryEnabled);
     }
 
+    [Theory]
+    [InlineData("dBm")]
+    [InlineData("dBV")]
+    public void Unit_aware_spectrum_retains_amplitude_unit_peak_bins_and_provenance(string unit)
+    {
+        var received = DateTimeOffset.UtcNow;
+        var publication = SpectrumCapture(unit, schemaVersion: 2);
+        Assert.True(InstrumentResultTables.IsTyped(publication.Name));
+        var samples = InstrumentResultTables.Read(publication, received);
+        Assert.All(samples, sample =>
+        {
+            Assert.True(sample.IsCapture);
+            Assert.Equal(unit, sample.Unit);
+            Assert.Equal("Hz", sample.CaptureCoordinateUnit);
+            Assert.Equal("InstrumentComponents PeakBins", sample.CaptureCoordinateBasis);
+            Assert.Equal(received, sample.Timestamp);
+            Assert.True(sample.TimestampIsHostReceipt);
+        });
+        Assert.Equal(-19.0, samples[0].Value);
+        Assert.Equal(100.0, samples[0].CaptureIntervalStart);
+        Assert.Equal(102.0, samples[0].CaptureCoordinateEnd);
+        var metadata = samples[0].InstrumentResult!;
+        Assert.Equal(samples[1].CaptureId, metadata.PublicationId);
+        Assert.Equal("2", metadata.Parameters["SchemaVersion"]);
+        Assert.Equal(unit, metadata.Parameters["AmplitudeUnit"]);
+        Assert.Equal("-10", metadata.Parameters["ReferenceLevel"]);
+        Assert.Equal("2.5", metadata.Parameters["ReportedSweepTimeSeconds"]);
+    }
+
+    [Theory]
+    [InlineData("dBV", 1)]
+    [InlineData("", 2)]
+    [InlineData("V", 2)]
+    public void Unit_aware_spectrum_rejects_unrecognized_schema_or_unit(string unit, int schemaVersion)
+        => Assert.Throws<InvalidDataException>(() => InstrumentResultTables.Read(SpectrumCapture(unit, schemaVersion), DateTimeOffset.UtcNow));
+
+    [Fact]
+    public void Legacy_spectrum_keeps_its_original_columns_and_dbm_unit()
+    {
+        var publication = Table(InstrumentResultTables.Spectrum,
+            [new("NominalFrequencyHz", new[] { 100.0, 102.0 }), new("AmplitudeDbm", new[] { -19.0, -28.0 })],
+            new ResultParameter("Representation", "PointSamples"));
+        var samples = InstrumentResultTables.Read(publication, DateTimeOffset.UtcNow);
+        Assert.All(samples, sample =>
+        {
+            Assert.Equal("dBm", sample.Unit);
+            Assert.Equal("InstrumentComponents PointSamples", sample.CaptureCoordinateBasis);
+            Assert.Null(sample.CaptureCoordinateEnd);
+        });
+    }
+
+    private static ResultTable SpectrumCapture(string unit, int schemaVersion)
+        => new(InstrumentResultTables.SpectrumCapture,
+            [new("NominalFrequencyHz", new[] { 100.0, 102.0 }), new("Amplitude", new[] { -19.0, -28.0 })],
+            [new ResultParameter("SchemaVersion", schemaVersion), new ResultParameter("PublicationId", Guid.NewGuid().ToString("D")),
+                new ResultParameter("Operation", "SpectrumAnalyzerFetchSpectrum"), new ResultParameter("AmplitudeUnit", unit),
+                new ResultParameter("Representation", "PeakBins"), new ResultParameter("BinWidthHz", 2.0),
+                new ResultParameter("ReferenceLevel", -10.0), new ResultParameter("ReportedSweepTimeSeconds", 2.5)]);
+
     private static ResultTable Table(string name, ResultColumn[] columns, params ResultParameter[] additional)
         => new(name, columns, [new ResultParameter("SchemaVersion", 1), new ResultParameter("PublicationId", Guid.NewGuid().ToString("D")),
             new ResultParameter("Operation", "TestFixture"), .. additional]);

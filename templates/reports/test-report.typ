@@ -65,7 +65,7 @@
 
 #if sys.inputs.includePlots == "true" [
   #let run = json("run.json")
-  #let series = plotted-series(run, typed-cap: 3)
+  #let series = plotted-series(run, typed-cap: 4)
   #if series.len() > 0 [
     == Plots
     #for plot in series [

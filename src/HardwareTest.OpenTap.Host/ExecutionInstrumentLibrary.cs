@@ -26,7 +26,7 @@ internal static class ExecutionInstrumentLibrary
             for (var i = 0; i < assemblies.Length; i++)
             {
                 if (!OwnedInstrumentLibrary.Fingerprint(assemblies[i]).SequenceEqual(SHA256.HashData(bundled[Array.IndexOf(Files, assemblies[i].GetName().Name + ".dll")])))
-                    throw new InvalidOperationException("An execution library loaded without a selected home must match the bundled 0.4.0-alpha.1 payload. Configure a trusted installed home to use a custom library.");
+                    throw new InvalidOperationException($"An execution library loaded without a selected home must match the bundled {PublishedInstrumentComponents.Version} payload. Configure a trusted installed home to use a custom library.");
             }
 
             return loadedDirectory;
@@ -83,12 +83,12 @@ internal static class ExecutionInstrumentLibrary
                 if (metadata.GetString(identity.Name) != Path.GetFileNameWithoutExtension(Files[i])
                     || identity.Version != new Version(PublishedInstrumentComponents.AssemblyVersion))
                 {
-                    throw new InvalidOperationException("Instrument Components execution requires current 0.4.0-alpha.1 library assemblies.");
+                    throw new InvalidOperationException($"Instrument Components execution requires current {PublishedInstrumentComponents.Version} library assemblies.");
                 }
             }
             catch (BadImageFormatException error)
             {
-                throw new InvalidOperationException("Instrument Components execution requires current 0.4.0-alpha.1 library assemblies; malformed payload: " + Files[i], error);
+                throw new InvalidOperationException($"Instrument Components execution requires current {PublishedInstrumentComponents.Version} library assemblies; malformed payload: {Files[i]}", error);
             }
         }
     }
@@ -127,15 +127,18 @@ internal static class ExecutionInstrumentLibrary
         var identity = assembly.GetName();
         var provider = assembly.GetType(InstrumentComponentsScpiIo.OpenTapScpiIoTypeName)?.GetProperty("Provider", BindingFlags.Public | BindingFlags.Static);
         var open = provider?.PropertyType.GetMethods().SingleOrDefault(method => method.Name == "Open" && method.GetParameters().Length == 3);
+        var spectrumPublisher = assembly.GetType("InstrumentComponents.OpenTap.TypedResults")
+            ?.GetMethod("PublishSpectrumCapture", BindingFlags.Public | BindingFlags.Static);
         if (identity.Name != PublishedInstrumentComponents.PackageName || identity.Version != new Version(PublishedInstrumentComponents.AssemblyVersion)
             || provider is null || !provider.CanWrite || !provider.PropertyType.IsInterface
             || provider.PropertyType.FullName != "InstrumentComponents.OpenTap.IOpenTapDeviceProvider"
             || provider.PropertyType.Assembly != assembly
             || open is null || open.ReturnType.FullName != "InstrumentComponents.Runtime.DeviceHandle" || !open.ReturnType.IsClass
             || open.ReturnType.Assembly.GetName().Name != "InstrumentComponents.Runtime"
-            || open.ReturnType.Assembly.GetName().Version != new Version(PublishedInstrumentComponents.AssemblyVersion))
+            || open.ReturnType.Assembly.GetName().Version != new Version(PublishedInstrumentComponents.AssemblyVersion)
+            || spectrumPublisher is null)
         {
-            throw new InvalidOperationException("The selected Instrument Components library does not support the current 0.4.0-alpha.1 broker-managed execution contract.");
+            throw new InvalidOperationException($"The selected Instrument Components library does not support the current {PublishedInstrumentComponents.Version} broker-managed execution contract.");
         }
 
         return open.ReturnType.Assembly;

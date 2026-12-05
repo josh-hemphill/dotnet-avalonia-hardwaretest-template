@@ -12,7 +12,7 @@ namespace HardwareTest.Authoring.Tests;
 public sealed class BundledLibraryBootstrapTests : IDisposable
 {
     private readonly string root = Path.Combine(Path.GetTempPath(), "ht-bundled-tests-" + Guid.NewGuid().ToString("N"));
-    private AuthoringWorkspace Workspace(string version = "0.4.0-alpha.1") => new(root, new AuthoringManifest
+    private AuthoringWorkspace Workspace(string version = "0.4.0-alpha.2") => new(root, new AuthoringManifest
     { Dependencies = [new() { Package = PublishedInstrumentComponents.PackageName, Version = version }] }, []);
     private OpenTapHome Prepare(AuthoringWorkspace workspace, string name = "home", string? path = null) => new OpenTapHomeBootstrapper().Bootstrap(workspace,
         new() { HomeDirectory = Path.Combine(root, name), Offline = true, InstrumentComponentsPackagePath = path });
@@ -200,8 +200,8 @@ public sealed class BundledLibraryBootstrapTests : IDisposable
 
     [Theory]
     [InlineData("Other", "0.1.0")]
-    [InlineData("Other", "0.4.0-alpha.1")]
-    [InlineData("instrumentcomponents.opentap", "0.4.0-alpha.1")]
+    [InlineData("Other", "0.4.0-alpha.2")]
+    [InlineData("instrumentcomponents.opentap", "0.4.0-alpha.2")]
     public void Noncanonical_metadata_only_library_identity_cannot_grant_reuse(string alias, string canonicalVersion)
     {
         // Case-only directory aliases are separate physical directories on case-sensitive filesystems.
@@ -215,8 +215,8 @@ public sealed class BundledLibraryBootstrapTests : IDisposable
         var aliasDirectory = Path.Combine(home.Root, "Packages", alias);
         _ = Directory.CreateDirectory(aliasDirectory);
         File.WriteAllText(Path.Combine(aliasDirectory, "package.xml"),
-            """<Package Name=" instrumentcomponents.opentap " Version="0.4.0-alpha.1" />""");
-        var workspace = Workspace("^0.4.0-alpha.1");
+            """<Package Name=" instrumentcomponents.opentap " Version="0.4.0-alpha.2" />""");
+        var workspace = Workspace("^0.4.0-alpha.2");
         var before = Files(home);
 
         Assert.False(AuthoringInstrumentCatalog.LibraryPayloadAvailability(home).Available);

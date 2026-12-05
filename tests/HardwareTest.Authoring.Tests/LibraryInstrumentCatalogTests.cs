@@ -107,7 +107,7 @@ public sealed class LibraryInstrumentCatalogTests : IDisposable
         var payload = Path.Combine(home.Root, "Packages", AuthoringInstrumentCatalog.LibraryPackage);
         var bytes = Directory.GetFiles(home.Root, "*", SearchOption.AllDirectories).ToDictionary(file => file, File.ReadAllBytes);
         var workspace = new AuthoringWorkspace(_root, new AuthoringManifest
-        { Dependencies = [new() { Package = AuthoringInstrumentCatalog.LibraryPackage, Version = "0.4.0-alpha.1" }] }, []);
+        { Dependencies = [new() { Package = AuthoringInstrumentCatalog.LibraryPackage, Version = "0.4.0-alpha.2" }] }, []);
         _ = new OpenTapHomeBootstrapper().Bootstrap(workspace, new() { HomeDirectory = home.Root, Offline = true });
         foreach (var pair in bytes) Assert.Equal(pair.Value, File.ReadAllBytes(pair.Key));
         var vmRoot = Path.Combine(_root, "workspace");
@@ -146,7 +146,7 @@ public sealed class LibraryInstrumentCatalogTests : IDisposable
         var home = new OpenTapHome(Path.Combine(_root, "archive-home"));
         var workspace = new AuthoringWorkspace(_root, new AuthoringManifest
         {
-            Dependencies = [new() { Package = AuthoringInstrumentCatalog.LibraryPackage, Version = "0.4.0-alpha.1" }],
+            Dependencies = [new() { Package = AuthoringInstrumentCatalog.LibraryPackage, Version = "0.4.0-alpha.2" }],
             InstrumentComponentsPackage = archivePath
         }, []);
         var bootstrap = new OpenTapHomeBootstrapper();
