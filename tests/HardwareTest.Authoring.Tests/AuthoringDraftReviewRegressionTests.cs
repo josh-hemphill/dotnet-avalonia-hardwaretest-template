@@ -81,8 +81,10 @@ public sealed class AuthoringDraftReviewRegressionTests
         vm.StopRecovery();
     }
 
-    [Fact]
-    public void FailedCatalogPublicationLeavesIndependentCatalogEditsIntact()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CatalogPublicationLeavesIndependentEditsIntact(bool failReplacement)
     {
         var root = Workspace();
         var vm = new AuthoringWorkspaceViewModel();
@@ -92,11 +94,12 @@ public sealed class AuthoringDraftReviewRegressionTests
         var external = AuthoringWorkspaceLoader.Load(root).Manifest;
         external.Catalogs!.RequiredFields.Add("independent");
         vm.NewRequiredField = "pending"; vm.AddRequiredField();
-        vm.WorkspaceSourceReplacement = (_, _) =>
+        vm.WorkspaceSourceReplacement = (temporary, destination) =>
         {
+            if (!failReplacement) File.Move(temporary, destination, overwrite: true);
             AuthoringWorkspaceLoader.SaveManifest(root, external);
             new AuthoringDocumentStore(root).SaveWorkspace(external);
-            throw new IOException("workspace source replacement failed");
+            if (failReplacement) throw new IOException("workspace source replacement failed");
         };
 
         var result = vm.SaveAll();
@@ -105,6 +108,8 @@ public sealed class AuthoringDraftReviewRegressionTests
         Assert.Contains("Newer files were retained", result.WorkspaceCatalogFailure, StringComparison.Ordinal);
         Assert.Contains("pending", vm.Workspace!.Manifest.Catalogs!.RequiredFields);
         Assert.True(vm.WorkspaceCatalogDirty);
+        vm.WorkspaceSourceReplacement = null;
+        Assert.False(vm.SaveAll().Succeeded);
         Assert.Contains("independent", AuthoringWorkspaceLoader.Load(root).Manifest.Catalogs!.RequiredFields);
         var reopened = new AuthoringWorkspaceViewModel();
         reopened.Open(root);

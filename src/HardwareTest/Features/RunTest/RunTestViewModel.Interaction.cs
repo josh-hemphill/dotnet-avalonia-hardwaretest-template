@@ -7,7 +7,10 @@ public partial class RunTestViewModel
 {
     private bool _submittingOperatorResponse;
 
-    /// Continue entry point for the window-level transport bar.
+    /// Starts Continue from desktop automation that lets the UI process the acknowledgement.
+    public void ContinueOperatorAttention() => _ = ContinueOperatorAsync();
+
+    /// Continues from the window-level transport bar and waits for the Worker response.
     public Task ContinueOperatorAttentionAsync() => ContinueOperatorAsync();
 
     internal void RevealWaitingOperatorRequest()

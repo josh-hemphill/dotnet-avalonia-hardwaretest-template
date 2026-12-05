@@ -216,6 +216,8 @@ public sealed partial class AuthoringWorkspaceViewModel
                     AuthoringWorkspaceLoader.SaveManifest(Workspace.Root, Workspace.Manifest, (temporary, destination) =>
                         ReplaceCatalogFile(temporary, destination, _catalogPublicationVersions.Manifest, ref publishedManifest, WorkspaceManifestReplacement));
                     store.SaveWorkspace(Workspace.Manifest);
+                    if (store.CatalogVersions() != (publishedManifest, publishedSource))
+                        throw new AuthoringWorkspaceException("The saved workspace catalog changed during publication.");
                 }
                 catch (Exception publicationError)
                 {
@@ -234,7 +236,7 @@ public sealed partial class AuthoringWorkspaceViewModel
                         throw new AuthoringWorkspaceException("The saved workspace catalog changed during publication. Newer files were retained. Reopen the workspace to reconcile the catalog. Your edits remain open.", publicationError);
                     throw;
                 }
-                _catalogPublicationVersions = store.CatalogVersions();
+                _catalogPublicationVersions = (publishedManifest, publishedSource);
                 _workspaceHistory.RebaseCurrent(beforeManifestSave, CaptureWorkspace());
                 _savedManifestIdentity = ManifestIdentity();
                 WorkspaceCatalogDirty = false;

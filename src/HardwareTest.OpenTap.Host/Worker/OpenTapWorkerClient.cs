@@ -483,6 +483,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         using var admittedBench = benchLease;
         var startedAt = _clock.UtcNow;
         var planName = LoadedPlanName ?? Path.GetFileNameWithoutExtension(LoadedPlanPath) ?? string.Empty;
+        var dispatched = false;
         try
         {
             Task<WorkerEnvelope> requestTask;
@@ -504,6 +505,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
                                 // Queue Run under the same lock that owns pre-dispatch Abort.
                                 requestTask = _process.Request(method, payload, typeInfo, CancellationToken.None,
                                     onEvent: ev => HandleRunEvent(ev, progress));
+                                dispatched = true;
                                 _killEligible = true;
                                 _runStartup = null;
                                 break;
@@ -536,11 +538,6 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
 
             using (cancellationToken.Register(() => Abort(safetyStop: false)))
             {
-                if (cancellationToken.IsCancellationRequested)
-                {
-                    Abort(safetyStop: false);
-                }
-
                 var envelope = await requestTask.ConfigureAwait(false);
                 ThrowIfFailed(envelope);
                 var result = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerRunResult)
@@ -553,7 +550,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
                 return result.Summary;
             }
         }
-        catch (Exception ex) when (!_process.IsAlive || ex is OpenTapWorkerProcessException)
+        catch (Exception ex) when (dispatched && (!_process.IsAlive || ex is OpenTapWorkerProcessException))
         {
             HandleWorkerDeath(ex, runId);
             return CancelledSummary(runId, planName, startedAt);

@@ -3,6 +3,7 @@ using HardwareTest.Core.Credentials;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Serialization;
 using HardwareTest.Core.Settings;
+using HardwareTest.Core.Storage;
 using HardwareTest.Features.ReportPreview;
 using HardwareTest.Features.Results;
 using HardwareTest.Reporting;
@@ -65,6 +66,66 @@ public sealed class SelectedIssuedEvidenceTests : IDisposable
 
         Assert.False(vm.ShowAttestationPrompt);
         Assert.Contains("failed verification", vm.Status, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Package_preserves_legacy_presence_sidecars_without_a_pdf_digest()
+    {
+        var (store, run, _, older, latest) = await CreateIssuesAsync(unrevisioned: true);
+        foreach (var stamp in run.Attestations)
+        {
+            stamp.Kind = AttestationKind.Presence;
+            stamp.PdfSha256 = string.Empty;
+            await File.WriteAllTextAsync(stamp.SidecarPath!, JsonSerializer.Serialize(
+                new ReportAttestationSidecar { Attestation = stamp }, AppJsonContext.Default.ReportAttestationSidecar));
+        }
+        await File.WriteAllTextAsync(Path.Combine(store.GetRunDirectory(run.RunId), "run.json"),
+            JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord));
+
+        var output = Path.Combine(_root, "export");
+        var targets = new ExportTargetService(new AppSettings { ExportDirectory = output }, _root, removableRoots: () => []);
+        var vm = new ResultsViewModel(store, new FakeReportService(), exportTargets: targets);
+        await vm.OpenRunByIdAsync(run.RunId);
+        await vm.ExportPackageCommand.ExecuteAsync();
+
+        var name = "certification.attestation.json";
+        var package = Path.Combine(output, "run-" + run.RunId);
+        Assert.Contains("Exported package", vm.Status, StringComparison.Ordinal);
+        Assert.Equal(await File.ReadAllBytesAsync(Path.ChangeExtension(latest.PdfPath, ".attestation.json")),
+            await File.ReadAllBytesAsync(Path.Combine(package, name)));
+        Assert.Equal(await File.ReadAllBytesAsync(Path.ChangeExtension(older.PdfPath, ".attestation.json")),
+            await File.ReadAllBytesAsync(Path.Combine(package, "history", ReportKinds.Certification, Path.GetFileNameWithoutExtension(older.PdfPath), name)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Package_does_not_publish_history_changed_during_destination_refresh(bool removeSnapshot)
+    {
+        var (store, run, service, older, _) = await CreateIssuesAsync(unrevisioned: false);
+        var output = Path.Combine(_root, "export");
+        var interleave = false;
+        var refreshed = false;
+        var targets = new ExportTargetService(new AppSettings { ExportDirectory = output }, _root, removableRoots: () =>
+        {
+            if (interleave && !refreshed)
+            {
+                refreshed = true;
+                if (removeSnapshot) File.Delete(older.RunSnapshotPath!);
+                else File.AppendAllText(older.RunSnapshotPath!, "replaced");
+            }
+            return [];
+        });
+        var vm = new ResultsViewModel(store, new FakeReportService(), exportTargets: targets, attestation: service);
+        await vm.OpenRunByIdAsync(run.RunId);
+        Assert.True(ReportAttestationService.HasIntactIssuedFiles(run, older));
+
+        interleave = true;
+        await vm.ExportPackageCommand.ExecuteAsync();
+
+        Assert.True(refreshed);
+        Assert.False(Directory.Exists(Path.Combine(output, "run-" + run.RunId)));
+        Assert.StartsWith(removeSnapshot ? "Export failed" : "Export blocked", vm.Status, StringComparison.Ordinal);
     }
 
     [Fact]

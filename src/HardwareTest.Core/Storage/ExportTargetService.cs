@@ -164,8 +164,8 @@ public sealed class ExportTargetService(
             {
                 if (!File.Exists(source))
                 {
-                    _log?.Warning("Export skip missing file {Path}", source);
-                    continue;
+                    _log?.Warning("Export source disappeared: {Path}", source);
+                    throw new FileNotFoundException("An export source disappeared before it could be copied.", source);
                 }
 
                 var dest = PathContainment.CombineUnderRoot(

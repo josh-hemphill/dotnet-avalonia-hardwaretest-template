@@ -114,6 +114,7 @@ public partial class ResultsViewModel
 
             var requestedTarget = request.Target;
             RefreshExportTargets(requestedTarget, selectDefault: false);
+            if (!OwnsExportRequest(request)) return;
             var target = SelectedExportTarget;
             if (target is null || _exportTargets is null)
             {
@@ -125,19 +126,33 @@ public partial class ResultsViewModel
                 return;
             }
 
-            var files = new List<(string SourcePath, string RelativeName)>(CollectExportReportFiles(run, includeMissing: true, requireCurrentCanonicalReport: true));
-            var csvDir = Path.Combine(runDir, "opentap-results");
-            if (Directory.Exists(csvDir))
-            {
-                files.AddRange(Directory.EnumerateFiles(csvDir, "*.csv")
-                    .Select(csv => (csv, Path.Combine("opentap-results", Path.GetFileName(csv)))));
-            }
-
-            var scratch = Path.Combine(Path.GetTempPath(), $"hwtest-export-{Guid.NewGuid():N}");
-            var snapshotPath = scratch + ".json";
-            var diagnosticsPath = scratch + ".txt";
+            var scratch = Directory.CreateTempSubdirectory("hwtest-export-").FullName;
             try
             {
+                var captured = CaptureExportEvidence(run, scratch);
+                string ResolveCapturedPath(string path)
+                {
+                    return captured[path];
+                }
+
+                var stagedProblem = ExportEvidenceProblem(run, ResolveCapturedPath);
+                if (stagedProblem is not null)
+                {
+                    Status = stagedProblem;
+                    return;
+                }
+
+                var files = CollectExportReportFiles(run, includeMissing: true, requireCurrentCanonicalReport: true, ResolveCapturedPath)
+                    .Select(file => (SourcePath: ResolveCapturedPath(file.SourcePath), file.RelativeName)).ToList();
+                var csvDir = Path.Combine(runDir, "opentap-results");
+                if (Directory.Exists(csvDir))
+                {
+                    files.AddRange(Directory.EnumerateFiles(csvDir, "*.csv")
+                        .Select(csv => (csv, Path.Combine("opentap-results", Path.GetFileName(csv)))));
+                }
+
+                var snapshotPath = Path.Combine(scratch, "run.json");
+                var diagnosticsPath = Path.Combine(scratch, "diagnostics.txt");
                 File.WriteAllBytes(snapshotPath, snapshot.Json);
                 File.WriteAllText(diagnosticsPath, BuildExportDiagnostics(run));
                 files.Add((snapshotPath, "run.json"));
@@ -145,11 +160,7 @@ public partial class ResultsViewModel
                 var dest = _exportTargets.ExportPackage(target, $"run-{run.RunId}", files);
                 Status = $"Exported package to {dest}";
             }
-            finally
-            {
-                TryDeleteTemp(snapshotPath);
-                TryDeleteTemp(diagnosticsPath);
-            }
+            finally { TryDeleteExportScratch(scratch); }
         }
         catch (Exception ex)
         {
@@ -162,11 +173,36 @@ public partial class ResultsViewModel
         }
     }
 
-    private static string? ExportEvidenceProblem(TestRunRecord run)
+    private static Dictionary<string, string> CaptureExportEvidence(TestRunRecord run, string scratch)
     {
+        var captured = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var report in run.Reports)
+        {
+            Copy(report.PdfPath);
+            if (ReportArtifactRoles.IsIssued(report.Role)) Copy(report.RunSnapshotPath);
+        }
+        foreach (var stamp in run.Attestations) Copy(stamp.SidecarPath);
+        return captured;
+
+        void Copy(string? source)
+        {
+            if (string.IsNullOrWhiteSpace(source) || captured.ContainsKey(source)) return;
+            var destination = Path.Combine(scratch, Guid.NewGuid().ToString("N"));
+            File.Copy(source, destination);
+            captured.Add(source, destination);
+        }
+    }
+
+    private static string? ExportEvidenceProblem(TestRunRecord run, Func<string, string>? resolvePath = null)
+    {
+        string Locate(string path)
+        {
+            return resolvePath?.Invoke(path) ?? path;
+        }
+
         if (run.IsInProgress) return "Export blocked: wait for the run to finish.";
 
-        if (run.Attestations.Any(stamp => !string.IsNullOrWhiteSpace(stamp.SidecarPath) && !File.Exists(stamp.SidecarPath)))
+        if (run.Attestations.Any(stamp => !string.IsNullOrWhiteSpace(stamp.SidecarPath) && !File.Exists(Locate(stamp.SidecarPath))))
         {
             return "Export blocked: a declared report attestation sidecar is missing. Restore the original report evidence or choose another run, then retry export. No package was written.";
         }
@@ -176,19 +212,19 @@ public partial class ResultsViewModel
         foreach (var report in run.Reports)
         {
             var issued = ReportArtifactRoles.IsIssued(report.Role);
-            if (string.IsNullOrWhiteSpace(report.PdfPath) || !File.Exists(report.PdfPath))
+            if (string.IsNullOrWhiteSpace(report.PdfPath) || !File.Exists(Locate(report.PdfPath)))
             {
                 return issued
                     ? $"Export blocked: the declared issued {report.Kind} PDF ({report.RevisionId ?? "unrevisioned"}) is missing. Restore the original issued file or choose another run, then retry export. No package was written."
                     : $"Export blocked: the declared working {report.Kind} PDF is missing. Regenerate working reports or restore the missing file, then retry export. No package was written.";
             }
 
-            if (issued && !string.IsNullOrWhiteSpace(report.RunSnapshotPath) && !File.Exists(report.RunSnapshotPath))
+            if (issued && !string.IsNullOrWhiteSpace(report.RunSnapshotPath) && !File.Exists(Locate(report.RunSnapshotPath)))
             {
                 return "Export blocked: a declared issued report snapshot is missing. Restore the original report evidence or choose another run, then retry export. No package was written.";
             }
 
-            if (issued && !ReportAttestationService.HasIntactIssuedFiles(run, report))
+            if (issued && !ReportAttestationService.HasIntactIssuedFiles(run, report, resolvePath))
                 return "Export blocked: a declared issued report or its evidence failed verification. Restore the original evidence or choose another run.";
         }
 
@@ -217,18 +253,12 @@ public partial class ResultsViewModel
             catalogBlock);
     }
 
-    private static void TryDeleteTemp(string path)
+    private static void TryDeleteExportScratch(string path)
     {
-        try
-        {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
-        }
+        try { Directory.Delete(path, recursive: true); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            System.Diagnostics.Trace.TraceWarning($"Could not delete temp diagnostics '{path}': {ex.Message}");
+            System.Diagnostics.Trace.TraceWarning($"Could not delete export scratch directory '{path}': {ex.Message}");
         }
     }
 
@@ -236,7 +266,8 @@ public partial class ResultsViewModel
     public static IEnumerable<(string SourcePath, string RelativeName)> CollectExportReportFiles(TestRunRecord run)
         => CollectExportReportFiles(run, includeMissing: false, requireCurrentCanonicalReport: false);
 
-    private static IEnumerable<(string SourcePath, string RelativeName)> CollectExportReportFiles(TestRunRecord run, bool includeMissing, bool requireCurrentCanonicalReport)
+    private static IEnumerable<(string SourcePath, string RelativeName)> CollectExportReportFiles(TestRunRecord run, bool includeMissing,
+        bool requireCurrentCanonicalReport, Func<string, string>? resolvePath = null)
     {
         var files = new List<(string SourcePath, string RelativeName)>();
         var destinations = new HashSet<string>(StringComparer.Ordinal);
@@ -248,7 +279,7 @@ public partial class ResultsViewModel
         foreach (var group in run.Reports.GroupBy(r => r.Kind, StringComparer.OrdinalIgnoreCase))
         {
             var issued = ReportRevisions.Latest(run, group.Key);
-            if (requireCurrentCanonicalReport && issued is not null && !ReportAttestationService.MatchesCurrentRun(run, issued))
+            if (requireCurrentCanonicalReport && issued is not null && !ReportAttestationService.MatchesCurrentRun(run, issued, resolvePath))
                 issued = null;
             var working = group.FirstOrDefault(r => ReportArtifactRoles.IsWorking(r.Role));
             var kind = Uri.EscapeDataString(group.Key);
@@ -268,7 +299,9 @@ public partial class ResultsViewModel
                 var history = Path.Combine("history", kind, id);
                 Add(revision.PdfPath, Path.Combine(history, $"{kind}.pdf"));
                 Add(revision.RunSnapshotPath, Path.Combine(history, "run.snapshot.json"));
-                var stamp = ReportAttestationService.FindForArtifact(run, revision);
+                var stamp = includeMissing || ReportAttestationService.HasIntactIssuedFiles(run, revision)
+                    ? ReportAttestationService.FindRecordedAttestation(run, revision)
+                    : null;
                 Add(stamp?.SidecarPath, Path.Combine(history, $"{kind}.attestation.json"));
                 if (ReferenceEquals(revision, issued)) Add(stamp?.SidecarPath, $"{kind}.attestation.json");
             }
