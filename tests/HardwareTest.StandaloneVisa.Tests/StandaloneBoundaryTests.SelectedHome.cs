@@ -46,7 +46,7 @@ public sealed partial class StandaloneBoundaryTests
         var (Code, Output) = await Run(home, "HardwareTest.StandaloneVisa.ProcessFixture.dll", home, "--invalid-selected-metadata", allowFailure: true);
         Assert.Equal(0, Code);
         Assert.Contains("selected-metadata-refused-before-library-load", Output);
-        Assert.Contains("requires current 0.4.0-alpha.2 library assemblies", Output);
+        Assert.Contains($"requires current {PublishedInstrumentComponents.BundledVersion} library assemblies", Output);
         var after = Directory.EnumerateFiles(home, "*", SearchOption.AllDirectories)
             .ToDictionary(file => Path.GetRelativePath(home, file), File.ReadAllBytes);
         Assert.Equal(before.Keys.Order(StringComparer.Ordinal), after.Keys.Order(StringComparer.Ordinal));

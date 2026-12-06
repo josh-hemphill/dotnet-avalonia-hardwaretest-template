@@ -17,8 +17,10 @@ internal static class TerminalProgress
         {
             HardwareObserverContext.Wrap(progress)?.Report(new OpenTapProgress
             {
-                Message = $"Completed: {summary.Result}", OverallPercent = 100,
-                IsCompleted = true, Result = summary.Result,
+                Message = $"Completed: {summary.Result}",
+                OverallPercent = 100,
+                IsCompleted = true,
+                Result = summary.Result,
             });
         }
         catch (Exception error) { throw new OpenTapProgressDeliveryException(summary, error); }

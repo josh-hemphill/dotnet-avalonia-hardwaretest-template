@@ -778,13 +778,13 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         _ = OpenTapWorkerProcess.ResolveExecutablePath(_process.ExecutablePath);
         await _process.StartPreparedAsync(prepared, stop, () =>
         {
-        lock (_interactionSync)
-        {
-            _currentGeneration = 0;
-            LoadedPlanPath = null; LoadedPlanName = null; _stepTree = []; _slots = [];
-            _pendingInteraction = null; IsAwaitingOperator = false; OperatorPromptMessage = null;
-            _interactionVersion++;
-        }
+            lock (_interactionSync)
+            {
+                _currentGeneration = 0;
+                LoadedPlanPath = null; LoadedPlanName = null; _stepTree = []; _slots = [];
+                _pendingInteraction = null; IsAwaitingOperator = false; OperatorPromptMessage = null;
+                _interactionVersion++;
+            }
         }).ConfigureAwait(false);
         lock (_interactionSync)
         {

@@ -64,398 +64,399 @@ public static class OpenTapWorkerServer
         var method = envelope.Method;
         try
         {
-        switch (method)
-        {
-            case WorkerProtocol.Init:
-                {
-                    var init = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerInitRequest)
-                               ?? new WorkerInitRequest();
-                    var settings = WorkerStartupConfiguration.Prepare(init.Settings ?? new AppSettings()).CopySettings();
-                    var composition = fixtureComposition?.Invoke(settings);
-                    if (fixtureComposition is not null && (composition?.Managed is null || composition.OpenNative is null))
-                        throw new InvalidOperationException("A fixture must replace both managed and native transports.");
-                    var gate = new VisaSessionGate();
-                    var bench = new BenchOperationCoordinator();
-                    var runControl = new RunControl(gate);
-                    var visa = new VisaModeController(
-                        settings.UseMockVisa,
-                        gate,
-                        runControl,
-                        message => log.Warning("{Message}", message),
-                        buildInners: composition?.Managed, bench: bench);
-                    var session = new OpenTapSession(
-                        settings,
-                        log,
-                        visa,
-                        bench,
-                        cancelExecuteWithToken: true, clock: null, nativeOpen: composition?.OpenNative);
-                    // Publish only after complete construction; the Init admission
-                    // state keeps every other nontrivial method out until its reply is ready.
-                    setSettings(settings); setVisa(visa); setSession(session);
-                    writeOk(
-                        envelope.Id,
-                        method,
-                        WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
-                    return;
-                }
-
-            case WorkerProtocol.GetSnapshot:
-                writeOk(envelope.Id, method, WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
-                return;
-
-            case WorkerProtocol.Ping:
-                writeOk(envelope.Id, method, null);
-                return;
-
-            case WorkerProtocol.Shutdown:
-                writeOk(envelope.Id, method, null);
-                return;
-
-            case WorkerProtocol.ApplySettings:
-                {
-                    var incoming = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.AppSettings)
-                        ?? throw new InvalidDataException("Worker settings are missing.");
-                    incoming = WorkerStartupConfiguration.Prepare(incoming).CopySettings();
-                    var current = getSettings(); var controller = getVisa() ?? throw new InvalidOperationException("Worker is not initialized.");
-                    var directories = incoming.OpenTapPluginDirectories?.ToList() ?? throw new InvalidDataException("Plugin directories are missing.");
-                    bool applied = false; string? reason = null;
-                    if (!WorkerStartupConfiguration.SameRoutes(current, incoming)) reason = "Native route declarations changed. Recreate the Worker before applying these settings.";
-                    else if (current.NativeGpibEndpoints.Count > 0 && incoming.UseMockVisa != controller.EffectiveUseMockVisa)
-                        reason = "Commissioned routes fix this Worker's VISA mode. Recreate the Worker to change it.";
-                    else if (!controller.TryApply(incoming.UseMockVisa, out var modeReason)) reason = modeReason;
-                    else
+            switch (method)
+            {
+                case WorkerProtocol.Init:
                     {
-                        // Every fallible conversion/allocation precedes the mode commit.
-                        incoming.OpenTapPluginDirectories = directories; CopySettings(current, incoming); applied = true;
+                        var init = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerInitRequest)
+                                   ?? new WorkerInitRequest();
+                        var settings = WorkerStartupConfiguration.Prepare(init.Settings ?? new AppSettings()).CopySettings();
+                        var composition = fixtureComposition?.Invoke(settings);
+                        if (fixtureComposition is not null && (composition?.Managed is null || composition.OpenNative is null))
+                            throw new InvalidOperationException("A fixture must replace both managed and native transports.");
+                        var gate = new VisaSessionGate();
+                        var bench = new BenchOperationCoordinator();
+                        var runControl = new RunControl(gate);
+                        var visa = new VisaModeController(
+                            settings.UseMockVisa,
+                            gate,
+                            runControl,
+                            message => log.Warning("{Message}", message),
+                            buildInners: composition?.Managed, bench: bench);
+                        var session = new OpenTapSession(
+                            settings,
+                            log,
+                            visa,
+                            bench,
+                            cancelExecuteWithToken: true, clock: null, nativeOpen: composition?.OpenNative);
+                        // Publish only after complete construction; the Init admission
+                        // state keeps every other nontrivial method out until its reply is ready.
+                        setSettings(settings); setVisa(visa); setSession(session);
+                        writeOk(
+                            envelope.Id,
+                            method,
+                            WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
+                        return;
                     }
-                    var outcome = new WorkerSettingsApplyResult { Applied = applied, EffectiveUseMockVisa = controller.EffectiveUseMockVisa, Reason = reason };
-                    // Commit truth survives an optional snapshot failure.
-                    writeOk(envelope.Id, method, WorkerProtocol.SerializePayload(outcome, WorkerJsonContext.Default.WorkerSettingsApplyResult));
-                    try { outcome.Snapshot = requireSnapshot(); outcome.Snapshot.EffectiveUseMockVisa = controller.EffectiveUseMockVisa; }
-                    catch (Exception error) { outcome.Reason = (reason is null ? string.Empty : reason + " ") + "Snapshot unavailable: " + ErrorText(error); }
-                    writeOk(envelope.Id, method, WorkerProtocol.SerializePayload(outcome, WorkerJsonContext.Default.WorkerSettingsApplyResult));
+
+                case WorkerProtocol.GetSnapshot:
+                    writeOk(envelope.Id, method, WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
                     return;
-                }
 
-            case WorkerProtocol.LoadPlan:
-                {
-                    var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerPathRequest)
-                              ?? throw new InvalidOperationException("loadPlan requires a path.");
-                    await requireSession().LoadPlanAsync(req.Path).ConfigureAwait(false);
-                    writeOk(
-                        envelope.Id,
-                        method,
-                        WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
+                case WorkerProtocol.Ping:
+                    writeOk(envelope.Id, method, null);
                     return;
-                }
 
-            case WorkerProtocol.LoadSample:
-                await requireSession().LoadSampleProgramAsync().ConfigureAwait(false);
-                writeOk(
-                    envelope.Id,
-                    method,
-                    WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
-                return;
-
-            case WorkerProtocol.LoadBoardDemo:
-                await requireSession().LoadBoardDemoProgramAsync().ConfigureAwait(false);
-                writeOk(
-                    envelope.Id,
-                    method,
-                    WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
-                return;
-
-            case WorkerProtocol.LoadSweepDemo:
-                await requireSession().LoadSweepDemoProgramAsync().ConfigureAwait(false);
-                writeOk(
-                    envelope.Id,
-                    method,
-                    WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
-                return;
-
-            case WorkerProtocol.LoadTimingDemo:
-                await requireSession().LoadTimingDemoProgramAsync().ConfigureAwait(false);
-                writeOk(
-                    envelope.Id,
-                    method,
-                    WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
-                return;
-
-            case WorkerProtocol.LoadEnvelopeSweepDemo:
-                await requireSession().LoadEnvelopeSweepDemoProgramAsync().ConfigureAwait(false);
-                writeOk(
-                    envelope.Id,
-                    method,
-                    WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
-                return;
-
-            case WorkerProtocol.LoadStationHealthDemo:
-                await requireSession().LoadStationHealthDemoProgramAsync().ConfigureAwait(false);
-                writeOk(
-                    envelope.Id,
-                    method,
-                    WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
-                return;
-
-            case WorkerProtocol.LoadPlanShape:
-                {
-                    var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerFixtureRequest)
-                              ?? throw new InvalidOperationException("loadPlanShape requires a fixture name.");
-                    await requireSession().LoadPlanShapeAsync(req.FixtureFileName).ConfigureAwait(false);
-                    writeOk(
-                        envelope.Id,
-                        method,
-                        WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
+                case WorkerProtocol.Shutdown:
+                    writeOk(envelope.Id, method, null);
                     return;
-                }
 
-            case WorkerProtocol.TrySetStepEnabled:
-                {
-                    var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerSetEnabledRequest)
-                              ?? throw new InvalidOperationException("trySetStepEnabled requires a payload.");
-                    var ok = requireSession().TrySetStepEnabled(req.StepPath, req.Enabled);
-                    writeOk(
-                        envelope.Id,
-                        method,
-                        WorkerProtocol.SerializePayload(
-                            new WorkerBoolResult { Ok = ok, Snapshot = requireSnapshot() },
-                            WorkerJsonContext.Default.WorkerBoolResult));
-                    return;
-                }
-
-            case WorkerProtocol.TryGetStepConditionSummary:
-                {
-                    var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerPathRequest)
-                              ?? throw new InvalidOperationException("tryGetStepConditionSummary requires a payload.");
-                    var ok = requireSession().TryGetStepConditionSummary(req.Path, out var summary);
-                    writeOk(
-                        envelope.Id,
-                        method,
-                        WorkerProtocol.SerializePayload(
-                            new WorkerBoolResult { Ok = ok, Value = summary, Snapshot = requireSnapshot() },
-                            WorkerJsonContext.Default.WorkerBoolResult));
-                    return;
-                }
-
-            case WorkerProtocol.Run:
-                {
-                    var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerRunRequest)
-                              ?? new WorkerRunRequest();
-                    var progress = new SynchronousProgress<OpenTapProgress>(
-                        p => writeEvent(envelope.Id, WorkerProtocol.Progress, p));
-                    // The Worker owns this token before dispatch. Abort can cancel the attempt
-                    // even if the OpenTAP execution context has yet to be created.
-                    var summary = await requireSession()
-                        .RunWorkerAsync(progress, admittedRunControl!, req.RunId)
-                        .ConfigureAwait(false);
-                    writeOk(envelope.Id, method, WorkerProtocol.SerializePayload(
-                        new WorkerRunResult { Summary = summary }, WorkerJsonContext.Default.WorkerRunResult));
-                    writeOk(
-                        envelope.Id,
-                        method,
-                        WorkerProtocol.SerializePayload(
-                            new WorkerRunResult { Summary = summary, Snapshot = requireSnapshot() },
-                            WorkerJsonContext.Default.WorkerRunResult));
-                    return;
-                }
-
-            case WorkerProtocol.RunSelection:
-                {
-                    var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerRunSelectionRequest)
-                              ?? throw new InvalidOperationException("runSelection requires a payload.");
-                    var progress = new SynchronousProgress<OpenTapProgress>(
-                        p => writeEvent(envelope.Id, WorkerProtocol.Progress, p));
-                    // Cooperative cancel is Abort; see Run above.
-                    var summary = await requireSession()
-                        .RunWorkerAsync(progress, admittedRunControl!, req.RunId, req.StepPath, req.IncludeCleanup)
-                        .ConfigureAwait(false);
-                    writeOk(envelope.Id, method, WorkerProtocol.SerializePayload(
-                        new WorkerRunResult { Summary = summary }, WorkerJsonContext.Default.WorkerRunResult));
-                    writeOk(
-                        envelope.Id,
-                        method,
-                        WorkerProtocol.SerializePayload(
-                            new WorkerRunResult { Summary = summary, Snapshot = requireSnapshot() },
-                            WorkerJsonContext.Default.WorkerRunResult));
-                    return;
-                }
-
-            case WorkerProtocol.Pause:
-                requireSession().Pause();
-                writeOk(
-                    envelope.Id,
-                    method,
-                    WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
-                return;
-
-            case WorkerProtocol.Resume:
-                {
-                    var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerResumeRequest);
-                    var session = requireSession();
-                    if (req?.TransportOnly == true) session.ResumeTransport();
-                    else session.Resume(req?.Response);
-                    writeOk(
-                        envelope.Id,
-                        method,
-                        WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
-                    return;
-                }
-
-            case WorkerProtocol.Abort:
-                {
-                    var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerAbortRequest)
-                              ?? new WorkerAbortRequest();
-                    requireSession().Abort(req.SafetyStop);
-                    writeOk(
-                        envelope.Id,
-                        method,
-                        WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
-                    return;
-                }
-
-            case WorkerProtocol.ApplyStationAndDut:
-                {
-                    var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerStationDutRequest)
-                              ?? throw new InvalidOperationException("applyStationAndDut requires a payload.");
-                    await requireSession()
-                        .ApplyStationAndDutAsync(
-                            new StationProfile(req.SlotToResource)
-                            {
-                                ReferenceAcceptancePrepared = req.ReferenceAcceptancePrepared,
-                                ReferenceAcquisition = req.ReferenceAcquisition,
-                            },
-                            new DutIdentity(req.Serial, req.PartNumber, req.Revision, req.Family)
-                            {
-                                SessionFields = req.SessionFields,
-                            })
-                        .ConfigureAwait(false);
-                    writeOk(
-                        envelope.Id,
-                        method,
-                        WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
-                    return;
-                }
-
-            case WorkerProtocol.TrySetAcquireSettings:
-                {
-                    var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerAcquireSettingsRequest)
-                              ?? throw new InvalidOperationException("trySetAcquireSettings requires a payload.");
-                    var ok = requireSession().TrySetAcquireSettings(req.StepPath, req.SampleCount, req.IntervalMs);
-                    writeOk(
-                        envelope.Id,
-                        method,
-                        WorkerProtocol.SerializePayload(
-                            new WorkerBoolResult { Ok = ok, Snapshot = requireSnapshot() },
-                            WorkerJsonContext.Default.WorkerBoolResult));
-                    return;
-                }
-
-            case WorkerProtocol.TrySetMeanGteThreshold:
-                {
-                    var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerMeanGteRequest)
-                              ?? throw new InvalidOperationException("trySetMeanGteThreshold requires a payload.");
-                    var ok = requireSession().TrySetMeanGteThreshold(req.StepPath, req.Threshold);
-                    writeOk(
-                        envelope.Id,
-                        method,
-                        WorkerProtocol.SerializePayload(
-                            new WorkerBoolResult { Ok = ok, Snapshot = requireSnapshot() },
-                            WorkerJsonContext.Default.WorkerBoolResult));
-                    return;
-                }
-
-            case WorkerProtocol.TryBindSlotResource:
-                {
-                    var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerBindSlotRequest)
-                              ?? throw new InvalidOperationException("tryBindSlotResource requires a payload.");
-                    var ok = requireSession().TryBindSlotResource(req.SlotName, req.Resource);
-                    writeOk(
-                        envelope.Id,
-                        method,
-                        WorkerProtocol.SerializePayload(
-                            new WorkerBoolResult { Ok = ok, Snapshot = requireSnapshot() },
-                            WorkerJsonContext.Default.WorkerBoolResult));
-                    return;
-                }
-
-            case WorkerProtocol.EnumerateParameters:
-                {
-                    var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerEnumerateParametersRequest)
-                              ?? new WorkerEnumerateParametersRequest();
-                    var items = requireSession()
-                        .EnumerateParameters(req.Scope, req.StepPath, req.IncludeReadOnly, req.Listing)
-                        .ToList();
-                    writeOk(
-                        envelope.Id,
-                        method,
-                        WorkerProtocol.SerializePayload(
-                            new WorkerParameterListResult { Items = items },
-                            WorkerJsonContext.Default.WorkerParameterListResult));
-                    return;
-                }
-
-            case WorkerProtocol.TryGetParameter:
-                {
-                    var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerMemberKeyRequest)
-                              ?? throw new InvalidOperationException("tryGetParameter requires a payload.");
-                    var ok = requireSession().TryGetParameter(req.MemberKey, out var value);
-                    writeOk(
-                        envelope.Id,
-                        method,
-                        WorkerProtocol.SerializePayload(
-                            new WorkerBoolResult { Ok = ok, Value = value },
-                            WorkerJsonContext.Default.WorkerBoolResult));
-                    return;
-                }
-
-            case WorkerProtocol.TrySetParameter:
-                {
-                    var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerMemberKeyRequest)
-                              ?? throw new InvalidOperationException("trySetParameter requires a payload.");
-                    var ok = requireSession().TrySetParameter(req.MemberKey, req.Value ?? string.Empty);
-                    writeOk(
-                        envelope.Id,
-                        method,
-                        WorkerProtocol.SerializePayload(
-                            new WorkerBoolResult { Ok = ok, Snapshot = requireSnapshot() },
-                            WorkerJsonContext.Default.WorkerBoolResult));
-                    return;
-                }
-
-            case WorkerProtocol.ListPluginDirectories:
-                writeOk(
-                    envelope.Id,
-                    method,
-                    WorkerProtocol.SerializePayload(
-                        new WorkerPluginDirectoryListResult { Items = [.. requireSession().ListPluginDirectories()] },
-                        WorkerJsonContext.Default.WorkerPluginDirectoryListResult));
-                return;
-
-            case WorkerProtocol.ListInstalledPackages:
-                writeOk(
-                    envelope.Id,
-                    method,
-                    WorkerProtocol.SerializePayload(
-                        new WorkerPackageListResult { Items = [.. requireSession().ListInstalledPackages()] },
-                        WorkerJsonContext.Default.WorkerPackageListResult));
-                return;
-
-            case WorkerProtocol.ListDiscoveredDeviceAddresses:
-                writeOk(
-                    envelope.Id,
-                    method,
-                    WorkerProtocol.SerializePayload(
-                        new WorkerDiscoveredAddressListResult
+                case WorkerProtocol.ApplySettings:
+                    {
+                        var incoming = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.AppSettings)
+                            ?? throw new InvalidDataException("Worker settings are missing.");
+                        incoming = WorkerStartupConfiguration.Prepare(incoming).CopySettings();
+                        var current = getSettings(); var controller = getVisa() ?? throw new InvalidOperationException("Worker is not initialized.");
+                        var directories = incoming.OpenTapPluginDirectories?.ToList() ?? throw new InvalidDataException("Plugin directories are missing.");
+                        bool applied = false; string? reason = null;
+                        if (!WorkerStartupConfiguration.SameRoutes(current, incoming)) reason = "Native route declarations changed. Recreate the Worker before applying these settings.";
+                        else if (current.NativeGpibEndpoints.Count > 0 && incoming.UseMockVisa != controller.EffectiveUseMockVisa)
+                            reason = "Commissioned routes fix this Worker's VISA mode. Recreate the Worker to change it.";
+                        else if (!controller.TryApply(incoming.UseMockVisa, out var modeReason)) reason = modeReason;
+                        else
                         {
-                            Items = [.. requireSession().ListDiscoveredDeviceAddresses()],
-                        },
-                        WorkerJsonContext.Default.WorkerDiscoveredAddressListResult));
-                return;
+                            // Every fallible conversion/allocation precedes the mode commit.
+                            incoming.OpenTapPluginDirectories = directories; CopySettings(current, incoming); applied = true;
+                        }
+                        var outcome = new WorkerSettingsApplyResult { Applied = applied, EffectiveUseMockVisa = controller.EffectiveUseMockVisa, Reason = reason };
+                        // Commit truth survives an optional snapshot failure.
+                        writeOk(envelope.Id, method, WorkerProtocol.SerializePayload(outcome, WorkerJsonContext.Default.WorkerSettingsApplyResult));
+                        try { outcome.Snapshot = requireSnapshot(); outcome.Snapshot.EffectiveUseMockVisa = controller.EffectiveUseMockVisa; }
+                        catch (Exception error) { outcome.Reason = (reason is null ? string.Empty : reason + " ") + "Snapshot unavailable: " + ErrorText(error); }
+                        writeOk(envelope.Id, method, WorkerProtocol.SerializePayload(outcome, WorkerJsonContext.Default.WorkerSettingsApplyResult));
+                        return;
+                    }
 
-            default:
-                writeError(envelope.Id, method, $"Unknown worker method '{method}'.");
-                return;
-        }        }
+                case WorkerProtocol.LoadPlan:
+                    {
+                        var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerPathRequest)
+                                  ?? throw new InvalidOperationException("loadPlan requires a path.");
+                        await requireSession().LoadPlanAsync(req.Path).ConfigureAwait(false);
+                        writeOk(
+                            envelope.Id,
+                            method,
+                            WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
+                        return;
+                    }
+
+                case WorkerProtocol.LoadSample:
+                    await requireSession().LoadSampleProgramAsync().ConfigureAwait(false);
+                    writeOk(
+                        envelope.Id,
+                        method,
+                        WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
+                    return;
+
+                case WorkerProtocol.LoadBoardDemo:
+                    await requireSession().LoadBoardDemoProgramAsync().ConfigureAwait(false);
+                    writeOk(
+                        envelope.Id,
+                        method,
+                        WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
+                    return;
+
+                case WorkerProtocol.LoadSweepDemo:
+                    await requireSession().LoadSweepDemoProgramAsync().ConfigureAwait(false);
+                    writeOk(
+                        envelope.Id,
+                        method,
+                        WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
+                    return;
+
+                case WorkerProtocol.LoadTimingDemo:
+                    await requireSession().LoadTimingDemoProgramAsync().ConfigureAwait(false);
+                    writeOk(
+                        envelope.Id,
+                        method,
+                        WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
+                    return;
+
+                case WorkerProtocol.LoadEnvelopeSweepDemo:
+                    await requireSession().LoadEnvelopeSweepDemoProgramAsync().ConfigureAwait(false);
+                    writeOk(
+                        envelope.Id,
+                        method,
+                        WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
+                    return;
+
+                case WorkerProtocol.LoadStationHealthDemo:
+                    await requireSession().LoadStationHealthDemoProgramAsync().ConfigureAwait(false);
+                    writeOk(
+                        envelope.Id,
+                        method,
+                        WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
+                    return;
+
+                case WorkerProtocol.LoadPlanShape:
+                    {
+                        var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerFixtureRequest)
+                                  ?? throw new InvalidOperationException("loadPlanShape requires a fixture name.");
+                        await requireSession().LoadPlanShapeAsync(req.FixtureFileName).ConfigureAwait(false);
+                        writeOk(
+                            envelope.Id,
+                            method,
+                            WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
+                        return;
+                    }
+
+                case WorkerProtocol.TrySetStepEnabled:
+                    {
+                        var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerSetEnabledRequest)
+                                  ?? throw new InvalidOperationException("trySetStepEnabled requires a payload.");
+                        var ok = requireSession().TrySetStepEnabled(req.StepPath, req.Enabled);
+                        writeOk(
+                            envelope.Id,
+                            method,
+                            WorkerProtocol.SerializePayload(
+                                new WorkerBoolResult { Ok = ok, Snapshot = requireSnapshot() },
+                                WorkerJsonContext.Default.WorkerBoolResult));
+                        return;
+                    }
+
+                case WorkerProtocol.TryGetStepConditionSummary:
+                    {
+                        var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerPathRequest)
+                                  ?? throw new InvalidOperationException("tryGetStepConditionSummary requires a payload.");
+                        var ok = requireSession().TryGetStepConditionSummary(req.Path, out var summary);
+                        writeOk(
+                            envelope.Id,
+                            method,
+                            WorkerProtocol.SerializePayload(
+                                new WorkerBoolResult { Ok = ok, Value = summary, Snapshot = requireSnapshot() },
+                                WorkerJsonContext.Default.WorkerBoolResult));
+                        return;
+                    }
+
+                case WorkerProtocol.Run:
+                    {
+                        var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerRunRequest)
+                                  ?? new WorkerRunRequest();
+                        var progress = new SynchronousProgress<OpenTapProgress>(
+                            p => writeEvent(envelope.Id, WorkerProtocol.Progress, p));
+                        // The Worker owns this token before dispatch. Abort can cancel the attempt
+                        // even if the OpenTAP execution context has yet to be created.
+                        var summary = await requireSession()
+                            .RunWorkerAsync(progress, admittedRunControl!, req.RunId)
+                            .ConfigureAwait(false);
+                        writeOk(envelope.Id, method, WorkerProtocol.SerializePayload(
+                            new WorkerRunResult { Summary = summary }, WorkerJsonContext.Default.WorkerRunResult));
+                        writeOk(
+                            envelope.Id,
+                            method,
+                            WorkerProtocol.SerializePayload(
+                                new WorkerRunResult { Summary = summary, Snapshot = requireSnapshot() },
+                                WorkerJsonContext.Default.WorkerRunResult));
+                        return;
+                    }
+
+                case WorkerProtocol.RunSelection:
+                    {
+                        var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerRunSelectionRequest)
+                                  ?? throw new InvalidOperationException("runSelection requires a payload.");
+                        var progress = new SynchronousProgress<OpenTapProgress>(
+                            p => writeEvent(envelope.Id, WorkerProtocol.Progress, p));
+                        // Cooperative cancel is Abort; see Run above.
+                        var summary = await requireSession()
+                            .RunWorkerAsync(progress, admittedRunControl!, req.RunId, req.StepPath, req.IncludeCleanup)
+                            .ConfigureAwait(false);
+                        writeOk(envelope.Id, method, WorkerProtocol.SerializePayload(
+                            new WorkerRunResult { Summary = summary }, WorkerJsonContext.Default.WorkerRunResult));
+                        writeOk(
+                            envelope.Id,
+                            method,
+                            WorkerProtocol.SerializePayload(
+                                new WorkerRunResult { Summary = summary, Snapshot = requireSnapshot() },
+                                WorkerJsonContext.Default.WorkerRunResult));
+                        return;
+                    }
+
+                case WorkerProtocol.Pause:
+                    requireSession().Pause();
+                    writeOk(
+                        envelope.Id,
+                        method,
+                        WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
+                    return;
+
+                case WorkerProtocol.Resume:
+                    {
+                        var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerResumeRequest);
+                        var session = requireSession();
+                        if (req?.TransportOnly == true) session.ResumeTransport();
+                        else session.Resume(req?.Response);
+                        writeOk(
+                            envelope.Id,
+                            method,
+                            WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
+                        return;
+                    }
+
+                case WorkerProtocol.Abort:
+                    {
+                        var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerAbortRequest)
+                                  ?? new WorkerAbortRequest();
+                        requireSession().Abort(req.SafetyStop);
+                        writeOk(
+                            envelope.Id,
+                            method,
+                            WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
+                        return;
+                    }
+
+                case WorkerProtocol.ApplyStationAndDut:
+                    {
+                        var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerStationDutRequest)
+                                  ?? throw new InvalidOperationException("applyStationAndDut requires a payload.");
+                        await requireSession()
+                            .ApplyStationAndDutAsync(
+                                new StationProfile(req.SlotToResource)
+                                {
+                                    ReferenceAcceptancePrepared = req.ReferenceAcceptancePrepared,
+                                    ReferenceAcquisition = req.ReferenceAcquisition,
+                                },
+                                new DutIdentity(req.Serial, req.PartNumber, req.Revision, req.Family)
+                                {
+                                    SessionFields = req.SessionFields,
+                                })
+                            .ConfigureAwait(false);
+                        writeOk(
+                            envelope.Id,
+                            method,
+                            WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
+                        return;
+                    }
+
+                case WorkerProtocol.TrySetAcquireSettings:
+                    {
+                        var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerAcquireSettingsRequest)
+                                  ?? throw new InvalidOperationException("trySetAcquireSettings requires a payload.");
+                        var ok = requireSession().TrySetAcquireSettings(req.StepPath, req.SampleCount, req.IntervalMs);
+                        writeOk(
+                            envelope.Id,
+                            method,
+                            WorkerProtocol.SerializePayload(
+                                new WorkerBoolResult { Ok = ok, Snapshot = requireSnapshot() },
+                                WorkerJsonContext.Default.WorkerBoolResult));
+                        return;
+                    }
+
+                case WorkerProtocol.TrySetMeanGteThreshold:
+                    {
+                        var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerMeanGteRequest)
+                                  ?? throw new InvalidOperationException("trySetMeanGteThreshold requires a payload.");
+                        var ok = requireSession().TrySetMeanGteThreshold(req.StepPath, req.Threshold);
+                        writeOk(
+                            envelope.Id,
+                            method,
+                            WorkerProtocol.SerializePayload(
+                                new WorkerBoolResult { Ok = ok, Snapshot = requireSnapshot() },
+                                WorkerJsonContext.Default.WorkerBoolResult));
+                        return;
+                    }
+
+                case WorkerProtocol.TryBindSlotResource:
+                    {
+                        var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerBindSlotRequest)
+                                  ?? throw new InvalidOperationException("tryBindSlotResource requires a payload.");
+                        var ok = requireSession().TryBindSlotResource(req.SlotName, req.Resource);
+                        writeOk(
+                            envelope.Id,
+                            method,
+                            WorkerProtocol.SerializePayload(
+                                new WorkerBoolResult { Ok = ok, Snapshot = requireSnapshot() },
+                                WorkerJsonContext.Default.WorkerBoolResult));
+                        return;
+                    }
+
+                case WorkerProtocol.EnumerateParameters:
+                    {
+                        var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerEnumerateParametersRequest)
+                                  ?? new WorkerEnumerateParametersRequest();
+                        var items = requireSession()
+                            .EnumerateParameters(req.Scope, req.StepPath, req.IncludeReadOnly, req.Listing)
+                            .ToList();
+                        writeOk(
+                            envelope.Id,
+                            method,
+                            WorkerProtocol.SerializePayload(
+                                new WorkerParameterListResult { Items = items },
+                                WorkerJsonContext.Default.WorkerParameterListResult));
+                        return;
+                    }
+
+                case WorkerProtocol.TryGetParameter:
+                    {
+                        var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerMemberKeyRequest)
+                                  ?? throw new InvalidOperationException("tryGetParameter requires a payload.");
+                        var ok = requireSession().TryGetParameter(req.MemberKey, out var value);
+                        writeOk(
+                            envelope.Id,
+                            method,
+                            WorkerProtocol.SerializePayload(
+                                new WorkerBoolResult { Ok = ok, Value = value },
+                                WorkerJsonContext.Default.WorkerBoolResult));
+                        return;
+                    }
+
+                case WorkerProtocol.TrySetParameter:
+                    {
+                        var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerMemberKeyRequest)
+                                  ?? throw new InvalidOperationException("trySetParameter requires a payload.");
+                        var ok = requireSession().TrySetParameter(req.MemberKey, req.Value ?? string.Empty);
+                        writeOk(
+                            envelope.Id,
+                            method,
+                            WorkerProtocol.SerializePayload(
+                                new WorkerBoolResult { Ok = ok, Snapshot = requireSnapshot() },
+                                WorkerJsonContext.Default.WorkerBoolResult));
+                        return;
+                    }
+
+                case WorkerProtocol.ListPluginDirectories:
+                    writeOk(
+                        envelope.Id,
+                        method,
+                        WorkerProtocol.SerializePayload(
+                            new WorkerPluginDirectoryListResult { Items = [.. requireSession().ListPluginDirectories()] },
+                            WorkerJsonContext.Default.WorkerPluginDirectoryListResult));
+                    return;
+
+                case WorkerProtocol.ListInstalledPackages:
+                    writeOk(
+                        envelope.Id,
+                        method,
+                        WorkerProtocol.SerializePayload(
+                            new WorkerPackageListResult { Items = [.. requireSession().ListInstalledPackages()] },
+                            WorkerJsonContext.Default.WorkerPackageListResult));
+                    return;
+
+                case WorkerProtocol.ListDiscoveredDeviceAddresses:
+                    writeOk(
+                        envelope.Id,
+                        method,
+                        WorkerProtocol.SerializePayload(
+                            new WorkerDiscoveredAddressListResult
+                            {
+                                Items = [.. requireSession().ListDiscoveredDeviceAddresses()],
+                            },
+                            WorkerJsonContext.Default.WorkerDiscoveredAddressListResult));
+                    return;
+
+                default:
+                    writeError(envelope.Id, method, $"Unknown worker method '{method}'.");
+                    return;
+            }
+        }
         catch (OpenTapProgressDeliveryException error)
         {
             writeOk(envelope.Id, method, WorkerProtocol.SerializePayload(
@@ -638,21 +639,21 @@ public static class OpenTapWorkerServer
                     {
                         return await Task.Run(() =>
                         {
-                        if (idleAbort) RequireSession().Abort();
-                        else if (envelope.Method == WorkerProtocol.Abort) controlTarget!.Cancellation.Cancel();
-                        else if (envelope.Method == WorkerProtocol.Pause) controlTarget!.Control.Pause();
-                        else
-                        {
-                            var request = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerResumeRequest);
-                            controlTarget!.Control.Resume(request?.Response, request?.TransportOnly == true);
-                        }
-                        return new WorkerEnvelope
-                        {
-                            Id = envelope.Id,
-                            Method = envelope.Method,
-                            Ok = true,
-                            Payload = WorkerProtocol.SerializePayload(RequireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot)
-                        };
+                            if (idleAbort) RequireSession().Abort();
+                            else if (envelope.Method == WorkerProtocol.Abort) controlTarget!.Cancellation.Cancel();
+                            else if (envelope.Method == WorkerProtocol.Pause) controlTarget!.Control.Pause();
+                            else
+                            {
+                                var request = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerResumeRequest);
+                                controlTarget!.Control.Resume(request?.Response, request?.TransportOnly == true);
+                            }
+                            return new WorkerEnvelope
+                            {
+                                Id = envelope.Id,
+                                Method = envelope.Method,
+                                Ok = true,
+                                Payload = WorkerProtocol.SerializePayload(RequireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot)
+                            };
                         }).ConfigureAwait(false);
                     }
                     finally
@@ -775,22 +776,28 @@ public static class OpenTapWorkerServer
             {
                 try
                 {
-                Exception? disposalFailure = null;
-                try { admittedControl?.Dispose(); } catch (Exception error) { disposalFailure = error; }
-                try { runCancellation?.Dispose(); } catch (Exception error) { disposalFailure = disposalFailure is null ? error : new AggregateException(disposalFailure, error); }
-                try { progressPump?.Dispose(); } catch (Exception error) { disposalFailure = disposalFailure is null ? error : new AggregateException(disposalFailure, error); }
-                if (disposalFailure is not null)
-                    response = new WorkerEnvelope { Id = envelope.Id, Method = envelope.Method, Ok = false,
-                        Error = (response?.Error is null ? "" : response.Error + "\n") + ErrorText(disposalFailure), Payload = response?.Payload };
+                    Exception? disposalFailure = null;
+                    try { admittedControl?.Dispose(); } catch (Exception error) { disposalFailure = error; }
+                    try { runCancellation?.Dispose(); } catch (Exception error) { disposalFailure = disposalFailure is null ? error : new AggregateException(disposalFailure, error); }
+                    try { progressPump?.Dispose(); } catch (Exception error) { disposalFailure = disposalFailure is null ? error : new AggregateException(disposalFailure, error); }
+                    if (disposalFailure is not null)
+                        response = new WorkerEnvelope
+                        {
+                            Id = envelope.Id,
+                            Method = envelope.Method,
+                            Ok = false,
+                            Error = (response?.Error is null ? "" : response.Error + "\n") + ErrorText(disposalFailure),
+                            Payload = response?.Payload
+                        };
                 }
                 finally
                 {
-                lock (_runAdmission)
-                {
-                    if (envelope.Method == WorkerProtocol.Init) _initialization = response?.Ok == true ? 2 : 3;
-                    if (ownsMutation || idleAbort) _settingsUpdating = false;
-                    if (ownedRun is not null && ReferenceEquals(_admittedRun, ownedRun)) _admittedRun = null;
-                }
+                    lock (_runAdmission)
+                    {
+                        if (envelope.Method == WorkerProtocol.Init) _initialization = response?.Ok == true ? 2 : 3;
+                        if (ownsMutation || idleAbort) _settingsUpdating = false;
+                        if (ownedRun is not null && ReferenceEquals(_admittedRun, ownedRun)) _admittedRun = null;
+                    }
                 }
             }
             return response ?? Refuse(envelope, "Worker request completed without a response.");

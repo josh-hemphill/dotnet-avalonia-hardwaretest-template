@@ -14,7 +14,7 @@ internal static class CurrentHardwareUiFixture
         File.Copy(Path.Combine(PublishedLibraryFixture.PackageRoot, "package.xml"), Path.Combine(directory, "package.xml"), overwrite: true);
         if (includePayload)
         {
-            foreach (var file in new[] { "InstrumentComponents.OpenTap.dll", "InstrumentComponents.dll", "InstrumentComponents.Abstractions.dll", "InstrumentComponents.Runtime.dll" })
+            foreach (var file in HardwareTest.Authoring.Tests.PublishedLibraryFixture.PayloadFiles)
                 File.Copy(Path.Combine(PublishedLibraryFixture.PackageRoot, file), Path.Combine(home, file), overwrite: true);
         }
     }

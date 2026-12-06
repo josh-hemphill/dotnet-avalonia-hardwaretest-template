@@ -110,7 +110,7 @@ public sealed class AuthoringHardwareDefinitionTests
     {
         using var fixture = new AuthoringUiFixture(rememberWorkspace: true);
         var manifest = AuthoringWorkspaceLoader.Load(fixture.WorkspaceRoot).Manifest;
-        manifest.Dependencies.Add(new AuthoringPackageDependency { Package = AuthoringInstrumentCatalog.LibraryPackage, Version = "0.4.0-alpha.2" });
+        manifest.Dependencies.Add(new AuthoringPackageDependency { Package = AuthoringInstrumentCatalog.LibraryPackage, Version = HardwareTest.OpenTap.Host.PublishedInstrumentComponents.BundledVersion });
         File.WriteAllText(Path.Combine(fixture.WorkspaceRoot, "authoring.json"),
             System.Text.Json.JsonSerializer.Serialize(manifest, AuthoringJsonContext.Default.AuthoringManifest));
         var window = fixture.Show(); fixture.OpenRememberedWorkspace();
@@ -200,7 +200,7 @@ public sealed class AuthoringHardwareDefinitionTests
         if (package == AuthoringInstrumentCatalog.LibraryPackage)
         {
             var manifest = AuthoringWorkspaceLoader.Load(fixture.WorkspaceRoot).Manifest;
-            manifest.Dependencies.Add(new AuthoringPackageDependency { Package = package, Version = "0.4.0-alpha.2" });
+            manifest.Dependencies.Add(new AuthoringPackageDependency { Package = package, Version = HardwareTest.OpenTap.Host.PublishedInstrumentComponents.BundledVersion });
             File.WriteAllText(Path.Combine(fixture.WorkspaceRoot, "authoring.json"),
                 System.Text.Json.JsonSerializer.Serialize(manifest, AuthoringJsonContext.Default.AuthoringManifest));
         }
