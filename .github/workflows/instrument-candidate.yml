@@ -23,7 +23,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: josh-hemphill/instrument-components
-          ref: 111706ee32b5e9e71c49870c53367c14e1cc8a44
+          ref: e3acab48448cbefc78655221a2af6cfc3c481fc2
           path: cohort-validator
           persist-credentials: false
           sparse-checkout: |
@@ -53,7 +53,7 @@ jobs:
           root=pathlib.Path(os.environ['RUNNER_TEMP']);lock=pathlib.Path('tools/instruments/candidate-cohort.json')
           cohort=json.loads(lock.read_text());sdk_lock=root/'sdk-cohort.json';sdk_lock.write_text(json.dumps(cohort['sdkCohort'],sort_keys=True,indent=2)+'\n')
           if hashlib.sha256(sdk_lock.read_bytes()).hexdigest()!=cohort['sdkCohortSha256']:raise ValueError('SDK descriptor serialization differs')
-          for directory,expected in [('cohort-validator','111706ee32b5e9e71c49870c53367c14e1cc8a44'),('qualified-sdk-source',cohort['sdkCohort']['sourceCommit'])]:
+          for directory,expected in [('cohort-validator','e3acab48448cbefc78655221a2af6cfc3c481fc2'),('qualified-sdk-source',cohort['sdkCohort']['sourceCommit'])]:
               if subprocess.check_output(['git','rev-parse','HEAD'],cwd=directory,text=True).strip()!=expected:raise ValueError('Qualified source checkout drift')
           subprocess.run([sys.executable,'cohort-validator/tools/intake-driver-cohort.py','--lock',str(sdk_lock),'--output',str(root/'sdk-artifact')],check=True)
           subprocess.run([sys.executable,'cohort-validator/tools/intake-device-cohort.py','--lock',str(lock),'--sdk-artifact',str(root/'sdk-artifact'),'--output',str(root/'device-artifacts')],check=True)

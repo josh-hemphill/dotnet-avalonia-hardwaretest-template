@@ -51,13 +51,14 @@ jobs:
           subprocess.run([sys.executable,'tools/ci/verify_instrument_cohort.py','--manifest',str(stage/'candidate.json')],check=True)
           candidate=json.loads((stage/'candidate.json').read_text());records=[]
           environment=dict(os.environ,NUGET_PACKAGES=str(root/'lock-refresh-nuget'))
-          paths=subprocess.check_output(['git','ls-files','*packages.lock.json'],text=True).splitlines()
+          paths=subprocess.check_output(['git','ls-files','*packages.lock.json','*packages.Debug.lock.json'],text=True).splitlines()
           before={path:hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest() for path in paths}
           commands=[]
           for path in paths:
               lock=pathlib.Path(path);projects=list(lock.parent.glob('*.csproj'))
               if len(projects)!=1:raise ValueError('Lockfile project is ambiguous: '+path)
-              command=['dotnet','restore',str(projects[0]),'--force-evaluate','-p:RestoreLockedMode=false','-p:RestoreConfigFile='+str(stage/'NuGet.Config'),'-p:InstrumentComponentsReleaseArchive='+str(stage/candidate['tapPackage']['file']),'-p:ApprovedInstrumentComponentsArchiveSha256='+candidate['tapPackage']['sha256'],'-p:ApprovedInstrumentComponentsBundleVersion='+candidate['version']]
+              configuration='Debug' if lock.name=='packages.Debug.lock.json' else 'Release'
+              command=['dotnet','restore',str(projects[0]),'-p:Configuration='+configuration,'--force-evaluate','-p:RestoreLockedMode=false','-p:InstrumentComponentsSourceRoot=','-p:RestoreConfigFile='+str(stage/'NuGet.Config'),'-p:InstrumentComponentsReleaseArchive='+str(stage/candidate['tapPackage']['file']),'-p:ApprovedInstrumentComponentsArchiveSha256='+candidate['tapPackage']['sha256'],'-p:ApprovedInstrumentComponentsBundleVersion='+candidate['version']]
               subprocess.run(command,env=environment,check=True);commands.append(dict(project=str(projects[0]),command=command,exitCode=0))
           for path in paths:
               lock=pathlib.Path(path);target=output/lock;target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(lock,target)
