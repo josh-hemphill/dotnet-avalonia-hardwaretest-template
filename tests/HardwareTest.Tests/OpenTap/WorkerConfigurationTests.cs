@@ -119,6 +119,83 @@ public sealed class WorkerConfigurationTests
         Assert.True(result.Applied, result.Reason);
     }
 
+    private sealed class HostileProviderException : Exception
+    {
+        public override string Message => throw new InvalidOperationException("Message formatter fixture");
+        public override string ToString() => throw new InvalidOperationException("Exception formatter fixture");
+    }
+
+    [Fact]
+    public async Task Settings_provider_failure_with_throwing_diagnostics_preserves_refusal_and_next_transaction()
+    {
+        var failures = 0;
+        await using var host = await RpcHarness.Create(_ => new WorkerTransportComposition((mock, gate, report) =>
+        {
+            if (!mock && Interlocked.Increment(ref failures) == 1) throw new HostileProviderException();
+            return NoHardware.Managed(mock, gate, report);
+        }, NoHardware.OpenNative));
+        var settings = new AppSettings { UseMockVisa = true };
+        Assert.True((await host.Send(WorkerProtocol.Init, new WorkerInitRequest { Settings = settings }, WorkerJsonContext.Default.WorkerInitRequest)).Ok);
+        settings.UseMockVisa = false;
+        var refused = await host.Send(WorkerProtocol.ApplySettings, settings, WorkerJsonContext.Default.AppSettings);
+        Assert.True(refused.Ok, refused.Error);
+        var result = WorkerProtocol.ReadPayload(refused, WorkerJsonContext.Default.WorkerSettingsApplyResult)!;
+        Assert.False(result.Applied); Assert.True(result.EffectiveUseMockVisa);
+        Assert.Contains(nameof(HostileProviderException), result.Reason);
+        Assert.True((await host.Send(WorkerProtocol.Ping)).Ok);
+        var retried = WorkerProtocol.ReadPayload(await host.Send(WorkerProtocol.ApplySettings, settings, WorkerJsonContext.Default.AppSettings), WorkerJsonContext.Default.WorkerSettingsApplyResult)!;
+        Assert.True(retried.Applied, retried.Reason); Assert.False(retried.EffectiveUseMockVisa);
+    }
+
+    [Fact]
+    public async Task Actual_run_terminal_precedes_accepted_abort_callback_drain()
+    {
+        using var dispatchEntered = new ManualResetEventSlim();
+        using var dispatchRelease = new ManualResetEventSlim();
+        using var abortEntered = new ManualResetEventSlim();
+        using var abortRelease = new ManualResetEventSlim();
+        CancellationTokenRegistration callback = default;
+        await using var host = await RpcHarness.Create(_ => NoHardware, control =>
+        {
+            callback = control.Token.Register(() =>
+            {
+                abortEntered.Set();
+                if (!abortRelease.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Abort fixture was not released.");
+            });
+            dispatchEntered.Set();
+            if (!dispatchRelease.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Dispatch fixture was not released.");
+        }, acknowledgeProgress: true);
+        var settings = new AppSettings { UseMockVisa = true };
+        Assert.True((await host.Send(WorkerProtocol.Init, new WorkerInitRequest { Settings = settings }, WorkerJsonContext.Default.WorkerInitRequest)).Ok);
+        Assert.True((await host.SendEnvelope(new() { Method = WorkerProtocol.LoadSample })).Ok);
+        var run = host.SendEnvelope(new() { Method = WorkerProtocol.Run, RunAttempt = "1", Payload = WorkerProtocol.SerializePayload(new WorkerRunRequest(), WorkerJsonContext.Default.WorkerRunRequest) });
+        Assert.True(dispatchEntered.Wait(TimeSpan.FromSeconds(5)));
+        var abort = host.SendEnvelope(new() { Method = WorkerProtocol.Abort, RunAttempt = "1" });
+        try
+        {
+            Assert.True(abortEntered.Wait(TimeSpan.FromSeconds(5)));
+            dispatchRelease.Set();
+            var terminal = false;
+            using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            while (!terminal)
+            {
+                var state = await host.SendEnvelope(new() { Method = WorkerProtocol.GetRunAttemptState, RunAttempt = "1" }).WaitAsync(budget.Token);
+                terminal = state.Ok && WorkerProtocol.ReadPayload(state, WorkerJsonContext.Default.WorkerBoolResult)?.Ok == true;
+                if (!terminal) await Task.Yield();
+            }
+            Assert.False(run.IsCompleted);
+            Assert.False(abort.IsCompleted);
+            Assert.False((await host.SendEnvelope(new() { Method = WorkerProtocol.EnumerateParameters })).Ok);
+            Assert.False((await host.SendEnvelope(new() { Method = WorkerProtocol.Run, RunAttempt = "2" })).Ok);
+        }
+        finally { dispatchRelease.Set(); abortRelease.Set(); }
+        await abort.WaitAsync(TimeSpan.FromSeconds(5));
+        var response = await run.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(response.Ok, response.Error);
+        Assert.Equal(HardwareTest.Core.Runs.RunResult.Cancelled, WorkerProtocol.ReadPayload(response, WorkerJsonContext.Default.WorkerRunResult)!.Summary!.Result);
+        callback.Dispose();
+    }
+
     [Fact]
     public async Task Controls_and_busy_settings_bind_to_admission_before_context_and_refuse_old_attempts()
     {
@@ -254,14 +331,21 @@ public sealed class WorkerConfigurationTests
         private long _next;
         private RpcHarness(NamedPipeServerStream server, NamedPipeClientStream client, JsonRpc rpc, Task completion)
         { _server = server; _client = client; _rpc = rpc; _completion = completion; }
-        internal static async Task<RpcHarness> Create(Func<AppSettings, WorkerTransportComposition> compose, Action<OpenTapRunControlState>? beforeRun = null)
+        internal static async Task<RpcHarness> Create(Func<AppSettings, WorkerTransportComposition> compose, Action<OpenTapRunControlState>? beforeRun = null, bool acknowledgeProgress = false)
         {
             var name = "helper-config-" + Guid.NewGuid().ToString("N"); var server = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
             var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
             var accepted = server.WaitForConnectionAsync(); await client.ConnectAsync(5000); await accepted;
             var completion = OpenTapWorkerServer.RunAsync(server, server, CancellationToken.None, compose, beforeRun);
-            var rpc = new JsonRpc(new HeaderDelimitedMessageHandler(client, client, WorkerProtocol.CreateFormatter())); rpc.StartListening();
+            var rpc = new JsonRpc(new HeaderDelimitedMessageHandler(client, client, WorkerProtocol.CreateFormatter()));
+            if (acknowledgeProgress) rpc.AddLocalRpcTarget(new PositiveProgressAck());
+            rpc.StartListening();
             return new(server, client, rpc, completion);
+        }
+        private sealed class PositiveProgressAck
+        {
+            [JsonRpcMethod("progress")]
+            public WorkerEnvelope Progress(WorkerEnvelope request) => new() { Id = request.Id, Method = WorkerProtocol.Progress, Ok = true };
         }
         internal Task<WorkerEnvelope> Send(string method) => SendEnvelope(new() { Method = method });
         internal Task<WorkerEnvelope> Send<T>(string method, T value, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> type)

@@ -49,6 +49,14 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
     private bool _startupStopRequested;
     private string? _runAttempt;
     private long _escalationGeneration = -1;
+    // One generation can own retirement; local references keep an old observation
+    // isolated even if an out-of-band safety callback outlives its child.
+    private SafetyObservation? _safetyObservation;
+    private sealed class SafetyObservation(long generation)
+    {
+        internal readonly long Generation = generation;
+        internal SafetyAttemptStatus Status;
+    }
     private int _disposed;
     private readonly SemaphoreSlim _startupGate = new(1, 1);
     private readonly SemaphoreSlim _runControlGate = new(1, 1);
@@ -274,7 +282,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             if (_runGate != 0) _startupStopRequested = true;
         }
         // Capture authority before invoking an externally supplied callback.
-        if (safetyStop) TrySafeIdle("ISafetyController.SafeIdle failed during safety abort.");
+        if (safetyStop) TrySafeIdle(generation, "ISafetyController.SafeIdle failed during safety abort.");
         if (startup is not null)
         {
             try { startup.Cancel(); } catch (ObjectDisposedException) { }
@@ -472,13 +480,15 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             {
                 if (_runGate != 0) throw new InvalidOperationException("A run is already in progress.");
                 _runGate = 1;
+                _runGeneration = 0;
                 admitted = true;
                 _runStartup = startup;
                 _startupStopRequested = false;
                 _runVersion = checked(_runVersion + 1);
                 _runAttempt = _runVersion.ToString(System.Globalization.CultureInfo.InvariantCulture);
             }
-            _runGeneration = await EnsureStartedUnderGateAsync(startup.Token, forRun: true).ConfigureAwait(false);
+            var generation = await EnsureStartedUnderGateAsync(startup.Token, forRun: true).ConfigureAwait(false);
+            lock (_killLock) _runGeneration = generation;
         }
         catch (OperationCanceledException) when (startup.IsCancellationRequested && admitted)
         {
@@ -766,6 +776,8 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             return _currentGeneration;
         stop.ThrowIfCancellationRequested();
         _ = OpenTapWorkerProcess.ResolveExecutablePath(_process.ExecutablePath);
+        await _process.StartPreparedAsync(prepared, stop, () =>
+        {
         lock (_interactionSync)
         {
             _currentGeneration = 0;
@@ -773,7 +785,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             _pendingInteraction = null; IsAwaitingOperator = false; OperatorPromptMessage = null;
             _interactionVersion++;
         }
-        await _process.StartPreparedAsync(prepared, stop).ConfigureAwait(false);
+        }).ConfigureAwait(false);
         lock (_interactionSync)
         {
             _workerConfigurationIdentity = prepared.Identity;
@@ -941,19 +953,19 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
 
     private void KillWorkerAfterTimeout(long generation)
     {
-        TrySafeIdle("ISafetyController.SafeIdle failed before worker kill.");
+        TrySafeIdle(generation, "ISafetyController.SafeIdle failed before worker kill.");
 
         var stderr = _process.StderrTail;
         if (!_process.StopGeneration(generation)) return;
         var exit = _process.ExitCode;
         ApplyDeadSnapshot();
-        WriteWorkerDossier(exit, stderr, new TimeoutException("OpenTAP worker kill timeout."));
+        WriteWorkerDossier(generation, exit, stderr, new TimeoutException("OpenTAP worker kill timeout."));
     }
 
     private async Task HandleWorkerDeathAsync(Exception ex, string runId)
     {
         await RetireLostConnectionAsync(_runGeneration).ConfigureAwait(false);
-        WriteWorkerDossier(_process.ExitCode, _process.StderrTail, ex, runId);
+        WriteWorkerDossier(_runGeneration, _process.ExitCode, _process.StderrTail, ex, runId);
         ApplyDeadSnapshot(); // Run dispatch has released the startup gate before notifications.
     }
 
@@ -972,7 +984,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             }
             try
             {
-                TrySafeIdle("ISafetyController.SafeIdle failed before disconnected Worker retirement.");
+                TrySafeIdle(generation, "ISafetyController.SafeIdle failed before disconnected Worker retirement.");
                 _process.StopGeneration(generation);
             }
             finally { Volatile.Write(ref _killCallbackThreadId, 0); }
@@ -982,14 +994,26 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         // caller publishes state after gate release; retirement must not notify.
     }
 
-    private void TrySafeIdle(string failureMessage)
+    private void TrySafeIdle(long generation, string failureMessage)
     {
+        if (_safety is NoOpSafetyController) return;
+        SafetyObservation? observation = null;
+        lock (_killLock)
+        {
+            if (generation > 0 && generation == _process.Generation)
+            {
+                if (_safetyObservation?.Generation != generation) _safetyObservation = new(generation);
+                observation = _safetyObservation;
+                if (observation.Status != SafetyAttemptStatus.Failed) observation.Status = SafetyAttemptStatus.Unverified;
+            }
+        }
         try
         {
             _safety.SafeIdle();
         }
         catch (Exception ex)
         {
+            lock (_killLock) if (observation is not null) observation.Status = SafetyAttemptStatus.Failed;
             try { _logger.Warning(ex, "{FailureMessage}", failureMessage); } catch { /* Diagnostics cannot bypass process retirement. */ }
         }
     }
@@ -1021,7 +1045,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         Raise(nameof(PendingInteraction));
     }
 
-    private void WriteWorkerDossier(int? exitCode, string stderr, Exception? exception, string? runId = null)
+    private void WriteWorkerDossier(long generation, int? exitCode, string stderr, Exception? exception, string? runId = null)
     {
         if (_crashWriter is null || !_settings.CrashEnabled)
         {
@@ -1030,15 +1054,18 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
 
         try
         {
+            SafetyAttemptStatus attempt;
+            lock (_killLock) attempt = _safetyObservation?.Generation == generation ? _safetyObservation.Status : SafetyAttemptStatus.NotAttempted;
             var report = CrashDossierWriter.BuildReport(
                 exception,
                 isFatal: false,
                 source: "opentap-worker",
-                SafeStopOutcome.Confirmed,
+                attempt == SafetyAttemptStatus.NotAttempted ? SafeStopOutcome.NotAttempted : SafeStopOutcome.Failed,
                 _buildInfo,
                 activeRunId: runId,
                 activePlanId: LoadedPlanPath,
                 redact: _settings.RedactIdentifiersInDiagnostics);
+            report.SafetyAttempt = attempt;
             report.WorkerExitCode = exitCode;
             report.WorkerStdErrTail = string.IsNullOrWhiteSpace(stderr) ? null : stderr;
             _ = _crashWriter.TryWrite(new CrashCaptureContext

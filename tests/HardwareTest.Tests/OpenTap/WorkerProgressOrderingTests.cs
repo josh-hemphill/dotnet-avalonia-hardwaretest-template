@@ -125,18 +125,18 @@ public sealed class WorkerProgressOrderingTests
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(60));
             var ping = await process.Request(WorkerProtocol.Ping, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
             Assert.True(ping.Ok, ping.Error);
-            // A read-only snapshot remains available while the terminal run still
-            // owns its first remote progress acknowledgement.
+            // Executable getters are fenced for the whole admitted attempt.
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            Assert.False((await process.Request(WorkerProtocol.TryGetStepConditionSummary,
+                new WorkerPathRequest { Path = "1" }, WorkerJsonContext.Default.WorkerPathRequest, deadline.Token)).Ok);
+
             WorkerSnapshot snapshot;
             do
             {
-                var control = await process.Request(WorkerProtocol.TryGetStepConditionSummary, new WorkerPathRequest { Path = "1" }, WorkerJsonContext.Default.WorkerPathRequest, deadline.Token);
-                Assert.True(control.Ok, control.Error);
-                snapshot = WorkerProtocol.ReadPayload(control, WorkerJsonContext.Default.WorkerBoolResult)!.Snapshot!;
-                Assert.NotNull(snapshot);
-            }
-            while (snapshot.IsExecuting);
+                var snapshotReply = await process.Request(WorkerProtocol.GetSnapshot, deadline.Token);
+                Assert.True(snapshotReply.Ok, snapshotReply.Error);
+                snapshot = WorkerProtocol.ReadPayload(snapshotReply, WorkerJsonContext.Default.WorkerSnapshot)!;
+            } while (snapshot.IsExecuting);
 
             WorkerEnvelope state;
             do
@@ -282,7 +282,8 @@ public sealed class WorkerProgressOrderingTests
         var error = await Record.ExceptionAsync(() => client.RunAsync(progress).WaitAsync(TimeSpan.FromSeconds(60)));
 
         Assert.True(rejected);
-        _ = Assert.IsType<InvalidOperationException>(error);
+        var delivery = Assert.IsType<OpenTapWorkerRunException>(error);
+        Assert.NotNull(delivery.Summary);
         Assert.Contains("client prompt delivery rejected", error.Message, StringComparison.Ordinal);
         Assert.False(client.IsExecuting);
         Assert.False(client.IsAwaitingOperator);

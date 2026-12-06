@@ -22,6 +22,65 @@
         {
             if (Version != ConfiguredVersion.Replace("[", "").Replace("]", "")) throw new InvalidDataException("Approved bundle version must equal the configured SDK package version.");
             if (new FileInfo(Archive).Length > 64000000) throw new InvalidDataException("Instrument archive exceeds the bounded candidate size.");
+            // Validate the raw ZIP namespace too: ZipArchive can accept central/local
+            // spelling disagreements. This candidate has six small ASCII ordinary files.
+            using (var input = File.OpenRead(Archive))
+            using (var binary = new BinaryReader(input, System.Text.Encoding.UTF8, true))
+            {
+                var tailLength = (int)Math.Min(input.Length, 65557);
+                input.Position = input.Length - tailLength;
+                var tail = binary.ReadBytes(tailLength);
+                int end = -1;
+                for (int offset = tail.Length - 22; offset >= 0; offset--)
+                    if (BitConverter.ToUInt32(tail, offset) == 0x06054b50 && offset + 22 + BitConverter.ToUInt16(tail, offset + 20) == tail.Length) { end = offset; break; }
+                if (end < 0 || BitConverter.ToUInt16(tail, end + 4) != 0 || BitConverter.ToUInt16(tail, end + 6) != 0)
+                    throw new InvalidDataException("Missing canonical single-disk ZIP end record.");
+                var count = BitConverter.ToUInt16(tail, end + 10);
+                var centralSize = BitConverter.ToUInt32(tail, end + 12);
+                var centralOffset = BitConverter.ToUInt32(tail, end + 16);
+                if (count != 6 || BitConverter.ToUInt16(tail, end + 8) != count || (long)centralOffset + centralSize != input.Length - tailLength + end)
+                    throw new InvalidDataException("Invalid candidate ZIP directory bounds.");
+                var localOffsets = new System.Collections.Generic.HashSet<uint>();
+                var intervals = new System.Collections.Generic.List<System.Tuple<long, long>>();
+                input.Position = centralOffset;
+                for (int index = 0; index < count; index++)
+                {
+                    var header = binary.ReadBytes(46);
+                    if (header.Length != 46 || BitConverter.ToUInt32(header, 0) != 0x02014b50) throw new InvalidDataException("Invalid central ZIP header.");
+                    var flags = BitConverter.ToUInt16(header, 8);
+                    var method = BitConverter.ToUInt16(header, 10);
+                    var compressed = BitConverter.ToUInt32(header, 20);
+                    var nameLength = BitConverter.ToUInt16(header, 28);
+                    var extraLength = BitConverter.ToUInt16(header, 30);
+                    var commentLength = BitConverter.ToUInt16(header, 32);
+                    var attributes = BitConverter.ToUInt32(header, 38);
+                    var localOffset = BitConverter.ToUInt32(header, 42);
+                    var kind = (attributes >> 16) & 0xf000;
+                    if (flags != 0 || (method != 0 && method != 8) || (kind != 0 && kind != 0x8000) || (attributes & 0x10) != 0 || BitConverter.ToUInt16(header, 34) != 0 || !localOffsets.Add(localOffset))
+                        throw new InvalidDataException("Candidate ZIP requires distinct ordinary files.");
+                    var centralName = binary.ReadBytes(nameLength);
+                    if (centralName.Length != nameLength || centralName.Any(value => value < 32 || value >= 127 || value == 92) || nameLength == 0)
+                        throw new InvalidDataException("Candidate ZIP has a noncanonical raw filename.");
+                    input.Position += extraLength + commentLength;
+                    var next = input.Position;
+                    if (next > (long)centralOffset + centralSize || (long)localOffset + 30 > centralOffset) throw new InvalidDataException("ZIP entry bounds differ.");
+                    input.Position = localOffset;
+                    var local = binary.ReadBytes(30);
+                    if (local.Length != 30 || BitConverter.ToUInt32(local, 0) != 0x04034b50 || BitConverter.ToUInt16(local, 6) != flags || BitConverter.ToUInt16(local, 8) != method || BitConverter.ToUInt16(local, 26) != nameLength)
+                        throw new InvalidDataException("ZIP local and central headers disagree.");
+                    var localName = binary.ReadBytes(nameLength);
+                    if (!localName.SequenceEqual(centralName) || input.Position + BitConverter.ToUInt16(local, 28) + compressed > centralOffset)
+                        throw new InvalidDataException("ZIP local and central names or payload bounds disagree.");
+                    if ((flags & 8) == 0 && (BitConverter.ToUInt32(local, 14) != BitConverter.ToUInt32(header, 16) || BitConverter.ToUInt32(local, 18) != compressed || BitConverter.ToUInt32(local, 22) != BitConverter.ToUInt32(header, 24)))
+                        throw new InvalidDataException("ZIP local and central sizes or CRC disagree.");
+                    intervals.Add(System.Tuple.Create((long)localOffset, input.Position + BitConverter.ToUInt16(local, 28) + compressed));
+                    input.Position = next;
+                }
+                var ordered = intervals.OrderBy(pair => pair.Item1).ToArray();
+                for (int index = 1; index < ordered.Length; index++)
+                    if (ordered[index].Item1 < ordered[index - 1].Item2) throw new InvalidDataException("ZIP local records overlap.");
+                if (input.Position != (long)centralOffset + centralSize) throw new InvalidDataException("ZIP directory has unaccounted data.");
+            }
             using (var zip = ZipFile.OpenRead(Archive))
             {
                 if (zip.Entries.Count > 128 || zip.Entries.Select(e => e.FullName).Distinct(StringComparer.OrdinalIgnoreCase).Count() != zip.Entries.Count)

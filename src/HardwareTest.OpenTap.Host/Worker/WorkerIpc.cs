@@ -14,6 +14,7 @@ public static class WorkerProtocol
     public const string Init = "init";
     public const string ApplySettings = "applySettings";
     public const string Ping = "ping";
+    public const string GetSnapshot = "getSnapshot";
     public const string Shutdown = "shutdown";
     public const string LoadPlan = "loadPlan";
     public const string LoadSample = "loadSample";

@@ -19,7 +19,7 @@ test("explicit MSBuild aliases and combined properties keep their approved input
         const command = ["dotnet", "msbuild", argument];
         assert.deepEqual(
             await selectInstrumentArguments(command, "/unused-manifest.json"),
-            command,
+            [...command, "-p:InstrumentComponentsSourceRoot="],
         );
     }
     const separated = [
@@ -30,7 +30,7 @@ test("explicit MSBuild aliases and combined properties keep their approved input
     ];
     assert.deepEqual(
         await selectInstrumentArguments(separated, "/unused-manifest.json"),
-        separated,
+        [...separated, "-p:InstrumentComponentsSourceRoot="],
     );
 });
 
@@ -86,4 +86,15 @@ test("already-built tests and ordinary executables never receive build flags", a
             command,
         );
     }
+});
+
+test("candidate builds refuse explicit implementation source replacement", async () => {
+    await assert.rejects(
+        selectInstrumentArguments([
+            "dotnet",
+            "build",
+            "-p:InstrumentComponentsSourceRoot=/source",
+        ], "/unused-manifest.json"),
+        /package-only/,
+    );
 });

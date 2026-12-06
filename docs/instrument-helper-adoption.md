@@ -84,3 +84,13 @@ Council review threshold. Local source tests and simulated transfers support
 software correctness; they do not establish calibration, physical safe state,
 hardware compatibility or transition timing. Keep physical execution disabled
 until station commissioning and a separately recorded bench validation are ready.
+
+### Completion, cancellation, and diagnostics
+
+A terminal progress frame follows execution-resource and plan-restoration cleanup. The admitted attempt remains reserved while its progress acknowledgements and accepted controls drain. Use the completed summary as the outcome; an `OpenTapProgressDeliveryException` retains that summary when a direct terminal observer fails, and `OpenTapWorkerRunException` retains the Worker outcome when delivery also failed. A callback failure cannot turn a completed run into an invented cancellation. Cleanup failure prevents an earlier `Passed` terminal frame.
+
+Parameter enumeration, parameter reads, and step-condition lookups can execute plugin getters. They refuse while an attempt owns the plan, including pre-dispatch and acknowledgement drain. The private Worker `GetSnapshot` operation reads the already materialized tree, slots, and operator state; use it or the progress stream for monitoring. It never invokes a step lookup or driver query. Exact private attempt state remains available independently of a blocked progress observer.
+
+Crash dossiers retain the schema-v1 `safeStopOutcome` vocabulary so previous readers can still list new records. The optional `safetyAttempt` field distinguishes `NotAttempted`, `Unverified`, and `Failed`. A void adapter call and process exit cannot confirm physical state. An unverified adapter attempt therefore has legacy outcome `Failed` (safe-state confirmation was not established) and precise detail `Unverified`. These software diagnostics are not hardware validation evidence.
+
+Candidate qualification requires the original staged package graph. Build helpers explicitly clear the developer `InstrumentComponentsSourceRoot` override, including explicitly supplied restore configurations. Operator-selected custom source deployments retain their separate provenance. Windows and Linux provisioning exercise malformed ZIP headers with matching transfer digests so both structure validators must reject them; a transfer checksum alone does not establish a valid instrument package.

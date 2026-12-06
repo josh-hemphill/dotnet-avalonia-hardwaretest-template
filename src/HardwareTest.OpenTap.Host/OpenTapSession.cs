@@ -41,7 +41,14 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
     /// 0 = idle, 1 = a run holds the single-flight gate.
     private int _runGate;
     private bool _editingPlan;
-    private CancellationTokenSource? _admittedRunStop;
+    private RunStopState? _admittedRunStop;
+    private sealed class RunStopState(CancellationTokenSource source)
+    {
+        internal readonly CancellationTokenSource Source = source;
+        internal int Controls;
+        internal bool Terminal;
+        internal readonly TaskCompletionSource Drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
     private Exception? _bindingRestoreFailure;
     private OpenTapRunContext? _activeContext;
     private bool _pausedBeforeRun;
@@ -401,46 +408,69 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         }
 
         CancellationTokenSource acceptedStop;
-        lock (_sync)
-        {
-            if (_runGate != 0 || _editingPlan) { benchLease?.Dispose(); throw new InvalidOperationException("A run or plan edit is already in progress."); }
-            if (_bindingRestoreFailure is { } restoreFailure)
-            { benchLease?.Dispose(); throw new InvalidOperationException("Reload the plan after unresolved run binding restoration.", restoreFailure); }
-            acceptedStop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            _admittedRunStop = acceptedStop;
-            Volatile.Write(ref _runGate, 1);
-        }
-
-        using var relay = workerControl is null ? default(CancellationTokenRegistration) : acceptedStop.Token.Register(() =>
-        {
-            if (!workerControl.IsCancellationRequested) workerControl.Abort();
-        });
+        RunStopState stopState;
         try
         {
-            Raise(nameof(IsExecuting));
-            if (selectionPath is not null)
-                return await RunSelectionUnderGateAsync(selectionPath, progress, acceptedStop.Token, runId, includeCleanup, workerControl).ConfigureAwait(false);
-            return await RunAsyncCoreUnderGate(
-                    progress,
-                    acceptedStop.Token,
-                    resetStepIds,
-                    sampleScopePaths,
-                    runId, workerControl)
-                .ConfigureAwait(false);
+            lock (_sync)
+            {
+                if (_runGate != 0 || _editingPlan) throw new InvalidOperationException("A run or plan edit is already in progress.");
+                if (_bindingRestoreFailure is { } restoreFailure)
+                    throw new InvalidOperationException("Reload the plan after unresolved run binding restoration.", restoreFailure);
+                acceptedStop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                stopState = new(acceptedStop);
+                _admittedRunStop = stopState;
+                Volatile.Write(ref _runGate, 1);
+            }
         }
-        catch (PlanBindingRestoreException error)
-        { lock (_sync) _bindingRestoreFailure = error; throw; }
-        finally
+        catch { benchLease?.Dispose(); throw; }
+
+        var failures = new List<Exception>();
+        OpenTapRunSummary? summary = null;
+        CancellationTokenRegistration relay = default;
+        try
         {
-            OpenTapRunContext? abandoned;
-            lock (_sync) { abandoned = _activeContext; _activeContext = null; _admittedRunStop = null; }
-            try { abandoned?.Dispose(); }
+            try
+            {
+                if (workerControl is not null) relay = acceptedStop.Token.Register(() =>
+                { if (!workerControl.IsCancellationRequested) workerControl.Abort(); });
+                Raise(nameof(IsExecuting));
+                if (selectionPath is not null)
+                    summary = await RunSelectionUnderGateAsync(selectionPath, progress, acceptedStop.Token, runId, includeCleanup, workerControl).ConfigureAwait(false);
+                else
+                    summary = await RunAsyncCoreUnderGate(progress, acceptedStop.Token, resetStepIds,
+                        sampleScopePaths, runId, workerControl).ConfigureAwait(false);
+            }
+            catch (Exception error)
+            {
+                failures.Add(error);
+                if (error is PlanBindingRestoreException) lock (_sync) _bindingRestoreFailure = error;
+            }
             finally
             {
-                acceptedStop.Dispose();
-                _ = Interlocked.Exchange(ref _runGate, 0);
-                try { Raise(nameof(IsExecuting)); } finally { benchLease?.Dispose(); }
+                OpenTapRunContext? abandoned;
+                lock (_sync)
+                {
+                    abandoned = _activeContext; _activeContext = null;
+                    if (ReferenceEquals(_admittedRunStop, stopState)) _admittedRunStop = null;
+                    stopState.Terminal = true;
+                    if (stopState.Controls == 0) stopState.Drained.TrySetResult();
+                }
+                try { abandoned?.Dispose(); } catch (Exception error) { failures.Add(error); }
+                await stopState.Drained.Task.ConfigureAwait(false);
+                try { relay.Dispose(); } catch (Exception error) { failures.Add(error); }
+                try { acceptedStop.Dispose(); } catch (Exception error) { failures.Add(error); }
+                try { benchLease?.Dispose(); } catch (Exception error) { failures.Add(error); }
             }
+            if (failures.Count == 1) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failures[0]).Throw();
+            if (failures.Count > 1) throw new AggregateException("Run execution and cleanup failed.", failures);
+            if (summary is null) throw new InvalidOperationException("Run completed without an outcome.");
+            TerminalProgress.Publish(progress, summary);
+            return summary;
+        }
+        finally
+        {
+            _ = Interlocked.Exchange(ref _runGate, 0);
+            Raise(nameof(IsExecuting));
         }
     }
 
@@ -545,7 +575,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
                     };
                 }
             }
-            completedSummary = await context.ExecuteAsync(
+            completedSummary = await context.ExecuteOwnedAsync(
                     plan,
                     LoadedPlanName,
                     _dutIdentity,
@@ -559,7 +589,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
                     preservedEvents,
                     sampleScopePaths,
                     spectrum,
-                    overlay.AuthoredSlots, overlay.Owner)
+                    overlay.AuthoredSlots, overlay.Owner, publishTerminal: false)
                 .ConfigureAwait(false);
             _lastSamples = [.. completedSummary.Samples];
             _lastEvents = [.. completedSummary.Events];
@@ -635,16 +665,28 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
 
     public void Abort(bool safetyStop = false)
     {
+        RunStopState? stop;
+        OpenTapRunContext? context;
         lock (_sync)
         {
             _referenceAcceptancePrepared = false;
             _referenceAcquisition = false;
             _pausedBeforeRun = false;
-            _admittedRunStop?.Cancel();
-            _activeContext?.Abort();
+            stop = _admittedRunStop;
+            context = _activeContext;
+            if (stop is not null) stop.Controls++;
         }
-
         RaiseOperatorState();
+        try
+        {
+            try { stop?.Source.Cancel(); }
+            finally { context?.Abort(); }
+        }
+        finally
+        {
+            lock (_sync)
+                if (stop is not null && --stop.Controls == 0 && stop.Terminal) stop.Drained.TrySetResult();
+        }
         _logger.Warning("OpenTAP abort requested (safety={Safety})", safetyStop);
     }
 
@@ -728,6 +770,17 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
 
     public IReadOnlyList<OpenTapDiscoveredAddress> ListDiscoveredDeviceAddresses()
         => _catalog.ListDiscoveredDeviceAddresses();
+
+    // Executable property getters reserve the plan in both directions, through
+    // actual callback completion. No callback runs while the admission lock is held.
+    private IDisposable? TryEnterPlanRead()
+    {
+        lock (_sync)
+        {
+            if (_runGate != 0 || _editingPlan) return null;
+            return EnterPlanEdit_NoLock();
+        }
+    }
 
     private IDisposable EnterPlanEdit_NoLock()
     {

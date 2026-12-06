@@ -247,7 +247,7 @@ public sealed class OpenTapWorkerKillTests
         var process = (OpenTapWorkerProcess)typeof(OpenTapWorkerClient).GetField("_process", flags)!.GetValue(client)!;
         var generation = process.Generation;
         var pid = ((System.Diagnostics.Process)typeof(OpenTapWorkerProcess).GetField("_process", flags)!.GetValue(process)!).Id;
-        var run = client.RunAsync(new SynchronousHeldProgress(entered, release), runId: "same-public-label");
+        var run = client.RunAsync(new SynchronousHeldProgress(entered, release, waitForPrompt: early), runId: "same-public-label");
         try
         {
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
@@ -255,16 +255,11 @@ public sealed class OpenTapWorkerKillTests
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
             if (early)
             {
-                WorkerSnapshot? snapshot;
-                do
-                {
-                    var reply = await process.RequestGeneration(generation, WorkerProtocol.TryGetStepConditionSummary,
-                        new WorkerPathRequest { Path = "1" }, WorkerJsonContext.Default.WorkerPathRequest, deadline.Token);
-                    Assert.True(reply.Ok, reply.Error);
-                    snapshot = WorkerProtocol.ReadPayload(reply, WorkerJsonContext.Default.WorkerBoolResult)!.Snapshot;
-                } while (snapshot?.IsAwaitingOperator != true);
+                var snapshot = await process.RequestGeneration(generation, WorkerProtocol.GetSnapshot, deadline.Token);
+                Assert.True(snapshot.Ok, snapshot.Error);
+                Assert.True(WorkerProtocol.ReadPayload(snapshot, WorkerJsonContext.Default.WorkerSnapshot)!.IsAwaitingOperator);
             }
-            else
+            if (!early)
             {
                 while (true)
                 {
@@ -293,11 +288,11 @@ public sealed class OpenTapWorkerKillTests
         Assert.Equal(generation, process.Generation);
     }
 
-    private sealed class SynchronousHeldProgress(TaskCompletionSource entered, ManualResetEventSlim release) : IProgress<OpenTapProgress>
+    private sealed class SynchronousHeldProgress(TaskCompletionSource entered, ManualResetEventSlim release, bool waitForPrompt = false) : IProgress<OpenTapProgress>
     {
         public void Report(OpenTapProgress progress)
         {
-            if (entered.TrySetResult() && !release.Wait(TimeSpan.FromSeconds(30))) throw new TimeoutException("Test acknowledgement was not released.");
+            if ((!waitForPrompt || progress.AwaitingOperator) && entered.TrySetResult() && !release.Wait(TimeSpan.FromSeconds(30))) throw new TimeoutException("Test acknowledgement was not released.");
         }
     }
 

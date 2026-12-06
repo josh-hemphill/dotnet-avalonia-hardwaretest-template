@@ -62,6 +62,8 @@ public static class OpenTapWorkerServer
         Func<AppSettings, WorkerTransportComposition>? fixtureComposition)
     {
         var method = envelope.Method;
+        try
+        {
         switch (method)
         {
             case WorkerProtocol.Init:
@@ -97,6 +99,10 @@ public static class OpenTapWorkerServer
                     return;
                 }
 
+            case WorkerProtocol.GetSnapshot:
+                writeOk(envelope.Id, method, WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
+                return;
+
             case WorkerProtocol.Ping:
                 writeOk(envelope.Id, method, null);
                 return;
@@ -126,7 +132,7 @@ public static class OpenTapWorkerServer
                     // Commit truth survives an optional snapshot failure.
                     writeOk(envelope.Id, method, WorkerProtocol.SerializePayload(outcome, WorkerJsonContext.Default.WorkerSettingsApplyResult));
                     try { outcome.Snapshot = requireSnapshot(); outcome.Snapshot.EffectiveUseMockVisa = controller.EffectiveUseMockVisa; }
-                    catch (Exception error) { outcome.Reason = (reason is null ? string.Empty : reason + " ") + "Snapshot unavailable: " + error.Message; }
+                    catch (Exception error) { outcome.Reason = (reason is null ? string.Empty : reason + " ") + "Snapshot unavailable: " + ErrorText(error); }
                     writeOk(envelope.Id, method, WorkerProtocol.SerializePayload(outcome, WorkerJsonContext.Default.WorkerSettingsApplyResult));
                     return;
                 }
@@ -242,6 +248,8 @@ public static class OpenTapWorkerServer
                     var summary = await requireSession()
                         .RunWorkerAsync(progress, admittedRunControl!, req.RunId)
                         .ConfigureAwait(false);
+                    writeOk(envelope.Id, method, WorkerProtocol.SerializePayload(
+                        new WorkerRunResult { Summary = summary }, WorkerJsonContext.Default.WorkerRunResult));
                     writeOk(
                         envelope.Id,
                         method,
@@ -261,6 +269,8 @@ public static class OpenTapWorkerServer
                     var summary = await requireSession()
                         .RunWorkerAsync(progress, admittedRunControl!, req.RunId, req.StepPath, req.IncludeCleanup)
                         .ConfigureAwait(false);
+                    writeOk(envelope.Id, method, WorkerProtocol.SerializePayload(
+                        new WorkerRunResult { Summary = summary }, WorkerJsonContext.Default.WorkerRunResult));
                     writeOk(
                         envelope.Id,
                         method,
@@ -445,7 +455,21 @@ public static class OpenTapWorkerServer
             default:
                 writeError(envelope.Id, method, $"Unknown worker method '{method}'.");
                 return;
+        }        }
+        catch (OpenTapProgressDeliveryException error)
+        {
+            writeOk(envelope.Id, method, WorkerProtocol.SerializePayload(
+                new WorkerRunResult { Summary = error.Summary },
+                WorkerJsonContext.Default.WorkerRunResult));
+            throw;
         }
+
+    }
+
+    private static string ErrorText(Exception error)
+    {
+        try { return error.ToString(); }
+        catch { return "Unformattable error: " + error.GetType().FullName; }
     }
 
     private sealed class RpcTarget(JsonRpc rpc, Func<AppSettings, WorkerTransportComposition>? fixtureComposition, Action<OpenTapRunControlState>? beforeRunDispatch)
@@ -518,8 +542,7 @@ public static class OpenTapWorkerServer
         }
 
         private static bool Passive(string method) => method is WorkerProtocol.Ping
-            or WorkerProtocol.GetRunAttemptState or WorkerProtocol.TryGetStepConditionSummary
-            or WorkerProtocol.EnumerateParameters or WorkerProtocol.TryGetParameter;
+            or WorkerProtocol.GetRunAttemptState or WorkerProtocol.GetSnapshot;
 
         [JsonRpcMethod("invoke")]
         public async Task<WorkerEnvelope> InvokeAsync(WorkerEnvelope envelope)
@@ -613,6 +636,8 @@ public static class OpenTapWorkerServer
                 {
                     try
                     {
+                        return await Task.Run(() =>
+                        {
                         if (idleAbort) RequireSession().Abort();
                         else if (envelope.Method == WorkerProtocol.Abort) controlTarget!.Cancellation.Cancel();
                         else if (envelope.Method == WorkerProtocol.Pause) controlTarget!.Control.Pause();
@@ -628,6 +653,7 @@ public static class OpenTapWorkerServer
                             Ok = true,
                             Payload = WorkerProtocol.SerializePayload(RequireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot)
                         };
+                        }).ConfigureAwait(false);
                     }
                     finally
                     {
@@ -637,7 +663,19 @@ public static class OpenTapWorkerServer
 
                 void WriteOk(long id, string method, System.Text.Json.JsonElement? payload) => response = new WorkerEnvelope { Id = id, Method = method, Ok = true, Payload = payload };
                 void WriteError(long id, string method, string error) => response = new WorkerEnvelope { Id = id, Method = method, Ok = false, Error = error };
-                void WriteEvent(long id, string method, OpenTapProgress progress) => (progressPump ?? throw new InvalidOperationException("Progress requires a run request.")).Enqueue(id, method, progress);
+                void WriteEvent(long id, string method, OpenTapProgress progress)
+                {
+                    if (progress.IsCompleted)
+                    {
+                        lock (_runAdmission)
+                        {
+                            if (ownedRun is null || !ReferenceEquals(_admittedRun, ownedRun)) throw new InvalidOperationException("Terminal progress has no owning attempt.");
+                            ownedRun.Terminal = true;
+                            if (ownedRun.Controls == 0) ownedRun.ControlsDrained.TrySetResult();
+                        }
+                    }
+                    (progressPump ?? throw new InvalidOperationException("Progress requires a run request.")).Enqueue(id, method, progress);
+                }
                 Task Dispatch() => DispatchAsync(envelope, session => _session = session, () => _visa, visa => _visa = visa,
                     () => _settings, settings => _settings = settings, _log, WriteOk, WriteError, WriteEvent,
                     RequireSession, RequireSnapshot, admittedControl, fixtureComposition);
@@ -727,19 +765,32 @@ public static class OpenTapWorkerServer
                             {
                                 Applied = false,
                                 EffectiveUseMockVisa = _visa?.EffectiveUseMockVisa ?? _settings.UseMockVisa,
-                                Reason = error.Message
+                                Reason = ErrorText(error)
                             }, WorkerJsonContext.Default.WorkerSettingsApplyResult)
                         }
-                        : new WorkerEnvelope { Id = envelope.Id, Method = envelope.Method, Ok = false, Error = error.ToString(), Payload = response?.Payload };
+                        : new WorkerEnvelope { Id = envelope.Id, Method = envelope.Method, Ok = false, Error = ErrorText(error), Payload = response?.Payload };
                 }
             }
             finally
             {
+                try
+                {
+                Exception? disposalFailure = null;
+                try { admittedControl?.Dispose(); } catch (Exception error) { disposalFailure = error; }
+                try { runCancellation?.Dispose(); } catch (Exception error) { disposalFailure = disposalFailure is null ? error : new AggregateException(disposalFailure, error); }
+                try { progressPump?.Dispose(); } catch (Exception error) { disposalFailure = disposalFailure is null ? error : new AggregateException(disposalFailure, error); }
+                if (disposalFailure is not null)
+                    response = new WorkerEnvelope { Id = envelope.Id, Method = envelope.Method, Ok = false,
+                        Error = (response?.Error is null ? "" : response.Error + "\n") + ErrorText(disposalFailure), Payload = response?.Payload };
+                }
+                finally
+                {
                 lock (_runAdmission)
                 {
                     if (envelope.Method == WorkerProtocol.Init) _initialization = response?.Ok == true ? 2 : 3;
                     if (ownsMutation || idleAbort) _settingsUpdating = false;
                     if (ownedRun is not null && ReferenceEquals(_admittedRun, ownedRun)) _admittedRun = null;
+                }
                 }
             }
             return response ?? Refuse(envelope, "Worker request completed without a response.");

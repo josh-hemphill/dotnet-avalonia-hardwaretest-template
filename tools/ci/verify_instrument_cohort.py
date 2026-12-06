@@ -3,12 +3,70 @@
 import argparse
 import hashlib
 import json
+import stat
+import struct
 from pathlib import Path, PurePosixPath
 import xml.etree.ElementTree as ET
 import zipfile
 from stage_instrument_cohort import DLLS, ROOT_NUGETS, SDK_NUGETS, VENDORS, check_nuget, load, sha
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def validate_tap_structure(archive):
+    """Fixed ZIP32 ordinary-file envelope, with paired raw header identities."""
+    if archive.stat().st_size > 64_000_000:
+        raise ValueError('Candidate TAP exceeds the bounded archive size')
+    with archive.open('rb') as source:
+        source.seek(max(0, archive.stat().st_size - 65557))
+        tail_start = source.tell()
+        tail = source.read(65557)
+        end = next((offset for offset in range(len(tail)-22, -1, -1)
+                    if tail[offset:offset+4] == b'PK\x05\x06' and offset+22+struct.unpack_from('<H',tail,offset+20)[0] == len(tail)), None)
+        if end is None:
+            raise ValueError('Candidate TAP end record is missing')
+        disk, central_disk, disk_count, count, central_size, central_offset = struct.unpack_from('<4H2I',tail,end+4)
+        if disk or central_disk or count != 6 or disk_count != count or central_offset+central_size != tail_start+end:
+            raise ValueError('Candidate TAP directory bounds differ')
+        source.seek(central_offset)
+        intervals = []
+        for _ in range(count):
+            header = source.read(46)
+            if len(header)!=46 or header[:4]!=b'PK\x01\x02':
+                raise ValueError('Candidate TAP central header is invalid')
+            flags, method = struct.unpack_from('<HH',header,8)
+            crc, compressed, expanded = struct.unpack_from('<III',header,16)
+            name_size, extra_size, comment_size, member_disk = struct.unpack_from('<4H',header,28)
+            attributes, offset = struct.unpack_from('<II',header,38)
+            kind = stat.S_IFMT(attributes >> 16)
+            name = source.read(name_size)
+            if flags != 0 or method not in {0,8} or kind not in {0,stat.S_IFREG} or attributes & 0x10 or member_disk or not name or any(x<32 or x>=127 or x==92 for x in name):
+                raise ValueError('Candidate TAP requires canonical ordinary files')
+            next_header = source.tell()+extra_size+comment_size
+            if next_header > central_offset+central_size or offset+30 > central_offset:
+                raise ValueError('Candidate TAP member bounds differ')
+            source.seek(offset)
+            local = source.read(30)
+            if len(local)!=30 or local[:4]!=b'PK\x03\x04':
+                raise ValueError('Candidate TAP local header is invalid')
+            local_flags, local_method = struct.unpack_from('<HH',local,6)
+            local_crc, local_compressed, local_expanded = struct.unpack_from('<III',local,14)
+            local_name_size, local_extra_size = struct.unpack_from('<HH',local,26)
+            if (local_flags,local_method,local_name_size)!=(flags,method,name_size) or source.read(local_name_size)!=name:
+                raise ValueError('Candidate TAP local and central names or methods disagree')
+            if not flags & 8 and (local_crc,local_compressed,local_expanded)!=(crc,compressed,expanded):
+                raise ValueError('Candidate TAP local and central sizes or CRC disagree')
+            end_offset=source.tell()+local_extra_size+compressed
+            if end_offset>central_offset:
+                raise ValueError('Candidate TAP payload exceeds its data directory')
+            intervals.append((offset,end_offset))
+            source.seek(next_header)
+        if source.tell()!=central_offset+central_size:
+            raise ValueError('Candidate TAP directory has unaccounted data')
+        intervals.sort()
+        if any(right[0]<left[1] for left,right in zip(intervals,intervals[1:])):
+            raise ValueError('Candidate TAP local records overlap')
+        return central_offset
 
 
 def contained(root, relative):
@@ -99,11 +157,14 @@ def verify(manifest):
     archive = contained(root, name)
     if sha(archive) != tap['sha256']:
         raise ValueError('Candidate TAP transfer digest differs')
+    validate_tap_structure(archive)
     with zipfile.ZipFile(archive) as packed:
         manifest_name = 'Packages/InstrumentComponents.OpenTap/package.xml'
         if len(packed.infolist()) != 6 or set(packed.namelist()) != set(payload) | {manifest_name}:
             raise ValueError('Candidate TAP member roster differs')
         for member in packed.infolist():
+            if member.orig_filename != member.filename or '\\' in member.orig_filename or stat.S_IFMT(member.external_attr >> 16) not in {0, stat.S_IFREG} or member.is_dir():
+                raise ValueError('Candidate TAP requires canonical ordinary-file entries')
             maximum = 1024 * 1024 if member.filename == manifest_name else len(payload[member.filename])
             if member.file_size > maximum or (member.filename != manifest_name and member.file_size != maximum) or member.flag_bits & 1:
                 raise ValueError('Candidate TAP member size/encryption differs')

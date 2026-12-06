@@ -174,7 +174,7 @@
         "type": "CentralTransitive",
         "requested": "[0.4.0-alpha.3, 0.4.0-alpha.3]",
         "resolved": "0.4.0-alpha.3",
-        "contentHash": "iFHTk5TqS7uk8HDKtOoo5CspBXgf3MpvqK3E1w1h/6vH6PHQv5MOGrhF65Bn35JSHemSdpyoRjQ0C/FlvIqo2Q==",
+        "contentHash": "uYALmlV4Z9g8wgdFKbnci0ZZkM78PTTIpl8WBfc828iYqSi99aJpCo1Pa/dkJYl4uweEKWd9UQbkUX+Z58UWYQ==",
         "dependencies": {
           "InstrumentComponents.Scpi": "[0.4.0-alpha.3]"
         }

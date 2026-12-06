@@ -8,6 +8,7 @@ import { makeTempDir, readTextFile } from "./fs.ts";
 import * as fs from "node:fs/promises";
 import { publishDir } from "./paths.ts";
 import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { runCapture } from "./run.ts";
 
 export type ArtifactOptions = {
@@ -183,6 +184,62 @@ export async function verifyReleaseProvisioning(
             ) {
                 throw new Error(
                     `Unexpected provisioning result for ${path}: ${message}`,
+                );
+            }
+        }
+        const controls = await runCapture([
+            "python",
+            fileURLToPath(
+                new URL("../instrument_archive_controls.py", import.meta.url),
+            ),
+            "--archive",
+            valid,
+            "--output",
+            `${temporary}/structure-controls`,
+        ], { cwd: opts.root });
+        if (controls.code !== 0) {
+            throw new Error(
+                `Archive control creation failed: ${controls.stderr}`,
+            );
+        }
+        const variants = JSON.parse(controls.stdout) as {
+            name: string;
+            file: string;
+            sha256: string;
+            pythonRejected: boolean;
+        }[];
+        if (variants.length !== 7) {
+            throw new Error("Incomplete portable archive negative controls.");
+        }
+        for (const variant of variants) {
+            if (!variant.pythonRejected) {
+                throw new Error(`Python accepted ${variant.name}`);
+            }
+            const result = await runCapture([
+                "dotnet",
+                "msbuild",
+                "src/HardwareTest.OpenTap.Host/HardwareTest.OpenTap.Host.csproj",
+                "-t:ProvisionPublishedInstrumentComponents",
+                `-p:Configuration=${opts.configuration}`,
+                `-p:RuntimeIdentifier=${opts.rid}`,
+                ...selectionProperties.filter((property) =>
+                    !property.startsWith(
+                        "-p:InstrumentComponentsReleaseArchive=",
+                    ) &&
+                    !property.startsWith(
+                        "-p:ApprovedInstrumentComponentsArchiveSha256=",
+                    )
+                ),
+                `-p:InstrumentComponentsReleaseArchive=${variant.file}`,
+                `-p:ApprovedInstrumentComponentsArchiveSha256=${variant.sha256}`,
+            ], { cwd: opts.root });
+            const diagnostic = `${result.stdout}\n${result.stderr}`;
+            if (
+                result.code === 0 || !/ZIP|ordinary files/i.test(diagnostic) ||
+                /release SHA256 mismatch/i.test(diagnostic)
+            ) {
+                throw new Error(
+                    `Production MSBuild archive parser did not refuse ${variant.name}: ${diagnostic}`,
                 );
             }
         }

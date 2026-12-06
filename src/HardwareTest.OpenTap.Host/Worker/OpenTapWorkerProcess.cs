@@ -116,14 +116,14 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
     public Task StartAsync(AppSettings settings, CancellationToken cancellationToken)
         => StartPreparedAsync(WorkerStartupConfiguration.Prepare(settings), cancellationToken);
 
-    internal async Task StartPreparedAsync(WorkerStartupConfiguration startup, CancellationToken cancellationToken)
+    internal async Task StartPreparedAsync(WorkerStartupConfiguration startup, CancellationToken cancellationToken, Action? committingReplacement = null)
     {
         await _startGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try { await StartPreparedCoreAsync(startup, cancellationToken).ConfigureAwait(false); }
+        try { await StartPreparedCoreAsync(startup, cancellationToken, committingReplacement).ConfigureAwait(false); }
         finally { _ = _startGate.Release(); }
     }
 
-    private async Task StartPreparedCoreAsync(WorkerStartupConfiguration startup, CancellationToken cancellationToken)
+    private async Task StartPreparedCoreAsync(WorkerStartupConfiguration startup, CancellationToken cancellationToken, Action? committingReplacement)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         cancellationToken.ThrowIfCancellationRequested();
@@ -156,6 +156,7 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
                 ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
                 cancellationToken.ThrowIfCancellationRequested();
                 RequireRetirementComplete();
+                committingReplacement?.Invoke(); // Internal view invalidation, before old-channel commitment.
                 StopUnderLock(writeDossier: false);
                 generation = Generation;
                 _lastExitCode = null;

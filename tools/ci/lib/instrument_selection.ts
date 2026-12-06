@@ -44,6 +44,7 @@ export function instrumentProperties(selection: InstrumentSelection): string[] {
     if (!selection.candidate) return [];
     return [
         "-p:RestoreLockedMode=true",
+        "-p:InstrumentComponentsSourceRoot=",
         `-p:RestoreConfigFile=${selection.nugetConfig}`,
         `-p:InstrumentComponentsReleaseArchive=${selection.archive}`,
         `-p:ApprovedInstrumentComponentsArchiveSha256=${selection.sha256}`,
@@ -97,12 +98,33 @@ export async function selectInstrumentArguments(
             ? [argument]
             : [];
     });
+    const supplied = suppliedProperties.flatMap(splitProperties).map((value) =>
+        value.trim()
+    );
+    const graphPinned = supplied.some((value) =>
+        /^InstrumentComponentsSourceRoot=$/i.test(value)
+    );
+    if (
+        supplied.some((value) =>
+            /^InstrumentComponentsSourceRoot=.+/i.test(value)
+        )
+    ) {
+        throw new Error(
+            "Candidate qualification requires a package-only InstrumentComponents graph.",
+        );
+    }
     if (
         suppliedProperties.flatMap(splitProperties).some((value) =>
             /^(?:RestoreConfigFile|InstrumentComponentsReleaseArchive|ApprovedInstrumentComponentsArchiveSha256|ApprovedInstrumentComponentsBundleVersion)=/i
                 .test(value)
         )
-    ) return command;
+    ) {
+        return graphPinned ? command : [
+            ...buildArguments,
+            "-p:InstrumentComponentsSourceRoot=",
+            ...(separator < 0 ? [] : command.slice(separator)),
+        ];
+    }
     return [
         ...buildArguments,
         ...instrumentProperties(await instrumentSelection(manifest)),

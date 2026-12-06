@@ -17,6 +17,7 @@ public static class CrashHandler
     private static ISettingsStore? _settingsStore;
     private static BuildInfo? _buildInfo;
     private static Func<SafeStopOutcome>? _safeStop;
+    private static Func<SafetyAttemptObservation, SafeStopOutcome>? _safeStopWithEvidence;
     private static Func<(string? RunId, string? PlanId, string? DutSerial, string? OperatorName, bool DutPresent, string? PlanIdForSession, bool EngineerMode, string? CredentialSerial)>? _sessionSnapshot;
     private static DateTimeOffset _lastRecoverableWriteUtc = DateTimeOffset.MinValue;
     private static readonly TimeSpan RecoverableMinInterval = TimeSpan.FromSeconds(30);
@@ -30,13 +31,15 @@ public static class CrashHandler
         ISettingsStore settingsStore,
         BuildInfo buildInfo,
         Func<SafeStopOutcome>? safeStop = null,
-        Func<(string? RunId, string? PlanId, string? DutSerial, string? OperatorName, bool DutPresent, string? PlanIdForSession, bool EngineerMode, string? CredentialSerial)>? sessionSnapshot = null)
+        Func<(string? RunId, string? PlanId, string? DutSerial, string? OperatorName, bool DutPresent, string? PlanIdForSession, bool EngineerMode, string? CredentialSerial)>? sessionSnapshot = null,
+        Func<SafetyAttemptObservation, SafeStopOutcome>? safeStopWithEvidence = null)
     {
         lock (Gate)
         {
             _settingsStore = settingsStore;
             _buildInfo = buildInfo;
             _safeStop = safeStop;
+            _safeStopWithEvidence = safeStopWithEvidence;
             _sessionSnapshot = sessionSnapshot;
             _writer = settingsStore.AppSettings.CrashEnabled
                 ? CrashDossierWriter.FromSettings(settingsStore.AppSettings, settingsStore.RootDirectory)
@@ -163,6 +166,7 @@ public static class CrashHandler
             ISettingsStore? store;
             BuildInfo? buildInfo;
             Func<SafeStopOutcome>? safeStop;
+            Func<SafetyAttemptObservation, SafeStopOutcome>? safeStopWithEvidence;
             Func<(string? RunId, string? PlanId, string? DutSerial, string? OperatorName, bool DutPresent, string? PlanIdForSession, bool EngineerMode, string? CredentialSerial)>? sessionSnapshot;
             lock (Gate)
             {
@@ -170,6 +174,7 @@ public static class CrashHandler
                 store = _settingsStore;
                 buildInfo = _buildInfo;
                 safeStop = _safeStop;
+                safeStopWithEvidence = _safeStopWithEvidence;
                 sessionSnapshot = _sessionSnapshot;
             }
 
@@ -203,10 +208,11 @@ public static class CrashHandler
                 _lastRecoverableWriteUtc = now;
             }
 
+            var observation = new SafetyAttemptObservation();
             var safeStopOutcome = SafeStopOutcome.NotAttempted;
             if (isFatal)
             {
-                safeStopOutcome = TrySafeStop(safeStop);
+                safeStopOutcome = TrySafeStop(safeStop, safeStopWithEvidence, observation);
             }
 
             string? runId = null;
@@ -242,6 +248,7 @@ public static class CrashHandler
                 dutSerial,
                 operatorName,
                 credentialSerial);
+            report.SafetyAttempt = isFatal && safeStopWithEvidence is not null ? observation.Status : null;
 
             CrashConfigSnapshot? config = null;
             try
@@ -309,9 +316,9 @@ public static class CrashHandler
         }
     }
 
-    private static SafeStopOutcome TrySafeStop(Func<SafeStopOutcome>? safeStop)
+    private static SafeStopOutcome TrySafeStop(Func<SafeStopOutcome>? safeStop, Func<SafetyAttemptObservation, SafeStopOutcome>? withEvidence, SafetyAttemptObservation observation)
     {
-        if (safeStop is null)
+        if (safeStop is null && withEvidence is null)
         {
             return SafeStopOutcome.NotAttempted;
         }
@@ -319,7 +326,7 @@ public static class CrashHandler
         try
         {
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-            var task = Task.Run(safeStop, cts.Token);
+            var task = Task.Run(() => withEvidence is not null ? withEvidence(observation) : safeStop!(), cts.Token);
             if (!task.Wait(TimeSpan.FromSeconds(2)))
             {
                 return SafeStopOutcome.TimedOut;

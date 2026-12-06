@@ -100,6 +100,7 @@ function restoreOptions(config: string, packages: string) {
             `-p:RestoreConfigFile=${config}`,
             `-p:RestorePackagesPath=${packages}`,
             "-p:RestoreLockedMode=true",
+            "-p:InstrumentComponentsSourceRoot=",
             "-p:RestoreSources=",
             "-p:RestoreAdditionalProjectSources=",
             "-p:RestoreFallbackFolders=",

@@ -134,7 +134,58 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
         });
     }
 
-    public async Task<OpenTapRunSummary> ExecuteAsync(
+    public Task<OpenTapRunSummary> ExecuteAsync(
+        TestPlan plan,
+        string? planDisplayName,
+        DutIdentity? dutIdentity,
+        HardwareDut? dut,
+        IProgress<OpenTapProgress>? progress,
+        CancellationToken cancellationToken,
+        string runId,
+        Action<string, string?, string, string, string?> updateNode,
+        Func<string, string?, string?> resolvePath,
+        IReadOnlyList<StoredSample>? preservedSamples,
+        IReadOnlyList<StoredEvent>? preservedEvents,
+        IReadOnlyList<string>? sampleScopePaths,
+        IReadOnlyList<SpectrumEnvelopeUse>? spectrum = null,
+        IReadOnlyDictionary<Guid, string>? authoredSlots = null, Guid? compositionOwner = null)
+        => ExecuteOwnedAsync(plan, planDisplayName, dutIdentity, dut, progress, cancellationToken,
+            runId, updateNode, resolvePath, preservedSamples, preservedEvents, sampleScopePaths,
+            spectrum, authoredSlots, compositionOwner, publishTerminal: true);
+
+    internal async Task<OpenTapRunSummary> ExecuteOwnedAsync(
+        TestPlan plan,
+        string? planDisplayName,
+        DutIdentity? dutIdentity,
+        HardwareDut? dut,
+        IProgress<OpenTapProgress>? progress,
+        CancellationToken cancellationToken,
+        string runId,
+        Action<string, string?, string, string, string?> updateNode,
+        Func<string, string?, string?> resolvePath,
+        IReadOnlyList<StoredSample>? preservedSamples,
+        IReadOnlyList<StoredEvent>? preservedEvents,
+        IReadOnlyList<string>? sampleScopePaths,
+        IReadOnlyList<SpectrumEnvelopeUse>? spectrum = null,
+        IReadOnlyDictionary<Guid, string>? authoredSlots = null, Guid? compositionOwner = null, bool publishTerminal = true)
+    {
+        OpenTapRunSummary summary;
+        try
+        {
+            summary = await ExecuteCoreAsync(plan, planDisplayName, dutIdentity, dut, progress,
+                cancellationToken, runId, updateNode, resolvePath, preservedSamples, preservedEvents,
+                sampleScopePaths, spectrum, authoredSlots, compositionOwner).ConfigureAwait(false);
+        }
+        finally
+        {
+            _progress = null;
+            if (_ownsControl) Control.CompleteRun();
+        }
+        if (publishTerminal) TerminalProgress.Publish(progress, summary);
+        return summary;
+    }
+
+    private async Task<OpenTapRunSummary> ExecuteCoreAsync(
         TestPlan plan,
         string? planDisplayName,
         DutIdentity? dutIdentity,
@@ -285,13 +336,6 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
                         : verdict == Verdict.Fail ? "One or more steps failed" : verdict == Verdict.Error ? guidance : null));
 
             summary = ApplySpectrum(summary, spectrum ?? []);
-            progress?.Report(new OpenTapProgress
-            {
-                Message = $"Completed: {summary.Result}",
-                OverallPercent = 100,
-                IsCompleted = true,
-                Result = summary.Result,
-            });
             return summary;
         }
         catch (Exception ex) when (Control.IsCancellationRequested && (ex is OperationCanceledException || ex.GetType().Name.Contains("Abort", StringComparison.Ordinal)))
@@ -309,19 +353,11 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
                 stoppedResult == RunResult.Cancelled ? "Aborted" : "Error",
                 deviceFailures.IsEmpty ? "Safety stop" : DeviceFailureText());
             summary = ApplySpectrum(summary, spectrum ?? []);
-            progress?.Report(new OpenTapProgress
-            {
-                Message = stoppedResult.ToString(),
-                OverallPercent = 100,
-                IsCompleted = true,
-                Result = stoppedResult,
-            });
             return summary;
         }
         finally
         {
             _progress = null;
-            Control.CompleteRun();
         }
     }
 

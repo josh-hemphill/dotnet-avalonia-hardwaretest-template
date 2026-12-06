@@ -60,22 +60,20 @@ public partial class App : Application
         CrashHandler.Configure(
             SettingsStore,
             buildInfo,
-            safeStop: () =>
+            safeStopWithEvidence: observation =>
             {
                 try
                 {
                     var safety = _services.GetRequiredService<ISafetyController>();
-                    safety.SafeIdle();
-                    var runControl = _services.GetRequiredService<IRunControl>();
-                    var openTap = _services.GetRequiredService<IOpenTapRunSession>();
-                    runControl.RequestSafetyStop();
-                    openTap.Abort(safetyStop: true);
-                    return SafeStopOutcome.Confirmed;
+                    if (safety is not NoOpSafetyController) observation.MarkUnverified();
+                    try { safety.SafeIdle(); }
+                    catch { if (safety is not NoOpSafetyController) observation.MarkFailed(); }
                 }
-                catch
-                {
-                    return SafeStopOutcome.Failed;
-                }
+                catch { /* No adapter was obtained; retain NotAttempted. */ }
+                // Attempt logical stops independently even if the hardware adapter failed.
+                try { _services.GetRequiredService<IRunControl>().RequestSafetyStop(); } catch { }
+                try { _services.GetRequiredService<IOpenTapRunSession>().Abort(safetyStop: false); } catch { }
+                return observation.Status == SafetyAttemptStatus.NotAttempted ? SafeStopOutcome.NotAttempted : SafeStopOutcome.Failed;
             },
             sessionSnapshot: () =>
             {

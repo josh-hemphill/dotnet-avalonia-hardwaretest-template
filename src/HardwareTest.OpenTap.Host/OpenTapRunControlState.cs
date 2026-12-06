@@ -9,6 +9,8 @@ public sealed class OpenTapRunControlState : IDisposable
     private readonly object _sync = new();
     private readonly Dictionary<string, TaskCompletionSource<OperatorInteractionResponse>> _interactions = new(StringComparer.Ordinal);
     private CancellationTokenSource? _cts;
+    private readonly Dictionary<CancellationTokenSource, int> _cancelLeases = [];
+    private readonly HashSet<CancellationTokenSource> _retired = [];
     private readonly ManualResetEventSlim _pauseGate = new(true);
     private bool _disposed;
 
@@ -64,6 +66,7 @@ public sealed class OpenTapRunControlState : IDisposable
     {
         lock (_sync)
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             if (_cts is not null)
             {
                 return;
@@ -74,7 +77,9 @@ public sealed class OpenTapRunControlState : IDisposable
             OperatorPromptMessage = null;
             PendingInteraction = null;
             LastInteractionResponse = null;
-            _ = _cts.Token.Register(OnRunCancelled);
+            var source = _cts;
+            _cancelLeases[source] = 0;
+            _ = source.Token.Register(() => OnRunCancelled(source));
         }
 
         RaiseOperatorState();
@@ -131,8 +136,11 @@ public sealed class OpenTapRunControlState : IDisposable
             IsPaused = false;
             _pauseGate.Set();
             cancellation = _cts;
+            if (cancellation is not null) _cancelLeases[cancellation]++;
         }
 
+        Exception? notificationFailure = null;
+        try { RaiseOperatorState(); } catch (Exception error) { notificationFailure = error; } // Cancellation must still run.
         try
         {
             cancellation?.Cancel();
@@ -141,7 +149,17 @@ public sealed class OpenTapRunControlState : IDisposable
         {
             // ignore
         }
-        RaiseOperatorState();
+        finally
+        {
+            CancellationTokenSource? retired = null;
+            lock (_sync)
+            {
+                if (cancellation is not null && --_cancelLeases[cancellation] == 0 && _retired.Remove(cancellation))
+                { _cancelLeases.Remove(cancellation); retired = cancellation; }
+            }
+            retired?.Dispose();
+        }
+        if (notificationFailure is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(notificationFailure).Throw();
     }
 
     public void WaitIfPaused()
@@ -173,7 +191,7 @@ public sealed class OpenTapRunControlState : IDisposable
             IsAwaitingOperator = true;
             OperatorPromptMessage = request.Message;
             if (_cts?.IsCancellationRequested == true)
-                OnRunCancelled();
+                OnRunCancelled(_cts);
         }
 
         RaiseOperatorState();
@@ -231,14 +249,14 @@ public sealed class OpenTapRunControlState : IDisposable
 
     public void EndRun()
     {
-        lock (_sync)
-        {
-            DisposeCts_NoLock();
-        }
+        CancellationTokenSource? retired;
+        lock (_sync) retired = DetachCts_NoLock();
+        retired?.Dispose();
     }
 
     public void CompleteRun()
     {
+        CancellationTokenSource? retired;
         lock (_sync)
         {
             CancelInteractions_NoLock();
@@ -247,47 +265,39 @@ public sealed class OpenTapRunControlState : IDisposable
             PendingInteraction = null;
             IsPaused = false;
             _pauseGate.Set();
-            DisposeCts_NoLock();
+            retired = DetachCts_NoLock();
         }
-
-        RaiseOperatorState();
+        try { RaiseOperatorState(); } finally { retired?.Dispose(); }
     }
 
     public void Dispose()
     {
-        if (_disposed)
-        {
-            return;
-        }
-
-        _disposed = true;
+        lock (_sync) { if (_disposed) return; _disposed = true; }
         CompleteRun();
     }
 
-    private void OnRunCancelled()
+    private void OnRunCancelled(CancellationTokenSource source)
     {
-        try
+        lock (_sync)
         {
-            lock (_sync)
-            {
-                CancelInteractions_NoLock();
-                IsAwaitingOperator = false;
-                OperatorPromptMessage = null;
-                PendingInteraction = null;
-                IsPaused = false;
-                _pauseGate.Set();
-            }
-        }
-        catch
-        {
-            // ignored
+            if (!ReferenceEquals(_cts, source)) return;
+            CancelInteractions_NoLock();
+            IsAwaitingOperator = false;
+            OperatorPromptMessage = null;
+            PendingInteraction = null;
+            IsPaused = false;
+            _pauseGate.Set();
         }
     }
 
-    private void DisposeCts_NoLock()
+    private CancellationTokenSource? DetachCts_NoLock()
     {
-        _cts?.Dispose();
+        var source = _cts;
         _cts = null;
+        if (source is null) return null;
+        if (_cancelLeases[source] != 0) { _retired.Add(source); return null; }
+        _cancelLeases.Remove(source);
+        return source;
     }
 
     private void CompleteInteraction_NoLock(OperatorInteractionResponse response)

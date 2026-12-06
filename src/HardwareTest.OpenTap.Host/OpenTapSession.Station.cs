@@ -70,6 +70,7 @@ public sealed partial class OpenTapSession
         bool includeReadOnly = false,
         OpenTapParameterListing listing = OpenTapParameterListing.StationOverrides)
     {
+        using var read = TryEnterPlanRead() ?? throw new InvalidOperationException("The plan is owned by an execution, read or edit.");
         if (_plan is null)
         {
             return [];
@@ -105,6 +106,8 @@ public sealed partial class OpenTapSession
     public bool TryGetParameter(string memberKey, out string? value)
     {
         value = null;
+        using var read = TryEnterPlanRead();
+        if (read is null) return false;
         if (!TryResolveOwner(memberKey, out var owner, out var memberName))
         {
             return false;
@@ -179,6 +182,8 @@ public sealed partial class OpenTapSession
 
     public bool TryGetStepConditionSummary(string stepPath, out string? summary)
     {
+        using var read = TryEnterPlanRead();
+        if (read is null) { summary = null; return false; }
         summary = null;
         var step = FindStepByPath(stepPath);
         if (step is null)
