@@ -21,6 +21,9 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="../../examples/AdvancedProcedure/Runner/ProcedureWorkspace.cs" Link="AdvancedProcedure/ProcedureWorkspace.cs" />
+    <Compile Include="../../examples/AdvancedProcedure/Runner/ProcedurePlan.cs" Link="AdvancedProcedure/ProcedurePlan.cs" />
+    <None Include="../../examples/AdvancedProcedure/INSTRUMENT-COMPONENTS-NOTICE.txt" Link="INSTRUMENT-COMPONENTS-NOTICE.txt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../fixtures/opentap/helper-worker/*.json" Link="fixtures/opentap/helper-worker/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\plans\opentap\**\*" Link="Programs\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\..\plans\opentap')" />
     <None Include="..\fixtures\opentap\recordings\**\*" Link="fixtures\opentap\recordings\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\fixtures\opentap\recordings')" />

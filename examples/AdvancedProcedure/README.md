@@ -149,3 +149,13 @@ For an Authoring workspace with a compatible plugin, the editor also exposes sec
 Workspace owners declare portable inputs in `programAssets` in `authoring.json`, keyed by plan ID. Paths are relative to `plansDirectory`. A custom plugin can provide the version 1 `IProcedureAuthoring` profile from HardwareTest Basic to define editable fields, data tables, and preview requests. Its validator is called for Authoring edits, strictly checked packages, and the standalone inspection workflow. The source tree and an inspectable copy remain available when the plugin is unavailable. [Delivery plan](../../docs/authoring-procedure-maintenance-plan.md)
 
 A test’s result display name can change independently of its metric ID. In Operator **Results**, expand the evaluated row’s attempt to copy its exact UTC timestamp, execution ID, capture channels, and procedure and data provenance. Status and certification reports use the same identities.
+
+The station recipe explicitly deploys the optional `InstrumentComponents.IO` and
+`InstrumentComponents.Analysis` assemblies beside the procedure plugin, along
+with their MIT notice. Keep those files with the plugin when adapting this
+example. These optional helper assemblies travel with this procedure plugin.
+The Runner's `stage` and `authoring-workspace` commands include the same helper
+assemblies and the native serial library for the current platform. Stage with
+the Worker stopped. Restaging replaces the complete example plugin directory;
+keep custom plugins in separate directories. A failed program-file copy needs
+a successful restage before running the procedure.

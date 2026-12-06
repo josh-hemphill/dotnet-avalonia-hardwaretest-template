@@ -375,8 +375,8 @@ async function verifyExtracted(
         "build",
         join(
             example,
-            "Plugin",
-            "HardwareTest.Examples.AdvancedProcedure.csproj",
+            "Runner",
+            "AdvancedProcedure.csproj",
         ),
         "-c",
         "Release",
@@ -384,6 +384,70 @@ async function verifyExtracted(
         rid,
         ...instrumentProperties(selection),
     ], { cwd: root });
+    const runner = join(
+        example,
+        "Runner",
+        "bin",
+        "Release",
+        "net10.0",
+        rid,
+        "AdvancedProcedure.dll",
+    );
+    const stagedApp = app;
+    const stagedData = join(scratch, "runner-data");
+    await run([
+        "dotnet",
+        runner,
+        "stage",
+        join(example, "Program"),
+        stagedApp,
+        stagedData,
+    ], { cwd: scratch });
+    await run(["dotnet", runner, "verify", stagedApp, stagedData], {
+        cwd: scratch,
+    });
+    const runnerWorkspace = join(scratch, "runner-workspace");
+    const runnerHome = join(scratch, "runner-home");
+    await run([
+        "dotnet",
+        runner,
+        "authoring-workspace",
+        join(example, "Program"),
+        runnerWorkspace,
+    ], { cwd: scratch });
+    const runnerPackages = (await fs.readdir(runnerWorkspace)).filter((file) =>
+        file.startsWith("HardwareTest.Advanced.Fixture.") &&
+        file.endsWith(".TapPackage")
+    );
+    if (runnerPackages.length !== 1) {
+        throw new Error(
+            "Expected exactly one generated example plugin package.",
+        );
+    }
+    const runnerPackage = join(runnerWorkspace, runnerPackages[0]);
+    console.info(JSON.stringify({
+        examplePackage: runnerPackages[0],
+        rid,
+        sha256: await hashFile(runnerPackage),
+    }));
+    await run([
+        author,
+        "--bootstrap",
+        runnerWorkspace,
+        "--offline",
+        "--opentap-home",
+        runnerHome,
+        "--local-package",
+        runnerPackage,
+    ], { cwd: scratch, env });
+    await run([
+        author,
+        "--validate",
+        runnerWorkspace,
+        "--strict",
+        "--opentap-home",
+        runnerHome,
+    ], { cwd: scratch, env });
     const recipe = await json<DeploymentRecipe>(
         join(example, "station-deployment.json"),
     );

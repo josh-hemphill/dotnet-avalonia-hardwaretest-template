@@ -1019,7 +1019,10 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         }
         catch (Exception ex)
         {
-            lock (_killLock) observation?.Status = SafetyAttemptStatus.Failed;
+            lock (_killLock)
+            {
+                if (observation is { } failedObservation) failedObservation.Status = SafetyAttemptStatus.Failed;
+            }
             try { _logger.Warning(ex, "{FailureMessage}", failureMessage); } catch { /* Diagnostics cannot bypass process retirement. */ }
         }
     }
