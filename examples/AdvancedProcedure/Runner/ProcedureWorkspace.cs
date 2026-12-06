@@ -69,7 +69,7 @@ internal static class ProcedureWorkspace
             new { package = "OpenTAP", version = Version(typeof(TestPlan)) },
             new { package = "HardwareTest Basic", version = Version(typeof(MockDmmInstrument)) },
             new { package = "HardwareTest Mixins", version = Version(typeof(OpenTap.Plugins.Mixins.PresentationMixinBuilder)) },
-            new { package = PublishedInstrumentComponents.PackageName, version = PublishedInstrumentComponents.Version },
+            new { package = PublishedInstrumentComponents.PackageName, version = PublishedInstrumentComponents.BundledVersion },
             new { package = packName, version }
         };
         var fileName = $"{packName.Replace(' ', '.')}.{version}.TapPackage";

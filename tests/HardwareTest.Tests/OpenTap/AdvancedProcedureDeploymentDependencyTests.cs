@@ -2,10 +2,12 @@ using System.IO.Compression;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text.Json;
 using System.Xml.Linq;
 using HardwareTest.Core.IO;
 using HardwareTest.Core.Settings;
 using HardwareTest.Examples.AdvancedProcedure;
+using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Host.Worker;
 using HardwareTest.Tests.Fixtures;
 using Xunit;
@@ -149,6 +151,14 @@ public sealed class AdvancedProcedureDeploymentDependencyTests
             var document = XDocument.Load(xml);
             XNamespace ns = "http://opentap.io/schemas/package";
             Assert.Equal(RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant(), document.Root!.Attribute("Architecture")!.Value);
+            using var bundled = new ZipArchive(PublishedInstrumentComponents.OpenArchive(), ZipArchiveMode.Read);
+            using var bundledMetadata = bundled.Entries.Single(entry => entry.Name == "package.xml").Open();
+            var selectedVersion = XDocument.Load(bundledMetadata).Root!.Attribute("Version")!.Value;
+            Assert.Equal(selectedVersion, document.Root.Element(ns + "Dependencies")!.Elements(ns + "PackageDependency")
+                .Single(dependency => dependency.Attribute("Package")!.Value == PublishedInstrumentComponents.PackageName).Attribute("Version")!.Value);
+            using var manifest = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(workspace.Path, "authoring.json")));
+            Assert.Equal(selectedVersion, manifest.RootElement.GetProperty("dependencies").EnumerateArray()
+                .Single(dependency => dependency.GetProperty("package").GetString() == PublishedInstrumentComponents.PackageName).GetProperty("version").GetString());
             plugin = Path.Combine(PluginDirectoryTrust.TrustedRoot(data.Path), "AdvancedProcedure");
             _ = Directory.CreateDirectory(plugin);
             foreach (var file in document.Root!.Element(ns + "Files")!.Elements(ns + "File"))
