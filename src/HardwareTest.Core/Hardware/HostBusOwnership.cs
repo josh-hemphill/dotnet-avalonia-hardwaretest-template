@@ -1,5 +1,5 @@
-using System.Globalization;
 using System.Collections.Frozen;
+using System.Globalization;
 
 namespace HardwareTest.Core.Hardware;
 
@@ -24,11 +24,11 @@ public static class HostBusOwnership
         ArgumentException.ThrowIfNullOrWhiteSpace(canonicalAddress);
         if (alias.Length > 1024 || canonicalAddress.Length > 1024 || alias != alias.Trim() || alias.StartsWith("GPIB", StringComparison.OrdinalIgnoreCase) || !Classify(alias).Unclassified)
             throw new ArgumentException("Aliases must be bounded names that do not shadow physical VISA addresses.", nameof(alias));
-        var resolved = Classify(canonicalAddress);
-        if (resolved.Unclassified) throw new ArgumentException("The alias target must be a classified VISA address.", nameof(canonicalAddress));
+        var (Board, Unclassified) = Classify(canonicalAddress);
+        if (Unclassified) throw new ArgumentException("The alias target must be a classified VISA address.", nameof(canonicalAddress));
         // Only GPIB has a fully parsed normalization here. USB serials and other
         // resource components can be case sensitive: forward their approved spelling.
-        var openAddress = resolved.Board.HasValue ? CanonicalEndpoint(canonicalAddress) : canonicalAddress;
+        var openAddress = Board.HasValue ? CanonicalEndpoint(canonicalAddress) : canonicalAddress;
         lock (Sync)
         {
             if (_configurationSealed || Managed.Count != 0 || NativeBoards.Count != 0)
@@ -56,7 +56,7 @@ public static class HostBusOwnership
         if (copy.Length > 256) throw new ArgumentException("At most 256 native boards may be declared.", nameof(boards));
         lock (Sync)
         {
-            if (copy.Length != 0 && Managed.Values.Any(c => c.Unclassified || c.Board is { } b && copy.Contains(b)))
+            if (copy.Length != 0 && Managed.Values.Any(c => c.Unclassified || (c.Board is { } b && copy.Contains(b))))
                 throw new InvalidOperationException("A managed VISA open is pending, live or unresolved on a requested native board or unclassified alias.");
             if (NativeBoards.Union(copy).Take(257).Count() > 256) throw new InvalidOperationException("Native board declaration bound reached.");
             NativeBoards.UnionWith(copy);
@@ -74,11 +74,14 @@ public static class HostBusOwnership
         lock (Sync)
         {
             var target = Aliases.GetValueOrDefault(address, address);
-            var classification = Classify(target);
-            if (classification.Board is { } board && NativeBoards.Contains(board)
-                || classification.Unclassified && NativeBoards.Count != 0)
+            var (Board, Unclassified) = Classify(target);
+            if ((Board is { } board && NativeBoards.Contains(board))
+                || (Unclassified && NativeBoards.Count != 0))
+            {
                 throw new InvalidOperationException("Managed VISA cannot bypass a native-owned GPIB board; commission a canonical native route or an independent classified address.");
-            return Acquire(Managed, classification.Board, classification.Unclassified, target, native: false);
+            }
+
+            return Acquire(Managed, Board, Unclassified, target, native: false);
         }
     }
 
@@ -87,8 +90,8 @@ public static class HostBusOwnership
         lock (Sync)
         {
             address = ResolveOpenAddress(address);
-            var classification = Classify(address);
-            if (classification.Board is not { } board || !NativeBoards.Contains(board))
+            var (Board, Unclassified) = Classify(address);
+            if (Board is not { } board || !NativeBoards.Contains(board))
                 throw new InvalidOperationException("Native opens require a declared canonical GPIB board.");
             return Acquire(Native, board, false, address, native: true);
         }
@@ -141,9 +144,14 @@ public static class HostBusOwnership
         // Malformed GPIB-like spellings are never reclassified as a harmless non-GPIB resource.
         if (prefix.StartsWith("GPIB", StringComparison.OrdinalIgnoreCase)) return (null, true);
         foreach (var kind in new[] { "TCPIP", "USB", "ASRL", "VXI", "PXI", "MOCK" })
+        {
             if (prefix.StartsWith(kind, StringComparison.OrdinalIgnoreCase)
                 && prefix.AsSpan(kind.Length).IndexOfAnyExceptInRange('0', '9') < 0 && parts.Length >= 2)
+            {
                 return (null, false);
+            }
+        }
+
         return (null, true);
     }
     private static bool TryGpib(string[] parts, out uint board, out byte primary, out byte? secondary)
@@ -152,7 +160,11 @@ public static class HostBusOwnership
         if (parts.Length is not (3 or 4) || !parts[^1].Equals("INSTR", StringComparison.OrdinalIgnoreCase)
             || !parts[0].StartsWith("GPIB", StringComparison.OrdinalIgnoreCase)
             || !uint.TryParse(parts[0].AsSpan(4), NumberStyles.None, CultureInfo.InvariantCulture, out board)
-            || !byte.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out primary) || primary > 30) return false;
+            || !byte.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out primary) || primary > 30)
+        {
+            return false;
+        }
+
         if (parts.Length == 4)
         {
             if (!byte.TryParse(parts[2], NumberStyles.None, CultureInfo.InvariantCulture, out var s) || s > 30) return false;
@@ -178,7 +190,7 @@ public static class HostBusOwnership
             lock (Sync)
             {
                 if (Claims.Remove(_id, out var claim) && Endpoints.GetValueOrDefault(claim.Canonical) == _id)
-                    Endpoints.Remove(claim.Canonical);
+                    _ = Endpoints.Remove(claim.Canonical);
             }
         }
     }

@@ -59,12 +59,15 @@ public abstract partial class DeviceWorkflowStep : TestStep, IRegisteredDeviceTr
                 Results.Publish("MeasurementOutcome", ["Channel", "Status", "Unit", "Resource", "Driver", "Operation", "Index"],
                     Channel, sample.Value.Status.ToString(), DeviceOperationStep.Symbol(series.Unit), binding.Endpoint.Address, binding.DriverId, sample.Dispatch.Operation.ToString(), i);
             }
-            else Results.PublishTable(new ResultTable("Sample",
+            else
+            {
+                Results.PublishTable(new ResultTable("Sample",
                 [new("Channel", new[]{Channel}), new("Index", new[]{i}), new("Value", new[]{sample.Value.Value}),
                  new("Unit", new[]{DeviceOperationStep.Symbol(series.Unit)}), new("ElapsedMs", new[]{sample.HostEnd.TotalMilliseconds}),
                  new("HostStartMs", new[]{sample.HostStart.TotalMilliseconds}), new("RecipeId", new[]{report.RecipeId.ToString("D")}),
                  new("BindingId", new[]{binding.ClientId.ToString("D")}), new("TimingBasis", new[]{"HostMonotonicBracket"})],
                 [new ResultParameter(ObservationVersionParameter, 1)]));
+            }
         }
         UpgradeVerdict(invalid ? Verdict.Fail : Verdict.Pass);
     }
@@ -72,8 +75,8 @@ public abstract partial class DeviceWorkflowStep : TestStep, IRegisteredDeviceTr
     {
         var parts = text.Split(',', StringSplitOptions.TrimEntries);
         if (parts.Length is < 1 or > 16) throw new ArgumentException("Declare 1..16 channels.");
-        return parts.Select(p => uint.TryParse(p, NumberStyles.None, CultureInfo.InvariantCulture, out var c) && c > 0
-            ? c : throw new ArgumentException("Channels must be positive comma-separated integers.")).ToArray();
+        return [.. parts.Select(p => uint.TryParse(p, NumberStyles.None, CultureInfo.InvariantCulture, out var c) && c > 0
+            ? c : throw new ArgumentException("Channels must be positive comma-separated integers."))];
     }
 }
 
@@ -124,7 +127,7 @@ public sealed partial class DeviceScopeCaptureStep : DeviceWorkflowStep
         var captured = Instrument.CaptureChannelsWithPresentation(plan, stop.Token, RegisteredDevices.AuthoredSlot(Id, Instrument));
         var report = captured.Report; var presentation = captured.Presentation; var group = Require(report, stop.Token);
         foreach (var capture in group.Channels)
-        { stop.Token.ThrowIfCancellationRequested(); CatalogResultPublisher.Publish(Results, CatalogResultPublisher.FromWorkflow(report, capture.Channel, presentation)); }
+        { stop.Token.ThrowIfCancellationRequested(); _ = CatalogResultPublisher.Publish(Results, CatalogResultPublisher.FromWorkflow(report, capture.Channel, presentation)); }
         UpgradeVerdict(Verdict.Pass);
     }
 }
@@ -148,6 +151,6 @@ public sealed partial class DeviceZeroSpanStep : DeviceWorkflowStep
         var plan = CreatePlan(Options());
         var captured = Instrument.CaptureZeroSpanWithPresentation(plan, stop.Token, RegisteredDevices.AuthoredSlot(Id, Instrument));
         var report = captured.Report; var presentation = captured.Presentation; _ = Require(report, stop.Token);
-        CatalogResultPublisher.Publish(Results, CatalogResultPublisher.FromWorkflow(report, presentation)); UpgradeVerdict(Verdict.Pass);
+        _ = CatalogResultPublisher.Publish(Results, CatalogResultPublisher.FromWorkflow(report, presentation)); UpgradeVerdict(Verdict.Pass);
     }
 }

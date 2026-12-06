@@ -1,6 +1,6 @@
-using HardwareTest.OpenTap.Host;
 using System.IO.Compression;
 using System.Xml.Linq;
+using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Plugins.Basic;
 using OpenTap;
 using Xunit;

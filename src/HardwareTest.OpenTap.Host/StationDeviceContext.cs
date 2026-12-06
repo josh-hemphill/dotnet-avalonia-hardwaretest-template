@@ -1,7 +1,7 @@
 using System.Collections.Frozen;
 using System.Globalization;
-using HardwareTest.Core.Settings;
 using HardwareTest.Core.Hardware;
+using HardwareTest.Core.Settings;
 using HardwareTest.OpenTap.Plugins.Instruments;
 using InstrumentComponents.Scpi;
 
@@ -25,22 +25,34 @@ public sealed class StationDeviceContext
         PlanId = planId;
         var routes = nativeEndpoints.Take(257).ToArray();
         if (routes.Length > 256 || routes.Any(route => route is null || !NativeGpibAddress.TryParse(route.Address, out _, out _, out _)
-            || route.MaxMessageBytes is < 1 or > 1000000)) throw new ArgumentException("Declare at most 256 bounded canonical native routes.");
+            || route.MaxMessageBytes is < 1 or > 1000000))
+        {
+            throw new ArgumentException("Declare at most 256 bounded canonical native routes.");
+        }
+
         _native = routes.ToDictionary(route => route.Address, StringComparer.Ordinal).ToFrozenDictionary(StringComparer.Ordinal);
-        _boards = routes.Select(route => { NativeGpibAddress.TryParse(route.Address, out var board, out _, out _); return board; }).ToFrozenSet();
+        _boards = routes.Select(route => { _ = NativeGpibAddress.TryParse(route.Address, out var board, out _, out _); return board; }).ToFrozenSet();
         _slots = CopyNames(slotAddresses, StringComparer.OrdinalIgnoreCase);
         _aliases = CopyNames(approvedAliases, StringComparer.OrdinalIgnoreCase);
         foreach (var alias in _aliases)
+        {
             if (alias.Key.StartsWith("GPIB", StringComparison.OrdinalIgnoreCase) || HostBusOwnership.IsClassifiedDeclaredAddress(alias.Key)
-                || !HostBusOwnership.IsClassifiedDeclaredAddress(alias.Value) || alias.Value.StartsWith("GPIB", StringComparison.OrdinalIgnoreCase)
-                && !NativeGpibAddress.TryParse(alias.Value, out _, out _, out _)) throw new ArgumentException("Aliases cannot shadow GPIB addresses or select noncanonical native routes.");
+                || !HostBusOwnership.IsClassifiedDeclaredAddress(alias.Value) || (alias.Value.StartsWith("GPIB", StringComparison.OrdinalIgnoreCase)
+                && !NativeGpibAddress.TryParse(alias.Value, out _, out _, out _)))
+            {
+                throw new ArgumentException("Aliases cannot shadow GPIB addresses or select noncanonical native routes.");
+            }
+        }
     }
     private static FrozenDictionary<string, string> CopyNames(IReadOnlyDictionary<string, string>? values, StringComparer comparer)
     {
         if (values is null) return FrozenDictionary<string, string>.Empty;
         if (values.Count > 1024 || values.Any(pair => string.IsNullOrWhiteSpace(pair.Key) || pair.Key.Length > 1024 || pair.Key != pair.Key.Trim()
             || string.IsNullOrWhiteSpace(pair.Value) || pair.Value.Length > 1024 || pair.Value != pair.Value.Trim()))
+        {
             throw new ArgumentException("Station names and addresses must be bounded nonblank declarations.");
+        }
+
         return values.ToDictionary(pair => pair.Key, pair => pair.Value, comparer).ToFrozenDictionary(comparer);
     }
     internal string ResolveIndependentAddress(string slotName, string rawAddress) => _slots.GetValueOrDefault(slotName, rawAddress);
@@ -71,7 +83,10 @@ public sealed class StationDeviceContext
         var head = address.Split("::", 2)[0];
         if (head.StartsWith("GPIB", StringComparison.OrdinalIgnoreCase)
             && uint.TryParse(head.AsSpan(4), NumberStyles.None, CultureInfo.InvariantCulture, out var board) && _boards.Contains(board))
+        {
             throw new ArgumentException($"Slot '{slotName}' does not select an exact commissioned native GPIB route.");
+        }
+
         if (_native.Count > 0 && !HostBusOwnership.IsClassifiedDeclaredAddress(address))
             throw new ArgumentException($"Slot '{slotName}' selects an unclassified address while native boards are declared.");
         var canonical = HostBusOwnership.CanonicalDeclaredEndpoint(address);
@@ -89,7 +104,11 @@ internal static class NativeGpibAddress
         var parts = address?.Split("::", StringSplitOptions.None);
         if (parts is not { Length: 3 or 4 } || parts[^1] != "INSTR" || !parts[0].StartsWith("GPIB", StringComparison.Ordinal)
             || !uint.TryParse(parts[0].AsSpan(4), NumberStyles.None, CultureInfo.InvariantCulture, out board)
-            || parts[0] != FormattableString.Invariant($"GPIB{board}") || !Device(parts[1], out primary)) return false;
+            || parts[0] != FormattableString.Invariant($"GPIB{board}") || !Device(parts[1], out primary))
+        {
+            return false;
+        }
+
         if (parts.Length == 4) { if (!Device(parts[2], out var value)) return false; secondary = value; }
         return true;
     }

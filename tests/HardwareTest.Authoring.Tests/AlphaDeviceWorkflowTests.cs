@@ -70,7 +70,7 @@ public sealed class AlphaDeviceWorkflowTests : IDisposable
             {
                 var bad = new Dictionary<string, string>(settings) { [enumKey] = invalid };
                 var badDraft = draft with { Measure = [new MetricNode(metric with { Source = new MeasureSource("device", "Workflow." + recipe, bad) })] };
-                Assert.Throws<AuthoringWorkspaceException>(() => compiler.Save(badDraft, path));
+                _ = Assert.Throws<AuthoringWorkspaceException>(() => compiler.Save(badDraft, path));
             }
         }
     }

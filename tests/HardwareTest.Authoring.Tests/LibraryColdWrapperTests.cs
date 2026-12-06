@@ -1,7 +1,7 @@
-using HardwareTest.OpenTap.Host;
 using System.Diagnostics;
 using System.Text.Json;
 using System.Xml.Linq;
+using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Plugins.Basic;
 using Xunit;
 

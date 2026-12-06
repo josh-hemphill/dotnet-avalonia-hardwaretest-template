@@ -9,7 +9,7 @@ namespace HardwareTest.Tests.OpenTap;
 [Collection("OpenTapSerial")]
 public sealed class StationDeviceContextTests
 {
-    public StationDeviceContextTests() { _ = PublishedLibraryMetadataFixture.Assembly; }
+    public StationDeviceContextTests() => _ = PublishedLibraryMetadataFixture.Assembly;
     [Fact]
     public void Context_owns_declarations_resolves_slot_then_alias_and_preserves_nullable_provenance()
     {
@@ -24,8 +24,8 @@ public sealed class StationDeviceContextTests
         Assert.Equal(600000, effective.SweepTimeoutMilliseconds); Assert.Equal(BindingSettingSource.Station, effective.SweepTimeoutSource);
         Assert.True(effective.UngatedZeroSpanNormalModeConfirmed); Assert.Equal(BindingSettingSource.Station, effective.UngatedZeroSpanSource);
         Assert.Null(raw.UngatedZeroSpanNormalModeConfirmed); Assert.Equal("", raw.Address);
-        Assert.Throws<ArgumentException>(() => context.Resolve("other-plan", "B", raw));
-        Assert.Throws<ArgumentException>(() => context.Resolve("plan", "B", raw with { UngatedZeroSpanNormalModeConfirmed = false }));
+        _ = Assert.Throws<ArgumentException>(() => context.Resolve("other-plan", "B", raw));
+        _ = Assert.Throws<ArgumentException>(() => context.Resolve("plan", "B", raw with { UngatedZeroSpanNormalModeConfirmed = false }));
     }
     [Theory]
     [InlineData("gpib246::7::INSTR")]
@@ -35,7 +35,7 @@ public sealed class StationDeviceContextTests
     public void Each_native_slot_requires_an_exact_route_before_sharing(string bad)
     {
         var context = new StationDeviceContext("plan", [new("GPIB246::7::INSTR")]);
-        Assert.Throws<ArgumentException>(() => context.Resolve("plan", "B", new("", bad)));
+        _ = Assert.Throws<ArgumentException>(() => context.Resolve("plan", "B", new("", bad)));
     }
     [Fact]
     public void Load_preserves_distinct_portable_slots_and_overlay_restores_them_after_one_shared_owner()
@@ -65,16 +65,16 @@ public sealed class StationDeviceContextTests
         var b = new RegisteredInstrument { Name = "B", DriverId = a.DriverId, VisaAddress = "gpib246::7::INSTR", Commissioning = a.Commissioning };
         var first = new DeviceOperationStep { Instrument = a }; var second = new DeviceOperationStep { Instrument = b };
         var plan = new TestPlan(); plan.ChildTestSteps.Add(first); plan.ChildTestSteps.Add(second);
-        Assert.Throws<ArgumentException>(() => PlanDeviceOverlay.Apply(plan, new("plan", [new("GPIB246::7::INSTR")])));
+        _ = Assert.Throws<ArgumentException>(() => PlanDeviceOverlay.Apply(plan, new("plan", [new("GPIB246::7::INSTR")])));
         Assert.Same(a, first.Instrument); Assert.Same(b, second.Instrument);
     }
     [Fact]
     public void Case_colliding_alias_and_slot_names_and_physical_alias_shadow_are_rejected()
     {
         var duplicate = new Dictionary<string, string>(StringComparer.Ordinal) { { "A", "TCPIP0::one::INSTR" }, { "a", "TCPIP0::two::INSTR" } };
-        Assert.Throws<ArgumentException>(() => new StationDeviceContext("plan", [], duplicate));
-        Assert.Throws<ArgumentException>(() => new StationDeviceContext("plan", [], approvedAliases: duplicate));
-        Assert.Throws<ArgumentException>(() => new StationDeviceContext("plan", [], approvedAliases: new Dictionary<string, string> { { "TCPIP0::one::INSTR", "TCPIP0::two::INSTR" } }));
+        _ = Assert.Throws<ArgumentException>(() => new StationDeviceContext("plan", [], duplicate));
+        _ = Assert.Throws<ArgumentException>(() => new StationDeviceContext("plan", [], approvedAliases: duplicate));
+        _ = Assert.Throws<ArgumentException>(() => new StationDeviceContext("plan", [], approvedAliases: new Dictionary<string, string> { { "TCPIP0::one::INSTR", "TCPIP0::two::INSTR" } }));
     }
     [Fact]
     public void Managed_Gpib_spelling_shares_a_physical_owner_after_pure_normalization()
@@ -93,7 +93,7 @@ public sealed class StationDeviceContextTests
         var raw = new DeviceBinding("keysight.hp3585b", "TCPIP0::analyzer::INSTR", Commissioning: "QualifiedNativeTraceNormalModeConfirmed");
         Assert.Null(context.ResolvePortable("plan", "analyzer", raw)!.UngatedZeroSpanNormalModeConfirmed);
         Assert.False(context.Resolve("plan", "analyzer", raw).UngatedZeroSpanNormalModeConfirmed);
-        Assert.Throws<ArgumentException>(() => context.Resolve("plan", "analyzer", raw with { Address = "" }));
+        _ = Assert.Throws<ArgumentException>(() => context.Resolve("plan", "analyzer", raw with { Address = "" }));
     }
 
 }

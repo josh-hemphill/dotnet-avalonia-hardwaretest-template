@@ -48,7 +48,11 @@ public sealed class OpenTapWorkerKillTests
                 var watchdog = (Task)typeof(OpenTapWorkerClient).GetField("_killTask", flags)!.GetValue(client)!;
                 Assert.NotSame(Task.CompletedTask, watchdog); await watchdog.WaitAsync(TimeSpan.FromSeconds(10));
             }
-            else await safety.Reentered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            else
+            {
+                await safety.Reentered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+
             Assert.Equal(1, safety.Calls); Assert.False(observed.HasExited); Assert.False(run.IsCompleted);
             Assert.Equal(Core.Hardware.BenchOperation.Run, bench.Current); Assert.False(safety.Left.Task.IsCompleted);
             safety.Release.Set(); await observed.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
@@ -60,7 +64,7 @@ public sealed class OpenTapWorkerKillTests
         Assert.Equal(RunResult.Cancelled, result.Result); Assert.Equal(mode, result.RunId); Assert.Null(bench.Current); Assert.Equal(1, safety.Calls);
     }
 
-    private sealed class HeldSafety : Core.Engine.ISafetyController, IDisposable
+    private sealed class HeldSafety : ISafetyController, IDisposable
     {
         private int _calls;
         public int Calls => Volatile.Read(ref _calls);
@@ -75,13 +79,13 @@ public sealed class OpenTapWorkerKillTests
         public void SafeIdle()
         {
             if (Interlocked.Increment(ref _calls) != 1) return;
-            Entered.TrySetResult();
+            _ = Entered.TrySetResult();
             try
             {
-                if (Reenter is { } dispose) { dispose(); Reentered.TrySetResult(); }
+                if (Reenter is { } dispose) { dispose(); _ = Reentered.TrySetResult(); }
                 if (!Release.Wait(TimeSpan.FromSeconds(60))) throw new TimeoutException("Test safety callback was not released.");
             }
-            finally { Left.TrySetResult(); }
+            finally { _ = Left.TrySetResult(); }
         }
         public void Dispose() => Release.Dispose();
     }
@@ -101,11 +105,11 @@ public sealed class OpenTapWorkerKillTests
         settings.NativeGpibEndpoints.Add(new("GPIB249::7::INSTR"));
         try
         {
-            await Assert.ThrowsAsync<OpenTapWorkerProcessException>(() => client.LoadPlanShapeAsync(PlanShapeFixtures.FlatLeavesName));
-            await Assert.ThrowsAsync<OpenTapWorkerProcessException>(() => process.Request(WorkerProtocol.Ping, CancellationToken.None));
+            _ = await Assert.ThrowsAsync<OpenTapWorkerProcessException>(() => client.LoadPlanShapeAsync(PlanShapeFixtures.FlatLeavesName));
+            _ = await Assert.ThrowsAsync<OpenTapWorkerProcessException>(() => process.Request(WorkerProtocol.Ping, CancellationToken.None));
             Assert.Equal(original, process.Generation); Assert.True(process.IsAlive); Assert.Equal(plan, client.LoadedPlanPath);
         }
-        finally { retirement.TrySetResult(); }
+        finally { _ = retirement.TrySetResult(); }
         await client.LoadPlanShapeAsync(PlanShapeFixtures.FlatLeavesName);
         Assert.NotEqual(original, process.Generation); Assert.True(process.IsAlive);
     }
@@ -125,26 +129,26 @@ public sealed class OpenTapWorkerKillTests
         var result = await run.WaitAsync(TimeSpan.FromSeconds(20));
         Assert.Equal(RunResult.Cancelled, result.Result); Assert.Equal("throwing-safety", result.RunId); Assert.Equal(1, safety.Calls);
         var process = (OpenTapWorkerProcess)typeof(OpenTapWorkerClient).GetField("_process", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(client)!;
-        Assert.False(process.IsAlive); Assert.NotNull(process.ExitCode);
+        Assert.False(process.IsAlive); _ = Assert.NotNull(process.ExitCode);
     }
 
     private sealed class HangEnteredProgress(TaskCompletionSource entered) : IProgress<OpenTapProgress>
     {
-        public void Report(OpenTapProgress progress) { if (progress.Event?.Name == "hang-entered") entered.TrySetResult(); }
+        public void Report(OpenTapProgress progress) { if (progress.Event?.Name == "hang-entered") _ = entered.TrySetResult(); }
     }
 
     private sealed class ThrowingDiagnosticSink : Serilog.Core.ILogEventSink
     {
         public void Emit(Serilog.Events.LogEvent message) => throw new InvalidOperationException("Diagnostic fixture failure.");
     }
-    private sealed class ThrowingSafety : Core.Engine.ISafetyController
+    private sealed class ThrowingSafety : ISafetyController
     {
         private int _calls;
         public int Calls => Volatile.Read(ref _calls);
         public bool IsArmed => false;
         public string StatusText => "Test only";
         public IReadOnlyList<string> Channels => [];
-        public void SafeIdle() { Interlocked.Increment(ref _calls); throw new InvalidOperationException("Safety fixture failure."); }
+        public void SafeIdle() { _ = Interlocked.Increment(ref _calls); throw new InvalidOperationException("Safety fixture failure."); }
     }
 
     [Fact]
@@ -157,7 +161,7 @@ public sealed class OpenTapWorkerKillTests
         var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
         var gate = (SemaphoreSlim)typeof(OpenTapWorkerClient).GetField("_startupGate", flags)!.GetValue(client)!;
         var unsafeNotifications = 0;
-        client.PropertyChanged += (_, _) => { if (gate.CurrentCount == 0) Interlocked.Increment(ref unsafeNotifications); };
+        client.PropertyChanged += (_, _) => { if (gate.CurrentCount == 0) _ = Interlocked.Increment(ref unsafeNotifications); };
         Assert.NotNull(await Record.ExceptionAsync(() => client.LoadPlanShapeAsync(PlanShapeFixtures.FlatLeavesName).WaitAsync(TimeSpan.FromSeconds(15))));
         Assert.Equal(0, Volatile.Read(ref unsafeNotifications)); Assert.Equal(1, gate.CurrentCount);
     }
@@ -171,10 +175,14 @@ public sealed class OpenTapWorkerKillTests
         var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
         typeof(OpenTapWorkerProcess).GetField("_generation", flags)!.SetValue(process, 2L);
         var begin = typeof(OpenTapWorkerProcess).GetMethod("BeginLostConnectionRetirement", flags)!;
-        Task Start(long generation) => (Task)begin.Invoke(process, [generation])!;
+        Task Start(long generation)
+        {
+            return (Task)begin.Invoke(process, [generation])!;
+        }
+
         var first = Start(2); var stale = Start(1); var second = Start(2);
         try { Assert.Same(first, second); Assert.True(stale.IsCompletedSuccessfully); }
-        finally { release.TrySetResult(); }
+        finally { _ = release.TrySetResult(); }
         await Task.WhenAll(first, stale, second).WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(new long[] { 2 }, calls.ToArray());
     }
@@ -220,7 +228,7 @@ public sealed class OpenTapWorkerKillTests
         {
             if (progress.Event?.Name != "hang-entered" || !Entered.TrySetResult()) return;
             try { if (!Release.Wait(TimeSpan.FromSeconds(60))) throw new TimeoutException("Test hang acknowledgement was not released."); }
-            finally { Left.TrySetResult(); }
+            finally { _ = Left.TrySetResult(); }
         }
         public void Dispose() => Release.Dispose();
     }
@@ -242,7 +250,11 @@ public sealed class OpenTapWorkerKillTests
             plan.ChildTestSteps.Add(new HardwareTest.OpenTap.Plugins.Basic.OperatorPromptStep { Message = "Wait for abort" });
             var path = Path.Combine(temp.Path, "abort-before-terminal.TapPlan"); plan.Save(path); await client.LoadPlanAsync(path);
         }
-        else await client.LoadPlanShapeAsync(PlanShapeFixtures.FlatLeavesName);
+        else
+        {
+            await client.LoadPlanShapeAsync(PlanShapeFixtures.FlatLeavesName);
+        }
+
         var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
         var process = (OpenTapWorkerProcess)typeof(OpenTapWorkerClient).GetField("_process", flags)!.GetValue(client)!;
         var generation = process.Generation;
@@ -307,7 +319,7 @@ public sealed class OpenTapWorkerKillTests
         var first = (Task)complete.Invoke(client, null)!;
         var second = (Task)complete.Invoke(client, null)!;
         try { Assert.False(first.IsCompleted); Assert.False(second.IsCompleted); }
-        finally { held.TrySetResult(); }
+        finally { _ = held.TrySetResult(); }
         await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(5));
     }
 

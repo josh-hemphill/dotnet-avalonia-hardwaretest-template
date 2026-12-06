@@ -380,12 +380,17 @@ public static class PlanContractValidator
                 var issue = deviceStep.ValidationIssue(binding, allowUnresolvedConfiguration: true);
                 if (issue is not null) { findings.Add(Error("DEVICE_CONFIGURATION", ((ITestStep)deviceStep).Name + ": " + issue)); continue; }
                 var unresolved = binding is not null && (Plugins.Instruments.DeviceDriverCatalog.InspectConfiguredOperations(binding) is null
-                    || binding.UngatedZeroSpanNormalModeConfirmed is null && deviceStep is Plugins.Instruments.IRegisteredDeviceTransportStep declared
-                        && declared.RequiredOperations.Any(operation => operation is "SpectrumAnalyzerCaptureTimeTrace" or "SpectrumAnalyzerFetchCompletedTimeTrace"));
-                if (unresolved) findings.Add(Warning("DEVICE_STATION_UNRESOLVED", ((ITestStep)deviceStep).Name + ": station inventory or permissions are unresolved; run admission remains required."));
+                    || (binding.UngatedZeroSpanNormalModeConfirmed is null && deviceStep is Plugins.Instruments.IRegisteredDeviceTransportStep declared
+                        && declared.RequiredOperations.Any(operation => operation is "SpectrumAnalyzerCaptureTimeTrace" or "SpectrumAnalyzerFetchCompletedTimeTrace")));
+                if (unresolved)
+                {
+                    findings.Add(Warning("DEVICE_STATION_UNRESOLVED", ((ITestStep)deviceStep).Name + ": station inventory or permissions are unresolved; run admission remains required."));
+                }
                 else if (stationContext is not null && binding is not null && deviceStep is Plugins.Instruments.IRegisteredDeviceTransportStep transport
                     && transport.ConfiguredTransportIssue(stationContext.Capabilities(binding.Address), managedTextKnown: true, binding) is { } transportIssue)
+                {
                     findings.Add(Error("DEVICE_TRANSPORT", ((ITestStep)deviceStep).Name + ": " + transportIssue));
+                }
             }
             catch (Exception error) when (error is ArgumentException or FormatException or OverflowException or InstrumentComponents.Drivers.DriverException)
             { findings.Add(Error("DEVICE_CONFIGURATION", ((ITestStep)deviceStep).Name + ": " + error.Message)); }

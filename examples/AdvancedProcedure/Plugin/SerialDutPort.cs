@@ -21,14 +21,18 @@ public sealed class SerialDutPort : Instrument
     private SerialEndpointOwnership.Claim? _claim;
     private Configuration? _opened;
     private SerialPort? _failedOpeningPort;
-    private Guid? _lastUncertainGeneration;
+
     private sealed record Configuration(string Address, int Baud, int Timeout, bool Physical);
     private Configuration ConfigurationNow => new(Address, BaudRate, TimeoutMs, EnablePhysicalPort);
     public string Address { get; set; } = MockAddress;
     public int BaudRate { get; set; } = 115200;
     public int TimeoutMs { get; set; } = 1000;
     public bool EnablePhysicalPort { get; set; }
+    // Getter-only evidence is part of the OpenTAP reflection/serialization contract.
+#pragma warning disable IDE0032 // An auto-property would add a setter to evidence metadata.
+    private Guid? _lastUncertainGeneration;
     public Guid? PeerBoundaryGeneration => _claim?.Generation ?? _lastUncertainGeneration;
+#pragma warning restore IDE0032
 
     private void Enter()
     { if (Interlocked.CompareExchange(ref _busy, 1, 0) != 0) throw new InvalidOperationException("The serial DUT resource is busy; no concurrent operation was admitted."); }
@@ -66,7 +70,10 @@ public sealed class SerialDutPort : Instrument
             try { port = _testPortFactory(config.Address, config.Baud) ?? throw new InvalidOperationException("Missing test port."); }
             catch { _openAttemptFailed = true; _testOpenUnresolved = true; MarkUncertain(); throw; }
         }
-        else if (config.Address.Equals(MockAddress, StringComparison.OrdinalIgnoreCase)) port = new MockPort();
+        else if (config.Address.Equals(MockAddress, StringComparison.OrdinalIgnoreCase))
+        {
+            port = new MockPort();
+        }
         else
         {
             var serial = new SerialPort(config.Address, config.Baud, Parity.None, 8, StopBits.One) { Handshake = Handshake.None };
@@ -144,8 +151,11 @@ public sealed class SerialDutPort : Instrument
         {
             foreach (byte b in buffer)
             {
-                if (b != 10) _request.Add(b);
-                else { foreach (byte reply in Encoding.ASCII.GetBytes(DutProtocol.MockReply(Encoding.ASCII.GetString(_request.ToArray())) + "\n")) _reply.Enqueue(reply); _request.Clear(); }
+                if (b != 10)
+                {
+                    _request.Add(b);
+                }
+                else { foreach (byte reply in Encoding.ASCII.GetBytes(DutProtocol.MockReply(Encoding.ASCII.GetString([.. _request])) + "\n")) _reply.Enqueue(reply); _request.Clear(); }
             }
             return buffer.Length;
         }

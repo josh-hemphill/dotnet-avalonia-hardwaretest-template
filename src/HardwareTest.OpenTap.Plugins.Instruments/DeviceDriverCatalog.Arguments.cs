@@ -110,7 +110,10 @@ public static partial class DeviceDriverCatalog
             var key = pair.Split('=', 2)[0];
             if (metadata.Parameters.Any(parameter => parameter.Name == key && parameter.Kind == ParameterKind.Channel)
                 && profile.ChannelIds is { Count: > 0 } channels)
+            {
                 return key + "=" + channels[0].ToString(CultureInfo.InvariantCulture);
+            }
+
             return plan?.Tokens is { } mappings && mappings.TryGetValue(key, out var tokens) && pair.EndsWith("=EDIT", StringComparison.Ordinal)
                 ? key + "=" + tokens.Keys.First() : pair;
         }));

@@ -119,10 +119,18 @@ public static class OpenTapWorkerServer
                         var current = getSettings(); var controller = getVisa() ?? throw new InvalidOperationException("Worker is not initialized.");
                         var directories = incoming.OpenTapPluginDirectories?.ToList() ?? throw new InvalidDataException("Plugin directories are missing.");
                         bool applied = false; string? reason = null;
-                        if (!WorkerStartupConfiguration.SameRoutes(current, incoming)) reason = "Native route declarations changed. Recreate the Worker before applying these settings.";
+                        if (!WorkerStartupConfiguration.SameRoutes(current, incoming))
+                        {
+                            reason = "Native route declarations changed. Recreate the Worker before applying these settings.";
+                        }
                         else if (current.NativeGpibEndpoints.Count > 0 && incoming.UseMockVisa != controller.EffectiveUseMockVisa)
+                        {
                             reason = "Commissioned routes fix this Worker's VISA mode. Recreate the Worker to change it.";
-                        else if (!controller.TryApply(incoming.UseMockVisa, out var modeReason)) reason = modeReason;
+                        }
+                        else if (!controller.TryApply(incoming.UseMockVisa, out var modeReason))
+                        {
+                            reason = modeReason;
+                        }
                         else
                         {
                             // Every fallible conversion/allocation precedes the mode commit.
@@ -511,6 +519,7 @@ public static class OpenTapWorkerServer
                 if (active is not null) active.Controls++;
             }
             if (active is not null)
+            {
                 _ = Task.Run(() =>
                 {
                     try { active.Cancellation.Cancel(); }
@@ -521,12 +530,13 @@ public static class OpenTapWorkerServer
                     }
                     finally { FinishControl(active); }
                 });
+            }
         }
 
         private void FinishControl(AcceptedRun attempt)
         {
             lock (_runAdmission)
-                if (--attempt.Controls == 0 && attempt.Terminal) attempt.ControlsDrained.TrySetResult();
+                if (--attempt.Controls == 0 && attempt.Terminal) _ = attempt.ControlsDrained.TrySetResult();
         }
 
         private void Warn(Exception error, string message)
@@ -567,7 +577,10 @@ public static class OpenTapWorkerServer
                     _initialization = 1;
                 }
                 else if (_initialization != 2 && envelope.Method is not (WorkerProtocol.Ping or WorkerProtocol.Shutdown))
+                {
                     return Refuse(envelope, "Worker initialization is pending or failed. Recreate the process.");
+                }
+
                 if (envelope.Method == WorkerProtocol.GetRunAttemptState)
                 {
                     if (!ValidAttempt(envelope.RunAttempt, out _)) return Refuse(envelope, "An exact private attempt sequence is required.");
@@ -584,6 +597,7 @@ public static class OpenTapWorkerServer
                 if (envelope.Method == WorkerProtocol.ApplySettings)
                 {
                     if (_settingsUpdating || _admittedRun is not null)
+                    {
                         return new WorkerEnvelope
                         {
                             Id = envelope.Id,
@@ -596,6 +610,8 @@ public static class OpenTapWorkerServer
                                 Reason = "Settings cannot change during an admitted run or another settings transaction."
                             }, WorkerJsonContext.Default.WorkerSettingsApplyResult)
                         };
+                    }
+
                     _settingsUpdating = true; ownsMutation = true;
                 }
                 else if (runCancellation is not null)
@@ -639,9 +655,18 @@ public static class OpenTapWorkerServer
                     {
                         return await Task.Run(() =>
                         {
-                            if (idleAbort) RequireSession().Abort();
-                            else if (envelope.Method == WorkerProtocol.Abort) controlTarget!.Cancellation.Cancel();
-                            else if (envelope.Method == WorkerProtocol.Pause) controlTarget!.Control.Pause();
+                            if (idleAbort)
+                            {
+                                RequireSession().Abort();
+                            }
+                            else if (envelope.Method == WorkerProtocol.Abort)
+                            {
+                                controlTarget!.Cancellation.Cancel();
+                            }
+                            else if (envelope.Method == WorkerProtocol.Pause)
+                            {
+                                controlTarget!.Control.Pause();
+                            }
                             else
                             {
                                 var request = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerResumeRequest);
@@ -662,8 +687,16 @@ public static class OpenTapWorkerServer
                     }
                 }
 
-                void WriteOk(long id, string method, System.Text.Json.JsonElement? payload) => response = new WorkerEnvelope { Id = id, Method = method, Ok = true, Payload = payload };
-                void WriteError(long id, string method, string error) => response = new WorkerEnvelope { Id = id, Method = method, Ok = false, Error = error };
+                void WriteOk(long id, string method, System.Text.Json.JsonElement? payload)
+                {
+                    response = new WorkerEnvelope { Id = id, Method = method, Ok = true, Payload = payload };
+                }
+
+                void WriteError(long id, string method, string error)
+                {
+                    response = new WorkerEnvelope { Id = id, Method = method, Ok = false, Error = error };
+                }
+
                 void WriteEvent(long id, string method, OpenTapProgress progress)
                 {
                     if (progress.IsCompleted)
@@ -672,14 +705,18 @@ public static class OpenTapWorkerServer
                         {
                             if (ownedRun is null || !ReferenceEquals(_admittedRun, ownedRun)) throw new InvalidOperationException("Terminal progress has no owning attempt.");
                             ownedRun.Terminal = true;
-                            if (ownedRun.Controls == 0) ownedRun.ControlsDrained.TrySetResult();
+                            if (ownedRun.Controls == 0) _ = ownedRun.ControlsDrained.TrySetResult();
                         }
                     }
                     (progressPump ?? throw new InvalidOperationException("Progress requires a run request.")).Enqueue(id, method, progress);
                 }
-                Task Dispatch() => DispatchAsync(envelope, session => _session = session, () => _visa, visa => _visa = visa,
+                Task Dispatch()
+                {
+                    return DispatchAsync(envelope, session => _session = session, () => _visa, visa => _visa = visa,
                     () => _settings, settings => _settings = settings, _log, WriteOk, WriteError, WriteEvent,
                     RequireSession, RequireSnapshot, admittedControl, fixtureComposition);
+                }
+
                 Exception? executionFailure = null;
                 Exception? stopFailure = null;
                 Exception? deliveryFailure = null;
@@ -696,7 +733,7 @@ public static class OpenTapWorkerServer
                             {
                                 ownedRun!.Terminal = true;
                                 _latestTerminalAttempt = ownedRun.Id;
-                                if (ownedRun.Controls == 0) ownedRun.ControlsDrained.TrySetResult();
+                                if (ownedRun.Controls == 0) _ = ownedRun.ControlsDrained.TrySetResult();
                             }
                         }
                     });
@@ -744,7 +781,10 @@ public static class OpenTapWorkerServer
                     if (failures.Length == 1) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failures[0]).Throw();
                     if (failures.Length > 1) throw new AggregateException("Worker execution and cleanup failed.", failures);
                 }
-                else await Task.Run(Dispatch).ConfigureAwait(false);
+                else
+                {
+                    await Task.Run(Dispatch).ConfigureAwait(false);
+                }
             }
             catch (Exception error)
             {
@@ -781,6 +821,7 @@ public static class OpenTapWorkerServer
                     try { runCancellation?.Dispose(); } catch (Exception error) { disposalFailure = disposalFailure is null ? error : new AggregateException(disposalFailure, error); }
                     try { progressPump?.Dispose(); } catch (Exception error) { disposalFailure = disposalFailure is null ? error : new AggregateException(disposalFailure, error); }
                     if (disposalFailure is not null)
+                    {
                         response = new WorkerEnvelope
                         {
                             Id = envelope.Id,
@@ -789,6 +830,7 @@ public static class OpenTapWorkerServer
                             Error = (response?.Error is null ? "" : response.Error + "\n") + ErrorText(disposalFailure),
                             Payload = response?.Payload
                         };
+                    }
                 }
                 finally
                 {

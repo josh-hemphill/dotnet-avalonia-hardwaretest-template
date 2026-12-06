@@ -105,7 +105,7 @@ public sealed class InstrumentResultTableTests
         var valid = TimeTrace(); Assert.Equal(2, InstrumentResultTables.Read(valid, DateTimeOffset.UtcNow).Length);
         var explicitValid = TimeTrace(new ResultParameter("Representation", "PeakBins"));
         Assert.Equal(2, InstrumentResultTables.Read(explicitValid, DateTimeOffset.UtcNow).Length);
-        Assert.Throws<InvalidDataException>(() => InstrumentResultTables.Read(TimeTrace(new ResultParameter("Representation", representation!)), DateTimeOffset.UtcNow));
+        _ = Assert.Throws<InvalidDataException>(() => InstrumentResultTables.Read(TimeTrace(new ResultParameter("Representation", representation!)), DateTimeOffset.UtcNow));
     }
     [Theory]
     [InlineData("BogusUnit", "V", "DmmMeasureVoltageDc")]
@@ -118,7 +118,7 @@ public sealed class InstrumentResultTableTests
         var table = new ResultTable(InstrumentResultTables.Quantity,
             [new("Value", new[] { 1.0 }), new("Unit", new[] { unit }), new("UnitSymbol", new[] { symbol }), new("Status", new[] { "Valid" })],
             [new ResultParameter("SchemaVersion", 1), new ResultParameter("PublicationId", Guid.NewGuid().ToString("D")), new ResultParameter("Operation", operation)]);
-        Assert.Throws<InvalidDataException>(() => InstrumentResultTables.Read(table, DateTimeOffset.UtcNow));
+        _ = Assert.Throws<InvalidDataException>(() => InstrumentResultTables.Read(table, DateTimeOffset.UtcNow));
     }
     [Fact]
     public void Reserved_snapshot_owns_arrays_and_refuses_unknown_or_duplicate_fields()
@@ -128,8 +128,8 @@ public sealed class InstrumentResultTableTests
         var owned = InstrumentResultTables.Snapshot(original); x[0] = 99; y[0] = 100;
         Assert.Equal(-1.0, InstrumentResultTables.Read(owned, DateTimeOffset.UtcNow)[0].Value);
         Assert.True(InstrumentResultTables.IsTyped("instrumentcomponents.Future.v99"));
-        Assert.Throws<InvalidDataException>(() => InstrumentResultTables.Snapshot(new("instrumentcomponents.Future.v99", [new("Value", new[] { 1.0 })])));
-        Assert.Throws<InvalidDataException>(() => InstrumentResultTables.Snapshot(new(InstrumentResultTables.Quantity, [new("Value", new[] { 1.0 }), new("Value", new[] { 2.0 })])));
+        _ = Assert.Throws<InvalidDataException>(() => InstrumentResultTables.Snapshot(new("instrumentcomponents.Future.v99", [new("Value", new[] { 1.0 })])));
+        _ = Assert.Throws<InvalidDataException>(() => InstrumentResultTables.Snapshot(new(InstrumentResultTables.Quantity, [new("Value", new[] { 1.0 }), new("Value", new[] { 2.0 })])));
     }
     [Theory]
     [InlineData("nonexistent", null)]
@@ -151,8 +151,8 @@ public sealed class InstrumentResultTableTests
             var parameters = table.Parameters.Where(parameter => parameter.Name != "RequestedChannel").ToList();
             parameters.Add(new ResultParameter("RequestedChannel", channel));
             if (arguments is not null) parameters.Add(new ResultParameter("RequestedArguments", arguments));
-            var bad = new ResultTable(table.Name, table.Columns, parameters.ToArray());
-            Assert.Throws<InvalidDataException>(() => InstrumentResultTables.Read(bad, DateTimeOffset.UtcNow));
+            var bad = new ResultTable(table.Name, table.Columns, [.. parameters]);
+            _ = Assert.Throws<InvalidDataException>(() => InstrumentResultTables.Read(bad, DateTimeOffset.UtcNow));
         }
     }
 
@@ -180,7 +180,7 @@ public sealed class InstrumentResultTableTests
         => new(InstrumentResultTables.Amplitude, [new("ObservedValue", new[] { observed }), new("AmplitudeUnit", new[] { "Vrms" })],
             [new ResultParameter("SchemaVersion", 1), new ResultParameter("PublicationId", Guid.NewGuid().ToString("D")), new ResultParameter("Operation", "FunctionGeneratorProgramAmplitude"),
              new ResultParameter("RequestedValue", 1.0), new ResultParameter("MaximumProgrammingError", 0.01), new ResultParameter("MeasuredElectricalAccuracyClaim", physicalClaim),
-             .. arguments is null ? Array.Empty<ResultParameter>() : new ResultParameter[]{new("RequestedArguments", arguments)}]);
+             .. arguments is null ? [] : new ResultParameter[]{new("RequestedArguments", arguments)}]);
 
     private static ResultTable TimeTrace(params ResultParameter[] extra)
         => new(InstrumentResultTables.SpectrumTime, [new("NominalTimeSeconds", new[] { 0.0, 1.0 }), new("Amplitude", new[] { -1.0, -2.0 })],

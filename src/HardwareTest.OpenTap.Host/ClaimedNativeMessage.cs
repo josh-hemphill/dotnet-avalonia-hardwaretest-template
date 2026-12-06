@@ -34,20 +34,24 @@ internal sealed class ClaimedNativeMessage(IMessageIo inner, HostBusOwnership.Ho
     public void DeviceClear() => inner.DeviceClear();
     public void Recover() => inner.Recover();
     public void Release(bool closeResource)
-    { if (closeResource) Dispose(); else { inner.Release(false); claim.MarkUnresolved(); } }
+    { if (closeResource) { Dispose(); } else { inner.Release(false); claim.MarkUnresolved(); } }
     public void Dispose()
     {
         TaskCompletionSource? start = null; Task terminal;
         lock (_sync)
         {
             if (_close is null) { start = new(TaskCreationOptions.RunContinuationsAsynchronously); _close = start.Task; }
-            else if (!_close.IsCompleted) throw new InvalidOperationException("Native resource close is still active; no second close or blocking callback join was admitted.");
+            else if (!_close.IsCompleted)
+            {
+                throw new InvalidOperationException("Native resource close is still active; no second close or blocking callback join was admitted.");
+            }
+
             terminal = _close;
         }
         if (start is not null)
         {
-            try { inner.Dispose(); claim.ReleaseAfterSuccessfulClose(); start.TrySetResult(); }
-            catch (Exception error) { claim.MarkUnresolved(); start.TrySetException(error); }
+            try { inner.Dispose(); claim.ReleaseAfterSuccessfulClose(); _ = start.TrySetResult(); }
+            catch (Exception error) { claim.MarkUnresolved(); _ = start.TrySetException(error); }
         }
         terminal.GetAwaiter().GetResult();
     }

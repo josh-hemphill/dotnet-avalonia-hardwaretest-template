@@ -38,10 +38,16 @@ public static class InstrumentSlotCollector
                 var binding = context?.ResolvePortable(planId!, name, registered.Binding) ?? registered.Binding;
                 driver = binding.DriverId; address = binding.Address;
                 var configured = Plugins.Instruments.DeviceDriverCatalog.InspectConfiguredOperations(binding);
-                if (configured is null) warning = "Station inventory or commissioning remains unresolved.";
-                else identity = (context?.Capabilities(binding.Address) is { } capabilities
+                if (configured is null)
+                {
+                    warning = "Station inventory or commissioning remains unresolved.";
+                }
+                else
+                {
+                    identity = (context?.Capabilities(binding.Address) is { } capabilities
                     ? Plugins.Instruments.DeviceDriverCatalog.TransportOperations(binding, capabilities)
                     : Plugins.Instruments.DeviceDriverCatalog.ManagedTextOperations(binding))?.Contains("QueryIdentity", StringComparer.Ordinal);
+                }
             }
             catch (Exception error) when (error is ArgumentException or FormatException or OverflowException or InstrumentComponents.Drivers.DriverException)
             { issue = error.Message; }

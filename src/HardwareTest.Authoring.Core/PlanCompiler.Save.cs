@@ -261,8 +261,8 @@ public sealed partial class PlanCompiler
 
     private void AssignInstrument(ITestStep step, Instrument instrument, string functionId)
     {
-        HardwareTest.OpenTap.Plugins.Instruments.DeviceBinding? knownBinding = null;
-        if (instrument is HardwareTest.OpenTap.Plugins.Instruments.RegisteredInstrument registered)
+        OpenTap.Plugins.Instruments.DeviceBinding? knownBinding = null;
+        if (instrument is OpenTap.Plugins.Instruments.RegisteredInstrument registered)
         {
             if (!AuthoringInstrumentCatalog.TryGet(registered.GetType().FullName!, out var adapter)) throw new AuthoringWorkspaceException("Registered device authoring adapter is unavailable.");
             knownBinding = _stationContext?.ResolvePortable(_stationContext.PlanId, registered.Name, registered.Binding) ?? registered.Binding;
@@ -270,7 +270,11 @@ public sealed partial class PlanCompiler
             AuthoringInstrumentCatalog.EnsureCompatible(adapter.Serialize(registered), functionId,
                 _stationContext is null ? null : _ => resolvedBinding);
         }
-        else AuthoringInstrumentCatalog.EnsureCompatible(instrument.GetType().FullName!, functionId);
+        else
+        {
+            AuthoringInstrumentCatalog.EnsureCompatible(instrument.GetType().FullName!, functionId);
+        }
+
         var prop = step.GetType().GetProperty("Instrument", BindingFlags.Instance | BindingFlags.Public);
         if (prop is null || !prop.CanWrite)
         {

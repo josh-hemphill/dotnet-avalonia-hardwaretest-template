@@ -64,7 +64,7 @@ internal sealed class OpenTapFileResultExporter(string outputDirectory, ILogger?
                 var writer = GetOrCreateWriter("HardwareTest.AuthoredSlots", ["ProducerStepId", "AuthoredLogicalSlot", "ActualOwnerSlot"], identity: "authored-slot-index");
                 if (writer is null) return;
                 writer.Stream.WriteLine(string.Join(",", new[] { stepRunId.ToString("D"), producerStepId.ToString("D"), logicalSlot, actualOwner }.Select(Escape)));
-                _slotExports.Add(stepRunId);
+                _ = _slotExports.Add(stepRunId);
             }
         }
         catch (Exception error) { _logger.Warning(error, "OpenTAP logical slot export failed."); }
@@ -105,7 +105,7 @@ internal sealed class OpenTapFileResultExporter(string outputDirectory, ILogger?
         }
 
         // Same column set in another order must still follow the original header.
-        columns = csv.Columns.Select(name => columns.Single(column => column.Name == name)).ToArray();
+        columns = [.. csv.Columns.Select(name => columns.Single(column => column.Name == name))];
         var writer = csv.Stream;
         var rowCount = result.Rows > 0
             ? result.Rows
@@ -152,7 +152,7 @@ internal sealed class OpenTapFileResultExporter(string outputDirectory, ILogger?
         {
             var names = columns.ToArray();
             if (names.Distinct(StringComparer.Ordinal).Count() != names.Length) throw new InvalidDataException("CSV column names must be unique.");
-            var signature = SHA256.HashData(Encoding.UTF8.GetBytes((typed ? "typed:" : "legacy:") + JsonSerializer.Serialize(names.Order(StringComparer.Ordinal).ToArray(), InstrumentExportJson.Default.StringArray)));
+            var signature = SHA256.HashData(Encoding.UTF8.GetBytes((typed ? "typed:" : "legacy:") + JsonSerializer.Serialize([.. names.Order(StringComparer.Ordinal)], InstrumentExportJson.Default.StringArray)));
             var shape = Convert.ToHexString(signature).ToLowerInvariant();
             identity ??= (typed ? "typed:" : "legacy:") + tableName;
             var key = identity + ":" + shape;
@@ -168,7 +168,7 @@ internal sealed class OpenTapFileResultExporter(string outputDirectory, ILogger?
                 var disambiguator = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key))).ToLowerInvariant();
                 fileName = Path.Combine("DistinctTables", SanitizeFileName(tableName) + "." + disambiguator + ".csv");
                 if (!_paths.Add(fileName)) throw new InvalidDataException("Distinct CSV source identities have the same bounded export path.");
-                Directory.CreateDirectory(Path.Combine(_outputDirectory, "DistinctTables"));
+                _ = Directory.CreateDirectory(Path.Combine(_outputDirectory, "DistinctTables"));
             }
             var path = Path.Combine(_outputDirectory, fileName);
             var writer = new StreamWriter(File.Open(path, FileMode.Append, FileAccess.Write, FileShare.Read), Encoding.UTF8) { AutoFlush = true };

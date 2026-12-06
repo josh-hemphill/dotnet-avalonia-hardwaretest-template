@@ -155,7 +155,7 @@ public sealed class OpenTapRunControlState : IDisposable
             lock (_sync)
             {
                 if (cancellation is not null && --_cancelLeases[cancellation] == 0 && _retired.Remove(cancellation))
-                { _cancelLeases.Remove(cancellation); retired = cancellation; }
+                { _ = _cancelLeases.Remove(cancellation); retired = cancellation; }
             }
             retired?.Dispose();
         }
@@ -295,8 +295,8 @@ public sealed class OpenTapRunControlState : IDisposable
         var source = _cts;
         _cts = null;
         if (source is null) return null;
-        if (_cancelLeases[source] != 0) { _retired.Add(source); return null; }
-        _cancelLeases.Remove(source);
+        if (_cancelLeases[source] != 0) { _ = _retired.Add(source); return null; }
+        _ = _cancelLeases.Remove(source);
         return source;
     }
 

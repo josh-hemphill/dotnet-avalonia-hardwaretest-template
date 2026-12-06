@@ -24,9 +24,17 @@ public static class SerialEndpointOwnership
         if (address.Length > 256) throw new ArgumentException("Serial endpoint exceeds 256 characters.", nameof(address));
         if (address.StartsWith("COM", StringComparison.OrdinalIgnoreCase)
             && uint.TryParse(address.AsSpan(3), NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n > 0
-            && address[3..] == n.ToString(CultureInfo.InvariantCulture)) return "COM" + n.ToString(CultureInfo.InvariantCulture);
+            && address[3..] == n.ToString(CultureInfo.InvariantCulture))
+        {
+            return "COM" + n.ToString(CultureInfo.InvariantCulture);
+        }
+
         if (address.StartsWith("/dev/tty", StringComparison.Ordinal) && address.Length > 8
-            && address[8..].All(char.IsAsciiLetterOrDigit)) return address;
+            && address[8..].All(char.IsAsciiLetterOrDigit))
+        {
+            return address;
+        }
+
         throw new ArgumentException("Use an explicit COM<n> or /dev/tty endpoint; unresolved physical aliases are not accepted.", nameof(address));
     }
     public static Claim Acquire(string address)
@@ -48,7 +56,10 @@ public static class SerialEndpointOwnership
         {
             if (!supervisorConfirmed || !Entries.TryGetValue(canonical, out var entry) || entry.Generation != failedGeneration
                 || entry.Active || !entry.Terminal || !entry.Released || !entry.Uncertain || entry.Confirming)
+            {
                 throw new InvalidOperationException("Peer-boundary confirmation needs a released failed generation and explicit supervisor assertion.");
+            }
+
             entry.Confirming = true;
             confirmation = new(Guid.NewGuid(), canonical, failedGeneration, DateTimeOffset.UtcNow);
         }
@@ -61,9 +72,13 @@ public static class SerialEndpointOwnership
         lock (Sync)
         {
             if (!Entries.TryGetValue(canonical, out var entry) || entry.Generation != failedGeneration || !entry.Confirming
-                || entry.Active || !entry.Terminal || !entry.Released) throw new InvalidOperationException("Boundary confirmation ownership changed.");
-            Entries.Remove(canonical); Confirmations.Enqueue(confirmation);
-            while (Confirmations.Count > 256) Confirmations.Dequeue();
+                || entry.Active || !entry.Terminal || !entry.Released)
+            {
+                throw new InvalidOperationException("Boundary confirmation ownership changed.");
+            }
+
+            _ = Entries.Remove(canonical); Confirmations.Enqueue(confirmation);
+            while (Confirmations.Count > 256) _ = Confirmations.Dequeue();
             return confirmation;
         }
     }
@@ -81,7 +96,7 @@ public static class SerialEndpointOwnership
                 if (!Entries.TryGetValue(_endpoint, out var entry) || entry.Generation != Generation) return;
                 entry.Terminal = true; entry.Released = released; entry.Active = false;
                 if (!released) entry.Uncertain = true;
-                if (released && !entry.Uncertain) Entries.Remove(_endpoint);
+                if (released && !entry.Uncertain) _ = Entries.Remove(_endpoint);
             }
         }
     }

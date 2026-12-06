@@ -882,7 +882,10 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
                     if (_disposed != 0 || !ReferenceEquals(_killCts, cts) || cts.IsCancellationRequested || !_killEligible
                         || _runGate == 0 || _runVersion != version || _runGeneration != generation || _runAttempt != attempt
                         || _process.Generation != generation || _escalationGeneration == generation)
+                    {
                         return;
+                    }
+
                     _escalationGeneration = generation;
                     Volatile.Write(ref _killCallbackThreadId, Environment.CurrentManagedThreadId);
                 }
@@ -985,11 +988,14 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             try
             {
                 TrySafeIdle(generation, "ISafetyController.SafeIdle failed before disconnected Worker retirement.");
-                _process.StopGeneration(generation);
+                _ = _process.StopGeneration(generation);
             }
             finally { Volatile.Write(ref _killCallbackThreadId, 0); }
         }
-        else _process.StopGeneration(generation);
+        else
+        {
+            _ = _process.StopGeneration(generation);
+        }
         // Init can be awaiting this drain while it owns the startup gate. Its
         // caller publishes state after gate release; retirement must not notify.
     }
@@ -1013,7 +1019,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         }
         catch (Exception ex)
         {
-            lock (_killLock) if (observation is not null) observation.Status = SafetyAttemptStatus.Failed;
+            lock (_killLock) observation?.Status = SafetyAttemptStatus.Failed;
             try { _logger.Warning(ex, "{FailureMessage}", failureMessage); } catch { /* Diagnostics cannot bypass process retirement. */ }
         }
     }
@@ -1100,15 +1106,20 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             var failure = new InvalidOperationException(envelope.Error ?? "OpenTAP worker request failed.");
             if (envelope.Method is WorkerProtocol.Run or WorkerProtocol.RunSelection && envelope.Payload is not null
                 && WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerRunResult) is { } result)
+            {
                 throw new OpenTapWorkerRunException(result.Summary, failure);
+            }
+
             throw failure;
         }
     }
 
     private void Raise([CallerMemberName] string? name = null)
     {
-        foreach (PropertyChangedEventHandler observer in PropertyChanged?.GetInvocationList() ?? [])
+        foreach (PropertyChangedEventHandler observer in (PropertyChanged?.GetInvocationList() ?? []).Cast<PropertyChangedEventHandler>())
+        {
             try { observer(this, new PropertyChangedEventArgs(name)); }
             catch (Exception error) { _logger.Warning(error, "Worker state observer failed for {Property}.", name); }
+        }
     }
 }

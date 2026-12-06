@@ -26,7 +26,9 @@ public sealed class SerialBoundaryFileAudit
         if (confirmation.ConfirmationId == Guid.Empty || confirmation.FailedGeneration == Guid.Empty
             || confirmation.HostConfirmedAtUtc.Offset != TimeSpan.Zero
             || SerialEndpointOwnership.CanonicalEndpoint(confirmation.Endpoint) != confirmation.Endpoint)
+        {
             throw new ArgumentException("Use a complete canonical supervisor assertion.", nameof(confirmation));
+        }
         // Endpoint is the registry's bounded canonical COM/tty spelling; IDs and
         // timestamps are invariant. Append and flush must succeed before owner admission.
         var line = string.Join('\t', "SerialPeerBoundaryHostAssertion", confirmation.ConfirmationId.ToString("D"),

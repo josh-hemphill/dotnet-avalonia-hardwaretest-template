@@ -105,15 +105,19 @@ internal sealed class BrokerDeviceConnector(IVisaBroker broker, TimeSpan timeout
             lock (_closeSync)
             {
                 if (_close is null) { start = new(TaskCreationOptions.RunContinuationsAsynchronously); _close = start.Task; Volatile.Write(ref _disposed, 1); }
-                else if (!_close.IsCompleted) throw new InvalidOperationException("Broker resource close is still active; no second close or blocking callback join was admitted.");
+                else if (!_close.IsCompleted)
+                {
+                    throw new InvalidOperationException("Broker resource close is still active; no second close or blocking callback join was admitted.");
+                }
+
                 terminal = _close;
             }
             if (start is not null)
             {
-                try { session.DisposeAsync().AsTask().GetAwaiter().GetResult(); start.TrySetResult(); }
+                try { session.DisposeAsync().AsTask().GetAwaiter().GetResult(); _ = start.TrySetResult(); }
                 catch (Exception error)
                 {
-                    start.TrySetException(error);
+                    _ = start.TrySetException(error);
                     try { ReportFailure(resourceName, "close", error, CancellationToken.None, timeoutMilliseconds); }
                     catch { /* Preserve the actual close failure even when a host diagnostic sink fails. */ }
                 }

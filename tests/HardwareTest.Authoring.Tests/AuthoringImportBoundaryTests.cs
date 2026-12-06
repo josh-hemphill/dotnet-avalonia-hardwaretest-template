@@ -1,5 +1,5 @@
-using HardwareTest.OpenTap.Host;
 using System.IO.Compression;
+using HardwareTest.OpenTap.Host;
 using Xunit;
 
 namespace HardwareTest.Authoring.Tests;

@@ -18,7 +18,7 @@ public sealed class WorkflowDraftAuthorityTests
         var draft = Draft();
         AuthoringInstrumentCatalog.ValidateRegisteredCompatibility(draft, AuthoringFunctionIds.WorkflowZeroSpan);
         Assert.False(draft.Settings.ContainsKey("UngatedZeroSpanNormalModeConfirmed"));
-        Assert.Throws<AuthoringWorkspaceException>(() => AuthoringInstrumentCatalog.ValidateRegisteredCompatibility(Draft("False"), AuthoringFunctionIds.WorkflowZeroSpan));
+        _ = Assert.Throws<AuthoringWorkspaceException>(() => AuthoringInstrumentCatalog.ValidateRegisteredCompatibility(Draft("False"), AuthoringFunctionIds.WorkflowZeroSpan));
         AuthoringInstrumentCatalog.ValidateRegisteredCompatibility(Draft("True"), AuthoringFunctionIds.WorkflowZeroSpan);
     }
     [Fact]
@@ -30,15 +30,15 @@ public sealed class WorkflowDraftAuthorityTests
         Assert.True(effective!.UngatedZeroSpanNormalModeConfirmed); Assert.Equal(BindingSettingSource.Station, effective.UngatedZeroSpanSource);
         Assert.Equal(600000, effective.SweepTimeoutMilliseconds); Assert.False(draft.Settings.ContainsKey("UngatedZeroSpanNormalModeConfirmed"));
         Assert.False(draft.Settings.ContainsKey("SweepTimeoutMilliseconds"));
-        Assert.Throws<AuthoringWorkspaceException>(() => AuthoringInstrumentCatalog.ValidateRegisteredCompatibility(Draft("False"), AuthoringFunctionIds.WorkflowZeroSpan,
+        _ = Assert.Throws<AuthoringWorkspaceException>(() => AuthoringInstrumentCatalog.ValidateRegisteredCompatibility(Draft("False"), AuthoringFunctionIds.WorkflowZeroSpan,
             raw => DeviceBindingSettings.Merge(raw, new("", raw.Address, UngatedZeroSpanNormalModeConfirmed: true))));
     }
     [Fact]
     public void Declared_false_station_and_invalid_nullable_budget_remain_blocking()
     {
-        Assert.Throws<AuthoringWorkspaceException>(() => AuthoringInstrumentCatalog.ValidateRegisteredCompatibility(Draft(), AuthoringFunctionIds.WorkflowZeroSpan,
+        _ = Assert.Throws<AuthoringWorkspaceException>(() => AuthoringInstrumentCatalog.ValidateRegisteredCompatibility(Draft(), AuthoringFunctionIds.WorkflowZeroSpan,
             raw => DeviceBindingSettings.Merge(raw, new("", raw.Address, UngatedZeroSpanNormalModeConfirmed: false))));
         var draft = Draft(); var settings = new Dictionary<string, string>(draft.Settings) { ["SweepTimeoutMilliseconds"] = "600001" };
-        Assert.Throws<AuthoringWorkspaceException>(() => AuthoringInstrumentCatalog.ValidateRegisteredCompatibility(draft with { Settings = settings }, AuthoringFunctionIds.WorkflowZeroSpan));
+        _ = Assert.Throws<AuthoringWorkspaceException>(() => AuthoringInstrumentCatalog.ValidateRegisteredCompatibility(draft with { Settings = settings }, AuthoringFunctionIds.WorkflowZeroSpan));
     }
 }

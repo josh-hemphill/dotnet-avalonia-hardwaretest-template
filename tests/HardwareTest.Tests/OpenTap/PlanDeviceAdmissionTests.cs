@@ -2,10 +2,10 @@ using System.Reflection;
 using HardwareTest.Core.Settings;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Plugins.Instruments;
-using OpenTap;
+using HardwareTest.Tests.Fixtures;
 using InstrumentComponents.Drivers;
 using InstrumentComponents.Scpi;
-using HardwareTest.Tests.Fixtures;
+using OpenTap;
 using Xunit;
 
 namespace HardwareTest.Tests.OpenTap;
@@ -13,7 +13,7 @@ namespace HardwareTest.Tests.OpenTap;
 [Collection("OpenTapSerial")]
 public sealed class PlanDeviceAdmissionTests
 {
-    public PlanDeviceAdmissionTests() { _ = PublishedLibraryMetadataFixture.Assembly; }
+    public PlanDeviceAdmissionTests() => _ = PublishedLibraryMetadataFixture.Assembly;
     private static void Bind(OpenTapSession session, TestPlan plan) => typeof(OpenTapSession).GetMethod("BindPlan", BindingFlags.Instance | BindingFlags.NonPublic)!
         .Invoke(session, [plan, "admission.TapPlan", "admission", null]);
     private static TestPlan Plan(params ITestStep[] steps) { var plan = new TestPlan(); foreach (var step in steps) plan.ChildTestSteps.Add(step); return plan; }
@@ -30,14 +30,14 @@ public sealed class PlanDeviceAdmissionTests
         var session = new OpenTapSession(new AppSettings { UseMockVisa = true }); var step = new ReentrantStep(); Bind(session, Plan(step));
         Task<OpenTapRunSummary>? nested = null; step.OnSet = () => nested = session.RunAsync();
         Assert.True(session.TrySetParameter(OpenTapParameterInfo.FormatStepMemberKey(step.Id.ToString(), nameof(ReentrantStep.Value)), "3"));
-        Assert.NotNull(nested); await Assert.ThrowsAsync<InvalidOperationException>(() => nested); Assert.Equal(0, step.Entrances); Assert.False(session.IsExecuting);
+        Assert.NotNull(nested); _ = await Assert.ThrowsAsync<InvalidOperationException>(() => nested); Assert.Equal(0, step.Entrances); Assert.False(session.IsExecuting);
         step.OnSet = null; Assert.Equal(HardwareTest.Core.Runs.RunResult.Passed, (await session.RunAsync()).Result); Assert.Equal(1, step.Entrances);
     }
     [Fact]
     public async Task Failed_apply_and_failed_rollback_poison_the_plan_until_fresh_load()
     {
         var session = new OpenTapSession(new AppSettings { UseMockVisa = true }); var first = new FragileStep("A") { RefuseOriginal = true }; var second = new FragileStep("B") { RefuseClone = true }; Bind(session, Plan(first, second));
-        await Assert.ThrowsAsync<PlanBindingRestoreException>(() => session.RunAsync()); Assert.False(session.IsExecuting);
+        _ = await Assert.ThrowsAsync<PlanBindingRestoreException>(() => session.RunAsync()); Assert.False(session.IsExecuting);
         var attempts = first.SetAttempts; var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => session.RunAsync()); Assert.Contains("Reload", failure.Message); Assert.Equal(attempts, first.SetAttempts);
         var fresh = new ReentrantStep(); Bind(session, Plan(fresh)); Assert.Equal(HardwareTest.Core.Runs.RunResult.Passed, (await session.RunAsync()).Result);
     }
@@ -65,7 +65,7 @@ public sealed class PlanDeviceAdmissionTests
         try
         {
             Assert.Equal("MOCK::A", resource.EffectiveBinding.Address);
-            Assert.Throws<InvalidOperationException>(() => PlanDeviceOverlay.Apply(b, new("b", [], new Dictionary<string, string> { { "shared", "MOCK::B" } })));
+            _ = Assert.Throws<InvalidOperationException>(() => PlanDeviceOverlay.Apply(b, new("b", [], new Dictionary<string, string> { { "shared", "MOCK::B" } })));
             Assert.Equal("MOCK::A", resource.EffectiveBinding.Address);
         }
         finally { first.Dispose(); }
@@ -78,14 +78,14 @@ public sealed class PlanDeviceAdmissionTests
     {
         var resource = new SplitAddressResource { Name = "split" }; var plan = Plan(new SplitAddressStep { Resource = resource });
         Assert.False(InstrumentResourceAccess.HasWritableResourceProperty(resource));
-        Assert.Throws<InvalidOperationException>(() => PlanDeviceOverlay.Apply(plan, new("plan", [], new Dictionary<string, string> { { "split", "MOCK::OVERRIDE" } })));
+        _ = Assert.Throws<InvalidOperationException>(() => PlanDeviceOverlay.Apply(plan, new("plan", [], new Dictionary<string, string> { { "split", "MOCK::OVERRIDE" } })));
         Assert.Equal("MOCK::RAW", resource.VisaAddress); Assert.Equal("MOCK::SECONDARY", resource.ResourceName); Assert.Equal(0, resource.Opens);
     }
     [Fact]
     public async Task Failed_plan_metadata_does_not_publish_a_new_plan_under_the_old_identity()
     {
         var session = new OpenTapSession(new AppSettings { UseMockVisa = true }); var old = new ReentrantStep(); var candidate = new ReentrantStep(); Bind(session, Plan(old));
-        Assert.Throws<TargetInvocationException>(() => Bind(session, Plan(new ThrowingResourceStep(), candidate)));
+        _ = Assert.Throws<TargetInvocationException>(() => Bind(session, Plan(new ThrowingResourceStep(), candidate)));
         Assert.Equal(HardwareTest.Core.Runs.RunResult.Passed, (await session.RunAsync()).Result); Assert.Equal(1, old.Entrances); Assert.Equal(0, candidate.Entrances);
     }
     [Fact]
@@ -98,8 +98,8 @@ public sealed class PlanDeviceAdmissionTests
         {
             using (var overlay = PlanDeviceOverlay.Apply(Plan(new ReadOnlyRegisteredStep(resource)), new("plan", [], new Dictionary<string, string> { { "slot", "MOCK::OVERRIDE" } })))
             {
-                Assert.Throws<InvalidOperationException>(resource.Open); Assert.Equal(0, calls);
-                Assert.Throws<InvalidOperationException>(resource.Close); Assert.Equal(0, calls);
+                _ = Assert.Throws<InvalidOperationException>(resource.Open); Assert.Equal(0, calls);
+                _ = Assert.Throws<InvalidOperationException>(resource.Close); Assert.Equal(0, calls);
             }
             Assert.Equal("MOCK::RAW", resource.EffectiveBinding.Address);
         }
@@ -112,7 +112,7 @@ public sealed class PlanDeviceAdmissionTests
         Bind(session, Plan(new DeviceOperationStep { Instrument = resource, Operation = "QueryIdentity" }));
         await session.ApplyStationAndDutAsync(new(new Dictionary<string, string> { { "slot", "MOCK::FIRST" } }), new("first"));
         Assert.Equal("MOCK::FIRST", session.InstrumentSlots.Single().ResourceName); Assert.True(session.InstrumentSlots.Single().SupportsIdentityQuery);
-        await Assert.ThrowsAsync<ArgumentException>(() => session.ApplyStationAndDutAsync(new(new Dictionary<string, string> { { "slot", new string('x', 1025) } }), new("bad")));
+        _ = await Assert.ThrowsAsync<ArgumentException>(() => session.ApplyStationAndDutAsync(new(new Dictionary<string, string> { { "slot", new string('x', 1025) } }), new("bad")));
         Assert.Equal("MOCK::FIRST", session.InstrumentSlots.Single().ResourceName); Assert.Equal("", resource.VisaAddress);
         Assert.False(session.TryBindSlotResource("slot", new string('x', 1025))); Assert.Equal("MOCK::FIRST", session.InstrumentSlots.Single().ResourceName);
         Assert.True(session.TryBindSlotResource("slot", "MOCK::SECOND")); Assert.Equal("MOCK::SECOND", session.InstrumentSlots.Single().ResourceName);
@@ -158,7 +158,7 @@ public sealed class PlanDeviceAdmissionTests
             try
             {
                 await entered.Task.WaitAsync(TimeSpan.FromSeconds(5)); Assert.True(resource.IsConnected);
-                Assert.Throws<InvalidOperationException>(resource.Close); Assert.Throws<InvalidOperationException>(resource.Open);
+                _ = Assert.Throws<InvalidOperationException>(resource.Close); _ = Assert.Throws<InvalidOperationException>(resource.Open);
                 Assert.Equal(1, connector.Opens); Assert.Equal(0, connector.Closes); Assert.True(resource.IsConnected);
             }
             finally { release.Set(); }
@@ -180,8 +180,8 @@ public sealed class PlanDeviceAdmissionTests
             if (!resource.IsConnected || Interlocked.CompareExchange(ref count, 1, 0) != 0) return;
             try
             {
-                Assert.Throws<InvalidOperationException>(resource.Close); Assert.Throws<InvalidOperationException>(resource.Open);
-                Task.Run(() => Assert.Throws<InvalidOperationException>(resource.Close)).GetAwaiter().GetResult();
+                _ = Assert.Throws<InvalidOperationException>(resource.Close); _ = Assert.Throws<InvalidOperationException>(resource.Open);
+                _ = Task.Run(() => Assert.Throws<InvalidOperationException>(resource.Close)).GetAwaiter().GetResult();
             }
             catch (Exception error) { observerFailures.Enqueue(error); }
         }
@@ -200,7 +200,7 @@ public sealed class PlanDeviceAdmissionTests
     public sealed class GatedResourceStep(RegisteredInstrument resource, TaskCompletionSource entered, ManualResetEventSlim release) : TestStep
     {
         public RegisteredInstrument Resource { get; } = resource;
-        public override void Run() { if (!Resource.IsConnected) throw new InvalidOperationException("Engine resource closed before step."); entered.TrySetResult(); if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Fixture did not release engine."); UpgradeVerdict(Verdict.Pass); }
+        public override void Run() { if (!Resource.IsConnected) throw new InvalidOperationException("Engine resource closed before step."); _ = entered.TrySetResult(); if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Fixture did not release engine."); UpgradeVerdict(Verdict.Pass); }
     }
 
     public sealed class OutcomeStep : TestStep, IRegisteredDeviceStep
@@ -224,7 +224,7 @@ public sealed class PlanDeviceAdmissionTests
             public MessageCapabilities Capabilities => new(1000000, EndOfMessage: true, RawMessages: true, BoundedQueries: true, ExclusiveSession: true);
             public void Write(string message) => throw new InvalidOperationException("Unexpected test write.");
             public string Query(string message) => throw new InvalidOperationException("Unexpected test query.");
-            public void Dispose() { owner.Closes++; }
+            public void Dispose() => owner.Closes++;
         }
     }
 
@@ -239,8 +239,8 @@ public sealed class PlanDeviceAdmissionTests
 
     public sealed class ReentrantStep : TestStep
     {
-        private int _value; public Action? OnSet; public int Entrances;
-        public int Value { get => _value; set { OnSet?.Invoke(); _value = value; } }
+        public Action? OnSet; public int Entrances;
+        public int Value { get; set { OnSet?.Invoke(); field = value; } }
         public override void Run() { Entrances++; UpgradeVerdict(Verdict.Pass); }
     }
     public sealed class FragileStep : TestStep, IRegisteredDeviceStep

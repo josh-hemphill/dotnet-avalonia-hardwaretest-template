@@ -47,7 +47,10 @@ public static partial class AuthoringInstrumentCatalog
             if (resource.ExecutionPolicy == DeviceExecutionPolicy.OwnedWorkflows && functionId.StartsWith("Device.", StringComparison.Ordinal)
                 && InstrumentComponents.Workflows.CatalogLifecycles.Role(Enum.Parse<InstrumentComponents.Drivers.Catalog.CatalogOperation>(operation)) is not
                     (InstrumentComponents.Workflows.CatalogLifecycleRole.Atomic or InstrumentComponents.Workflows.CatalogLifecycleRole.Configuration or InstrumentComponents.Workflows.CatalogLifecycleRole.ExplicitRetirement))
+            {
                 throw new AuthoringWorkspaceException("This operation is session-managed; select a composite or use an explicit manual reservation.");
+            }
+
             if (string.IsNullOrWhiteSpace(binding.DriverId)) return; // Model remains unresolved; lifecycle policy is already checked.
             var model = DeviceDriverCatalog.Find(binding.DriverId);
             var needsUngated = functionId == AuthoringFunctionIds.WorkflowZeroSpan || operation is "SpectrumAnalyzerCaptureTimeTrace" or "SpectrumAnalyzerFetchCompletedTimeTrace";
@@ -55,16 +58,20 @@ public static partial class AuthoringInstrumentCatalog
                 throw new AuthoringWorkspaceException("Configured ungated zero-span authority is explicitly denied or unavailable at the selected station.");
             var configured = DeviceDriverCatalog.InspectConfiguredOperations(binding);
             var unresolvedUngated = stationResolver is null && raw.UngatedZeroSpanNormalModeConfirmed is null;
-            bool AwaitingAuthority(string name) => unresolvedUngated && model.Operations.Contains(name, StringComparer.Ordinal)
+            bool AwaitingAuthority(string name)
+            {
+                return unresolvedUngated && model.Operations.Contains(name, StringComparer.Ordinal)
                 && name is "SpectrumAnalyzerCaptureTimeTrace" or "SpectrumAnalyzerFetchCompletedTimeTrace";
+            }
+
             if (functionId.StartsWith("Workflow.", StringComparison.Ordinal))
             {
                 var required = functionId switch
                 {
                     AuthoringFunctionIds.WorkflowScalarSeries => ScalarCandidates(model.Operations),
-                    AuthoringFunctionIds.WorkflowDcPolling => DeviceWorkflowOperations.DcPolling.ToArray(),
-                    AuthoringFunctionIds.WorkflowScopeCapture => DeviceWorkflowOperations.ScopeCapture.ToArray(),
-                    AuthoringFunctionIds.WorkflowZeroSpan => DeviceWorkflowOperations.ZeroSpan.ToArray(),
+                    AuthoringFunctionIds.WorkflowDcPolling => [.. DeviceWorkflowOperations.DcPolling],
+                    AuthoringFunctionIds.WorkflowScopeCapture => [.. DeviceWorkflowOperations.ScopeCapture],
+                    AuthoringFunctionIds.WorkflowZeroSpan => [.. DeviceWorkflowOperations.ZeroSpan],
                     _ => throw new AuthoringWorkspaceException("Unknown workflow function."),
                 };
                 var absentFromModel = required.Except(model.Operations, StringComparer.Ordinal).ToArray();
@@ -73,7 +80,7 @@ public static partial class AuthoringInstrumentCatalog
                 if (missing.Length != 0) throw new AuthoringWorkspaceException("Configured device inventory or authority lacks workflow operations: " + string.Join(", ", missing));
                 return;
             }
-            if (!model.Operations.Contains(operation, StringComparer.Ordinal) || configured is not null && !configured.Contains(operation, StringComparer.Ordinal) && !AwaitingAuthority(operation))
+            if (!model.Operations.Contains(operation, StringComparer.Ordinal) || (configured is not null && !configured.Contains(operation, StringComparer.Ordinal) && !AwaitingAuthority(operation)))
                 throw new AuthoringWorkspaceException($"{model.DisplayName} does not advertise {operation} for the configured inventory.");
         }
         catch (Exception error) when (error is ArgumentException or FormatException or OverflowException or InstrumentComponents.Drivers.DriverException)

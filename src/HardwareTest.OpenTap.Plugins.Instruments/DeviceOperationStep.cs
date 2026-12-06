@@ -54,7 +54,10 @@ public sealed partial class DeviceOperationStep : TestStep, IFormatName, IRegist
             if (Instrument?.EffectiveExecutionPolicy == DeviceExecutionPolicy.OwnedWorkflows
                 && InstrumentComponents.Workflows.CatalogLifecycles.Role(request.Operation) is not
                     (InstrumentComponents.Workflows.CatalogLifecycleRole.Atomic or InstrumentComponents.Workflows.CatalogLifecycleRole.Configuration or InstrumentComponents.Workflows.CatalogLifecycleRole.ExplicitRetirement))
+            {
                 return $"{Operation} is session-managed. Use an owned composite step or explicit manual reservation. Existing separate-call plans require LegacySeparateCalls.";
+            }
+
             var available = Instrument is null ? null : Instrument.IsConnected ? Instrument.AvailableOperations
                 : allowUnresolvedConfiguration ? DeviceDriverCatalog.InspectConfiguredOperations(binding!) : DeviceDriverCatalog.AvailableOperations(binding!);
             if (Instrument is not null && available is not null && !available.Contains(Operation, StringComparer.Ordinal))
@@ -73,13 +76,13 @@ public sealed partial class DeviceOperationStep : TestStep, IFormatName, IRegist
     }
 
     [Browsable(false), XmlIgnore]
-    public IReadOnlyList<string> RequiredOperations => Array.AsReadOnly(new[] { Operation });
+    public IReadOnlyList<string> RequiredOperations => Array.AsReadOnly([Operation]);
 
     public string? ManagedTransportIssue() => ConfiguredTransportIssue(null, managedTextKnown: true);
 
     public string? ConfiguredTransportIssue(InstrumentComponents.Scpi.MessageCapabilities? capabilities, bool managedTextKnown = false, DeviceBinding? configuredBinding = null)
     {
-        if (Instrument is null || capabilities is null && !managedTextKnown) return null;
+        if (Instrument is null || (capabilities is null && !managedTextKnown)) return null;
         var binding = configuredBinding ?? (Instrument.IsConnected ? Instrument.EffectiveBinding : Instrument.Binding);
         var operations = capabilities is null ? DeviceDriverCatalog.ManagedTextOperations(binding)
             : DeviceDriverCatalog.TransportOperations(binding, capabilities);

@@ -9,7 +9,7 @@ public sealed class PortableBasicAuthoringTests
     public async Task Fresh_process_can_save_and_load_basic_draft_without_loading_device_execution_library()
     {
         var directory = Path.Combine(Path.GetTempPath(), "ht-basic-cold-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(directory);
+        _ = Directory.CreateDirectory(directory);
         try
         {
             var start = new ProcessStartInfo("dotnet") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };

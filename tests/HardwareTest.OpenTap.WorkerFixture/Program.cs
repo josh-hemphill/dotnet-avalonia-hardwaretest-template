@@ -37,7 +37,7 @@ internal sealed class ScriptedStation
         using var document = JsonDocument.Parse(File.ReadAllBytes(path));
         var root = document.RootElement; _address = root.GetProperty("Address").GetString()!;
         if (!settings.NativeGpibEndpoints.Any(route => route.Address == _address)) throw Fail("Fixture address must be explicitly commissioned.");
-        _commands = root.GetProperty("Script").EnumerateArray().Select(command => command.Clone()).ToArray();
+        _commands = [.. root.GetProperty("Script").EnumerateArray().Select(command => command.Clone())];
         if (_commands.Length > 10000) throw Fail("Fixture command count exceeds its bound.");
         Mark("fixture-ready");
     }
@@ -56,7 +56,7 @@ internal sealed class ScriptedStation
     {
         if (_index >= _commands.Length) throw Fail("Unexpected fixture command after transcript.");
         var next = _commands[_index];
-        if (next.GetProperty("kind").GetString() != kind || message is not null && next.GetProperty("message").GetString() != message)
+        if (next.GetProperty("kind").GetString() != kind || (message is not null && next.GetProperty("message").GetString() != message))
             throw Fail($"Fixture command {_index}: expected {next}, received {kind} {message}.");
         _index++;
         File.AppendAllText(Path.Combine(_directory, "wire.log"), kind + " " + message + "\n");
@@ -83,7 +83,7 @@ internal sealed class ScriptedStation
                     var command = Next(kind, message);
                     if (kind != "write")
                     {
-                        _pending = command.TryGetProperty("bytes", out var bytes) ? bytes.EnumerateArray().Select(value => value.GetByte()).ToArray()
+                        _pending = command.TryGetProperty("bytes", out var bytes) ? [.. bytes.EnumerateArray().Select(value => value.GetByte())]
                             : Encoding.ASCII.GetBytes(command.GetProperty("response").GetString()!);
                         _offset = 0; _block = command.TryGetProperty("blockUntilAbort", out var flag) && flag.GetBoolean();
                     }
@@ -115,7 +115,11 @@ internal sealed class ScriptedStation
         var session = DispatchProxy.Create<IGpibSession, MethodProxy>();
         ((MethodProxy)(object)session).Handle = Guard((method, arguments) =>
         {
-            object Numeric(int value) => Convert.ChangeType(value, method.ReturnType, CultureInfo.InvariantCulture);
+            object Numeric(int value)
+            {
+                return Convert.ChangeType(value, method.ReturnType, CultureInfo.InvariantCulture);
+            }
+
             lock (_sync)
             {
                 switch (method.Name)
@@ -138,7 +142,7 @@ internal sealed class ScriptedStation
                         if (File.Exists(Path.Combine(_directory, "provider-violations.log"))) throw Fail("A previous fixture protocol violation remains unresolved.");
                         File.WriteAllText(Path.Combine(_directory, "provider-terminal.json"), JsonSerializer.Serialize(new
                         {
-                            ProcessId = Environment.ProcessId,
+                            Environment.ProcessId,
                             Opens = _opens,
                             Closes = _closes,
                             Consumed = _index,

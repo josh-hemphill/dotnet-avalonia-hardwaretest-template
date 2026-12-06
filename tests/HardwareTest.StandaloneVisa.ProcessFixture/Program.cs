@@ -227,7 +227,7 @@ static int RunPublishedProbe(FixtureBroker broker)
 {
     // Metadata collection does not install a global execution provider. Bind
     // explicitly in this owned session after genuine assembly validation.
-    using var scope = global::OpenTap.Session.Create(global::OpenTap.SessionOptions.None);
+    using var scope = OpenTap.Session.Create(OpenTap.SessionOptions.None);
     var binder = typeof(OpenTapHostCatalog).Assembly.GetType("HardwareTest.OpenTap.Host.InstrumentComponentsScpiIo")!;
     if (!(bool)binder.GetMethod("TryRegisterProvider")!.Invoke(null, [broker])!)
         throw new InvalidOperationException("The owned execution provider was unavailable.");

@@ -17,7 +17,7 @@ namespace HardwareTest.Tests.OpenTap;
 [Collection("OpenTapSerial")]
 public sealed class HelperWorkerQualificationTests
 {
-    public HelperWorkerQualificationTests() { _ = PublishedLibraryMetadataFixture.Assembly; }
+    public HelperWorkerQualificationTests() => _ = PublishedLibraryMetadataFixture.Assembly;
     private const string Address = "GPIB247::7::INSTR";
     private static string FixturePath()
     {
@@ -56,7 +56,10 @@ public sealed class HelperWorkerQualificationTests
             ExecutionPolicy = owned ? DeviceExecutionPolicy.OwnedWorkflows : DeviceExecutionPolicy.LegacySeparateCalls
         };
         var plan = new TestPlan();
-        if (owned) plan.ChildTestSteps.Add(new DeviceScopeCaptureStep { Name = "Owned capture", Instrument = resource, CaptureChannels = "1", HostDeclaredAvailableChannels = "1,2", TimeoutMilliseconds = 30000 });
+        if (owned)
+        {
+            plan.ChildTestSteps.Add(new DeviceScopeCaptureStep { Name = "Owned capture", Instrument = resource, CaptureChannels = "1", HostDeclaredAvailableChannels = "1,2", TimeoutMilliseconds = 30000 });
+        }
         else
         {
             plan.ChildTestSteps.Add(new DeviceOperationStep { Name = "Arm", Instrument = resource, Operation = "OscilloscopeSingle" });
@@ -97,7 +100,7 @@ public sealed class HelperWorkerQualificationTests
     [Fact]
     public async Task Actual_worker_abort_keeps_provider_and_process_until_real_release_and_suppresses_late_frame()
     {
-        using var root = new TempDataDirectory(); using var evidence = new WorkerEvidence(root.Path, "scope-abort"); PrepareScript(root.Path, true); var path = SavePlan(root.Path, true);
+        using var root = new TempDataDirectory(); using var evidence = new WorkerEvidence(root.Path, "scope-abort"); _ = PrepareScript(root.Path, true); var path = SavePlan(root.Path, true);
         using var worker = new OpenTapWorkerClient(Settings(root.Path), executablePath: FixturePath(), killTimeout: TimeSpan.FromSeconds(20));
         await worker.LoadPlanAsync(path); var process = File.ReadAllText(Path.Combine(root.Path, "fixture-ready"));
         var progress = new ImmediateProgress();
@@ -132,11 +135,18 @@ public sealed class HelperWorkerQualificationTests
             UngatedZeroSpanNormalModeConfirmed = dc ? null : true
         };
         var plan = new TestPlan();
-        void Operation(string operation, string arguments = "", string channel = "setup") => plan.ChildTestSteps.Add(new DeviceOperationStep { Name = operation, Instrument = resource, Operation = operation, Arguments = arguments, Channel = channel });
+        void Operation(string operation, string arguments = "", string channel = "setup")
+        {
+            plan.ChildTestSteps.Add(new DeviceOperationStep { Name = operation, Instrument = resource, Operation = operation, Arguments = arguments, Channel = channel });
+        }
+
         if (dc)
         {
             Operation("DmmConfigureVoltageDcIntegration", "range=10\nnplc=0.02");
-            if (owned) plan.ChildTestSteps.Add(new DeviceDcPollingStep { Name = "Owned DC polling", Instrument = resource, Channel = "dc-series", Count = 2, DelayAfterCompletionMilliseconds = 0, ExclusiveControlConfirmed = true, ZeroTriggerDelayAuthorized = true });
+            if (owned)
+            {
+                plan.ChildTestSteps.Add(new DeviceDcPollingStep { Name = "Owned DC polling", Instrument = resource, Channel = "dc-series", Count = 2, DelayAfterCompletionMilliseconds = 0, ExclusiveControlConfirmed = true, ZeroTriggerDelayAuthorized = true });
+            }
             else
             {
                 Operation("DmmBeginVoltageDcPolling", "exclusive_control=True\nzero_trigger_delay=True");
@@ -144,20 +154,23 @@ public sealed class HelperWorkerQualificationTests
             }
             Operation("DmmRead", channel: "dc-after");
         }
-        else if (owned) plan.ChildTestSteps.Add(new DeviceZeroSpanStep
+        else if (owned)
         {
-            Name = "Owned zero span",
-            Instrument = resource,
-            Channel = "zero-span",
-            CarrierHz = 1000000,
-            InputOhms = 1000000,
-            AmplitudeUnit = InstrumentComponents.Drivers.Catalog.SpectrumAmplitudeUnit.Dbv,
-            ReferenceLevel = -10,
-            SweepSeconds = 2,
-            ReadinessPollIntervalMilliseconds = 20,
-            MaximumReadinessQueries = 2,
-            UngatedNormalModeConfirmed = true
-        });
+            plan.ChildTestSteps.Add(new DeviceZeroSpanStep
+            {
+                Name = "Owned zero span",
+                Instrument = resource,
+                Channel = "zero-span",
+                CarrierHz = 1000000,
+                InputOhms = 1000000,
+                AmplitudeUnit = InstrumentComponents.Drivers.Catalog.SpectrumAmplitudeUnit.Dbv,
+                ReferenceLevel = -10,
+                SweepSeconds = 2,
+                ReadinessPollIntervalMilliseconds = 20,
+                MaximumReadinessQueries = 2,
+                UngatedNormalModeConfirmed = true
+            });
+        }
         else
         {
             Operation("SpectrumAnalyzerSetInputImpedance", "ohms=1000000"); Operation("SpectrumAnalyzerSingleSweep"); Operation("SpectrumAnalyzerWaitOpc"); Operation("SpectrumAnalyzerFetchSpectrum", channel: "spectrum");
@@ -197,7 +210,7 @@ public sealed class HelperWorkerQualificationTests
     private sealed class ImmediateProgress : IProgress<OpenTapProgress>
     {
         private int _data; public int DataFrames => Volatile.Read(ref _data);
-        public void Report(OpenTapProgress value) { if (value.Sample is not null || value.CaptureSamples is { Length: > 0 }) Interlocked.Increment(ref _data); }
+        public void Report(OpenTapProgress value) { if (value.Sample is not null || value.CaptureSamples is { Length: > 0 }) _ = Interlocked.Increment(ref _data); }
     }
     private sealed class WorkerEvidence(string root, string scenario) : IDisposable
     {
@@ -207,7 +220,7 @@ public sealed class HelperWorkerQualificationTests
         public void Dispose()
         {
             var destination = Environment.GetEnvironmentVariable("HARDWARETEST_HELPER_EVIDENCE"); if (string.IsNullOrWhiteSpace(destination)) return;
-            var directory = Path.Combine(Path.GetFullPath(destination), scenario); Assert.False(Directory.Exists(directory), "Evidence attempt must be fresh."); Directory.CreateDirectory(directory);
+            var directory = Path.Combine(Path.GetFullPath(destination), scenario); Assert.False(Directory.Exists(directory), "Evidence attempt must be fresh."); _ = Directory.CreateDirectory(directory);
             foreach (var name in new[] { "worker-transport-script.json", "wire.log", "provider-terminal.json", "provider-violations.log", "fixture-ready", "provider-opened", "provider-entered", "provider-stop-observed", "provider-returning", "provider-released" })
                 if (File.Exists(Path.Combine(root, name))) File.Copy(Path.Combine(root, name), Path.Combine(directory, name));
             File.WriteAllText(Path.Combine(directory, "summary.json"), JsonSerializer.Serialize(_summary));

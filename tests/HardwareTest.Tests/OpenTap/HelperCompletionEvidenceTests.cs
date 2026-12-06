@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Text.Json;
 using HardwareTest.Core.Crash;
 using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Runs;
@@ -7,7 +8,6 @@ using HardwareTest.Core.Settings;
 using HardwareTest.OpenTap.Host;
 using OpenTap;
 using Serilog;
-using System.Text.Json;
 using Xunit;
 
 namespace HardwareTest.Tests.OpenTap;
@@ -64,7 +64,7 @@ public sealed class HelperCompletionEvidenceTests
     {
         using var logger = new LoggerConfiguration().CreateLogger();
         using var context = new OpenTapRunContext(new AppSettings(), logger);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => context.ExecuteAsync(new TestPlan(), "raw", null, null,
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => context.ExecuteAsync(new TestPlan(), "raw", null, null,
             new CallbackReport(_ => throw new InvalidOperationException("starting observer fixture")), CancellationToken.None, "raw",
             (_, _, _, _, _) => { }, (_, _) => null, null, null, null));
         Assert.False(context.Control.Token.CanBeCanceled);

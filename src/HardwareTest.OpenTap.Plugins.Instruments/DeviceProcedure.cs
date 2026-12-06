@@ -33,7 +33,10 @@ public sealed class DeviceProcedure : IDisposable
         var input = participants.Take(17).ToArray();
         if (input.Length is < 1 or > 16 || input.Any(item => item is null || item.Resource is null)
             || input.Select(item => item.Resource).Distinct(ReferenceEqualityComparer.Instance).Count() != input.Length)
+        {
             throw new ArgumentException("Declare 1..16 distinct opened resources.", nameof(participants));
+        }
+
         var pins = new List<(DeviceProcedureParticipant Participant, RegisteredInstrument.ProcedurePin Pin)>();
         var entries = new List<Entry>();
         try
@@ -53,8 +56,11 @@ public sealed class DeviceProcedure : IDisposable
                 var envelope = DeviceDriverCatalog.Inspect(pin.Binding, requirements, facts);
                 var opened = requirements.EvaluateOpened(pin.Client, facts);
                 if (envelope.HasKnownFailure || opened.HasKnownFailure || opened.HasUnknown)
+                {
                     throw new InvalidOperationException("Pinned participant " + pin.Client.Binding.DriverId + " lacks eligible opened requirements: "
                         + string.Join(", ", opened.Findings.Where(finding => finding.Envelope == EnvelopeEligibility.Ineligible || finding.Availability is RequirementAvailability.Unknown or RequirementAvailability.Unavailable).Select(finding => finding.Requirement)));
+                }
+
                 foreach (var request in participant.RequestsToValidate) DeviceDriverCatalog.ValidateRequest(pin.Binding, request);
             }
             foreach (var (participant, pin) in pins.OrderBy(item => item.Pin.Client.Binding.ClientId))
@@ -63,12 +69,12 @@ public sealed class DeviceProcedure : IDisposable
                 var reservation = pin.Client.Reserve(participant.RequiredOperations, options, cancellationToken);
                 entries.Add(new(participant.Resource, pin, participant.RequiredOperations, reservation));
             }
-            return new(entries.ToArray(), options);
+            return new([.. entries], options);
         }
         catch
         {
             foreach (var entry in entries.AsEnumerable().Reverse()) entry.Reservation.Dispose();
-            foreach (var item in pins.AsEnumerable().Reverse()) item.Pin.Dispose();
+            foreach (var (Participant, Pin) in pins.AsEnumerable().Reverse()) Pin.Dispose();
             throw;
         }
     }
@@ -88,7 +94,9 @@ public sealed class DeviceProcedure : IDisposable
             var snapshot = entry.Reservation.Snapshot;
             if (snapshot.Binding.ClientId != entry.Pin.Client.Binding.ClientId || snapshot.Health != ClientHealth.Reserved
                 || snapshot.CallActive || snapshot.Backend != BackendOwnership.None)
+            {
                 throw new InvalidOperationException("A participant no longer has an eligible healthy forward reservation.");
+            }
         }
     }
     /// <summary>One typed request against an owned participant. Host Close cannot revoke a pinned participant;
@@ -146,12 +154,19 @@ public sealed class DeviceProcedureParticipant
         ArgumentNullException.ThrowIfNull(resource); ArgumentNullException.ThrowIfNull(requiredOperations);
         var copy = requiredOperations.Take(CatalogLifecycles.KnownOperations.Count + 1).ToArray();
         if (copy.Length > CatalogLifecycles.KnownOperations.Count || copy.Any(operation => !Enum.IsDefined(operation))
-            || copy.Distinct().Count() != copy.Length || copy.Any(operation => CatalogLifecycles.Role(operation) is not (CatalogLifecycleRole.Atomic or CatalogLifecycleRole.Configuration))) throw new ArgumentException("Declare bounded unique atomic/configuration operations; session-managed lifecycles use the owning composite APIs.", nameof(requiredOperations));
+            || copy.Distinct().Count() != copy.Length || copy.Any(operation => CatalogLifecycles.Role(operation) is not (CatalogLifecycleRole.Atomic or CatalogLifecycleRole.Configuration)))
+        {
+            throw new ArgumentException("Declare bounded unique atomic/configuration operations; session-managed lifecycles use the owning composite APIs.", nameof(requiredOperations));
+        }
+
         var channels = (requiredChannels ?? []).Take(1025).ToArray();
         var requests = (requestsToValidate ?? []).Take(257).ToArray();
         if (channels.Length > 1024 || channels.Any(channel => channel == 0) || channels.Distinct().Count() != channels.Length
             || requests.Length > 256 || requests.Any(request => request is null || !copy.Contains(request.Operation)))
+        {
             throw new ArgumentException("Declare bounded unique positive channels and at most256 requests from the declared operations.");
+        }
+
         foreach (var request in requests) request.Validate();
         Resource = resource; RequiredOperations = Array.AsReadOnly(copy); RequiredChannels = Array.AsReadOnly(channels);
         RequestsToValidate = Array.AsReadOnly(requests); MockAddressesOnly = mockAddressesOnly;

@@ -145,8 +145,8 @@ public sealed partial class AuthoringWorkspaceViewModel
             settings["Outputs"] = EditDeviceOutputs.Trim();
             settings["Commissioning"] = EditDeviceCommissioning.Trim();
             settings["ExecutionPolicy"] = EditDeviceExecutionPolicy.ToString();
-            if (EditDeviceSweepTimeoutMilliseconds is { } sweep) settings["SweepTimeoutMilliseconds"] = sweep.ToString(System.Globalization.CultureInfo.InvariantCulture); else settings.Remove("SweepTimeoutMilliseconds");
-            if (EditDeviceUngatedZeroSpanNormalModeConfirmed is { } ungated) settings["UngatedZeroSpanNormalModeConfirmed"] = ungated.ToString(); else settings.Remove("UngatedZeroSpanNormalModeConfirmed");
+            if (EditDeviceSweepTimeoutMilliseconds is { } sweep) settings["SweepTimeoutMilliseconds"] = sweep.ToString(System.Globalization.CultureInfo.InvariantCulture); else _ = settings.Remove("SweepTimeoutMilliseconds");
+            if (EditDeviceUngatedZeroSpanNormalModeConfirmed is { } ungated) settings["UngatedZeroSpanNormalModeConfirmed"] = ungated.ToString(); else _ = settings.Remove("UngatedZeroSpanNormalModeConfirmed");
         }
         var binding = new InstrumentRef(name, adapter.TypeId, HardwareEditAddress.Trim()) { Settings = settings.ToFrozenDictionary(StringComparer.Ordinal) };
         var resource = AuthoringInstrumentCatalog.Create(binding, InstrumentCreationHomeFor(binding.TypeId));

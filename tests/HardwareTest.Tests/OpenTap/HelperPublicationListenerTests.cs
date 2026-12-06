@@ -16,23 +16,23 @@ public sealed class HelperPublicationListenerTests
     public void Corrupt_reserved_publication_latches_error_immediately_without_store_or_export(string name)
     {
         var path = Path.Combine(Path.GetTempPath(), "helper-publication-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(path);
+        _ = Directory.CreateDirectory(path);
         try
         {
             var stored = new List<StoredSample>(); var failures = new List<string>();
             var exporter = new OpenTapFileResultExporter(path); exporter.Start();
-            var listener = new ProgressResultListener(null, stored, [], [], new(), (_, _, _, _, _) => { }, (_, _) => "test", new TestPlan(), SystemClock.Instance,
+            var listener = new ProgressResultListener(null, stored, [], [], [], (_, _, _, _, _) => { }, (_, _) => "test", new TestPlan(), SystemClock.Instance,
                 isCancellationRequested: () => true, export: exporter, instrumentPublicationFailure: failures.Add);
             listener.OnResultPublished(Guid.NewGuid(), new(name, [new("Value", new[] { 123.0 })]));
             exporter.Close();
-            Assert.Empty(stored); Assert.Single(failures); Assert.NotNull(listener.InstrumentPublicationError); Assert.Empty(Directory.GetFiles(path));
+            Assert.Empty(stored); _ = Assert.Single(failures); Assert.NotNull(listener.InstrumentPublicationError); Assert.Empty(Directory.GetFiles(path));
         }
         finally { Directory.Delete(path, recursive: true); }
     }
     [Fact]
     public void Workflow_samples_keep_actual_unit_order_binding_and_host_bracket_through_live_and_json()
     {
-        var stored = new List<StoredSample>(); var listener = new ProgressResultListener(null, stored, [], [], new(), (_, _, _, _, _) => { }, (_, _) => "test", new TestPlan(), SystemClock.Instance);
+        var stored = new List<StoredSample>(); var listener = new ProgressResultListener(null, stored, [], [], [], (_, _, _, _, _) => { }, (_, _) => "test", new TestPlan(), SystemClock.Instance);
         var recipe = Guid.NewGuid(); var binding = Guid.NewGuid();
         double[] values = [2.0];
         listener.OnResultPublished(Guid.NewGuid(), Sample(values, recipe, binding)); values[0] = 999;
@@ -49,16 +49,16 @@ public sealed class HelperPublicationListenerTests
     public void Corrupt_workflow_extension_is_rejected_before_any_row_or_export()
     {
         var stored = new List<StoredSample>(); var failures = new List<string>();
-        var listener = new ProgressResultListener(null, stored, [], [], new(), (_, _, _, _, _) => { }, (_, _) => "test", new TestPlan(), SystemClock.Instance,
+        var listener = new ProgressResultListener(null, stored, [], [], [], (_, _, _, _, _) => { }, (_, _) => "test", new TestPlan(), SystemClock.Instance,
             instrumentPublicationFailure: failures.Add);
         listener.OnResultPublished(Guid.NewGuid(), Sample([double.NaN], Guid.NewGuid(), Guid.NewGuid()));
-        Assert.Empty(stored); Assert.Single(failures);
+        Assert.Empty(stored); _ = Assert.Single(failures);
     }
     [Fact]
     public void Ordinary_legacy_rows_with_custom_recipe_columns_do_not_opt_into_workflow_validation()
     {
         var stored = new List<StoredSample>(); var events = new List<StoredEvent>();
-        var listener = new ProgressResultListener(null, stored, events, [], new(), (_, _, _, _, _) => { }, (_, _) => "test", new TestPlan(), SystemClock.Instance);
+        var listener = new ProgressResultListener(null, stored, events, [], [], (_, _, _, _, _) => { }, (_, _) => "test", new TestPlan(), SystemClock.Instance);
         listener.OnResultPublished(Guid.NewGuid(), new("Sample", [new("Channel", new[] { "legacy" }), new("Value", new[] { 1.0 }), new("RecipeId", new[] { "custom-product-value" })]));
         listener.OnResultPublished(Guid.NewGuid(), new("CustomEvent", [new("RecipeId", new[] { "custom-product-value" })]));
         Assert.Null(listener.InstrumentPublicationError); Assert.Null(Assert.Single(stored).WorkflowObservation);

@@ -77,7 +77,7 @@ public static class AuthoringRecipeCatalog
             var selected = draft.Instruments.FirstOrDefault(item => item.SlotName == slot)
                 ?? throw new AuthoringWorkspaceException("Choose a registered device slot.");
             AuthoringInstrumentCatalog.EnsureCompatible(selected, function);
-            var settings = function == AuthoringFunctionIds.WorkflowScalarSeries ? ScalarDefaults(selected) : new Dictionary<string, string>();
+            var settings = function == AuthoringFunctionIds.WorkflowScalarSeries ? ScalarDefaults(selected) : [];
             return WithMeasure(draft, new MetricDraft(recipeId[9..], "workflow." + recipeId[9..], PresentationDisplayRoles.Timeseries, "", null, null,
                 new MeasureSource(slot, function, settings)));
         }

@@ -22,8 +22,11 @@ public static class DeviceBindingSettings
         Validate(plan); Validate(station);
         if (!(string.IsNullOrWhiteSpace(plan.Address) && string.IsNullOrWhiteSpace(station.Address))
             && HostBusOwnership.CanonicalDeclaredEndpoint(plan.Address) != HostBusOwnership.CanonicalDeclaredEndpoint(station.Address))
+        {
             throw new ArgumentException("Station and plan bindings refer to different endpoints.");
-        var sweep = MergeOptional(plan.SweepTimeoutMilliseconds, station.SweepTimeoutMilliseconds, "sweep timeout");
+        }
+
+        var (Value, Source) = MergeOptional(plan.SweepTimeoutMilliseconds, station.SweepTimeoutMilliseconds, "sweep timeout");
         var ungated = MergeOptional(plan.UngatedZeroSpanNormalModeConfirmed, station.UngatedZeroSpanNormalModeConfirmed, "ungated zero-span authority");
         return plan with
         {
@@ -31,8 +34,8 @@ public static class DeviceBindingSettings
             Channels = MergeText(plan.Channels, station.Channels, "channel inventory"),
             Outputs = MergeText(plan.Outputs, station.Outputs, "output inventory"),
             Commissioning = MergeText(plan.Commissioning, station.Commissioning, "commissioning"),
-            SweepTimeoutMilliseconds = sweep.Value,
-            SweepTimeoutSource = sweep.Source,
+            SweepTimeoutMilliseconds = Value,
+            SweepTimeoutSource = Source,
             UngatedZeroSpanNormalModeConfirmed = ungated.Value ?? false,
             UngatedZeroSpanSource = ungated.Source,
         };

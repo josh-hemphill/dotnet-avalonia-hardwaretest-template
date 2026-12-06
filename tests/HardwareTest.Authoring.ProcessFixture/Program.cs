@@ -6,7 +6,11 @@ using HardwareTest.Authoring;
 
 if (args is ["--cold-basic-authoring", var basicPath])
 {
-    bool ExecutionLibraryResident() => AppDomain.CurrentDomain.GetAssemblies().Any(assembly => assembly.GetName().Name == "InstrumentComponents.OpenTap");
+    static bool ExecutionLibraryResident()
+    {
+        return AppDomain.CurrentDomain.GetAssemblies().Any(assembly => assembly.GetName().Name == "InstrumentComponents.OpenTap");
+    }
+
     if (ExecutionLibraryResident()) throw new InvalidOperationException("Basic fixture must start without the execution library.");
     var draft = new AuthoringPlanInitializer().Construct(new PlanInitializationRequest("cold-basic")
     {

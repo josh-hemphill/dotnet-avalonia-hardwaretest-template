@@ -1,6 +1,6 @@
 using HardwareTest.OpenTap.Plugins.Basic;
-using OpenTap;
 using HardwareTest.OpenTap.Plugins.Instruments;
+using OpenTap;
 
 namespace HardwareTest.Authoring;
 

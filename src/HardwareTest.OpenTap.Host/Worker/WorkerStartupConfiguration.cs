@@ -40,7 +40,7 @@ internal sealed class WorkerStartupConfiguration
             DeviceBindingSettings.Validate(new(route.DriverId, route.Address, route.Channels, route.Outputs, route.Commissioning,
                 SweepTimeoutMilliseconds: route.SweepTimeoutMilliseconds, UngatedZeroSpanNormalModeConfirmed: route.UngatedZeroSpanNormalModeConfirmed));
         }
-        return routes.OrderBy(route => route.Address, StringComparer.Ordinal).ToArray();
+        return [.. routes.OrderBy(route => route.Address, StringComparer.Ordinal)];
     }
     internal static bool SameRoutes(AppSettings left, AppSettings right) => CanonicalRoutes(left.NativeGpibEndpoints).SequenceEqual(CanonicalRoutes(right.NativeGpibEndpoints));
 }

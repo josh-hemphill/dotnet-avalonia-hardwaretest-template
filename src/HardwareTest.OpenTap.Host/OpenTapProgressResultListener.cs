@@ -305,7 +305,10 @@ internal sealed partial class ProgressResultListener : ResultListener
                 if (!Guid.TryParse(recipe, out var recipeId) || recipeId == Guid.Empty || !Guid.TryParse(binding, out var bindingId) || bindingId == Guid.Empty
                     || basis != "HostMonotonicBracket" || start is null || end is null || !double.IsFinite(start.Value) || !double.IsFinite(end.Value)
                     || start < 0 || end < start || index is null or < 0 || string.IsNullOrWhiteSpace(stored.Unit))
+                {
                     throw new InvalidDataException("Invalid workflow observation provenance.");
+                }
+
                 stored.WorkflowObservation = new(recipeId, bindingId, start.Value, end.Value, basis);
                 stored.TimestampIsHostReceipt = true;
             }

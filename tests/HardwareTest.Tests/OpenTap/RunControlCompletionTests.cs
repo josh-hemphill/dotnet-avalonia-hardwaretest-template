@@ -43,9 +43,13 @@ public sealed class RunControlCompletionTests
     public void Throwing_operator_observer_cannot_prevent_admitted_cancellation_or_retire_its_lease()
     {
         using var control = new OpenTapRunControlState(); control.BeginRun(CancellationToken.None);
-        Action observer = () => throw new InvalidOperationException("operator observer fixture");
+        static void observer()
+        {
+            throw new InvalidOperationException("operator observer fixture");
+        }
+
         control.OperatorStateChanged += observer;
-        try { Assert.Throws<InvalidOperationException>(control.Abort); }
+        try { _ = Assert.Throws<InvalidOperationException>(control.Abort); }
         finally { control.OperatorStateChanged -= observer; }
         Assert.True(control.IsCancellationRequested);
         control.CompleteRun();
@@ -60,7 +64,7 @@ public sealed class RunControlCompletionTests
         using var control = new OpenTapRunControlState();
         control.BeginRun(parent.Token);
         Assert.True(control.IsCancellationRequested);
-        Assert.Throws<OperationCanceledException>(control.WaitIfPaused);
+        _ = Assert.Throws<OperationCanceledException>(control.WaitIfPaused);
         control.CompleteRun();
         control.BeginRun(CancellationToken.None);
         Assert.False(control.IsCancellationRequested);

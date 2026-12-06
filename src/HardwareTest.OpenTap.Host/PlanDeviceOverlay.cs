@@ -20,6 +20,7 @@ internal sealed class PlanDeviceOverlay : IDisposable
         var legacyVisa = new Dictionary<string, Instrument>(StringComparer.Ordinal);
         var logical = new Dictionary<Guid, string>();
         foreach (var step in OpenTapStepTree.Flatten(plan).Where(IsEnabled))
+        {
             foreach (var property in step.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance)
                 .Where(property => typeof(Instrument).IsAssignableFrom(property.PropertyType) && property.CanRead && property.GetIndexParameters().Length == 0))
             {
@@ -48,6 +49,8 @@ internal sealed class PlanDeviceOverlay : IDisposable
                     }
                 }
             }
+        }
+
         var replacements = new List<(object Target, PropertyInfo Property, Instrument Original, Instrument Replacement)>();
         var existingOwners = new List<(RegisteredInstrument Owner, DeviceBinding Binding)>();
         foreach (var group in references.GroupBy(item => item.Binding!.Address, StringComparer.Ordinal))
@@ -66,10 +69,10 @@ internal sealed class PlanDeviceOverlay : IDisposable
         try
         {
             foreach (var item in existingOwners) overlay._restore.Add(item.Owner.ComposeExistingRunOwner(item.Binding, overlay.Owner));
-            foreach (var item in replacements)
+            foreach (var (Target, Property, Original, Replacement) in replacements)
             {
-                overlay._restore.Add(() => item.Property.SetValue(item.Target, item.Original));
-                item.Property.SetValue(item.Target, item.Replacement);
+                overlay._restore.Add(() => Property.SetValue(Target, Original));
+                Property.SetValue(Target, Replacement);
             }
             foreach (var item in legacy)
             {

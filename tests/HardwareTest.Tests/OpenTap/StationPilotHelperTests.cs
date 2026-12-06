@@ -61,8 +61,8 @@ public sealed class StationPilotHelperTests
             if (kind == "router" && message == ":ROUT:CLOS? (@1002)")
             {
                 tested = true;
-                Assert.Throws<WorkflowException>(() => bench.Router.Invoke(new SwitchOpenChannelsRequest(new ChannelSelection([2]))));
-                Assert.Throws<InvalidOperationException>(bench.Source.Close);
+                _ = Assert.Throws<WorkflowException>(() => bench.Router.Invoke(new SwitchOpenChannelsRequest(new ChannelSelection([2]))));
+                _ = Assert.Throws<InvalidOperationException>(bench.Source.Close);
             }
         };
         Assert.True(OwnedStationPilot.Run(bench.Source, bench.Router, bench.Dmm, Plan()).Succeeded); Assert.True(tested);
@@ -73,12 +73,12 @@ public sealed class StationPilotHelperTests
         using var bench = new Bench();
         using var procedure = DeviceProcedure.Reserve([new(bench.Source, [CatalogOperation.DcPowerSupplyOutputStateQuery]), new(bench.Dmm, [CatalogOperation.DmmMeasureVoltageDc])], Options());
         bool checkedReentry = false;
-        bench.OnWire = (kind, _) =>
+        bench.OnWire = (kind, ignored) =>
         {
             if (kind != "source") return;
             checkedReentry = true;
-            Assert.Throws<InvalidOperationException>(() => procedure.Invoke(bench.Dmm, new DmmMeasureVoltageDcRequest(null)));
-            Assert.Throws<InvalidOperationException>(procedure.Dispose); Assert.Throws<InvalidOperationException>(bench.Dmm.Close);
+            _ = Assert.Throws<InvalidOperationException>(() => procedure.Invoke(bench.Dmm, new DmmMeasureVoltageDcRequest(null)));
+            _ = Assert.Throws<InvalidOperationException>(procedure.Dispose); _ = Assert.Throws<InvalidOperationException>(bench.Dmm.Close);
         };
         Assert.False(procedure.Invoke(bench.Source, new DcPowerSupplyOutputStateQueryRequest(1)).IntoBoolean()); Assert.True(checkedReentry);
         bench.OnWire = null; Assert.Equal(1.25, procedure.Invoke(bench.Dmm, new DmmMeasureVoltageDcRequest(null)).IntoQuantity().Value);
@@ -88,7 +88,7 @@ public sealed class StationPilotHelperTests
     public void Contention_rolls_back_every_host_pin_without_any_command()
     {
         using var bench = new Bench(); using var occupied = bench.Dmm.ReserveManual([CatalogOperation.DmmMeasureVoltageDc], Options());
-        Assert.Throws<InvalidOperationException>(() => DeviceProcedure.Reserve([
+        _ = Assert.Throws<InvalidOperationException>(() => DeviceProcedure.Reserve([
             new(bench.Source, [CatalogOperation.DcPowerSupplyOutputStateQuery]), new(bench.Router, [CatalogOperation.SwitchOpenChannels]), new(bench.Dmm, [CatalogOperation.DmmMeasureVoltageDc])], Options()));
         Assert.Empty(bench.Wire); bench.Source.Close(); bench.Router.Close();
     }
@@ -115,14 +115,14 @@ public sealed class StationPilotHelperTests
     {
         using var bench = new Bench();
         var invalid = new StationPilotPlan(1, [1], [3], 1, .01, 2, .02, 1, TimeSpan.Zero, TimeSpan.Zero, Options(), hostAuthorized: true);
-        Assert.Throws<InvalidOperationException>(() => OwnedStationPilot.Run(bench.Source, bench.Router, bench.Dmm, invalid));
+        _ = Assert.Throws<InvalidOperationException>(() => OwnedStationPilot.Run(bench.Source, bench.Router, bench.Dmm, invalid));
         Assert.Empty(bench.Wire); bench.Source.Close(); bench.Router.Close();
     }
     [Fact]
     public void Withdrawn_route_after_programming_is_rechecked_and_source_enable_is_refused()
     {
         using var bench = new Bench();
-        bench.OnWire = (kind, message) => { if (kind == "source" && message.StartsWith(":SOUR1:CURR ", StringComparison.Ordinal)) bench.Closed.Remove(1002); };
+        bench.OnWire = (kind, message) => { if (kind == "source" && message.StartsWith(":SOUR1:CURR ", StringComparison.Ordinal)) _ = bench.Closed.Remove(1002); };
         var report = OwnedStationPilot.Run(bench.Source, bench.Router, bench.Dmm, Plan());
         Assert.False(report.Succeeded); Assert.NotNull(report.PrimaryFailure); Assert.DoesNotContain("source::OUTP1 ON", bench.Wire);
         Assert.Contains(report.Transitions, item => item.Phase == "verify-new-closed-before-enable" && !item.Accepted);
@@ -133,8 +133,8 @@ public sealed class StationPilotHelperTests
         using var bench = new Bench(); using var stop = new CancellationTokenSource(); int offs = 0;
         bench.OnWire = (kind, message) => { if (kind == "source" && message == ":OUTP1 OFF" && ++offs == 2) stop.Cancel(); };
         var report = OwnedStationPilot.Run(bench.Source, bench.Router, bench.Dmm, Plan(), stop.Token);
-        Assert.False(report.Succeeded); Assert.Null(report.Statistics); Assert.IsType<OperationCanceledException>(report.PrimaryFailure);
-        Assert.Throws<InvalidOperationException>(() => report.RequireSuccess()); Assert.False(bench.OutputOn); Assert.Empty(bench.Closed);
+        Assert.False(report.Succeeded); Assert.Null(report.Statistics); _ = Assert.IsType<OperationCanceledException>(report.PrimaryFailure);
+        _ = Assert.Throws<InvalidOperationException>(report.RequireSuccess); Assert.False(bench.OutputOn); Assert.Empty(bench.Closed);
     }
     [Theory]
     [InlineData(false)]
@@ -160,8 +160,8 @@ public sealed class StationPilotHelperTests
             using var bench = new Bench(); var clock = new FixedClock(TimeSpan.FromSeconds(2));
             var options = new WorkflowOptions(TimeSpan.FromSeconds(1), clock: clock).WithForwardOrigin(origin);
             var plan = new StationPilotPlan(1, [1], [2], 1, 0.01, 2, 0.02, 3, TimeSpan.Zero, TimeSpan.Zero, options, hostAuthorized: true);
-            Assert.ThrowsAny<Exception>(() => OwnedStationPilot.Run(bench.Source, bench.Router, bench.Dmm, plan));
-            Assert.Throws<WorkflowException>(() => DeviceProcedure.Reserve([new(bench.Dmm, [CatalogOperation.DmmMeasureVoltageDc])], options));
+            _ = Assert.ThrowsAny<Exception>(() => OwnedStationPilot.Run(bench.Source, bench.Router, bench.Dmm, plan));
+            _ = Assert.Throws<WorkflowException>(() => DeviceProcedure.Reserve([new(bench.Dmm, [CatalogOperation.DmmMeasureVoltageDc])], options));
             Assert.Empty(bench.Wire);
             using var owner = bench.Dmm.ReserveManual([CatalogOperation.DmmMeasureVoltageDc], Options()); owner.Complete();
         }
@@ -170,7 +170,7 @@ public sealed class StationPilotHelperTests
     public void Route_revoked_while_selected_route_closes_refuses_programming_and_enable()
     {
         using var bench = new Bench();
-        bench.OnWire = (kind, message) => { if (kind == "router" && message == ":ROUT:CLOS? (@1002)") bench.Closed.Add(1001); };
+        bench.OnWire = (kind, message) => { if (kind == "router" && message == ":ROUT:CLOS? (@1002)") _ = bench.Closed.Add(1001); };
         var report = OwnedStationPilot.Run(bench.Source, bench.Router, bench.Dmm, Plan());
         Assert.False(report.Succeeded);
         Assert.Contains(report.Transitions, transition => transition.Phase == "verify-old-open-before-program" && !transition.Accepted);
@@ -230,16 +230,25 @@ public sealed class StationPilotHelperTests
                 bench.Record(kind, message);
                 if (kind == "source")
                 {
-                    if (message == ":OUTP1 ON") bench.OutputOn = true;
+                    if (message == ":OUTP1 ON")
+                    {
+                        bench.OutputOn = true;
+                    }
                     else if (message == ":OUTP1 OFF") { if (!bench.RefuseSourceOff) bench.OutputOn = false; }
-                    else if (!message.StartsWith(":SOUR1:VOLT ", StringComparison.Ordinal) && !message.StartsWith(":SOUR1:CURR ", StringComparison.Ordinal)) throw new InvalidOperationException("Unexpected source command " + message);
+                    else if (!message.StartsWith(":SOUR1:VOLT ", StringComparison.Ordinal) && !message.StartsWith(":SOUR1:CURR ", StringComparison.Ordinal))
+                    {
+                        throw new InvalidOperationException("Unexpected source command " + message);
+                    }
                 }
                 else if (kind == "router" && (message.StartsWith(":ROUT:OPEN (@", StringComparison.Ordinal) || message.StartsWith(":ROUT:CLOS (@", StringComparison.Ordinal)))
                 {
                     var channels = message[(message.IndexOf('@') + 1)..^1].Split(',').Select(value => int.Parse(value, CultureInfo.InvariantCulture));
-                    foreach (var channel in channels) { if (message.StartsWith(":ROUT:OPEN", StringComparison.Ordinal)) bench.Closed.Remove(channel); else bench.Closed.Add(channel); }
+                    foreach (var channel in channels) { if (message.StartsWith(":ROUT:OPEN", StringComparison.Ordinal)) _ = bench.Closed.Remove(channel); else _ = bench.Closed.Add(channel); }
                 }
-                else throw new InvalidOperationException("Unexpected mock command " + message);
+                else
+                {
+                    throw new InvalidOperationException("Unexpected mock command " + message);
+                }
             }
             public string Query(string message)
             {

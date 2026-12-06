@@ -9,7 +9,7 @@ namespace HardwareTest.Tests.OpenTap;
 [Collection("OpenTapSerial")]
 public sealed class RegisteredCaptureGenerationTests
 {
-    public RegisteredCaptureGenerationTests() { _ = PublishedLibraryMetadataFixture.Assembly; }
+    public RegisteredCaptureGenerationTests() => _ = PublishedLibraryMetadataFixture.Assembly;
     [Fact]
     public void Capture_report_and_presentation_keep_the_same_generation_when_a_clock_reopens_the_resource()
     {

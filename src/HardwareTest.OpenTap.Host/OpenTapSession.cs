@@ -285,7 +285,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         var planId = Path.GetFileNameWithoutExtension(LoadedPlanPath) ?? "plan";
         var context = _catalog.NativeGpib?.CreateContext(planId, addresses)
             ?? new StationDeviceContext(planId, [], addresses, HostBusOwnership.SnapshotApprovedAliases());
-        return _plan is null ? [] : InstrumentSlotCollector.FromPlan(_plan, context, planId).ToList();
+        return _plan is null ? [] : [.. InstrumentSlotCollector.FromPlan(_plan, context, planId)];
     }
 
     private async Task<OpenTapRunSummary> RunSelectionUnderGateAsync(
@@ -307,7 +307,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             ClearReferencePreparation();
             throw new InvalidOperationException($"Step not found: {stepPath}");
         }
-        var mask = OpenTapStepTree.Flatten(_plan).Select(step => (Step: step, Enabled: step.Enabled)).ToArray();
+        var mask = OpenTapStepTree.Flatten(_plan).Select(step => (Step: step, step.Enabled)).ToArray();
 
         // Reset only steps that will execute (subtree + optional SafeShutdown). Ancestors stay enabled for
         // OpenTAP structure but keep prior live status; rollup refreshes them afterward.
@@ -431,14 +431,22 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         {
             try
             {
-                if (workerControl is not null) relay = acceptedStop.Token.Register(() =>
+                if (workerControl is not null)
+                {
+                    relay = acceptedStop.Token.Register(() =>
                 { if (!workerControl.IsCancellationRequested) workerControl.Abort(); });
+                }
+
                 Raise(nameof(IsExecuting));
                 if (selectionPath is not null)
+                {
                     summary = await RunSelectionUnderGateAsync(selectionPath, progress, acceptedStop.Token, runId, includeCleanup, workerControl).ConfigureAwait(false);
+                }
                 else
+                {
                     summary = await RunAsyncCoreUnderGate(progress, acceptedStop.Token, resetStepIds,
                         sampleScopePaths, runId, workerControl).ConfigureAwait(false);
+                }
             }
             catch (Exception error)
             {
@@ -453,7 +461,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
                     abandoned = _activeContext; _activeContext = null;
                     if (ReferenceEquals(_admittedRunStop, stopState)) _admittedRunStop = null;
                     stopState.Terminal = true;
-                    if (stopState.Controls == 0) stopState.Drained.TrySetResult();
+                    if (stopState.Controls == 0) _ = stopState.Drained.TrySetResult();
                 }
                 try { abandoned?.Dispose(); } catch (Exception error) { failures.Add(error); }
                 await stopState.Drained.Task.ConfigureAwait(false);
@@ -685,7 +693,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         finally
         {
             lock (_sync)
-                if (stop is not null && --stop.Controls == 0 && stop.Terminal) stop.Drained.TrySetResult();
+                if (stop is not null && --stop.Controls == 0 && stop.Terminal) _ = stop.Drained.TrySetResult();
         }
         _logger.Warning("OpenTAP abort requested (safety={Safety})", safetyStop);
     }
@@ -812,8 +820,10 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
     {
         // Observers cannot strand device ownership or the run admission gate.
         if (PropertyChanged is not { } observers) return;
-        foreach (PropertyChangedEventHandler observer in observers.GetInvocationList())
+        foreach (PropertyChangedEventHandler observer in observers.GetInvocationList().Cast<PropertyChangedEventHandler>())
+        {
             try { HardwareObserverContext.Invoke(() => observer(this, new PropertyChangedEventArgs(name))); }
             catch (Exception error) { try { _logger.Warning(error, "Property observer failed for {Property}", name); } catch { /* Diagnostics cannot strand the run. */ } }
+        }
     }
 }

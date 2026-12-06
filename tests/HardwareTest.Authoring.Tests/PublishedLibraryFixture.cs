@@ -19,7 +19,10 @@ internal static class PublishedLibraryFixture
                 .Elements().Where(element => element.Name.LocalName == "File").Select(element => (string)element.Attribute("Path")!).ToArray();
             if (files.Length != 5 || files.Distinct(StringComparer.OrdinalIgnoreCase).Count() != files.Length
                 || files.Any(file => Path.GetFileName(file) != file || !file.EndsWith(".dll", StringComparison.Ordinal)))
+            {
                 throw new InvalidDataException("Fixture must contain exactly five simple assembly payload paths.");
+            }
+
             return files;
         }
     }

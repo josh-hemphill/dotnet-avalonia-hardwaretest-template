@@ -152,9 +152,14 @@ public sealed class VisaModeController : IStableVisaModeConfiguration, IVisaMode
             : "Real VISA applied — Instruments will discover hardware resources.";
 
         if (ModeApplied is { } observers)
-            foreach (EventHandler observer in observers.GetInvocationList())
+        {
+            foreach (EventHandler observer in observers.GetInvocationList().Cast<EventHandler>())
+            {
                 try { observer(this, EventArgs.Empty); }
                 catch (Exception error) { try { _onIviError?.Invoke("VISA mode observer failed: " + error.Message); } catch {/* Preserve committed mode. */} }
+            }
+        }
+
         return true;
     }
 
@@ -256,7 +261,11 @@ public sealed class VisaModeController : IStableVisaModeConfiguration, IVisaMode
             lock (_closeSync)
             {
                 if (_close is null) { start = new(TaskCreationOptions.RunContinuationsAsynchronously); _close = start.Task; }
-                else if (!_close.IsCompleted) return ValueTask.FromException(new InvalidOperationException("Resource close is still active; retain the original close task or retry after terminal."));
+                else if (!_close.IsCompleted)
+                {
+                    return ValueTask.FromException(new InvalidOperationException("Resource close is still active; retain the original close task or retry after terminal."));
+                }
+
                 task = _close;
             }
             if (start is not null) _ = CloseInto(start);
@@ -267,9 +276,9 @@ public sealed class VisaModeController : IStableVisaModeConfiguration, IVisaMode
             try
             {
                 await Inner.DisposeAsync().ConfigureAwait(false);
-                claim.ReleaseAfterSuccessfulClose(); released(); terminal.TrySetResult();
+                claim.ReleaseAfterSuccessfulClose(); released(); _ = terminal.TrySetResult();
             }
-            catch (Exception error) { claim.MarkUnresolved(); terminal.TrySetException(error); }
+            catch (Exception error) { claim.MarkUnresolved(); _ = terminal.TrySetException(error); }
         }
     }
     private sealed class TrackedScopedSession(IVisaSession inner, Action released, HostBusOwnership.HostSessionClaim claim)

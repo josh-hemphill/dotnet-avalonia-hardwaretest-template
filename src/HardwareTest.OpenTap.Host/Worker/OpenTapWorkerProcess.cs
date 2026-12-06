@@ -295,7 +295,7 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
                 .ConfigureAwait(false);
             if (method == WorkerProtocol.Shutdown && response.Ok)
             {
-                StopGeneration(generation);
+                _ = StopGeneration(generation);
             }
 
             return response;
@@ -428,11 +428,11 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
         }
         internal void Leave()
         {
-            lock (_sync) { if (--_active == 0 && _closed) _drained.TrySetResult(); }
+            lock (_sync) { if (--_active == 0 && _closed) _ = _drained.TrySetResult(); }
         }
         internal Task CloseAsync()
         {
-            lock (_sync) { _closed = true; if (_active == 0) _drained.TrySetResult(); return _drained.Task; }
+            lock (_sync) { _closed = true; if (_active == 0) _ = _drained.TrySetResult(); return _drained.Task; }
         }
     }
 

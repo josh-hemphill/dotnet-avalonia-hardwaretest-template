@@ -32,7 +32,7 @@ public sealed class ResourceSetupFailureTests
         Assert.Collection(Assert.IsType<AggregateException>(failure.InnerException).InnerExceptions,
             error => Assert.Same(session.SetupFailure, error), error => Assert.Same(session.ReleaseFailure, error));
         Assert.Equal(1, session.CloseCount); Assert.Equal(1, broker.OpenCount);
-        Assert.Throws<InvalidOperationException>(() => HostBusOwnership.BeginManagedOpen(session.ResourceName));
+        _ = Assert.Throws<InvalidOperationException>(() => HostBusOwnership.BeginManagedOpen(session.ResourceName));
         Assert.Equal(1, broker.OpenCount);
     }
 
@@ -60,8 +60,8 @@ public sealed class ResourceSetupFailureTests
             var wrapper = Assert.Throws<TargetInvocationException>(() => invoke.Invoke(native, ["GPIB234::20::INSTR", TimeSpan.FromSeconds(1)]));
             var failure = Assert.IsType<ResourceSetupException>(wrapper.InnerException);
             Assert.Same(releaseFailure, failure.ReleaseFailure);
-            if (cancelled) Assert.IsAssignableFrom<OperationCanceledException>(failure.SetupFailure);
-            else Assert.IsType<InvalidOperationException>(failure.SetupFailure);
+            if (cancelled) _ = Assert.IsAssignableFrom<OperationCanceledException>(failure.SetupFailure);
+            else _ = Assert.IsType<InvalidOperationException>(failure.SetupFailure);
             Assert.Equal(1, opens); Assert.Equal(1, closes);
         }
         finally { BrokerDeviceConnector.RunCancellation = previous; }

@@ -57,7 +57,7 @@ public sealed class WorkerConfigurationTests
         using var temp = new TempDataDirectory(); using var entered = new ManualResetEventSlim(); using var release = new ManualResetEventSlim(); var calls = 0;
         await using var host = await RpcHarness.Create(settings =>
         {
-            Interlocked.Increment(ref calls); entered.Set();
+            _ = Interlocked.Increment(ref calls); entered.Set();
             if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Test did not release Init.");
             if (fail) throw new InvalidOperationException("Deliberate composition failure.");
             return NoHardware;
@@ -189,7 +189,7 @@ public sealed class WorkerConfigurationTests
             Assert.False((await host.SendEnvelope(new() { Method = WorkerProtocol.Run, RunAttempt = "2" })).Ok);
         }
         finally { dispatchRelease.Set(); abortRelease.Set(); }
-        await abort.WaitAsync(TimeSpan.FromSeconds(5));
+        _ = await abort.WaitAsync(TimeSpan.FromSeconds(5));
         var response = await run.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.True(response.Ok, response.Error);
         Assert.Equal(HardwareTest.Core.Runs.RunResult.Cancelled, WorkerProtocol.ReadPayload(response, WorkerJsonContext.Default.WorkerRunResult)!.Summary!.Result);
@@ -201,7 +201,7 @@ public sealed class WorkerConfigurationTests
     {
         using var entered = new SemaphoreSlim(0); using var release = new SemaphoreSlim(0); OpenTapRunControlState? current = null;
         await using var host = await RpcHarness.Create(_ => NoHardware, control =>
-        { Volatile.Write(ref current, control); entered.Release(); if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Test did not release dispatch."); });
+        { Volatile.Write(ref current, control); _ = entered.Release(); if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Test did not release dispatch."); });
         var settings = new AppSettings { UseMockVisa = true }; Assert.True((await host.Send(WorkerProtocol.Init, new WorkerInitRequest { Settings = settings }, WorkerJsonContext.Default.WorkerInitRequest)).Ok);
         foreach (var attempt in new[] { "1", "2" })
         {
@@ -224,7 +224,7 @@ public sealed class WorkerConfigurationTests
                 })).Ok); Assert.False(current.IsPaused);
                 Assert.True((await host.SendEnvelope(new() { Method = WorkerProtocol.Abort, RunAttempt = attempt })).Ok); Assert.True(current.IsCancellationRequested);
             }
-            finally { release.Release(); }
+            finally { _ = release.Release(); }
             Assert.False((await run).Ok);
         }
         Assert.True(WorkerProtocol.ReadPayload(await host.Send(WorkerProtocol.ApplySettings, settings, WorkerJsonContext.Default.AppSettings), WorkerJsonContext.Default.WorkerSettingsApplyResult)!.Applied);
@@ -245,8 +245,10 @@ public sealed class WorkerConfigurationTests
             var state = await host.SendEnvelope(new() { Method = WorkerProtocol.GetRunAttemptState, RunAttempt = "2" });
             Assert.True(state.Ok); Assert.False(WorkerProtocol.ReadPayload(state, WorkerJsonContext.Default.WorkerBoolResult)!.Ok);
             foreach (var method in new[] { WorkerProtocol.Abort, WorkerProtocol.Pause, WorkerProtocol.Resume, WorkerProtocol.GetRunAttemptState })
+            {
                 foreach (var invalid in new string?[] { null, "", "1", "3" })
                     Assert.False((await host.SendEnvelope(new() { Method = method, RunAttempt = invalid })).Ok);
+            }
         }
         finally { release.Set(); }
         Assert.False((await run).Ok);
@@ -303,7 +305,7 @@ public sealed class WorkerConfigurationTests
         await client.LoadPlanShapeAsync(PlanShapeFixtures.FlatLeavesName); Assert.NotEqual(original, process.Generation);
         var current = client.LoadedPlanName; client.ApplySnapshot(new() { LoadedPlanName = "stale generation" }, expectedGeneration: original); Assert.Equal(current, client.LoadedPlanName);
         Assert.False(process.StopGeneration(original)); Assert.True(process.IsAlive);
-        await Assert.ThrowsAsync<OpenTapWorkerProcessException>(() => process.RequestGeneration(original, WorkerProtocol.Ping, CancellationToken.None));
+        _ = await Assert.ThrowsAsync<OpenTapWorkerProcessException>(() => process.RequestGeneration(original, WorkerProtocol.Ping, CancellationToken.None));
         Assert.True(process.IsAlive);
     }
 
@@ -312,7 +314,7 @@ public sealed class WorkerConfigurationTests
     {
         using var root = new TempDataDirectory(); using var client = new OpenTapWorkerClient(new() { UseMockVisa = true, DataDirectory = root.Path, CrashEnabled = false });
         await client.LoadPlanShapeAsync(PlanShapeFixtures.FlatLeavesName); var notifications = 0;
-        client.PropertyChanged += (_, change) => { if (change.PropertyName == nameof(client.LoadedPlanName)) Interlocked.Increment(ref notifications); };
+        client.PropertyChanged += (unusedSender, change) => { if (change.PropertyName == nameof(client.LoadedPlanName)) _ = Interlocked.Increment(ref notifications); };
         _ = await client.EnumerateParametersAsync(OpenTapParameterScope.Plan, null, true, OpenTapParameterListing.StationOverrides);
         _ = client.ListPluginDirectories(); Assert.Equal(0, Volatile.Read(ref notifications));
     }
@@ -327,10 +329,9 @@ public sealed class WorkerConfigurationTests
         private readonly NamedPipeServerStream _server;
         private readonly NamedPipeClientStream _client;
         private readonly JsonRpc _rpc;
-        private readonly Task _completion;
         private long _next;
         private RpcHarness(NamedPipeServerStream server, NamedPipeClientStream client, JsonRpc rpc, Task completion)
-        { _server = server; _client = client; _rpc = rpc; _completion = completion; }
+        { _server = server; _client = client; _rpc = rpc; ServerCompletion = completion; }
         internal static async Task<RpcHarness> Create(Func<AppSettings, WorkerTransportComposition> compose, Action<OpenTapRunControlState>? beforeRun = null, bool acknowledgeProgress = false)
         {
             var name = "helper-config-" + Guid.NewGuid().ToString("N"); var server = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
@@ -352,12 +353,12 @@ public sealed class WorkerConfigurationTests
             => SendEnvelope(new() { Method = method, Payload = WorkerProtocol.SerializePayload(value, type) });
         internal Task<WorkerEnvelope> SendEnvelope(WorkerEnvelope envelope)
         { envelope.Id = Interlocked.Increment(ref _next); return _rpc.InvokeWithCancellationAsync<WorkerEnvelope>("invoke", [envelope], CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(15)); }
-        internal Task ServerCompletion => _completion;
+        internal Task ServerCompletion { get; }
         internal void DisconnectPeer() { _rpc.Dispose(); _client.Dispose(); }
         public async ValueTask DisposeAsync()
         {
             _rpc.Dispose(); _client.Dispose(); _server.Dispose();
-            try { await _completion.WaitAsync(TimeSpan.FromSeconds(5)); } catch (Exception error) when (error is IOException or ObjectDisposedException or OperationCanceledException or InvalidOperationException or AggregateException) { }
+            try { await ServerCompletion.WaitAsync(TimeSpan.FromSeconds(5)); } catch (Exception error) when (error is IOException or ObjectDisposedException or OperationCanceledException or InvalidOperationException or AggregateException) { }
         }
     }
 }

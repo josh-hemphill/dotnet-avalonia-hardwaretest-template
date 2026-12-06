@@ -8,7 +8,7 @@ namespace HardwareTest.Tests.OpenTap;
 
 public sealed class DeviceFactoryInspectionTests
 {
-    public DeviceFactoryInspectionTests() { _ = PublishedLibraryMetadataFixture.Assembly; }
+    public DeviceFactoryInspectionTests() => _ = PublishedLibraryMetadataFixture.Assembly;
     [Theory]
     [InlineData(false, 12013, false)]
     [InlineData(true, 12012, false)]

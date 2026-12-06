@@ -9,6 +9,14 @@ namespace HardwareTest.Tests.OpenTap;
 [Collection("OpenTapSerial")]
 public sealed class TypedDutHelperTests
 {
+    [Fact]
+    public void Peer_boundary_evidence_is_readonly_in_reflection_metadata()
+    {
+        var diagnostic = typeof(SerialDutPort).GetProperty(nameof(SerialDutPort.PeerBoundaryGeneration))!;
+        Assert.False(diagnostic.CanWrite);
+        Assert.Null(diagnostic.SetMethod);
+    }
+
     private static ISerialBoundaryAudit Audit() => new MemoryAudit();
     private sealed class MemoryAudit : ISerialBoundaryAudit
     { public void Record(SerialPeerBoundaryConfirmation confirmation) { if (confirmation.ConfirmationId == Guid.Empty) throw new InvalidOperationException("Missing assertion identity"); } }
@@ -49,7 +57,7 @@ public sealed class TypedDutHelperTests
         var resource = new SerialDutPort((_, _) => bytes) { Address = Endpoint(), EnablePhysicalPort = true }; resource.Open();
         try
         {
-            Assert.Throws<DutParseException>(() => resource.ReadCounter());
+            _ = Assert.Throws<DutParseException>(() => resource.ReadCounter());
             Assert.Equal("RANGE", Assert.Throws<DutRejectedException>(() => resource.ReadCounter()).Code);
             Assert.Equal(12u, resource.ReadCounter()); Assert.Equal(3, bytes.Commands);
         }
@@ -61,14 +69,14 @@ public sealed class TypedDutHelperTests
     {
         var endpoint = Endpoint(); var bytes = new Bytes("PONG\nlate");
         var resource = new SerialDutPort((_, _) => bytes) { Address = endpoint, EnablePhysicalPort = true }; resource.Open();
-        Assert.Throws<LineExchangeException>(() => resource.Ping()); var generation = resource.PeerBoundaryGeneration!.Value;
-        Assert.Throws<LineExchangeException>(() => resource.Ping()); Assert.Equal(1, bytes.Commands);
-        Assert.Throws<InvalidOperationException>(() => SerialEndpointOwnership.ConfirmPeerBoundary(endpoint, generation, true, Audit()));
+        _ = Assert.Throws<LineExchangeException>(() => resource.Ping()); var generation = resource.PeerBoundaryGeneration!.Value;
+        _ = Assert.Throws<LineExchangeException>(() => resource.Ping()); Assert.Equal(1, bytes.Commands);
+        _ = Assert.Throws<InvalidOperationException>(() => SerialEndpointOwnership.ConfirmPeerBoundary(endpoint, generation, true, Audit()));
         resource.Close(); Assert.Equal(1, bytes.Closes); Assert.Equal(generation, resource.PeerBoundaryGeneration);
         var replacement = new SerialDutPort((_, _) => new Bytes("PONG\n")) { Address = endpoint.ToLowerInvariant(), EnablePhysicalPort = true };
-        Assert.Throws<InvalidOperationException>(replacement.Open);
-        Assert.Throws<InvalidOperationException>(() => SerialEndpointOwnership.ConfirmPeerBoundary(endpoint, Guid.NewGuid(), true, Audit()));
-        Assert.Throws<InvalidOperationException>(() => SerialEndpointOwnership.ConfirmPeerBoundary(endpoint, generation, false, Audit()));
+        _ = Assert.Throws<InvalidOperationException>(replacement.Open);
+        _ = Assert.Throws<InvalidOperationException>(() => SerialEndpointOwnership.ConfirmPeerBoundary(endpoint, Guid.NewGuid(), true, Audit()));
+        _ = Assert.Throws<InvalidOperationException>(() => SerialEndpointOwnership.ConfirmPeerBoundary(endpoint, generation, false, Audit()));
         var confirmation = SerialEndpointOwnership.ConfirmPeerBoundary(endpoint, generation, true, Audit());
         Assert.Equal(generation, confirmation.FailedGeneration); Assert.Equal(endpoint, confirmation.Endpoint);
         Assert.Contains(confirmation, SerialEndpointOwnership.PeerBoundaryConfirmations);
@@ -79,20 +87,20 @@ public sealed class TypedDutHelperTests
     {
         var endpoint = Endpoint(); var bytes = new Bytes("PONG\n") { FailClose = true };
         var resource = new SerialDutPort((_, _) => bytes) { Address = endpoint, EnablePhysicalPort = true }; resource.Open(); Assert.True(resource.Ping());
-        Assert.ThrowsAny<Exception>(resource.Close); var generation = resource.PeerBoundaryGeneration!.Value;
-        Assert.Throws<InvalidOperationException>(() => SerialEndpointOwnership.ConfirmPeerBoundary(endpoint, generation, true, Audit()));
+        _ = Assert.ThrowsAny<Exception>(resource.Close); var generation = resource.PeerBoundaryGeneration!.Value;
+        _ = Assert.Throws<InvalidOperationException>(() => SerialEndpointOwnership.ConfirmPeerBoundary(endpoint, generation, true, Audit()));
         var replacement = new SerialDutPort((_, _) => new Bytes("PONG\n")) { Address = endpoint, EnablePhysicalPort = true };
-        Assert.Throws<InvalidOperationException>(replacement.Open); Assert.Equal(1, bytes.Closes);
+        _ = Assert.Throws<InvalidOperationException>(replacement.Open); Assert.Equal(1, bytes.Closes);
     }
     [Fact]
     public void Permission_configuration_and_predispatch_stop_refuse_before_port_access()
     {
         int opens = 0; var bytes = new Bytes("PONG\n");
         var resource = new SerialDutPort((_, _) => { opens++; return bytes; }) { Address = Endpoint() };
-        Assert.Throws<InvalidOperationException>(resource.Open); Assert.Equal(0, opens);
+        _ = Assert.Throws<InvalidOperationException>(resource.Open); Assert.Equal(0, opens);
         resource.EnablePhysicalPort = true; resource.Open(); using var stop = new CancellationTokenSource(); stop.Cancel();
-        Assert.Throws<OperationCanceledException>(() => resource.Ping(stop.Token)); Assert.Equal(0, opens);
-        resource.BaudRate++; Assert.Throws<InvalidOperationException>(() => resource.Ping()); Assert.Equal(0, opens);
+        _ = Assert.Throws<OperationCanceledException>(() => resource.Ping(stop.Token)); Assert.Equal(0, opens);
+        resource.BaudRate++; _ = Assert.Throws<InvalidOperationException>(() => resource.Ping()); Assert.Equal(0, opens);
         resource.BaudRate--; Assert.True(resource.Ping()); resource.Close(); Assert.Equal(1, opens);
     }
     [Fact]
@@ -104,9 +112,9 @@ public sealed class TypedDutHelperTests
         var operation = Task.Run(() => resource.Ping());
         try
         {
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(5))); Assert.Throws<InvalidOperationException>(resource.Close);
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(5))); _ = Assert.Throws<InvalidOperationException>(resource.Close);
             var competitor = new SerialDutPort((_, _) => new Bytes("PONG\n")) { Address = endpoint, EnablePhysicalPort = true };
-            Assert.Throws<InvalidOperationException>(competitor.Open); Assert.Equal(0, bytes.Closes);
+            _ = Assert.Throws<InvalidOperationException>(competitor.Open); Assert.Equal(0, bytes.Closes);
         }
         finally { release.Set(); }
         Assert.True(await operation); resource.Close(); Assert.Equal(1, bytes.Closes);
@@ -117,17 +125,17 @@ public sealed class TypedDutHelperTests
         int opens = 0; var bytes = new Bytes("PONG\n"); var endpoint = Endpoint();
         var resource = new SerialDutPort((_, _) => { if (++opens == 1) throw new IOException("Uncertain open"); return bytes; })
         { Address = endpoint, EnablePhysicalPort = true };
-        resource.Open(); Assert.Throws<IOException>(() => resource.Ping());
-        Assert.Throws<InvalidOperationException>(() => resource.Ping()); Assert.Equal(1, opens);
-        Assert.Equal(0, bytes.Commands); Assert.Throws<InvalidOperationException>(resource.Close);
-        Assert.Throws<InvalidOperationException>(() => SerialEndpointOwnership.Acquire(endpoint));
+        resource.Open(); _ = Assert.Throws<IOException>(() => resource.Ping());
+        _ = Assert.Throws<InvalidOperationException>(() => resource.Ping()); Assert.Equal(1, opens);
+        Assert.Equal(0, bytes.Commands); _ = Assert.Throws<InvalidOperationException>(resource.Close);
+        _ = Assert.Throws<InvalidOperationException>(() => SerialEndpointOwnership.Acquire(endpoint));
     }
     [Fact]
     public void Audit_failure_retains_tombstone_and_success_is_durable_before_reownership()
     {
         var endpoint = Endpoint(); var claim = SerialEndpointOwnership.Acquire(endpoint); claim.MarkUncertain(); claim.RecordCloseTerminal(true);
-        Assert.Throws<IOException>(() => SerialEndpointOwnership.ConfirmPeerBoundary(endpoint, claim.Generation, true, new RejectAudit()));
-        Assert.Throws<InvalidOperationException>(() => SerialEndpointOwnership.Acquire(endpoint));
+        _ = Assert.Throws<IOException>(() => SerialEndpointOwnership.ConfirmPeerBoundary(endpoint, claim.Generation, true, new RejectAudit()));
+        _ = Assert.Throws<InvalidOperationException>(() => SerialEndpointOwnership.Acquire(endpoint));
         var path = Path.Combine(Path.GetTempPath(), "serial-audit-" + Guid.NewGuid().ToString("N") + ".tsv");
         try
         {
@@ -144,7 +152,7 @@ public sealed class TypedDutHelperTests
         var bytes = new Bytes("PONG\n");
         var resource = new SerialDutPort((_, _) => { Thread.Sleep(50); return bytes; })
         { Address = Endpoint(), EnablePhysicalPort = true, TimeoutMs = 10 };
-        resource.Open(); try { Assert.Throws<TimeoutException>(() => resource.Ping()); Assert.Equal(0, bytes.Commands); }
+        resource.Open(); try { _ = Assert.Throws<TimeoutException>(() => resource.Ping()); Assert.Equal(0, bytes.Commands); }
         finally { resource.Close(); }
         Assert.Equal(1, bytes.Closes);
     }
@@ -160,7 +168,10 @@ public sealed class TypedDutHelperTests
             OnWrite?.Invoke(); int count = Math.Min(2, buffer.Length);
             foreach (byte b in buffer[..count])
             {
-                if (b != 10) _request.Add(b);
+                if (b != 10)
+                {
+                    _request.Add(b);
+                }
                 else { Commands++; foreach (byte reply in Encoding.ASCII.GetBytes(_replies.Dequeue())) _ready.Enqueue(reply); _request.Clear(); }
             }
             return count;

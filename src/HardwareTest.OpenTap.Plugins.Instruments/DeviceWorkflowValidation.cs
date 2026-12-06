@@ -1,6 +1,6 @@
 using InstrumentComponents.Drivers;
-using InstrumentComponents.Workflows;
 using InstrumentComponents.Scpi;
+using InstrumentComponents.Workflows;
 
 namespace HardwareTest.OpenTap.Plugins.Instruments;
 
@@ -47,7 +47,7 @@ public abstract partial class DeviceWorkflowStep
     }
     public string? ConfiguredTransportIssue(MessageCapabilities? capabilities, bool managedTextKnown = false, DeviceBinding? configuredBinding = null)
     {
-        if (Instrument is null || capabilities is null && !managedTextKnown) return null;
+        if (Instrument is null || (capabilities is null && !managedTextKnown)) return null;
         var binding = Instrument.IsConnected ? Instrument.EffectiveBinding : configuredBinding ?? Instrument.Binding;
         var available = capabilities is null ? DeviceDriverCatalog.ManagedTextOperations(binding) : DeviceDriverCatalog.TransportOperations(binding, capabilities);
         var missing = RequiredOperations.Except(available ?? RequiredOperations, StringComparer.Ordinal).ToArray();
@@ -57,22 +57,22 @@ public abstract partial class DeviceWorkflowStep
 public sealed partial class DeviceScalarSeriesStep
 {
     private ScalarSeriesPlan CreatePlan(WorkflowOptions options) => new(DeviceOperationRequests.Create(Operation, Arguments), Unit, Count, TimeSpan.FromMilliseconds(DelayAfterCompletionMilliseconds), options);
-    protected override void ValidatePlan(WorkflowOptions options) { _ = CreatePlan(options); }
+    protected override void ValidatePlan(WorkflowOptions options) => _ = CreatePlan(options);
 }
 public sealed partial class DeviceDcPollingStep
 {
     private DcPollingPlan CreatePlan(WorkflowOptions options) => new(Count, TimeSpan.FromMilliseconds(DelayAfterCompletionMilliseconds), ExclusiveControlConfirmed, ZeroTriggerDelayAuthorized, options);
-    protected override void ValidatePlan(WorkflowOptions options) { _ = CreatePlan(options); }
+    protected override void ValidatePlan(WorkflowOptions options) => _ = CreatePlan(options);
 }
 public sealed partial class DeviceScopeCaptureStep
 {
     internal ScopeCapturePlan CreatePlan(WorkflowOptions options) => new(Channels(CaptureChannels), Channels(HostDeclaredAvailableChannels), options, MaximumTotalVoltageValues, RequiredRepresentation, HostDeclaredRepresentation);
-    protected override void ValidatePlan(WorkflowOptions options) { _ = CreatePlan(options); }
+    protected override void ValidatePlan(WorkflowOptions options) => _ = CreatePlan(options);
 }
 public sealed partial class DeviceZeroSpanStep
 {
     private ZeroSpanPlan CreatePlan(WorkflowOptions options) => new(CarrierHz, InputOhms, AmplitudeUnit, ReferenceLevel, SweepSeconds,
         TimeSpan.FromMilliseconds(ReadinessPollIntervalMilliseconds), UngatedNormalModeConfirmed, options,
         HostDeclaredDbmCalibrationImpedanceOhms, sweepTimeToleranceSeconds: SweepTimeToleranceSeconds, maxReadinessQueries: MaximumReadinessQueries);
-    protected override void ValidatePlan(WorkflowOptions options) { _ = CreatePlan(options); }
+    protected override void ValidatePlan(WorkflowOptions options) => _ = CreatePlan(options);
 }

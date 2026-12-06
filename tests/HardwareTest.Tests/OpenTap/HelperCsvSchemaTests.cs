@@ -29,8 +29,8 @@ public sealed class HelperCsvSchemaTests
             Assert.Equal(2, files.Length);
             var rows = files.Select(File.ReadAllLines).ToArray();
             Assert.All(rows, lines => Assert.Equal(3, lines.Length));
-            Assert.Single(rows, lines => lines.Skip(1).All(line => line.EndsWith(",111", StringComparison.Ordinal)));
-            Assert.Single(rows, lines => lines.Skip(1).All(line => line.EndsWith(",222", StringComparison.Ordinal)));
+            _ = Assert.Single(rows, lines => lines.Skip(1).All(line => line.EndsWith(",111", StringComparison.Ordinal)));
+            _ = Assert.Single(rows, lines => lines.Skip(1).All(line => line.EndsWith(",222", StringComparison.Ordinal)));
         }
         finally { if (Directory.Exists(path)) Directory.Delete(path, recursive: true); }
     }
@@ -88,11 +88,15 @@ public sealed class HelperCsvSchemaTests
             try
             {
                 var exporter = new OpenTapFileResultExporter(path); exporter.Start(); var id = Guid.NewGuid();
-                ResultColumn[] Columns(double value) => [new("Channel", new[]{"channel"}), new("Index", new[]{0}), new("Value", new[]{value}), new("Unit", new[]{"V"}), new("ElapsedMs", new[]{2d}),
+                static ResultColumn[] Columns(double value)
+                {
+                    return [new("Channel", new[]{"channel"}), new("Index", new[]{0}), new("Value", new[]{value}), new("Unit", new[]{"V"}), new("ElapsedMs", new[]{2d}),
                     new("HostStartMs", new[]{1d}), new("RecipeId", new[]{Guid.NewGuid().ToString("D")}), new("BindingId", new[]{Guid.NewGuid().ToString("D")}), new("TimingBasis", new[]{"HostMonotonicBracket"})];
+                }
+
                 var validated = new ResultTable("Sample", Columns(1), [new ResultParameter(DeviceWorkflowStep.ObservationVersionParameter, 1)]);
                 var ordinary = new ResultTable("Sample.Workflow.v1", Columns(99));
-                foreach (var table in customFirst ? new[] { ordinary, validated } : new[] { validated, ordinary }) exporter.WriteUntyped(id, table);
+                foreach (var table in customFirst ? new[] { ordinary, validated } : [validated, ordinary]) exporter.WriteUntyped(id, table);
                 exporter.Close();
                 var official = File.ReadAllLines(Path.Combine(path, "Sample.Workflow.v1.csv")); Assert.Equal(2, official.Length);
                 Assert.DoesNotContain(official, line => line.Contains(",99,V,", StringComparison.Ordinal));

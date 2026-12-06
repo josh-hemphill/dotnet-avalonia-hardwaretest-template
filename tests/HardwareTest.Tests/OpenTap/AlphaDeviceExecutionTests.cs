@@ -390,7 +390,7 @@ public sealed class AlphaDeviceExecutionTests
             var error = await Assert.ThrowsAsync<PlanBindingRestoreException>(() => running.WaitAsync(TimeSpan.FromSeconds(20)));
             Assert.Contains("Simulated transport close failure", error.ToString());
             Assert.Equal(broker.Opens, broker.Closes); Assert.Equal(0, broker.SuccessfulCloses);
-            await Assert.ThrowsAsync<InvalidOperationException>(() => session.RunAsync());
+            _ = await Assert.ThrowsAsync<InvalidOperationException>(() => session.RunAsync());
         }
         else
         {
@@ -433,10 +433,10 @@ public sealed class AlphaDeviceExecutionTests
         using var root = new TempDataDirectory(); var broker = new FaultBroker { Fault = "close-one" };
         var session = new OpenTapSession(new() { UseMockVisa = true, DataDirectory = root.Path }, visaBroker: broker);
         var path = SaveFaultPlan(root.Path, Guid.NewGuid().ToString("N")); await session.LoadPlanAsync(path);
-        await Assert.ThrowsAsync<PlanBindingRestoreException>(() => session.RunAsync().WaitAsync(TimeSpan.FromSeconds(20)));
+        _ = await Assert.ThrowsAsync<PlanBindingRestoreException>(() => session.RunAsync().WaitAsync(TimeSpan.FromSeconds(20)));
         Assert.Equal(5, broker.Opens); Assert.Equal(5, broker.Closes); Assert.Equal(4, broker.SuccessfulCloses);
-        var peers = TestPlan.Load(path); var excluded = OpenTapStepTree.Flatten(peers).OfType<DeviceOperationStep>().Where(step => step.Instrument.DriverId == "rigol.ds1054z").ToArray(); Assert.Single(excluded);
-        foreach (var step in excluded) Assert.IsAssignableFrom<ITestStepParent>(step.Parent).ChildTestSteps.Remove(step);
+        var peers = TestPlan.Load(path); var excluded = OpenTapStepTree.Flatten(peers).OfType<DeviceOperationStep>().Where(step => step.Instrument.DriverId == "rigol.ds1054z").ToArray(); _ = Assert.Single(excluded);
+        foreach (var step in excluded) _ = Assert.IsAssignableFrom<ITestStepParent>(step.Parent).ChildTestSteps.Remove(step);
         var peersPath = Path.Combine(root.Path, "peers.TapPlan"); peers.Save(peersPath); broker.Fault = ""; await session.LoadPlanAsync(peersPath);
         var result = await session.RunAsync().WaitAsync(TimeSpan.FromSeconds(20)); Assert.True(result.Result == RunResult.Passed, result.ErrorMessage); Assert.Equal(4, result.Samples.Count);
         Assert.Equal(9, broker.Opens); Assert.Equal(9, broker.Closes); Assert.Equal(8, broker.SuccessfulCloses);
@@ -475,7 +475,7 @@ public sealed class AlphaDeviceExecutionTests
             {
                 Assert.Equal(0, Interlocked.Exchange(ref _disposed, 1));
                 _ = Interlocked.Increment(ref owner.Closes);
-                if (owner.Fault is "close" or "cancel-close" || owner.Fault == "close-one" && resource.Contains("rigol", StringComparison.Ordinal)) throw new IOException("Simulated transport close failure");
+                if (owner.Fault is "close" or "cancel-close" || (owner.Fault == "close-one" && resource.Contains("rigol", StringComparison.Ordinal))) throw new IOException("Simulated transport close failure");
                 _ = Interlocked.Increment(ref owner.SuccessfulCloses);
                 return ValueTask.CompletedTask;
             }

@@ -33,7 +33,9 @@ internal sealed partial class ProgressResultListener
     {
         if (_executions.TryGetValue(stepRunId, out var execution)
             && _authoredSlots.TryGetValue(execution.Producer, out var logical))
+        {
             _export?.WriteLogicalSlot(stepRunId, execution.Producer, logical, _ownerSlots.GetValueOrDefault(execution.Producer) ?? "");
+        }
     }
 
     private void StampExecution(StoredSample sample, Guid stepRunId)

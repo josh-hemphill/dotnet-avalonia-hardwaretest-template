@@ -37,7 +37,9 @@ public sealed class StationPilotPlan
             || !double.IsFinite(maximumAuthorizedAmperes) || maximumAuthorizedAmperes <= 0 || currentLimitAmperes > maximumAuthorizedAmperes
             || observationCount is < 1 or > 128 || settle < TimeSpan.Zero || settle > TimeSpan.FromSeconds(10)
             || observationDelay < TimeSpan.Zero || observationDelay > TimeSpan.FromSeconds(10))
+        {
             throw new ArgumentException("Use distinct approved old/new channels (32 total), bounded source limits, 1..128 observations, and delays in [0,10s].");
+        }
         // Validate every finite command before acquiring any reservation or sending source-off.
         new DcPowerSupplySetVoltageRequest(sourceChannel, volts).Validate();
         new DcPowerSupplySetCurrentLimitRequest(sourceChannel, currentLimitAmperes).Validate();
@@ -98,7 +100,11 @@ public static class OwnedStationPilot
         var transitions = new List<StationTransition>(); var observations = new List<StationObservation>();
         var origin = Stopwatch.GetTimestamp(); Exception? primary = null; Exception? cleanupFailure = null; StatisticsSummary? statistics = null;
         IReadOnlyList<CleanupOutcome> cleanup = [];
-        TimeSpan Now() => Stopwatch.GetElapsedTime(origin);
+        TimeSpan Now()
+        {
+            return Stopwatch.GetElapsedTime(origin);
+        }
+
         CatalogReply Call(string phase, RegisteredInstrument target, CatalogRequest request, bool? requiredState = null)
         {
             var start = Now(); int cursor = procedure.Dispatches(target).Count; Exception? failure = null;
@@ -127,11 +133,11 @@ public static class OwnedStationPilot
             finally { transitions.Add(new(transitions.Count, phase, procedure.Binding(dmm), null, start, Now(), failure is null, null, failure)); }
         }
         void RequireOpen(uint channel)
-        { Call("verify-old-open", router, new SwitchChannelIsClosedRequest(channel), requiredState: false).IntoBoolean(); }
+        { _ = Call("verify-old-open", router, new SwitchChannelIsClosedRequest(channel), requiredState: false).IntoBoolean(); }
         try
         {
             Call("source-off", source, new DcPowerSupplyOutputEnableRequest(plan.SourceChannel, false)).IntoUnit();
-            Call("verify-source-off", source, new DcPowerSupplyOutputStateQueryRequest(plan.SourceChannel), requiredState: false).IntoBoolean();
+            _ = Call("verify-source-off", source, new DcPowerSupplyOutputStateQueryRequest(plan.SourceChannel), requiredState: false).IntoBoolean();
             if (plan.OldChannels.Count != 0)
             {
                 Call("open-old", router, new SwitchOpenChannelsRequest(new ChannelSelection(plan.OldChannels))).IntoUnit();
@@ -139,21 +145,21 @@ public static class OwnedStationPilot
             }
             Call("close-new", router, new SwitchCloseChannelsRequest(new ChannelSelection(plan.NewChannels))).IntoUnit();
             foreach (var channel in plan.NewChannels)
-                Call("verify-new-closed", router, new SwitchChannelIsClosedRequest(channel), requiredState: true).IntoBoolean();
-            Call("verify-source-off-before-program", source, new DcPowerSupplyOutputStateQueryRequest(plan.SourceChannel), requiredState: false).IntoBoolean();
+                _ = Call("verify-new-closed", router, new SwitchChannelIsClosedRequest(channel), requiredState: true).IntoBoolean();
+            _ = Call("verify-source-off-before-program", source, new DcPowerSupplyOutputStateQueryRequest(plan.SourceChannel), requiredState: false).IntoBoolean();
             foreach (var channel in plan.OldChannels)
-                Call("verify-old-open-before-program", router, new SwitchChannelIsClosedRequest(channel), requiredState: false).IntoBoolean();
+                _ = Call("verify-old-open-before-program", router, new SwitchChannelIsClosedRequest(channel), requiredState: false).IntoBoolean();
             foreach (var channel in plan.NewChannels)
-                Call("verify-new-closed-before-program", router, new SwitchChannelIsClosedRequest(channel), requiredState: true).IntoBoolean();
+                _ = Call("verify-new-closed-before-program", router, new SwitchChannelIsClosedRequest(channel), requiredState: true).IntoBoolean();
             Call("program-voltage", source, new DcPowerSupplySetVoltageRequest(plan.SourceChannel, plan.Volts)).IntoUnit();
             Call("program-current-limit", source, new DcPowerSupplySetCurrentLimitRequest(plan.SourceChannel, plan.CurrentLimitAmperes)).IntoUnit();
             // Programming can reveal a changed instrument state. Reconfirm all gates
             // immediately before enable while exclusive custody and pins are retained.
-            Call("verify-source-off-before-enable", source, new DcPowerSupplyOutputStateQueryRequest(plan.SourceChannel), requiredState: false).IntoBoolean();
+            _ = Call("verify-source-off-before-enable", source, new DcPowerSupplyOutputStateQueryRequest(plan.SourceChannel), requiredState: false).IntoBoolean();
             foreach (var channel in plan.OldChannels)
-                Call("verify-old-open-before-enable", router, new SwitchChannelIsClosedRequest(channel), requiredState: false).IntoBoolean();
+                _ = Call("verify-old-open-before-enable", router, new SwitchChannelIsClosedRequest(channel), requiredState: false).IntoBoolean();
             foreach (var channel in plan.NewChannels)
-                Call("verify-new-closed-before-enable", router, new SwitchChannelIsClosedRequest(channel), requiredState: true).IntoBoolean();
+                _ = Call("verify-new-closed-before-enable", router, new SwitchChannelIsClosedRequest(channel), requiredState: true).IntoBoolean();
             Call("source-enable", source, new DcPowerSupplyOutputEnableRequest(plan.SourceChannel, true)).IntoUnit();
             Delay("settle", plan.Settle);
             for (int index = 0; index < plan.ObservationCount; index++)

@@ -277,7 +277,11 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
                     {
                         if (error is not global::HardwareTest.OpenTap.Plugins.Instruments.WorkflowExecutionException
                             && Control.IsCancellationRequested && (error.GetBaseException() is OperationCanceledException
-                                or InstrumentComponents.Drivers.DriverException { Kind: InstrumentComponents.Drivers.DriverErrorKind.Cancelled or InstrumentComponents.Drivers.DriverErrorKind.CancelledBeforeDispatch })) return;
+                                or InstrumentComponents.Drivers.DriverException { Kind: InstrumentComponents.Drivers.DriverErrorKind.Cancelled or InstrumentComponents.Drivers.DriverErrorKind.CancelledBeforeDispatch }))
+                        {
+                            return;
+                        }
+
                         deviceFailures.Enqueue(operation + ": " + error.Message);
                     };
                     BrokerDeviceConnector.OnDeviceFailure = deviceFailures.Enqueue;
@@ -364,7 +368,7 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
     private static Task<T> RunInEngineContextAsync<T>(Func<T> execute)
     {
         var completion = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
-        ThreadPool.UnsafeQueueUserWorkItem<object?>(_ =>
+        _ = ThreadPool.UnsafeQueueUserWorkItem<object?>(unusedState =>
         {
             try
             {
@@ -374,9 +378,9 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
                     using var scope = Session.Create(SessionOptions.None);
                     result = execute();
                 }, null!);
-                completion.TrySetResult(result);
+                _ = completion.TrySetResult(result);
             }
-            catch (Exception error) { completion.TrySetException(error); }
+            catch (Exception error) { _ = completion.TrySetException(error); }
             finally { global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.ClearClrComposition(); }
         }, null, preferLocal: false);
         return completion.Task;
@@ -384,7 +388,7 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
 
     private void ForwardOperatorState()
     {
-        foreach (Action observer in OperatorStateChanged?.GetInvocationList() ?? [])
+        foreach (Action observer in (OperatorStateChanged?.GetInvocationList() ?? []).Cast<Action>())
             HardwareObserverContext.Invoke(observer);
     }
     public void Dispose()

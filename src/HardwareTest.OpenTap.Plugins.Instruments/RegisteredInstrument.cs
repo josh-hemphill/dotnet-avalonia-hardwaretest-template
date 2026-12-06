@@ -1,12 +1,12 @@
 using System.ComponentModel;
 using System.Xml.Serialization;
+using HardwareTest.Core.Hardware;
 using InstrumentComponents.Drivers;
 using InstrumentComponents.Drivers.Catalog;
+using InstrumentComponents.OpenTap;
 using InstrumentComponents.Runtime;
 using InstrumentComponents.Scpi;
 using InstrumentComponents.Workflows;
-using InstrumentComponents.OpenTap;
-using HardwareTest.Core.Hardware;
 using OpenTap;
 
 namespace HardwareTest.OpenTap.Plugins.Instruments;
@@ -106,7 +106,10 @@ public static class RegisteredDevices
                             throw new InvalidOperationException($"Instrument slot '{resource.Name}' has conflicting saved bindings. Repair it before running.");
                         assignments.Add((operation, existing));
                     }
-                    else slots.Add(resource.Name, resource);
+                    else
+                    {
+                        slots.Add(resource.Name, resource);
+                    }
                 }
                 Visit(step);
             }
@@ -125,15 +128,14 @@ public sealed class RegisteredInstrument : Instrument
     private Guid? _compositionOwner;
     private DeviceBinding? _compositionRawBinding;
     private bool _compositionReleased;
-    private DeviceExecutionPolicy _executionPolicy;
     private DeviceBinding? _rawOpenedBinding;
     private DeviceExecutionPolicy _openedPolicy;
     private bool _opening;
     [Display("Execution policy", Group: "Connection", Order: 4, Description: "Legacy preserves separate calls in saved plans. Owned workflows enforce acquired-state lifecycles and enable composite steps.")]
     public DeviceExecutionPolicy ExecutionPolicy
     {
-        get { lock (_sync) return _executionPolicy; }
-        set { lock (_sync) { if (_compositionOwner is not null || _opening || _closing || _handle is not null || _client is not null) throw new InvalidOperationException("Execution policy is fixed until actual run/resource release."); _executionPolicy = value; } }
+        get { lock (_sync) return field; }
+        set { lock (_sync) { if (_compositionOwner is not null || _opening || _closing || _handle is not null || _client is not null) throw new InvalidOperationException("Execution policy is fixed until actual run/resource release."); field = value; } }
     }
     [Browsable(false), XmlIgnore]
     public DeviceBinding EffectiveBinding => _openedBinding ?? _composedBinding ?? RegisteredDevices.ResolveBinding(Binding);
