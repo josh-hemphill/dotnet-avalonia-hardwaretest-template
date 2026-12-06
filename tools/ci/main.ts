@@ -1,73 +1,77 @@
-import { readTextFile, writeTextFile, makeTempDir } from "./lib/fs.ts";
+import {
+    instrumentProperties,
+    type InstrumentSelection,
+    instrumentSelection,
+} from "./lib/instrument_selection.ts";
+import { makeTempDir, readTextFile, writeTextFile } from "./lib/fs.ts";
 import * as fs from "node:fs/promises";
 import { join } from "node:path";
 import { formatSolution } from "./lib/format.ts";
 import {
-  AUTHORING_FAST_FILTER,
-  AUTHORING_UI_WINDOWS_FILTER,
-  AUTHORING_WINDOWS_FILTER,
+    AUTHORING_FAST_FILTER,
+    AUTHORING_UI_WINDOWS_FILTER,
+    AUTHORING_WINDOWS_FILTER,
 } from "./lib/profile.ts";
 import { parseArgs } from "node:util";
 import { formatAuditFailure, hasVulnerablePackages } from "./lib/audit.ts";
 import { evaluateCobertura, findCobertura } from "./lib/coverage.ts";
 import {
-  coverageDir,
-  publishDir,
-  publishedExe,
-  repoRoot,
+    coverageDir,
+    publishDir,
+    publishedExe,
+    repoRoot,
 } from "./lib/paths.ts";
 import { defaultRid, isNativeRid } from "./lib/rid.ts";
 import { publishApplications } from "./lib/publish.ts";
 import { run, runCapture } from "./lib/run.ts";
 import { verifyStandaloneVisaArtifacts } from "./lib/standalone_visa.ts";
 import {
-  archiveName as instrumentArchiveName,
-  consumerOutputs,
-  verifyPublishedRelease,
-  verifyReleaseProvisioning,
+    consumerOutputs,
+    verifyPublishedRelease,
+    verifyReleaseProvisioning,
 } from "./lib/instrument_artifacts.ts";
 
 /** Canonical CI task names — workflow and `list` must stay in sync. */
 export const TASKS = [
-  "all",
-  "audit",
-  "build",
-  "coverage",
-  "format",
-  "list",
-  "publish",
-  "test:arch",
-  "test:authoring-compat",
-  "test:authoring-ui",
-  "test:e2e",
-  "test:host",
-  "test:vm",
-  "verify",
+    "all",
+    "audit",
+    "build",
+    "coverage",
+    "format",
+    "list",
+    "publish",
+    "test:arch",
+    "test:authoring-compat",
+    "test:authoring-ui",
+    "test:e2e",
+    "test:host",
+    "test:vm",
+    "verify",
 ] as const;
 
 /** OpenTAP host tests must not load Coverlet (process-global TapThread flakes). */
 export const CORE_COVERAGE_FILTER =
-  "FullyQualifiedName!~HardwareTest.Tests.OpenTap";
+    "FullyQualifiedName!~HardwareTest.Tests.OpenTap";
 
 /** Linux E2E and an explicit --advisory-e2e flag stay non-fatal. */
 export function e2eIsAdvisory(
-  opts: { advisoryE2e: boolean; rid: string },
+    opts: { advisoryE2e: boolean; rid: string },
 ): boolean {
-  return opts.advisoryE2e || opts.rid.startsWith("linux-");
+    return opts.advisoryE2e || opts.rid.startsWith("linux-");
 }
 
 export type TaskName = (typeof TASKS)[number];
 
 type Options = {
-  rid: string;
-  configuration: string;
-  root: string;
-  advisoryE2e: boolean;
-  profile: "full" | "fast" | "windows-smoke";
+    rid: string;
+    configuration: string;
+    root: string;
+    advisoryE2e: boolean;
+    profile: "full" | "fast" | "windows-smoke";
 };
 
 function usage(): string {
-  return `HardwareTest CI tasks
+    return `HardwareTest CI tasks
 
 Usage:
   node main.ts <task> [--rid <rid>] [--configuration Release]
@@ -82,554 +86,587 @@ RID defaults to the host platform (${defaultRidSafe()}).
 }
 
 function defaultRidSafe(): string {
-  try {
-    return defaultRid();
-  } catch {
-    return "(unknown — pass --rid)";
-  }
+    try {
+        return defaultRid();
+    } catch {
+        return "(unknown — pass --rid)";
+    }
 }
 
 function parseOptions(args: string[]): Options {
-  const { values: parsed } = parseArgs({
-    args,
-    options: {
-      rid: { type: "string" },
-      configuration: { type: "string", short: "c", default: "Release" },
-      profile: { type: "string" },
-      "advisory-e2e": { type: "boolean", default: false },
-      help: { type: "boolean", short: "h" },
-    },
-  });
+    const { values: parsed } = parseArgs({
+        args,
+        options: {
+            rid: { type: "string" },
+            configuration: { type: "string", short: "c", default: "Release" },
+            profile: { type: "string" },
+            "advisory-e2e": { type: "boolean", default: false },
+            help: { type: "boolean", short: "h" },
+        },
+    });
 
-  if (parsed.help) {
-    console.log(usage());
-    process.exit(0);
-  }
+    if (parsed.help) {
+        console.log(usage());
+        process.exit(0);
+    }
 
-  const rid = typeof parsed.rid === "string" && parsed.rid.length > 0
-    ? parsed.rid
-    : defaultRid();
+    const rid = typeof parsed.rid === "string" && parsed.rid.length > 0
+        ? parsed.rid
+        : defaultRid();
 
-  const profile = String(parsed.profile ?? "full");
-  if (!["full", "fast", "windows-smoke"].includes(profile)) {
-    throw new Error(`Unknown test profile: ${profile}`);
-  }
-  if (profile === "windows-smoke" && !rid.startsWith("win-")) {
-    throw new Error("windows-smoke requires a Windows RID");
-  }
-  return {
-    profile: profile as Options["profile"],
-    rid,
-    configuration: String(parsed.configuration ?? "Release"),
-    root: repoRoot(),
-    advisoryE2e: Boolean(parsed["advisory-e2e"]),
-  };
+    const profile = String(parsed.profile ?? "full");
+    if (!["full", "fast", "windows-smoke"].includes(profile)) {
+        throw new Error(`Unknown test profile: ${profile}`);
+    }
+    if (profile === "windows-smoke" && !rid.startsWith("win-")) {
+        throw new Error("windows-smoke requires a Windows RID");
+    }
+    return {
+        profile: profile as Options["profile"],
+        rid,
+        configuration: String(parsed.configuration ?? "Release"),
+        root: repoRoot(),
+        advisoryE2e: Boolean(parsed["advisory-e2e"]),
+    };
 }
 
 /** Use evaluated traversal references so CI and the root build stay in sync. */
 async function projectPaths(opts: Options): Promise<string[]> {
-  const result = await runCapture([
-    "dotnet",
-    "msbuild",
-    "dirs.proj",
-    "-getItem:ProjectReference",
-  ], { cwd: opts.root });
-  if (result.code !== 0) {
-    throw new Error(
-      `Cannot evaluate dirs.proj: ${result.stderr || result.stdout}`,
+    const result = await runCapture([
+        "dotnet",
+        "msbuild",
+        "dirs.proj",
+        "-getItem:ProjectReference",
+    ], { cwd: opts.root });
+    if (result.code !== 0) {
+        throw new Error(
+            `Cannot evaluate dirs.proj: ${result.stderr || result.stdout}`,
+        );
+    }
+    const evaluated = JSON.parse(result.stdout) as {
+        Items: { ProjectReference: { FullPath: string }[] };
+    };
+    const projects = evaluated.Items.ProjectReference.map((item) =>
+        item.FullPath
     );
-  }
-  const evaluated = JSON.parse(result.stdout) as {
-    Items: { ProjectReference: { FullPath: string }[] };
-  };
-  const projects = evaluated.Items.ProjectReference.map((item) =>
-    item.FullPath
-  );
-  if (projects.length === 0) throw new Error("dirs.proj contains no projects");
-  return projects;
+    if (projects.length === 0) {
+        throw new Error("dirs.proj contains no projects");
+    }
+    return projects;
 }
 
 async function formatCheck(opts: Options): Promise<void> {
-  const workspace = join(opts.root, ".ci-format.slnx");
-  const auxiliaryProjects = await Array.fromAsync(fs.glob(
-    ["examples/**/*.csproj", "tools/**/*.csproj"],
-    { cwd: opts.root, exclude: ["**/bin/**", "**/obj/**", "**/node_modules/**"] },
-  ));
-  try {
-    await writeTextFile(
-      workspace,
-      formatSolution(opts.root, [
-        ...await projectPaths(opts),
-        ...auxiliaryProjects.map((project) => join(opts.root, project)),
-      ]),
-    );
-    await run([
-      "dotnet",
-      "restore",
-      workspace,
-      "--locked-mode",
-      "-p:Configuration=" + opts.configuration,
-      "-p:RuntimeIdentifier=" + opts.rid,
-    ], { cwd: opts.root });
-    await run([
-      "dotnet",
-      "format",
-      workspace,
-      "--verify-no-changes",
-      "--no-restore",
-    ], { cwd: opts.root });
-  } finally {
+    const workspace = join(opts.root, ".ci-format.slnx");
+    const auxiliaryProjects = await Array.fromAsync(fs.glob(
+        ["examples/**/*.csproj", "tools/**/*.csproj"],
+        {
+            cwd: opts.root,
+            exclude: ["**/bin/**", "**/obj/**", "**/node_modules/**"],
+        },
+    ));
     try {
-      await fs.rm(workspace);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        await writeTextFile(
+            workspace,
+            formatSolution(opts.root, [
+                ...await projectPaths(opts),
+                ...auxiliaryProjects.map((project) => join(opts.root, project)),
+            ]),
+        );
+        await run([
+            "dotnet",
+            "restore",
+            workspace,
+            "--locked-mode",
+            "-p:Configuration=" + opts.configuration,
+            "-p:RuntimeIdentifier=" + opts.rid,
+        ], { cwd: opts.root });
+        await run([
+            "dotnet",
+            "format",
+            workspace,
+            "--verify-no-changes",
+            "--no-restore",
+        ], { cwd: opts.root });
+    } finally {
+        try {
+            await fs.rm(workspace);
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
     }
-  }
 }
 
 async function testProject(
-  opts: Options,
-  project: string,
-  filter?: string,
+    opts: Options,
+    project: string,
+    filter?: string,
 ): Promise<void> {
-  const args = [
-    "dotnet",
-    "test",
-    `tests/${project}/${project}.csproj`,
-    "-c",
-    opts.configuration,
-    "-r",
-    opts.rid,
-    "--no-build",
-    "--no-restore",
-    "--logger",
-    `trx;LogFileName=${project}.trx`,
-    "--results-directory",
-    join(opts.root, "artifacts", "test-results", opts.rid),
-  ];
-  if (filter) args.push("--filter", filter);
-  await run(args, { cwd: opts.root });
+    const args = [
+        "dotnet",
+        "test",
+        `tests/${project}/${project}.csproj`,
+        "-c",
+        opts.configuration,
+        "-r",
+        opts.rid,
+        "--no-build",
+        "--no-restore",
+        "--logger",
+        `trx;LogFileName=${project}.trx`,
+        "--results-directory",
+        join(opts.root, "artifacts", "test-results", opts.rid),
+    ];
+    if (filter) args.push("--filter", filter);
+    await run(args, { cwd: opts.root });
 }
 
 async function build(opts: Options): Promise<void> {
-  await run([
-    "dotnet",
-    "build",
-    "-c",
-    opts.configuration,
-    "-r",
-    opts.rid,
-  ], { cwd: opts.root });
-  await verifyReleaseProvisioning(opts);
+    await run([
+        "dotnet",
+        "build",
+        "-c",
+        opts.configuration,
+        "-r",
+        opts.rid,
+    ], { cwd: opts.root });
+    await verifyReleaseProvisioning(opts);
 }
 
 async function testHost(opts: Options): Promise<void> {
-  await testProject(opts, "HardwareTest.StandaloneVisa.Tests");
-  await testProject(opts, "HardwareTest.Tests");
-  const filter = opts.profile === "fast"
-    ? AUTHORING_FAST_FILTER
-    : opts.profile === "windows-smoke"
-    ? AUTHORING_WINDOWS_FILTER
-    : undefined;
-  await testProject(opts, "HardwareTest.Authoring.Tests", filter);
+    await testProject(opts, "HardwareTest.StandaloneVisa.Tests");
+    await testProject(opts, "HardwareTest.Tests");
+    const filter = opts.profile === "fast"
+        ? AUTHORING_FAST_FILTER
+        : opts.profile === "windows-smoke"
+        ? AUTHORING_WINDOWS_FILTER
+        : undefined;
+    await testProject(opts, "HardwareTest.Authoring.Tests", filter);
 }
 
 async function testVm(opts: Options): Promise<void> {
-  await testProject(opts, "HardwareTest.ViewModels.Tests");
+    await testProject(opts, "HardwareTest.ViewModels.Tests");
 }
 
 async function testE2e(opts: Options): Promise<void> {
-  try {
-    await testProject(opts, "HardwareTest.E2E.Tests");
-  } catch (err) {
-    if (!opts.advisoryE2e) throw err;
-    console.warn(`advisory: test:e2e failed on ${opts.rid}: ${err}`);
-  }
+    try {
+        await testProject(opts, "HardwareTest.E2E.Tests");
+    } catch (err) {
+        if (!opts.advisoryE2e) throw err;
+        console.warn(`advisory: test:e2e failed on ${opts.rid}: ${err}`);
+    }
 }
 
 async function testAuthoringCompat(opts: Options): Promise<void> {
-  await run([
-    "dotnet",
-    "test",
-    "tests/HardwareTest.Authoring.Tests/HardwareTest.Authoring.Tests.csproj",
-    "-c",
-    opts.configuration,
-    "-r",
-    opts.rid,
-    "--no-build",
-    "--filter",
-    "FullyQualifiedName~TuiCompat",
-  ], { cwd: opts.root });
+    await run([
+        "dotnet",
+        "test",
+        "tests/HardwareTest.Authoring.Tests/HardwareTest.Authoring.Tests.csproj",
+        "-c",
+        opts.configuration,
+        "-r",
+        opts.rid,
+        "--no-build",
+        "--filter",
+        "FullyQualifiedName~TuiCompat",
+    ], { cwd: opts.root });
 }
 
 async function testAuthoringUi(opts: Options): Promise<void> {
-  await testProject(
-    opts,
-    "HardwareTest.Authoring.UI.Tests",
-    opts.profile === "windows-smoke" ? AUTHORING_UI_WINDOWS_FILTER : undefined,
-  );
+    await testProject(
+        opts,
+        "HardwareTest.Authoring.UI.Tests",
+        opts.profile === "windows-smoke"
+            ? AUTHORING_UI_WINDOWS_FILTER
+            : undefined,
+    );
 }
 
 async function testArch(opts: Options): Promise<void> {
-  await testProject(opts, "HardwareTest.Architecture.Tests");
+    await testProject(opts, "HardwareTest.Architecture.Tests");
 }
 
 async function collectCoreCoverage(opts: Options): Promise<void> {
-  const results = coverageDir(opts.root);
-  try {
-    await fs.rm(results, { recursive: true });
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
-  }
-  await fs.mkdir(results, { recursive: true });
-  await run([
-    "dotnet",
-    "test",
-    "tests/HardwareTest.Tests/HardwareTest.Tests.csproj",
-    "-c",
-    opts.configuration,
-    "-r",
-    opts.rid,
-    "--no-build",
-    "--filter",
-    CORE_COVERAGE_FILTER,
-    "--logger",
-    "trx;LogFileName=coverage.trx",
-    "--collect:XPlat Code Coverage",
-    "--settings",
-    "tests/coverage.runsettings",
-    "--results-directory",
-    results,
-  ], { cwd: opts.root });
+    const results = coverageDir(opts.root);
+    try {
+        await fs.rm(results, { recursive: true });
+    } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    }
+    await fs.mkdir(results, { recursive: true });
+    await run([
+        "dotnet",
+        "test",
+        "tests/HardwareTest.Tests/HardwareTest.Tests.csproj",
+        "-c",
+        opts.configuration,
+        "-r",
+        opts.rid,
+        "--no-build",
+        "--filter",
+        CORE_COVERAGE_FILTER,
+        "--logger",
+        "trx;LogFileName=coverage.trx",
+        "--collect:XPlat Code Coverage",
+        "--settings",
+        "tests/coverage.runsettings",
+        "--results-directory",
+        results,
+    ], { cwd: opts.root });
 }
 
 async function coverage(opts: Options): Promise<void> {
-  await collectCoreCoverage(opts);
-  const cobertura = await findCobertura(coverageDir(opts.root));
-  if (!cobertura) {
-    throw new Error(
-      "coverage.cobertura.xml not found under artifacts/coverage",
-    );
-  }
+    await collectCoreCoverage(opts);
+    const cobertura = await findCobertura(coverageDir(opts.root));
+    if (!cobertura) {
+        throw new Error(
+            "coverage.cobertura.xml not found under artifacts/coverage",
+        );
+    }
 
-  const xml = await readTextFile(cobertura);
-  const report = evaluateCobertura(xml);
-  console.log(report.summary);
-  for (const failure of report.failures) {
-    console.error(failure);
-  }
-  if (!report.ok) {
-    throw new Error(report.failures.join("\n"));
-  }
+    const xml = await readTextFile(cobertura);
+    const report = evaluateCobertura(xml);
+    console.log(report.summary);
+    for (const failure of report.failures) {
+        console.error(failure);
+    }
+    if (!report.ok) {
+        throw new Error(report.failures.join("\n"));
+    }
 }
 
 async function audit(opts: Options): Promise<void> {
-  // Match the build's dependency graph. SDK 10 package listing otherwise restores
-  // Debug, whose propagated diagnostics dependency differs from the Release lock.
-  await run([
-    "dotnet",
-    "restore",
-    "dirs.proj",
-    "-p:Configuration=" + opts.configuration,
-    "-p:RuntimeIdentifier=" + opts.rid,
-  ], { cwd: opts.root });
-  for (const project of await projectPaths(opts)) {
-    const result = await runCapture([
-      "dotnet",
-      "list",
-      project,
-      "package",
-      "--vulnerable",
-      "--include-transitive",
-      "--no-restore",
+    // Match the build's dependency graph. SDK 10 package listing otherwise restores
+    // Debug, whose propagated diagnostics dependency differs from the Release lock.
+    await run([
+        "dotnet",
+        "restore",
+        "dirs.proj",
+        "-p:Configuration=" + opts.configuration,
+        "-p:RuntimeIdentifier=" + opts.rid,
     ], { cwd: opts.root });
-    const combined = `${result.stdout}\n${result.stderr}`;
-    if (result.stdout.trim().length > 0) {
-      console.log(result.stdout.trimEnd());
+    for (const project of await projectPaths(opts)) {
+        const result = await runCapture([
+            "dotnet",
+            "list",
+            project,
+            "package",
+            "--vulnerable",
+            "--include-transitive",
+            "--no-restore",
+        ], { cwd: opts.root });
+        const combined = `${result.stdout}\n${result.stderr}`;
+        if (result.stdout.trim().length > 0) {
+            console.log(result.stdout.trimEnd());
+        }
+        if (result.stderr.trim().length > 0) {
+            console.error(result.stderr.trimEnd());
+        }
+        if (hasVulnerablePackages(combined)) {
+            throw new Error(formatAuditFailure(combined));
+        }
+        if (result.code !== 0) {
+            throw new Error(
+                `dotnet list package --vulnerable failed (exit ${result.code})`,
+            );
+        }
     }
-    if (result.stderr.trim().length > 0) {
-      console.error(result.stderr.trimEnd());
-    }
-    if (hasVulnerablePackages(combined)) {
-      throw new Error(formatAuditFailure(combined));
-    }
-    if (result.code !== 0) {
-      throw new Error(
-        `dotnet list package --vulnerable failed (exit ${result.code})`,
-      );
-    }
-  }
-  console.log("audit ok: no known vulnerable packages");
+    console.log("audit ok: no known vulnerable packages");
 }
 
-async function publish(opts: Options): Promise<void> {
-  await publishApplications(opts.root, opts.rid, opts.configuration, publishDir(opts.rid, opts.root));
-  await verifyPublishedRelease(opts);
+async function publish(
+    opts: Options,
+    selection?: InstrumentSelection,
+): Promise<void> {
+    const selected = selection ?? await instrumentSelection();
+    await publishApplications(
+        opts.root,
+        opts.rid,
+        opts.configuration,
+        publishDir(opts.rid, opts.root),
+        instrumentProperties(selected),
+    );
+    await verifyPublishedRelease(opts, selected);
 }
 
 /** Exercise the shipped app from a directory with no checkout ancestry. */
 async function verifyAuthoring(opts: Options): Promise<void> {
-  const smoke = await makeTempDir({ prefix: "ht-authoring-published-" });
-  try {
-    const bundle = `${smoke}/app`;
-    const workspace = `${smoke}/workspace`;
-    await copyTree(`${publishDir(opts.rid, opts.root)}/authoring`, bundle);
-    await copyTree(`${opts.root}/plans/opentap`, workspace);
-    const exe = `${bundle}/HardwareTest.Authoring${
-      opts.rid.startsWith("win-") ? ".exe" : ""
-    }`;
-    const help = await runCapture([exe, "--help"], { cwd: smoke });
-    if (help.code !== 2 || !help.stdout.includes("--bootstrap")) {
-      throw new Error(
-        `published authoring --help failed: ${help.stderr || help.stdout}`,
-      );
-    }
-    for (
-      const args of [
-        ["--validate", workspace, "--strict"],
-        [
-          "--bootstrap",
-          workspace,
-          "--offline",
-          "--opentap-home",
-          `${smoke}/home`,
-        ],
-      ]
-    ) {
-      const result = await runCapture([exe, ...args], { cwd: smoke });
-      if (result.code !== 0) {
-        throw new Error(
-          `published authoring ${args[0]} failed: ${
-            result.stderr || result.stdout
-          }`,
+    const smoke = await makeTempDir({ prefix: "ht-authoring-published-" });
+    try {
+        const bundle = `${smoke}/app`;
+        const workspace = `${smoke}/workspace`;
+        await copyTree(`${publishDir(opts.rid, opts.root)}/authoring`, bundle);
+        await copyTree(`${opts.root}/plans/opentap`, workspace);
+        const exe = `${bundle}/HardwareTest.Authoring${
+            opts.rid.startsWith("win-") ? ".exe" : ""
+        }`;
+        const help = await runCapture([exe, "--help"], { cwd: smoke });
+        if (help.code !== 2 || !help.stdout.includes("--bootstrap")) {
+            throw new Error(
+                `published authoring --help failed: ${
+                    help.stderr || help.stdout
+                }`,
+            );
+        }
+        for (
+            const args of [
+                ["--validate", workspace, "--strict"],
+                [
+                    "--bootstrap",
+                    workspace,
+                    "--offline",
+                    "--opentap-home",
+                    `${smoke}/home`,
+                ],
+            ]
+        ) {
+            const result = await runCapture([exe, ...args], { cwd: smoke });
+            if (result.code !== 0) {
+                throw new Error(
+                    `published authoring ${args[0]} failed: ${
+                        result.stderr || result.stdout
+                    }`,
+                );
+            }
+        }
+        for (
+            const name of [
+                "OpenTAP",
+                "HardwareTest Basic",
+                "HardwareTest Mixins",
+            ]
+        ) {
+            await fs.stat(`${smoke}/home/Packages/${name}/package.xml`);
+        }
+        for (
+            const file of [
+                "tap.dll",
+                "tap.runtimeconfig.json",
+                "OpenTap.dll",
+                "OpenTap.Package.dll",
+            ]
+        ) {
+            await fs.stat(`${smoke}/home/${file}`);
+        }
+        console.log(
+            "verify authoring ok: isolated published startup, strict validate, offline bootstrap",
         );
-      }
+    } finally {
+        await fs.rm(smoke, { recursive: true });
     }
-    for (
-      const name of ["OpenTAP", "HardwareTest Basic", "HardwareTest Mixins"]
-    ) {
-      await fs.stat(`${smoke}/home/Packages/${name}/package.xml`);
-    }
-    for (
-      const file of [
-        "tap.dll",
-        "tap.runtimeconfig.json",
-        "OpenTap.dll",
-        "OpenTap.Package.dll",
-      ]
-    ) {
-      await fs.stat(`${smoke}/home/${file}`);
-    }
-    console.log(
-      "verify authoring ok: isolated published startup, strict validate, offline bootstrap",
-    );
-  } finally {
-    await fs.rm(smoke, { recursive: true });
-  }
 }
 
 async function copyTree(source: string, destination: string): Promise<void> {
-  await fs.mkdir(destination, { recursive: true });
-  for (const entry of await fs.readdir(source, { withFileTypes: true })) {
-    if (entry.isDirectory()) {
-      await copyTree(`${source}/${entry.name}`, `${destination}/${entry.name}`);
-    } else if (entry.isFile()) {
-      await fs.copyFile(
-        `${source}/${entry.name}`,
-        `${destination}/${entry.name}`,
-      );
-      if (process.platform !== "win32") {
-        const info = await fs.stat(`${source}/${entry.name}`);
-        if (info.mode !== null) {
-          await fs.chmod(`${destination}/${entry.name}`, info.mode);
+    await fs.mkdir(destination, { recursive: true });
+    for (const entry of await fs.readdir(source, { withFileTypes: true })) {
+        if (entry.isDirectory()) {
+            await copyTree(
+                `${source}/${entry.name}`,
+                `${destination}/${entry.name}`,
+            );
+        } else if (entry.isFile()) {
+            await fs.copyFile(
+                `${source}/${entry.name}`,
+                `${destination}/${entry.name}`,
+            );
+            if (process.platform !== "win32") {
+                const info = await fs.stat(`${source}/${entry.name}`);
+                if (info.mode !== null) {
+                    await fs.chmod(`${destination}/${entry.name}`, info.mode);
+                }
+            }
         }
-      }
     }
-  }
 }
 
 async function verify(opts: Options): Promise<void> {
-  const expectedRid = opts.rid;
-  if (!isNativeRid(expectedRid)) {
-    const hostRid = defaultRidSafe();
-    throw new Error(
-      `verify requires a native RID (expected host ${hostRid}, got --rid ${expectedRid})`,
-    );
-  }
-
-  const exe = publishedExe(expectedRid, opts.root);
-  try {
-    for (const output of consumerOutputs(opts)) {
-      await fs.stat(
-        `${output.path}/PublishedArtifacts/${instrumentArchiveName}`,
-      );
-    }
-    await fs.stat(exe);
-    await fs.stat(
-      `${publishDir(expectedRid, opts.root)}/authoring/HardwareTest.Authoring${
-        expectedRid.startsWith("win-") ? ".exe" : ""
-      }`,
-    );
-  } catch {
-    console.log("publish output missing; running publish first");
-    await publish(opts);
-  }
-
-  const version = await runCapture([exe, "--version"], { cwd: opts.root });
-  if (version.code !== 0 || version.stdout.trim().length === 0) {
-    throw new Error(`--version failed: ${version.stderr || version.stdout}`);
-  }
-  console.log(`version: ${version.stdout.trim()}`);
-
-  const dataDir = await makeTempDir({ prefix: "ht-verify-" });
-  try {
-    const config = await runCapture(
-      [exe, "--print-config", "--data-directory", dataDir],
-      {
-        cwd: opts.root,
-        env: {
-          ...process.env,
-          HARDWARETEST_LOG_MINIMUM_LEVEL: "Warning",
-        },
-      },
-    );
-    if (config.code !== 0) {
-      throw new Error(
-        `--print-config failed: ${config.stderr || config.stdout}`,
-      );
+    const selected = await instrumentSelection();
+    const expectedRid = opts.rid;
+    if (!isNativeRid(expectedRid)) {
+        const hostRid = defaultRidSafe();
+        throw new Error(
+            `verify requires a native RID (expected host ${hostRid}, got --rid ${expectedRid})`,
+        );
     }
 
-    const lines = config.stdout.split(/\r?\n/);
-    const dataRow = lines.find((l) => l.startsWith("DataDirectory\t"));
-    if (!dataRow) {
-      throw new Error("--print-config missing DataDirectory row");
-    }
-
-    const cols = dataRow.split("\t");
-    const effective = cols[1] ?? "";
-    const source = cols[2] ?? "";
-    if (!effective.includes(dataDir) && effective !== dataDir) {
-      throw new Error(
-        `DataDirectory effective value did not use verify path (got ${effective})`,
-      );
-    }
-    if (source !== "CommandLine" && source !== "Environment") {
-      throw new Error(
-        `expected DataDirectory source CommandLine|Environment, got ${source}`,
-      );
-    }
-
-    console.log(`print-config: DataDirectory source=${source}`);
-    console.log(`verify ok: rid=${expectedRid} config-source=${source}`);
-  } finally {
+    const exe = publishedExe(expectedRid, opts.root);
     try {
-      await fs.rm(dataDir, { recursive: true });
-    } catch {
-      // best-effort cleanup
+        for (const output of consumerOutputs(opts)) {
+            await fs.stat(
+                `${output.path}/PublishedArtifacts/${selected.name}`,
+            );
+        }
+        await fs.stat(exe);
+        await fs.stat(
+            `${
+                publishDir(expectedRid, opts.root)
+            }/authoring/HardwareTest.Authoring${
+                expectedRid.startsWith("win-") ? ".exe" : ""
+            }`,
+        );
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        console.log("publish output missing; running publish first");
+        await publish(opts, selected);
     }
-  }
-  await verifyAuthoring(opts);
-  await verifyPublishedRelease(opts);
-  await verifyStandaloneVisaArtifacts(opts);
+    await verifyPublishedRelease(opts, selected);
+
+    const version = await runCapture([exe, "--version"], { cwd: opts.root });
+    if (version.code !== 0 || version.stdout.trim().length === 0) {
+        throw new Error(
+            `--version failed: ${version.stderr || version.stdout}`,
+        );
+    }
+    console.log(`version: ${version.stdout.trim()}`);
+
+    const dataDir = await makeTempDir({ prefix: "ht-verify-" });
+    try {
+        const config = await runCapture(
+            [exe, "--print-config", "--data-directory", dataDir],
+            {
+                cwd: opts.root,
+                env: {
+                    ...process.env,
+                    HARDWARETEST_LOG_MINIMUM_LEVEL: "Warning",
+                },
+            },
+        );
+        if (config.code !== 0) {
+            throw new Error(
+                `--print-config failed: ${config.stderr || config.stdout}`,
+            );
+        }
+
+        const lines = config.stdout.split(/\r?\n/);
+        const dataRow = lines.find((l) => l.startsWith("DataDirectory\t"));
+        if (!dataRow) {
+            throw new Error("--print-config missing DataDirectory row");
+        }
+
+        const cols = dataRow.split("\t");
+        const effective = cols[1] ?? "";
+        const source = cols[2] ?? "";
+        if (!effective.includes(dataDir) && effective !== dataDir) {
+            throw new Error(
+                `DataDirectory effective value did not use verify path (got ${effective})`,
+            );
+        }
+        if (source !== "CommandLine" && source !== "Environment") {
+            throw new Error(
+                `expected DataDirectory source CommandLine|Environment, got ${source}`,
+            );
+        }
+
+        console.log(`print-config: DataDirectory source=${source}`);
+        console.log(`verify ok: rid=${expectedRid} config-source=${source}`);
+    } finally {
+        try {
+            await fs.rm(dataDir, { recursive: true });
+        } catch {
+            // best-effort cleanup
+        }
+    }
+    await verifyAuthoring(opts);
+    await verifyPublishedRelease(opts, selected);
+    await verifyStandaloneVisaArtifacts(opts, selected);
 }
 
 async function all(opts: Options): Promise<void> {
-  opts = { ...opts, profile: "full" };
-  await build(opts);
-  await formatCheck(opts);
-  await audit(opts);
-  await testArch(opts);
-  await testHost(opts);
-  await testAuthoringCompat(opts);
-  await testAuthoringUi(opts);
-  await testVm(opts);
+    opts = { ...opts, profile: "full" };
+    await build(opts);
+    await formatCheck(opts);
+    await audit(opts);
+    await testArch(opts);
+    await testHost(opts);
+    await testAuthoringCompat(opts);
+    await testAuthoringUi(opts);
+    await testVm(opts);
 
-  // Linux Avalonia headless E2E starts advisory; Windows keeps it required.
-  await testE2e({
-    ...opts,
-    advisoryE2e: e2eIsAdvisory(opts),
-  });
+    // Linux Avalonia headless E2E starts advisory; Windows keeps it required.
+    await testE2e({
+        ...opts,
+        advisoryE2e: e2eIsAdvisory(opts),
+    });
 
-  await coverage(opts);
-  await publish(opts);
-  await verify(opts);
+    await coverage(opts);
+    await publish(opts);
+    await verify(opts);
 }
 
 function listTasks(): void {
-  console.log(TASKS.join("\n"));
+    console.log(TASKS.join("\n"));
 }
 
 export async function main(argv = process.argv.slice(2)): Promise<void> {
-  const [task, ...rest] = argv;
-  if (!task || task === "help" || task === "--help" || task === "-h") {
-    console.log(usage());
-    process.exit(task ? 0 : 2);
-  }
+    const [task, ...rest] = argv;
+    if (!task || task === "help" || task === "--help" || task === "-h") {
+        console.log(usage());
+        process.exit(task ? 0 : 2);
+    }
 
-  if (!(TASKS as readonly string[]).includes(task)) {
-    console.error(`Unknown task: ${task}\n`);
-    console.error(usage());
-    process.exit(2);
-  }
+    if (!(TASKS as readonly string[]).includes(task)) {
+        console.error(`Unknown task: ${task}\n`);
+        console.error(usage());
+        process.exit(2);
+    }
 
-  if (task === "list") {
-    listTasks();
-    return;
-  }
+    if (task === "list") {
+        listTasks();
+        return;
+    }
 
-  const opts = parseOptions(rest);
-  console.log(
-    `task=${task} rid=${opts.rid} configuration=${opts.configuration} profile=${opts.profile}`,
-  );
+    const opts = parseOptions(rest);
+    console.log(
+        `task=${task} rid=${opts.rid} configuration=${opts.configuration} profile=${opts.profile}`,
+    );
 
-  switch (task as TaskName) {
-    case "build":
-      await build(opts);
-      break;
-    case "format":
-      await formatCheck(opts);
-      break;
-    case "audit":
-      await audit(opts);
-      break;
-    case "test:host":
-      await testHost(opts);
-      break;
-    case "test:vm":
-      await testVm(opts);
-      break;
-    case "test:e2e":
-      await testE2e(opts);
-      break;
-    case "test:arch":
-      await testArch(opts);
-      break;
-    case "test:authoring-compat":
-      await testAuthoringCompat(opts);
-      break;
-    case "test:authoring-ui":
-      await testAuthoringUi(opts);
-      break;
-    case "coverage":
-      await coverage(opts);
-      break;
-    case "publish":
-      await publish(opts);
-      break;
-    case "verify":
-      await verify(opts);
-      break;
-    case "all":
-      await all(opts);
-      break;
-  }
+    switch (task as TaskName) {
+        case "build":
+            await build(opts);
+            break;
+        case "format":
+            await formatCheck(opts);
+            break;
+        case "audit":
+            await audit(opts);
+            break;
+        case "test:host":
+            await testHost(opts);
+            break;
+        case "test:vm":
+            await testVm(opts);
+            break;
+        case "test:e2e":
+            await testE2e(opts);
+            break;
+        case "test:arch":
+            await testArch(opts);
+            break;
+        case "test:authoring-compat":
+            await testAuthoringCompat(opts);
+            break;
+        case "test:authoring-ui":
+            await testAuthoringUi(opts);
+            break;
+        case "coverage":
+            await coverage(opts);
+            break;
+        case "publish":
+            await publish(opts);
+            break;
+        case "verify":
+            await verify(opts);
+            break;
+        case "all":
+            await all(opts);
+            break;
+    }
 }
 
 if (import.meta.main) {
-  try {
-    await main();
-  } catch (err) {
-    console.error(err instanceof Error ? err.message : err);
-    process.exit(1);
-  }
+    try {
+        await main();
+    } catch (err) {
+        console.error(err instanceof Error ? err.message : err);
+        process.exit(1);
+    }
 }

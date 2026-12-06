@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType><IsPackable>false</IsPackable><IsAotCompatible>false</IsAotCompatible>
+    <CreateOpenTapPackage>false</CreateOpenTapPackage><InstallCreatedOpenTapPackage>false</InstallCreatedOpenTapPackage>
+    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
+  </PropertyGroup>
+  <ItemGroup><ProjectReference Include="../../src/HardwareTest.OpenTap.Host/HardwareTest.OpenTap.Host.csproj" />
+    <PackageReference Include="OpenTAP" /><PackageReference Include="IviFoundation.Visa" /></ItemGroup>
+  <Import Project="../../src/HardwareTest.OpenTap.Host/OpenTapSdkRuntime.targets" />
+</Project>

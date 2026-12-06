@@ -7,6 +7,7 @@ namespace HardwareTest.OpenTap.Host;
 /// Adapts complete SCPI message bodies onto the process-owned broker; no vendor resource manager.
 internal sealed class BrokerDeviceConnector(IVisaBroker broker, TimeSpan timeout) : IScpiConnector
 {
+    private readonly IVisaBroker _broker = HostBusOwnership.Guard(broker);
     private static readonly global::OpenTap.SessionLocal<CancellationToken> Cancellation = new(CancellationToken.None, autoDispose: false);
     private static readonly global::OpenTap.SessionLocal<Action<string>?> DeviceFailure = new(null, autoDispose: false);
     internal static Action<string>? OnDeviceFailure { get => DeviceFailure.Value; set => DeviceFailure.Value = value; }
@@ -21,19 +22,24 @@ internal sealed class BrokerDeviceConnector(IVisaBroker broker, TimeSpan timeout
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(RunCancellation);
         cancellation.CancelAfter(TimeoutMilliseconds);
         IVisaSession session;
-        try { session = broker.OpenAsync(context.Candidate.Endpoint.Address, cancellation.Token).GetAwaiter().GetResult(); }
+        try { session = _broker.OpenAsync(context.Candidate.Endpoint.Address, cancellation.Token).GetAwaiter().GetResult(); }
         catch (Exception error) { ReportFailure(context.Candidate.Endpoint.Address, "open", error, RunCancellation, TimeoutMilliseconds); throw; }
         try
         {
             session.ConfigureTimeoutAsync(TimeoutMilliseconds, cancellation.Token).GetAwaiter().GetResult();
             cancellation.Token.ThrowIfCancellationRequested();
-            return new Message(session, TimeoutMilliseconds, RunCancellation);
+            return new Message(session, context.Candidate.Endpoint.Address, TimeoutMilliseconds, RunCancellation);
         }
         catch (Exception error)
         {
-            ReportFailure(session.ResourceName, "configure timeout", error, RunCancellation, TimeoutMilliseconds);
+            ReportFailure(context.Candidate.Endpoint.Address, "configure timeout", error, RunCancellation, TimeoutMilliseconds);
             try { session.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
-            catch (Exception) { }
+            catch (Exception releaseFailure)
+            {
+                var failure = new ResourceSetupException(error, releaseFailure);
+                ReportFailure(context.Candidate.Endpoint.Address, "release after failed setup", failure, CancellationToken.None, TimeoutMilliseconds);
+                throw failure;
+            }
             throw;
         }
     }
@@ -42,12 +48,15 @@ internal sealed class BrokerDeviceConnector(IVisaBroker broker, TimeSpan timeout
     {
         if (error is OperationCanceledException && runCancellation.IsCancellationRequested) return;
         var reason = error is OperationCanceledException ? $"timed out after {timeoutMilliseconds} ms" : error.Message;
-        OnDeviceFailure?.Invoke($"{resource} ({operation}): {reason}");
+        try { OnDeviceFailure?.Invoke($"{resource} ({operation}): {reason}"); }
+        catch { /* A diagnostic sink must not replace the actual provider failure. */ }
     }
 
-    private sealed class Message(IVisaSession session, int timeoutMilliseconds, CancellationToken runCancellation) : IMessageIo
+    private sealed class Message(IVisaSession session, string resourceName, int timeoutMilliseconds, CancellationToken runCancellation) : IMessageIo
     {
         private int _disposed;
+        private readonly object _closeSync = new();
+        private Task? _close;
         public MessageCapabilities Capabilities => new(BoundedQueries: session is IBoundedVisaQuery { SupportsBoundedQuery: true });
 
         public string QueryBounded(string message, int maxBytes)
@@ -63,7 +72,7 @@ internal sealed class BrokerDeviceConnector(IVisaBroker broker, TimeSpan timeout
             using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(runCancellation);
             cancellation.CancelAfter(timeoutMilliseconds);
             try { return bounded.QueryBoundedAsync(message, maxBytes, cancellation.Token).GetAwaiter().GetResult(); }
-            catch (Exception error) { ReportFailure(session.ResourceName, "bounded query", error, runCancellation, timeoutMilliseconds); throw; }
+            catch (Exception error) { ReportFailure(resourceName, "bounded query", error, runCancellation, timeoutMilliseconds); throw; }
         }
 
         public ITransactionLease? BeginTransaction(bool recovery = false)
@@ -80,7 +89,7 @@ internal sealed class BrokerDeviceConnector(IVisaBroker broker, TimeSpan timeout
             using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(runCancellation);
             cancellation.CancelAfter(timeoutMilliseconds);
             try { session.WriteAsync(message, cancellation.Token).GetAwaiter().GetResult(); }
-            catch (Exception error) { ReportFailure(session.ResourceName, "write", error, runCancellation, timeoutMilliseconds); throw; }
+            catch (Exception error) { ReportFailure(resourceName, "write", error, runCancellation, timeoutMilliseconds); throw; }
         }
         public string Query(string message)
         {
@@ -88,13 +97,28 @@ internal sealed class BrokerDeviceConnector(IVisaBroker broker, TimeSpan timeout
             using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(runCancellation);
             cancellation.CancelAfter(timeoutMilliseconds);
             try { return session.QueryAsync(message, cancellation.Token).GetAwaiter().GetResult(); }
-            catch (Exception error) { ReportFailure(session.ResourceName, "query", error, runCancellation, timeoutMilliseconds); throw; }
+            catch (Exception error) { ReportFailure(resourceName, "query", error, runCancellation, timeoutMilliseconds); throw; }
         }
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-            try { session.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
-            catch (Exception error) { ReportFailure(session.ResourceName, "close", error, CancellationToken.None, timeoutMilliseconds); throw; }
+            TaskCompletionSource? start = null; Task terminal;
+            lock (_closeSync)
+            {
+                if (_close is null) { start = new(TaskCreationOptions.RunContinuationsAsynchronously); _close = start.Task; Volatile.Write(ref _disposed, 1); }
+                else if (!_close.IsCompleted) throw new InvalidOperationException("Broker resource close is still active; no second close or blocking callback join was admitted.");
+                terminal = _close;
+            }
+            if (start is not null)
+            {
+                try { session.DisposeAsync().AsTask().GetAwaiter().GetResult(); start.TrySetResult(); }
+                catch (Exception error)
+                {
+                    start.TrySetException(error);
+                    try { ReportFailure(resourceName, "close", error, CancellationToken.None, timeoutMilliseconds); }
+                    catch { /* Preserve the actual close failure even when a host diagnostic sink fails. */ }
+                }
+            }
+            terminal.GetAwaiter().GetResult();
         }
     }
 

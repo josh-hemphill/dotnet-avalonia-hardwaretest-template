@@ -30,6 +30,7 @@ public sealed class OpenTapInstrumentSlot
     public required string RoleHint { get; init; }
     public string ResourceName { get; set; } = string.Empty;
     public string ConfigurationIssue { get; init; } = string.Empty;
+    public string ConfigurationWarning { get; init; } = string.Empty;
     public bool? SupportsIdentityQuery { get; init; }
 }
 
@@ -90,6 +91,9 @@ public sealed record MeasurementSampleEvent(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool TimestampIsHostReceipt { get; init; }
     public string? InstrumentValueText { get; init; }
+    public WorkflowObservationProvenance? WorkflowObservation { get; init; }
+    public string? AuthoredLogicalSlot { get; init; }
+    public string? ActualOwnerSlot { get; init; }
 
     /// Builds a live event from a normalized stored sample.
     public static MeasurementSampleEvent FromStored(StoredSample sample, int index = 0) => new(
@@ -121,6 +125,9 @@ public sealed record MeasurementSampleEvent(
         CaptureMaximum = sample.CaptureMaximum,
         TimestampIsHostReceipt = sample.TimestampIsHostReceipt,
         InstrumentValueText = sample.FormatInstrumentValue(),
+        WorkflowObservation = sample.WorkflowObservation,
+        AuthoredLogicalSlot = sample.AuthoredLogicalSlot,
+        ActualOwnerSlot = sample.ActualOwnerSlot,
     };
 
     /// Metric grouping key for tiles/charts.

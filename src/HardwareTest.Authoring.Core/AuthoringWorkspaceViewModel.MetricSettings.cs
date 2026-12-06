@@ -22,12 +22,12 @@ public sealed partial class AuthoringWorkspaceViewModel
     public bool ShowThreshold
         => HasMetricPresentation && SelectedMetric is { } metric
            && (AuthoringCriteria.Requirements(metric)?.RequiresThreshold == true
-               || (AuthoringCriteria.UsesUnitAwareSpectrum(metric) && !string.IsNullOrWhiteSpace(Threshold)));
+               || ((AuthoringCriteria.UsesUnitAwareSpectrum(metric) || AuthoringCriteria.CollectsScalarSeries(metric)) && !string.IsNullOrWhiteSpace(Threshold)));
 
     public bool ShowBandLimits
         => HasMetricPresentation && SelectedMetric is { } metric
            && (AuthoringCriteria.Requirements(metric)?.RequiresBand == true
-               || (AuthoringCriteria.UsesUnitAwareSpectrum(metric)
+               || ((AuthoringCriteria.UsesUnitAwareSpectrum(metric) || AuthoringCriteria.CollectsScalarSeries(metric))
                    && (!string.IsNullOrWhiteSpace(LimitLow) || !string.IsNullOrWhiteSpace(LimitHigh))));
 
     public bool HasPassDecision => ShowBandLimits || ShowThreshold;

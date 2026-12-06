@@ -7,10 +7,11 @@
     <UseAppHost>false</UseAppHost>
     <SelfContained>false</SelfContained>
     <CreateOpenTapPackage>false</CreateOpenTapPackage>
-    <StandaloneVisaArchive>$(MSBuildProjectDirectory)/obj/$(Configuration)/$(TargetFramework)/$(RuntimeIdentifier)/HardwareTest.Standalone.VISA.0.2.1.TapPackage</StandaloneVisaArchive>
+    <StandaloneVisaArchive>$(MSBuildProjectDirectory)/obj/$(Configuration)/$(TargetFramework)/$(RuntimeIdentifier)/HardwareTest.Standalone.VISA.0.2.2.TapPackage</StandaloneVisaArchive>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="InstrumentComponents.OpenTap.Visa" PrivateAssets="all" />
+    <PackageReference Include="InstrumentComponents.OpenTap.Visa" PrivateAssets="all"  Condition="'$(InstrumentComponentsSourceRoot)' == ''" />
+    <ProjectReference Include="$(InstrumentComponentsSourceRoot)/dotnet/src/InstrumentComponents.OpenTap.Visa/InstrumentComponents.OpenTap.Visa.csproj" Condition="'$(InstrumentComponentsSourceRoot)' != ''" />
     <ProjectReference Include="../HardwareTest.OpenTap.Plugins.Instruments/HardwareTest.OpenTap.Plugins.Instruments.csproj" />
     <PackageReference Include="OpenTAP" PrivateAssets="all" />
   </ItemGroup>

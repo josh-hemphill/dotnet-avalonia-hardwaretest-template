@@ -3,7 +3,8 @@
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <AvaloniaVersion>12.1.2</AvaloniaVersion>
     <MicrosoftExtensionsVersion>10.0.12</MicrosoftExtensionsVersion>
-    <InstrumentComponentsVersion>[0.4.0-alpha.2]</InstrumentComponentsVersion>
+    <InstrumentComponentsVersion>[0.4.0-alpha.3]</InstrumentComponentsVersion>
+    <InstrumentComponentsHelpersVersion>[0.1.0-alpha.1]</InstrumentComponentsHelpersVersion>
     <OpenTapVersion>9.35.0</OpenTapVersion>
     <ReactiveUIBindingVersion>7.3.0</ReactiveUIBindingVersion>
     <ScottPlotVersion>5.1.59</ScottPlotVersion>
@@ -20,6 +21,9 @@
     <PackageVersion Include="coverlet.collector" Version="10.0.1" />
     <PackageVersion Include="FluentAvaloniaUI" Version="3.1.0" />
     <PackageVersion Include="InstrumentComponents.Abstractions" Version="$(InstrumentComponentsVersion)" />
+    <PackageVersion Include="InstrumentComponents.Workflows" Version="$(InstrumentComponentsHelpersVersion)" />
+    <PackageVersion Include="InstrumentComponents.IO" Version="$(InstrumentComponentsHelpersVersion)" />
+    <PackageVersion Include="InstrumentComponents.Analysis" Version="$(InstrumentComponentsHelpersVersion)" />
     <PackageVersion Include="InstrumentComponents.Runtime" Version="$(InstrumentComponentsVersion)" />
     <PackageVersion Include="InstrumentComponents.Scpi" Version="$(InstrumentComponentsVersion)" />
     <PackageVersion Include="InstrumentComponents.Drivers.Keysight" Version="$(InstrumentComponentsVersion)" />

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -15,8 +16,11 @@ internal sealed class OpenTapFileResultExporter(string outputDirectory, ILogger?
     private readonly string _outputDirectory = outputDirectory;
     private readonly ILogger _logger = logger ?? Serilog.Log.ForContext<OpenTapFileResultExporter>();
     private readonly object _sync = new();
-    private readonly Dictionary<string, StreamWriter> _writers = new(StringComparer.OrdinalIgnoreCase);
-    private readonly HashSet<string> _headersWritten = new(StringComparer.OrdinalIgnoreCase);
+    private sealed record CsvWriter(StreamWriter Stream, string[] Columns);
+    private readonly Dictionary<string, CsvWriter> _writers = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _firstShape = new(StringComparer.Ordinal);
+    private readonly HashSet<Guid> _slotExports = [];
+    private readonly HashSet<string> _paths = new(StringComparer.OrdinalIgnoreCase);
 
     internal void Start()
     {
@@ -50,6 +54,22 @@ internal sealed class OpenTapFileResultExporter(string outputDirectory, ILogger?
         }
     }
 
+    internal void WriteLogicalSlot(Guid stepRunId, Guid producerStepId, string logicalSlot, string actualOwner)
+    {
+        try
+        {
+            lock (_sync)
+            {
+                if (_slotExports.Contains(stepRunId)) return;
+                var writer = GetOrCreateWriter("HardwareTest.AuthoredSlots", ["ProducerStepId", "AuthoredLogicalSlot", "ActualOwnerSlot"], identity: "authored-slot-index");
+                if (writer is null) return;
+                writer.Stream.WriteLine(string.Join(",", new[] { stepRunId.ToString("D"), producerStepId.ToString("D"), logicalSlot, actualOwner }.Select(Escape)));
+                _slotExports.Add(stepRunId);
+            }
+        }
+        catch (Exception error) { _logger.Warning(error, "OpenTAP logical slot export failed."); }
+    }
+
     internal void Close() => FlushAndClose();
 
     internal void WriteInstrumentPublication(Guid stepRunId, ResultTable result, DateTimeOffset receivedAt, InstrumentResultProvenance metadata)
@@ -58,8 +78,8 @@ internal sealed class OpenTapFileResultExporter(string outputDirectory, ILogger?
         {
             lock (_sync)
             {
-                var writer = GetOrCreateWriter("InstrumentComponents.Publications", ["Table", "PublicationId", "HostReceivedUtc", "ParametersJson"]);
-                writer?.WriteLine(string.Join(",", new[] { stepRunId.ToString("D"), metadata.Table, metadata.PublicationId,
+                var writer = GetOrCreateWriter("InstrumentComponents.Publications", ["Table", "PublicationId", "HostReceivedUtc", "ParametersJson"], identity: "publication-index");
+                writer?.Stream.WriteLine(string.Join(",", new[] { stepRunId.ToString("D"), metadata.Table, metadata.PublicationId,
                     receivedAt.ToString("O", CultureInfo.InvariantCulture),
                     JsonSerializer.Serialize(metadata.Parameters, InstrumentExportJson.Default.DictionaryStringString) }.Select(Escape)));
                 WriteTable(stepRunId, result, metadata.PublicationId);
@@ -73,13 +93,20 @@ internal sealed class OpenTapFileResultExporter(string outputDirectory, ILogger?
 
     private void WriteTable(Guid stepRunId, ResultTable result, string? publication = null)
     {
-        var columns = result.Columns ?? [];
-        var writer = GetOrCreateWriter(result.Name, columns.Select(column => column.Name), publication is not null);
-        if (writer is null)
+        var columns = publication is not null ? InstrumentResultTables.OrderedColumns(result) : result.Columns ?? [];
+        var workflow = WorkflowObservationTables.HasWorkflowFields(result);
+        var exportName = workflow ? "Sample.Workflow.v1"
+            : string.Equals(result.Name, "Sample.Workflow.v1", StringComparison.OrdinalIgnoreCase) ? "Custom.Sample.Workflow.v1" : result.Name;
+        var identity = workflow ? "workflow-v1" : (publication is not null ? "typed:" : "legacy:") + result.Name;
+        var csv = GetOrCreateWriter(exportName, columns.Select(column => column.Name), publication is not null, identity);
+        if (csv is null)
         {
             return;
         }
 
+        // Same column set in another order must still follow the original header.
+        columns = csv.Columns.Select(name => columns.Single(column => column.Name == name)).ToArray();
+        var writer = csv.Stream;
         var rowCount = result.Rows > 0
             ? result.Rows
             : columns.Length == 0
@@ -119,36 +146,37 @@ internal sealed class OpenTapFileResultExporter(string outputDirectory, ILogger?
         }
     }
 
-    private StreamWriter? GetOrCreateWriter(string tableName, IEnumerable<string> columns, bool typed = false)
+    private CsvWriter? GetOrCreateWriter(string tableName, IEnumerable<string> columns, bool typed = false, string? identity = null)
     {
-        if (_writers.TryGetValue(tableName, out var existing))
-        {
-            return existing;
-        }
-
         try
         {
+            var names = columns.ToArray();
+            if (names.Distinct(StringComparer.Ordinal).Count() != names.Length) throw new InvalidDataException("CSV column names must be unique.");
+            var signature = SHA256.HashData(Encoding.UTF8.GetBytes((typed ? "typed:" : "legacy:") + JsonSerializer.Serialize(names.Order(StringComparer.Ordinal).ToArray(), InstrumentExportJson.Default.StringArray)));
+            var shape = Convert.ToHexString(signature).ToLowerInvariant();
+            identity ??= (typed ? "typed:" : "legacy:") + tableName;
+            var key = identity + ":" + shape;
+            if (_writers.TryGetValue(key, out var existing)) return existing;
             _ = Directory.CreateDirectory(_outputDirectory);
-            var path = Path.Combine(_outputDirectory, SanitizeFileName(tableName) + ".csv");
-            var writer = new StreamWriter(File.Open(path, FileMode.Append, FileAccess.Write, FileShare.Read), Encoding.UTF8)
+            if (!_firstShape.TryGetValue(identity, out var first)) { first = shape; _firstShape.Add(identity, shape); }
+            var fileName = SanitizeFileName(tableName) + (first == shape ? "" : "." + shape) + ".csv";
+            if (!_paths.Add(fileName))
             {
-                AutoFlush = true,
-            };
-            _writers[tableName] = writer;
-
-            if (_headersWritten.Add(tableName))
-            {
-                writer.Write(typed ? "StepRunId,PublicationId" : "StepRunId");
-                foreach (var column in columns)
-                {
-                    writer.Write(',');
-                    writer.Write(Escape(column ?? string.Empty));
-                }
-
-                writer.WriteLine();
+                // A user table can choose any literal display name, including a
+                // reserved alias. Keep source identity separate from that name.
+                // Ordinary sanitized names cannot select a child directory.
+                var disambiguator = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key))).ToLowerInvariant();
+                fileName = Path.Combine("DistinctTables", SanitizeFileName(tableName) + "." + disambiguator + ".csv");
+                if (!_paths.Add(fileName)) throw new InvalidDataException("Distinct CSV source identities have the same bounded export path.");
+                Directory.CreateDirectory(Path.Combine(_outputDirectory, "DistinctTables"));
             }
-
-            return writer;
+            var path = Path.Combine(_outputDirectory, fileName);
+            var writer = new StreamWriter(File.Open(path, FileMode.Append, FileAccess.Write, FileShare.Read), Encoding.UTF8) { AutoFlush = true };
+            var csv = new CsvWriter(writer, names); _writers.Add(key, csv);
+            writer.Write(typed ? "StepRunId,PublicationId" : "StepRunId");
+            foreach (var column in names) { writer.Write(','); writer.Write(Escape(column)); }
+            writer.WriteLine();
+            return csv;
         }
         catch (Exception ex)
         {
@@ -165,8 +193,8 @@ internal sealed class OpenTapFileResultExporter(string outputDirectory, ILogger?
             {
                 try
                 {
-                    writer.Flush();
-                    writer.Dispose();
+                    writer.Stream.Flush();
+                    writer.Stream.Dispose();
                 }
                 catch (Exception ex)
                 {
@@ -214,4 +242,5 @@ internal sealed class OpenTapFileResultExporter(string outputDirectory, ILogger?
 }
 
 [JsonSerializable(typeof(Dictionary<string, string>))]
+[JsonSerializable(typeof(string[]))]
 internal partial class InstrumentExportJson : JsonSerializerContext;

@@ -45,6 +45,14 @@ public sealed partial class PlanCompiler
         "TsSeconds",
         "Method",
     ];
+    private static readonly string[] WorkflowSettingPropertyNames =
+    [
+        "TimeoutMilliseconds", "CleanupTimeoutMilliseconds", "Operation", "Count", "DelayAfterCompletionMilliseconds",
+        "ExclusiveControlConfirmed", "ZeroTriggerDelayAuthorized", "CaptureChannels", "HostDeclaredAvailableChannels",
+        "HostDeclaredRepresentation", "RequiredRepresentation", "MaximumTotalVoltageValues", "CarrierHz", "InputOhms",
+        "AmplitudeUnit", "ReferenceLevel", "SweepSeconds", "SweepTimeToleranceSeconds", "HostDeclaredDbmCalibrationImpedanceOhms",
+        "UngatedNormalModeConfirmed", "ReadinessPollIntervalMilliseconds", "MaximumReadinessQueries",
+    ];
 
     private static ProgramDraft Decompile(
         string planId,
@@ -156,7 +164,7 @@ public sealed partial class PlanCompiler
             return;
         }
 
-        if (OpenTapStepKinds.IsIdentity(step) || step is OpenTap.Plugins.Instruments.DeviceOperationStep { Operation: "QueryIdentity", Parent: TestGroupStep { Name: SetupGroupName } })
+        if (OpenTapStepKinds.IsIdentity(step) || step is OpenTap.Plugins.Instruments.IRegisteredDeviceOperationStep { Operation: "QueryIdentity" } && step.Parent is TestGroupStep { Name: SetupGroupName })
         {
             setup.Add(new IdentitySetup(ImportedInstrumentSlot(step, xmlById)) { NodeId = step.Id });
             return;
@@ -180,7 +188,7 @@ public sealed partial class PlanCompiler
             return;
         }
 
-        if (OpenTapStepKinds.IsKnownSafeShutdown(step) || step is OpenTap.Plugins.Instruments.DeviceOperationStep { Operation: "Shutdown", Parent: TestGroupStep { Name: CleanupGroupName } })
+        if (OpenTapStepKinds.IsKnownSafeShutdown(step) || step is OpenTap.Plugins.Instruments.IRegisteredDeviceOperationStep { Operation: "Shutdown" } && step.Parent is TestGroupStep { Name: CleanupGroupName })
         {
             var slots = cleanup.InstrumentSlots.ToList();
             var slot = ImportedInstrumentSlot(step, xmlById);
@@ -295,7 +303,12 @@ public sealed partial class PlanCompiler
     {
         var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var type = step.GetType();
-        foreach (var name in SettingPropertyNames)
+        IEnumerable<string> names = SettingPropertyNames;
+        if (step is OpenTap.Plugins.Instruments.IRegisteredDeviceOperationStep) names = names.Append("PublicationPolicy");
+        else if (step is OpenTap.Plugins.Instruments.IRegisteredDeviceValidationStep
+            && AuthoringFunctionCatalog.TryGetByStep(step, out var function) && function.Id.StartsWith("Workflow.", StringComparison.Ordinal))
+            names = names.Concat(WorkflowSettingPropertyNames);
+        foreach (var name in names.Distinct(StringComparer.Ordinal))
         {
             var prop = type.GetProperty(name, BindingFlags.Instance | BindingFlags.Public);
             if (prop is null || !prop.CanRead)

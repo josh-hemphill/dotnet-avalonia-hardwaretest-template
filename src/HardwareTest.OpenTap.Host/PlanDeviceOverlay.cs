@@ -1,0 +1,106 @@
+using System.Collections.Frozen;
+using System.Reflection;
+using HardwareTest.OpenTap.Plugins.Instruments;
+using OpenTap;
+
+namespace HardwareTest.OpenTap.Host;
+
+/// <summary>A validated, temporary execution view. Disposal belongs to the actual
+/// engine owner after result consumers and resource close, never a canceled waiter.</summary>
+internal sealed class PlanDeviceOverlay : IDisposable
+{
+    private readonly List<Action> _restore = [];
+    internal Guid Owner { get; } = Guid.NewGuid();
+    internal IReadOnlyDictionary<Guid, string> AuthoredSlots { get; }
+    private PlanDeviceOverlay(IReadOnlyDictionary<Guid, string> slots) => AuthoredSlots = slots;
+    internal static PlanDeviceOverlay Apply(TestPlan plan, StationDeviceContext context)
+    {
+        var references = new List<(ITestStep Step, PropertyInfo Property, Instrument Resource, string Slot, DeviceBinding? Binding)>();
+        var legacy = new Dictionary<Instrument, string>(ReferenceEqualityComparer.Instance);
+        var legacyVisa = new Dictionary<string, Instrument>(StringComparer.Ordinal);
+        var logical = new Dictionary<Guid, string>();
+        foreach (var step in OpenTapStepTree.Flatten(plan).Where(IsEnabled))
+            foreach (var property in step.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance)
+                .Where(property => typeof(Instrument).IsAssignableFrom(property.PropertyType) && property.CanRead && property.GetIndexParameters().Length == 0))
+            {
+                if (property.GetValue(step) is not Instrument resource || InstrumentResourceAccess.ResourceProperty(resource) is null) continue;
+                var slot = string.IsNullOrWhiteSpace(resource.Name) ? resource.GetType().Name : resource.Name;
+                if (resource.IsConnected) throw new InvalidOperationException($"Slot '{slot}' is already open outside this run.");
+                if (resource is RegisteredInstrument registered)
+                {
+                    references.Add((step, property, resource, slot, context.Resolve(context.PlanId, slot, registered.Binding)));
+                    if (step is IRegisteredDeviceStep) logical[step.Id] = slot;
+                }
+                else
+                {
+                    var raw = InstrumentResourceAccess.GetResource(resource);
+                    var address = InstrumentResourceAccess.UsesVisaAddress(resource)
+                        ? context.Resolve(context.PlanId, slot, new("", raw)).Address : context.ResolveIndependentAddress(slot, raw);
+                    if (legacy.TryGetValue(resource, out var previous) && previous != address) throw new InvalidOperationException($"Slot '{slot}' has conflicting overrides.");
+                    if (address != raw && !InstrumentResourceAccess.HasWritableResourceProperty(resource))
+                        throw new InvalidOperationException($"Slot '{slot}' has a read-only selected address and cannot be rebound safely.");
+                    legacy[resource] = address;
+                    if (InstrumentResourceAccess.UsesVisaAddress(resource))
+                    {
+                        if (legacyVisa.TryGetValue(address, out var duplicate) && !ReferenceEquals(duplicate, resource))
+                            throw new InvalidOperationException("Distinct legacy VISA resources cannot share a physical endpoint; use one registered owner.");
+                        legacyVisa[address] = resource;
+                    }
+                }
+            }
+        var replacements = new List<(object Target, PropertyInfo Property, Instrument Original, Instrument Replacement)>();
+        var existingOwners = new List<(RegisteredInstrument Owner, DeviceBinding Binding)>();
+        foreach (var group in references.GroupBy(item => item.Binding!.Address, StringComparer.Ordinal))
+        {
+            var first = group.First(); var policy = ((RegisteredInstrument)first.Resource).ExecutionPolicy;
+            if (group.Any(item => item.Binding != first.Binding || ((RegisteredInstrument)item.Resource).ExecutionPolicy != policy))
+                throw new InvalidOperationException($"Effective endpoint '{group.Key}' has incompatible per-slot device declarations.");
+            if (legacyVisa.ContainsKey(group.Key)) throw new InvalidOperationException("An endpoint cannot mix registered and legacy owners.");
+            var fixedResources = group.Where(item => !item.Property.CanWrite).Select(item => item.Resource).Distinct<Instrument>(ReferenceEqualityComparer.Instance).ToArray();
+            if (fixedResources.Length > 1) throw new InvalidOperationException("Two distinct read-only instrument references cannot share one physical owner. Expose a rebindable slot.");
+            var owner = fixedResources.Length == 1 ? (RegisteredInstrument)fixedResources[0] : ((RegisteredInstrument)first.Resource).CreateRunOwner(first.Binding!);
+            existingOwners.Add((owner, first.Binding!));
+            foreach (var item in group.Where(item => item.Property.CanWrite)) replacements.Add((item.Step, item.Property, item.Resource, owner));
+        }
+        var overlay = new PlanDeviceOverlay(logical.ToFrozenDictionary());
+        try
+        {
+            foreach (var item in existingOwners) overlay._restore.Add(item.Owner.ComposeExistingRunOwner(item.Binding, overlay.Owner));
+            foreach (var item in replacements)
+            {
+                overlay._restore.Add(() => item.Property.SetValue(item.Target, item.Original));
+                item.Property.SetValue(item.Target, item.Replacement);
+            }
+            foreach (var item in legacy)
+            {
+                var original = InstrumentResourceAccess.GetResource(item.Key);
+                if (original == item.Value) continue;
+                overlay._restore.Add(() => { if (!InstrumentResourceAccess.TrySetResource(item.Key, original)) throw new InvalidOperationException("Cannot restore the original resource address."); });
+                if (!InstrumentResourceAccess.TrySetResource(item.Key, item.Value)) throw new InvalidOperationException("Cannot apply the station address to this resource.");
+            }
+            return overlay;
+        }
+        catch (Exception primary)
+        {
+            try { overlay.Dispose(); }
+            catch (Exception cleanup) { throw new PlanBindingRestoreException("Run binding failed and restoration also failed.", new AggregateException(primary, cleanup)); }
+            throw;
+        }
+    }
+    internal static bool IsEnabled(ITestStep step)
+    {
+        if (!step.Enabled) return false;
+        for (var parent = step.Parent; parent is ITestStep ancestor; parent = ancestor.Parent)
+            if (!ancestor.Enabled) return false;
+        return true;
+    }
+    public void Dispose()
+    {
+        List<Exception>? failures = null;
+        for (var index = _restore.Count - 1; index >= 0; index--)
+            try { _restore[index](); _restore.RemoveAt(index); } catch (Exception error) { (failures ??= []).Add(error); }
+        if (failures is not null) throw new PlanBindingRestoreException("Run binding restoration failed.", new AggregateException(failures));
+    }
+}
+
+internal sealed class PlanBindingRestoreException(string message, Exception inner) : Exception(message, inner);

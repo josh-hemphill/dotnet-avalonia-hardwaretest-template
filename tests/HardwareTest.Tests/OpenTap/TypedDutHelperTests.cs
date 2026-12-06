@@ -1,0 +1,172 @@
+using System.Text;
+using HardwareTest.Core.Hardware;
+using HardwareTest.Examples.AdvancedProcedure;
+using InstrumentComponents.IO;
+using Xunit;
+
+namespace HardwareTest.Tests.OpenTap;
+
+[Collection("OpenTapSerial")]
+public sealed class TypedDutHelperTests
+{
+    private static ISerialBoundaryAudit Audit() => new MemoryAudit();
+    private sealed class MemoryAudit : ISerialBoundaryAudit
+    { public void Record(SerialPeerBoundaryConfirmation confirmation) { if (confirmation.ConfirmationId == Guid.Empty) throw new InvalidOperationException("Missing assertion identity"); } }
+    private static int _endpoint;
+    private static string Endpoint() => "COM" + (10000 + Interlocked.Increment(ref _endpoint));
+    [Fact]
+    public void Shared_mock_executes_typed_codec_through_checked_bytes()
+    {
+        var resource = new SerialDutPort(); resource.Open();
+        try
+        {
+            Assert.Equal(new DutIdentity("Example Instruments", "Signal Board", "SIM-001", "1.0"), resource.ReadIdentity());
+            Assert.True(resource.Ping()); Assert.Equal(DutStatus.Ready, resource.ReadStatus());
+            Assert.Equal(0.496, resource.ReadCurrentAmperes()); Assert.Equal(1036u, resource.ReadCounter());
+        }
+        finally { resource.Close(); }
+    }
+    [Theory]
+    [InlineData("-1")]
+    [InlineData("1.5")]
+    [InlineData("4294967296")]
+    [InlineData("12345678901")]
+    [InlineData("1 ")]
+    public void Counter_grammar_refuses_sign_fraction_overflow_or_padding(string reply)
+        => Assert.Throws<DutParseException>(() => DutProtocol.Counter(reply));
+    [Theory]
+    [InlineData("NaN")]
+    [InlineData("Infinity")]
+    [InlineData("1e999")]
+    [InlineData("1,2")]
+    [InlineData(" 1")]
+    public void Current_grammar_refuses_nonfinite_or_noncanonical_tokens(string reply)
+        => Assert.Throws<DutParseException>(() => DutProtocol.Current(reply));
+    [Fact]
+    public void Complete_parse_and_rejection_failures_preserve_a_clean_session()
+    {
+        var bytes = new Bytes("-1\r\n", "ERR RANGE\n", "12\n");
+        var resource = new SerialDutPort((_, _) => bytes) { Address = Endpoint(), EnablePhysicalPort = true }; resource.Open();
+        try
+        {
+            Assert.Throws<DutParseException>(() => resource.ReadCounter());
+            Assert.Equal("RANGE", Assert.Throws<DutRejectedException>(() => resource.ReadCounter()).Code);
+            Assert.Equal(12u, resource.ReadCounter()); Assert.Equal(3, bytes.Commands);
+        }
+        finally { resource.Close(); }
+        Assert.Equal(1, bytes.Closes);
+    }
+    [Fact]
+    public void Surplus_frame_retains_generation_tombstone_until_supervised_boundary_after_actual_close()
+    {
+        var endpoint = Endpoint(); var bytes = new Bytes("PONG\nlate");
+        var resource = new SerialDutPort((_, _) => bytes) { Address = endpoint, EnablePhysicalPort = true }; resource.Open();
+        Assert.Throws<LineExchangeException>(() => resource.Ping()); var generation = resource.PeerBoundaryGeneration!.Value;
+        Assert.Throws<LineExchangeException>(() => resource.Ping()); Assert.Equal(1, bytes.Commands);
+        Assert.Throws<InvalidOperationException>(() => SerialEndpointOwnership.ConfirmPeerBoundary(endpoint, generation, true, Audit()));
+        resource.Close(); Assert.Equal(1, bytes.Closes); Assert.Equal(generation, resource.PeerBoundaryGeneration);
+        var replacement = new SerialDutPort((_, _) => new Bytes("PONG\n")) { Address = endpoint.ToLowerInvariant(), EnablePhysicalPort = true };
+        Assert.Throws<InvalidOperationException>(replacement.Open);
+        Assert.Throws<InvalidOperationException>(() => SerialEndpointOwnership.ConfirmPeerBoundary(endpoint, Guid.NewGuid(), true, Audit()));
+        Assert.Throws<InvalidOperationException>(() => SerialEndpointOwnership.ConfirmPeerBoundary(endpoint, generation, false, Audit()));
+        var confirmation = SerialEndpointOwnership.ConfirmPeerBoundary(endpoint, generation, true, Audit());
+        Assert.Equal(generation, confirmation.FailedGeneration); Assert.Equal(endpoint, confirmation.Endpoint);
+        Assert.Contains(confirmation, SerialEndpointOwnership.PeerBoundaryConfirmations);
+        replacement.Open(); try { Assert.True(replacement.Ping()); } finally { replacement.Close(); }
+    }
+    [Fact]
+    public void Failed_actual_close_never_releases_owner_or_allows_boundary_confirmation()
+    {
+        var endpoint = Endpoint(); var bytes = new Bytes("PONG\n") { FailClose = true };
+        var resource = new SerialDutPort((_, _) => bytes) { Address = endpoint, EnablePhysicalPort = true }; resource.Open(); Assert.True(resource.Ping());
+        Assert.ThrowsAny<Exception>(resource.Close); var generation = resource.PeerBoundaryGeneration!.Value;
+        Assert.Throws<InvalidOperationException>(() => SerialEndpointOwnership.ConfirmPeerBoundary(endpoint, generation, true, Audit()));
+        var replacement = new SerialDutPort((_, _) => new Bytes("PONG\n")) { Address = endpoint, EnablePhysicalPort = true };
+        Assert.Throws<InvalidOperationException>(replacement.Open); Assert.Equal(1, bytes.Closes);
+    }
+    [Fact]
+    public void Permission_configuration_and_predispatch_stop_refuse_before_port_access()
+    {
+        int opens = 0; var bytes = new Bytes("PONG\n");
+        var resource = new SerialDutPort((_, _) => { opens++; return bytes; }) { Address = Endpoint() };
+        Assert.Throws<InvalidOperationException>(resource.Open); Assert.Equal(0, opens);
+        resource.EnablePhysicalPort = true; resource.Open(); using var stop = new CancellationTokenSource(); stop.Cancel();
+        Assert.Throws<OperationCanceledException>(() => resource.Ping(stop.Token)); Assert.Equal(0, opens);
+        resource.BaudRate++; Assert.Throws<InvalidOperationException>(() => resource.Ping()); Assert.Equal(0, opens);
+        resource.BaudRate--; Assert.True(resource.Ping()); resource.Close(); Assert.Equal(1, opens);
+    }
+    [Fact]
+    public async Task Concurrent_close_is_refused_without_releasing_a_live_exchange()
+    {
+        using var entered = new ManualResetEventSlim(); using var release = new ManualResetEventSlim();
+        var endpoint = Endpoint(); var bytes = new Bytes("PONG\n") { OnWrite = () => { entered.Set(); Assert.True(release.Wait(TimeSpan.FromSeconds(5))); } };
+        var resource = new SerialDutPort((_, _) => bytes) { Address = endpoint, EnablePhysicalPort = true }; resource.Open();
+        var operation = Task.Run(() => resource.Ping());
+        try
+        {
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(5))); Assert.Throws<InvalidOperationException>(resource.Close);
+            var competitor = new SerialDutPort((_, _) => new Bytes("PONG\n")) { Address = endpoint, EnablePhysicalPort = true };
+            Assert.Throws<InvalidOperationException>(competitor.Open); Assert.Equal(0, bytes.Closes);
+        }
+        finally { release.Set(); }
+        Assert.True(await operation); resource.Close(); Assert.Equal(1, bytes.Closes);
+    }
+    [Fact]
+    public void Uncertain_lazy_open_is_fenced_before_any_second_provider_attempt()
+    {
+        int opens = 0; var bytes = new Bytes("PONG\n"); var endpoint = Endpoint();
+        var resource = new SerialDutPort((_, _) => { if (++opens == 1) throw new IOException("Uncertain open"); return bytes; })
+        { Address = endpoint, EnablePhysicalPort = true };
+        resource.Open(); Assert.Throws<IOException>(() => resource.Ping());
+        Assert.Throws<InvalidOperationException>(() => resource.Ping()); Assert.Equal(1, opens);
+        Assert.Equal(0, bytes.Commands); Assert.Throws<InvalidOperationException>(resource.Close);
+        Assert.Throws<InvalidOperationException>(() => SerialEndpointOwnership.Acquire(endpoint));
+    }
+    [Fact]
+    public void Audit_failure_retains_tombstone_and_success_is_durable_before_reownership()
+    {
+        var endpoint = Endpoint(); var claim = SerialEndpointOwnership.Acquire(endpoint); claim.MarkUncertain(); claim.RecordCloseTerminal(true);
+        Assert.Throws<IOException>(() => SerialEndpointOwnership.ConfirmPeerBoundary(endpoint, claim.Generation, true, new RejectAudit()));
+        Assert.Throws<InvalidOperationException>(() => SerialEndpointOwnership.Acquire(endpoint));
+        var path = Path.Combine(Path.GetTempPath(), "serial-audit-" + Guid.NewGuid().ToString("N") + ".tsv");
+        try
+        {
+            var receipt = SerialEndpointOwnership.ConfirmPeerBoundary(endpoint, claim.Generation, true, new SerialBoundaryFileAudit(path));
+            var line = Assert.Single(File.ReadAllLines(path)); Assert.Contains(receipt.ConfirmationId.ToString("D"), line);
+            Assert.Contains(claim.Generation.ToString("D"), line); Assert.Contains(endpoint, line);
+            SerialEndpointOwnership.Acquire(endpoint).RecordCloseTerminal(true);
+        }
+        finally { File.Delete(path); }
+    }
+    [Fact]
+    public void Lazy_open_may_finish_after_deadline_but_must_not_send_a_late_command()
+    {
+        var bytes = new Bytes("PONG\n");
+        var resource = new SerialDutPort((_, _) => { Thread.Sleep(50); return bytes; })
+        { Address = Endpoint(), EnablePhysicalPort = true, TimeoutMs = 10 };
+        resource.Open(); try { Assert.Throws<TimeoutException>(() => resource.Ping()); Assert.Equal(0, bytes.Commands); }
+        finally { resource.Close(); }
+        Assert.Equal(1, bytes.Closes);
+    }
+    private sealed class RejectAudit : ISerialBoundaryAudit
+    { public void Record(SerialPeerBoundaryConfirmation confirmation) => throw new IOException("Audit unavailable"); }
+    private sealed class Bytes(params string[] replies) : IBoundedBytePort
+    {
+        private readonly Queue<string> _replies = new(replies); private readonly Queue<byte> _ready = []; private readonly List<byte> _request = [];
+        internal int Commands, Closes; internal bool FailClose; internal Action? OnWrite;
+        public int? BufferedByteCount => _ready.Count;
+        public int Write(ReadOnlySpan<byte> buffer, TimeSpan remaining)
+        {
+            OnWrite?.Invoke(); int count = Math.Min(2, buffer.Length);
+            foreach (byte b in buffer[..count])
+            {
+                if (b != 10) _request.Add(b);
+                else { Commands++; foreach (byte reply in Encoding.ASCII.GetBytes(_replies.Dequeue())) _ready.Enqueue(reply); _request.Clear(); }
+            }
+            return count;
+        }
+        public int Read(Span<byte> buffer, TimeSpan remaining)
+        { int count = 0; while (count < Math.Min(buffer.Length, 2) && _ready.TryDequeue(out var b)) buffer[count++] = b; return count; }
+        public void Dispose() { Closes++; if (FailClose) throw new IOException("Synthetic actual resource close failed"); }
+    }
+}

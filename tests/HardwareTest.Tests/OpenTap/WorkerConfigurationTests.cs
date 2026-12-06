@@ -1,0 +1,279 @@
+using System.IO.Pipes;
+using System.Text.Json;
+using HardwareTest.Core.Engine;
+using HardwareTest.Core.Hardware;
+using HardwareTest.Core.Settings;
+using HardwareTest.OpenTap.Host;
+using HardwareTest.OpenTap.Host.Worker;
+using HardwareTest.Tests.Fixtures;
+using StreamJsonRpc;
+using Xunit;
+
+namespace HardwareTest.Tests.OpenTap;
+
+[Collection("OpenTapSerial")]
+public sealed class WorkerConfigurationTests
+{
+    private static WorkerTransportComposition NoHardware => new(
+        (_, _, _) => (new NoVisaFactory(), new NoVisaDiscovery()),
+        (_, _, _) => throw new InvalidOperationException("No test may open hardware."));
+
+    [Fact]
+    public void Prepared_init_owns_all_settings_and_canonical_identity_covers_every_route_field()
+    {
+        var route = new NativeGpibEndpoint("GPIB249::1::INSTR", DriverId: "keysight.34401a", Channels: "1", Commissioning: "GpibScpiConfirmed");
+        var original = new AppSettings { UseMockVisa = true, NativeGpibEndpoints = [route, new("GPIB249::2::INSTR")], OpenTapPluginDirectories = ["first"] };
+        var prepared = WorkerStartupConfiguration.Prepare(original);
+        original.UseMockVisa = false; original.OpenTapPluginDirectories[0] = "changed"; original.NativeGpibEndpoints.Clear();
+        var copy = prepared.CopySettings(); Assert.True(copy.UseMockVisa); Assert.Equal("first", copy.OpenTapPluginDirectories[0]); Assert.Equal(2, copy.NativeGpibEndpoints.Count);
+        copy.NativeGpibEndpoints.Reverse(); Assert.Equal(prepared.Identity, WorkerStartupConfiguration.Prepare(copy).Identity);
+        var changes = new[]{route with{AppendLineFeed=true},route with{RequireTrailingLineFeed=true},route with{MaxMessageBytes=100},
+            route with{DriverId="keysight.53132a"},route with{Channels="2"},route with{Outputs="none"},route with{Commissioning="GpibScpiRevision2Confirmed"},
+            route with{SweepTimeoutMilliseconds=600000},route with{UngatedZeroSpanNormalModeConfirmed=false}};
+        foreach (var changed in changes)
+        {
+            var settings = prepared.CopySettings(); settings.NativeGpibEndpoints[0] = changed;
+            Assert.NotEqual(prepared.Identity, WorkerStartupConfiguration.Prepare(settings).Identity);
+        }
+        copy = prepared.CopySettings(); copy.UseMockVisa = false; Assert.NotEqual(prepared.Identity, WorkerStartupConfiguration.Prepare(copy).Identity);
+        Assert.Equal("first", prepared.CopySettings().OpenTapPluginDirectories[0]);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Commissioned_controller_freezes_both_modes_and_same_mode_remains_idempotent(bool mock)
+    {
+        var gate = new VisaSessionGate(); var controller = new VisaModeController(mock, gate, new RunControl(gate), buildInners: NoHardware.Managed);
+        _ = new OpenTapHostCatalog(new() { UseMockVisa = mock, NativeGpibEndpoints = [new("GPIB249::3::INSTR")] }, Serilog.Log.Logger, controller, enablePhysicalExecution: true);
+        Assert.True(controller.TryApply(mock, out _)); Assert.False(controller.TryApply(!mock, out var reason)); Assert.Equal(mock, controller.EffectiveUseMockVisa); Assert.Contains("Worker", reason);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Init_is_one_shot_even_while_pending_and_failure_is_terminal(bool fail)
+    {
+        using var temp = new TempDataDirectory(); using var entered = new ManualResetEventSlim(); using var release = new ManualResetEventSlim(); var calls = 0;
+        await using var host = await RpcHarness.Create(settings =>
+        {
+            Interlocked.Increment(ref calls); entered.Set();
+            if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Test did not release Init.");
+            if (fail) throw new InvalidOperationException("Deliberate composition failure.");
+            return NoHardware;
+        });
+        var init = host.Send(WorkerProtocol.Init, new WorkerInitRequest { Settings = new() { UseMockVisa = true, DataDirectory = temp.Path } }, WorkerJsonContext.Default.WorkerInitRequest);
+        Assert.True(await Task.Run(() => entered.Wait(TimeSpan.FromSeconds(5))));
+        try
+        {
+            var repeated = await host.Send(WorkerProtocol.Init, new WorkerInitRequest(), WorkerJsonContext.Default.WorkerInitRequest); Assert.False(repeated.Ok);
+            var pending = await host.Send(WorkerProtocol.LoadSample); Assert.False(pending.Ok); Assert.Equal(1, Volatile.Read(ref calls));
+        }
+        finally { release.Set(); }
+        var first = await init; Assert.Equal(!fail, first.Ok);
+        if (fail) { Assert.Contains("Deliberate", first.Error); Assert.False((await host.Send(WorkerProtocol.LoadSample)).Ok); }
+        Assert.False((await host.Send(WorkerProtocol.Init, new WorkerInitRequest(), WorkerJsonContext.Default.WorkerInitRequest)).Ok); Assert.Equal(1, calls);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Route_and_mode_updates_are_refused_transactionally_from_either_initial_mode(bool mock)
+    {
+        using var temp = new TempDataDirectory(); await using var host = await RpcHarness.Create(_ => NoHardware);
+        var settings = new AppSettings { DataDirectory = temp.Path, UseMockVisa = mock, NativeGpibEndpoints = [new("GPIB249::4::INSTR")] };
+        Assert.True((await host.Send(WorkerProtocol.Init, new WorkerInitRequest { Settings = settings }, WorkerJsonContext.Default.WorkerInitRequest)).Ok);
+        foreach (var incoming in new[]{new AppSettings{DataDirectory=temp.Path,UseMockVisa=!mock,NativeGpibEndpoints=settings.NativeGpibEndpoints},
+            new AppSettings{DataDirectory=temp.Path,UseMockVisa=mock},new AppSettings{DataDirectory=temp.Path,UseMockVisa=mock,NativeGpibEndpoints=[settings.NativeGpibEndpoints[0] with{AppendLineFeed=true}]}})
+        {
+            var envelope = await host.Send(WorkerProtocol.ApplySettings, incoming, WorkerJsonContext.Default.AppSettings); Assert.True(envelope.Ok, envelope.Error);
+            var result = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerSettingsApplyResult)!;
+            Assert.False(result.Applied); Assert.Equal(mock, result.EffectiveUseMockVisa); Assert.Equal(mock, result.Snapshot!.EffectiveUseMockVisa); Assert.NotEmpty(result.Reason!);
+        }
+        var same = WorkerProtocol.ReadPayload(await host.Send(WorkerProtocol.ApplySettings, settings, WorkerJsonContext.Default.AppSettings), WorkerJsonContext.Default.WorkerSettingsApplyResult)!;
+        Assert.True(same.Applied); Assert.Equal(mock, same.EffectiveUseMockVisa);
+    }
+
+    [Fact]
+    public async Task Empty_route_generation_rejects_first_native_addition_but_allows_managed_mode_swaps()
+    {
+        using var temp = new TempDataDirectory(); await using var host = await RpcHarness.Create(_ => NoHardware);
+        var settings = new AppSettings { UseMockVisa = true, DataDirectory = temp.Path }; Assert.True((await host.Send(WorkerProtocol.Init, new WorkerInitRequest { Settings = settings }, WorkerJsonContext.Default.WorkerInitRequest)).Ok);
+        settings.UseMockVisa = false; settings.NativeGpibEndpoints.Add(new("GPIB249::5::INSTR"));
+        var refused = WorkerProtocol.ReadPayload(await host.Send(WorkerProtocol.ApplySettings, settings, WorkerJsonContext.Default.AppSettings), WorkerJsonContext.Default.WorkerSettingsApplyResult)!;
+        Assert.False(refused.Applied); Assert.True(refused.EffectiveUseMockVisa);
+        settings.NativeGpibEndpoints.Clear();
+        var applied = WorkerProtocol.ReadPayload(await host.Send(WorkerProtocol.ApplySettings, settings, WorkerJsonContext.Default.AppSettings), WorkerJsonContext.Default.WorkerSettingsApplyResult)!;
+        Assert.True(applied.Applied); Assert.False(applied.EffectiveUseMockVisa);
+        settings.UseMockVisa = true; applied = WorkerProtocol.ReadPayload(await host.Send(WorkerProtocol.ApplySettings, settings, WorkerJsonContext.Default.AppSettings), WorkerJsonContext.Default.WorkerSettingsApplyResult)!;
+        Assert.True(applied.Applied); Assert.True(applied.EffectiveUseMockVisa);
+    }
+
+    [Fact]
+    public async Task Malformed_run_releases_admission_instead_of_poisoning_future_settings()
+    {
+        await using var host = await RpcHarness.Create(_ => NoHardware); var settings = new AppSettings { UseMockVisa = true };
+        Assert.True((await host.Send(WorkerProtocol.Init, new WorkerInitRequest { Settings = settings }, WorkerJsonContext.Default.WorkerInitRequest)).Ok);
+        var bad = await host.SendEnvelope(new() { Method = WorkerProtocol.Run, RunAttempt = "1", Payload = JsonSerializer.SerializeToElement(new[] { "bad" }) }); Assert.False(bad.Ok);
+        var result = WorkerProtocol.ReadPayload(await host.Send(WorkerProtocol.ApplySettings, settings, WorkerJsonContext.Default.AppSettings), WorkerJsonContext.Default.WorkerSettingsApplyResult)!;
+        Assert.True(result.Applied, result.Reason);
+    }
+
+    [Fact]
+    public async Task Controls_and_busy_settings_bind_to_admission_before_context_and_refuse_old_attempts()
+    {
+        using var entered = new SemaphoreSlim(0); using var release = new SemaphoreSlim(0); OpenTapRunControlState? current = null;
+        await using var host = await RpcHarness.Create(_ => NoHardware, control =>
+        { Volatile.Write(ref current, control); entered.Release(); if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Test did not release dispatch."); });
+        var settings = new AppSettings { UseMockVisa = true }; Assert.True((await host.Send(WorkerProtocol.Init, new WorkerInitRequest { Settings = settings }, WorkerJsonContext.Default.WorkerInitRequest)).Ok);
+        foreach (var attempt in new[] { "1", "2" })
+        {
+            var run = host.SendEnvelope(new() { Method = WorkerProtocol.Run, RunAttempt = attempt, Payload = JsonSerializer.SerializeToElement(new[] { "malformed after barrier" }) });
+            Assert.True(await entered.WaitAsync(TimeSpan.FromSeconds(5)));
+            try
+            {
+                if (attempt == "2")
+                {
+                    var stale = await host.SendEnvelope(new() { Method = WorkerProtocol.Abort, RunAttempt = "1" }); Assert.False(stale.Ok); Assert.False(current!.IsCancellationRequested);
+                }
+                var busy = WorkerProtocol.ReadPayload(await host.Send(WorkerProtocol.ApplySettings, settings, WorkerJsonContext.Default.AppSettings), WorkerJsonContext.Default.WorkerSettingsApplyResult)!;
+                Assert.False(busy.Applied); Assert.True(busy.EffectiveUseMockVisa);
+                Assert.True((await host.SendEnvelope(new() { Method = WorkerProtocol.Pause, RunAttempt = attempt })).Ok); Assert.True(current!.IsPaused);
+                Assert.True((await host.SendEnvelope(new()
+                {
+                    Method = WorkerProtocol.Resume,
+                    RunAttempt = attempt,
+                    Payload = WorkerProtocol.SerializePayload(new WorkerResumeRequest { TransportOnly = true }, WorkerJsonContext.Default.WorkerResumeRequest)
+                })).Ok); Assert.False(current.IsPaused);
+                Assert.True((await host.SendEnvelope(new() { Method = WorkerProtocol.Abort, RunAttempt = attempt })).Ok); Assert.True(current.IsCancellationRequested);
+            }
+            finally { release.Release(); }
+            Assert.False((await run).Ok);
+        }
+        Assert.True(WorkerProtocol.ReadPayload(await host.Send(WorkerProtocol.ApplySettings, settings, WorkerJsonContext.Default.AppSettings), WorkerJsonContext.Default.WorkerSettingsApplyResult)!.Applied);
+    }
+
+    [Fact]
+    public async Task Private_attempts_are_bounded_monotone_and_required_for_every_active_control()
+    {
+        using var entered = new ManualResetEventSlim(); using var release = new ManualResetEventSlim();
+        await using var host = await RpcHarness.Create(_ => NoHardware, _ => { entered.Set(); Assert.True(release.Wait(TimeSpan.FromSeconds(10))); });
+        Assert.True((await host.Send(WorkerProtocol.Init, new WorkerInitRequest(), WorkerJsonContext.Default.WorkerInitRequest)).Ok);
+        foreach (var invalid in new string?[] { null, "", "0", "01", "-1", "x", "18446744073709551616", "1 ", "١" })
+            Assert.False((await host.SendEnvelope(new() { Method = WorkerProtocol.Run, RunAttempt = invalid })).Ok);
+        var run = host.SendEnvelope(new() { Method = WorkerProtocol.Run, RunAttempt = "2", Payload = JsonSerializer.SerializeToElement(new[] { "malformed" }) });
+        Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+        try
+        {
+            var state = await host.SendEnvelope(new() { Method = WorkerProtocol.GetRunAttemptState, RunAttempt = "2" });
+            Assert.True(state.Ok); Assert.False(WorkerProtocol.ReadPayload(state, WorkerJsonContext.Default.WorkerBoolResult)!.Ok);
+            foreach (var method in new[] { WorkerProtocol.Abort, WorkerProtocol.Pause, WorkerProtocol.Resume, WorkerProtocol.GetRunAttemptState })
+                foreach (var invalid in new string?[] { null, "", "1", "3" })
+                    Assert.False((await host.SendEnvelope(new() { Method = method, RunAttempt = invalid })).Ok);
+        }
+        finally { release.Set(); }
+        Assert.False((await run).Ok);
+        Assert.True(WorkerProtocol.ReadPayload(await host.SendEnvelope(new() { Method = WorkerProtocol.GetRunAttemptState, RunAttempt = "2" }), WorkerJsonContext.Default.WorkerBoolResult)!.Ok);
+        foreach (var retired in new[] { "1", "2" })
+            Assert.False((await host.SendEnvelope(new() { Method = WorkerProtocol.Run, RunAttempt = retired })).Ok);
+    }
+
+    [Fact]
+    public async Task Disconnect_before_first_progress_requests_stop_and_joins_actual_dispatch()
+    {
+        using var entered = new ManualResetEventSlim(); using var stopped = new ManualResetEventSlim(); using var release = new ManualResetEventSlim();
+        await using var host = await RpcHarness.Create(_ => NoHardware, control =>
+        {
+            entered.Set();
+            Assert.True(SpinWait.SpinUntil(() => control.IsCancellationRequested, TimeSpan.FromSeconds(5)));
+            stopped.Set(); Assert.True(release.Wait(TimeSpan.FromSeconds(10)));
+        });
+        Assert.True((await host.Send(WorkerProtocol.Init, new WorkerInitRequest(), WorkerJsonContext.Default.WorkerInitRequest)).Ok);
+        var run = host.SendEnvelope(new() { Method = WorkerProtocol.Run, RunAttempt = "1" });
+        Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+        try
+        {
+            host.DisconnectPeer();
+            Assert.True(stopped.Wait(TimeSpan.FromSeconds(5)));
+            Assert.False(host.ServerCompletion.IsCompleted);
+        }
+        finally { release.Set(); }
+        _ = await Record.ExceptionAsync(async () => await run);
+        // A failed dispatch may surface as the preserved disconnect cleanup failure.
+        _ = await Record.ExceptionAsync(async () => await host.ServerCompletion.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(host.ServerCompletion.IsCompleted);
+    }
+
+    [Fact]
+    public async Task An_admitted_paused_run_keeps_its_generation_across_route_edits_and_late_snapshots_are_ignored()
+    {
+        using var root = new TempDataDirectory(); var settings = new AppSettings
+        {
+            UseMockVisa = true,
+            DataDirectory = root.Path,
+            CrashEnabled = false,
+            NativeGpibEndpoints = [new("GPIB249::6::INSTR")]
+        }; var bench = new BenchOperationCoordinator();
+        using var client = new OpenTapWorkerClient(settings, bench: bench);
+        await client.LoadPlanShapeAsync(PlanShapeFixtures.FlatLeavesName);
+        var process = (OpenTapWorkerProcess)typeof(OpenTapWorkerClient).GetField("_process", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(client)!;
+        var original = process.Generation; client.Pause(); var run = client.RunAsync(runId: "public-reusable-id");
+        Assert.Equal(BenchOperation.Run, bench.Current); Assert.False(client.IsExecuting); Assert.False(run.IsCompleted);
+        settings.NativeGpibEndpoints = [new("GPIB249::7::INSTR")];
+        _ = await client.EnumerateParametersAsync(OpenTapParameterScope.Plan, null, true, OpenTapParameterListing.StationOverrides);
+        Assert.Equal(original, process.Generation); Assert.NotNull(client.LoadedPlanPath); Assert.False(run.IsCompleted);
+        client.ResumeTransport(); Assert.Equal(HardwareTest.Core.Runs.RunResult.Passed, (await run.WaitAsync(TimeSpan.FromSeconds(15))).Result);
+        await client.LoadPlanShapeAsync(PlanShapeFixtures.FlatLeavesName); Assert.NotEqual(original, process.Generation);
+        var current = client.LoadedPlanName; client.ApplySnapshot(new() { LoadedPlanName = "stale generation" }, expectedGeneration: original); Assert.Equal(current, client.LoadedPlanName);
+        Assert.False(process.StopGeneration(original)); Assert.True(process.IsAlive);
+        await Assert.ThrowsAsync<OpenTapWorkerProcessException>(() => process.RequestGeneration(original, WorkerProtocol.Ping, CancellationToken.None));
+        Assert.True(process.IsAlive);
+    }
+
+    [Fact]
+    public async Task Ready_generation_readonly_queries_do_not_emit_plan_change_events()
+    {
+        using var root = new TempDataDirectory(); using var client = new OpenTapWorkerClient(new() { UseMockVisa = true, DataDirectory = root.Path, CrashEnabled = false });
+        await client.LoadPlanShapeAsync(PlanShapeFixtures.FlatLeavesName); var notifications = 0;
+        client.PropertyChanged += (_, change) => { if (change.PropertyName == nameof(client.LoadedPlanName)) Interlocked.Increment(ref notifications); };
+        _ = await client.EnumerateParametersAsync(OpenTapParameterScope.Plan, null, true, OpenTapParameterListing.StationOverrides);
+        _ = client.ListPluginDirectories(); Assert.Equal(0, Volatile.Read(ref notifications));
+    }
+
+    private sealed class NoVisaFactory : IVisaSessionFactory
+    { public Task<IVisaSession> OpenAsync(string resourceName, CancellationToken cancellationToken = default) => throw new InvalidOperationException("No hardware in configuration tests."); }
+    private sealed class NoVisaDiscovery : IVisaResourceDiscovery
+    { public Task<IReadOnlyList<VisaResourceInfo>> FindAsync(CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<VisaResourceInfo>>([]); }
+
+    private sealed class RpcHarness : IAsyncDisposable
+    {
+        private readonly NamedPipeServerStream _server;
+        private readonly NamedPipeClientStream _client;
+        private readonly JsonRpc _rpc;
+        private readonly Task _completion;
+        private long _next;
+        private RpcHarness(NamedPipeServerStream server, NamedPipeClientStream client, JsonRpc rpc, Task completion)
+        { _server = server; _client = client; _rpc = rpc; _completion = completion; }
+        internal static async Task<RpcHarness> Create(Func<AppSettings, WorkerTransportComposition> compose, Action<OpenTapRunControlState>? beforeRun = null)
+        {
+            var name = "helper-config-" + Guid.NewGuid().ToString("N"); var server = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+            var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
+            var accepted = server.WaitForConnectionAsync(); await client.ConnectAsync(5000); await accepted;
+            var completion = OpenTapWorkerServer.RunAsync(server, server, CancellationToken.None, compose, beforeRun);
+            var rpc = new JsonRpc(new HeaderDelimitedMessageHandler(client, client, WorkerProtocol.CreateFormatter())); rpc.StartListening();
+            return new(server, client, rpc, completion);
+        }
+        internal Task<WorkerEnvelope> Send(string method) => SendEnvelope(new() { Method = method });
+        internal Task<WorkerEnvelope> Send<T>(string method, T value, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> type)
+            => SendEnvelope(new() { Method = method, Payload = WorkerProtocol.SerializePayload(value, type) });
+        internal Task<WorkerEnvelope> SendEnvelope(WorkerEnvelope envelope)
+        { envelope.Id = Interlocked.Increment(ref _next); return _rpc.InvokeWithCancellationAsync<WorkerEnvelope>("invoke", [envelope], CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(15)); }
+        internal Task ServerCompletion => _completion;
+        internal void DisconnectPeer() { _rpc.Dispose(); _client.Dispose(); }
+        public async ValueTask DisposeAsync()
+        {
+            _rpc.Dispose(); _client.Dispose(); _server.Dispose();
+            try { await _completion.WaitAsync(TimeSpan.FromSeconds(5)); } catch (Exception error) when (error is IOException or ObjectDisposedException or OperationCanceledException or InvalidOperationException or AggregateException) { }
+        }
+    }
+}

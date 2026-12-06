@@ -4,6 +4,26 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using HardwareTest.Authoring;
 
+if (args is ["--cold-basic-authoring", var basicPath])
+{
+    bool ExecutionLibraryResident() => AppDomain.CurrentDomain.GetAssemblies().Any(assembly => assembly.GetName().Name == "InstrumentComponents.OpenTap");
+    if (ExecutionLibraryResident()) throw new InvalidOperationException("Basic fixture must start without the execution library.");
+    var draft = new AuthoringPlanInitializer().Construct(new PlanInitializationRequest("cold-basic")
+    {
+        Instruments = [new InstrumentRef("DMM", "HardwareTest.OpenTap.Plugins.Basic.MockDmmInstrument", "MOCK::INSTR0")],
+        IdentityInstrumentSlot = "DMM"
+    }).Draft;
+    draft = AuthoringRecipeCatalog.Apply(draft, AuthoringRecipeIds.Acquire, "DMM");
+    var compiler = new PlanCompiler();
+    compiler.Save(draft, basicPath);
+    var loaded = compiler.Load(basicPath);
+    if (!AuthoringRecipeCatalog.EnumerateMetrics(loaded.Measure).Any(metric => metric.Source is MeasureSource { FunctionId: AuthoringFunctionIds.BasicAcquireVoltage }))
+        throw new InvalidOperationException("Basic acquisition did not survive the real save/load path.");
+    if (ExecutionLibraryResident()) throw new InvalidOperationException("Basic authoring loaded the device execution library.");
+    Console.WriteLine("cold-basic-authoring-roundtrip");
+    return 0;
+}
+
 // Exercise the production client factory before any plan import initializes OpenTAP.
 if (args is ["--cold-package-repository"])
 {

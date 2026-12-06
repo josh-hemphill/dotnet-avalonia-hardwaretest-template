@@ -69,6 +69,9 @@
                 <TextBox Text="{Binding EditDeviceChannels}" AutomationProperties.Name="Confirmed device channels"/>
                 <TextBlock Text="Confirmed outputs (empty = unknown)"/>
                 <TextBox Text="{Binding EditDeviceOutputs}" PlaceholderText="none, fgen, or psu:1,psu:2" AutomationProperties.Name="Confirmed device outputs"/>
+                <ComboBox ItemsSource="{Binding DeviceExecutionPolicies}" SelectedItem="{Binding EditDeviceExecutionPolicy}" AutomationProperties.Name="Device execution policy"/>
+                <NumericUpDown Value="{Binding EditDeviceSweepTimeoutMilliseconds}" Minimum="1" Maximum="600000" PlaceholderText="Inherit station sweep budget" AutomationProperties.Name="Sweep timeout milliseconds"/>
+                <CheckBox IsThreeState="True" IsChecked="{Binding EditDeviceUngatedZeroSpanNormalModeConfirmed}" Content="Ungated zero-span confirmed (indeterminate inherits station)" AutomationProperties.Name="Ungated zero span authority"/>
                 <TextBlock Text="Confirm every physical output before using Shutdown. Empty retains the published inventory; unknown output coverage cannot pass shutdown." TextWrapping="Wrap" Classes="purpose"/>
                 <TextBlock Text="Commissioning assertion (only when required)"/>
                 <TextBox Text="{Binding EditDeviceCommissioning}" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="64" AutomationProperties.Name="Edit device commissioning"/>

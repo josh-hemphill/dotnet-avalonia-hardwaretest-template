@@ -26,9 +26,12 @@ internal sealed partial class ProgressResultListener : ResultListener
     private readonly Action<string, string?, string, string, string?> _updateNode;
     private readonly Func<string, string?, string?> _resolvePath;
     private readonly TestPlan _plan;
+    private readonly IReadOnlyDictionary<Guid, string> _authoredSlots;
+    private readonly IReadOnlyDictionary<Guid, string> _ownerSlots;
     private readonly IClock _clock;
     private readonly Func<bool> _isCancellationRequested;
     private readonly OpenTapFileResultExporter? _export;
+    private readonly Action<string>? _instrumentPublicationFailure;
     private readonly Stack<LoopContext> _loops = new();
     private int _stepIndex;
     private int _stepCount = 1;
@@ -49,9 +52,11 @@ internal sealed partial class ProgressResultListener : ResultListener
         TestPlan plan,
         IClock clock,
         Func<bool>? isCancellationRequested = null,
-        OpenTapFileResultExporter? export = null)
+        OpenTapFileResultExporter? export = null,
+        Action<string>? instrumentPublicationFailure = null,
+        IReadOnlyDictionary<Guid, string>? authoredSlots = null)
     {
-        _progress = progress;
+        _progress = HardwareObserverContext.Wrap(progress);
         _samples = samples;
         _events = events;
         _steps = steps;
@@ -59,9 +64,13 @@ internal sealed partial class ProgressResultListener : ResultListener
         _updateNode = updateNode;
         _resolvePath = resolvePath;
         _plan = plan;
+        _authoredSlots = new Dictionary<Guid, string>(authoredSlots ?? new Dictionary<Guid, string>());
+        _ownerSlots = _authoredSlots.Keys.ToDictionary(id => id, id =>
+            (OpenTapLoopProgress.FindStepById(plan, id) as Plugins.Instruments.IRegisteredDeviceStep)?.Instrument.Name ?? string.Empty);
         _clock = clock;
         _isCancellationRequested = isCancellationRequested ?? (() => false);
         _export = export;
+        _instrumentPublicationFailure = instrumentPublicationFailure;
         Name = "HardwareTestProgress";
     }
 
@@ -268,7 +277,7 @@ internal sealed partial class ProgressResultListener : ResultListener
                 Channel = channel,
                 Timestamp = ts,
                 IsCapture = capture,
-                SampleIndex = capture ? indexCol is null ? i : index : null,
+                SampleIndex = indexCol is null ? capture ? i : null : index,
                 CaptureId = ReadCaptureText(captureIdCol, i),
                 CaptureCoordinateBasis = ReadCaptureText(basisCol, i),
                 CaptureCoordinate = TryReadOptionalDouble(coordinateCol, i),
@@ -285,6 +294,21 @@ internal sealed partial class ProgressResultListener : ResultListener
                 TryReadOptionalDouble(limitLowCol, i),
                 TryReadOptionalDouble(limitHighCol, i),
                 TryReadOptionalDouble(elapsedCol, i));
+            stored.Unit = ReadText(unitCol, i) ?? stored.Unit;
+            if (WorkflowObservationTables.HasWorkflowFields(result))
+            {
+                var recipe = ReadText(result.Columns.FirstOrDefault(column => column.Name == "RecipeId"), i);
+                var binding = ReadText(result.Columns.FirstOrDefault(column => column.Name == "BindingId"), i);
+                var basis = ReadText(result.Columns.FirstOrDefault(column => column.Name == "TimingBasis"), i);
+                var start = TryReadOptionalDouble(result.Columns.FirstOrDefault(column => column.Name == "HostStartMs"), i);
+                var end = TryReadOptionalDouble(elapsedCol, i);
+                if (!Guid.TryParse(recipe, out var recipeId) || recipeId == Guid.Empty || !Guid.TryParse(binding, out var bindingId) || bindingId == Guid.Empty
+                    || basis != "HostMonotonicBracket" || start is null || end is null || !double.IsFinite(start.Value) || !double.IsFinite(end.Value)
+                    || start < 0 || end < start || index is null or < 0 || string.IsNullOrWhiteSpace(stored.Unit))
+                    throw new InvalidDataException("Invalid workflow observation provenance.");
+                stored.WorkflowObservation = new(recipeId, bindingId, start.Value, end.Value, basis);
+                stored.TimestampIsHostReceipt = true;
+            }
             if (capture)
             {
                 stored.MetricKey = channel;
@@ -293,7 +317,6 @@ internal sealed partial class ProgressResultListener : ResultListener
             }
 
             StampExecution(stored, stepRunId);
-            if (unitCol is not null && i < unitCol.Data.Length && Convert.ToString(unitCol.Data.GetValue(i)) is { Length: > 0 } publishedUnit) stored.Unit = publishedUnit;
             _samples.Add(stored);
 
             var sampleEvent = MeasurementSampleEvent.FromStored(stored, index ?? i);

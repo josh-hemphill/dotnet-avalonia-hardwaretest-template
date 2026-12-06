@@ -9,49 +9,26 @@ public static class InstrumentResourceAccess
     // Prefer VisaAddress (SCPI convention), then ResourceName / Address fallbacks.
     private static readonly string[] ResourcePropertyNames = ["VisaAddress", "ResourceName", "Address"];
 
-    public static string GetResource(Instrument instrument)
-    {
-        foreach (var name in ResourcePropertyNames)
-        {
-            var prop = instrument.GetType().GetProperty(name, BindingFlags.Instance | BindingFlags.Public);
-            if (prop?.PropertyType == typeof(string) && prop.CanRead)
-            {
-                return prop.GetValue(instrument) as string ?? string.Empty;
-            }
-        }
+    /// <summary>Only explicitly VISA-shaped properties select the VISA route policy.
+    /// A serial/DUT port's generic Address remains independent of native GPIB.</summary>
+    internal static bool UsesVisaAddress(Instrument instrument) => instrument is Plugins.Instruments.RegisteredInstrument
+        || instrument.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance).Any(property =>
+            property.PropertyType == typeof(string) && (property.Name is "VisaAddress" or "ResourceName" || property.IsDefined(typeof(VisaAddressAttribute))));
 
-        return string.Empty;
-    }
+    internal static PropertyInfo? ResourceProperty(Instrument instrument)
+        => ResourcePropertyNames.Select(name => instrument.GetType().GetProperty(name, BindingFlags.Public | BindingFlags.Instance))
+            .FirstOrDefault(property => property?.PropertyType == typeof(string) && property.CanRead && property.GetIndexParameters().Length == 0);
 
+    public static string GetResource(Instrument instrument) => ResourceProperty(instrument)?.GetValue(instrument) as string ?? string.Empty;
     public static bool TrySetResource(Instrument instrument, string resource)
     {
-        foreach (var name in ResourcePropertyNames)
-        {
-            var prop = instrument.GetType().GetProperty(name, BindingFlags.Instance | BindingFlags.Public);
-            if (prop?.PropertyType == typeof(string) && prop.CanWrite)
-            {
-                prop.SetValue(instrument, resource);
-                return true;
-            }
-        }
-
-        return false;
+        // The setter and restoration must refer to the SAME selected field as
+        // reads and actual opens. Never fall through to an unrelated property.
+        var property = ResourceProperty(instrument);
+        if (property?.CanWrite != true) return false;
+        property.SetValue(instrument, resource); return true;
     }
-
-    /// True when the instrument exposes a writable VisaAddress / ResourceName / Address for Instruments rebind.
-    public static bool HasWritableResourceProperty(Instrument instrument)
-    {
-        foreach (var name in ResourcePropertyNames)
-        {
-            var prop = instrument.GetType().GetProperty(name, BindingFlags.Instance | BindingFlags.Public);
-            if (prop?.PropertyType == typeof(string) && prop.CanWrite)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
+    public static bool HasWritableResourceProperty(Instrument instrument) => ResourceProperty(instrument)?.CanWrite == true;
 
     public static IEnumerable<Instrument> CollectFromPlan(TestPlan plan)
     {

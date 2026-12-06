@@ -13,6 +13,8 @@ public enum PlanContractFormat
 public sealed class PlanContractOptions
 {
     public AppSettings? Settings { get; init; }
+    /// <summary>Optional immutable declarations for the plan's selected station. Absence keeps portable facts unresolved.</summary>
+    public StationDeviceContext? StationContext { get; init; }
 
     /// Trust <see cref="AppSettings.OpenTapPluginDirectories"/> (CLI) for this process.
     public bool TrustConfiguredPluginDirectories { get; init; }

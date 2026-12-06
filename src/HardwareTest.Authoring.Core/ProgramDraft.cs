@@ -241,6 +241,7 @@ public static class AuthoringCompileCodes
     public const string PlanIdMismatch = "PLAN_ID_MISMATCH";
     public const string MissingLimits = "MISSING_LIMITS";
     public const string SpectrumCaptureLimits = "SPECTRUM_CAPTURE_LIMITS";
+    public const string CollectionLimits = "COLLECTION_LIMITS";
     public const string TfStepUnavailable = "TF_STEP_UNAVAILABLE";
     public const string FormulaParse = "FORMULA_PARSE";
     public const string FormulaNoLower = "FORMULA_NO_LOWER";

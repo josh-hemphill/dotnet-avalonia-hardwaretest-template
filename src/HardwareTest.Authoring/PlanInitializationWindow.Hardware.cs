@@ -106,6 +106,7 @@ public sealed partial class PlanInitializationWindow
         if (SelectedHardware?.Driver is { } driver)
         {
             settings["DriverId"] = driver.Id;
+            settings["ExecutionPolicy"] = nameof(global::HardwareTest.OpenTap.Plugins.Instruments.DeviceExecutionPolicy.OwnedWorkflows);
             settings["Commissioning"] = _commissioning.Text ?? string.Empty;
         }
         return [new InstrumentRef(_slot.Text ?? "", adapter.TypeId, _address.Text ?? "") { Settings = settings }];

@@ -10,6 +10,19 @@ internal static class PublishedLibraryFixture
         ? path : BundledFolder.Value;
     internal static string Archive => Environment.GetEnvironmentVariable("HARDWARETEST_LIBRARY_TEST_ARCHIVE") is { Length: > 0 } path
         ? path : BundledArchive.Value;
+    internal static IReadOnlyList<string> PayloadFiles
+    {
+        get
+        {
+            var metadata = XDocument.Load(Path.Combine(PackageRoot, "package.xml"));
+            var files = metadata.Root!.Elements().Single(element => element.Name.LocalName == "Files")
+                .Elements().Where(element => element.Name.LocalName == "File").Select(element => (string)element.Attribute("Path")!).ToArray();
+            if (files.Length != 5 || files.Distinct(StringComparer.OrdinalIgnoreCase).Count() != files.Length
+                || files.Any(file => Path.GetFileName(file) != file || !file.EndsWith(".dll", StringComparison.Ordinal)))
+                throw new InvalidDataException("Fixture must contain exactly five simple assembly payload paths.");
+            return files;
+        }
+    }
     private static readonly Lazy<string> BundledArchive = new(() =>
     {
         var path = Path.Combine(Path.GetTempPath(), "ht-published-fixture-" + Guid.NewGuid().ToString("N") + ".TapPackage");

@@ -1,5 +1,6 @@
 using HardwareTest.OpenTap.Plugins.Basic;
 using OpenTap;
+using HardwareTest.OpenTap.Plugins.Instruments;
 
 namespace HardwareTest.Authoring;
 
@@ -20,6 +21,10 @@ public static class AuthoringFunctionIds
     public const string BasicOperatorInput = "Basic.OperatorInput";
     public const string BasicIdentityCheck = "Basic.IdentityCheck";
     public const string BasicApplyTransferFunction = "Basic.ApplyTransferFunction";
+    public const string WorkflowScalarSeries = "Workflow.ScalarSeries";
+    public const string WorkflowDcPolling = "Workflow.DcPolling";
+    public const string WorkflowScopeCapture = "Workflow.ScopeCapture";
+    public const string WorkflowZeroSpan = "Workflow.ZeroSpan";
     public const string IcIdentityQuery = "IC.IdentityQuery";
     public const string IcSafeShutdown = "IC.SafeShutdown";
 }
@@ -35,6 +40,10 @@ public static class AuthoringFunctionCatalog
 {
     private static readonly AuthoringFunctionSpec[] Specs =
     [
+        new(AuthoringFunctionIds.WorkflowScalarSeries, "InstrumentComponents.Workflows", nameof(DeviceScalarSeriesStep), true, false),
+        new(AuthoringFunctionIds.WorkflowDcPolling, "InstrumentComponents.Workflows", nameof(DeviceDcPollingStep), true, false),
+        new(AuthoringFunctionIds.WorkflowScopeCapture, "InstrumentComponents.Workflows", nameof(DeviceScopeCaptureStep), true, false),
+        new(AuthoringFunctionIds.WorkflowZeroSpan, "InstrumentComponents.Workflows", nameof(DeviceZeroSpanStep), true, false),
         new(AuthoringFunctionIds.BasicAcquireVoltage, "HardwareTest Basic", nameof(AcquireVoltageStep), true, false),
         new(AuthoringFunctionIds.BasicChannelAverage, "HardwareTest Basic", nameof(ChannelAverageStep), false, true),
         new(AuthoringFunctionIds.BasicMeanGte, "HardwareTest Basic", nameof(MeanGteStep), true, true),
@@ -78,7 +87,7 @@ public static class AuthoringFunctionCatalog
     public static bool TryGetByStep(ITestStep step, out AuthoringFunctionSpec spec)
     {
         ArgumentNullException.ThrowIfNull(step);
-        if (step is OpenTap.Plugins.Instruments.DeviceOperationStep operation)
+        if (step is IRegisteredDeviceOperationStep operation)
             return TryGet("Device." + operation.Operation, out spec);
         var typeName = step.GetType().Name;
         foreach (var candidate in All)
@@ -112,13 +121,12 @@ public static class AuthoringFunctionCatalog
 
         if (functionId.StartsWith("Device.", StringComparison.Ordinal))
         {
-            return new OpenTap.Plugins.Instruments.DeviceOperationStep
-            {
-                Operation = functionId[7..],
-                Arguments = global::HardwareTest.OpenTap.Plugins.Instruments.DeviceOperationRequests.Template(functionId[7..])
-            };
+            return CreateDeviceStep(functionId);
         }
 
+        // Keep the execution-library type graph out of basic authoring's JIT
+        // path. Portable basic drafts do not require loading an execution home.
+        if (functionId.StartsWith("Workflow.", StringComparison.Ordinal)) return CreateWorkflowStep(spec.Id);
         ITestStep? created = spec.Id switch
         {
             AuthoringFunctionIds.BasicAcquireVoltage => new AcquireVoltageStep(),
@@ -136,6 +144,23 @@ public static class AuthoringFunctionCatalog
                 $"{AuthoringCompileCodes.UnknownFunction}: '{functionId}' ({spec.TypeName}) is not loaded.");
         return created;
     }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static ITestStep CreateDeviceStep(string functionId) => new DeviceOperationStep
+    {
+        Operation = functionId[7..],
+        Arguments = DeviceOperationRequests.Template(functionId[7..]),
+    };
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static ITestStep CreateWorkflowStep(string functionId) => functionId switch
+    {
+        AuthoringFunctionIds.WorkflowScalarSeries => new DeviceScalarSeriesStep(),
+        AuthoringFunctionIds.WorkflowDcPolling => new DeviceDcPollingStep(),
+        AuthoringFunctionIds.WorkflowScopeCapture => new DeviceScopeCaptureStep(),
+        AuthoringFunctionIds.WorkflowZeroSpan => new DeviceZeroSpanStep(),
+        _ => throw new AuthoringWorkspaceException($"{AuthoringCompileCodes.UnknownFunction}: Unknown workflow '{functionId}'."),
+    };
 
     private static ITestStep? TryCreateFromPluginManager(string typeName)
     {

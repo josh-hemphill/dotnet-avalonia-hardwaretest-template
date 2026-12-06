@@ -32,14 +32,14 @@ public sealed class ExplicitSlotBindingTests
         await session.LoadPlanAsync(SavePlan(temporary.Path));
         var sync = typeof(OpenTapSession).GetField("_sync", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(session)!;
         using var gateClaimed = new ManualResetEventSlim();
-        using var allowRun = new ManualResetEventSlim();
+        session.Pause();
         using var binderFinished = new ManualResetEventSlim();
         session.PropertyChanged += (sender, change) =>
         {
             if (change.PropertyName == nameof(session.IsExecuting) && session.IsExecuting)
             {
                 gateClaimed.Set();
-                _ = allowRun.Wait(TimeSpan.FromSeconds(10));
+
             }
         };
         bool? bound = null;
@@ -56,7 +56,9 @@ public sealed class ExplicitSlotBindingTests
             {
                 binder.Start();
                 Assert.True(SpinWait.SpinUntil(() => (binder.ThreadState & ThreadState.WaitSleepJoin) != 0, TimeSpan.FromSeconds(5)));
-                run = Task.Run(() => session.RunAsync());
+                // Admit on this thread while it owns the monitor; the waiting
+                // binder must recheck after the run has claimed the same boundary.
+                run = session.RunAsync();
                 Assert.True(gateClaimed.Wait(TimeSpan.FromSeconds(5)));
             }
             Assert.True(binderFinished.Wait(TimeSpan.FromSeconds(5)));
@@ -67,7 +69,7 @@ public sealed class ExplicitSlotBindingTests
         }
         finally
         {
-            allowRun.Set();
+            session.ResumeTransport();
             if (run is not null) _ = await run.WaitAsync(TimeSpan.FromSeconds(60));
             _ = binder.Join(TimeSpan.FromSeconds(5));
         }
@@ -145,8 +147,8 @@ public sealed class ExplicitSlotBindingTests
         {
             var plan = Assert.IsType<TestPlan>(typeof(OpenTapSession).GetField("_plan", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(realSession));
             var instruments = InstrumentResourceAccess.CollectFromPlan(plan).ToArray();
-            Assert.Equal(first, InstrumentResourceAccess.GetResource(instruments.Single(instrument => instrument.Name == "DMM-A")));
-            Assert.Equal(second, InstrumentResourceAccess.GetResource(instruments.Single(instrument => instrument.Name == "DMM-B")));
+            Assert.Equal("MOCK::A-original", InstrumentResourceAccess.GetResource(instruments.Single(instrument => instrument.Name == "DMM-A")));
+            Assert.Equal("MOCK::B-original", InstrumentResourceAccess.GetResource(instruments.Single(instrument => instrument.Name == "DMM-B")));
         }
     }
 

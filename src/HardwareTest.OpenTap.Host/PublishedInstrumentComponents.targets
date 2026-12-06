@@ -1,27 +1,38 @@
 <Project>
+  <Import Project="ValidateInstrumentArchive.targets" />
   <PropertyGroup>
     <_InstrumentComponentsReleaseName>InstrumentComponents.OpenTap.0.4.0-alpha.2.TapPackage</_InstrumentComponentsReleaseName>
     <_InstrumentComponentsReleaseUrl>https://github.com/josh-hemphill/instrument-components/releases/download/v0.4.0-alpha.2/$(_InstrumentComponentsReleaseName)</_InstrumentComponentsReleaseUrl>
     <_InstrumentComponentsReleaseSha256>61D6F32CF35BB46D949698EAAFB96FF56305E8066BA4AB421780CD166A09AB3A</_InstrumentComponentsReleaseSha256>
     <_InstrumentComponentsExpectedSha256>$(_InstrumentComponentsReleaseSha256)</_InstrumentComponentsExpectedSha256>
     <_InstrumentComponentsExpectedSha256 Condition="'$(ApprovedInstrumentComponentsArchiveSha256)' != ''">$(ApprovedInstrumentComponentsArchiveSha256)</_InstrumentComponentsExpectedSha256>
+    <_InstrumentComponentsActiveVersion>$(ApprovedInstrumentComponentsBundleVersion)</_InstrumentComponentsActiveVersion>
+    <_InstrumentComponentsActiveArchiveName>InstrumentComponents.OpenTap.$(_InstrumentComponentsActiveVersion).TapPackage</_InstrumentComponentsActiveArchiveName>
     <_InstrumentComponentsCache>$(MSBuildProjectDirectory)/obj/published-instrument-components/0.4.0-alpha.2</_InstrumentComponentsCache>
     <!-- An offline build can supply the genuine release archive. It is still verified. -->
     <_InstrumentComponentsArchiveDefaulted Condition="'$(InstrumentComponentsReleaseArchive)' == ''">true</_InstrumentComponentsArchiveDefaulted>
     <InstrumentComponentsReleaseArchive Condition="'$(InstrumentComponentsReleaseArchive)' == ''">$(_InstrumentComponentsCache)/$(_InstrumentComponentsReleaseName)</InstrumentComponentsReleaseArchive>
   </PropertyGroup>
   <ItemGroup>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute" Condition="'$(ApprovedInstrumentComponentsBundleVersion)' != ''">
+      <_Parameter1>ApprovedInstrumentComponentsBundleVersion</_Parameter1>
+      <_Parameter2>$(ApprovedInstrumentComponentsBundleVersion)</_Parameter2>
+    </AssemblyAttribute>
     <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute" Condition="'$(ApprovedInstrumentComponentsArchiveSha256)' != ''">
       <_Parameter1>ApprovedInstrumentComponentsArchiveSha256</_Parameter1>
       <_Parameter2>$(ApprovedInstrumentComponentsArchiveSha256)</_Parameter2>
     </AssemblyAttribute>
     <EmbeddedResource Include="$(InstrumentComponentsReleaseArchive)" LogicalName="HardwareTest.OpenTap.Host.InstrumentComponents.OpenTap.TapPackage" />
     <!-- Ship the archive, not loose plugins: metadata-only authoring must stay isolated. -->
-    <Content Include="$(InstrumentComponentsReleaseArchive)" Link="PublishedArtifacts/$(_InstrumentComponentsReleaseName)" CopyToOutputDirectory="Always" CopyToPublishDirectory="Always" />
+    <Content Include="$(InstrumentComponentsReleaseArchive)" Link="PublishedArtifacts/$(_InstrumentComponentsActiveArchiveName)" CopyToOutputDirectory="Always" CopyToPublishDirectory="Always" />
   </ItemGroup>
   <Target Name="ProvisionPublishedInstrumentComponents"
           BeforeTargets="PrepareForBuild;AssignTargetPaths;PrepareResources;GetCopyToOutputDirectoryItems"
           Condition="'$(DesignTimeBuild)' != 'true'">
+    <Error Condition="'$(ApprovedInstrumentComponentsBundleVersion)' == ''"
+           Text="This candidate requires the matching InstrumentComponents 0.4.0-alpha.3 bundle with Workflows. Supply InstrumentComponentsReleaseArchive, ApprovedInstrumentComponentsArchiveSha256 and ApprovedInstrumentComponentsBundleVersion for the qualified local candidate; the historical alpha.2 default is not compatible. A production default pin must be installed with the qualified cohort." />
+    <Error Condition="'$(ApprovedInstrumentComponentsBundleVersion)' != '' And ('$(ApprovedInstrumentComponentsArchiveSha256)' == '' Or !$([System.Text.RegularExpressions.Regex]::IsMatch('$(ApprovedInstrumentComponentsBundleVersion)', '^[0-9]+[.][0-9]+[.][0-9]+-(alpha|beta|rc)[.][0-9]+$')))"
+           Text="An approved candidate bundle version requires an explicitly approved local archive digest and a prerelease version." />
     <Error Condition="'$(ApprovedInstrumentComponentsArchiveSha256)' != '' And ('$(_InstrumentComponentsArchiveDefaulted)' == 'true' Or !$([System.Text.RegularExpressions.Regex]::IsMatch('$(ApprovedInstrumentComponentsArchiveSha256)', '^[a-fA-F0-9]{64}$')))"
            Text="Use a local InstrumentComponentsReleaseArchive and a SHA-256 digest for ApprovedInstrumentComponentsArchiveSha256." />
     <MakeDir Directories="$(_InstrumentComponentsCache)" Condition="'$(_InstrumentComponentsArchiveDefaulted)' == 'true'" />
@@ -34,5 +45,6 @@
     </GetFileHash>
     <Error Condition="'%(_InstrumentComponentsArchiveHash.FileHash)' != '$(_InstrumentComponentsExpectedSha256)'"
            Text="InstrumentComponents release SHA256 mismatch. Expected $(_InstrumentComponentsExpectedSha256); received %(_InstrumentComponentsArchiveHash.FileHash)." />
+    <ValidateInstrumentComponentsArchive Archive="$(InstrumentComponentsReleaseArchive)" Version="$(ApprovedInstrumentComponentsBundleVersion)" ConfiguredVersion="$(InstrumentComponentsVersion)" />
   </Target>
 </Project>

@@ -12,14 +12,37 @@ namespace HardwareTest.OpenTap.Host.Worker;
 /// Worker-process dispatcher: one in-process <see cref="OpenTapSession"/> exposed over JSON-RPC.
 public static class OpenTapWorkerServer
 {
-    public static async Task RunAsync(Stream input, Stream output, CancellationToken cancellationToken)
+    public static Task RunAsync(Stream input, Stream output, CancellationToken cancellationToken)
+        => RunCoreAsync(input, output, cancellationToken, null, null);
+    internal static Task RunAsync(Stream input, Stream output, CancellationToken cancellationToken,
+        Func<AppSettings, WorkerTransportComposition> fixtureComposition, Action<OpenTapRunControlState>? beforeRunDispatch = null)
+    {
+        ArgumentNullException.ThrowIfNull(fixtureComposition);
+        return RunCoreAsync(input, output, cancellationToken, fixtureComposition, beforeRunDispatch);
+    }
+    private static async Task RunCoreAsync(Stream input, Stream output, CancellationToken cancellationToken,
+        Func<AppSettings, WorkerTransportComposition>? fixtureComposition, Action<OpenTapRunControlState>? beforeRunDispatch)
     {
         var handler = new HeaderDelimitedMessageHandler(output, input, WorkerProtocol.CreateFormatter());
         using var rpc = new JsonRpc(handler);
-        rpc.AddLocalRpcTarget(new RpcTarget(rpc));
+        var target = new RpcTarget(rpc, fixtureComposition, beforeRunDispatch);
+        rpc.AddLocalRpcTarget(target);
+        rpc.Disconnected += (_, _) => target.Disconnect();
         rpc.StartListening();
         using var registration = cancellationToken.Register(rpc.Dispose);
-        await rpc.Completion.ConfigureAwait(false);
+        Exception? connectionFailure = null;
+        try { await rpc.Completion.ConfigureAwait(false); }
+        catch (Exception error) { connectionFailure = error; }
+        finally { target.Disconnect(); }
+        // This property is only a drain fence after listening has stopped.
+        try { await rpc.DispatchCompletion.ConfigureAwait(false); }
+        catch (Exception error)
+        {
+            throw connectionFailure is null ? error : new AggregateException("Worker connection and dispatch cleanup failed.", connectionFailure, error);
+        }
+        if (target.DisconnectFailure is { } cleanupFailure)
+            throw connectionFailure is null ? cleanupFailure : new AggregateException("Worker connection and execution cleanup failed.", connectionFailure, cleanupFailure);
+        if (connectionFailure is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(connectionFailure).Throw();
     }
 
     private static async Task DispatchAsync(
@@ -35,7 +58,8 @@ public static class OpenTapWorkerServer
         Action<long, string, OpenTapProgress> writeEvent,
         Func<OpenTapSession> requireSession,
         Func<WorkerSnapshot> requireSnapshot,
-        CancellationToken admittedRunToken)
+        OpenTapRunControlState? admittedRunControl,
+        Func<AppSettings, WorkerTransportComposition>? fixtureComposition)
     {
         var method = envelope.Method;
         switch (method)
@@ -44,8 +68,10 @@ public static class OpenTapWorkerServer
                 {
                     var init = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerInitRequest)
                                ?? new WorkerInitRequest();
-                    var settings = init.Settings ?? new AppSettings();
-                    setSettings(settings);
+                    var settings = WorkerStartupConfiguration.Prepare(init.Settings ?? new AppSettings()).CopySettings();
+                    var composition = fixtureComposition?.Invoke(settings);
+                    if (fixtureComposition is not null && (composition?.Managed is null || composition.OpenNative is null))
+                        throw new InvalidOperationException("A fixture must replace both managed and native transports.");
                     var gate = new VisaSessionGate();
                     var bench = new BenchOperationCoordinator();
                     var runControl = new RunControl(gate);
@@ -54,15 +80,16 @@ public static class OpenTapWorkerServer
                         gate,
                         runControl,
                         message => log.Warning("{Message}", message),
-                        bench: bench);
-                    setVisa(visa);
+                        buildInners: composition?.Managed, bench: bench);
                     var session = new OpenTapSession(
                         settings,
                         log,
                         visa,
                         bench,
-                        cancelExecuteWithToken: true);
-                    setSession(session);
+                        cancelExecuteWithToken: true, clock: null, nativeOpen: composition?.OpenNative);
+                    // Publish only after complete construction; the Init admission
+                    // state keeps every other nontrivial method out until its reply is ready.
+                    setSettings(settings); setVisa(visa); setSession(session);
                     writeOk(
                         envelope.Id,
                         method,
@@ -80,17 +107,27 @@ public static class OpenTapWorkerServer
 
             case WorkerProtocol.ApplySettings:
                 {
-                    var incoming = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.AppSettings);
-                    if (incoming is not null)
+                    var incoming = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.AppSettings)
+                        ?? throw new InvalidDataException("Worker settings are missing.");
+                    incoming = WorkerStartupConfiguration.Prepare(incoming).CopySettings();
+                    var current = getSettings(); var controller = getVisa() ?? throw new InvalidOperationException("Worker is not initialized.");
+                    var directories = incoming.OpenTapPluginDirectories?.ToList() ?? throw new InvalidDataException("Plugin directories are missing.");
+                    bool applied = false; string? reason = null;
+                    if (!WorkerStartupConfiguration.SameRoutes(current, incoming)) reason = "Native route declarations changed. Recreate the Worker before applying these settings.";
+                    else if (current.NativeGpibEndpoints.Count > 0 && incoming.UseMockVisa != controller.EffectiveUseMockVisa)
+                        reason = "Commissioned routes fix this Worker's VISA mode. Recreate the Worker to change it.";
+                    else if (!controller.TryApply(incoming.UseMockVisa, out var modeReason)) reason = modeReason;
+                    else
                     {
-                        CopySettings(getSettings(), incoming);
-                        _ = (getVisa()?.TryApply(incoming.UseMockVisa, out _));
+                        // Every fallible conversion/allocation precedes the mode commit.
+                        incoming.OpenTapPluginDirectories = directories; CopySettings(current, incoming); applied = true;
                     }
-
-                    writeOk(
-                        envelope.Id,
-                        method,
-                        WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
+                    var outcome = new WorkerSettingsApplyResult { Applied = applied, EffectiveUseMockVisa = controller.EffectiveUseMockVisa, Reason = reason };
+                    // Commit truth survives an optional snapshot failure.
+                    writeOk(envelope.Id, method, WorkerProtocol.SerializePayload(outcome, WorkerJsonContext.Default.WorkerSettingsApplyResult));
+                    try { outcome.Snapshot = requireSnapshot(); outcome.Snapshot.EffectiveUseMockVisa = controller.EffectiveUseMockVisa; }
+                    catch (Exception error) { outcome.Reason = (reason is null ? string.Empty : reason + " ") + "Snapshot unavailable: " + error.Message; }
+                    writeOk(envelope.Id, method, WorkerProtocol.SerializePayload(outcome, WorkerJsonContext.Default.WorkerSettingsApplyResult));
                     return;
                 }
 
@@ -203,7 +240,7 @@ public static class OpenTapWorkerServer
                     // The Worker owns this token before dispatch. Abort can cancel the attempt
                     // even if the OpenTAP execution context has yet to be created.
                     var summary = await requireSession()
-                        .RunAsync(progress, admittedRunToken, req.RunId)
+                        .RunWorkerAsync(progress, admittedRunControl!, req.RunId)
                         .ConfigureAwait(false);
                     writeOk(
                         envelope.Id,
@@ -222,7 +259,7 @@ public static class OpenTapWorkerServer
                         p => writeEvent(envelope.Id, WorkerProtocol.Progress, p));
                     // Cooperative cancel is Abort; see Run above.
                     var summary = await requireSession()
-                        .RunSelectionAsync(req.StepPath, progress, admittedRunToken, req.RunId, req.IncludeCleanup)
+                        .RunWorkerAsync(progress, admittedRunControl!, req.RunId, req.StepPath, req.IncludeCleanup)
                         .ConfigureAwait(false);
                     writeOk(
                         envelope.Id,
@@ -411,150 +448,311 @@ public static class OpenTapWorkerServer
         }
     }
 
-    private sealed class RpcTarget(JsonRpc rpc)
+    private sealed class RpcTarget(JsonRpc rpc, Func<AppSettings, WorkerTransportComposition>? fixtureComposition, Action<OpenTapRunControlState>? beforeRunDispatch)
     {
         private readonly ILogger _log = Log.ForContext(typeof(OpenTapWorkerServer));
         private OpenTapSession? _session;
         private VisaModeController? _visa;
         private AppSettings _settings = new();
         private readonly object _runAdmission = new();
-        private CancellationTokenSource? _admittedRun;
+        private AcceptedRun? _admittedRun;
+        private string? _latestTerminalAttempt;
+        private ulong _attemptHighWater;
+        private bool _disconnected;
+        private bool _retiring;
+        private Exception? _disconnectFailure;
+        internal Exception? DisconnectFailure { get { lock (_runAdmission) return _disconnectFailure; } }
+        private int _initialization;
+        private bool _settingsUpdating;
+
+        private sealed class AcceptedRun(string id, CancellationTokenSource cancellation, OpenTapRunControlState control)
+        {
+            internal readonly string Id = id;
+            internal readonly CancellationTokenSource Cancellation = cancellation;
+            internal readonly OpenTapRunControlState Control = control;
+            internal bool Terminal;
+            internal int Controls;
+            internal readonly TaskCompletionSource ControlsDrained = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        public void Disconnect()
+        {
+            AcceptedRun? active;
+            lock (_runAdmission)
+            {
+                if (_disconnected) return;
+                _disconnected = true;
+                active = _admittedRun is { Terminal: false } run ? run : null;
+                if (active is not null) active.Controls++;
+            }
+            if (active is not null)
+                _ = Task.Run(() =>
+                {
+                    try { active.Cancellation.Cancel(); }
+                    catch (Exception error)
+                    {
+                        lock (_runAdmission) _disconnectFailure = error;
+                        Warn(error, "Worker disconnect stop failed");
+                    }
+                    finally { FinishControl(active); }
+                });
+        }
+
+        private void FinishControl(AcceptedRun attempt)
+        {
+            lock (_runAdmission)
+                if (--attempt.Controls == 0 && attempt.Terminal) attempt.ControlsDrained.TrySetResult();
+        }
+
+        private void Warn(Exception error, string message)
+        {
+            try { _log.Warning(error, "{Message}", message); } catch { /* Diagnostics cannot bypass ownership cleanup. */ }
+        }
+
+        private static bool ValidAttempt(string? id, out ulong sequence)
+        {
+            sequence = 0;
+            return id is { Length: > 0 and <= 20 } && id[0] is >= '1' and <= '9'
+                && id.All(character => character is >= '0' and <= '9')
+                && ulong.TryParse(id, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out sequence);
+        }
+
+        private static bool Passive(string method) => method is WorkerProtocol.Ping
+            or WorkerProtocol.GetRunAttemptState or WorkerProtocol.TryGetStepConditionSummary
+            or WorkerProtocol.EnumerateParameters or WorkerProtocol.TryGetParameter;
 
         [JsonRpcMethod("invoke")]
         public async Task<WorkerEnvelope> InvokeAsync(WorkerEnvelope envelope)
         {
             WorkerEnvelope? response = null;
-            using var progressPump = envelope.Method is WorkerProtocol.Run or WorkerProtocol.RunSelection
-                ? new ProgressPump(rpc)
-                : null;
-
+            using var progressPump = envelope.Method is WorkerProtocol.Run or WorkerProtocol.RunSelection ? new ProgressPump(rpc) : null;
             using var runCancellation = progressPump is null ? null : new CancellationTokenSource();
+            using var admittedControl = progressPump is null ? null : new OpenTapRunControlState();
+            admittedControl?.BeginRun(runCancellation!.Token);
+            AcceptedRun? ownedRun = null;
+            AcceptedRun? controlTarget = null;
+            var idleAbort = false;
+            var ownsMutation = false;
+            var isRunControl = envelope.Method is WorkerProtocol.Abort or WorkerProtocol.Pause or WorkerProtocol.Resume;
             lock (_runAdmission)
             {
-                if (runCancellation is not null)
+                if (_disconnected || _retiring) return Refuse(envelope, "Worker connection is stopped or retiring.");
+                if (envelope.Method == WorkerProtocol.Init)
                 {
-                    if (_admittedRun is not null)
-                        return new WorkerEnvelope { Id = envelope.Id, Method = envelope.Method, Ok = false, Error = "A run is already in progress." };
-                    _admittedRun = runCancellation;
+                    if (_initialization != 0) return Refuse(envelope, "Worker initialization is one-shot. Recreate the process.");
+                    _initialization = 1;
                 }
-                else if (envelope.Method == WorkerProtocol.Abort)
+                else if (_initialization != 2 && envelope.Method is not (WorkerProtocol.Ping or WorkerProtocol.Shutdown))
+                    return Refuse(envelope, "Worker initialization is pending or failed. Recreate the process.");
+                if (envelope.Method == WorkerProtocol.GetRunAttemptState)
                 {
-                    _admittedRun?.Cancel();
+                    if (!ValidAttempt(envelope.RunAttempt, out _)) return Refuse(envelope, "An exact private attempt sequence is required.");
+                    var current = _admittedRun?.Id == envelope.RunAttempt ? _admittedRun : null;
+                    if (current is null && _latestTerminalAttempt != envelope.RunAttempt) return Refuse(envelope, "Unknown run attempt.");
+                    return new WorkerEnvelope
+                    {
+                        Id = envelope.Id,
+                        Method = envelope.Method,
+                        Ok = true,
+                        Payload = WorkerProtocol.SerializePayload(new WorkerBoolResult { Ok = current?.Terminal ?? true }, WorkerJsonContext.Default.WorkerBoolResult)
+                    };
                 }
-            }
-
-            void WriteOk(long id, string method, System.Text.Json.JsonElement? payload)
-            {
-                response = new WorkerEnvelope
+                if (envelope.Method == WorkerProtocol.ApplySettings)
                 {
-                    Id = id,
-                    Method = method,
-                    Ok = true,
-                    Payload = payload,
-                };
-            }
-
-            void WriteError(long id, string method, string error)
-            {
-                response = new WorkerEnvelope
+                    if (_settingsUpdating || _admittedRun is not null)
+                        return new WorkerEnvelope
+                        {
+                            Id = envelope.Id,
+                            Method = envelope.Method,
+                            Ok = true,
+                            Payload = WorkerProtocol.SerializePayload(new WorkerSettingsApplyResult
+                            {
+                                Applied = false,
+                                EffectiveUseMockVisa = _visa?.EffectiveUseMockVisa ?? _settings.UseMockVisa,
+                                Reason = "Settings cannot change during an admitted run or another settings transaction."
+                            }, WorkerJsonContext.Default.WorkerSettingsApplyResult)
+                        };
+                    _settingsUpdating = true; ownsMutation = true;
+                }
+                else if (runCancellation is not null)
                 {
-                    Id = id,
-                    Method = method,
-                    Ok = false,
-                    Error = error,
-                };
-            }
-
-            void WriteEvent(long id, string method, OpenTapProgress progress)
-            {
-                (progressPump ?? throw new InvalidOperationException("Progress requires a run request."))
-                                .Enqueue(id, method, progress);
+                    if (_admittedRun is not null || _settingsUpdating) return Refuse(envelope, "A run or settings transaction is already in progress.");
+                    if (!ValidAttempt(envelope.RunAttempt, out var sequence) || sequence <= _attemptHighWater)
+                        return Refuse(envelope, "A fresh monotone private attempt sequence is required.");
+                    _attemptHighWater = sequence;
+                    ownedRun = new AcceptedRun(envelope.RunAttempt!, runCancellation, admittedControl!);
+                    _admittedRun = ownedRun;
+                }
+                else if (isRunControl)
+                {
+                    idleAbort = envelope.Method == WorkerProtocol.Abort && envelope.RunAttempt == string.Empty;
+                    if (idleAbort)
+                    {
+                        if (_admittedRun is not null || _settingsUpdating) return Refuse(envelope, "Idle invalidation cannot target an admitted run or settings transaction.");
+                        _settingsUpdating = true;
+                    }
+                    else
+                    {
+                        if (!ValidAttempt(envelope.RunAttempt, out _) || _admittedRun is null || _admittedRun.Id != envelope.RunAttempt || _admittedRun.Terminal)
+                            return Refuse(envelope, "The requested run attempt no longer accepts controls.");
+                        controlTarget = _admittedRun;
+                        controlTarget.Controls++;
+                    }
+                }
+                else if (!Passive(envelope.Method))
+                {
+                    if (_admittedRun is not null || _settingsUpdating) return Refuse(envelope, "The admitted run or settings transaction owns plan mutation and retirement.");
+                    _settingsUpdating = true; ownsMutation = true;
+                    if (envelope.Method == WorkerProtocol.Shutdown) _retiring = true;
+                }
             }
 
             try
             {
-                Task Dispatch()
+                if (isRunControl)
                 {
-                    return DispatchAsync(
-                                        envelope,
-                                        session => _session = session,
-                                        () => _visa,
-                                        visa => _visa = visa,
-                                        () => _settings,
-                                        settings => _settings = settings,
-                                        _log,
-                                        WriteOk,
-                                        WriteError,
-                                        WriteEvent,
-                                        RequireSession,
-                                        RequireSnapshot,
-                                        runCancellation?.Token ?? CancellationToken.None);
+                    try
+                    {
+                        if (idleAbort) RequireSession().Abort();
+                        else if (envelope.Method == WorkerProtocol.Abort) controlTarget!.Cancellation.Cancel();
+                        else if (envelope.Method == WorkerProtocol.Pause) controlTarget!.Control.Pause();
+                        else
+                        {
+                            var request = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerResumeRequest);
+                            controlTarget!.Control.Resume(request?.Response, request?.TransportOnly == true);
+                        }
+                        return new WorkerEnvelope
+                        {
+                            Id = envelope.Id,
+                            Method = envelope.Method,
+                            Ok = true,
+                            Payload = WorkerProtocol.SerializePayload(RequireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot)
+                        };
+                    }
+                    finally
+                    {
+                        if (controlTarget is not null) FinishControl(controlTarget);
+                    }
                 }
 
-                try
+                void WriteOk(long id, string method, System.Text.Json.JsonElement? payload) => response = new WorkerEnvelope { Id = id, Method = method, Ok = true, Payload = payload };
+                void WriteError(long id, string method, string error) => response = new WorkerEnvelope { Id = id, Method = method, Ok = false, Error = error };
+                void WriteEvent(long id, string method, OpenTapProgress progress) => (progressPump ?? throw new InvalidOperationException("Progress requires a run request.")).Enqueue(id, method, progress);
+                Task Dispatch() => DispatchAsync(envelope, session => _session = session, () => _visa, visa => _visa = visa,
+                    () => _settings, settings => _settings = settings, _log, WriteOk, WriteError, WriteEvent,
+                    RequireSession, RequireSnapshot, admittedControl, fixtureComposition);
+                Exception? executionFailure = null;
+                Exception? stopFailure = null;
+                Exception? deliveryFailure = null;
+                if (progressPump is not null)
                 {
-                    if (progressPump is not null)
+                    var execution = Task.Run(async () =>
                     {
-                        var execution = Task.Run(Dispatch);
-                        if (await Task.WhenAny(execution, progressPump.Completion).ConfigureAwait(false) == progressPump.Completion
-                            && (progressPump.Completion.IsFaulted || progressPump.Completion.IsCanceled))
+                        try { beforeRunDispatch?.Invoke(admittedControl!); await Dispatch().ConfigureAwait(false); }
+                        finally
                         {
-                            // Rejected delivery can strand an operator prompt. Abort outside
-                            // the source callback, then observe execution cleanup even if
-                            // abort's state notifications encounter the closed progress queue.
-                            try
+                            // The execution task owns this fact; a concurrently blocked
+                            // stop callback cannot postpone terminal observation.
+                            lock (_runAdmission)
                             {
-                                RequireSession().Abort();
-                            }
-                            catch (Exception error)
-                            {
-                                _log.Warning(error, "OpenTAP abort after progress delivery failure raised an error");
+                                ownedRun!.Terminal = true;
+                                _latestTerminalAttempt = ownedRun.Id;
+                                if (ownedRun.Controls == 0) ownedRun.ControlsDrained.TrySetResult();
                             }
                         }
-                        await execution.ConfigureAwait(false);
-                    }
-                    else
+                    });
+                    try
                     {
-                        await Dispatch().ConfigureAwait(false);
+                        if (await Task.WhenAny(execution, progressPump.Completion).ConfigureAwait(false) == progressPump.Completion
+                            && !progressPump.Completion.IsCompletedSuccessfully)
+                        {
+                            Task? stop = null;
+                            lock (_runAdmission)
+                            {
+                                if (!ownedRun!.Terminal)
+                                {
+                                    ownedRun.Controls++;
+                                    stop = Task.Run(() =>
+                                    {
+                                        try { runCancellation!.Cancel(); }
+                                        finally { FinishControl(ownedRun); }
+                                    });
+                                }
+                            }
+                            if (stop is not null)
+                            {
+                                try { await stop.ConfigureAwait(false); }
+                                catch (Exception error) { stopFailure = error; }
+                            }
+                        }
+                        // Always observe actual dispatch/resource cleanup, even after a stop failure.
+                        try { await execution.ConfigureAwait(false); }
+                        catch (Exception error) { executionFailure = error; }
                     }
-                }
-                finally
-                {
-                    if (progressPump is not null)
+                    finally
                     {
-                        await progressPump.CompleteAsync().ConfigureAwait(false);
+                        // Dispatch completion is observed even if a stop callback fails.
+                        if (!execution.IsCompleted)
+                        {
+                            try { await execution.ConfigureAwait(false); }
+                            catch (Exception error) { executionFailure ??= error; }
+                        }
                     }
+                    await ownedRun!.ControlsDrained.Task.ConfigureAwait(false);
+                    try { await progressPump.CompleteAsync().ConfigureAwait(false); }
+                    catch (Exception error) { deliveryFailure = error; }
+                    var failures = new[] { executionFailure, stopFailure, deliveryFailure }.OfType<Exception>().ToArray();
+                    if (failures.Length == 1) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failures[0]).Throw();
+                    if (failures.Length > 1) throw new AggregateException("Worker execution and cleanup failed.", failures);
                 }
+                else await Task.Run(Dispatch).ConfigureAwait(false);
             }
-            catch (Exception ex)
-            {
-                _log.Warning(ex, "OpenTAP worker request {Method} failed", envelope.Method);
-                WriteError(envelope.Id, envelope.Method, ex.Message);
-            }
-
-            if (runCancellation is not null)
+            catch (Exception error)
             {
                 lock (_runAdmission)
                 {
-                    if (ReferenceEquals(_admittedRun, runCancellation)) _admittedRun = null;
+                    if (_disconnected && ownedRun is not null)
+                        _disconnectFailure = _disconnectFailure is null ? error : new AggregateException("Worker disconnect and dispatch cleanup failed.", _disconnectFailure, error);
+                }
+                Warn(error, "OpenTAP worker request " + envelope.Method + " failed");
+                if (envelope.Method != WorkerProtocol.ApplySettings || response?.Ok != true)
+                {
+                    response = envelope.Method == WorkerProtocol.ApplySettings
+                        ? new WorkerEnvelope
+                        {
+                            Id = envelope.Id,
+                            Method = envelope.Method,
+                            Ok = true,
+                            Payload = WorkerProtocol.SerializePayload(new WorkerSettingsApplyResult
+                            {
+                                Applied = false,
+                                EffectiveUseMockVisa = _visa?.EffectiveUseMockVisa ?? _settings.UseMockVisa,
+                                Reason = error.Message
+                            }, WorkerJsonContext.Default.WorkerSettingsApplyResult)
+                        }
+                        : new WorkerEnvelope { Id = envelope.Id, Method = envelope.Method, Ok = false, Error = error.ToString(), Payload = response?.Payload };
                 }
             }
-
-            var result = response ?? new WorkerEnvelope
+            finally
             {
-                Id = envelope.Id,
-                Method = envelope.Method,
-                Ok = false,
-                Error = "Worker request completed without a response.",
-            };
-            return result;
+                lock (_runAdmission)
+                {
+                    if (envelope.Method == WorkerProtocol.Init) _initialization = response?.Ok == true ? 2 : 3;
+                    if (ownsMutation || idleAbort) _settingsUpdating = false;
+                    if (ownedRun is not null && ReferenceEquals(_admittedRun, ownedRun)) _admittedRun = null;
+                }
+            }
+            return response ?? Refuse(envelope, "Worker request completed without a response.");
         }
 
         private OpenTapSession RequireSession()
             => _session ?? throw new InvalidOperationException("Worker is not initialized.");
 
+        private static WorkerEnvelope Refuse(WorkerEnvelope request, string reason) => new() { Id = request.Id, Method = request.Method, Ok = false, Error = reason };
         private WorkerSnapshot RequireSnapshot()
-            => WorkerSnapshot.Capture(RequireSession());
+        {
+            var snapshot = WorkerSnapshot.Capture(RequireSession()); snapshot.EffectiveUseMockVisa = _visa?.EffectiveUseMockVisa; return snapshot;
+        }
 
     }
 
@@ -674,7 +872,7 @@ public static class OpenTapWorkerServer
     {
         dest.UseMockVisa = src.UseMockVisa;
         dest.DataDirectory = src.DataDirectory;
-        dest.OpenTapPluginDirectories = [.. src.OpenTapPluginDirectories];
+        dest.OpenTapPluginDirectories = src.OpenTapPluginDirectories;
         dest.ExportOpenTapResults = src.ExportOpenTapResults;
         dest.IsEngineerDebugMode = src.IsEngineerDebugMode;
         dest.LogMinimumLevel = src.LogMinimumLevel;

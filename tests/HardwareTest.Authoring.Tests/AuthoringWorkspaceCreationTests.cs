@@ -1,3 +1,4 @@
+using HardwareTest.OpenTap.Host;
 using Xunit;
 
 namespace HardwareTest.Authoring.Tests;
@@ -31,7 +32,7 @@ public sealed class AuthoringWorkspaceCreationTests : IDisposable
         Assert.Equal("Product tests", loaded.Files.Manifest.Package.Name);
         Assert.Equal("Workspace", loaded.Files.Manifest.DisplayName);
         if (kind == WorkspaceTemplateKind.HardwareScaffold)
-            Assert.Equal("0.4.0-alpha.2", Assert.Single(loaded.Files.Manifest.Dependencies, package => package.Package == AuthoringInstrumentCatalog.LibraryPackage).Version);
+            Assert.Equal(PublishedInstrumentComponents.BundledVersion, Assert.Single(loaded.Files.Manifest.Dependencies, package => package.Package == AuthoringInstrumentCatalog.LibraryPackage).Version);
         Assert.Equal(loaded.Files.Manifest.DisplayName, new AuthoringDocumentStore(first.Destination).LoadWorkspace().Document!.Manifest.DisplayName);
         if (kind == WorkspaceTemplateKind.Empty)
         {
@@ -267,7 +268,7 @@ public sealed class AuthoringWorkspaceCreationTests : IDisposable
         _ = new AuthoringWorkspaceInitializer().Create(request);
         var loaded = AuthoringSourceWorkspaceLoader.Load(request.Destination);
         Assert.Contains(loaded.Files.Manifest.Dependencies, package => package.Package == AuthoringInstrumentCatalog.LibraryPackage);
-        Assert.Equal("0.4.0-alpha.2", Assert.Single(loaded.Files.Manifest.Dependencies, package => package.Package == AuthoringInstrumentCatalog.LibraryPackage).Version);
+        Assert.Equal(PublishedInstrumentComponents.BundledVersion, Assert.Single(loaded.Files.Manifest.Dependencies, package => package.Package == AuthoringInstrumentCatalog.LibraryPackage).Version);
         if (kind == WorkspaceTemplateKind.Empty) Assert.Empty(loaded.Programs);
         else Assert.Contains("Mock", Assert.Single(Assert.Single(loaded.Programs).Instruments).TypeId);
     }

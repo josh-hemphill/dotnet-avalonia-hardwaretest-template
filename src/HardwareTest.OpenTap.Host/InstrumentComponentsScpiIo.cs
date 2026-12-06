@@ -30,6 +30,7 @@ internal static class InstrumentComponentsScpiIo
         var providerType = Nullable.GetUnderlyingType(providerProperty.PropertyType) ?? providerProperty.PropertyType;
         var provider = ScpiIoProviderProxy.Create(providerType, broker, nativeGpib);
         providerProperty.SetValue(null, provider);
+        HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.BindingResolver = nativeGpib is null ? null : nativeGpib.ResolveBinding;
         HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.Connector = timeout =>
             nativeGpib?.RouteConnector(broker, timeout) ?? new BrokerDeviceConnector(broker, timeout);
         return true;
@@ -69,7 +70,7 @@ internal static class InstrumentComponentsScpiIo
         public static object Create(Type providerType, IVisaBroker broker, NativeGpibTransport? nativeGpib = null)
         {
             var proxy = (ScpiIoProviderProxy)CreateProxy(providerType, typeof(ScpiIoProviderProxy));
-            proxy._broker = broker;
+            proxy._broker = HostBusOwnership.Guard(broker);
             proxy._nativeGpib = nativeGpib;
             return proxy;
         }
@@ -96,17 +97,18 @@ internal static class InstrumentComponentsScpiIo
                 var address = args[0] as string
                               ?? throw new ArgumentException("VisaAddress is required.", targetMethod.Name);
                 var timeout = args[1] is TimeSpan span ? span : TimeSpan.FromMilliseconds(5000);
-                using var cts = new CancellationTokenSource(ClampTimeout(timeout));
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(BrokerDeviceConnector.RunCancellation);
+                cts.CancelAfter(ClampTimeout(timeout));
+                cts.Token.ThrowIfCancellationRequested();
                 var session = _broker.OpenAsync(address, cts.Token).GetAwaiter().GetResult();
                 try
                 {
                     return VisaBrokerScpiIoProxy.Create(targetMethod.ReturnType, session, timeout, cts.Token);
                 }
-                catch
+                catch (Exception setupFailure)
                 {
-                    // Cleanup failure must not replace the original setup failure.
                     try { session.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
-                    catch (Exception) { }
+                    catch (Exception releaseFailure) { throw new ResourceSetupException(setupFailure, releaseFailure); }
                     throw;
                 }
             }
@@ -120,12 +122,14 @@ internal static class InstrumentComponentsScpiIo
     {
         private IVisaSession _session = null!;
         private TimeSpan _timeout;
+        private CancellationToken _runCancellation;
 
         public static object Create(Type scpiIoType, IVisaSession session, TimeSpan timeout, CancellationToken cancellationToken = default)
         {
             var proxy = (VisaBrokerScpiIoProxy)CreateProxy(scpiIoType, typeof(VisaBrokerScpiIoProxy));
             proxy._session = session;
             proxy._timeout = timeout;
+            proxy._runCancellation = BrokerDeviceConnector.RunCancellation;
             session.ConfigureTimeoutAsync(ClampTimeout(timeout), cancellationToken).GetAwaiter().GetResult();
             cancellationToken.ThrowIfCancellationRequested();
             return proxy;
@@ -147,8 +151,9 @@ internal static class InstrumentComponentsScpiIo
                         ? span
                         : _timeout;
                     var timeoutMilliseconds = ClampTimeout(timeout);
-                    using (var cts = new CancellationTokenSource(timeoutMilliseconds))
+                    using (var cts = CancellationTokenSource.CreateLinkedTokenSource(_runCancellation))
                     {
+                        cts.CancelAfter(timeoutMilliseconds); cts.Token.ThrowIfCancellationRequested();
                         _session.ConfigureTimeoutAsync(timeoutMilliseconds, cts.Token).GetAwaiter().GetResult();
                     }
                     _timeout = timeout;
@@ -171,14 +176,18 @@ internal static class InstrumentComponentsScpiIo
 
         private void Write(string command)
         {
-            using var cts = new CancellationTokenSource(ClampTimeout(_timeout));
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(_runCancellation);
+            cts.CancelAfter(ClampTimeout(_timeout)); cts.Token.ThrowIfCancellationRequested();
             _session.WriteAsync(command, cts.Token).GetAwaiter().GetResult();
+            cts.Token.ThrowIfCancellationRequested();
         }
 
         private string Query(string command)
         {
-            using var cts = new CancellationTokenSource(ClampTimeout(_timeout));
-            return _session.QueryAsync(command, cts.Token).GetAwaiter().GetResult();
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(_runCancellation);
+            cts.CancelAfter(ClampTimeout(_timeout)); cts.Token.ThrowIfCancellationRequested();
+            var result = _session.QueryAsync(command, cts.Token).GetAwaiter().GetResult();
+            cts.Token.ThrowIfCancellationRequested(); return result;
         }
     }
 

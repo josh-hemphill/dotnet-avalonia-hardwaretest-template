@@ -156,7 +156,7 @@ public sealed class ClampAndSensorStep : FixtureMeasurementStep
             var disturbance = Array.FindIndex(data, firstClamp, end - firstClamp, sample => sample > nominal + 0.1);
             var reclamp = disturbance < 0 ? firstClamp : Array.FindIndex(data, disturbance, end - disturbance, sample => sample <= nominal);
             ProcedureTables.Require(reclamp >= 0, $"Case '{row.Id}' did not capture the reclamp.");
-            var sensor = SimulatedDut.ReadNumber(fixture.Serial, "SENSOR:CURRENT?");
+            var sensor = fixture.Serial.ReadCurrentAmperes(TapThread.Current.AbortToken);
             evidence.Evaluate("clampTime", (firstClamp - onset) * dt, "ms", coordinate);
             evidence.Evaluate("reclampTime", disturbance < 0 ? 0 : (reclamp - disturbance) * dt, "ms", coordinate);
             evidence.Evaluate("pulseWidth", (end - onset) * dt, "ms", coordinate);

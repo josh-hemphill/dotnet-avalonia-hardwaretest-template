@@ -60,6 +60,19 @@ public static class AuthoringMetricSettingCatalog
 
     public static AuthoringMetricSettingSpec Resolve(string? functionId, string key)
     {
+        if (functionId?.StartsWith("Workflow.", StringComparison.Ordinal) == true)
+        {
+            if (key is "Count" or "TimeoutMilliseconds" or "CleanupTimeoutMilliseconds" or "MaximumTotalVoltageValues" or "MaximumReadinessQueries")
+                return new(AuthoringSettingKind.Integer, Minimum: 1);
+            if (key is "DelayAfterCompletionMilliseconds" or "ReadinessPollIntervalMilliseconds") return new(AuthoringSettingKind.Integer, Minimum: 0);
+            if (key is "CarrierHz" or "InputOhms" or "ReferenceLevel" or "SweepSeconds" or "SweepTimeToleranceSeconds" or "HostDeclaredDbmCalibrationImpedanceOhms")
+                return new(AuthoringSettingKind.Double);
+            if (key is "ExclusiveControlConfirmed" or "ZeroTriggerDelayAuthorized" or "UngatedNormalModeConfirmed") return new(AuthoringSettingKind.Boolean);
+            if (key == "Unit") return new(AuthoringSettingKind.Choice, AuthoringSettingChoiceSource.Static, Enum.GetNames<InstrumentComponents.Drivers.Catalog.Unit>());
+            if (key == "AmplitudeUnit") return new(AuthoringSettingKind.Choice, AuthoringSettingChoiceSource.Static, Enum.GetNames<InstrumentComponents.Drivers.Catalog.SpectrumAmplitudeUnit>());
+            if (key is "RequiredRepresentation" or "HostDeclaredRepresentation")
+                return new(AuthoringSettingKind.Choice, AuthoringSettingChoiceSource.Static, ["", .. Enum.GetNames<InstrumentComponents.Drivers.Catalog.WaveformRepresentation>()]);
+        }
         AuthoringMetricSettingSpec? wildcard = null;
         foreach (var (id, settingKey, spec) in Table)
         {

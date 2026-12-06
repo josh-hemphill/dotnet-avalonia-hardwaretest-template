@@ -151,8 +151,8 @@ internal static class AuthoringAdapterPayloadInspection
             var metadata = pe.GetMetadataReader();
             if (!metadata.IsAssembly || metadata.GetString(metadata.GetAssemblyDefinition().Name) != Path.GetFileNameWithoutExtension(file))
                 throw new BadImageFormatException("Payload assembly identity does not match its required filename.");
-            if (metadata.GetAssemblyDefinition().Version != new Version(PublishedInstrumentComponents.AssemblyVersion))
-                throw new BadImageFormatException($"Payload must use current assembly version {PublishedInstrumentComponents.Version}.0.");
+            if (metadata.GetAssemblyDefinition().Version != new Version(file == "InstrumentComponents.Workflows.dll" ? "0.1.0.0" : PublishedInstrumentComponents.AssemblyVersion))
+                throw new BadImageFormatException($"Payload must use current assembly version {(file == "InstrumentComponents.Workflows.dll" ? "0.1.0.0" : PublishedInstrumentComponents.AssemblyVersion)}.");
         }
         catch (BadImageFormatException error)
         { throw new IOException($"Library payload '{file}' is not the expected managed assembly: {error.Message}", error); }

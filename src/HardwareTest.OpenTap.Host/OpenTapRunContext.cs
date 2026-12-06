@@ -25,6 +25,8 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
     private readonly bool _cancelExecuteWithToken;
     private readonly IClock _clock;
     private IProgress<OpenTapProgress>? _progress;
+    private readonly bool _ownsControl;
+    internal Action? InstallExecutionTransport { get; init; }
 
     public OpenTapRunContext(
         AppSettings settings,
@@ -33,19 +35,25 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
         IClock? clock = null,
         bool referenceAcceptancePrepared = false,
         bool referenceAcquisition = false)
+        : this(settings, logger, cancelExecuteWithToken, clock, referenceAcceptancePrepared, referenceAcquisition, null) { }
+
+    internal OpenTapRunContext(AppSettings settings, ILogger logger, bool cancelExecuteWithToken, IClock? clock,
+        bool referenceAcceptancePrepared, bool referenceAcquisition, OpenTapRunControlState? admittedControl)
     {
+        _ownsControl = admittedControl is null;
+        Control = admittedControl ?? new OpenTapRunControlState();
         _settings = settings;
         _logger = logger;
         _cancelExecuteWithToken = cancelExecuteWithToken;
         _clock = clock ?? SystemClock.Instance;
         IsOperatorReferenceAcceptancePrepared = referenceAcceptancePrepared;
         IsReferenceAcquisition = referenceAcceptancePrepared && referenceAcquisition;
-        Control.OperatorStateChanged += () => OperatorStateChanged?.Invoke();
+        Control.OperatorStateChanged += ForwardOperatorState;
     }
 
     public IReadOnlyDictionary<string, JsonElement> SessionFields { get; private set; } = FrozenDictionary<string, JsonElement>.Empty;
 
-    public OpenTapRunControlState Control { get; } = new();
+    public OpenTapRunControlState Control { get; }
     public bool IsOperatorReferenceAcceptancePrepared { get; }
     public bool IsReferenceAcquisition { get; }
 
@@ -139,9 +147,11 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
         IReadOnlyList<StoredSample>? preservedSamples,
         IReadOnlyList<StoredEvent>? preservedEvents,
         IReadOnlyList<string>? sampleScopePaths,
-        IReadOnlyList<SpectrumEnvelopeUse>? spectrum = null)
+        IReadOnlyList<SpectrumEnvelopeUse>? spectrum = null,
+        IReadOnlyDictionary<Guid, string>? authoredSlots = null, Guid? compositionOwner = null)
     {
         SessionFields = dutIdentity?.SessionFields ?? FrozenDictionary<string, JsonElement>.Empty;
+        progress = HardwareObserverContext.Wrap(progress);
         _progress = progress;
         _samples.Clear();
         _events.Clear();
@@ -192,54 +202,67 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
                 plan,
                 _clock,
                 () => Control.IsCancellationRequested,
-                exportListener);
+                exportListener,
+                deviceFailures.Enqueue,
+                authoredSlots);
 
-            var planRun = await Task.Run(
-                async () =>
+            var inheritedConnector = global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.Connector;
+            var inheritedResolver = global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.BindingResolver;
+            var planRun = await RunInEngineContextAsync(() =>
                 {
+                    global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.Connector = inheritedConnector;
+                    global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.BindingResolver = inheritedResolver;
+                    InstallExecutionTransport?.Invoke();
+                    global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.CompositionOwner = compositionOwner;
+                    var previousSlots = global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.AuthoredSlots;
+                    global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.AuthoredSlots = authoredSlots;
                     var previousDeviceCancellation = BrokerDeviceConnector.RunCancellation;
                     var previousDeviceFailure = BrokerDeviceConnector.OnDeviceFailure;
+                    var previousWorkflowCancellation = global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.RunCancellation;
                     var previousOperationFailure = global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.OperationFailure;
                     var previousExecutionGate = global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.WaitForExecution;
                     global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.WaitForExecution = WaitIfPaused;
                     global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.OperationFailure = (operation, error) =>
                     {
-                        if (error.GetBaseException() is OperationCanceledException && Control.IsCancellationRequested) return;
+                        if (error is not global::HardwareTest.OpenTap.Plugins.Instruments.WorkflowExecutionException
+                            && Control.IsCancellationRequested && (error.GetBaseException() is OperationCanceledException
+                                or InstrumentComponents.Drivers.DriverException { Kind: InstrumentComponents.Drivers.DriverErrorKind.Cancelled or InstrumentComponents.Drivers.DriverErrorKind.CancelledBeforeDispatch })) return;
                         deviceFailures.Enqueue(operation + ": " + error.Message);
                     };
                     BrokerDeviceConnector.OnDeviceFailure = deviceFailures.Enqueue;
                     BrokerDeviceConnector.RunCancellation = Control.Token;
-                    StepRuntimeBinder.Attach(plan, this);
+                    global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.RunCancellation = Control.Token;
+                    Exception? executionFailure = null;
                     try
                     {
+                        StepRuntimeBinder.Attach(plan, this);
                         WaitIfPaused();
                         ResultListener[] listeners = [listener];
-                        if (_cancelExecuteWithToken)
-                        {
-                            return await plan.ExecuteAsync(
-                                    listeners,
-                                    Array.Empty<ResultParameter>(),
-                                    stepsOverride: null,
-                                    Control.Token)
-                                .ConfigureAwait(false);
-                        }
-
-                        // In-process test host: do not pass the run token into Execute.
-                        // OpenTAP may map a cancelled token onto TapThread.Abort, which poisons
-                        // later Execute calls in the same process (serial host suite).
+                        // ResourceTaskManager retains CLR context on the sync engine
+                        // path. Abort only this owned TapThread hierarchy in the killable
+                        // Worker; the UI caller and other engine contexts remain outside it.
+                        var engineThread = TapThread.Current;
+                        using var abort = _cancelExecuteWithToken ? Control.Token.Register(() => engineThread.Abort()) : default;
                         return plan.Execute(listeners, []);
                     }
+                    catch (Exception error) { executionFailure = error; throw; }
                     finally
                     {
-                        StepRuntimeBinder.Detach(plan);
-                        BrokerDeviceConnector.RunCancellation = previousDeviceCancellation;
-                        BrokerDeviceConnector.OnDeviceFailure = previousDeviceFailure;
-                        global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.OperationFailure = previousOperationFailure;
-                        global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.WaitForExecution = previousExecutionGate;
-                        exportListener?.Close();
+                        try { StepRuntimeBinder.Detach(plan); }
+                        catch (Exception cleanup) when (executionFailure is not null)
+                        { throw new AggregateException("Execution and runtime detachment both failed.", executionFailure, cleanup); }
+                        finally
+                        {
+                            global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.AuthoredSlots = previousSlots;
+                            BrokerDeviceConnector.RunCancellation = previousDeviceCancellation;
+                            global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.RunCancellation = previousWorkflowCancellation;
+                            BrokerDeviceConnector.OnDeviceFailure = previousDeviceFailure;
+                            global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.OperationFailure = previousOperationFailure;
+                            global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.WaitForExecution = previousExecutionGate;
+                            exportListener?.Close();
+                        }
                     }
-                },
-                CancellationToken.None).ConfigureAwait(false);
+                }).ConfigureAwait(false);
 
             var guidance = _events.LastOrDefault(mark => string.Equals(mark.Name, "OperatorGuidance", StringComparison.OrdinalIgnoreCase))?.Label;
             MergePreservedSamples(preservedSamples, sampleScopePaths);
@@ -247,7 +270,7 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
 
             var verdict = planRun.Verdict;
             if (!deviceFailures.IsEmpty) verdict = Verdict.Error;
-            var result = MapVerdict(verdict, cancelled: Control.IsCancellationRequested);
+            var result = !deviceFailures.IsEmpty ? RunResult.Error : MapVerdict(verdict, cancelled: Control.IsCancellationRequested);
             var summary = BuildSummary(
                 runId,
                 planDisplayName ?? plan.Name,
@@ -271,26 +294,27 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
             });
             return summary;
         }
-        catch (Exception ex) when (ex is OperationCanceledException || ex.GetType().Name.Contains("Abort", StringComparison.Ordinal))
+        catch (Exception ex) when (Control.IsCancellationRequested && (ex is OperationCanceledException || ex.GetType().Name.Contains("Abort", StringComparison.Ordinal)))
         {
             MergePreservedSamples(preservedSamples, sampleScopePaths);
             MergePreservedEvents(preservedEvents, sampleScopePaths);
+            var stoppedResult = deviceFailures.IsEmpty ? RunResult.Cancelled : RunResult.Error;
             var summary = BuildSummary(
                 runId,
                 planDisplayName ?? plan.Name,
                 dutIdentity,
                 dut,
-                RunResult.Cancelled,
+                stoppedResult,
                 started,
-                "Aborted",
-                "Safety stop" + (deviceFailures.IsEmpty ? "" : ". " + DeviceFailureText()));
+                stoppedResult == RunResult.Cancelled ? "Aborted" : "Error",
+                deviceFailures.IsEmpty ? "Safety stop" : DeviceFailureText());
             summary = ApplySpectrum(summary, spectrum ?? []);
             progress?.Report(new OpenTapProgress
             {
-                Message = "Cancelled",
+                Message = stoppedResult.ToString(),
                 OverallPercent = 100,
                 IsCompleted = true,
-                Result = RunResult.Cancelled,
+                Result = stoppedResult,
             });
             return summary;
         }
@@ -301,7 +325,37 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
         }
     }
 
-    public void Dispose() => Control.Dispose();
+    private static Task<T> RunInEngineContextAsync<T>(Func<T> execute)
+    {
+        var completion = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        ThreadPool.UnsafeQueueUserWorkItem<object?>(_ =>
+        {
+            try
+            {
+                T result = default!;
+                TapThread.WithNewContext(() =>
+                {
+                    using var scope = Session.Create(SessionOptions.None);
+                    result = execute();
+                }, null!);
+                completion.TrySetResult(result);
+            }
+            catch (Exception error) { completion.TrySetException(error); }
+            finally { global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.ClearClrComposition(); }
+        }, null, preferLocal: false);
+        return completion.Task;
+    }
+
+    private void ForwardOperatorState()
+    {
+        foreach (Action observer in OperatorStateChanged?.GetInvocationList() ?? [])
+            HardwareObserverContext.Invoke(observer);
+    }
+    public void Dispose()
+    {
+        Control.OperatorStateChanged -= ForwardOperatorState;
+        if (_ownsControl) Control.Dispose();
+    }
 
     private void MergePreservedSamples(
         IReadOnlyList<StoredSample>? preservedSamples,

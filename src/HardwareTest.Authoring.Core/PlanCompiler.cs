@@ -23,12 +23,14 @@ public sealed partial class PlanCompiler : IPlanCompiler
     private readonly Func<OpenTapHome?>? _libraryHomeProvider;
     private OpenTapHome? LibraryHome => _selectedHome ?? _libraryHomeProvider?.Invoke();
     private readonly Action<string, string> _replaceFile;
+    private readonly StationDeviceContext? _stationContext;
 
-    public PlanCompiler(IEnumerable<string>? extraPluginDirectories = null, OpenTapHome? selectedHome = null, Func<OpenTapHome?>? libraryHomeProvider = null)
+    public PlanCompiler(IEnumerable<string>? extraPluginDirectories = null, OpenTapHome? selectedHome = null, Func<OpenTapHome?>? libraryHomeProvider = null,
+        StationDeviceContext? stationContext = null)
         : this(extraPluginDirectories, (source, destination) => File.Move(source, destination, overwrite: true))
     {
         _selectedHome = selectedHome;
-        _libraryHomeProvider = libraryHomeProvider;
+        _libraryHomeProvider = libraryHomeProvider; _stationContext = stationContext;
     }
 
     internal PlanCompiler(IEnumerable<string>? extraPluginDirectories, Action<string, string> replaceFile)
@@ -54,6 +56,8 @@ public sealed partial class PlanCompiler : IPlanCompiler
                 $"{AuthoringCompileCodes.PlanIdMismatch}: draft '{draft.PlanId}' does not match '{planId}'.");
         }
 
+        if (_stationContext is not null && !StringComparer.Ordinal.Equals(_stationContext.PlanId, draft.PlanId))
+            throw new AuthoringWorkspaceException("Selected station context belongs to another plan.");
         if (draft.ImportedPlanXml is { } imported)
         {
             SaveImported(draft, imported, tapPlanPath, preparePeers);

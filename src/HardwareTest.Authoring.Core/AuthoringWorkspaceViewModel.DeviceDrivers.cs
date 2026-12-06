@@ -41,6 +41,10 @@ public sealed partial class AuthoringWorkspaceViewModel
     public string NewDeviceCommissioning { get; set => SetField(ref field, value ?? string.Empty); } = string.Empty;
     public string EditDeviceCommissioning { get; set => SetField(ref field, value ?? string.Empty); } = string.Empty;
     public string EditDeviceChannels { get; set => SetField(ref field, value ?? string.Empty); } = string.Empty;
+    public int? EditDeviceSweepTimeoutMilliseconds { get; set => SetField(ref field, value); }
+    public bool? EditDeviceUngatedZeroSpanNormalModeConfirmed { get; set => SetField(ref field, value); }
+    public DeviceExecutionPolicy EditDeviceExecutionPolicy { get; set => SetField(ref field, value); } = DeviceExecutionPolicy.LegacySeparateCalls;
+    public IReadOnlyList<DeviceExecutionPolicy> DeviceExecutionPolicies { get; } = Enum.GetValues<DeviceExecutionPolicy>();
     public string EditDeviceOutputs { get; set => SetField(ref field, value ?? string.Empty); } = string.Empty;
     public string NewDeviceGuidance => DeviceGuidance(NewDeviceDriver);
     public string EditDeviceGuidance => DeviceGuidance(EditDeviceDriver);
@@ -64,7 +68,7 @@ public sealed partial class AuthoringWorkspaceViewModel
     }
 
     private IReadOnlyDictionary<string, string> NewDeviceSettings() => IsNewRegisteredDevice
-        ? new Dictionary<string, string> { ["DriverId"] = NewDeviceDriver?.Id ?? string.Empty, ["Commissioning"] = NewDeviceCommissioning.Trim() }
+        ? new Dictionary<string, string> { ["DriverId"] = NewDeviceDriver?.Id ?? string.Empty, ["Commissioning"] = NewDeviceCommissioning.Trim(), ["ExecutionPolicy"] = nameof(DeviceExecutionPolicy.OwnedWorkflows) }
         : [];
 
     private void LoadDeviceEditorSettings(IReadOnlyDictionary<string, string> settings)
@@ -73,5 +77,10 @@ public sealed partial class AuthoringWorkspaceViewModel
         EditDeviceCommissioning = settings.GetValueOrDefault("Commissioning") ?? string.Empty;
         EditDeviceChannels = settings.GetValueOrDefault("Channels") ?? string.Empty;
         EditDeviceOutputs = settings.GetValueOrDefault("Outputs") ?? string.Empty;
+        EditDeviceSweepTimeoutMilliseconds = !settings.TryGetValue("SweepTimeoutMilliseconds", out var sweep) || string.IsNullOrWhiteSpace(sweep) ? null : int.Parse(sweep, System.Globalization.CultureInfo.InvariantCulture);
+        EditDeviceUngatedZeroSpanNormalModeConfirmed = !settings.TryGetValue("UngatedZeroSpanNormalModeConfirmed", out var ungated) || string.IsNullOrWhiteSpace(ungated) ? null : bool.Parse(ungated);
+        EditDeviceExecutionPolicy = !settings.TryGetValue("ExecutionPolicy", out var policy) ? DeviceExecutionPolicy.LegacySeparateCalls
+            : Enum.TryParse<DeviceExecutionPolicy>(policy, out var parsed) && Enum.IsDefined(parsed) ? parsed
+            : throw new AuthoringWorkspaceException("Unknown execution policy.");
     }
 }

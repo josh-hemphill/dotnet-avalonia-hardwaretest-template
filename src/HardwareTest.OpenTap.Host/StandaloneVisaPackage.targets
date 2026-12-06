@@ -1,9 +1,9 @@
 <Project>
   <PropertyGroup>
-    <_StandaloneVisaArchive>$(MSBuildProjectDirectory)/../HardwareTest.OpenTap.StandaloneVisa/obj/$(Configuration)/$(TargetFramework)/$(RuntimeIdentifier)/HardwareTest.Standalone.VISA.0.2.1.TapPackage</_StandaloneVisaArchive>
+    <_StandaloneVisaArchive>$(MSBuildProjectDirectory)/../HardwareTest.OpenTap.StandaloneVisa/obj/$(Configuration)/$(TargetFramework)/$(RuntimeIdentifier)/HardwareTest.Standalone.VISA.0.2.2.TapPackage</_StandaloneVisaArchive>
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="$(_StandaloneVisaArchive)" LogicalName="HardwareTest.OpenTap.Host.StandaloneVisa.TapPackage" />
-    <Content Include="$(_StandaloneVisaArchive)" Link="PublishedArtifacts/HardwareTest.Standalone.VISA.0.2.1.TapPackage" CopyToOutputDirectory="Always" CopyToPublishDirectory="Always" />
+    <Content Include="$(_StandaloneVisaArchive)" Link="PublishedArtifacts/HardwareTest.Standalone.VISA.0.2.2.TapPackage" CopyToOutputDirectory="Always" CopyToPublishDirectory="Always" />
   </ItemGroup>
 </Project>

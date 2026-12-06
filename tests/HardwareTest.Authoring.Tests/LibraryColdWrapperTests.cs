@@ -1,3 +1,4 @@
+using HardwareTest.OpenTap.Host;
 using System.Diagnostics;
 using System.Text.Json;
 using System.Xml.Linq;
@@ -27,7 +28,7 @@ public sealed class LibraryColdWrapperTests
             var home = new OpenTapHome(Path.Combine(root, "actual-home"));
             var workspace = new AuthoringWorkspace(root, new AuthoringManifest
             {
-                Dependencies = [new() { Package = AuthoringInstrumentCatalog.LibraryPackage, Version = "0.4.0-alpha.2" }],
+                Dependencies = [new() { Package = AuthoringInstrumentCatalog.LibraryPackage, Version = PublishedInstrumentComponents.BundledVersion }],
                 InstrumentComponentsPackage = package
             }, []);
             _ = new OpenTapHomeBootstrapper().Bootstrap(workspace, new() { HomeDirectory = home.Root, Offline = true });

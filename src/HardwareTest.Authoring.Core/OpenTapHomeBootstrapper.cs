@@ -282,8 +282,8 @@ public sealed class OpenTapHomeBootstrapper : IOpenTapHomeBootstrapper
 
         var selectedLibrary = ListInstalledPackages(new(homeRoot)).FirstOrDefault(package =>
             package.Name.Equals(InstrumentComponentsPackageName, StringComparison.OrdinalIgnoreCase));
-        if (selectedLibrary is not null && selectedLibrary.Version.Split('+')[0] != PublishedInstrumentComponents.Version)
-            throw new AuthoringWorkspaceException("The selected Instrument Components dependency version is unsupported. Preparation requires InstrumentComponents.OpenTap 0.4.0-alpha.2.");
+        if (selectedLibrary is not null && selectedLibrary.Version.Split('+')[0] != PublishedInstrumentComponents.BundledVersion)
+            throw new AuthoringWorkspaceException($"The selected Instrument Components dependency version is unsupported. Preparation requires InstrumentComponents.OpenTap {PublishedInstrumentComponents.BundledVersion}.");
 
         var requirement = AuthoringEnvironmentAssessment.Packages(workspace.Manifest, new(homeRoot))
             .First(package => package.Package.Equals(InstrumentComponentsPackageName, StringComparison.OrdinalIgnoreCase));
@@ -305,7 +305,7 @@ public sealed class OpenTapHomeBootstrapper : IOpenTapHomeBootstrapper
                 using var writer = new System.Text.Json.Utf8JsonWriter(output);
                 writer.WriteStartObject();
                 writer.WriteString("package", PublishedInstrumentComponents.PackageName);
-                writer.WriteString("version", PublishedInstrumentComponents.Version);
+                writer.WriteString("version", PublishedInstrumentComponents.BundledVersion);
                 writer.WriteString("origin", PublishedInstrumentComponents.BundledOrigin);
                 writer.WriteString("archiveSha256", PublishedInstrumentComponents.BundledSha256);
                 writer.WriteEndObject();

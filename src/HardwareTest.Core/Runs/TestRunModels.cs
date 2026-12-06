@@ -242,6 +242,9 @@ public sealed class StepAttemptSummary
 
 public sealed class StoredSample
 {
+    /// Authored logical slot and actual shared run owner are separate identities.
+    public string? AuthoredLogicalSlot { get; set; }
+    public string? ActualOwnerSlot { get; set; }
     /// Concrete publisher and execution identity; optional when execution identity was not supplied.
     public Guid? ProducerStepId { get; set; }
     public Guid? StepRunId { get; set; }
@@ -276,6 +279,8 @@ public sealed class StoredSample
     public bool? InstrumentBoolean { get; set; }
     /// Publication metadata appears on its first row. CaptureId joins the remaining rows.
     public InstrumentResultProvenance? InstrumentResult { get; set; }
+    /// Acquired workflow correlation and host monotonic bracket; never an instrument timestamp.
+    public WorkflowObservationProvenance? WorkflowObservation { get; set; }
     /// Producer verdict for an Evaluated row. Null for raw capture or legacy measurements.
     public string? RowVerdict { get; set; }
     public string? MetricDisplayName { get; set; }
@@ -386,3 +391,5 @@ public sealed class SuiteRunProgress
     public bool IsCompleted { get; init; }
     public RunResult? Result { get; init; }
 }
+
+public sealed record WorkflowObservationProvenance(Guid RecipeId, Guid BindingId, double HostStartMilliseconds, double HostEndMilliseconds, string TimingBasis);

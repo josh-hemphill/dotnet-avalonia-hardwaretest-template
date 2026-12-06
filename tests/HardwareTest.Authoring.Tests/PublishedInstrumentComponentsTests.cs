@@ -12,25 +12,25 @@ namespace HardwareTest.Authoring.Tests;
 public sealed class PublishedInstrumentComponentsTests
 {
     [Fact]
-    public void Embedded_archive_is_the_exact_published_release()
+    public void Embedded_archive_is_the_exact_approved_bundle()
     {
         using var stream = PublishedInstrumentComponents.OpenArchive();
-        Assert.Equal(PublishedInstrumentComponents.Sha256, Convert.ToHexStringLower(SHA256.HashData(stream)));
+        Assert.Equal(PublishedInstrumentComponents.BundledSha256, Convert.ToHexStringLower(SHA256.HashData(stream)));
         stream.Position = 0;
         using var zip = new ZipArchive(stream, ZipArchiveMode.Read);
-        Assert.Equal(new[] { "InstrumentComponents.Abstractions.dll", "InstrumentComponents.OpenTap.dll", "InstrumentComponents.Runtime.dll", "InstrumentComponents.dll", "Packages/InstrumentComponents.OpenTap/package.xml" },
+        Assert.Equal(new[] { "InstrumentComponents.Abstractions.dll", "InstrumentComponents.OpenTap.dll", "InstrumentComponents.Runtime.dll", "InstrumentComponents.Workflows.dll", "InstrumentComponents.dll", "Packages/InstrumentComponents.OpenTap/package.xml" },
             zip.Entries.Select(entry => entry.FullName).OrderBy(name => name, StringComparer.Ordinal).ToArray());
         using var metadata = zip.GetEntry("Packages/InstrumentComponents.OpenTap/package.xml")!.Open();
         var package = XDocument.Load(metadata).Root!;
         Assert.Equal(PublishedInstrumentComponents.PackageName, (string?)package.Attribute("Name"));
-        Assert.Equal(PublishedInstrumentComponents.Version, (string?)package.Attribute("Version"));
+        Assert.Equal(PublishedInstrumentComponents.BundledVersion, (string?)package.Attribute("Version"));
     }
 
     [Fact]
     public void Transitive_output_payload_matches_archive_bytes()
     {
         using var stream = PublishedInstrumentComponents.OpenArchive();
-        using var actual = File.OpenRead(Path.Combine(AppContext.BaseDirectory, "PublishedArtifacts", PublishedInstrumentComponents.ArchiveName));
+        using var actual = File.OpenRead(Path.Combine(AppContext.BaseDirectory, "PublishedArtifacts", PublishedInstrumentComponents.BundledArchiveName));
         Assert.Equal(SHA256.HashData(stream), SHA256.HashData(actual));
         Assert.False(File.Exists(Path.Combine(AppContext.BaseDirectory, "InstrumentComponents.OpenTap.dll")));
         Assert.False(File.Exists(Path.Combine(AppContext.BaseDirectory, "InstrumentComponents.dll")));
@@ -46,7 +46,7 @@ public sealed class PublishedInstrumentComponentsTests
         {
             PublishedInstrumentComponents.MaterializeArchive(path);
             using (var stream = File.OpenRead(path))
-                Assert.Equal(PublishedInstrumentComponents.Sha256, Convert.ToHexStringLower(SHA256.HashData(stream)));
+                Assert.Equal(PublishedInstrumentComponents.BundledSha256, Convert.ToHexStringLower(SHA256.HashData(stream)));
             var original = File.ReadAllBytes(path);
             _ = Assert.Throws<IOException>(() => PublishedInstrumentComponents.MaterializeArchive(path));
             Assert.Equal(original, File.ReadAllBytes(path));
@@ -65,7 +65,7 @@ public sealed class PublishedInstrumentComponentsTests
         _ = first.ReadByte();
         Assert.Equal(0, second.Position);
         first.Dispose();
-        Assert.Equal(PublishedInstrumentComponents.Sha256, Convert.ToHexStringLower(SHA256.HashData(second)));
+        Assert.Equal(PublishedInstrumentComponents.BundledSha256, Convert.ToHexStringLower(SHA256.HashData(second)));
     }
 
     [Fact]

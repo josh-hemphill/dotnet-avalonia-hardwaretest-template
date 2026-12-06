@@ -5,6 +5,7 @@
     <CreateOpenTapPackage>false</CreateOpenTapPackage>
     <IsAotCompatible>false</IsAotCompatible>
   </PropertyGroup>
+  <ItemGroup><InternalsVisibleTo Include="HardwareTest.OpenTap.WorkerFixture" /></ItemGroup>
   <ItemGroup>
     <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
       <_Parameter1>HardwareTest.Tests</_Parameter1>
@@ -14,15 +15,24 @@
     </AssemblyAttribute>
   </ItemGroup>
   <ItemGroup>
+    <!-- Build-only metadata references for the inline archive validator; no product runtime assets. -->
+    <PackageDownload Include="System.Reflection.Metadata" Version="[10.0.0]" />
+    <PackageDownload Include="System.Collections.Immutable" Version="[10.0.0]" />
+  </ItemGroup>
+  <ItemGroup>
     <!-- Restore payload inputs without loading NuGet copies of the TAP release DLLs. -->
-    <PackageReference Include="InstrumentComponents" ExcludeAssets="all" PrivateAssets="all" GeneratePathProperty="true" />
-    <PackageReference Include="InstrumentComponents.OpenTap" ExcludeAssets="all" PrivateAssets="all" GeneratePathProperty="true" />
-    <PackageReference Include="InstrumentComponents.Visa" ExcludeAssets="all" PrivateAssets="all" GeneratePathProperty="true" />
-    <PackageReference Include="InstrumentComponents.OpenTap.Visa" ExcludeAssets="all" PrivateAssets="all" GeneratePathProperty="true" />
+    <PackageReference Include="InstrumentComponents" ExcludeAssets="all" PrivateAssets="all" GeneratePathProperty="true"  Condition="'$(InstrumentComponentsSourceRoot)' == ''" />
+    <ProjectReference Include="$(InstrumentComponentsSourceRoot)/dotnet/src/InstrumentComponents/InstrumentComponents.csproj" Condition="'$(InstrumentComponentsSourceRoot)' != ''" />
+    <PackageReference Include="InstrumentComponents.OpenTap" ExcludeAssets="all" PrivateAssets="all" GeneratePathProperty="true"  Condition="'$(InstrumentComponentsSourceRoot)' == ''" />
+    <ProjectReference Include="$(InstrumentComponentsSourceRoot)/dotnet/src/InstrumentComponents.OpenTap/InstrumentComponents.OpenTap.csproj" Condition="'$(InstrumentComponentsSourceRoot)' != ''" />
+    <PackageReference Include="InstrumentComponents.Visa" ExcludeAssets="all" PrivateAssets="all" GeneratePathProperty="true"  Condition="'$(InstrumentComponentsSourceRoot)' == ''" />
+    <ProjectReference Include="$(InstrumentComponentsSourceRoot)/dotnet/src/InstrumentComponents.Visa/InstrumentComponents.Visa.csproj" Condition="'$(InstrumentComponentsSourceRoot)' != ''" />
+    <PackageReference Include="InstrumentComponents.OpenTap.Visa" ExcludeAssets="all" PrivateAssets="all" GeneratePathProperty="true"  Condition="'$(InstrumentComponentsSourceRoot)' == ''" />
+    <ProjectReference Include="$(InstrumentComponentsSourceRoot)/dotnet/src/InstrumentComponents.OpenTap.Visa/InstrumentComponents.OpenTap.Visa.csproj" Condition="'$(InstrumentComponentsSourceRoot)' != ''" />
     <!-- Compile against the pinned adapters. Execution loads their bytes from the embedded archives. -->
-    <Reference Include="InstrumentComponents.Visa" HintPath="$(PkgInstrumentComponents_Visa)/lib/net8.0/InstrumentComponents.Visa.dll" Private="false" />
-    <Reference Include="InstrumentComponents.OpenTap.Visa" HintPath="$(PkgInstrumentComponents_OpenTap_Visa)/lib/net8.0/InstrumentComponents.OpenTap.Visa.dll" Private="false" />
-    <Reference Include="InstrumentComponents.OpenTap" HintPath="$(PkgInstrumentComponents_OpenTap)/lib/net8.0/InstrumentComponents.OpenTap.dll" Private="false" />
+    <Reference Include="InstrumentComponents.Visa" HintPath="$(PkgInstrumentComponents_Visa)/lib/net8.0/InstrumentComponents.Visa.dll" Private="false"  Condition="'$(InstrumentComponentsSourceRoot)' == ''" />
+    <Reference Include="InstrumentComponents.OpenTap.Visa" HintPath="$(PkgInstrumentComponents_OpenTap_Visa)/lib/net8.0/InstrumentComponents.OpenTap.Visa.dll" Private="false"  Condition="'$(InstrumentComponentsSourceRoot)' == ''" />
+    <Reference Include="InstrumentComponents.OpenTap" HintPath="$(PkgInstrumentComponents_OpenTap)/lib/net8.0/InstrumentComponents.OpenTap.dll" Private="false"  Condition="'$(InstrumentComponentsSourceRoot)' == ''" />
     <PackageReference Include="OpenTAP" />
     <PackageReference Include="StreamJsonRpc" />
     <!-- Override StreamJsonRpc's vulnerable transitive minimum (GHSA-qhrr-8q5h-9q3h). -->

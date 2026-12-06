@@ -27,7 +27,8 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
     private readonly object _sync = new();
     private readonly OpenTapHostCatalog _catalog;
     private TestPlan? _plan;
-    private readonly List<Instrument> _instruments = [];
+    private IReadOnlyDictionary<string, string> _stationSlotAddresses = FrozenDictionary<string, string>.Empty;
+    private List<Instrument> _instruments = [];
     private HardwareDut? _dut;
     private DutIdentity? _dutIdentity;
     private List<OpenTapStepNode> _stepTree = [];
@@ -39,6 +40,9 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
     private readonly IClock _clock;
     /// 0 = idle, 1 = a run holds the single-flight gate.
     private int _runGate;
+    private bool _editingPlan;
+    private CancellationTokenSource? _admittedRunStop;
+    private Exception? _bindingRestoreFailure;
     private OpenTapRunContext? _activeContext;
     private bool _pausedBeforeRun;
     private bool _referenceAcceptancePrepared;
@@ -56,13 +60,17 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         IBenchOperationCoordinator? bench = null,
         bool cancelExecuteWithToken = false,
         IClock? clock = null)
+        : this(settings, logger, visaBroker, bench, cancelExecuteWithToken, clock, null) { }
+    internal OpenTapSession(AppSettings? settings, ILogger? logger, IVisaBroker? visaBroker,
+        IBenchOperationCoordinator? bench, bool cancelExecuteWithToken, IClock? clock,
+        Func<string, Ivi.Visa.AccessModes, int, Ivi.Visa.IVisaSession>? nativeOpen)
     {
         _settings = settings ?? new AppSettings();
         _logger = logger ?? Serilog.Log.ForContext<OpenTapSession>();
         _bench = bench;
         _cancelExecuteWithToken = cancelExecuteWithToken;
         _clock = clock ?? SystemClock.Instance;
-        _catalog = new OpenTapHostCatalog(_settings, _logger, visaBroker, enablePhysicalExecution: true);
+        _catalog = new OpenTapHostCatalog(_settings, _logger, visaBroker, false, true, nativeOpen);
     }
 
     public string? LoadedPlanPath { get; private set; }
@@ -209,22 +217,19 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         lock (_sync)
         {
             ThrowIfExecuting("load or bind a plan");
-            _referenceAcceptancePrepared = false;
-            _referenceAcquisition = false;
+            using var edit = EnterPlanEdit_NoLock();
+            // Build all fallible metadata before publishing the new plan or
+            // clearing a prior restoration fence. Failed load keeps the old state.
             global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.SharePlanResources(plan);
-            _plan = plan;
-            _spectrumEnvelopes = spectrumEnvelopes ?? [];
-            _instruments.Clear();
-            foreach (var instr in InstrumentResourceAccess.CollectFromPlan(plan))
-            {
-                _instruments.Add(instr);
-            }
-
-            _dut = OpenTapStepTree.FindDut(plan);
-            LoadedPlanPath = path;
-            LoadedPlanName = displayName;
-            _stepTree = OpenTapStepTree.Build(plan);
-            _slots = [.. InstrumentSlotCollector.FromPlan(plan)];
+            var instruments = InstrumentResourceAccess.CollectFromPlan(plan).ToList();
+            var dut = OpenTapStepTree.FindDut(plan);
+            var tree = OpenTapStepTree.Build(plan);
+            var slots = InstrumentSlotCollector.FromPlan(plan).ToList();
+            _referenceAcceptancePrepared = false; _referenceAcquisition = false;
+            _plan = plan; _bindingRestoreFailure = null;
+            _stationSlotAddresses = FrozenDictionary<string, string>.Empty;
+            _spectrumEnvelopes = spectrumEnvelopes ?? []; _instruments = instruments; _dut = dut;
+            LoadedPlanPath = path; LoadedPlanName = displayName; _stepTree = tree; _slots = slots;
         }
 
         Raise(nameof(LoadedPlanPath));
@@ -240,27 +245,26 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         lock (_sync)
         {
             ThrowIfExecuting("apply station or DUT bindings");
+            using var edit = EnterPlanEdit_NoLock();
+            ClearReferencePreparation();
             // Failed station preparation must not leave a previous capability available.
             _referenceAcceptancePrepared = false;
             _referenceAcquisition = false;
-            _dutIdentity = dut with { SessionFields = dut.SessionFields.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase) };
+            // Materialize all fallible declarations and passive diagnostics before
+            // changing the live projection or DUT fields.
+            var addresses = station.SlotToResource.Where(pair => !string.IsNullOrWhiteSpace(pair.Value))
+                .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase).ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
+            var identity = dut with { SessionFields = dut.SessionFields.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase).ToFrozenDictionary(StringComparer.OrdinalIgnoreCase) };
+            var slots = DescribeStationSlots_NoLock(addresses);
             if (_dut is not null)
             {
                 _dut.SerialNumber = dut.Serial;
                 _dut.PartNumber = dut.PartNumber ?? string.Empty;
                 _dut.Revision = dut.Revision ?? string.Empty;
                 _dut.Family = dut.Family;
-                _dut.SetSessionFields(_dutIdentity.SessionFields);
+                _dut.SetSessionFields(identity.SessionFields);
             }
-
-            foreach (var slot in _slots)
-            {
-                if (station.SlotToResource.TryGetValue(slot.Name, out var resource)
-                    && !string.IsNullOrWhiteSpace(resource))
-                {
-                    _ = TryBindSlotResource_NoLock(slot.Name, resource);
-                }
-            }
+            _dutIdentity = identity; _stationSlotAddresses = addresses; _slots = slots;
             _referenceAcceptancePrepared = station.ReferenceAcceptancePrepared;
             _referenceAcquisition = station.ReferenceAcceptancePrepared && station.ReferenceAcquisition;
         }
@@ -269,12 +273,20 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         return Task.CompletedTask;
     }
 
-    public async Task<OpenTapRunSummary> RunSelectionAsync(
+    private List<OpenTapInstrumentSlot> DescribeStationSlots_NoLock(IReadOnlyDictionary<string, string> addresses)
+    {
+        var planId = Path.GetFileNameWithoutExtension(LoadedPlanPath) ?? "plan";
+        var context = _catalog.NativeGpib?.CreateContext(planId, addresses)
+            ?? new StationDeviceContext(planId, [], addresses, HostBusOwnership.SnapshotApprovedAliases());
+        return _plan is null ? [] : InstrumentSlotCollector.FromPlan(_plan, context, planId).ToList();
+    }
+
+    private async Task<OpenTapRunSummary> RunSelectionUnderGateAsync(
         string stepPath,
         IProgress<OpenTapProgress>? progress = null,
         CancellationToken cancellationToken = default,
         string? runId = null,
-        bool includeCleanup = true)
+        bool includeCleanup = true, OpenTapRunControlState? workerControl = null)
     {
         if (_plan is null)
         {
@@ -288,7 +300,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             ClearReferencePreparation();
             throw new InvalidOperationException($"Step not found: {stepPath}");
         }
-        var mask = OpenTapStepTree.Flatten(_plan).ToDictionary(s => s.Id, s => s.Enabled);
+        var mask = OpenTapStepTree.Flatten(_plan).Select(step => (Step: step, Enabled: step.Enabled)).ToArray();
 
         // Reset only steps that will execute (subtree + optional SafeShutdown). Ancestors stay enabled for
         // OpenTAP structure but keep prior live status; rollup refreshes them afterward.
@@ -311,6 +323,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             }
         }
 
+        OpenTapRunSummary? selectedOutcome = null; Exception? selectionFailure = null;
         try
         {
             var cleanupSteps = includeCleanup
@@ -340,22 +353,29 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             }
 
             RefreshTreeEnabled();
-            return await RunAsyncCore(progress, cancellationToken, resetStepIds, sampleScopePaths, runId)
-                .ConfigureAwait(false);
+            selectedOutcome = await RunAsyncCoreUnderGate(progress, cancellationToken, resetStepIds, sampleScopePaths, runId, workerControl).ConfigureAwait(false);
+            return selectedOutcome;
         }
+        catch (Exception error) { selectionFailure = error; throw; }
         finally
         {
-            foreach (var step in OpenTapStepTree.Flatten(_plan))
+            List<Exception>? failures = null;
+            foreach (var entry in mask)
+                try { entry.Step.Enabled = entry.Enabled; } catch (Exception error) { (failures ??= []).Add(error); }
+            try { RefreshTreeEnabled(); } catch (Exception error) { (failures ??= []).Add(error); }
+            if (failures is not null)
             {
-                if (mask.TryGetValue(step.Id, out var enabled))
-                {
-                    step.Enabled = enabled;
-                }
+                if (selectionFailure is not null) failures.Insert(0, selectionFailure);
+                else if (selectedOutcome is { Result: not RunResult.Passed } outcome)
+                    failures.Insert(0, new InvalidOperationException($"Selected run ended {outcome.Result}: {outcome.ErrorMessage}"));
+                throw new PlanBindingRestoreException("Selected-step state could not be restored. Reload the plan.", new AggregateException(failures));
             }
-
-            RefreshTreeEnabled();
         }
     }
+
+    public Task<OpenTapRunSummary> RunSelectionAsync(string stepPath, IProgress<OpenTapProgress>? progress = null,
+        CancellationToken cancellationToken = default, string? runId = null, bool includeCleanup = true)
+        => RunAsyncCore(progress, cancellationToken, null, null, runId, stepPath, includeCleanup);
 
     public Task<OpenTapRunSummary> RunAsync(
         IProgress<OpenTapProgress>? progress = null,
@@ -363,43 +383,64 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         string? runId = null)
         => RunAsyncCore(progress, cancellationToken, resetStepIds: null, sampleScopePaths: null, runId);
 
+    internal Task<OpenTapRunSummary> RunWorkerAsync(IProgress<OpenTapProgress> progress, OpenTapRunControlState control,
+        string? runId, string? selectionPath = null, bool includeCleanup = true)
+        => RunAsyncCore(progress, control.Token, null, null, runId, selectionPath, includeCleanup, control);
+
     private async Task<OpenTapRunSummary> RunAsyncCore(
         IProgress<OpenTapProgress>? progress,
         CancellationToken cancellationToken,
         HashSet<string>? resetStepIds,
         IReadOnlyList<string>? sampleScopePaths,
-        string? runId = null)
+        string? runId = null, string? selectionPath = null, bool includeCleanup = true, OpenTapRunControlState? workerControl = null)
     {
         IDisposable? benchLease = null;
         if (_bench is not null && !_bench.TryEnter(BenchOperation.Run, out benchLease, out var busy))
         {
-            ClearReferencePreparation();
             throw new InvalidOperationException(busy);
         }
 
-        if (Interlocked.CompareExchange(ref _runGate, 1, 0) != 0)
+        CancellationTokenSource acceptedStop;
+        lock (_sync)
         {
-            ClearReferencePreparation();
-            benchLease?.Dispose();
-            throw new InvalidOperationException("A run is already in progress.");
+            if (_runGate != 0 || _editingPlan) { benchLease?.Dispose(); throw new InvalidOperationException("A run or plan edit is already in progress."); }
+            if (_bindingRestoreFailure is { } restoreFailure)
+            { benchLease?.Dispose(); throw new InvalidOperationException("Reload the plan after unresolved run binding restoration.", restoreFailure); }
+            acceptedStop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            _admittedRunStop = acceptedStop;
+            Volatile.Write(ref _runGate, 1);
         }
 
-        Raise(nameof(IsExecuting));
+        using var relay = workerControl is null ? default(CancellationTokenRegistration) : acceptedStop.Token.Register(() =>
+        {
+            if (!workerControl.IsCancellationRequested) workerControl.Abort();
+        });
         try
         {
+            Raise(nameof(IsExecuting));
+            if (selectionPath is not null)
+                return await RunSelectionUnderGateAsync(selectionPath, progress, acceptedStop.Token, runId, includeCleanup, workerControl).ConfigureAwait(false);
             return await RunAsyncCoreUnderGate(
                     progress,
-                    cancellationToken,
+                    acceptedStop.Token,
                     resetStepIds,
                     sampleScopePaths,
-                    runId)
+                    runId, workerControl)
                 .ConfigureAwait(false);
         }
+        catch (PlanBindingRestoreException error)
+        { lock (_sync) _bindingRestoreFailure = error; throw; }
         finally
         {
-            _ = Interlocked.Exchange(ref _runGate, 0);
-            Raise(nameof(IsExecuting));
-            benchLease?.Dispose();
+            OpenTapRunContext? abandoned;
+            lock (_sync) { abandoned = _activeContext; _activeContext = null; _admittedRunStop = null; }
+            try { abandoned?.Dispose(); }
+            finally
+            {
+                acceptedStop.Dispose();
+                _ = Interlocked.Exchange(ref _runGate, 0);
+                try { Raise(nameof(IsExecuting)); } finally { benchLease?.Dispose(); }
+            }
         }
     }
 
@@ -408,7 +449,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         CancellationToken cancellationToken,
         HashSet<string>? resetStepIds,
         IReadOnlyList<string>? sampleScopePaths,
-        string? runId)
+        string? runId, OpenTapRunControlState? workerControl = null)
     {
         TestPlan plan;
         List<StoredSample>? preservedSamples = null;
@@ -435,7 +476,8 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
 
             OpenTapStepTree.ResetLiveState(_stepTree, resetStepIds);
             context = new OpenTapRunContext(_settings, _logger, _cancelExecuteWithToken, _clock,
-                referencePrepared, referenceAcquisition);
+                referencePrepared, referenceAcquisition, workerControl)
+            { InstallExecutionTransport = _catalog.ExecutionTransportInstaller };
             _activeContext = context;
             // Begin CTS before releasing the lock so Abort in the worker IPC loop cannot
             // miss the run token. Apply live pause here (not a snapshot into BeginRun).
@@ -451,16 +493,26 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
 
         RaiseOperatorState();
         var startedAt = _clock.UtcNow;
+        PlanDeviceOverlay? overlay = null;
+        OpenTapRunSummary? completedSummary = null;
+        Exception? executionFailure = null;
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var deviceIssues = OpenTapStepTree.Flatten(plan).OfType<Plugins.Instruments.DeviceOperationStep>()
-                .Where(step => step.Enabled).Select(step => (Step: step.Name, Issue: step.ValidationIssue() ??
-                    step.ConfiguredTransportIssue(step.Instrument is null ? null : _catalog.NativeGpib?.Capabilities(step.Instrument.VisaAddress)))).Where(item => item.Issue is not null).ToArray();
+            var planId = Path.GetFileNameWithoutExtension(LoadedPlanPath) ?? "plan";
+            var station = _catalog.NativeGpib?.CreateContext(planId, _stationSlotAddresses)
+                ?? new StationDeviceContext(planId, [], _stationSlotAddresses, HostBusOwnership.SealApprovedAliases());
+            overlay = PlanDeviceOverlay.Apply(plan, station);
+            var deviceIssues = OpenTapStepTree.Flatten(plan).Where(PlanDeviceOverlay.IsEnabled).Select(step => (Step: step.Name, Issue: step switch
+            {
+                Plugins.Instruments.IRegisteredDeviceTransportStep operation => operation.ValidationIssue(operation.Instrument?.EffectiveBinding)
+                    ?? operation.ConfiguredTransportIssue(operation.Instrument is null ? null : station.Capabilities(operation.Instrument.EffectiveBinding.Address), managedTextKnown: true, operation.Instrument?.EffectiveBinding),
+                _ => null,
+            })).Where(item => item.Issue is not null).ToArray();
             if (deviceIssues.Length > 0)
             {
                 _lastSamples = []; _lastEvents = [];
-                return new OpenTapRunSummary
+                return completedSummary = new OpenTapRunSummary
                 {
                     RunId = runId ?? string.Empty,
                     PlanName = LoadedPlanName ?? plan.Name,
@@ -481,7 +533,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
                 catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or FormatException)
                 {
                     _lastSamples = []; _lastEvents = [];
-                    return new OpenTapRunSummary
+                    return completedSummary = new OpenTapRunSummary
                     {
                         RunId = runId ?? string.Empty,
                         PlanName = LoadedPlanName ?? plan.Name,
@@ -493,7 +545,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
                     };
                 }
             }
-            var summary = await context.ExecuteAsync(
+            completedSummary = await context.ExecuteAsync(
                     plan,
                     LoadedPlanName,
                     _dutIdentity,
@@ -506,17 +558,18 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
                     preservedSamples,
                     preservedEvents,
                     sampleScopePaths,
-                    spectrum)
+                    spectrum,
+                    overlay.AuthoredSlots, overlay.Owner)
                 .ConfigureAwait(false);
-            _lastSamples = [.. summary.Samples];
-            _lastEvents = [.. summary.Events];
-            return summary;
+            _lastSamples = [.. completedSummary.Samples];
+            _lastEvents = [.. completedSummary.Events];
+            return completedSummary;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             _lastSamples = [];
             _lastEvents = [];
-            return new OpenTapRunSummary
+            return completedSummary = new OpenTapRunSummary
             {
                 RunId = runId ?? string.Empty,
                 PlanName = LoadedPlanName ?? plan.Name,
@@ -526,6 +579,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
                 Verdict = "Aborted",
             };
         }
+        catch (Exception error) { executionFailure = error; throw; }
         finally
         {
             lock (_sync)
@@ -538,9 +592,20 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
                 _pausedBeforeRun = false;
             }
 
-            context.OperatorStateChanged -= RaiseOperatorState;
-            context.Dispose();
-            RaiseOperatorState();
+            try { context.OperatorStateChanged -= RaiseOperatorState; context.Dispose(); }
+            finally
+            {
+                try { overlay?.Dispose(); }
+                catch (Exception error)
+                {
+                    lock (_sync) _bindingRestoreFailure = error;
+                    if (executionFailure is not null) throw new PlanBindingRestoreException("Execution and binding restoration both failed.", new AggregateException(executionFailure, error));
+                    if (completedSummary is { Result: not RunResult.Passed } outcome)
+                        throw new PlanBindingRestoreException($"Run ended {outcome.Result}: {outcome.ErrorMessage}. Binding restoration also failed.", error);
+                    throw;
+                }
+                finally { RaiseOperatorState(); }
+            }
         }
     }
 
@@ -575,6 +640,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             _referenceAcceptancePrepared = false;
             _referenceAcquisition = false;
             _pausedBeforeRun = false;
+            _admittedRunStop?.Cancel();
             _activeContext?.Abort();
         }
 
@@ -663,11 +729,22 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
     public IReadOnlyList<OpenTapDiscoveredAddress> ListDiscoveredDeviceAddresses()
         => _catalog.ListDiscoveredDeviceAddresses();
 
+    private IDisposable EnterPlanEdit_NoLock()
+    {
+        if (_runGate != 0 || _editingPlan) throw new InvalidOperationException("A run or plan edit is already in progress.");
+        _editingPlan = true; return new PlanEditLease(this);
+    }
+    private sealed class PlanEditLease(OpenTapSession owner) : IDisposable
+    {
+        private OpenTapSession? _owner = owner;
+        public void Dispose() { if (Interlocked.Exchange(ref _owner, null) is { } current) { lock (current._sync) current._editingPlan = false; } }
+    }
+
     private void ThrowIfExecuting(string action)
     {
-        if (IsExecuting)
+        if (IsExecuting || _editingPlan)
         {
-            throw new InvalidOperationException($"Cannot {action} while a run is in progress.");
+            throw new InvalidOperationException($"Cannot {action} while a run or plan edit is in progress.");
         }
     }
 
@@ -679,5 +756,11 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
     }
 
     private void Raise([CallerMemberName] string? name = null)
-        => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+    {
+        // Observers cannot strand device ownership or the run admission gate.
+        if (PropertyChanged is not { } observers) return;
+        foreach (PropertyChangedEventHandler observer in observers.GetInvocationList())
+            try { HardwareObserverContext.Invoke(() => observer(this, new PropertyChangedEventArgs(name))); }
+            catch (Exception error) { try { _logger.Warning(error, "Property observer failed for {Property}", name); } catch { /* Diagnostics cannot strand the run. */ } }
+    }
 }

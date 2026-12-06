@@ -95,7 +95,7 @@ public sealed partial class PlanCompiler
         return map;
     }
 
-    private static ITestStep CreateSetupStep(
+    private ITestStep CreateSetupStep(
         SetupAction action,
         IReadOnlyDictionary<string, Instrument> instruments,
         HardwareDut dut)
@@ -129,7 +129,7 @@ public sealed partial class PlanCompiler
         }
     }
 
-    private static ITestStep CreateMeasureStep(
+    private ITestStep CreateMeasureStep(
         MeasureNode node,
         IReadOnlyDictionary<string, Instrument> instruments)
     {
@@ -160,7 +160,7 @@ public sealed partial class PlanCompiler
         }
     }
 
-    private static ITestStep CreateMetricStep(
+    private ITestStep CreateMetricStep(
         MetricDraft metric,
         IReadOnlyDictionary<string, Instrument> instruments)
     {
@@ -212,7 +212,7 @@ public sealed partial class PlanCompiler
             var other => other,
         };
 
-    private static void ApplySource(
+    private void ApplySource(
         ITestStep step,
         MetricSource source,
         IReadOnlyDictionary<string, Instrument> instruments)
@@ -259,9 +259,18 @@ public sealed partial class PlanCompiler
         throw new AuthoringWorkspaceException($"Unknown instrument slot '{slotName}'.");
     }
 
-    private static void AssignInstrument(ITestStep step, Instrument instrument, string functionId)
+    private void AssignInstrument(ITestStep step, Instrument instrument, string functionId)
     {
-        AuthoringInstrumentCatalog.EnsureCompatible(instrument.GetType().FullName!, functionId);
+        HardwareTest.OpenTap.Plugins.Instruments.DeviceBinding? knownBinding = null;
+        if (instrument is HardwareTest.OpenTap.Plugins.Instruments.RegisteredInstrument registered)
+        {
+            if (!AuthoringInstrumentCatalog.TryGet(registered.GetType().FullName!, out var adapter)) throw new AuthoringWorkspaceException("Registered device authoring adapter is unavailable.");
+            knownBinding = _stationContext?.ResolvePortable(_stationContext.PlanId, registered.Name, registered.Binding) ?? registered.Binding;
+            var resolvedBinding = knownBinding;
+            AuthoringInstrumentCatalog.EnsureCompatible(adapter.Serialize(registered), functionId,
+                _stationContext is null ? null : _ => resolvedBinding);
+        }
+        else AuthoringInstrumentCatalog.EnsureCompatible(instrument.GetType().FullName!, functionId);
         var prop = step.GetType().GetProperty("Instrument", BindingFlags.Instance | BindingFlags.Public);
         if (prop is null || !prop.CanWrite)
         {
@@ -271,7 +280,7 @@ public sealed partial class PlanCompiler
         if (prop.PropertyType.IsInstanceOfType(instrument))
         {
             prop.SetValue(step, instrument);
-            if (step is OpenTap.Plugins.Instruments.DeviceOperationStep operation && operation.ValidationIssue() is { } issue)
+            if (step is OpenTap.Plugins.Instruments.IRegisteredDeviceValidationStep registeredStep && registeredStep.ValidationIssue(knownBinding, allowUnresolvedConfiguration: true) is { } issue)
                 throw new AuthoringWorkspaceException("INSTRUMENT_INCOMPATIBLE: " + issue);
         }
         else
@@ -309,6 +318,11 @@ public sealed partial class PlanCompiler
         }
 
         if (target == typeof(Guid)) return Guid.Parse(value);
+        if (target.IsEnum)
+        {
+            if (Enum.TryParse(target, value, ignoreCase: false, out var option) && Enum.IsDefined(target, option)) return option;
+            throw new AuthoringWorkspaceException($"INSTRUMENT_CONFIGURATION: '{value}' is not a defined {target.Name} option.");
+        }
 
         if (target == typeof(bool))
         {

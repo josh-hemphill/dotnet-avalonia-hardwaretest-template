@@ -5,8 +5,17 @@ namespace HardwareTest.OpenTap.Host;
 
 internal sealed partial class ProgressResultListener
 {
+    private string? _instrumentPublicationError;
+    internal string? InstrumentPublicationError => Volatile.Read(ref _instrumentPublicationError);
+    private void RejectInstrumentPublication(string name)
+    {
+        var failure = "Invalid reserved instrument result publication: " + name[..Math.Min(name.Length, 256)];
+        if (Interlocked.CompareExchange(ref _instrumentPublicationError, failure, null) is null)
+        { try { _instrumentPublicationFailure?.Invoke(failure); } catch { /* The retained error remains authoritative if a host sink fails. */ } }
+    }
     private void PublishInstrumentResult(ResultTable result, Guid stepRunId)
     {
+        result = InstrumentResultTables.Snapshot(result);
         var received = _clock.UtcNow;
         var producer = ResultProducer(stepRunId);
         var path = _resolvePath(producer.Id ?? "", producer.Name) ?? string.Empty;

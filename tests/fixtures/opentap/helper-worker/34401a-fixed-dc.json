@@ -1,0 +1,268 @@
+{
+  "upstreamRepository": "josh-hemphill/instrument-components-keysight",
+  "sourceCommit": "d7062c57c99308d31d9826621c39bb76af62e82f",
+  "sourcePath": "validation/procedure-cases.json",
+  "sourceSha256": "5ca9733ae6739a6f1675c9ee40a65860a9ecf2dcf3903cf858b01da29c975abf",
+  "case": "keysight.34401a|P|fixed-dc-end-resumes-ordinary-read",
+  "sourceCases": [
+    "keysight.34401a|P|fixed-dc-end-resumes-ordinary-read"
+  ],
+  "synthetic": true,
+  "address": "GPIB247::7::INSTR",
+  "script": [
+    {
+      "kind": "write",
+      "message": ":CONF:VOLT:DC 1.00000000000E+01,DEF"
+    },
+    {
+      "kind": "write",
+      "message": ":VOLT:DC:NPLC 2.00000000000E-02"
+    },
+    {
+      "kind": "query",
+      "message": ":FUNC?",
+      "response": "\"VOLT\""
+    },
+    {
+      "kind": "query",
+      "message": ":VOLT:DC:RANG:AUTO?",
+      "response": "0"
+    },
+    {
+      "kind": "query",
+      "message": ":VOLT:DC:NPLC?",
+      "response": "+2.000000E-02"
+    },
+    {
+      "kind": "query",
+      "message": ":VOLT:DC:RANG?",
+      "response": "+1.000000E+01"
+    },
+    {
+      "kind": "query",
+      "message": ":SYST:ERR?",
+      "response": "0,\"No error\""
+    },
+    {
+      "kind": "query",
+      "message": ":FUNC?",
+      "response": "\"VOLT\""
+    },
+    {
+      "kind": "query",
+      "message": ":VOLT:DC:RANG:AUTO?",
+      "response": "0"
+    },
+    {
+      "kind": "query",
+      "message": ":VOLT:DC:NPLC?",
+      "response": "+2.000000E-02"
+    },
+    {
+      "kind": "query",
+      "message": ":VOLT:DC:RANG?",
+      "response": "+1.000000E+01"
+    },
+    {
+      "kind": "query",
+      "message": ":CALC:STAT?",
+      "response": "0"
+    },
+    {
+      "kind": "query",
+      "message": ":ZERO:AUTO?",
+      "response": "0"
+    },
+    {
+      "kind": "query",
+      "message": ":SYST:ERR?",
+      "response": "0,\"No error\""
+    },
+    {
+      "kind": "write",
+      "message": ":TRIG:DEL:AUTO OFF"
+    },
+    {
+      "kind": "write",
+      "message": ":TRIG:DEL 0"
+    },
+    {
+      "kind": "write",
+      "message": ":DATA:FEED RDG_STORE,\"CALC\""
+    },
+    {
+      "kind": "write",
+      "message": ":SAMP:COUN 1"
+    },
+    {
+      "kind": "write",
+      "message": ":TRIG:SOUR IMM"
+    },
+    {
+      "kind": "write",
+      "message": ":TRIG:COUN 1"
+    },
+    {
+      "kind": "query",
+      "message": ":SAMP:COUN?",
+      "response": "1"
+    },
+    {
+      "kind": "query",
+      "message": ":TRIG:SOUR?",
+      "response": "IMM"
+    },
+    {
+      "kind": "query",
+      "message": ":TRIG:COUN?",
+      "response": "1"
+    },
+    {
+      "kind": "query",
+      "message": ":SYST:ERR?",
+      "response": "0,\"No error\""
+    },
+    {
+      "kind": "query",
+      "message": ":TRIG:DEL:AUTO?",
+      "response": "0"
+    },
+    {
+      "kind": "query",
+      "message": ":TRIG:DEL?",
+      "response": "+0.000000E+00"
+    },
+    {
+      "kind": "query",
+      "message": ":SYST:ERR?",
+      "response": "0,\"No error\""
+    },
+    {
+      "kind": "query",
+      "message": ":READ?",
+      "response": "+1.23000000E-02"
+    },
+    {
+      "kind": "query",
+      "message": ":READ?",
+      "response": "+4.56000000E-02"
+    },
+    {
+      "kind": "query",
+      "message": ":FUNC?",
+      "response": "\"VOLT\""
+    },
+    {
+      "kind": "query",
+      "message": ":VOLT:DC:RANG:AUTO?",
+      "response": "0"
+    },
+    {
+      "kind": "query",
+      "message": ":VOLT:DC:NPLC?",
+      "response": "+2.000000E-02"
+    },
+    {
+      "kind": "query",
+      "message": ":VOLT:DC:RANG?",
+      "response": "+1.000000E+01"
+    },
+    {
+      "kind": "query",
+      "message": ":CALC:STAT?",
+      "response": "0"
+    },
+    {
+      "kind": "write",
+      "message": ":DATA:FEED RDG_STORE,\"CALC\""
+    },
+    {
+      "kind": "write",
+      "message": ":SAMP:COUN 1"
+    },
+    {
+      "kind": "write",
+      "message": ":TRIG:SOUR IMM"
+    },
+    {
+      "kind": "write",
+      "message": ":TRIG:COUN 1"
+    },
+    {
+      "kind": "query",
+      "message": ":SAMP:COUN?",
+      "response": "1"
+    },
+    {
+      "kind": "query",
+      "message": ":TRIG:SOUR?",
+      "response": "IMM"
+    },
+    {
+      "kind": "query",
+      "message": ":TRIG:COUN?",
+      "response": "1"
+    },
+    {
+      "kind": "query",
+      "message": ":SYST:ERR?",
+      "response": "0,\"No error\""
+    },
+    {
+      "kind": "query",
+      "message": ":READ?",
+      "response": "-1.00000000E-01"
+    },
+    {
+      "kind": "close"
+    }
+  ],
+  "calls": [
+    {
+      "operation": "DmmConfigureVoltageDcIntegration",
+      "arguments": {
+        "range": 10,
+        "nplc": 0.02
+      }
+    },
+    {
+      "operation": "DmmBeginVoltageDcPolling",
+      "arguments": {
+        "exclusive_control": true,
+        "zero_trigger_delay": true
+      }
+    },
+    {
+      "operation": "DmmPollVoltageDc",
+      "arguments": {}
+    },
+    {
+      "operation": "DmmPollVoltageDc",
+      "arguments": {}
+    },
+    {
+      "operation": "DmmEndVoltageDcPolling",
+      "arguments": {}
+    },
+    {
+      "operation": "DmmRead",
+      "arguments": {}
+    }
+  ],
+  "expected": {
+    "pollingValues": [
+      0.0123,
+      0.0456
+    ],
+    "ordinaryReadValue": -0.1,
+    "unit": "Volt",
+    "pollingReadCount": 2,
+    "totalReadCount": 3
+  },
+  "workflow": {
+    "count": 2,
+    "delayAfterCompletionMilliseconds": 0,
+    "exclusiveControlConfirmed": true,
+    "zeroTriggerDelayAuthorized": true
+  }
+}

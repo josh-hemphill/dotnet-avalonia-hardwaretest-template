@@ -28,7 +28,7 @@ public static partial class AuthoringInstrumentCatalog
             if (LibraryPayloadAvailability(home) is { Available: false } unavailable) return Missing(unavailable.Reason!);
             try
             {
-                var manifest = new AuthoringManifest { Dependencies = [new() { Package = LibraryPackage, Version = PublishedInstrumentComponents.Version }] };
+                var manifest = new AuthoringManifest { Dependencies = [new() { Package = LibraryPackage, Version = PublishedInstrumentComponents.BundledVersion }] };
                 var requirement = AuthoringEnvironmentAssessment.Packages(manifest, home).Single();
                 if (!requirement.Satisfied) return Missing($"Instrument Components {requirement.State}; required {requirement.RequiredVersion}, installed {requirement.InstalledVersion}. Open Environment to prepare/import the compatible package.");
                 var payloads = AuthoringAdapterPayloadInspection.CaptureLibraryPayload(home);
@@ -147,7 +147,7 @@ public static partial class AuthoringInstrumentCatalog
             var assembly = AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a => a.GetName().Name == LibraryPackage);
             var contract = AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a => a.GetName().Name == "InstrumentComponents");
             if (assembly is null || contract is null) return false;
-            var manifest = new AuthoringManifest { Dependencies = [new() { Package = LibraryPackage, Version = PublishedInstrumentComponents.Version }] };
+            var manifest = new AuthoringManifest { Dependencies = [new() { Package = LibraryPackage, Version = PublishedInstrumentComponents.BundledVersion }] };
             return AuthoringEnvironmentAssessment.Packages(manifest, home).Single().Satisfied
                 && SamePayload(AuthoringAdapterPayloadInspection.LibraryPayloadPath(home, LibraryAssembly), assembly)
                 && SamePayload(AuthoringAdapterPayloadInspection.LibraryPayloadPath(home, "InstrumentComponents.dll"), contract);

@@ -46,7 +46,7 @@ public sealed class CounterTriggerStep : FixtureMeasurementStep
         }
 
         evidence.Evaluate("span", counts[^1] - counts[0], "count");
-        evidence.Evaluate("dutDelta", SimulatedDut.ReadNumber(fixture.Serial, "COUNTER?") - counts[^1], "count");
+        evidence.Evaluate("dutDelta", fixture.Serial.ReadCounter(TapThread.Current.AbortToken) - counts[^1], "count");
     }
 
     // Tables written before recorded counter inputs can still reproduce their ideal simulation.

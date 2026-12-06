@@ -15,7 +15,7 @@ public sealed partial class AuthoringWorkspaceViewModel
             if (EnvironmentInspectionPending) return "Checking available instrument types in the selected home…";
             var physical = InstrumentTypeChoices.Count(adapter => AuthoringInstrumentCatalog.IsLibrary(adapter.TypeId));
             return physical > 0
-                ? $"{DeviceDriverCatalog.All.Count} registered device models across five vendor packages ({PublishedInstrumentComponents.Version}). Use one slot per physical device; capability views share its connection."
+                ? $"{DeviceDriverCatalog.All.Count} registered device models across five vendor packages ({PublishedInstrumentComponents.BundledVersion}). Use one slot per physical device; capability views share its connection."
                 : "No physical instrument types available in the selected home. Prepare Instrument Components in Environment. Mock DMM is available for demo plans.";
         }
     }

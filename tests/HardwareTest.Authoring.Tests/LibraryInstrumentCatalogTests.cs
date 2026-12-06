@@ -1,3 +1,4 @@
+using HardwareTest.OpenTap.Host;
 using System.IO.Compression;
 using System.Xml.Linq;
 using HardwareTest.OpenTap.Plugins.Basic;
@@ -107,7 +108,7 @@ public sealed class LibraryInstrumentCatalogTests : IDisposable
         var payload = Path.Combine(home.Root, "Packages", AuthoringInstrumentCatalog.LibraryPackage);
         var bytes = Directory.GetFiles(home.Root, "*", SearchOption.AllDirectories).ToDictionary(file => file, File.ReadAllBytes);
         var workspace = new AuthoringWorkspace(_root, new AuthoringManifest
-        { Dependencies = [new() { Package = AuthoringInstrumentCatalog.LibraryPackage, Version = "0.4.0-alpha.2" }] }, []);
+        { Dependencies = [new() { Package = AuthoringInstrumentCatalog.LibraryPackage, Version = PublishedInstrumentComponents.BundledVersion }] }, []);
         _ = new OpenTapHomeBootstrapper().Bootstrap(workspace, new() { HomeDirectory = home.Root, Offline = true });
         foreach (var pair in bytes) Assert.Equal(pair.Value, File.ReadAllBytes(pair.Key));
         var vmRoot = Path.Combine(_root, "workspace");
@@ -128,7 +129,7 @@ public sealed class LibraryInstrumentCatalogTests : IDisposable
         metadata.Root!.SetAttributeValue("Version", "2.0.0"); metadata.Save(Path.Combine(payload, "package.xml"));
         Assert.Empty(AuthoringInstrumentCatalog.Discover(home));
         Assert.False(supply.Availability(home).Available);
-        metadata.Root.SetAttributeValue("Version", HardwareTest.OpenTap.Host.PublishedInstrumentComponents.Version); metadata.Save(Path.Combine(payload, "package.xml"));
+        metadata.Root.SetAttributeValue("Version", HardwareTest.OpenTap.Host.PublishedInstrumentComponents.BundledVersion); metadata.Save(Path.Combine(payload, "package.xml"));
         // Same assembly name/version in another home cannot borrow cached types if its binary differs.
         using (var stream = new FileStream(Path.Combine(home.Root, "InstrumentComponents.OpenTap.dll"), FileMode.Append)) stream.WriteByte(0);
         Assert.Empty(AuthoringInstrumentCatalog.Discover(home));
@@ -146,14 +147,14 @@ public sealed class LibraryInstrumentCatalogTests : IDisposable
         var home = new OpenTapHome(Path.Combine(_root, "archive-home"));
         var workspace = new AuthoringWorkspace(_root, new AuthoringManifest
         {
-            Dependencies = [new() { Package = AuthoringInstrumentCatalog.LibraryPackage, Version = "0.4.0-alpha.2" }],
+            Dependencies = [new() { Package = AuthoringInstrumentCatalog.LibraryPackage, Version = PublishedInstrumentComponents.BundledVersion }],
             InstrumentComponentsPackage = archivePath
         }, []);
         var bootstrap = new OpenTapHomeBootstrapper();
         _ = bootstrap.Bootstrap(workspace, new() { HomeDirectory = home.Root, Offline = true });
         using var archive = ZipFile.OpenRead(archivePath!);
         var originals = new Dictionary<string, byte[]>();
-        foreach (var file in new[] { "InstrumentComponents.OpenTap.dll", "InstrumentComponents.dll", "InstrumentComponents.Abstractions.dll", "InstrumentComponents.Runtime.dll" })
+        foreach (var file in PublishedLibraryFixture.PayloadFiles)
         {
             using var incoming = archive.GetEntry(file)!.Open(); using var bytes = new MemoryStream(); incoming.CopyTo(bytes);
             originals[file] = bytes.ToArray(); Assert.Equal(originals[file], File.ReadAllBytes(Path.Combine(home.Root, file)));
@@ -193,7 +194,7 @@ public sealed class LibraryInstrumentCatalogTests : IDisposable
             _ = Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
             File.WriteAllBytes(destination, pair.Value);
         }
-        foreach (var file in new[] { "InstrumentComponents.OpenTap.dll", "InstrumentComponents.dll", "InstrumentComponents.Abstractions.dll", "InstrumentComponents.Runtime.dll" })
+        foreach (var file in PublishedLibraryFixture.PayloadFiles)
         {
             File.Delete(Path.Combine(original, file));
             Assert.Equal(adapters.Count, AuthoringInstrumentCatalog.Discover(second).Count);
@@ -213,7 +214,7 @@ public sealed class LibraryInstrumentCatalogTests : IDisposable
         var home = new OpenTapHome(Path.Combine(_root, "actual-home"));
         var target = Path.Combine(home.Root, "Packages", AuthoringInstrumentCatalog.LibraryPackage);
         _ = Directory.CreateDirectory(target);
-        foreach (var file in new[] { "InstrumentComponents.OpenTap.dll", "InstrumentComponents.dll", "InstrumentComponents.Abstractions.dll", "InstrumentComponents.Runtime.dll" }) File.Copy(Path.Combine(package, file), Path.Combine(home.Root, file));
+        foreach (var file in PublishedLibraryFixture.PayloadFiles) File.Copy(Path.Combine(package, file), Path.Combine(home.Root, file));
         File.Copy(Path.Combine(package, "package.xml"), Path.Combine(target, "package.xml"));
         return home;
     }

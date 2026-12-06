@@ -11,6 +11,311 @@ namespace HardwareTest.Tests.OpenTap;
 [Collection("OpenTapSerial")]
 public sealed class OpenTapWorkerKillTests
 {
+    [Theory]
+    [InlineData("watchdog-first")]
+    [InlineData("eof-first")]
+    [InlineData("dispose-in-eof")]
+    public async Task Competing_retirement_paths_join_one_committed_safety_callback(string mode)
+    {
+        using var temp = new TempDataDirectory(); using var progress = new HeldHangProgress(); using var safety = new HeldSafety();
+        var bench = new Core.Hardware.BenchOperationCoordinator();
+        using var client = new OpenTapWorkerClient(new AppSettings { UseMockVisa = true, CrashEnabled = false, DataDirectory = temp.Path },
+            safety: safety, bench: bench, killTimeout: TimeSpan.FromMilliseconds(750));
+        if (mode == "dispose-in-eof") safety.Reenter = client.Dispose;
+        var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var process = (OpenTapWorkerProcess)typeof(OpenTapWorkerClient).GetField("_process", flags)!.GetValue(client)!;
+        await client.LoadPlanShapeAsync(PlanShapeFixtures.HangForeverName);
+        var launched = (System.Diagnostics.Process)typeof(OpenTapWorkerProcess).GetField("_process", flags)!.GetValue(process)!;
+        using var observed = System.Diagnostics.Process.GetProcessById(launched.Id);
+        var pipe = (StreamJsonRpc.JsonRpc)typeof(OpenTapWorkerProcess).GetField("_rpc", flags)!.GetValue(process)!;
+        var generation = process.Generation; var run = client.RunAsync(progress, runId: mode);
+        try
+        {
+            await progress.Entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            if (mode == "watchdog-first") client.Abort(); else pipe.Dispose();
+            await safety.Entered.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            if (mode == "watchdog-first")
+            {
+                pipe.Dispose();
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                while ((long)typeof(OpenTapWorkerProcess).GetField("_lostGeneration", flags)!.GetValue(process)! != generation)
+                    await Task.Delay(10, deadline.Token);
+                await process.WaitForLostConnectionRetirementAsync().WaitAsync(deadline.Token);
+            }
+            else if (mode == "eof-first")
+            {
+                client.Abort();
+                var watchdog = (Task)typeof(OpenTapWorkerClient).GetField("_killTask", flags)!.GetValue(client)!;
+                Assert.NotSame(Task.CompletedTask, watchdog); await watchdog.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            else await safety.Reentered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(1, safety.Calls); Assert.False(observed.HasExited); Assert.False(run.IsCompleted);
+            Assert.Equal(Core.Hardware.BenchOperation.Run, bench.Current); Assert.False(safety.Left.Task.IsCompleted);
+            safety.Release.Set(); await observed.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
+            Assert.False(run.IsCompleted); Assert.False(progress.Left.Task.IsCompleted);
+        }
+        finally { safety.Release.Set(); progress.Release.Set(); }
+        var result = await run.WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.True(observed.HasExited); Assert.NotEqual(generation, process.Generation);
+        Assert.Equal(RunResult.Cancelled, result.Result); Assert.Equal(mode, result.RunId); Assert.Null(bench.Current); Assert.Equal(1, safety.Calls);
+    }
+
+    private sealed class HeldSafety : Core.Engine.ISafetyController, IDisposable
+    {
+        private int _calls;
+        public int Calls => Volatile.Read(ref _calls);
+        public bool IsArmed => false;
+        public string StatusText => "Test only";
+        public IReadOnlyList<string> Channels => [];
+        internal Action? Reenter { get; set; }
+        internal readonly TaskCompletionSource Entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource Reentered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource Left = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly ManualResetEventSlim Release = new();
+        public void SafeIdle()
+        {
+            if (Interlocked.Increment(ref _calls) != 1) return;
+            Entered.TrySetResult();
+            try
+            {
+                if (Reenter is { } dispose) { dispose(); Reentered.TrySetResult(); }
+                if (!Release.Wait(TimeSpan.FromSeconds(60))) throw new TimeoutException("Test safety callback was not released.");
+            }
+            finally { Left.TrySetResult(); }
+        }
+        public void Dispose() => Release.Dispose();
+    }
+
+    [Fact]
+    public async Task Idle_replacement_and_new_requests_refuse_a_pending_retirement_without_resetting_view()
+    {
+        using var temp = new TempDataDirectory();
+        var settings = new AppSettings { UseMockVisa = true, CrashEnabled = false, DataDirectory = temp.Path };
+        using var client = new OpenTapWorkerClient(settings);
+        await client.LoadPlanShapeAsync(PlanShapeFixtures.FlatLeavesName);
+        var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var process = (OpenTapWorkerProcess)typeof(OpenTapWorkerClient).GetField("_process", flags)!.GetValue(client)!;
+        var original = process.Generation; var plan = client.LoadedPlanPath;
+        var retirement = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        typeof(OpenTapWorkerProcess).GetField("_lostConnectionDrain", flags)!.SetValue(process, retirement.Task);
+        settings.NativeGpibEndpoints.Add(new("GPIB249::7::INSTR"));
+        try
+        {
+            await Assert.ThrowsAsync<OpenTapWorkerProcessException>(() => client.LoadPlanShapeAsync(PlanShapeFixtures.FlatLeavesName));
+            await Assert.ThrowsAsync<OpenTapWorkerProcessException>(() => process.Request(WorkerProtocol.Ping, CancellationToken.None));
+            Assert.Equal(original, process.Generation); Assert.True(process.IsAlive); Assert.Equal(plan, client.LoadedPlanPath);
+        }
+        finally { retirement.TrySetResult(); }
+        await client.LoadPlanShapeAsync(PlanShapeFixtures.FlatLeavesName);
+        Assert.NotEqual(original, process.Generation); Assert.True(process.IsAlive);
+    }
+
+    [Fact]
+    public async Task Throwing_safety_and_diagnostics_cannot_skip_the_committed_process_stop()
+    {
+        using var temp = new TempDataDirectory();
+        using var logger = new Serilog.LoggerConfiguration().MinimumLevel.Warning().AuditTo.Sink(new ThrowingDiagnosticSink()).CreateLogger();
+        var safety = new ThrowingSafety();
+        using var client = new OpenTapWorkerClient(new AppSettings { UseMockVisa = true, CrashEnabled = false, DataDirectory = temp.Path },
+            logger: logger, safety: safety, killTimeout: TimeSpan.FromMilliseconds(400));
+        await client.LoadPlanShapeAsync(PlanShapeFixtures.HangForeverName);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var run = client.RunAsync(new HangEnteredProgress(entered), runId: "throwing-safety");
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(30)); client.Abort();
+        var result = await run.WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.Equal(RunResult.Cancelled, result.Result); Assert.Equal("throwing-safety", result.RunId); Assert.Equal(1, safety.Calls);
+        var process = (OpenTapWorkerProcess)typeof(OpenTapWorkerClient).GetField("_process", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(client)!;
+        Assert.False(process.IsAlive); Assert.NotNull(process.ExitCode);
+    }
+
+    private sealed class HangEnteredProgress(TaskCompletionSource entered) : IProgress<OpenTapProgress>
+    {
+        public void Report(OpenTapProgress progress) { if (progress.Event?.Name == "hang-entered") entered.TrySetResult(); }
+    }
+
+    private sealed class ThrowingDiagnosticSink : Serilog.Core.ILogEventSink
+    {
+        public void Emit(Serilog.Events.LogEvent message) => throw new InvalidOperationException("Diagnostic fixture failure.");
+    }
+    private sealed class ThrowingSafety : Core.Engine.ISafetyController
+    {
+        private int _calls;
+        public int Calls => Volatile.Read(ref _calls);
+        public bool IsArmed => false;
+        public string StatusText => "Test only";
+        public IReadOnlyList<string> Channels => [];
+        public void SafeIdle() { Interlocked.Increment(ref _calls); throw new InvalidOperationException("Safety fixture failure."); }
+    }
+
+    [Fact]
+    public async Task Init_connection_loss_does_not_notify_under_startup_ownership()
+    {
+        using var temp = new TempDataDirectory();
+        await File.WriteAllTextAsync(Path.Combine(temp.Path, "exit-during-init.fixture"), "test-only");
+        var executable = Path.Combine(AppContext.BaseDirectory, "HardwareTest.OpenTap.WorkerFixture" + (OperatingSystem.IsWindows() ? ".exe" : ""));
+        using var client = new OpenTapWorkerClient(new AppSettings { UseMockVisa = true, CrashEnabled = false, DataDirectory = temp.Path }, executablePath: executable);
+        var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var gate = (SemaphoreSlim)typeof(OpenTapWorkerClient).GetField("_startupGate", flags)!.GetValue(client)!;
+        var unsafeNotifications = 0;
+        client.PropertyChanged += (_, _) => { if (gate.CurrentCount == 0) Interlocked.Increment(ref unsafeNotifications); };
+        Assert.NotNull(await Record.ExceptionAsync(() => client.LoadPlanShapeAsync(PlanShapeFixtures.FlatLeavesName).WaitAsync(TimeSpan.FromSeconds(15))));
+        Assert.Equal(0, Volatile.Read(ref unsafeNotifications)); Assert.Equal(1, gate.CurrentCount);
+    }
+
+    [Fact]
+    public async Task Stale_connection_loss_cannot_replace_the_current_generation_retirement_receipt()
+    {
+        var calls = new System.Collections.Concurrent.ConcurrentQueue<long>();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var process = new OpenTapWorkerProcess { LostConnectionRetirement = generation => { calls.Enqueue(generation); return release.Task; } };
+        var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        typeof(OpenTapWorkerProcess).GetField("_generation", flags)!.SetValue(process, 2L);
+        var begin = typeof(OpenTapWorkerProcess).GetMethod("BeginLostConnectionRetirement", flags)!;
+        Task Start(long generation) => (Task)begin.Invoke(process, [generation])!;
+        var first = Start(2); var stale = Start(1); var second = Start(2);
+        try { Assert.Same(first, second); Assert.True(stale.IsCompletedSuccessfully); }
+        finally { release.TrySetResult(); }
+        await Task.WhenAll(first, stale, second).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(new long[] { 2 }, calls.ToArray());
+    }
+
+    [Fact]
+    public async Task Noncooperative_EOF_retires_the_child_while_retaining_local_callback_and_bench_ownership()
+    {
+        using var temp = new TempDataDirectory(); using var progress = new HeldHangProgress();
+        var safety = new RecordingSafetyController(); var bench = new Core.Hardware.BenchOperationCoordinator();
+        using var client = new OpenTapWorkerClient(new AppSettings { UseMockVisa = true, CrashEnabled = false, DataDirectory = temp.Path },
+            safety: safety, bench: bench, killTimeout: TimeSpan.FromSeconds(2));
+        var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var process = (OpenTapWorkerProcess)typeof(OpenTapWorkerClient).GetField("_process", flags)!.GetValue(client)!;
+        await client.LoadPlanShapeAsync(PlanShapeFixtures.HangForeverName);
+        var launched = (System.Diagnostics.Process)typeof(OpenTapWorkerProcess).GetField("_process", flags)!.GetValue(process)!;
+        using var observed = System.Diagnostics.Process.GetProcessById(launched.Id);
+        var channel = (StreamJsonRpc.JsonRpc)typeof(OpenTapWorkerProcess).GetField("_rpc", flags)!.GetValue(process)!;
+        var generation = process.Generation; var run = client.RunAsync(progress, runId: "retained-eof-identity");
+        try
+        {
+            await progress.Entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.False(observed.HasExited); Assert.False(run.IsCompleted);
+            channel.Dispose(); // EOF only: no caller Abort, Stop or process kill.
+            await observed.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20));
+            Assert.False(run.IsCompleted); Assert.False(progress.Left.Task.IsCompleted);
+            Assert.Equal(Core.Hardware.BenchOperation.Run, bench.Current); Assert.Equal(1, safety.SafeIdleCount);
+        }
+        finally { progress.Release.Set(); }
+        await progress.Left.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var summary = await run.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(RunResult.Cancelled, summary.Result); Assert.Equal("retained-eof-identity", summary.RunId); Assert.Null(bench.Current);
+        await client.LoadPlanShapeAsync(PlanShapeFixtures.FlatLeavesName);
+        Assert.Equal(RunResult.Passed, (await client.RunAsync().WaitAsync(TimeSpan.FromSeconds(20))).Result);
+        Assert.NotEqual(generation, process.Generation);
+    }
+
+    private sealed class HeldHangProgress : IProgress<OpenTapProgress>, IDisposable
+    {
+        internal readonly TaskCompletionSource Entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource Left = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly ManualResetEventSlim Release = new();
+        public void Report(OpenTapProgress progress)
+        {
+            if (progress.Event?.Name != "hang-entered" || !Entered.TrySetResult()) return;
+            try { if (!Release.Wait(TimeSpan.FromSeconds(60))) throw new TimeoutException("Test hang acknowledgement was not released."); }
+            finally { Left.TrySetResult(); }
+        }
+        public void Dispose() => Release.Dispose();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Terminal_progress_drain_does_not_escalate_early_or_late_abort(bool early)
+    {
+        using var temp = new TempDataDirectory(); using var release = new ManualResetEventSlim();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var safety = new RecordingSafetyController();
+        using var client = new OpenTapWorkerClient(new AppSettings { UseMockVisa = true, CrashEnabled = false, DataDirectory = temp.Path },
+            safety: safety, killTimeout: TimeSpan.FromMilliseconds(400));
+        if (early)
+        {
+            OpenTapPluginSearch.SearchSerialized();
+            var plan = new global::OpenTap.TestPlan();
+            plan.ChildTestSteps.Add(new HardwareTest.OpenTap.Plugins.Basic.OperatorPromptStep { Message = "Wait for abort" });
+            var path = Path.Combine(temp.Path, "abort-before-terminal.TapPlan"); plan.Save(path); await client.LoadPlanAsync(path);
+        }
+        else await client.LoadPlanShapeAsync(PlanShapeFixtures.FlatLeavesName);
+        var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var process = (OpenTapWorkerProcess)typeof(OpenTapWorkerClient).GetField("_process", flags)!.GetValue(client)!;
+        var generation = process.Generation;
+        var pid = ((System.Diagnostics.Process)typeof(OpenTapWorkerProcess).GetField("_process", flags)!.GetValue(process)!).Id;
+        var run = client.RunAsync(new SynchronousHeldProgress(entered, release), runId: "same-public-label");
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            var attempt = (string)typeof(OpenTapWorkerClient).GetField("_runAttempt", flags)!.GetValue(client)!;
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            if (early)
+            {
+                WorkerSnapshot? snapshot;
+                do
+                {
+                    var reply = await process.RequestGeneration(generation, WorkerProtocol.TryGetStepConditionSummary,
+                        new WorkerPathRequest { Path = "1" }, WorkerJsonContext.Default.WorkerPathRequest, deadline.Token);
+                    Assert.True(reply.Ok, reply.Error);
+                    snapshot = WorkerProtocol.ReadPayload(reply, WorkerJsonContext.Default.WorkerBoolResult)!.Snapshot;
+                } while (snapshot?.IsAwaitingOperator != true);
+            }
+            else
+            {
+                while (true)
+                {
+                    var reply = await process.RequestGeneration(generation, WorkerProtocol.GetRunAttemptState,
+                        new WorkerResumeRequest(), WorkerJsonContext.Default.WorkerResumeRequest, deadline.Token, runAttempt: attempt);
+                    Assert.True(reply.Ok, reply.Error);
+                    if (WorkerProtocol.ReadPayload(reply, WorkerJsonContext.Default.WorkerBoolResult)!.Ok) break;
+                }
+            }
+            client.Abort(safetyStop: false);
+            var watchdog = (Task)typeof(OpenTapWorkerClient).GetField("_killTask", flags)!.GetValue(client)!;
+            Assert.NotSame(Task.CompletedTask, watchdog);
+            await watchdog.WaitAsync(TimeSpan.FromSeconds(5));
+            var terminal = await process.RequestGeneration(generation, WorkerProtocol.GetRunAttemptState,
+                new WorkerResumeRequest(), WorkerJsonContext.Default.WorkerResumeRequest, deadline.Token, runAttempt: attempt);
+            Assert.True(terminal.Ok, terminal.Error); Assert.True(WorkerProtocol.ReadPayload(terminal, WorkerJsonContext.Default.WorkerBoolResult)!.Ok);
+            Assert.Equal(0, safety.SafeIdleCount); Assert.Equal(generation, process.Generation); Assert.True(process.IsAlive); Assert.False(run.IsCompleted);
+            Assert.Equal(pid, ((System.Diagnostics.Process)typeof(OpenTapWorkerProcess).GetField("_process", flags)!.GetValue(process)!).Id);
+        }
+        finally { release.Set(); }
+        var result = await run.WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.Equal(early ? RunResult.Cancelled : RunResult.Passed, result.Result);
+        Assert.Equal("same-public-label", result.RunId);
+        await client.LoadPlanShapeAsync(PlanShapeFixtures.FlatLeavesName);
+        Assert.Equal(RunResult.Passed, (await client.RunAsync(runId: "same-public-label").WaitAsync(TimeSpan.FromSeconds(15))).Result);
+        Assert.Equal(generation, process.Generation);
+    }
+
+    private sealed class SynchronousHeldProgress(TaskCompletionSource entered, ManualResetEventSlim release) : IProgress<OpenTapProgress>
+    {
+        public void Report(OpenTapProgress progress)
+        {
+            if (entered.TrySetResult() && !release.Wait(TimeSpan.FromSeconds(30))) throw new TimeoutException("Test acknowledgement was not released.");
+        }
+    }
+
+    [Fact]
+    public async Task Every_watchdog_joiner_waits_for_the_same_committed_escalation()
+    {
+        using var client = new OpenTapWorkerClient(new AppSettings { UseMockVisa = true, CrashEnabled = false });
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        typeof(OpenTapWorkerClient).GetField("_killTask", flags)!.SetValue(client, held.Task);
+        var complete = typeof(OpenTapWorkerClient).GetMethod("CompleteRunKillTimerAsync", flags)!;
+        var first = (Task)complete.Invoke(client, null)!;
+        var second = (Task)complete.Invoke(client, null)!;
+        try { Assert.False(first.IsCompleted); Assert.False(second.IsCompleted); }
+        finally { held.TrySetResult(); }
+        await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
     [Fact]
     public async Task Worker_rpc_shutdown_replies_before_process_exit()
     {

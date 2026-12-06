@@ -37,6 +37,8 @@ public static partial class DeviceOperationRequests
                 ParameterKind.AcquisitionMode => "Sample",
                 ParameterKind.PulseHoldMode => "Width",
                 ParameterKind.TriggerMode => "Normal",
+                ParameterKind.AutoZeroMode => "Off",
+                ParameterKind.HorizontalView => "Main",
                 ParameterKind.Symbol => "EDIT",
                 ParameterKind.Number when parameter.Constraint == "positive" => "1",
                 ParameterKind.Number => "0",

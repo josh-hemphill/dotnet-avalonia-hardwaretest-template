@@ -26,7 +26,7 @@ internal static class ExecutionInstrumentLibrary
             for (var i = 0; i < assemblies.Length; i++)
             {
                 if (!OwnedInstrumentLibrary.Fingerprint(assemblies[i]).SequenceEqual(SHA256.HashData(bundled[Array.IndexOf(Files, assemblies[i].GetName().Name + ".dll")])))
-                    throw new InvalidOperationException($"An execution library loaded without a selected home must match the bundled {PublishedInstrumentComponents.Version} payload. Configure a trusted installed home to use a custom library.");
+                    throw new InvalidOperationException($"An execution library loaded without a selected home must match the bundled {PublishedInstrumentComponents.BundledVersion} payload. Configure a trusted installed home to use a custom library.");
             }
 
             return loadedDirectory;
@@ -81,14 +81,14 @@ internal static class ExecutionInstrumentLibrary
                     throw new BadImageFormatException("Payload is not a managed assembly.");
                 var identity = metadata.GetAssemblyDefinition();
                 if (metadata.GetString(identity.Name) != Path.GetFileNameWithoutExtension(Files[i])
-                    || identity.Version != new Version(PublishedInstrumentComponents.AssemblyVersion))
+                    || identity.Version != new Version(Files[i] == "InstrumentComponents.Workflows.dll" ? "0.1.0.0" : PublishedInstrumentComponents.AssemblyVersion))
                 {
-                    throw new InvalidOperationException($"Instrument Components execution requires current {PublishedInstrumentComponents.Version} library assemblies.");
+                    throw new InvalidOperationException($"Instrument Components execution requires current {PublishedInstrumentComponents.BundledVersion} library assemblies.");
                 }
             }
             catch (BadImageFormatException error)
             {
-                throw new InvalidOperationException($"Instrument Components execution requires current {PublishedInstrumentComponents.Version} library assemblies; malformed payload: {Files[i]}", error);
+                throw new InvalidOperationException($"Instrument Components execution requires current {PublishedInstrumentComponents.BundledVersion} library assemblies; malformed payload: {Files[i]}", error);
             }
         }
     }
@@ -138,7 +138,7 @@ internal static class ExecutionInstrumentLibrary
             || open.ReturnType.Assembly.GetName().Version != new Version(PublishedInstrumentComponents.AssemblyVersion)
             || spectrumPublisher is null)
         {
-            throw new InvalidOperationException($"The selected Instrument Components library does not support the current {PublishedInstrumentComponents.Version} broker-managed execution contract.");
+            throw new InvalidOperationException($"The selected Instrument Components library does not support the current {PublishedInstrumentComponents.BundledVersion} broker-managed execution contract.");
         }
 
         return open.ReturnType.Assembly;

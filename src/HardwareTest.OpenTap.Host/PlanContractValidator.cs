@@ -182,7 +182,7 @@ public static class PlanContractValidator
                 enablePhysicalExecution: options.EnablePhysicalExecution);
             catalog.EnsurePlugins();
             var plan = TestPlan.Load(tapPlanPath);
-            AnalyzePlan(plan, includeCleanup, sidecar, findings);
+            AnalyzePlan(plan, includeCleanup, sidecar, findings, options.StationContext, Path.GetFileNameWithoutExtension(tapPlanPath));
             foreach (var step in plan.ChildTestSteps.OfType<IProcedureAuthoring>())
             {
                 try { step.ValidateAuthoring(); }
@@ -314,7 +314,8 @@ public static class PlanContractValidator
         TestPlan plan,
         bool includeCleanup,
         ProgramSidecar? sidecar,
-        List<PlanContractFinding> findings)
+        List<PlanContractFinding> findings,
+        StationDeviceContext? stationContext = null, string? planId = null)
     {
         var tree = OpenTapStepTree.Build(plan);
         var leaves = Flatten(tree).Where(n => n.Children.Count == 0).ToList();
@@ -370,10 +371,24 @@ public static class PlanContractValidator
                 path));
         }
 
-        foreach (var deviceStep in OpenTapStepTree.Flatten(plan).OfType<Plugins.Instruments.DeviceOperationStep>())
+        foreach (var deviceStep in OpenTapStepTree.Flatten(plan).Where(PlanDeviceOverlay.IsEnabled).OfType<Plugins.Instruments.IRegisteredDeviceValidationStep>())
         {
-            if (deviceStep.Enabled && deviceStep.ValidationIssue() is { } issue)
-                findings.Add(Error("DEVICE_CONFIGURATION", deviceStep.Name + ": " + issue));
+            try
+            {
+                var raw = deviceStep.Instrument?.Binding;
+                var binding = raw is null ? null : stationContext?.ResolvePortable(planId!, deviceStep.Instrument!.Name, raw) ?? raw;
+                var issue = deviceStep.ValidationIssue(binding, allowUnresolvedConfiguration: true);
+                if (issue is not null) { findings.Add(Error("DEVICE_CONFIGURATION", ((ITestStep)deviceStep).Name + ": " + issue)); continue; }
+                var unresolved = binding is not null && (Plugins.Instruments.DeviceDriverCatalog.InspectConfiguredOperations(binding) is null
+                    || binding.UngatedZeroSpanNormalModeConfirmed is null && deviceStep is Plugins.Instruments.IRegisteredDeviceTransportStep declared
+                        && declared.RequiredOperations.Any(operation => operation is "SpectrumAnalyzerCaptureTimeTrace" or "SpectrumAnalyzerFetchCompletedTimeTrace"));
+                if (unresolved) findings.Add(Warning("DEVICE_STATION_UNRESOLVED", ((ITestStep)deviceStep).Name + ": station inventory or permissions are unresolved; run admission remains required."));
+                else if (stationContext is not null && binding is not null && deviceStep is Plugins.Instruments.IRegisteredDeviceTransportStep transport
+                    && transport.ConfiguredTransportIssue(stationContext.Capabilities(binding.Address), managedTextKnown: true, binding) is { } transportIssue)
+                    findings.Add(Error("DEVICE_TRANSPORT", ((ITestStep)deviceStep).Name + ": " + transportIssue));
+            }
+            catch (Exception error) when (error is ArgumentException or FormatException or OverflowException or InstrumentComponents.Drivers.DriverException)
+            { findings.Add(Error("DEVICE_CONFIGURATION", ((ITestStep)deviceStep).Name + ": " + error.Message)); }
         }
 
         var roles = new List<string>();

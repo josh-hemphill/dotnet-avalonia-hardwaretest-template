@@ -1,0 +1,99 @@
+<Project>
+  <UsingTask TaskName="ValidateInstrumentComponentsArchive" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Archive ParameterType="System.String" Required="true" />
+      <Version ParameterType="System.String" Required="true" />
+      <ConfiguredVersion ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Reference Include="$(NuGetPackageRoot)/system.reflection.metadata/10.0.0/lib/netstandard2.0/System.Reflection.Metadata.dll" />
+      <Reference Include="$(NuGetPackageRoot)/system.collections.immutable/10.0.0/lib/netstandard2.0/System.Collections.Immutable.dll" />
+      <Using Namespace="System" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.IO.Compression" />
+      <Using Namespace="System.Linq" />
+      <Using Namespace="System.Security.Cryptography" />
+      <Using Namespace="System.Xml.Linq" />
+      <Using Namespace="System.Xml" />
+      <Using Namespace="System.Reflection.Metadata" />
+      <Using Namespace="System.Reflection.PortableExecutable" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        try
+        {
+            if (Version != ConfiguredVersion.Replace("[", "").Replace("]", "")) throw new InvalidDataException("Approved bundle version must equal the configured SDK package version.");
+            if (new FileInfo(Archive).Length > 64000000) throw new InvalidDataException("Instrument archive exceeds the bounded candidate size.");
+            using (var zip = ZipFile.OpenRead(Archive))
+            {
+                if (zip.Entries.Count > 128 || zip.Entries.Select(e => e.FullName).Distinct(StringComparer.OrdinalIgnoreCase).Count() != zip.Entries.Count)
+                    throw new InvalidDataException("Duplicate/case-colliding or excessive archive entries.");
+                var metadata = zip.GetEntry("Packages/InstrumentComponents.OpenTap/package.xml");
+                if (metadata == null || metadata.Length > 4000000) throw new InvalidDataException("Missing bounded canonical package manifest.");
+                XDocument document;
+                using (var stream = metadata.Open())
+                using (var reader = XmlReader.Create(stream, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = 4000000 })) document = XDocument.Load(reader);
+                var root = document.Root;
+                if (root == null || root.Name.LocalName != "Package" || (string)root.Attribute("Name") != "InstrumentComponents.OpenTap" || (string)root.Attribute("Version") != Version)
+                    throw new InvalidDataException("Actual archive identity differs from the approved candidate version.");
+                var containers = root.Elements().Where(e => e.Name.LocalName == "Files").ToArray();
+                if (containers.Length != 1) throw new InvalidDataException("Expected one canonical Files declaration.");
+                var files = containers[0].Elements().Where(e => e.Name.LocalName == "File").ToArray();
+                var required = new[] { "InstrumentComponents.Abstractions.dll", "InstrumentComponents.Runtime.dll", "InstrumentComponents.Workflows.dll", "InstrumentComponents.dll", "InstrumentComponents.OpenTap.dll" };
+                if (files.Length != required.Length || zip.Entries.Count != required.Length + 1) throw new InvalidDataException("Unexpected candidate implementation closure.");
+                foreach (var name in required)
+                {
+                    var entries = files.Where(e => (string)e.Attribute("Path") == name).ToArray();
+                    var payload = zip.GetEntry(name);
+                    if (entries.Length != 1 || payload == null || payload.Length < 1 || payload.Length > 32000000) throw new InvalidDataException("Missing, duplicated or oversized required payload: " + name);
+                    var hashes = entries[0].Elements().Where(e => e.Name.LocalName == "Hash").ToArray();
+                    if (hashes.Length != 1 || hashes[0].HasElements || hashes[0].Value.Trim().Length != 40) throw new InvalidDataException("Required payload hash is malformed: " + name);
+                    using (var content = new MemoryStream())
+                    {
+                        using (var source = payload.Open())
+                        {
+                            var chunk = new byte[8192]; int count;
+                            while ((count = source.Read(chunk, 0, chunk.Length)) != 0)
+                            {
+                                if (content.Length + count > 32000000) throw new InvalidDataException("Expanded payload exceeds bound: " + name);
+                                content.Write(chunk, 0, count);
+                            }
+                        }
+                        content.Position = 0;
+                        using (var algorithm = SHA1.Create())
+                        {
+                            var actual = BitConverter.ToString(algorithm.ComputeHash(content)).Replace("-", "");
+                            if (!actual.Equals(hashes[0].Value.Trim(), StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("Package payload hash mismatch: " + name);
+                        }
+                        content.Position = 0;
+                        using (var pe = new PEReader(content, PEStreamOptions.LeaveOpen))
+                        {
+                            if (!pe.HasMetadata || pe.PEHeaders.CorHeader == null || (pe.PEHeaders.CorHeader.Flags & CorFlags.ILOnly) == 0 || (pe.PEHeaders.CorHeader.Flags & CorFlags.Requires32Bit) != 0) throw new InvalidDataException("Required managed assembly is invalid: " + name);
+                            var reader = pe.GetMetadataReader();
+                            if (!reader.IsAssembly) throw new InvalidDataException("Required payload is not an assembly: " + name);
+                            var definition = reader.GetAssemblyDefinition();
+                            var assemblyName = Path.GetFileNameWithoutExtension(name);
+                            var assemblyVersion = name == "InstrumentComponents.Workflows.dll" ? new System.Version(0, 1, 0, 0) : new System.Version(0, 4, 0, 0);
+                            if (reader.GetString(definition.Name) != assemblyName || definition.Version != assemblyVersion || !definition.Culture.IsNil)
+                                throw new InvalidDataException("Candidate assembly identity mismatch: " + name);
+                            foreach (var handle in reader.AssemblyReferences)
+                            {
+                                var reference = reader.GetAssemblyReference(handle); var dependency = reader.GetString(reference.Name);
+                                if (!dependency.StartsWith("InstrumentComponents", StringComparison.Ordinal))
+                                {
+                                    if (dependency != "OpenTap" && dependency != "mscorlib" && dependency != "netstandard" && dependency != "System" && !dependency.StartsWith("System.", StringComparison.Ordinal))
+                                        throw new InvalidDataException("Unexpected external implementation dependency: " + dependency);
+                                    continue;
+                                }
+                                if (!required.Contains(dependency + ".dll", StringComparer.Ordinal)) throw new InvalidDataException("Unexpected implementation dependency: " + dependency);
+                                var expected = dependency == "InstrumentComponents.Workflows" ? new System.Version(0, 1, 0, 0) : new System.Version(0, 4, 0, 0);
+                                if (reference.Version != expected) throw new InvalidDataException("Candidate dependency identity mismatch: " + dependency);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        catch (Exception error) { Log.LogErrorFromException(error, false); return false; }
+      ]]></Code>
+    </Task>
+  </UsingTask>
+</Project>

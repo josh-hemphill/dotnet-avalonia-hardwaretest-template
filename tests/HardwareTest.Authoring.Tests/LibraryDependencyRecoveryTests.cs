@@ -1,4 +1,6 @@
 using System.IO.Compression;
+using System.Xml.Linq;
+using HardwareTest.OpenTap.Host;
 using Xunit;
 
 namespace HardwareTest.Authoring.Tests;
@@ -27,8 +29,15 @@ public sealed class LibraryDependencyRecoveryTests : IDisposable
         Assert.True(vm.SaveAll().Succeeded);
         Assert.False(vm.HasUnsavedChanges);
         vm.Open(_root);
-        Assert.Contains(vm.Workspace!.Manifest.Dependencies, d => d.Package == AuthoringInstrumentCatalog.LibraryPackage && d.Version == "0.4.0-alpha.2");
+        Assert.Contains(vm.Workspace!.Manifest.Dependencies, d => d.Package == AuthoringInstrumentCatalog.LibraryPackage && d.Version == BundledPackageVersion());
         Assert.Contains(new AuthoringDocumentStore(_root).LoadWorkspace().Document!.Manifest.Dependencies, d => d.Package == AuthoringInstrumentCatalog.LibraryPackage);
+    }
+
+    private static string BundledPackageVersion()
+    {
+        using var stream = PublishedInstrumentComponents.OpenArchive(); using var archive = new ZipArchive(stream);
+        using var manifest = archive.Entries.Single(entry => entry.FullName.EndsWith("/package.xml", StringComparison.Ordinal)).Open();
+        return XDocument.Load(manifest).Root!.Attribute("Version")!.Value;
     }
 
     [Fact]

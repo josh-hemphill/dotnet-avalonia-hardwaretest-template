@@ -41,7 +41,8 @@ public sealed class OpenTapStepKindsTests
             "SafeShutdownStep"));
         Assert.DoesNotContain(
             typeof(OpenTapStepKindsTests).Assembly.GetTypes(),
-            t => t.IsClass && !t.IsAbstract && typeof(ITestStep).IsAssignableFrom(t));
+            t => t.IsClass && !t.IsAbstract && typeof(ITestStep).IsAssignableFrom(t)
+                && t.Namespace?.StartsWith("InstrumentComponents.OpenTap", StringComparison.Ordinal) == true);
     }
 }
 

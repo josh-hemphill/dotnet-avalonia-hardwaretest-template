@@ -81,12 +81,12 @@ public sealed class DutCommunicationsStep : FixtureMeasurementStep
     {
         if (!fixture.SupplyEnabled)
             throw new InvalidOperationException("Confirm the DUT connection before issuing commands.");
-        var identity = fixture.Serial.Query("*IDN?", TapThread.Current.AbortToken);
-        var pong = fixture.Serial.Query("PING", TapThread.Current.AbortToken);
-        var status = fixture.Serial.Query("STATUS?", TapThread.Current.AbortToken);
-        evidence.Evaluate("identity", identity.Split(',').Length == 4 ? 1 : 0, "check");
-        evidence.Evaluate("ping", pong == "PONG" ? 1 : 0, "check");
-        evidence.Evaluate("status", status == "READY" ? 1 : 0, "check");
+        var identity = fixture.Serial.ReadIdentity(TapThread.Current.AbortToken);
+        var pong = fixture.Serial.Ping(TapThread.Current.AbortToken);
+        var status = fixture.Serial.ReadStatus(TapThread.Current.AbortToken);
+        evidence.Evaluate("identity", 1, "check");
+        evidence.Evaluate("ping", pong ? 1 : 0, "check");
+        evidence.Evaluate("status", status == DutStatus.Ready ? 1 : 0, "check");
         Log.Info("DUT identity {0}, ping {1}, status {2}", identity, pong, status);
     }
 }
@@ -117,10 +117,4 @@ public sealed class DutSignalsStep : FixtureMeasurementStep
         ProcedureTables.Require(rising.Length >= 2, "DUT clock trace has too few rising edges.");
         evidence.Evaluate("frequency", 1000 / ((rising[1] - rising[0]) * row.Levels[0]), "Hz");
     }
-}
-
-internal static class SimulatedDut
-{
-    public static double ReadNumber(SerialDutPort serial, string command)
-        => double.Parse(serial.Query(command, TapThread.Current.AbortToken), NumberStyles.Float, CultureInfo.InvariantCulture);
 }

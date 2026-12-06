@@ -7,22 +7,34 @@ using ILogger = Serilog.ILogger;
 namespace HardwareTest.OpenTap.Host;
 
 /// Plugin search, package catalog, and device discovery — kept off the run type.
-public sealed class OpenTapHostCatalog(
-    AppSettings settings,
-    ILogger logger,
-    IVisaBroker? visaBroker = null,
-    bool trustConfiguredPluginDirectories = false,
-    bool enablePhysicalExecution = false) : IOpenTapHostCatalog
+public sealed class OpenTapHostCatalog : IOpenTapHostCatalog
 {
-    private readonly AppSettings _settings = settings;
-    private readonly ILogger _logger = logger;
-    private readonly IVisaBroker? _visaBroker = visaBroker;
-    private readonly bool _trustConfiguredPluginDirectories = trustConfiguredPluginDirectories;
-    private readonly bool _enablePhysicalExecution = enablePhysicalExecution;
+    private readonly AppSettings _settings;
+    private readonly ILogger _logger;
+    private readonly IVisaBroker? _visaBroker;
+    private readonly bool _trustConfiguredPluginDirectories;
+    private readonly bool _enablePhysicalExecution;
     private bool _pluginSearchDone;
-    internal NativeGpibTransport? NativeGpib { get; } = enablePhysicalExecution && visaBroker is not null
-        && !settings.UseMockVisa && settings.NativeGpibEndpoints is { Count: > 0 } endpoints
-        ? new NativeGpibTransport(endpoints) : null;
+    internal NativeGpibTransport? NativeGpib { get; }
+    public OpenTapHostCatalog(AppSettings settings, ILogger logger, IVisaBroker? visaBroker = null,
+        bool trustConfiguredPluginDirectories = false, bool enablePhysicalExecution = false)
+        : this(settings, logger, visaBroker, trustConfiguredPluginDirectories, enablePhysicalExecution, null) { }
+    internal OpenTapHostCatalog(AppSettings settings, ILogger logger, IVisaBroker? visaBroker,
+        bool trustConfiguredPluginDirectories, bool enablePhysicalExecution,
+        Func<string, Ivi.Visa.AccessModes, int, Ivi.Visa.IVisaSession>? nativeOpen)
+    {
+        _settings = settings; _logger = logger; _visaBroker = visaBroker;
+        _trustConfiguredPluginDirectories = trustConfiguredPluginDirectories; _enablePhysicalExecution = enablePhysicalExecution;
+        var routes = Worker.WorkerStartupConfiguration.CanonicalRoutes(settings.NativeGpibEndpoints);
+        if (enablePhysicalExecution && visaBroker is not null && routes.Length > 0 && visaBroker is IVisaModeController)
+        {
+            if (visaBroker is not IStableVisaModeConfiguration stable)
+                throw new InvalidOperationException("A mutable VISA controller must support stable mode before commissioning native routes.");
+            stable.FreezeMode(settings.UseMockVisa);
+        }
+        NativeGpib = enablePhysicalExecution && visaBroker is not null && !settings.UseMockVisa
+            && routes.Length > 0 ? new NativeGpibTransport(routes, nativeOpen) : null;
+    }
 
     public void EnsurePlugins()
     {
@@ -61,8 +73,15 @@ public sealed class OpenTapHostCatalog(
         }
 
         // Directory list mutations + Search share one gate (OpenTapPluginSearch.SearchSerialized).
-        OpenTapPluginSearch.SearchSerialized(extras, _visaBroker, _enablePhysicalExecution, NativeGpib);
+        OpenTapPluginSearch.SearchSerialized(extras, _visaBroker, _enablePhysicalExecution, NativeGpib, bindTransport: false);
         _pluginSearchDone = true;
+    }
+
+    internal Action? ExecutionTransportInstaller => _enablePhysicalExecution && _visaBroker is not null ? InstallExecutionTransport : null;
+    private void InstallExecutionTransport()
+    {
+        if (!InstrumentComponentsScpiIo.TryRegisterTransport(_visaBroker!, NativeGpib))
+            throw new InvalidOperationException("The catalog's execution provider could not be installed in the run session.");
     }
 
     public IReadOnlyList<OpenTapPluginDirectoryInfo> ListPluginDirectories()
