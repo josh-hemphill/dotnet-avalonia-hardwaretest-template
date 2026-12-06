@@ -47,8 +47,13 @@ public sealed partial class StationDeployment
             // Keep the Operator's released bytes wherever the payload overlaps.
             await CopyPreparedPackagesAsync(home, app, localPackages, token).ConfigureAwait(false);
             var repository = Directory.CreateDirectory(Path.Combine(scratch.FullName, "local-repository")).FullName;
-            _ = await DeploymentProcess.RunAsync(Executable(app, "tap"), ["package", "install", "--non-interactive", "--unpack-only", "--no-cache",
-                "--repository", repository, "--target", app, .. packages], scratch.FullName, token).ConfigureAwait(false);
+            // Use the build host's .NET installation, as Authoring does for package creation.
+            // The Windows tap.exe apphost can bind to the Operator's colocated self-contained runtime.
+            var dotnetRoot = Environment.GetEnvironmentVariable("DOTNET_ROOT");
+            var dotnet = string.IsNullOrWhiteSpace(dotnetRoot) ? null : Executable(dotnetRoot, "dotnet");
+            if (dotnet is null || !File.Exists(dotnet)) dotnet = "dotnet";
+            _ = await DeploymentProcess.RunAsync(dotnet, [Path.Combine(app, "tap.dll"), "package", "install", "--non-interactive",
+                "--unpack-only", "--no-cache", "--repository", repository, "--target", app, .. packages], scratch.FullName, token).ConfigureAwait(false);
             // Authoring program packs place plans and tables relative to the OpenTAP root.
             // Place that same relative tree under the Operator program catalog as well.
             using var programPack = ZipFile.OpenRead(packages[0]);
