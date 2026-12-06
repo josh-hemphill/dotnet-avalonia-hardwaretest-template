@@ -94,7 +94,8 @@ public sealed class ReportAttestationService : IReportAttestationService
         var artifact = revisionId is null ? ReportRevisions.Latest(run, lookupKind) : run.Reports.FirstOrDefault(r =>
             ReportArtifactRoles.IsIssued(r.Role) && string.Equals(r.Kind, lookupKind, StringComparison.OrdinalIgnoreCase)
             && r.RevisionId == revisionId);
-        return HasValidArtifact(run, artifact);
+        return HasValidArtifact(run, artifact)
+            && (!string.Equals(reportKind, PackageKind, StringComparison.OrdinalIgnoreCase) || MatchesCurrentRun(run, artifact!));
     }
 
     public bool HasValidAttestationForPdf(TestRunRecord run, string reportKind, string pdfPath)
@@ -105,6 +106,60 @@ public sealed class ReportAttestationService : IReportAttestationService
             && string.Equals(r.Kind, kind, StringComparison.OrdinalIgnoreCase)
             && PathEquals(r.PdfPath, pdfPath));
         return HasValidArtifact(run, artifact);
+    }
+
+    public static void RequireCompletedAttempt(TestRunRecord run)
+    {
+        if (run.IsInProgress) throw new InvalidOperationException("Wait for the run to finish before generating, certifying, or exporting reports.");
+    }
+
+    public static bool MatchesCurrentRun(TestRunRecord run, RunReportArtifact artifact, Func<string, string>? resolvePath = null)
+    {
+        if (artifact.RevisionId is null) return true;
+        if (string.IsNullOrWhiteSpace(artifact.RunSnapshotPath)) return false;
+        try
+        {
+            var snapshotPath = resolvePath?.Invoke(artifact.RunSnapshotPath) ?? artifact.RunSnapshotPath;
+            var saved = JsonSerializer.Deserialize(File.ReadAllBytes(snapshotPath), AppJsonContext.Default.TestRunRecord);
+            if (saved is null) return false;
+            var stamp = resolvePath is null ? FindForArtifact(run, artifact) : FindRecordedAttestation(run, artifact);
+            if (string.IsNullOrWhiteSpace(saved.OperatorName) && stamp?.DisplayName == run.OperatorName)
+                saved.OperatorName = run.OperatorName;
+            return ReportRevisions.SameRenderedEvidence(run, saved);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return false;
+        }
+    }
+
+    public static bool HasIntactIssuedFiles(TestRunRecord run, RunReportArtifact artifact, Func<string, string>? resolvePath = null)
+    {
+        var stamp = FindRecordedAttestation(run, artifact);
+        var pdfPath = resolvePath?.Invoke(artifact.PdfPath) ?? artifact.PdfPath;
+        if (artifact.RevisionId is null && stamp is null) return true;
+        if (stamp?.SidecarPath is not { } recordedSidecarPath) return false;
+        var sidecarPath = resolvePath?.Invoke(recordedSidecarPath) ?? recordedSidecarPath;
+        if (artifact.RevisionId is null)
+        {
+            if (!SidecarMatches(stamp, artifact.SidecarSha256, requireHash: false, sidecarPath)) return false;
+            var signed = string.Equals(stamp.Kind, AttestationKind.Signed, StringComparison.OrdinalIgnoreCase);
+            if (string.IsNullOrWhiteSpace(stamp.PdfSha256)) return !signed;
+            if (!File.Exists(pdfPath) || !string.Equals(HashFile(pdfPath), stamp.PdfSha256, StringComparison.OrdinalIgnoreCase))
+                return false;
+            if (!signed) return true;
+            return stamp.EmbeddedInPdf
+                ? EmbeddedSignatureMatches(stamp, pdfPath, stamp.PdfSha256)
+                : SignatureMatches(stamp, stamp.PdfSha256, sidecarPath);
+        }
+
+        if (string.IsNullOrWhiteSpace(artifact.RunSnapshotPath)) return false;
+        var snapshotPath = resolvePath?.Invoke(artifact.RunSnapshotPath) ?? artifact.RunSnapshotPath;
+        return File.Exists(pdfPath)
+            && string.Equals(HashFile(pdfPath), stamp.PdfSha256, StringComparison.OrdinalIgnoreCase)
+            && File.Exists(snapshotPath)
+            && string.Equals(HashFile(snapshotPath), stamp.RunJsonSha256, StringComparison.OrdinalIgnoreCase)
+            && SidecarMatches(stamp, artifact.SidecarSha256, sidecarPath: sidecarPath);
     }
 
     private bool HasValidArtifact(TestRunRecord run, RunReportArtifact? artifact)
@@ -160,16 +215,16 @@ public sealed class ReportAttestationService : IReportAttestationService
     {
         RequireReportWritable(run, _runStore.GetRunDirectory(run.RunId));
         using var operation = await ReportRevisions.LockAsync(_runStore.GetRunDirectory(run.RunId), cancellationToken).ConfigureAwait(false);
-        var candidate = ReportRevisions.Clone(run);
-        await ReportRevisions.RefreshHistoryAsync(candidate, _runStore, cancellationToken).ConfigureAwait(false);
-        var result = await AttestCoreAsync(candidate, reportKind, credential, pin, skipSigning, cancellationToken).ConfigureAwait(false);
+        var (candidate, baseline) = await ReportRevisions.CaptureInputsAsync(run, _runStore, cancellationToken).ConfigureAwait(false);
+        if (candidate.IsInProgress) return Failure(credential, "Wait for the run to finish before certifying a report.");
+        var result = await AttestCoreAsync(candidate, reportKind, credential, pin, skipSigning, baseline, cancellationToken).ConfigureAwait(false);
         if (result.Succeeded) ReportRevisions.PublishHistory(run, candidate);
         return result;
     }
 
     private async Task<ReportAttestationResult> AttestCoreAsync(
         TestRunRecord run, string reportKind, OperatorCredential? credential, string? pin,
-        bool skipSigning, CancellationToken cancellationToken)
+        bool skipSigning, RunEvidenceSnapshot? baseline, CancellationToken cancellationToken)
     {
         RequireReportWritable(run, _runStore.GetRunDirectory(run.RunId));
         var broker = _broker is SettingsBackedCredentialBroker configured ? configured.Snapshot() : _broker;
@@ -190,7 +245,7 @@ public sealed class ReportAttestationService : IReportAttestationService
 
         if (skipSigning || !broker.CanSign)
         {
-            return await AttestPresenceAsync(run, targetKind, captured, allowPresence, cancellationToken)
+            return await AttestPresenceAsync(run, targetKind, captured, allowPresence, baseline, cancellationToken)
                 .ConfigureAwait(false);
         }
         if (!broker.IsMock && (!broker.CanSignPdf || broker is not IEmbeddedPdfSigningBroker))
@@ -207,7 +262,7 @@ public sealed class ReportAttestationService : IReportAttestationService
             if (failure.PinRequired || failure.PinRetriesRemaining is not null)
                 return Failure(captured, failure.Error ?? "Enter badge PIN to sign.", pinRequired: failure.PinRetriesRemaining != 0);
             return failure.PresenceFallbackAllowed
-                ? await AttestPresenceAsync(run, targetKind, captured, allowPresence, cancellationToken).ConfigureAwait(false)
+                ? await AttestPresenceAsync(run, targetKind, captured, allowPresence, baseline, cancellationToken).ConfigureAwait(false)
                 : Failure(captured, failure.Error ?? "Signing preparation failed.");
         }
         if (signer.IsMock != broker.IsMock || !signer.CanSign
@@ -238,7 +293,7 @@ public sealed class ReportAttestationService : IReportAttestationService
             if (!sign.Succeeded)
             {
                 return sign.PresenceFallbackAllowed
-                    ? await AttestPresenceAsync(run, targetKind, captured, allowPresence, cancellationToken).ConfigureAwait(false)
+                    ? await AttestPresenceAsync(run, targetKind, captured, allowPresence, baseline, cancellationToken).ConfigureAwait(false)
                     : Failure(captured, sign.Error ?? "Signing failed.");
             }
             if (!PhysicalResultMatches(sign, captured, out var error))
@@ -246,7 +301,7 @@ public sealed class ReportAttestationService : IReportAttestationService
                 return Failure(captured, error ?? "Embedded PDF signature did not verify.");
             }
             return await PublishAsync(run, targetKind, sign.Credential!, sign.SignedPdf!, runHash,
-                AttestationKind.Signed, sign, embedded: true, cancellationToken).ConfigureAwait(false);
+                AttestationKind.Signed, sign, embedded: true, baseline, cancellationToken).ConfigureAwait(false);
         }
 
         var payload = Encoding.UTF8.GetBytes($"{HashBytes(Pdf)}:{runHash}");
@@ -258,7 +313,7 @@ public sealed class ReportAttestationService : IReportAttestationService
         if (!mockSign.Succeeded)
         {
             return mockSign.PresenceFallbackAllowed
-                ? await AttestPresenceAsync(run, targetKind, captured, allowPresence, cancellationToken).ConfigureAwait(false)
+                ? await AttestPresenceAsync(run, targetKind, captured, allowPresence, baseline, cancellationToken).ConfigureAwait(false)
                 : Failure(captured, mockSign.Error ?? "Signing failed.");
         }
         if (!string.Equals(mockSign.Algorithm, AttestationAlgorithm.MockHmac, StringComparison.Ordinal)
@@ -268,7 +323,7 @@ public sealed class ReportAttestationService : IReportAttestationService
             return Failure(captured, "The mock report signature did not verify.");
         }
         return await PublishAsync(run, targetKind, mockSign.Credential ?? captured, Pdf, runHash,
-            AttestationKind.Signed, mockSign, embedded: false, cancellationToken).ConfigureAwait(false);
+            AttestationKind.Signed, mockSign, embedded: false, baseline, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<(byte[]? Pdf, string? Error)> CompileCandidateAsync(
@@ -288,7 +343,7 @@ public sealed class ReportAttestationService : IReportAttestationService
     }
 
     private async Task<ReportAttestationResult> AttestPresenceAsync(
-        TestRunRecord run, string kind, OperatorCredential captured, bool allowPresence,
+        TestRunRecord run, string kind, OperatorCredential captured, bool allowPresence, RunEvidenceSnapshot? baseline,
         CancellationToken cancellationToken)
     {
         if (!allowPresence)
@@ -303,7 +358,7 @@ public sealed class ReportAttestationService : IReportAttestationService
         }
         var runHash = HashBytes(JsonSerializer.SerializeToUtf8Bytes(run, AppJsonContext.Default.TestRunRecord));
         return await PublishAsync(run, kind, captured, Pdf, runHash,
-            AttestationKind.Presence, null, embedded: false, cancellationToken).ConfigureAwait(false);
+            AttestationKind.Presence, null, embedded: false, baseline, cancellationToken).ConfigureAwait(false);
     }
 
     private static bool PhysicalResultMatches(CredentialSignResult sign, OperatorCredential captured, out string? error)
@@ -329,7 +384,7 @@ public sealed class ReportAttestationService : IReportAttestationService
 
     private async Task<ReportAttestationResult> PublishAsync(
         TestRunRecord run, string kind, OperatorCredential party, byte[] pdf, string runHash,
-        string attestationKind, CredentialSignResult? sign, bool embedded, CancellationToken cancellationToken)
+        string attestationKind, CredentialSignResult? sign, bool embedded, RunEvidenceSnapshot? baseline, CancellationToken cancellationToken)
     {
         var dir = _runStore.GetRunDirectory(run.RunId);
         RequireReportWritable(run, dir);
@@ -358,7 +413,7 @@ public sealed class ReportAttestationService : IReportAttestationService
         };
         try
         {
-            await _revisions.CommitAsync(run, kind, pdf, sidecar, cancellationToken, operationLockHeld: true).ConfigureAwait(false);
+            await _revisions.CommitFromEvidenceAsync(run, kind, pdf, sidecar, baseline, cancellationToken, operationLockHeld: true).ConfigureAwait(false);
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex) { return Failure(party, "Could not publish the issued report. " + ex.Message); }
@@ -430,14 +485,19 @@ public sealed class ReportAttestationService : IReportAttestationService
         try
         {
             var hash = HashFile(artifact.PdfPath);
-            var sidecarPath = Path.ChangeExtension(artifact.PdfPath, ".attestation.json");
-            return run.Attestations.LastOrDefault(a =>
-                string.Equals(a.ReportKind, artifact.Kind, StringComparison.OrdinalIgnoreCase)
-                && a.RevisionId == artifact.RevisionId
-                && PathEquals(a.SidecarPath, sidecarPath)
-                && string.Equals(a.PdfSha256, hash, StringComparison.OrdinalIgnoreCase));
+            var stamp = FindRecordedAttestation(run, artifact);
+            return string.Equals(stamp?.PdfSha256, hash, StringComparison.OrdinalIgnoreCase) ? stamp : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    public static ReportAttestation? FindRecordedAttestation(TestRunRecord run, RunReportArtifact artifact)
+    {
+        if (string.IsNullOrWhiteSpace(artifact.PdfPath)) return null;
+        var sidecarPath = Path.ChangeExtension(artifact.PdfPath, ".attestation.json");
+        return run.Attestations.LastOrDefault(a => a.RevisionId == artifact.RevisionId
+            && string.Equals(a.ReportKind, artifact.Kind, StringComparison.OrdinalIgnoreCase)
+            && PathEquals(a.SidecarPath, sidecarPath));
     }
 
     /// Validates the run and its persisted header before touching report files or stamps.
@@ -572,14 +632,15 @@ public sealed class ReportAttestationService : IReportAttestationService
         }
     }
 
-    private static bool SignatureMatches(ReportAttestation attestation, string pdfHash)
+    private static bool SignatureMatches(ReportAttestation attestation, string pdfHash, string? sidecarPath = null)
     {
-        if (string.IsNullOrWhiteSpace(attestation.SidecarPath) || !File.Exists(attestation.SidecarPath))
+        sidecarPath ??= attestation.SidecarPath;
+        if (string.IsNullOrWhiteSpace(sidecarPath) || !File.Exists(sidecarPath))
         {
             return false;
         }
 
-        using var stream = File.OpenRead(attestation.SidecarPath);
+        using var stream = File.OpenRead(sidecarPath);
         var sidecar = JsonSerializer.Deserialize(stream, AppJsonContext.Default.ReportAttestationSidecar);
         if (sidecar?.SignatureBase64 is null
             || !string.Equals(attestation.SignatureFormat, AttestationSignatureFormat.DetachedSidecar, StringComparison.Ordinal)
@@ -608,13 +669,20 @@ public sealed class ReportAttestationService : IReportAttestationService
         return false;
     }
 
-    private static bool SidecarMatches(ReportAttestation attestation, string? expectedHash)
+    private static bool SidecarMatches(ReportAttestation attestation, string? expectedHash, bool requireHash = true, string? sidecarPath = null)
     {
-        if (string.IsNullOrWhiteSpace(attestation.SidecarPath) || string.IsNullOrWhiteSpace(expectedHash)) return false;
+        sidecarPath ??= attestation.SidecarPath;
+        if (string.IsNullOrWhiteSpace(sidecarPath) || (requireHash && string.IsNullOrWhiteSpace(expectedHash)))
+            return false;
         try
         {
-            if (!string.Equals(HashFile(attestation.SidecarPath), expectedHash, StringComparison.OrdinalIgnoreCase)) return false;
-            using var stream = File.OpenRead(attestation.SidecarPath);
+            if (!string.IsNullOrWhiteSpace(expectedHash)
+                && !string.Equals(HashFile(sidecarPath), expectedHash, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            using var stream = File.OpenRead(sidecarPath);
             var sidecar = JsonSerializer.Deserialize(stream, AppJsonContext.Default.ReportAttestationSidecar);
             return sidecar is not null && JsonSerializer.Serialize(sidecar.Attestation, AppJsonContext.Default.ReportAttestation)
                 == JsonSerializer.Serialize(attestation, AppJsonContext.Default.ReportAttestation);

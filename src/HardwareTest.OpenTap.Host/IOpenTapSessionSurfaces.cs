@@ -44,6 +44,15 @@ public interface IOpenTapRunSession : INotifyPropertyChanged
         bool includeCleanup = true);
     void Pause();
     void Resume(OperatorInteractionResponse? response = null);
+    Task<bool> SubmitOperatorResponseAsync(OperatorInteractionResponse response)
+    {
+        Resume(response);
+        return Task.FromResult(PendingInteraction?.Id != response.RequestId);
+    }
+    void ResumeTransport()
+    {
+        if (!IsAwaitingOperator) Resume();
+    }
     void Abort(bool safetyStop = false);
 }
 
@@ -67,6 +76,19 @@ public interface IOpenTapStationSession
         OpenTapParameterListing listing = OpenTapParameterListing.StationOverrides);
     bool TryGetParameter(string memberKey, out string? value);
     bool TrySetParameter(string memberKey, string value);
+
+    Task<IReadOnlyList<OpenTapParameterInfo>> EnumerateParametersAsync(OpenTapParameterScope scope, string? stepPath,
+        bool includeReadOnly, OpenTapParameterListing listing, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(EnumerateParameters(scope, stepPath, includeReadOnly, listing));
+    }
+
+    Task<bool> TrySetParameterAsync(string memberKey, string value, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(TrySetParameter(memberKey, value));
+    }
 }
 
 /// Packages, plugin dirs, and OpenTAP device discovery — used by Settings and Instruments.

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import * as fs from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { verifyPublishedRelease } from "./lib/instrument_artifacts.ts";
 import { publishDir, repoRoot } from "./lib/paths.ts";
 import { isNativeRid } from "./lib/rid.ts";
@@ -13,7 +13,8 @@ export const releaseRids = ["win-x64", "linux-x64"] as const;
 export type ReleaseRid = (typeof releaseRids)[number];
 export type Asset = { rid: ReleaseRid; file: string; sha256: string };
 export type Build = { tag: string; commit: string; appVersion: string; repository: string };
-type NativeManifest = Build & { asset: Asset };
+type SdkAsset = { file: string; sha256: string };
+type NativeManifest = Build & { asset: Asset; sdk?: SdkAsset };
 type DeploymentRecipe = {
   releaseLock: string;
   archiveDirectory: string;
@@ -49,6 +50,20 @@ export async function hashFile(file: string): Promise<string> {
     hash.update(chunk);
   }
   return hash.digest("hex");
+}
+
+function sdkFileName(tag: string): string {
+  return `HardwareTest.Deployment.${tag.slice(1)}.nupkg`;
+}
+
+async function validateSdk(path: string, tag: string): Promise<void> {
+  await run(["unzip", "-tq", path]);
+  const spec = await runCapture(["unzip", "-p", path, "HardwareTest.Deployment.nuspec"]);
+  const id = spec.stdout.match(/<id>\s*([^<]+?)\s*<\/id>/)?.[1];
+  const version = spec.stdout.match(/<version>\s*([^<]+?)\s*<\/version>/)?.[1];
+  if (spec.code !== 0 || id !== "HardwareTest.Deployment" || version !== tag.slice(1)) {
+    throw new Error("Deployment SDK package identity differs from the native release.");
+  }
 }
 
 export async function stageSample(root: string, workspace: string): Promise<void> {
@@ -102,6 +117,34 @@ async function stageNotices(root: string, payload: string, build: Build, package
 
 export function tarExecutable(rid: ReleaseRid): string {
   return rid === "win-x64" ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
+}
+
+async function verifyWorkspaceDeployment(deploy: string, scratch: string, workspace: string, home: string,
+  releaseLock: string): Promise<void> {
+  const manifestPath = join(workspace, "authoring.json");
+  const manifest = await json<{ excludedProgramIds?: string[] }>(manifestPath);
+  const excluded = "excluded-unreadable-draft";
+  const drafts = join(workspace, "authoring-drafts");
+  await fs.mkdir(drafts, { recursive: true });
+  await fs.writeFile(join(drafts, `${excluded}.authoring.json`), "{broken");
+  await writeJson(manifestPath, { ...manifest, excludedProgramIds: [...manifest.excludedProgramIds ?? [], excluded] });
+  const recipe = join(scratch, "workspace-recipe.json");
+  await writeJson(recipe, {
+    schemaVersion: 1, releaseLock, archiveDirectory: scratch, programId: "starter-voltage", workspace, authoringHome: home,
+  });
+  const staged = join(scratch, "starter-payload");
+  await run([deploy, "assemble", recipe, staged], { cwd: scratch });
+  await fs.access(join(staged, "app", "Programs", "starter-voltage", "starter-voltage.TapPlan"));
+
+  await writeJson(manifestPath, manifest);
+  const rejected = join(scratch, "rejected-starter-payload");
+  const result = await runCapture([deploy, "assemble", recipe, rejected], { cwd: scratch });
+  if (result.code === 0 || !`${result.stdout}\n${result.stderr}`.includes(`BUILD_SOURCE: '${excluded}' is corrupt or unsupported.`)) {
+    throw new Error(`Workspace deployment did not reject the included corrupt draft: ${result.stdout} ${result.stderr}`);
+  }
+  if ((await fs.readdir(scratch)).includes(basename(rejected))) {
+    throw new Error("Failed workspace deployment published a payload.");
+  }
 }
 
 async function verifyExtracted(root: string, scratch: string, rid: ReleaseRid, archive: string, build: Build, noticeFiles: string[]): Promise<void> {
@@ -163,6 +206,7 @@ async function verifyExtracted(root: string, scratch: string, rid: ReleaseRid, a
     await fs.cp(join(starter, "deployment", "windows"), join(scratch, "deployment", "windows"), { recursive: true });
   }
   await writeJson(recipe.releaseLock, { ...build, assets: [{ rid, file: basename(archive), sha256: await hashFile(archive) }] });
+  await verifyWorkspaceDeployment(deploy, scratch, workspace, home, recipe.releaseLock);
   const recipeFile = join(scratch, "station-deployment.json");
   await writeJson(recipeFile, recipe);
   const payload = join(scratch, "station-payload");
@@ -207,6 +251,31 @@ export async function packNativePayload(root: string, payload: string, rid: Rele
   return noticeFiles;
 }
 
+async function commitReleaseDirectory(staged: string, output: string): Promise<void> {
+  // A same-volume rename publishes all files. A non-empty destination stays intact.
+  try {
+    await fs.rename(staged, output);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOTEMPTY" || code === "EEXIST") {
+      throw new Error(`Choose an empty release output directory: ${output}`, { cause: error });
+    }
+    throw error;
+  }
+}
+
+export async function publishNativeDirectory(output: string, prepare: (stage: string) => Promise<void>): Promise<void> {
+  const parent = dirname(output);
+  await fs.mkdir(parent, { recursive: true });
+  const stage = await fs.mkdtemp(join(parent, ".hardwaretest-native-"));
+  try {
+    await prepare(stage);
+    await commitReleaseDirectory(stage, output);
+  } finally {
+    await fs.rm(stage, { recursive: true, force: true });
+  }
+}
+
 async function bundle(rid: ReleaseRid, directory: string, requestedTag?: string): Promise<void> {
   if (!releaseRids.includes(rid) || !isNativeRid(rid)) throw new Error(`Unsupported native release RID: ${rid}`);
   const root = repoRoot();
@@ -227,16 +296,24 @@ async function bundle(rid: ReleaseRid, directory: string, requestedTag?: string)
     });
     const noticeFiles = await packNativePayload(root, payload, rid, build, archive);
     await verifyExtracted(root, scratch, rid, archive, build, noticeFiles);
-    await fs.mkdir(directory, { recursive: true });
-    await fs.copyFile(archive, join(directory, file));
-    if (rid === "linux-x64") {
-      await run(["dotnet", "pack", "src/HardwareTest.Deployment", "-c", "Release",
-        `-p:PackageVersion=${tag.slice(1)}`, "-o", directory], { cwd: root });
-    }
-    await writeJson(join(directory, "native-manifest.json"), {
-      ...build,
-      asset: { rid, file, sha256: await hashFile(archive) },
-    } satisfies NativeManifest);
+    await publishNativeDirectory(directory, async (stage) => {
+      await fs.copyFile(archive, join(stage, file));
+      let sdk: SdkAsset | undefined;
+      if (rid === "linux-x64") {
+        await run(["dotnet", "pack", "src/HardwareTest.Deployment", "-c", "Release",
+          `-p:PackageVersion=${tag.slice(1)}`, "-o", scratch], { cwd: root });
+        const sdkName = sdkFileName(tag);
+        const packet = join(scratch, sdkName);
+        await validateSdk(packet, tag);
+        sdk = { file: sdkName, sha256: await hashFile(packet) };
+        await fs.copyFile(packet, join(stage, sdkName));
+      }
+      await writeJson(join(stage, "native-manifest.json"), {
+        ...build,
+        asset: { rid, file, sha256: await hashFile(archive) },
+        sdk,
+      } satisfies NativeManifest);
+    });
   } finally {
     await fs.rm(scratch, { recursive: true, force: true });
   }
@@ -269,27 +346,40 @@ async function collect(directory: string, output: string, tag: string): Promise<
     json<NativeManifest>(join(directory, `release-${rid}`, "native-manifest.json"))));
   const release = combineManifests(manifests, tag || manifests[0].tag, commit, repository);
 
-  await fs.mkdir(output, { recursive: true });
-  for (const asset of release.assets) {
-    const path = join(directory, `release-${asset.rid}`, asset.file);
-    if (await hashFile(path) !== asset.sha256) throw new Error(`Archive checksum mismatch: ${asset.file}`);
-    await fs.copyFile(path, join(output, asset.file));
-  }
-  await writeJson(join(output, "release.json"), release);
-  const sdk = `HardwareTest.Deployment.${release.tag.slice(1)}.nupkg`;
-  await fs.copyFile(join(directory, "release-linux-x64", sdk), join(output, sdk));
-  const scratch = await fs.mkdtemp(join(tmpdir(), "hardwaretest-starter-"));
+  const parent = dirname(output);
+  await fs.mkdir(parent, { recursive: true });
+  const scratch = await fs.mkdtemp(join(parent, ".hardwaretest-release-"));
   try {
-    await fs.cp(join(root, "starters", "test-set"), scratch, { recursive: true });
-    await fs.copyFile(join(root, "global.json"), join(scratch, "global.json"));
-    await fs.copyFile(join(root, "LICENSE"), join(scratch, "LICENSE"));
-    await stageSample(root, join(scratch, "workspace"));
-    await writeJson(join(scratch, "hardwaretest-release.json"), release);
-    const starter = join(output, `hardwaretest-testset-starter-${release.tag}.zip`);
-    await run(["zip", "-q", "-r", starter, "."], { cwd: scratch });
+    const staged = join(scratch, "release");
+    const starterSource = join(scratch, "starter");
+    await fs.mkdir(staged);
+    for (const asset of release.assets) {
+      const path = join(directory, `release-${asset.rid}`, asset.file);
+      const destination = join(staged, asset.file);
+      await fs.copyFile(path, destination);
+      if (await hashFile(destination) !== asset.sha256) throw new Error(`Archive checksum mismatch: ${asset.file}`);
+    }
+    await writeJson(join(staged, "release.json"), release);
+    const sdk = sdkFileName(release.tag);
+    const declaredSdk = manifests.find((manifest) => manifest.asset.rid === "linux-x64")?.sdk;
+    if (declaredSdk?.file !== sdk || !/^[0-9a-f]{64}$/.test(declaredSdk.sha256)) {
+      throw new Error("Linux native manifest does not bind the Deployment SDK.");
+    }
+    const stagedSdk = join(staged, sdk);
+    await fs.copyFile(join(directory, "release-linux-x64", sdk), stagedSdk);
+    if (await hashFile(stagedSdk) !== declaredSdk.sha256) throw new Error(`SDK checksum mismatch: ${sdk}`);
+    await validateSdk(stagedSdk, release.tag);
+    await fs.cp(join(root, "starters", "test-set"), starterSource, { recursive: true });
+    await fs.copyFile(join(root, "global.json"), join(starterSource, "global.json"));
+    await fs.copyFile(join(root, "LICENSE"), join(starterSource, "LICENSE"));
+    await stageSample(root, join(starterSource, "workspace"));
+    await writeJson(join(starterSource, "hardwaretest-release.json"), release);
+    const starter = join(staged, `hardwaretest-testset-starter-${release.tag}.zip`);
+    await run(["zip", "-q", "-r", starter, "."], { cwd: starterSource });
     const files = [...release.assets.map(({ file }) => file), sdk, basename(starter), "release.json"];
-    const checksums = await Promise.all(files.map(async (file) => `${await hashFile(join(output, file))}  ${file}`));
-    await fs.writeFile(join(output, "SHA256SUMS.txt"), checksums.join("\n") + "\n");
+    const checksums = await Promise.all(files.map(async (file) => `${await hashFile(join(staged, file))}  ${file}`));
+    await fs.writeFile(join(staged, "SHA256SUMS.txt"), checksums.join("\n") + "\n");
+    await commitReleaseDirectory(staged, output);
   } finally {
     await fs.rm(scratch, { recursive: true, force: true });
   }

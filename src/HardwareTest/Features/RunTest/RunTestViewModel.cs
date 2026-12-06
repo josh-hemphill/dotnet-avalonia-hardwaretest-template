@@ -96,7 +96,7 @@ public partial class RunTestViewModel : ReactiveObject, IRunBoardHost
             stationHealthGate);
         InitializeBenchReferences(benchReferenceStore, station, settingsStore);
 
-        ContinueOperatorCommand = ReactiveCommand.Create(ContinueOperator, ObserveAwaitingOperator(Interaction));
+        ContinueOperatorCommand = ReactiveCommand.CreateFromTask(ContinueOperatorAsync, ObserveAwaitingOperator(Interaction));
         ClearRunCommand = ReactiveCommand.Create(ClearRun, ObserveCanClearRun());
         ShowCurrentStepCommand = ReactiveCommand.Create(ShowCurrentStep);
         OpenLastRunResultsCommand = ReactiveCommand.Create(
@@ -497,8 +497,8 @@ public partial class RunTestViewModel : ReactiveObject, IRunBoardHost
 
     void IRunBoardUiPump.ResetPumpForRun() => ResetPumpForRun();
 
-    Task IRunBoardHost.LoadSelectedProgramAsync(string? preserveStagePath, string? preserveStepPath)
-        => LoadSelectedProgramAsync(preserveStagePath, preserveStepPath);
+    Task IRunBoardHost.LoadSelectedProgramAsync(string? preserveStagePath, string? preserveStepPath, CancellationToken cancellationToken)
+        => LoadSelectedProgramAsync(preserveStagePath, preserveStepPath, cancellationToken);
 
     void IRunBoardHost.SyncHierarchyLive() => SyncHierarchyLive();
 

@@ -195,6 +195,32 @@ public sealed class ExportTargetServiceTests
     }
 
     [Fact]
+    public void ExportPackage_keeps_previous_packages_and_rejects_duplicate_destinations()
+    {
+        var root = Directory.CreateTempSubdirectory("hwtest-repeat-export-");
+        try
+        {
+            var target = new ExportTarget { Id = "fixture", DisplayName = "Fixture", RootPath = root.FullName };
+            var svc = new ExportTargetService(new AppSettings(), root.FullName, removableRoots: () => []);
+            var evidence = Path.Combine(root.FullName, "source.json");
+            File.WriteAllText(evidence, "first record");
+            var first = svc.ExportPackage(target, "run-demo", [(evidence, "run.json")]);
+            File.WriteAllText(evidence, "second record");
+
+            _ = Assert.Throws<IOException>(() => svc.ExportPackage(target, "run-demo",
+                [(evidence, "run.json"), (evidence, "run.json")]));
+            Assert.Equal("first record", File.ReadAllText(Path.Combine(first, "run.json")));
+            Assert.Equal(first, Assert.Single(root.GetDirectories()).FullName);
+
+            var second = svc.ExportPackage(target, "run-demo", [(evidence, "run.json")]);
+            Assert.Equal(Path.Combine(root.FullName, "run-demo-2"), second);
+            Assert.Equal("first record", File.ReadAllText(Path.Combine(first, "run.json")));
+            Assert.Equal("second record", File.ReadAllText(Path.Combine(second, "run.json")));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
     public void ListTargets_prefer_removable_orders_volumes_before_configured()
     {
         var root = Path.Combine(Path.GetTempPath(), "hwtest-export-order-" + Guid.NewGuid().ToString("N"));

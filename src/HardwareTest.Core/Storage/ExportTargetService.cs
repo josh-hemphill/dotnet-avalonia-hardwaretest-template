@@ -18,7 +18,7 @@ public interface IExportTargetService
     IReadOnlyList<ExportTarget> ListTargets();
     /// Atomically write bytes under the target (temp → flush → rename).
     string WriteAtomic(ExportTarget target, string relativePath, byte[] content, long? minFreeBytes = null);
-    /// Copy files into a package folder under the target; returns the package directory.
+    /// Publishes a package folder under the target and returns its path. Re-exports use a new directory.
     string ExportPackage(ExportTarget target, string packageFolderName, IEnumerable<(string SourcePath, string RelativeName)> files);
 }
 
@@ -164,8 +164,8 @@ public sealed class ExportTargetService(
             {
                 if (!File.Exists(source))
                 {
-                    _log?.Warning("Export skip missing file {Path}", source);
-                    continue;
+                    _log?.Warning("Export source disappeared: {Path}", source);
+                    throw new FileNotFoundException("An export source disappeared before it could be copied.", source);
                 }
 
                 var dest = PathContainment.CombineUnderRoot(
@@ -174,16 +174,22 @@ public sealed class ExportTargetService(
                         [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
                         StringSplitOptions.RemoveEmptyEntries));
                 _ = Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-                File.Copy(source, dest, overwrite: true);
+                File.Copy(source, dest, overwrite: false);
             }
 
-            if (Directory.Exists(packageRoot))
+            for (var index = 1; ; index++)
             {
-                Directory.Delete(packageRoot, recursive: true);
+                var destination = index == 1 ? packageRoot : FormattableString.Invariant($"{packageRoot}-{index}");
+                try
+                {
+                    Directory.Move(staging, destination);
+                    return destination;
+                }
+                catch (IOException) when (Directory.Exists(destination) || File.Exists(destination))
+                {
+                    // A previous or concurrent export owns this name.
+                }
             }
-
-            Directory.Move(staging, packageRoot);
-            return packageRoot;
         }
         finally
         {

@@ -45,6 +45,23 @@ public sealed class AuthoringHistory
         }
     }
 
+    internal void RebaseSnapshots(Func<AuthoringDocumentSnapshot, AuthoringDocumentSnapshot> rebase)
+    {
+        Rebase(_undo);
+        Rebase(_redo);
+        void Rebase(Stack<Entry> stack)
+        {
+            var entries = stack.Reverse().ToArray();
+            stack.Clear();
+            foreach (var entry in entries)
+            {
+                var before = rebase(entry.Before);
+                var after = rebase(entry.After);
+                if (!after.ContentEquals(before)) stack.Push(entry with { Before = before, After = after });
+            }
+        }
+    }
+
     public void Clear()
     {
         _undo.Clear();

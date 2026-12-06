@@ -9,14 +9,26 @@ public sealed class PreparedAuthoringWorkspace
         PackPreview = packPreview;
         Datasets = datasets;
         ImportedPlanHashes = draft.Files.TapPlanPaths.ToDictionary(path => Path.GetFileNameWithoutExtension(path),
-            path => AuthoringDocumentStore.ComputeHash(path), StringComparer.OrdinalIgnoreCase);
-        SourceState = AuthoringWorkspaceViewModel.PrepareSourceState(draft.Files, draft.Programs, draft.MeasureSectionMigrations);
+            path => draft.LoadedCompiledInputs.TryGetValue(Path.GetFullPath(path), out var loaded) ? loaded.Plan
+                : AuthoringDocumentStore.ComputeHash(path), StringComparer.OrdinalIgnoreCase);
+        SourceState = AuthoringWorkspaceViewModel.PrepareSourceState(draft.Files, draft.Programs, draft.MeasureSectionMigrations,
+            draft.LoadedCompiledInputs);
+        foreach (var (path, initial) in draft.LoadedCompiledInputs)
+        {
+            if (!initial.Matches(CompiledAuthoringInputs.Capture(path, draft.Files.Manifest)))
+                throw new AuthoringWorkspaceException($"Compiled inputs for '{Path.GetFileNameWithoutExtension(path)}' changed while the workspace was loading. Reopen the workspace to load the current inputs.");
+        }
+        CatalogVersions = new AuthoringDocumentStore(draft.Files.Root).CatalogVersions();
+        if (draft.LoadedCatalogVersions is { } loaded && loaded != CatalogVersions)
+            throw new AuthoringWorkspaceException("The workspace catalog changed while it was loading. Reopen the workspace to load the current catalog.");
         // Loading and metadata assessment are separate file reads. Never publish an
         // earlier draft paired with a newer source revision or saved baseline.
         foreach (var program in draft.Programs)
         {
-            if (SourceState.Sources.TryGetValue(program.PlanId, out var source)
-                && !AuthoringDocumentSnapshot.Capture(program).ContentEquals(AuthoringDocumentSnapshot.Capture(source.ToDraft())))
+            if ((draft.LoadedSourceHashes.TryGetValue(program.PlanId, out var loadedHash)
+                    && loadedHash != SourceState.SourceHashes.GetValueOrDefault(program.PlanId))
+                || (SourceState.Sources.TryGetValue(program.PlanId, out var source)
+                    && !AuthoringDocumentSnapshot.Capture(program).ContentEquals(AuthoringDocumentSnapshot.Capture(source.ToDraft()))))
             {
                 throw new AuthoringWorkspaceException($"Authoring source for '{program.PlanId}' changed while the workspace was loading. Reopen the workspace to load the current source; the existing session is unchanged.");
             }
@@ -26,6 +38,8 @@ public sealed class PreparedAuthoringWorkspace
             revision: SourceState.Sources.GetValueOrDefault(program.PlanId)?.Revision ?? 0)).ToArray();
         Programs = Documents.Select(document => document.Draft).ToArray();
     }
+    internal (string? Manifest, string? Source) CatalogVersions { get; }
+
     private int _consumed;
     internal void Consume()
     {
@@ -186,8 +200,43 @@ public sealed partial class AuthoringWorkspaceViewModel
             {
                 EnsureWritableWorkspace("save the workspace catalog");
                 var beforeManifestSave = CaptureWorkspace();
-                AuthoringWorkspaceLoader.SaveManifest(Workspace!.Root, Workspace.Manifest, WorkspaceManifestReplacement);
-                new AuthoringDocumentStore(Workspace.Root, new AuthoringAtomicWriter(WorkspaceSourceReplacement)).SaveWorkspace(Workspace.Manifest);
+                string? publishedManifest = null;
+                string? publishedSource = null;
+                var store = new AuthoringDocumentStore(Workspace!.Root, new AuthoringAtomicWriter((temporary, destination) =>
+                    ReplaceCatalogFile(temporary, destination, _catalogPublicationVersions.Source, ref publishedSource, WorkspaceSourceReplacement)));
+                using var publication = store.AcquirePublicationLease();
+                if (store.CatalogVersions() != _catalogPublicationVersions)
+                    throw new AuthoringWorkspaceException("The saved workspace catalog changed since it was opened. Reopen the workspace to reconcile the catalog. Your edits remain open.");
+                var manifestPath = Path.Combine(Workspace.Root, AuthoringWorkspaceLoader.ManifestFileName);
+                var sourcePath = store.GetWorkspacePath();
+                var manifestBefore = File.ReadAllBytes(manifestPath);
+                var sourceBefore = File.Exists(sourcePath) ? File.ReadAllBytes(sourcePath) : null;
+                try
+                {
+                    AuthoringWorkspaceLoader.SaveManifest(Workspace.Root, Workspace.Manifest, (temporary, destination) =>
+                        ReplaceCatalogFile(temporary, destination, _catalogPublicationVersions.Manifest, ref publishedManifest, WorkspaceManifestReplacement));
+                    store.SaveWorkspace(Workspace.Manifest);
+                    if (store.CatalogVersions() != (publishedManifest, publishedSource))
+                        throw new AuthoringWorkspaceException("The saved workspace catalog changed during publication.");
+                }
+                catch (Exception publicationError)
+                {
+                    bool sourceReconciled;
+                    bool manifestReconciled;
+                    try
+                    {
+                        sourceReconciled = RollBackCatalogFile(sourcePath, sourceBefore, _catalogPublicationVersions.Source, publishedSource);
+                        manifestReconciled = RollBackCatalogFile(manifestPath, manifestBefore, _catalogPublicationVersions.Manifest, publishedManifest);
+                    }
+                    catch (Exception rollbackError)
+                    {
+                        throw new AuthoringWorkspaceException($"Catalog rollback failed after publication failed. Preserve the catalog backups. {rollbackError.Message}", publicationError);
+                    }
+                    if (!sourceReconciled || !manifestReconciled)
+                        throw new AuthoringWorkspaceException("The saved workspace catalog changed during publication. Newer files were retained. Reopen the workspace to reconcile the catalog. Your edits remain open.", publicationError);
+                    throw;
+                }
+                _catalogPublicationVersions = (publishedManifest, publishedSource);
                 _workspaceHistory.RebaseCurrent(beforeManifestSave, CaptureWorkspace());
                 _savedManifestIdentity = ManifestIdentity();
                 WorkspaceCatalogDirty = false;
@@ -273,6 +322,10 @@ public sealed partial class AuthoringWorkspaceViewModel
         var savePlan = !sidecarOnly && (forcePlan || PlanDirty || existing is null || baseline?.RequiresCompilation == true);
         if (sidecarOnly && existing is null) throw new AuthoringWorkspaceException($"No TapPlan path for '{planId}'.");
         var store = new AuthoringDocumentStore(workspace.Root);
+        using var publication = store.AcquirePublicationLease();
+        RequireCurrentSource(store, planId, restoreRetainedSource: existing is not null
+            && baseline?.RequiresCompilation == true && _uncompiledDocuments.Contains(planId));
+        RequireCurrentSharedTables(workspace, baseline, path);
         _ = store.ValidatePath(path);
         _ = store.ValidatePath(PlanCompiler.SidecarPath(path));
         if (baseline is not null && CompiledChanged(baseline)) _ = _compiledConflicts.Add(planId);
@@ -282,7 +335,7 @@ public sealed partial class AuthoringWorkspaceViewModel
             compiledSidecarHash: baseline?.CompiledSidecarHash ?? AuthoringDocumentStore.ComputeHash(existing is null ? null : PlanCompiler.SidecarPath(existing)));
         document.CompiledAssetHashes = baseline?.CompiledAssetHashes ?? ProcedureAssetFiles.Hashes(draft.ImportedData.Keys, existing);
         document.RequiresCompilation = savePlan || sidecarOnly || PlanDirty || SidecarDirty || baseline?.RequiresCompilation == true;
-        store.Save(document);
+        PublishSource(store, document);
         _ = _expectedAuthoringSources.Add(planId);
         _ = _measureSectionMigrations.Remove(planId);
         if (document.RequiresCompilation) _ = _uncompiledDocuments.Add(planId);
@@ -307,7 +360,9 @@ public sealed partial class AuthoringWorkspaceViewModel
                 {
                     AuthoringRecipeCatalog.EnsureScalarLimits(AuthoringFormulaDeployment.Project(draft));
                     ProcedureAssetFiles.CheckDeclaration(draft, workspace.Manifest);
-                    _compiler.Save(draft, path);
+                    if (draft.ImportedPlanXml is not null && _compiler is PlanCompiler compiler)
+                        SaveSharedProcedure(compiler, store, workspace, draft, path, baseline);
+                    else _compiler.Save(draft, path);
                     if (existing is null) Workspace = workspace with { TapPlanPaths = [.. workspace.TapPlanPaths, path] };
                 }
                 else if (sidecarOnly || SidecarDirty)
@@ -321,7 +376,7 @@ public sealed partial class AuthoringWorkspaceViewModel
                 document.CompiledAssetHashes = ProcedureAssetFiles.Hashes(draft.ImportedData.Keys, path);
                 _sourceDocuments[planId] = document;
                 document.RequiresCompilation = !savePlan && (PlanDirty || baseline?.RequiresCompilation == true);
-                store.Save(document);
+                PublishSource(store, document);
                 _ = document.RequiresCompilation ? _uncompiledDocuments.Add(planId) : _uncompiledDocuments.Remove(planId);
             }
             catch (Exception ex) when (ex is not IOException and not UnauthorizedAccessException)
@@ -333,7 +388,7 @@ public sealed partial class AuthoringWorkspaceViewModel
         if (compilationFailure is not null)
         {
             document.RequiresCompilation = true;
-            store.Save(document);
+            PublishSource(store, document);
             _ = _uncompiledDocuments.Add(planId);
         }
         RecordSavedCompilationDiagnostic(planId, savedCompilationDiagnostic, store);
@@ -345,5 +400,24 @@ public sealed partial class AuthoringWorkspaceViewModel
         else if (!document.RequiresCompilation) _ = _saveCompilationWarnings.Remove(planId);
         UpdateSavePreviewWarning();
         Error = compilationFailure;
+    }
+
+    private static void ReplaceCatalogFile(string temporary, string destination, string? expectedVersion, ref string? publishedVersion,
+        Action<string, string>? replace)
+    {
+        if (AuthoringDocumentStore.ComputeHash(destination) != expectedVersion)
+            throw new AuthoringWorkspaceException("The saved workspace catalog changed during publication.");
+        publishedVersion = AuthoringDocumentStore.ComputeHash(temporary);
+        if (replace is null) File.Move(temporary, destination, overwrite: true);
+        else replace(temporary, destination);
+    }
+
+    private static bool RollBackCatalogFile(string path, byte[]? before, string? expectedVersion, string? publishedVersion)
+    {
+        var current = AuthoringDocumentStore.ComputeHash(path);
+        if (current == expectedVersion) return true;
+        if (publishedVersion is null || current != publishedVersion) return false;
+        AuthoringAtomicWriter.Restore(path, before);
+        return true;
     }
 }

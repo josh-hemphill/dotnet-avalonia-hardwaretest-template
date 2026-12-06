@@ -15,6 +15,7 @@ public sealed partial class AuthoringWorkspaceViewModel
     {
         EnsureWritableWorkspace("create a test plan");
         if (OperationBusy) throw new AuthoringWorkspaceException("Wait for the active operation before creating a test plan.");
+        using var publication = new AuthoringDocumentStore(Workspace!.Root).AcquirePublicationLease();
         var result = new AuthoringPlanInitializer().Create(InitializationRequest(request), cancellationToken);
         OpenInitializedProgram(result, isSaved: true);
         return result;
@@ -50,6 +51,8 @@ public sealed partial class AuthoringWorkspaceViewModel
             var source = AuthoringDocumentDto.FromDraft(created);
             source.RequiresCompilation = true;
             _sourceDocuments.Add(created.PlanId, source);
+            var store = new AuthoringDocumentStore(Workspace!.Root);
+            _publicationBaselines.Add(created.PlanId, AuthoringDocumentStore.ComputeHash(store.GetDocumentPath(created.PlanId)));
             _ = _uncompiledDocuments.Add(created.PlanId);
             RaiseDraftState();
         }
@@ -85,6 +88,8 @@ public sealed partial class AuthoringWorkspaceViewModel
             ? ResolveTapPlanPath(planId)
             : existingTapPlan;
         var sourceStore = ValidateProgramDeletion(planId, tapPlanPath);
+        using var publication = sourceStore.AcquirePublicationLease();
+        RequireCurrentSource(sourceStore, planId);
         TryDeleteFile(tapPlanPath);
         TryDeleteFile(PlanCompiler.SidecarPath(tapPlanPath));
         if (!string.IsNullOrWhiteSpace(existingTapPlan))
@@ -113,6 +118,7 @@ public sealed partial class AuthoringWorkspaceViewModel
         sourceStore.DeleteRecovery(planId);
         sourceStore.DeleteSource(planId);
         _ = _sourceDocuments.Remove(planId); _ = _recoverableDocuments.Remove(planId);
+        _ = _publicationBaselines.Remove(planId);
         _ = _measureSectionMigrations.Remove(planId); _ = _compiledOnlyBaselines.Remove(planId);
         _ = _compiledConflicts.Remove(planId); _ = _uncompiledDocuments.Remove(planId);
         _ = _saveCompilationWarnings.Remove(planId); UpdateSavePreviewWarning();

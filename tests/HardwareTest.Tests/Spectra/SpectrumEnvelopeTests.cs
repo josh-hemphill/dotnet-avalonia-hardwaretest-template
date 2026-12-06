@@ -53,6 +53,27 @@ public sealed class SpectrumEnvelopeTests
     }
 
     [Fact]
+    public void Evaluates_an_authored_upper_limit_exactly_at_a_knot()
+    {
+        var envelope = Profile with
+        {
+            Knots = [new(100, -101.1, -102.1, -100.1), new(120, -10.9, -11.9, -9.9)],
+        };
+        var samples = Capture();
+        samples[0].Value = -101.1;
+        samples[1].Value = -56;
+        samples[2].Value = -9.9;
+
+        var atLimit = SpectrumEnvelopeEvaluator.Evaluate(envelope, samples);
+        Assert.Equal("Pass", atLimit.Verdict);
+        Assert.Equal(-9.9, samples[2].LimitHigh);
+        Assert.Equal(0, Assert.Single(atLimit.Bands).WorstLimitExcursionDb);
+
+        samples[2].Value = Math.BitIncrement(-9.9);
+        Assert.Equal("Fail", SpectrumEnvelopeEvaluator.Evaluate(envelope, samples).Verdict);
+    }
+
+    [Fact]
     public void Insufficient_coverage_wrong_unit_and_ambiguous_capture_return_errors()
     {
         var samples = Capture();

@@ -24,6 +24,9 @@ public sealed partial class AuthoringDocumentStore
 
     public string GetWorkspacePath() => ValidatePath(Path.Combine(_root, "authoring-drafts", "workspace.authoring.json"));
 
+    internal (string? Manifest, string? Source) CatalogVersions()
+        => (ComputeHash(ValidatePath(Path.Combine(_root, AuthoringWorkspaceLoader.ManifestFileName))), ComputeHash(GetWorkspacePath()));
+
     public AuthoringWorkspaceLoadResult LoadWorkspace()
     {
         var path = GetWorkspacePath();
@@ -141,8 +144,21 @@ public sealed partial class AuthoringDocumentStore
         }
     }
 
-    public void Save(AuthoringDocumentDto document) => SaveAtPath(GetDocumentPath(document.PlanId), document);
-    public void SaveAtPath(string path, AuthoringDocumentDto document)
+    public void Save(AuthoringDocumentDto document) => _ = SaveVersion(document);
+
+    public void SaveAtPath(string path, AuthoringDocumentDto document) => _ = WriteDocument(path, document);
+
+    internal string SaveVersion(AuthoringDocumentDto document)
+        => WriteDocument(GetDocumentPath(document.PlanId), document);
+
+    internal FileStream AcquirePublicationLease()
+    {
+        var directory = ValidatePath(Path.Combine(_root, ".authoring"));
+        _ = Directory.CreateDirectory(directory);
+        return new(ValidatePath(Path.Combine(directory, "publication.lock")), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+    }
+
+    private string WriteDocument(string path, AuthoringDocumentDto document)
     {
         ArgumentNullException.ThrowIfNull(document);
         ValidateId(document.PlanId);
@@ -158,6 +174,7 @@ public sealed partial class AuthoringDocumentStore
         _ = ValidatePath(path + ".bak");
         _ = ValidatePath(path);
         _writer.Write(path, bytes);
+        return Fingerprint(bytes);
     }
 
     /// Initialization alone uses create-new publication. Ordinary save keeps replacement semantics.
@@ -215,7 +232,9 @@ public sealed partial class AuthoringDocumentStore
     }
 
     public static string? ComputeHash(string? path)
-        => path is not null && File.Exists(path) ? Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))) : null;
+        => path is not null && File.Exists(path) ? Fingerprint(File.ReadAllBytes(path)) : null;
+
+    internal static string Fingerprint(ReadOnlySpan<byte> bytes) => Convert.ToHexString(SHA256.HashData(bytes));
 
     public static void ValidateId(string id)
     {

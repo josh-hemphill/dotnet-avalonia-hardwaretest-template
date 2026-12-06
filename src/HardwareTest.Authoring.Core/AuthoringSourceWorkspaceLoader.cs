@@ -6,8 +6,9 @@ public static class AuthoringSourceWorkspaceLoader
     public static DraftWorkspace Load(string root, IPlanCompiler? compiler = null)
     {
         compiler ??= new PlanCompiler();
+        var store = new AuthoringDocumentStore(root);
+        var catalogVersions = store.CatalogVersions();
         var files = AuthoringWorkspaceLoader.Load(root);
-        var store = new AuthoringDocumentStore(files.Root);
         // Filenames establish source ownership and inclusion before any source is read.
         var sourceIds = store.ListDocumentIds().ToHashSet(StringComparer.OrdinalIgnoreCase);
         var imports = files with
@@ -15,6 +16,8 @@ public static class AuthoringSourceWorkspaceLoader
             TapPlanPaths = files.TapPlanPaths.Where(path =>
             !sourceIds.Contains(Path.GetFileNameWithoutExtension(path))).ToArray()
         };
+        var compiledInputs = imports.TapPlanPaths.ToDictionary(Path.GetFullPath,
+            path => CompiledAuthoringInputs.Capture(path, files.Manifest), StringComparer.Ordinal);
         var loaded = compiler.LoadAll(imports);
         var migrations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var programs = loaded.Programs.Select(program =>
@@ -27,13 +30,19 @@ public static class AuthoringSourceWorkspaceLoader
             return normalized;
         }).ToArray();
         loaded = loaded with { Programs = programs, MeasureSectionMigrations = migrations };
-        return OverlaySources(loaded with { Files = files with { IsReadOnly = files.IsReadOnly || loaded.Files.IsReadOnly } });
+        return OverlaySources(loaded with
+        {
+            Files = files with { IsReadOnly = files.IsReadOnly || loaded.Files.IsReadOnly },
+            LoadedCatalogVersions = catalogVersions,
+            LoadedCompiledInputs = compiledInputs,
+        });
     }
 
     private static DraftWorkspace OverlaySources(DraftWorkspace loaded)
     {
         var store = new AuthoringDocumentStore(loaded.Files.Root);
         var programs = loaded.Programs.ToDictionary(p => p.PlanId, StringComparer.OrdinalIgnoreCase);
+        var loadedSourceHashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var workspaceSource = store.LoadWorkspace();
         if (workspaceSource.Error is { } workspaceError) throw new AuthoringWorkspaceException(workspaceError);
         var readOnly = loaded.Files.IsReadOnly || workspaceSource.IsReadOnly;
@@ -55,9 +64,18 @@ public static class AuthoringSourceWorkspaceLoader
                 continue;
             }
             if (result.IsReadOnly) { if (included) readOnly = true; continue; }
-            if (result.Document is { } document) programs[id] = document.ToDraft();
+            if (result.Document is { } document)
+            {
+                programs[id] = document.ToDraft();
+                loadedSourceHashes[id] = AuthoringDocumentStore.Fingerprint(result.OriginalBytes);
+            }
         }
-        return loaded with { Files = loaded.Files with { IsReadOnly = readOnly }, Programs = programs.Values.OrderBy(program => program.PlanId, StringComparer.OrdinalIgnoreCase).ToArray() };
+        return loaded with
+        {
+            Files = loaded.Files with { IsReadOnly = readOnly },
+            LoadedSourceHashes = loadedSourceHashes,
+            Programs = programs.Values.OrderBy(program => program.PlanId, StringComparer.OrdinalIgnoreCase).ToArray(),
+        };
     }
 
 }

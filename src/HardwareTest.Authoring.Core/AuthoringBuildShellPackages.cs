@@ -74,7 +74,7 @@ public static partial class AuthoringBuildService
         return name.ToLowerInvariant() + "/" + version.ToLowerInvariant();
     }
 
-    private static void ResolveShellPackages(BuildInputTree source, IReadOnlyList<BuildInputTree> ancestors,
+    private static void ResolveShellPackages(BuildInputTree source,
         IEnumerable<string> projects, string packagesRoot, HashSet<string> packages, Dictionary<string, string> payloads, bool offline, IReadOnlyDictionary<string, string?>? environment)
     {
         var temporary = Path.Combine(Path.GetTempPath(), "authoring-shell-restore-" + Guid.NewGuid().ToString("N"));
@@ -87,7 +87,6 @@ public static partial class AuthoringBuildService
                 _ = Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
                 Materialize(file, destination);
             }
-            CopyShellAncestors(temporary, ancestors);
             // This boundary affects only restore-time analyzers/config discovery in the disposable tree.
             if (!File.Exists(Path.Combine(temporary, ".editorconfig"))) File.WriteAllText(Path.Combine(temporary, ".editorconfig"), "root = true\n");
             var config = Path.Combine(temporary, "authoring-offline-nuget.config");

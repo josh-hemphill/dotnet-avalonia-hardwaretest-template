@@ -217,6 +217,7 @@ public sealed class TypstReportServiceTests
             Serial = "OLD-CARD",
             SidecarPath = sidecar,
         });
+        await runStore.SaveAsync(run);
 
         using var reports = new TypstReportService(
             runStore,
@@ -308,7 +309,7 @@ public sealed class TypstReportServiceTests
             run.Reports,
             r => r.Kind == ReportKinds.Certification && ReportArtifactRoles.IsWorking(r.Role));
         Assert.Equal(issuedPath, ReportAttestationService.ResolvePdfPath(run, ReportKinds.Certification));
-        Assert.Equal(workingPath, ReportAttestationService.ResolveWorkingPdfPath(run, ReportKinds.Certification));
+        Assert.NotEqual(workingPath, ReportAttestationService.ResolveWorkingPdfPath(run, ReportKinds.Certification));
     }
 
     [Fact]

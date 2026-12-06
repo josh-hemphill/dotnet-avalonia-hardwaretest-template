@@ -57,6 +57,23 @@ public sealed class AuthoringAtomicWriter(Action<string, string>? replace = null
         }
     }
 
+    internal static void Restore(string path, byte[]? committedBytes)
+    {
+        if (committedBytes is null)
+        {
+            File.Delete(path);
+            return;
+        }
+
+        var temp = path + "." + Guid.NewGuid().ToString("N") + ".restore.tmp";
+        try
+        {
+            WriteFlushed(temp, committedBytes);
+            File.Move(temp, path, overwrite: true);
+        }
+        finally { TryDelete(temp); }
+    }
+
     private static void WriteFlushed(string path, ReadOnlySpan<byte> bytes)
     {
         using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);

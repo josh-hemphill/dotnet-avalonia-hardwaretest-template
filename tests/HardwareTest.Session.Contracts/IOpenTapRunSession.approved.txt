@@ -3,8 +3,10 @@
 method void Abort(bool safetyStop)
 method void Pause()
 method void Resume(HardwareTest.OpenTap.Plugins.Basic.OperatorInteractionResponse response)
+method void ResumeTransport()
 method System.Threading.Tasks.Task<HardwareTest.OpenTap.Host.OpenTapRunSummary> RunAsync(System.IProgress<HardwareTest.OpenTap.Host.OpenTapProgress> progress, System.Threading.CancellationToken cancellationToken, string runId)
 method System.Threading.Tasks.Task<HardwareTest.OpenTap.Host.OpenTapRunSummary> RunSelectionAsync(string stepPath, System.IProgress<HardwareTest.OpenTap.Host.OpenTapProgress> progress, System.Threading.CancellationToken cancellationToken, string runId, bool includeCleanup)
+method System.Threading.Tasks.Task<bool> SubmitOperatorResponseAsync(HardwareTest.OpenTap.Plugins.Basic.OperatorInteractionResponse response)
 prop bool IsAwaitingOperator { get; }
 prop bool IsExecuting { get; }
 prop string OperatorPromptMessage { get; }

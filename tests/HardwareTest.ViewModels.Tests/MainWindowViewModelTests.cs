@@ -332,23 +332,41 @@ public sealed class MainWindowViewModelTests
         var runControl = new FakeRunControl();
         var vm = CreateMain(store, openTap, runControl);
 
-        using var cts = new CancellationTokenSource();
-        runControl.AttachRun(cts);
-        Assert.Equal("Pause", vm.PauseResumeLabel);
-        Assert.True(vm.ShowPauseIcon);
-        Assert.Equal(FluentAvalonia.UI.Controls.FASymbol.PauseFilled, vm.PauseResumeSymbol);
+        var preparing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        openTap.BeforeStationApply = token =>
+        {
+            _ = preparing.TrySetResult();
+            return release.Task.WaitAsync(token);
+        };
+        vm.RunTest.UiScheduler = action => action();
+        vm.NavigateToPageId(ShellNavigationPolicy.RunTest);
+        await vm.RunTest.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        vm.RunTest.SessionPanel.DutSerialInput = "SN-PAUSE";
+        vm.RunTest.SessionPanel.OperatorInput = "Tech";
+        await vm.RunTest.SessionPanel.ConfirmSessionCommand.ExecuteAsync();
+        var run = vm.RunTest.Run.RunCommand.ExecuteAsync();
+        try
+        {
+            await preparing.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal("Pause", vm.PauseResumeLabel);
+            Assert.True(vm.ShowPauseIcon);
+            Assert.Equal(FluentAvalonia.UI.Controls.FASymbol.PauseFilled, vm.PauseResumeSymbol);
 
-        await vm.PauseResumeCommand.ExecuteAsync();
-        Assert.True(runControl.IsPaused);
-        Assert.Equal("Resume", vm.PauseResumeLabel);
-        Assert.False(vm.ShowPauseIcon);
-        Assert.True(vm.ShowResumeIcon);
-        Assert.Equal(FluentAvalonia.UI.Controls.FASymbol.PlayFilled, vm.PauseResumeSymbol);
+            await vm.PauseResumeCommand.ExecuteAsync();
+            Assert.True(runControl.IsPaused);
+            Assert.Equal("Resume", vm.PauseResumeLabel);
+            Assert.False(vm.ShowPauseIcon);
+            Assert.True(vm.ShowResumeIcon);
+            Assert.Equal(FluentAvalonia.UI.Controls.FASymbol.PlayFilled, vm.PauseResumeSymbol);
 
-        await vm.PauseResumeCommand.ExecuteAsync();
-        Assert.False(runControl.IsPaused);
-        Assert.Equal("Pause", vm.PauseResumeLabel);
-        Assert.Equal(FluentAvalonia.UI.Controls.FASymbol.PauseFilled, vm.PauseResumeSymbol);
+            await vm.PauseResumeCommand.ExecuteAsync();
+            Assert.False(runControl.IsPaused);
+            Assert.Equal("Pause", vm.PauseResumeLabel);
+            Assert.Equal(FluentAvalonia.UI.Controls.FASymbol.PauseFilled, vm.PauseResumeSymbol);
+        }
+        finally { _ = release.TrySetResult(); }
+        await run.WaitAsync(TimeSpan.FromSeconds(5));
     }
 
     [Fact]

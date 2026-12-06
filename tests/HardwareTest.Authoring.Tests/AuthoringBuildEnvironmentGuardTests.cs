@@ -6,6 +6,19 @@ namespace HardwareTest.Authoring.Tests;
 [Collection("AuthoringOpenTap")]
 public sealed class AuthoringBuildEnvironmentGuardTests : IDisposable
 {
+    [Fact]
+    public void Advisory_Java_desktop_variable_is_accepted_for_build_capture()
+    {
+        const string name = "_JAVA_AWT_WM_NONREPARENTING";
+        var previous = Environment.GetEnvironmentVariable(name);
+        try
+        {
+            Environment.SetEnvironmentVariable(name, "1");
+            Assert.Equal("1", AuthoringBuildService.CaptureEnvironment()[name]);
+        }
+        finally { Environment.SetEnvironmentVariable(name, previous); }
+    }
+
     public void Dispose() => AuthoringBuildSnapshotTests.CleanupOwnedFixtures();
 
     [Theory]

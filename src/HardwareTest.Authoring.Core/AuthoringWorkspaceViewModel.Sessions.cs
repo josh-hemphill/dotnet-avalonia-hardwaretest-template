@@ -92,8 +92,11 @@ public sealed partial class AuthoringWorkspaceViewModel
         if (SelectedDocument is { } session) session.SelectedNodeId = SelectedSequence?.NodeId;
     }
 
+    private (string? Manifest, string? Source) _catalogPublicationVersions;
+
     private void InitializeDocuments(PreparedAuthoringWorkspace prepared)
     {
+        _catalogPublicationVersions = prepared.CatalogVersions;
         _importedPlanHashes.Clear();
         foreach (var pair in prepared.ImportedPlanHashes) _importedPlanHashes[pair.Key] = pair.Value;
         _documents.Clear();

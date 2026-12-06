@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import test from "node:test";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { stagePublishedNotices } from "./release-notices.ts";
-import { archiveName, combineManifests, parseReleaseTag, releaseRids } from "./release.ts";
+import { archiveName, combineManifests, parseReleaseTag, publishNativeDirectory, releaseRids } from "./release.ts";
 
 test("validates release tags and uses native archive formats", () => {
   assert.equal(parseReleaseTag("v0.1.0-preview.1"), "0.1.0");
@@ -33,6 +37,107 @@ test("combines only a complete pair for the exact tag, inventory, and commit", (
     manifests[0],
     { ...manifests[1], commit: "c".repeat(40) },
   ], tag, commit, repository), /metadata disagrees/);
+});
+
+test("native publication discards a verified archive if the SDK step fails", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "hardwaretest-native-test-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const output = join(root, "native");
+  const archive = archiveName("v0.1.0", "linux-x64");
+  const failAfterArchive = (stage: string) => writeFile(join(stage, archive), "new archive")
+    .then(() => { throw new Error("SDK packaging failed"); });
+
+  await assert.rejects(publishNativeDirectory(output, failAfterArchive), /SDK packaging failed/);
+  assert.deepEqual(await readdir(root), []);
+  await mkdir(output);
+  await writeFile(join(output, archive), "previous verified archive");
+  await assert.rejects(publishNativeDirectory(output, failAfterArchive), /SDK packaging failed/);
+  assert.equal(await readFile(join(output, archive), "utf8"), "previous verified archive");
+  assert.deepEqual(await readdir(root), ["native"]);
+});
+
+test("collect publishes a complete release in one step and preserves an existing release", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "hardwaretest-collect-test-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const native = join(root, "native");
+  const output = join(root, "release");
+  const tag = "v0.1.0";
+  const commit = "a".repeat(40);
+  const repository = "owner/repo";
+  const checksum = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
+  for (const rid of releaseRids) {
+    const directory = join(native, `release-${rid}`);
+    await mkdir(directory, { recursive: true });
+    const file = archiveName(tag, rid);
+    const payload = `fixture payload for ${rid}`;
+    await writeFile(join(directory, "native-manifest.json"), JSON.stringify({
+      tag, commit, repository, appVersion: "0.1.0+aaaaaaa", asset: { rid, file, sha256: checksum(payload) },
+    }));
+    await writeFile(join(directory, file), payload);
+  }
+  const sdkName = "HardwareTest.Deployment.0.1.0.nupkg";
+  const sdk = join(native, "release-linux-x64", sdkName);
+  const linux = join(native, "release-linux-x64", archiveName(tag, "linux-x64"));
+  const sdkSource = join(native, "package-source");
+  const sdkFixture = join(native, "fixture.nupkg");
+  await mkdir(sdkSource);
+  await writeFile(join(sdkSource, "HardwareTest.Deployment.nuspec"),
+    "<package><metadata><id>HardwareTest.Deployment</id><version>0.1.0</version></metadata></package>");
+  await promisify(execFile)("zip", ["-q", sdkFixture, "HardwareTest.Deployment.nuspec"], { cwd: sdkSource });
+  const validSdk = await readFile(sdkFixture);
+  const linuxManifestPath = join(native, "release-linux-x64", "native-manifest.json");
+  const linuxManifest = JSON.parse(await readFile(linuxManifestPath, "utf8"));
+  const pinSdk = (bytes: Buffer) => writeFile(linuxManifestPath, JSON.stringify({
+    ...linuxManifest, sdk: { file: sdkName, sha256: checksum(bytes) },
+  }));
+  await pinSdk(validSdk);
+  const collect = () => promisify(execFile)(process.execPath, [
+    fileURLToPath(new URL("./release.ts", import.meta.url)), "collect", native, output, tag,
+  ], { env: { ...process.env, GITHUB_SHA: commit, GITHUB_REPOSITORY: repository } });
+
+  await writeFile(linux, "damaged second archive");
+  await assert.rejects(collect(), /Archive checksum mismatch/);
+  assert.deepEqual(await readdir(root), ["native"]);
+
+  await writeFile(linux, "fixture payload for linux-x64");
+  await assert.rejects(collect(), /ENOENT/);
+  assert.deepEqual(await readdir(root), ["native"]);
+
+  const invalidSdk = Buffer.from("invalid package");
+  await writeFile(sdk, invalidSdk);
+  await assert.rejects(collect(), /SDK checksum mismatch/);
+  assert.deepEqual(await readdir(root), ["native"]);
+  await pinSdk(invalidSdk);
+  await assert.rejects(collect(), /unzip/);
+  assert.deepEqual(await readdir(root), ["native"]);
+
+  await pinSdk(validSdk);
+  await writeFile(sdk, validSdk);
+  await collect();
+  assert.deepEqual((await readdir(output)).sort(), [
+    "HardwareTest.Deployment.0.1.0.nupkg",
+    "SHA256SUMS.txt",
+    `hardwaretest-testset-starter-${tag}.zip`,
+    archiveName(tag, "linux-x64"),
+    archiveName(tag, "win-x64"),
+    "release.json",
+  ]);
+  const receipt = await readFile(join(output, "SHA256SUMS.txt"), "utf8");
+  for (const line of receipt.trimEnd().split("\n")) {
+    const [digest, file] = line.split("  ");
+    assert.equal(checksum(await readFile(join(output, file))), digest);
+  }
+
+  await rm(sdk);
+  await assert.rejects(collect(), /ENOENT/);
+  assert.equal(await readFile(join(output, "SHA256SUMS.txt"), "utf8"), receipt);
+  await writeFile(sdk, invalidSdk);
+  await assert.rejects(collect(), /SDK checksum mismatch/);
+  assert.deepEqual(await readFile(join(output, sdkName)), validSdk);
+  await writeFile(sdk, validSdk);
+  await assert.rejects(collect(), /Choose an empty release output directory/);
+  assert.deepEqual(await readFile(join(output, sdkName)), validSdk);
+  assert.deepEqual(await readdir(root), ["native", "release"]);
 });
 
 test("stages nested packages, exact versions, runtime notices, and source fallbacks", async (t) => {

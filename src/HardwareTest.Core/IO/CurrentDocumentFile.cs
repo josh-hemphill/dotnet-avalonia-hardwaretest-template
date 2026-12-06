@@ -16,6 +16,13 @@ public static class CurrentDocumentFile
     public static async Task<(T? Document, DocumentSchemaStatus Status)> ReadAsync<T>(
         string path, JsonTypeInfo<T> typeInfo, string documentType, int currentVersion, CancellationToken cancellationToken = default)
     {
+        var (document, status, _) = await ReadWithBytesAsync(path, typeInfo, documentType, currentVersion, cancellationToken).ConfigureAwait(false);
+        return (document, status);
+    }
+
+    internal static async Task<(T? Document, DocumentSchemaStatus Status, byte[]? Bytes)> ReadWithBytesAsync<T>(
+        string path, JsonTypeInfo<T> typeInfo, string documentType, int currentVersion, CancellationToken cancellationToken)
+    {
         var gate = Gates.GetOrAdd(Path.GetFullPath(path), _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -38,18 +45,18 @@ public static class CurrentDocumentFile
                 catch (JsonException) { return await RecoverAsync(path, typeInfo, documentType, currentVersion, cancellationToken).ConfigureAwait(false); }
             }
             if (File.Exists(path + ".bak")) return await RecoverAsync(path, typeInfo, documentType, currentVersion, cancellationToken).ConfigureAwait(false);
-            return (default, DocumentSchemaGate.Evaluate(documentType, currentVersion, currentVersion));
+            return (default, DocumentSchemaGate.Evaluate(documentType, currentVersion, currentVersion), null);
         }
         finally { _ = gate.Release(); }
     }
 
-    private static (T? Document, DocumentSchemaStatus Status) Decode<T>(byte[] bytes, JsonTypeInfo<T> typeInfo, DocumentSchemaStatus status)
+    private static (T? Document, DocumentSchemaStatus Status, byte[]? Bytes) Decode<T>(byte[] bytes, JsonTypeInfo<T> typeInfo, DocumentSchemaStatus status)
     {
         var document = JsonSerializer.Deserialize(bytes, typeInfo) ?? throw new JsonException($"{status.DocumentType} must contain a document.");
-        return (document, status);
+        return (document, status, bytes);
     }
 
-    private static async Task<(T? Document, DocumentSchemaStatus Status)> RecoverAsync<T>(
+    private static async Task<(T? Document, DocumentSchemaStatus Status, byte[]? Bytes)> RecoverAsync<T>(
         string path, JsonTypeInfo<T> typeInfo, string documentType, int currentVersion, CancellationToken cancellationToken)
     {
         if (!File.Exists(path + ".bak")) throw new JsonException($"Invalid {documentType} at {path}; no current backup is available.");

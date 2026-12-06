@@ -38,6 +38,7 @@ public sealed class AuthoringBuildShellGraphTests : IDisposable
     [InlineData("project")]
     [InlineData("reference")]
     [InlineData("configuration")]
+    [InlineData("editorconfig")]
     [InlineData("lock")]
     [InlineData("package")]
     [Trait("Category", "AuthoringIntegration")]
@@ -50,6 +51,16 @@ public sealed class AuthoringBuildShellGraphTests : IDisposable
         foreach (var name in new[] { "HardwareTest.ShellApps.Notes", "HardwareTest.Shell.Abstractions" })
             CopyDirectory(Path.Combine(repository, "src", name), Path.Combine(fixture, "src", name), excludeBuild: true);
         var notes = Path.Combine(fixture, "src", "HardwareTest.ShellApps.Notes", "HardwareTest.ShellApps.Notes.csproj");
+        var editorConfig = Path.Combine(fixture, ".editorconfig");
+        var lower = Path.Combine(fixture, "src");
+        var nestedEditorConfig = Path.Combine(lower, ".editorconfig");
+        if (changed == "editorconfig")
+        {
+            File.WriteAllText(editorConfig, "root = true\n[*.cs]\ndotnet_diagnostic.CS0168.severity = error");
+            File.WriteAllText(nestedEditorConfig, "[HardwareTest.ShellApps.Notes/*.cs]\nindent_style = space");
+            if (OperatingSystem.IsLinux())
+                _ = Directory.CreateSymbolicLink(Path.Combine(lower, "unrelated"), AuthoringBuildSnapshotTests.Temp());
+        }
         var originalPackages = Environment.GetEnvironmentVariable("NUGET_PACKAGES");
         var sourcePackages = originalPackages ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nuget", "packages");
         var packageRoot = changed == "package" ? AuthoringBuildSnapshotTests.Temp() : sourcePackages;
@@ -78,8 +89,16 @@ public sealed class AuthoringBuildShellGraphTests : IDisposable
             var workspace = WithShell(notes);
             var request = AuthoringBuildService.CaptureSaved(workspace, new PackOptions
             { Home = AuthoringBuildSnapshotTests.Home(workspace), Offline = true });
+            if (changed == "editorconfig")
+            {
+                var source = Assert.Single(request.Trees, tree => tree.StageRelativePath == "shell");
+                Assert.Contains(source.Files, file => file.Path == editorConfig && file.RelativePath == Path.GetRelativePath(source.Root, editorConfig));
+                Assert.Contains(source.Files, file => file.Path == nestedEditorConfig && file.RelativePath == Path.GetRelativePath(source.Root, nestedEditorConfig));
+                Assert.DoesNotContain(source.Files, file => file.Path.Contains("unrelated", StringComparison.Ordinal));
+            }
             var target = changed switch
             {
+                "editorconfig" => editorConfig,
                 "project" => notes,
                 "reference" => Path.Combine(fixture, "src", "HardwareTest.Shell.Abstractions", "HardwareTest.Shell.Abstractions.csproj"),
                 "configuration" => Path.Combine(fixture, "Directory.Packages.props"),

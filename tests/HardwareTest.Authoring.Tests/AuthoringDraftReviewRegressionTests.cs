@@ -37,7 +37,7 @@ public sealed class AuthoringDraftReviewRegressionTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void PartialCatalogSaveCannotSilentlyOverlayOldWorkspaceSource(bool backupFailure)
+    public void FailedCatalogPublicationRestoresThePreviousConsistentCatalog(bool backupFailure)
     {
         var root = Workspace();
         var vm = new AuthoringWorkspaceViewModel(); vm.Open(root);
@@ -61,18 +61,61 @@ public sealed class AuthoringDraftReviewRegressionTests
         Assert.NotNull(result.WorkspaceCatalogFailure);
         Assert.True(vm.WorkspaceCatalogDirty);
         Assert.Equal(original, File.ReadAllBytes(sourcePath));
-        Assert.Contains("second", AuthoringWorkspaceLoader.Load(root).Manifest.Catalogs!.RequiredFields);
+        Assert.DoesNotContain("second", AuthoringWorkspaceLoader.Load(root).Manifest.Catalogs!.RequiredFields);
+        Assert.Contains("second", vm.Workspace!.Manifest.Catalogs!.RequiredFields);
         var manifestPath = Path.Combine(root, AuthoringWorkspaceLoader.ManifestFileName);
         var preservedFiles = new[] { manifestPath, sourcePath, manifestPath + ".bak", sourcePath + ".bak" }
             .Where(File.Exists).ToDictionary(path => path, File.ReadAllBytes);
         if (backupFailure) Assert.True(Directory.Exists(sourcePath + ".bak"));
         else Assert.Equal(original, File.ReadAllBytes(sourcePath + ".bak"));
-        var ex = Assert.Throws<AuthoringWorkspaceException>(() => new AuthoringWorkspaceViewModel().Open(root));
-        Assert.Contains("Workspace catalog conflict", ex.Message, StringComparison.Ordinal);
-        Assert.Contains("requires recovery", ex.Message, StringComparison.Ordinal);
-        Assert.Contains("available .bak files", ex.Message, StringComparison.Ordinal);
+        var reopened = new AuthoringWorkspaceViewModel();
+        reopened.Open(root);
+        Assert.Contains("first", reopened.Workspace!.Manifest.Catalogs!.RequiredFields);
+        Assert.DoesNotContain("second", reopened.Workspace.Manifest.Catalogs.RequiredFields);
+        reopened.StopRecovery();
         foreach (var (path, bytes) in preservedFiles) Assert.Equal(bytes, File.ReadAllBytes(path));
-        if (backupFailure) Assert.True(Directory.Exists(sourcePath + ".bak"));
+        if (backupFailure) Directory.Delete(sourcePath + ".bak");
+        vm.WorkspaceSourceReplacement = null;
+        Assert.True(vm.SaveAll().Succeeded);
+        Assert.Contains("second", AuthoringWorkspaceLoader.Load(root).Manifest.Catalogs!.RequiredFields);
+        vm.StopRecovery();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CatalogPublicationLeavesIndependentEditsIntact(bool failReplacement)
+    {
+        var root = Workspace();
+        var vm = new AuthoringWorkspaceViewModel();
+        vm.Open(root);
+        vm.NewRequiredField = "original"; vm.AddRequiredField();
+        Assert.True(vm.SaveAll().Succeeded);
+        var external = AuthoringWorkspaceLoader.Load(root).Manifest;
+        external.Catalogs!.RequiredFields.Add("independent");
+        vm.NewRequiredField = "pending"; vm.AddRequiredField();
+        vm.WorkspaceSourceReplacement = (temporary, destination) =>
+        {
+            if (!failReplacement) File.Move(temporary, destination, overwrite: true);
+            AuthoringWorkspaceLoader.SaveManifest(root, external);
+            new AuthoringDocumentStore(root).SaveWorkspace(external);
+            if (failReplacement) throw new IOException("workspace source replacement failed");
+        };
+
+        var result = vm.SaveAll();
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("Newer files were retained", result.WorkspaceCatalogFailure, StringComparison.Ordinal);
+        Assert.Contains("pending", vm.Workspace!.Manifest.Catalogs!.RequiredFields);
+        Assert.True(vm.WorkspaceCatalogDirty);
+        vm.WorkspaceSourceReplacement = null;
+        Assert.False(vm.SaveAll().Succeeded);
+        Assert.Contains("independent", AuthoringWorkspaceLoader.Load(root).Manifest.Catalogs!.RequiredFields);
+        var reopened = new AuthoringWorkspaceViewModel();
+        reopened.Open(root);
+        Assert.Contains("independent", reopened.Workspace!.Manifest.Catalogs!.RequiredFields);
+        Assert.DoesNotContain("pending", reopened.Workspace.Manifest.Catalogs.RequiredFields);
+        reopened.StopRecovery();
         vm.StopRecovery();
     }
 

@@ -67,7 +67,7 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
 
     public void Pause() => Control.Pause();
 
-    public void Resume(OperatorInteractionResponse? response = null) => Control.Resume(response);
+    public void Resume(OperatorInteractionResponse? response = null, bool transportOnly = false) => Control.Resume(response, transportOnly);
 
     public void Abort() => Control.Abort();
 

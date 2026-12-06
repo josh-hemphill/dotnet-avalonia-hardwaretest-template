@@ -1,11 +1,17 @@
+using System.Threading.Tasks;
 using HardwareTest.OpenTap.Plugins.Basic;
 
 namespace HardwareTest.Features.RunTest;
 
 public partial class RunTestViewModel
 {
-    /// Continue entry point for the window-level transport bar.
-    public void ContinueOperatorAttention() => ContinueOperator();
+    private bool _submittingOperatorResponse;
+
+    /// Starts Continue from desktop automation that lets the UI process the acknowledgement.
+    public void ContinueOperatorAttention() => _ = ContinueOperatorAsync();
+
+    /// Continues from the window-level transport bar and waits for the Worker response.
+    public Task ContinueOperatorAttentionAsync() => ContinueOperatorAsync();
 
     internal void RevealWaitingOperatorRequest()
     {
@@ -39,9 +45,9 @@ public partial class RunTestViewModel
         StepTree.JumpToCurrent(changeScope: true);
     }
 
-    private void ContinueOperator()
+    private async Task ContinueOperatorAsync()
     {
-        if (!Interaction.IsAwaitingOperator && !_runSession.IsAwaitingOperator) return;
+        if (_submittingOperatorResponse || (!Interaction.IsAwaitingOperator && !_runSession.IsAwaitingOperator)) return;
         var request = _runSession.PendingInteraction;
         if (!Interaction.TryCollectResponse(request, out var values))
         {
@@ -51,18 +57,55 @@ public partial class RunTestViewModel
             return;
         }
 
-        var response = request is null
-            ? null
-            : OperatorInteractionResponse.Continue(request.Id, values);
+        Status = "Continuing…";
+        Session.TouchActivity();
+        if (request is null)
+        {
+            _runControl.Resume();
+            _runSession.ResumeTransport();
+            CompleteOperatorResponse(requestId: null);
+            return;
+        }
 
-        ClearPendingOperatorState();
+        var acknowledged = false;
+        _submittingOperatorResponse = true;
+        try
+        {
+            acknowledged = await _runSession.SubmitOperatorResponseAsync(
+                OperatorInteractionResponse.Continue(request.Id, values)).ConfigureAwait(false);
+        }
+        finally
+        {
+            await RunOnUiAsync(() =>
+            {
+                _submittingOperatorResponse = false;
+                if (!Interaction.IsAwaitingOperator || Interaction.RequestId != request.Id) return;
+                if (_runSession.PendingInteraction is { } pending && pending.Id != request.Id)
+                {
+                    RevealWaitingOperatorRequest();
+                    return;
+                }
+                if (!acknowledged && _runSession.PendingInteraction?.Id == request.Id)
+                {
+                    const string message = "Continue was not confirmed. Your entries are retained. Select Continue to retry.";
+                    Interaction.InteractionValidationError = message;
+                    Status = message;
+                    return;
+                }
+
+                _runControl.Resume();
+                CompleteOperatorResponse(request.Id);
+            }).ConfigureAwait(false);
+        }
+    }
+
+    private void CompleteOperatorResponse(string? requestId)
+    {
+        ClearPendingOperatorState(requestId);
+        if (Interaction.RequestId != requestId) return;
         Interaction.Clear();
         Interaction.IsAwaitingOperator = false;
         Interaction.OperatorPromptMessage = null;
-        Status = "Continuing…";
-        Session.TouchActivity();
-        _runControl.Resume();
-        _runSession.Resume(response);
         ScheduleScrollToCurrentStep(changeScope: false);
     }
 

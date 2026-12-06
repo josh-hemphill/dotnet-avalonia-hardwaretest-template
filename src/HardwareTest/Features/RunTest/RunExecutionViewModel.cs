@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -21,7 +22,7 @@ using Serilog.Context;
 namespace HardwareTest.Features.RunTest;
 
 /// Run / Run Selected / Cancel pipeline: station binding, execution, attempt ledger, persistence and reports.
-public sealed partial class RunExecutionViewModel
+public sealed partial class RunExecutionViewModel : ReactiveObject
 {
     private readonly IRunBoardHost _host;
     private readonly IOpenTapRunSession _runSession;
@@ -116,6 +117,12 @@ public sealed partial class RunExecutionViewModel
 
     public StepAttemptSummary? FindAttempt(string stepPath)
         => _attemptLedger.TryGetValue(stepPath, out var ledger) ? ledger : null;
+
+    public bool AllowsTransportPause
+    {
+        get;
+        private set => this.RaiseAndSetIfChanged(ref field, value);
+    }
 
     public void ClearAttempts() => _attemptLedger.Clear();
     public void Cancel()
@@ -264,11 +271,20 @@ public sealed partial class RunExecutionViewModel
         _host.BannerMessage = string.Empty;
         _host.IterationText = string.Empty;
         var cts = new CancellationTokenSource();
+        AllowsTransportPause = true;
         _runControl.AttachRun(cts);
 
         try
         {
             await RunPipelineAsync(selectionOnly, selectionPath, selectionName, stagePath, program, cts.Token);
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+            await _host.RunOnUiAsync(() =>
+            {
+                _host.Status = "Run cancelled.";
+                _host.SetBanner(RunBannerSeverity.Warning, _host.Status);
+            }).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -282,6 +298,7 @@ public sealed partial class RunExecutionViewModel
         {
             await _host.RunOnUiAsync(() =>
             {
+                EndTransportPause();
                 _runControl.DetachRun();
                 _host.IsRunning = false;
                 _interaction.IsAwaitingOperator = false;
@@ -293,6 +310,12 @@ public sealed partial class RunExecutionViewModel
             }).ConfigureAwait(false);
             cts.Dispose();
         }
+    }
+
+    private void EndTransportPause()
+    {
+        AllowsTransportPause = false;
+        if (!_runSession.IsExecuting) _runSession.ResumeTransport();
     }
 
     private void BlockStart(RunBannerSeverity severity, string message)
@@ -309,14 +332,14 @@ public sealed partial class RunExecutionViewModel
         ProgramItemViewModel program,
         CancellationToken cancellationToken)
     {
-        await _host.LoadSelectedProgramAsync(stagePath, selectionPath);
+        await _host.LoadSelectedProgramAsync(stagePath, selectionPath, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         if (_host is RunTestViewModel loadedBoard && !loadedBoard.IsProgramReadyFor(program))
         {
             await _host.RunOnUiAsync(() => _host.Status = loadedBoard.ProgramAvailabilityMessage)
                 .ConfigureAwait(false);
             return;
         }
-        _stationOverrides.ApplySavedParameterOverrides();
         var station = _stationOverrides.BuildStationProfile();
         if (_host.IsEngineerDebugMode && !string.IsNullOrWhiteSpace(selectionPath) && program.ReferenceRules.Count == 0)
         {
@@ -367,14 +390,21 @@ public sealed partial class RunExecutionViewModel
         if (references is not null)
             station = station with { ReferenceAcceptancePrepared = true, ReferenceAcquisition = references.IsAcquisition };
         var dut = _session.ToDutIdentity();
-        await _station.ApplyStationAndDutAsync(station, dut);
+        var sessionId = _session.SessionId;
+        var operatorName = _session.OperatorName;
+        await _station.ApplyStationAndDutAsync(station, dut, cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
         _session.TouchActivity();
 
         var runId = Guid.NewGuid().ToString("N");
+        var runDirectory = _runStore.GetRunDirectory(runId);
+        using var activeAttempt = RunAttemptOwnership.TryAcquire(runDirectory)
+            ?? throw new IOException("Could not reserve this run's evidence directory.");
         var reportKinds = program.ReportKinds.ToList();
-        var reportTemplates = ReportTemplateSnapshot.Capture(_runStore.GetRunDirectory(runId), reportKinds,
+        var reportTemplates = ReportTemplateSnapshot.Capture(runDirectory, reportKinds,
             program.ReportTemplates, program.Path, _settings, cancellationToken);
         _host.LastRunId = runId;
+        var startedAt = _clock.UtcNow;
         await _runStore.SaveAsync(new TestRunRecord
         {
             RunId = runId,
@@ -386,17 +416,18 @@ public sealed partial class RunExecutionViewModel
             ReferenceContext = references?.Context,
             ReferenceRules = references?.Rules.Select(BenchReferenceEvaluator.CloneRule).ToList() ?? [],
             ReferenceUses = references?.Uses.Select(BenchReferenceEvaluator.CloneUse).ToList() ?? [],
-            DutSerial = _session.DutSerial,
-            DutPartNumber = _session.DutPartNumber,
-            DutRevision = _session.DutRevision,
-            SessionId = _session.SessionId,
+            DutSerial = dut.Serial,
+            DutPartNumber = dut.PartNumber,
+            DutRevision = dut.Revision,
+            SessionId = sessionId,
             SessionFields = new(dut.SessionFields, StringComparer.OrdinalIgnoreCase),
             RequestedReportKinds = reportKinds,
             DefaultReportKind = program.DefaultReportKind,
             ReportTemplates = reportTemplates,
-            OperatorName = _session.OperatorName,
-            StartedAt = _clock.UtcNow,
+            OperatorName = operatorName,
+            StartedAt = startedAt,
             Result = RunResult.Unknown,
+            IsInProgress = true,
             AppVersion = _buildInfo.InformationalVersion,
             AppCommitSha = _buildInfo.CommitSha,
         }).ConfigureAwait(false);
@@ -406,14 +437,37 @@ public sealed partial class RunExecutionViewModel
         {
             if (_host is RunTestViewModel savedBoard) savedBoard.MarkLastRunSaved(runId);
         }).ConfigureAwait(false);
-        var summary = selectionOnly
-            ? await _runSession.RunSelectionAsync(
-                selectionPath!,
-                _progress,
-                cancellationToken,
-                runId,
-                includeCleanup: program.SelectionIncludesCleanup).ConfigureAwait(false)
-            : await _runSession.RunAsync(_progress, cancellationToken, runId).ConfigureAwait(false);
+        OpenTapRunSummary summary;
+        try
+        {
+            summary = selectionOnly
+                ? await _runSession.RunSelectionAsync(selectionPath!, _progress, cancellationToken, runId,
+                    includeCleanup: program.SelectionIncludesCleanup).ConfigureAwait(false)
+                : await _runSession.RunAsync(_progress, cancellationToken, runId).ConfigureAwait(false);
+        }
+        catch (Exception error)
+        {
+            var cancelled = error is OperationCanceledException && cancellationToken.IsCancellationRequested;
+            summary = new OpenTapRunSummary
+            {
+                RunId = runId,
+                PlanName = program.DisplayName,
+                Result = cancelled ? RunResult.Cancelled : RunResult.Error,
+                Verdict = cancelled ? "Aborted" : "Error",
+                ErrorMessage = error.Message,
+                StartedAt = startedAt,
+                CompletedAt = _clock.UtcNow,
+            };
+        }
+
+        await _host.RunOnUiAsync(EndTransportPause).ConfigureAwait(false);
+
+        // This attempt already owns a durable record and its report-template snapshot.
+        summary = summary with
+        {
+            RunId = runId,
+            PlanName = string.IsNullOrWhiteSpace(summary.PlanName) ? program.DisplayName : summary.PlanName,
+        };
 
         _host.ForceUiFlush();
         await _host.WaitForPendingFlushesAsync().ConfigureAwait(false);
@@ -432,7 +486,6 @@ public sealed partial class RunExecutionViewModel
         var referenceEvaluations = references is { IsAcquisition: false } && summary.Result is RunResult.Passed or RunResult.Failed
             ? BenchReferenceEvaluator.Evaluate(referenceRecord, references.Uses).ToList() : [];
         if (referenceEvaluations.Count > 0) summary = WithReferenceOutcome(summary, referenceEvaluations);
-        _host.LastRunId = summary.RunId;
         RecordAttempts(summary);
 
         var terminal = summary.Result is RunResult.Passed or RunResult.Failed
@@ -484,15 +537,15 @@ public sealed partial class RunExecutionViewModel
             SpectrumEnvelopes = summary.SpectrumEnvelopes,
             SpectrumEnvelopeResults = summary.SpectrumEnvelopeResults,
             ReferenceBackendResult = references is null ? null : backendResult,
-            DutSerial = summary.DutSerial ?? _session.DutSerial,
-            DutPartNumber = summary.DutPartNumber ?? _session.DutPartNumber,
-            DutRevision = summary.DutRevision ?? _session.DutRevision,
-            SessionId = _session.SessionId,
+            DutSerial = summary.DutSerial ?? dut.Serial,
+            DutPartNumber = summary.DutPartNumber ?? dut.PartNumber,
+            DutRevision = summary.DutRevision ?? dut.Revision,
+            SessionId = sessionId,
             SessionFields = new(dut.SessionFields, StringComparer.OrdinalIgnoreCase),
             RequestedReportKinds = reportKinds,
             DefaultReportKind = program.DefaultReportKind,
             ReportTemplates = reportTemplates,
-            OperatorName = _session.OperatorName,
+            OperatorName = operatorName,
             StartedAt = summary.StartedAt,
             CompletedAt = summary.CompletedAt,
             Result = summary.Result,

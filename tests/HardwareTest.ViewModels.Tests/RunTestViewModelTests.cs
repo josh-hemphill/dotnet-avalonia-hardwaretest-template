@@ -26,7 +26,8 @@ public sealed class RunTestViewModelTests
         ShellNotificationViewModel? shellNotification = null,
         IClock? clock = null,
         IStationHealthStore? stationHealthStore = null,
-        IStationHealthGate? stationHealthGate = null)
+        IStationHealthGate? stationHealthGate = null,
+        FakeRunControl? runControl = null)
     {
         settings ??= settingsStore?.AppSettings ?? new AppSettings();
         var openTapSession = openTap ?? new FakeOpenTapSession();
@@ -35,7 +36,7 @@ public sealed class RunTestViewModelTests
             openTapSession,
             openTapSession,
             session ?? new OperatorSession(),
-            new FakeRunControl(),
+            runControl ?? new FakeRunControl(),
             reports ?? new FakeReportService(),
             store ?? new FakeRunStore(),
             settings,
@@ -68,6 +69,191 @@ public sealed class RunTestViewModelTests
         Assert.Equal(leaf.Path, openTap.LastSelectionPath);
         Assert.Contains("Attempt #", vm.Status, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Results", vm.Status, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Worker_failure_updates_each_admitted_record_and_Results_can_reopen_it(bool throws)
+    {
+        using var store = new FakeRunStore();
+        var ids = new List<string>();
+        var tap = new FakeOpenTapSession
+        {
+            RunResponse = id =>
+            {
+                ids.Add(id);
+                if (throws) throw new IOException("Worker could not start");
+                return new OpenTapRunSummary
+                {
+                    RunId = string.Empty,
+                    PlanName = string.Empty,
+                    Result = RunResult.Cancelled,
+                    StartedAt = DateTimeOffset.UtcNow,
+                    CompletedAt = DateTimeOffset.UtcNow,
+                };
+            },
+        };
+        var vm = CreateVm(tap, store: store);
+        vm.UiScheduler = action => action();
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm, "SN-WORKER-FAILURE");
+
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            await vm.Run.RunCommand.ExecuteAsync();
+            Assert.Equal(ids[attempt], vm.LastRunId);
+        }
+
+        Assert.Equal(2, ids.Distinct().Count());
+        Assert.Equal(2, (await store.ListAsync()).Count);
+        var results = new Features.Results.ResultsViewModel(store, new FakeReportService())
+        {
+            UiScheduler = action => action(),
+        };
+        foreach (var id in ids)
+        {
+            var saved = Assert.IsType<TestRunRecord>(await store.LoadAsync(id));
+            Assert.Equal(throws ? RunResult.Error : RunResult.Cancelled, saved.Result);
+            Assert.False(string.IsNullOrWhiteSpace(saved.PlanName));
+            _ = Assert.NotNull(saved.CompletedAt);
+            await results.OpenRunByIdAsync(id);
+            Assert.Equal(id, results.OpenedRun?.RunId);
+        }
+    }
+
+    [Fact]
+    public async Task A_rejected_saved_parameter_disables_the_program_instead_of_using_defaults()
+    {
+        using var store = new FakeRunStore();
+        var tap = new FakeOpenTapSession();
+        var settings = new FakeSettingsStore();
+        var vm = CreateVm(tap, settingsStore: settings, store: store);
+        vm.UiScheduler = action => action();
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm);
+        settings.AppSettings.PlanParameterOverrides.Add(new PlanParameterOverride
+        {
+            PlanId = vm.ProgramSelection.SelectedProgram!.Id,
+            MemberKey = "obsolete.saved.parameter",
+            Value = "1",
+        });
+
+        await vm.Run.RunCommand.ExecuteAsync();
+
+        Assert.False(vm.IsSelectedProgramReady);
+        Assert.Contains("could not be applied", vm.ProgramDetailsText, StringComparison.Ordinal);
+        Assert.Contains(settings.SettingsPath, vm.ProgramDetailsText, StringComparison.Ordinal);
+        Assert.Contains("obsolete.saved.parameter", vm.ProgramDetailsText, StringComparison.Ordinal);
+        Assert.Equal(0, tap.RunCount);
+        Assert.Empty(await store.ListAsync());
+
+        settings.AppSettings.PlanParameterOverrides.Clear();
+        var reopened = CreateVm(tap, settingsStore: settings, store: store);
+        reopened.UiScheduler = action => action();
+        await reopened.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(reopened);
+        await reopened.Run.RunCommand.ExecuteAsync();
+        Assert.True(reopened.IsSelectedProgramReady);
+        Assert.Equal(1, tap.RunCount);
+    }
+
+    [Fact]
+    public async Task Pause_is_available_during_execution_and_clears_before_terminal_evidence_is_saved()
+    {
+        using var store = new FakeRunStore();
+        var terminalSave = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        store.BeforeTerminalSave = () =>
+        {
+            _ = terminalSave.TrySetResult();
+            return release.Task;
+        };
+        var tap = new FakeOpenTapSession();
+        var vm = CreateVm(tap, store: store);
+        vm.UiScheduler = action => action();
+        var pauseWasAvailable = false;
+        tap.RunResponse = id =>
+        {
+            pauseWasAvailable = vm.Run.AllowsTransportPause;
+            return new OpenTapRunSummary { RunId = id, PlanName = "Plan", Result = RunResult.Passed };
+        };
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm);
+
+        var run = vm.Run.RunCommand.ExecuteAsync();
+        try
+        {
+            await terminalSave.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(pauseWasAvailable);
+            Assert.False(vm.Run.AllowsTransportPause);
+        }
+        finally { _ = release.TrySetResult(); }
+        await run.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task Safety_stop_during_saved_parameter_replay_cancels_before_worker_execution()
+    {
+        using var store = new FakeRunStore();
+        var tap = new FakeOpenTapSession();
+        var settings = new AppSettings();
+        var vm = CreateVm(tap, settings: settings, store: store);
+        vm.UiScheduler = action => action();
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm);
+        settings.PlanParameterOverrides.Add(new PlanParameterOverride
+        {
+            PlanId = vm.ProgramSelection.SelectedProgram!.Id,
+            MemberKey = "fixture:parameter",
+            Value = "saved",
+        });
+
+        var overrideStarted = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        tap.BeforeParameterOverride = token =>
+        {
+            _ = overrideStarted.TrySetResult(token);
+            return Task.Delay(Timeout.InfiniteTimeSpan, token);
+        };
+        var run = vm.Run.RunCommand.ExecuteAsync();
+        var token = await overrideStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(token.CanBeCanceled);
+        vm.Run.Cancel();
+        await run.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(token.IsCancellationRequested);
+        Assert.Equal("Run cancelled.", vm.Status);
+        Assert.Equal(0, tap.RunCount);
+        Assert.Empty(await store.ListAsync());
+    }
+
+    [Fact]
+    public async Task Safety_stop_during_station_preparation_cancels_before_creating_a_run_record()
+    {
+        using var store = new FakeRunStore();
+        var stationStarted = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tap = new FakeOpenTapSession
+        {
+            BeforeStationApply = token =>
+            {
+                _ = stationStarted.TrySetResult(token);
+                return Task.Delay(Timeout.InfiniteTimeSpan, token);
+            },
+        };
+        var vm = CreateVm(tap, store: store);
+        vm.UiScheduler = action => action();
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm);
+        var run = vm.Run.RunCommand.ExecuteAsync();
+        var token = await stationStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(token.CanBeCanceled);
+
+        vm.Run.Cancel();
+        await run.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(token.IsCancellationRequested);
+        Assert.Equal("Run cancelled.", vm.Status);
+        Assert.Equal(0, tap.RunCount);
+        Assert.Empty(await store.ListAsync());
     }
 
     [Theory]
@@ -340,6 +526,53 @@ public sealed class RunTestViewModelTests
             OverallPercent = 20,
         });
         await Task.Delay(50);
+        Assert.False(vm.Interaction.IsAwaitingOperator);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Continue_preserves_a_second_prompt_queued_while_acknowledging_the_first(bool publishImmediately)
+    {
+        var openTap = new FakeOpenTapSession();
+        var runControl = new FakeRunControl();
+        var vm = CreateVm(openTap, runControl: runControl);
+        var queued = new Queue<Action>();
+        vm.UiScheduler = publishImmediately ? action => action() : queued.Enqueue;
+        var first = OperatorInteractionRequest.ConfirmOnly("Clear the sweep area");
+        var second = OperatorInteractionRequest.ConfirmOnly("Install the fixture");
+        openTap.BeginInteraction(first);
+        vm.RevealWaitingOperatorRequest();
+        Assert.Equal(first.Message, vm.Interaction.OperatorPromptMessage);
+        string? acknowledged = null;
+        runControl.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName != nameof(runControl.IsPaused) || acknowledged is not null) return;
+            acknowledged = openTap.LastInteractionResponse?.RequestId;
+            openTap.BeginInteraction(second);
+            vm.IngestProgress(new OpenTapProgress
+            {
+                Message = second.Message,
+                StepName = "Follow-up",
+                AwaitingOperator = true,
+                InteractionRequest = second,
+            });
+        };
+
+        var continuing = vm.ContinueOperatorAttentionAsync();
+        if (!publishImmediately) queued.Dequeue()();
+        await continuing.WaitAsync(TimeSpan.FromSeconds(5));
+        while (queued.TryDequeue(out var update)) update();
+
+        Assert.Equal(first.Id, acknowledged);
+        Assert.Equal(second.Id, openTap.PendingInteraction?.Id);
+        Assert.True(vm.Interaction.IsAwaitingOperator);
+        Assert.Equal(second.Message, vm.Interaction.OperatorPromptMessage);
+
+        var finishing = vm.ContinueOperatorAttentionAsync();
+        if (!publishImmediately) queued.Dequeue()();
+        await finishing.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(second.Id, openTap.LastInteractionResponse?.RequestId);
         Assert.False(vm.Interaction.IsAwaitingOperator);
     }
 
@@ -740,6 +973,57 @@ public sealed class RunTestViewModelTests
         Assert.NotNull(openTap.LastInteractionResponse);
         Assert.False(openTap.LastInteractionResponse.Cancelled);
         Assert.Equal("FIXTURE-9", openTap.LastInteractionResponse.Values["fixtureId"]);
+    }
+
+    [Fact]
+    public async Task Continue_keeps_typed_input_visible_when_the_transport_does_not_acknowledge()
+    {
+        var openTap = new FakeOpenTapSession();
+        var firstReply = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var submitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        openTap.AcknowledgeOperatorResponse = response =>
+        {
+            _ = submitted.TrySetResult();
+            return firstReply.Task;
+        };
+        var request = new OperatorInteractionRequest
+        {
+            Id = "required-retry",
+            Title = "Fixture",
+            Message = "Enter the fixture ID",
+            Fields = [new OperatorInteractionField
+            {
+                Id = "fixture",
+                Label = "Fixture ID",
+                Kind = OperatorInteractionFieldKind.String,
+                Required = true,
+            }],
+        };
+        var vm = CreateVm(openTap);
+        vm.UiScheduler = action => action();
+        openTap.BeginInteraction(request);
+        vm.RevealWaitingOperatorRequest();
+        var input = Assert.Single(vm.Interaction.InteractionFields);
+        input.Value = "FIXTURE-0042";
+
+        var first = vm.ContinueOperatorCommand.ExecuteAsync();
+        await submitted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(vm.Interaction.IsAwaitingOperator);
+        Assert.Same(input, Assert.Single(vm.Interaction.InteractionFields));
+        firstReply.SetResult(false);
+        await first;
+
+        Assert.True(openTap.IsAwaitingOperator);
+        Assert.True(vm.Interaction.IsAwaitingOperator);
+        Assert.Equal("FIXTURE-0042", input.Value);
+        Assert.Contains("retry", vm.Interaction.InteractionValidationError, StringComparison.Ordinal);
+
+        openTap.AcknowledgeOperatorResponse = null;
+        await vm.ContinueOperatorCommand.ExecuteAsync();
+
+        Assert.False(vm.Interaction.IsAwaitingOperator);
+        Assert.False(openTap.IsAwaitingOperator);
+        Assert.Equal("FIXTURE-0042", openTap.LastInteractionResponse!.Values["fixture"]);
     }
 
     [Fact]

@@ -14,6 +14,174 @@ namespace HardwareTest.ViewModels.Tests;
 
 public sealed class ResultsViewModelTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_late_result_or_store_error_cannot_replace_the_selected_run_or_its_pdf(bool corrupt)
+    {
+        using var fixture = new DeferredResultsStore();
+        var vm = new ResultsViewModel(fixture, new FakeReportService()) { UiScheduler = action => action() };
+        await vm.LoadRunsAsync();
+        vm.SelectedRun = vm.Runs.Single(run => run.RunId == "first");
+        var pending = vm.OpenSelectedRunAsync();
+
+        vm.SelectedRun = vm.Runs.Single(run => run.RunId == "second");
+        await vm.OpenSelectedRunAsync();
+        var status = vm.Status;
+        if (corrupt) fixture.FirstLoad.SetException(new InvalidDataException("Stale corrupt result"));
+        else fixture.FirstLoad.SetResult(fixture.First);
+        await pending;
+
+        Assert.Equal("second", vm.SelectedRun.RunId);
+        Assert.Equal("second", vm.OpenedRun?.RunId);
+        Assert.Equal(status, vm.Status);
+        string? openedPdf = null;
+        vm.ReportOpened += (_, path) => openedPdf = path;
+        await vm.OpenSelectedRunDefaultReportAsync();
+        Assert.Equal(Assert.Single(fixture.Second.Reports).PdfPath, openedPdf);
+    }
+
+    [Fact]
+    public async Task Closing_detail_invalidates_a_delayed_comparison()
+    {
+        using var fixture = new DeferredResultsStore();
+        var comparison = new DeferredComparison();
+        var vm = new ResultsViewModel(fixture, new FakeReportService(), comparison: comparison)
+        {
+            UiScheduler = action => action(),
+        };
+        await vm.LoadRunsAsync();
+        vm.SelectedRun = vm.Runs.Single(run => run.RunId == "second");
+        var pending = vm.OpenSelectedRunAsync();
+        Assert.True(vm.ShowDetail);
+
+        await vm.CloseDetailCommand.ExecuteAsync();
+        comparison.Pending.SetResult(new RunComparisonReport { OperatorSummary = "Stale comparison" });
+        await pending;
+
+        Assert.False(vm.ShowDetail);
+        Assert.False(vm.HasComparison);
+        Assert.Empty(vm.ComparisonSummary);
+    }
+
+    [Fact]
+    public async Task A_filtered_out_row_keeps_working_report_actions_bound_to_the_visible_detail()
+    {
+        using var fixture = new DeferredResultsStore();
+        var reports = new FakeReportService();
+        var vm = new ResultsViewModel(fixture, reports) { UiScheduler = action => action() };
+        await vm.OpenRunByIdAsync("second");
+        vm.SearchText = "matches neither run";
+        Assert.Null(vm.SelectedRun);
+        Assert.Equal("second", vm.OpenedRun?.RunId);
+        Assert.True(vm.ShowDetail);
+
+        await vm.ReprintCommand.ExecuteAsync();
+        Assert.Equal([ReportKinds.Status], reports.LastKinds);
+        Assert.Contains("Regenerated", vm.Status, StringComparison.Ordinal);
+        Assert.Equal("second", vm.OpenedRun?.RunId);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Leaving_detail_during_export_snapshot_load_does_not_request_certification_for_the_old_run(bool close)
+    {
+        using var fixture = new DeferredResultsStore();
+        var old = fixture.Second;
+        var statusPdf = Assert.Single(old.Reports).PdfPath;
+        old.Reports = [new() { Kind = ReportKinds.Certification, Role = ReportArtifactRoles.Working, PdfPath = statusPdf }];
+        fixture.FirstLoad.SetResult(fixture.First);
+        var settings = new AppSettings { RequireAttestationBeforeExport = true };
+        var attestation = new ReportAttestationService(new MockOperatorCredentialBroker(), fixture, settings);
+        var vm = new ResultsViewModel(fixture, new FakeReportService(), settings: settings, attestation: attestation)
+        {
+            UiScheduler = action => action(),
+        };
+        await vm.OpenRunByIdAsync(old.RunId);
+        var attempt = vm.ExportPackageCommand.ExecuteAsync();
+        Assert.Equal(old.RunId, await fixture.EvidenceRequested.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        if (close)
+        {
+            await vm.CloseDetailCommand.ExecuteAsync();
+        }
+        else
+        {
+            vm.SelectedRun = vm.Runs.Single(run => run.RunId == fixture.First.RunId);
+            await vm.OpenSelectedRunAsync();
+            Assert.Equal(fixture.First.RunId, vm.OpenedRun?.RunId);
+        }
+        var status = vm.Status;
+        fixture.PendingEvidence.SetResult(new RunEvidenceSnapshot(old, "{}"u8.ToArray()));
+        await attempt;
+        Assert.False(vm.ShowAttestationPrompt);
+        Assert.Equal(status, vm.Status);
+    }
+
+    private sealed class DeferredComparison : IRunComparisonService
+    {
+        public TaskCompletionSource<RunComparisonReport> Pending { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task<RunComparisonReport> CompareToPreviousAsync(TestRunRecord current, CancellationToken cancellationToken = default)
+            => Pending.Task;
+
+        public Task<RunComparisonReport> CompareAsync(string currentRunId, string previousRunId,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    }
+
+    private sealed class DeferredResultsStore : IRunStore, IDisposable
+    {
+        private readonly FakeRunStore _inner = new();
+
+        public DeferredResultsStore()
+        {
+            First = Seed("first");
+            Second = Seed("second");
+        }
+
+        public TestRunRecord First { get; }
+        public TestRunRecord Second { get; }
+        public TaskCompletionSource<TestRunRecord?> FirstLoad { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<string> EvidenceRequested { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<RunEvidenceSnapshot?> PendingEvidence { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task<RunEvidenceSnapshot?> LoadEvidenceSnapshotAsync(string runId, CancellationToken cancellationToken = default)
+        {
+            _ = EvidenceRequested.TrySetResult(runId);
+            return PendingEvidence.Task;
+        }
+
+        private TestRunRecord Seed(string id)
+        {
+            var directory = Directory.CreateDirectory(_inner.GetRunDirectory(id)).FullName;
+            var pdf = Path.Combine(directory, "status.pdf");
+            File.WriteAllText(pdf, "%PDF-fixture");
+            File.WriteAllText(Path.Combine(directory, "run.json"), "{}");
+            var run = new TestRunRecord
+            {
+                RunId = id,
+                PlanName = id,
+                Reports = [new RunReportArtifact { Kind = ReportKinds.Status, Role = ReportArtifactRoles.Working, PdfPath = pdf }],
+            };
+            _inner.Seed(run);
+            return run;
+        }
+
+        public Task<TestRunRecord?> LoadAsync(string runId, CancellationToken cancellationToken = default)
+            => runId == First.RunId ? FirstLoad.Task : _inner.LoadAsync(runId, cancellationToken);
+
+        public Task<IReadOnlyList<TestRunSummary>> ListAsync(CancellationToken cancellationToken = default)
+            => _inner.ListAsync(cancellationToken);
+
+        public Task SaveAsync(TestRunRecord run, CancellationToken cancellationToken = default)
+            => _inner.SaveAsync(run, cancellationToken);
+
+        public string GetRunDirectory(string runId) => _inner.GetRunDirectory(runId);
+
+        public void Dispose() => _inner.Dispose();
+    }
+
     [Fact]
     public async Task Open_shows_steps_and_dut_columns()
     {
@@ -616,6 +784,8 @@ public sealed class ResultsViewModelTests
             ],
         };
         store.Seed(run);
+        await File.WriteAllTextAsync(Path.Combine(store.GetRunDirectory(run.RunId), "run.json"),
+            JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord));
         var settings = new AppSettings
         {
             RequireAttestationBeforeExport = true,
@@ -749,6 +919,8 @@ public sealed class ResultsViewModelTests
             ],
         };
         store.Seed(run);
+        await File.WriteAllTextAsync(Path.Combine(store.GetRunDirectory(run.RunId), "run.json"),
+            JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord));
         var settings = new AppSettings
         {
             RequireAttestationBeforeExport = true,
@@ -799,6 +971,8 @@ public sealed class ResultsViewModelTests
             ],
         };
         store.Seed(run);
+        await File.WriteAllTextAsync(Path.Combine(store.GetRunDirectory(run.RunId), "run.json"),
+            JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord));
         var settings = new AppSettings
         {
             RequireAttestationBeforeExport = true,
@@ -1148,16 +1322,31 @@ public sealed class ResultsViewModelTests
             var working = Seed("working.pdf");
             var sidecar = Seed("old.attestation.json");
             var snapshot = Seed("snapshot.json");
+            static string Digest(string path)
+            {
+                return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path)));
+            }
+
+            var stamp = new ReportAttestation
+            {
+                ReportKind = "certification",
+                RevisionId = "rev1",
+                SidecarPath = sidecar,
+                PdfSha256 = Digest(older),
+                RunJsonSha256 = Digest(snapshot),
+            };
+            File.WriteAllText(sidecar, System.Text.Json.JsonSerializer.Serialize(
+                new ReportAttestationSidecar { Attestation = stamp },
+                HardwareTest.Core.Serialization.AppJsonContext.Default.ReportAttestationSidecar));
             var run = new TestRunRecord
             {
                 Reports =
                 [
-                    new() { Kind = "certification", Role = ReportArtifactRoles.Issued, RevisionId = "rev1", RevisionNumber = 1, PdfPath = older, RunSnapshotPath = snapshot },
+                    new() { Kind = "certification", Role = ReportArtifactRoles.Issued, RevisionId = "rev1", RevisionNumber = 1, PdfPath = older, RunSnapshotPath = snapshot, SidecarSha256 = Digest(sidecar) },
                     new() { Kind = "certification", Role = ReportArtifactRoles.Issued, RevisionId = "rev2", RevisionNumber = 2, PdfPath = Path.Combine(root, "missing.pdf") },
                     new() { Kind = "certification", PdfPath = working },
                 ],
-                Attestations = [new() { ReportKind = "certification", RevisionId = "rev1", SidecarPath = sidecar,
-                    PdfSha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(older))) }],
+                Attestations = [stamp],
             };
             var files = ResultsViewModel.CollectExportReportFiles(run).ToList();
             Assert.Equal(files.Count, files.Select(f => f.RelativeName).Distinct(StringComparer.OrdinalIgnoreCase).Count());

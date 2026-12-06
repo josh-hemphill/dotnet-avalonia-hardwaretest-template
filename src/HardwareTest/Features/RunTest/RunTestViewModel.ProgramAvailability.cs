@@ -113,6 +113,9 @@ public partial class RunTestViewModel
             if (beforeArtifacts != afterArtifacts)
                 throw new InvalidOperationException("The compiled plan or sidecar changed while loading. Reload the complete bench program before Run.");
             cancellationToken.ThrowIfCancellationRequested();
+            if (!IsCurrent()) return;
+            await StationOverrides.ApplySavedParameterOverridesAsync(program.Id, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
             await RunOnUiAsync(() =>
             {
                 if (!IsCurrent()) return;
@@ -123,7 +126,6 @@ public partial class RunTestViewModel
                 else if (!string.IsNullOrWhiteSpace(preserveStagePath))
                     StepTree.RestoreSelection(preserveStagePath, preserveStepPath);
                 StationOverrides.RefreshStationSlotSummary();
-                StationOverrides.ApplySavedParameterOverrides();
                 StationOverrides.RefreshParameterFields();
                 SessionPanel.RefreshSessionSummary();
                 if (!alreadyLoaded) Workspace.ResetToSteps();

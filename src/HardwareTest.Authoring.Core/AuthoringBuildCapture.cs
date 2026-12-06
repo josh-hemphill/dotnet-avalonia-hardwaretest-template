@@ -97,14 +97,15 @@ public static partial class AuthoringBuildService
         return request;
     }
 
-    internal static BuildInputTree CaptureTree(string root, string stage, bool recursive, Func<string, bool>? select = null, bool materialize = true)
+    internal static BuildInputTree CaptureTree(string root, string stage, bool recursive, Func<string, bool>? select = null,
+        bool materialize = true, Func<string, bool>? traverse = null)
     {
         root = Path.GetFullPath(root);
         EnsureContained(root, ResolvedPath(root));
         var files = new List<BuildInputFile>();
         var links = new List<string>();
         if (Directory.Exists(root)) Walk(root);
-        return new(root, stage, recursive, files.AsReadOnly(), links.AsReadOnly(), materialize);
+        return new(root, stage, recursive, files.AsReadOnly(), links.AsReadOnly(), materialize, stage == "shell" ? select : null, traverse);
         void Walk(string directory)
         {
             var resolvedDirectory = ResolvedPath(directory);
@@ -124,6 +125,7 @@ public static partial class AuthoringBuildService
                 foreach (var sub in Directory.EnumerateDirectories(directory).Order(StringComparer.Ordinal))
                 {
                     if (stage == "shell" && !ShellInput(sub)) continue;
+                    if (traverse is not null && !traverse(sub)) continue;
                     if ((stage is "home" or "tui-home") && !EnvironmentInput(sub)) continue;
                     if (new DirectoryInfo(sub).LinkTarget is not null)
                         throw new AuthoringWorkspaceException($"BUILD_LINK: Directory links are unsupported in captured trees: '{sub}'.");
@@ -154,9 +156,9 @@ public static partial class AuthoringBuildService
                 : tree.StageRelativePath == "workspace/authoring-drafts"
                     ? p => p.EndsWith(".authoring.json", StringComparison.Ordinal)
                     : tree.StageRelativePath.StartsWith("workspace/plans/", StringComparison.Ordinal) || tree.StageRelativePath.StartsWith("plugins/", StringComparison.Ordinal) || tree.StageRelativePath.StartsWith("compiler/", StringComparison.Ordinal) || tree.StageRelativePath == "dotnet-host" || tree.StageRelativePath.StartsWith("shell-assets/", StringComparison.Ordinal)
-                        ? p => selected.Contains(p) : tree.StageRelativePath == "shell" ? ShellInput
+                        ? selected.Contains : tree.StageRelativePath == "shell" ? tree.ShellFiles ?? ShellInput
                         : tree.StageRelativePath is "home" or "tui-home" ? EnvironmentInput : null;
-            var current = CaptureTree(tree.Root, tree.StageRelativePath, tree.Recursive, filter, materialize: false);
+            var current = CaptureTree(tree.Root, tree.StageRelativePath, tree.Recursive, filter, materialize: false, tree.ShellDirectories);
             if (!tree.Files.Select(f => (f.Path, f.Target, f.Hash, f.UnixMode)).SequenceEqual(current.Files.Select(f => (f.Path, f.Target, f.Hash, f.UnixMode)))
                 || !tree.Links.SequenceEqual(current.Links))
             {

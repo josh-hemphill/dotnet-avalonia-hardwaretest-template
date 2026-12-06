@@ -45,32 +45,57 @@ public static partial class AuthoringBuildService
             foreach (var reference in evaluation.References) pending.Enqueue(reference);
             foreach (var import in evaluation.Imports) _ = imports.Add(import);
         }
-        var root = Path.GetDirectoryName(projects.Keys.First())!;
-        foreach (var path in projects.Keys.Concat(imports).Concat(projects.Values.SelectMany(p => p.Inputs))
-            .Where(p => !ShellContains(sdkRoot!, p) && !packageFolders.Any(f => ShellContains(f, p))))
+        var projectDirectories = projects.Keys.Select(project => Path.GetDirectoryName(project)!).Distinct(StringComparer.Ordinal).ToArray();
+        var graphFiles = projects.Keys.Concat(imports).Concat(projects.Values.SelectMany(project => project.Inputs))
+            .Where(path => !ShellContains(sdkRoot!, path) && !packageFolders.Any(folder => ShellContains(folder, path)))
+            .ToHashSet(StringComparer.Ordinal);
+        var root = projectDirectories[0];
+        foreach (var path in graphFiles)
         {
             while (!ShellContains(root, path))
             {
                 root = Path.GetDirectoryName(root)
-                ?? throw new AuthoringWorkspaceException("BUILD_SHELL_INPUTS: Shell graph has no bounded common source root.");
+                    ?? throw new AuthoringWorkspaceException("BUILD_SHELL_INPUTS: Shell graph has no bounded common source root.");
             }
         }
 
-        for (var directory = Path.GetDirectoryName(root); directory is not null; directory = Path.GetDirectoryName(directory))
+        var configDirectories = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var projectDirectory in projectDirectories)
         {
-            if (File.Exists(Path.Combine(directory, ".editorconfig")) || File.Exists(Path.Combine(directory, ".globalconfig")))
-                root = directory;
+            for (var parent = Path.GetDirectoryName(projectDirectory); parent is not null; parent = Path.GetDirectoryName(parent))
+                _ = configDirectories.Add(parent);
+        }
+        for (var parent = Path.GetDirectoryName(root); parent is not null; parent = Path.GetDirectoryName(parent))
+        {
+            if (ShellConfigurationNames.Any(name => File.Exists(Path.Combine(parent, name)))) root = parent;
         }
 
         if (Path.GetDirectoryName(root) is null) Unsupported(root, "shell graph spanning a filesystem root cannot be captured safely");
-        // Preserve ancestor lookup and relative references by retaining the graph's real hierarchy.
         var ancestors = CaptureShellAncestors(root).ToArray();
+        if (ancestors.Any(tree => tree.Files.Count > 0))
+            throw new AuthoringWorkspaceException("An ancestor shell configuration appeared during capture. Capture the build again.");
         foreach (var path in imports) ValidateShellConfiguration(path);
         foreach (var project in projects.Keys) ValidateShellConfiguration(project);
-        foreach (var tree in ancestors)
-            foreach (var file in tree.Files) ValidateShellConfiguration(file.Path);
-        var source = CaptureTree(root, "shell", true, ShellInput);
-        var captured = source.Files.Select(f => f.Path).ToHashSet(StringComparer.Ordinal);
+
+        var relevantDirectories = projectDirectories.Concat(graphFiles.Select(path => Path.GetDirectoryName(path)!))
+            .Concat(configDirectories.Where(directory => ShellContains(root, directory))).Distinct(StringComparer.Ordinal).ToArray();
+        bool IncludeFile(string path)
+        {
+            return ShellInput(path) && (graphFiles.Contains(path)
+            || projectDirectories.Any(directory => ShellContains(directory, path))
+            || (configDirectories.Contains(Path.GetDirectoryName(path)!) && ShellConfigurationNames.Contains(Path.GetFileName(path), StringComparer.Ordinal)));
+        }
+
+        bool Traverse(string directory)
+        {
+            return projectDirectories.Any(project => ShellContains(project, directory))
+                    || relevantDirectories.Any(relevant => ShellContains(directory, relevant));
+        }
+
+        var source = CaptureTree(root, "shell", true, IncludeFile, traverse: Traverse);
+        foreach (var file in source.Files.Where(file => ShellConfigurationNames.Contains(Path.GetFileName(file.Path), StringComparer.Ordinal)))
+            ValidateShellConfiguration(file.Path);
+        var captured = source.Files.Select(file => file.Path).ToHashSet(StringComparer.Ordinal);
         foreach (var input in projects.Values.SelectMany(p => p.Inputs).Concat(imports).Concat(projects.Keys))
         {
             if (!captured.Contains(input) && !ShellContains(sdkRoot!, input) && !packageFolders.Any(f => ShellContains(f, input)))
@@ -95,7 +120,7 @@ public static partial class AuthoringBuildService
         }
         // Lock files omit SDK-inferred runtime/host downloads. Resolve every saved graph with
         // the same Release properties used by publish before freezing its complete payload closure.
-        ResolveShellPackages(source, ancestors, projects.Keys, packagesRoot, packageIds, packagePayloads, offline, environment);
+        ResolveShellPackages(source, projects.Keys, packagesRoot, packageIds, packagePayloads, offline, environment);
         foreach (var id in packageIds.Order(StringComparer.Ordinal))
         {
             var package = packagePayloads.GetValueOrDefault(id) ?? Path.Combine(packagesRoot, id);
@@ -126,7 +151,6 @@ public static partial class AuthoringBuildService
     private static void PrepareShellStage(string staging, IReadOnlyList<BuildInputTree> trees)
     {
         if (!trees.Any(t => t.StageRelativePath == "shell")) return;
-        CopyShellAncestors(Path.Combine(staging, "shell"), trees.Where(t => t.StageRelativePath.StartsWith("shell-config/", StringComparison.Ordinal)));
         // Roslyn walks above source directories for editorconfig. Stop at our owned staging
         // boundary, after preserving the captured source/config hierarchy beneath it.
         File.WriteAllText(Path.Combine(staging, ".editorconfig"), "root = true\n");
@@ -136,19 +160,6 @@ public static partial class AuthoringBuildService
             new XElement("packageSources", new XElement("clear")),
             new XElement("config", new XElement("add", new XAttribute("key", "globalPackagesFolder"), new XAttribute("value", packages)))));
         config.Save(Path.Combine(staging, "shell", "authoring-build-nuget.config"));
-    }
-
-    private static void CopyShellAncestors(string root, IEnumerable<BuildInputTree> ancestors)
-    {
-        var copied = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var tree in ancestors)
-        {
-            foreach (var file in tree.Files)
-            {
-                var target = Path.Combine(root, file.RelativePath);
-                if (copied.Add(file.RelativePath) && !File.Exists(target)) Materialize(file, target);
-            }
-        }
     }
 
     private static bool ShellContains(string root, string path)

@@ -88,6 +88,7 @@ public sealed class FakeOpenTapSession : IOpenTapSession
     /// When true, <see cref="RunAsync"/> raises one confirm interaction and waits for Resume.
     public bool EmitOperatorInteractionDuringRun { get; set; }
     public RunResult CompletionResult { get; set; } = RunResult.Passed;
+    public Func<string, OpenTapRunSummary>? RunResponse { get; set; }
     /// When true, <see cref="LoadSampleProgramAsync"/> (and other Load*) yield so
     /// <c>ConfigureAwait(false)</c> continuations leave the caller thread.
     public bool YieldOnLoad { get; set; }
@@ -688,8 +689,11 @@ public sealed class FakeOpenTapSession : IOpenTapSession
                 Leaf("ss", "Safe Shutdown", $"{root}/Safety/Safe Shutdown")));
     }
 
-    public Task ApplyStationAndDutAsync(StationProfile station, DutIdentity dut, CancellationToken cancellationToken = default)
+    public Func<CancellationToken, Task>? BeforeStationApply { get; set; }
+
+    public async Task ApplyStationAndDutAsync(StationProfile station, DutIdentity dut, CancellationToken cancellationToken = default)
     {
+        if (BeforeStationApply is not null) await BeforeStationApply(cancellationToken);
         if (IsExecuting)
         {
             throw new InvalidOperationException("Cannot apply station or DUT bindings while a run is in progress.");
@@ -704,7 +708,6 @@ public sealed class FakeOpenTapSession : IOpenTapSession
             }
         }
         LastDut = dut;
-        return Task.CompletedTask;
     }
 
     public async Task<OpenTapRunSummary> RunAsync(
@@ -729,6 +732,7 @@ public sealed class FakeOpenTapSession : IOpenTapSession
         string? runId)
     {
         RunCount++;
+        if (RunResponse is not null) return RunResponse(runId ?? string.Empty);
         _runControl.BeginRun(cancellationToken);
         progress?.Report(new OpenTapProgress { Message = "Started", OverallPercent = 0 });
         runId = string.IsNullOrWhiteSpace(runId) ? Guid.NewGuid().ToString("N") : runId.Trim();
@@ -1116,6 +1120,17 @@ public sealed class FakeOpenTapSession : IOpenTapSession
             ConsumeSimulatedInteraction(requestId);
     }
 
+    public void ResumeTransport() => _runControl.Resume(transportOnly: true);
+
+    public Func<OperatorInteractionResponse, Task<bool>>? AcknowledgeOperatorResponse { get; set; }
+
+    public async Task<bool> SubmitOperatorResponseAsync(OperatorInteractionResponse response)
+    {
+        if (AcknowledgeOperatorResponse is not null && !await AcknowledgeOperatorResponse(response)) return false;
+        Resume(response);
+        return PendingInteraction?.Id != response.RequestId;
+    }
+
     /// Simulates a step requesting interaction (for ViewModel tests without OpenTAP).
     public void BeginInteraction(OperatorInteractionRequest request)
     {
@@ -1450,6 +1465,15 @@ public sealed class FakeOpenTapSession : IOpenTapSession
         return true;
     }
 
+    public Func<CancellationToken, Task>? BeforeParameterOverride { get; set; }
+
+    public async Task<bool> TrySetParameterAsync(string memberKey, string value, CancellationToken cancellationToken = default)
+    {
+        if (BeforeParameterOverride is not null) await BeforeParameterOverride(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        return TrySetParameter(memberKey, value);
+    }
+
     public bool TrySetParameter(string memberKey, string value)
     {
         if (IsExecuting)
@@ -1776,7 +1800,9 @@ public sealed class FakeRunStore : IRunStore, IDisposable
 
     public void Seed(TestRunRecord run) => _runs[run.RunId] = run;
 
-    public Task SaveAsync(TestRunRecord run, CancellationToken cancellationToken = default)
+    public Func<Task>? BeforeTerminalSave { get; set; }
+
+    public async Task SaveAsync(TestRunRecord run, CancellationToken cancellationToken = default)
     {
         if (run.IsSchemaReadOnly)
         {
@@ -1791,8 +1817,8 @@ public sealed class FakeRunStore : IRunStore, IDisposable
         HardwareTest.Core.Serialization.DocumentSchemaGate.RequireWritable(
             HardwareTest.Core.Serialization.SchemaDocumentTypes.TestRunRecord, run.SchemaVersion,
             HardwareTest.Core.Serialization.SchemaVersions.TestRunRecord);
+        if (run.Result != RunResult.Unknown && BeforeTerminalSave is not null) await BeforeTerminalSave();
         _runs[run.RunId] = run;
-        return Task.CompletedTask;
     }
 
     public Task<TestRunRecord?> LoadAsync(string runId, CancellationToken cancellationToken = default)

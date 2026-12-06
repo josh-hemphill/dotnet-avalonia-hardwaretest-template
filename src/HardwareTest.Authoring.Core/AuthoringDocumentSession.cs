@@ -4,6 +4,7 @@ namespace HardwareTest.Authoring;
 public sealed class AuthoringDocumentSession
 {
     private Guid? _selectedNodeId;
+    private AuthoringDocumentSnapshot? _savedPlan;
 
     public AuthoringDocumentSession(ProgramDraft draft, bool isSaved = true, bool isReadOnly = false, long revision = 0)
     {
@@ -18,7 +19,7 @@ public sealed class AuthoringDocumentSession
     public AuthoringHistory History { get; } = new();
     public bool IsReadOnly { get; }
     public long Revision { get; private set; }
-    public string? SavedPlanIdentity { get; private set; }
+    public string? SavedPlanIdentity => _savedPlan?.PlanIdentity;
     public string? SavedSidecarIdentity { get; private set; }
     public bool IsPlanDirty => SavedPlanIdentity != Snapshot.PlanIdentity;
     public bool IsSidecarDirty => SavedSidecarIdentity != Snapshot.SidecarIdentity;
@@ -96,7 +97,7 @@ public sealed class AuthoringDocumentSession
     /// Call only after persistence succeeds; sidecar-only saves leave the plan baseline intact.
     public void MarkSaved(bool plan = true, bool sidecar = true)
     {
-        if (plan) SavedPlanIdentity = Snapshot.PlanIdentity;
+        if (plan) _savedPlan = Snapshot;
         if (sidecar) SavedSidecarIdentity = Snapshot.SidecarIdentity;
     }
 
@@ -113,6 +114,23 @@ public sealed class AuthoringDocumentSession
             Revision++;
         }
         MarkSaved(plan, sidecar);
+    }
+
+    internal void RebasePublishedTables(Func<ProgramDraft, ProgramDraft> update)
+    {
+        AuthoringDocumentSnapshot Rebase(AuthoringDocumentSnapshot snapshot)
+        {
+            return AuthoringDocumentSnapshot.Capture(update(snapshot.Restore()));
+        }
+
+        var next = Rebase(Snapshot);
+        History.RebaseSnapshots(Rebase);
+        if (_savedPlan is not null) _savedPlan = Rebase(_savedPlan);
+        if (!Snapshot.ContentEquals(next))
+        {
+            Snapshot = next;
+            Revision++;
+        }
     }
 
     public void RestoreExternal(ProgramDraft draft, Guid? selection)

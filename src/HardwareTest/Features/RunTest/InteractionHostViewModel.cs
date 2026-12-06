@@ -17,7 +17,6 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null) : 
 {
     public ObservableCollection<InteractionFieldViewModel> InteractionFields { get; } = [];
 
-    private string? _requestId;
     private long _readoutSequence = -1;
     private static readonly IBrush NormalBrush = new SolidColorBrush(Color.Parse("#FB8C00"));
     private static readonly IBrush SafetyBrush = new SolidColorBrush(Color.Parse("#C62828"));
@@ -30,6 +29,7 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null) : 
     [Reactive] private string? _readoutText;
     private InteractionFieldViewModel? _invalidChoice;
 
+    internal string? RequestId { get; private set; }
     internal Guid? ProducerStepId { get; private set; }
     internal string? ProducerStepName { get; private set; }
 
@@ -46,13 +46,13 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null) : 
     /// Shows the prompt card for a host request, falling back to a plain progress message.
     public void Apply(OperatorInteractionRequest? request, string? fallbackMessage)
     {
-        if (request is not null && request.Id == _requestId)
+        if (request is not null && request.Id == RequestId)
         {
             ApplyReadout(request);
             return;
         }
 
-        _requestId = request?.Id;
+        RequestId = request?.Id;
         _readoutSequence = -1;
         ReadoutText = null;
         if (request is not null) ApplyReadout(request);
@@ -93,7 +93,7 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null) : 
 
     public void Clear()
     {
-        _requestId = null;
+        RequestId = null;
         _readoutSequence = -1;
         ReadoutText = null;
         ContinueOnly = false;
@@ -129,7 +129,7 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null) : 
         out Dictionary<string, string> values)
     {
         values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        if (request?.Id != _requestId)
+        if (request?.Id != RequestId)
         {
             if (request is not null)
                 Apply(request, fallbackMessage: null);

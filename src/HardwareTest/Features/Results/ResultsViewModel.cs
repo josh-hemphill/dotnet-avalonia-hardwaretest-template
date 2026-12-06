@@ -128,6 +128,7 @@ public partial class ResultsViewModel : ReactiveObject
         ClearFiltersCommand = ReactiveCommand.Create(ResetFilters);
         CloseDetailCommand = ReactiveCommand.Create(() =>
         {
+            _ = Interlocked.Increment(ref _detailVersion);
             ShowDetail = false;
             HistorySummary = string.Empty;
             HistorySeverity = string.Empty;
@@ -183,9 +184,9 @@ public partial class ResultsViewModel : ReactiveObject
             {
                 RebuildStepDetails();
             }
-            else if (args.PropertyName == nameof(SelectedRun) && SelectedRun is not null && !_suppressAutoOpen)
+            else if (args.PropertyName == nameof(SelectedRun) && !_suppressAutoOpen)
             {
-                ScheduleOpenDetail();
+                OnRunSelectionChanged();
             }
         };
 

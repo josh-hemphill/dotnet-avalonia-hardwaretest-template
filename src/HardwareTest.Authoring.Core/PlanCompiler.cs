@@ -40,7 +40,9 @@ public sealed partial class PlanCompiler : IPlanCompiler
             : [.. extraPluginDirectories.Where(dir => !string.IsNullOrWhiteSpace(dir))];
     }
 
-    public void Save(ProgramDraft draft, string tapPlanPath)
+    public void Save(ProgramDraft draft, string tapPlanPath) => Save(draft, tapPlanPath, preparePeers: null);
+
+    internal void Save(ProgramDraft draft, string tapPlanPath, Func<SharedProcedurePeer[]>? preparePeers)
     {
         ArgumentNullException.ThrowIfNull(draft);
         ArgumentException.ThrowIfNullOrWhiteSpace(tapPlanPath);
@@ -54,7 +56,7 @@ public sealed partial class PlanCompiler : IPlanCompiler
 
         if (draft.ImportedPlanXml is { } imported)
         {
-            SaveImported(draft, imported, tapPlanPath);
+            SaveImported(draft, imported, tapPlanPath, preparePeers);
             return;
         }
 

@@ -13,7 +13,7 @@ public sealed class OpenTapWorkerProcessException(string message) : InvalidOpera
 }
 
 /// Owns the OpenTAP worker child process and its StreamJsonRpc channel.
-public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executablePath = null) : IDisposable
+public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executablePath = null, TimeSpan? initializationTimeout = null) : IDisposable
 {
     public const string ExecutableName = "HardwareTest.OpenTap.Worker";
 
@@ -88,14 +88,14 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
 
     public void EnsureStarted(AppSettings settings)
     {
-        if (!IsAlive)
-        {
-            Start(settings);
-        }
+        if (!IsAlive) Start(settings);
     }
 
-    public void Start(AppSettings settings)
+    public void Start(AppSettings settings) => StartAsync(settings, CancellationToken.None).GetAwaiter().GetResult();
+
+    public async Task StartAsync(AppSettings settings, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         Stop(writeDossier: false);
         var exe = ResolveExecutablePath(ExecutablePath);
         var psi = new ProcessStartInfo
@@ -123,34 +123,48 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
             _logger.Debug("OpenTAP worker stderr: {Line}", e.Data);
         };
 
-        if (!process.Start())
+        try
+        {
+            if (!process.Start())
+                throw new InvalidOperationException($"Failed to start OpenTAP worker '{exe}'.");
+        }
+        catch
         {
             process.Dispose();
-            throw new InvalidOperationException($"Failed to start OpenTAP worker '{exe}'.");
+            throw;
         }
 
-        process.BeginErrorReadLine();
         _process = process;
-        var handler = new HeaderDelimitedMessageHandler(
-            process.StandardInput.BaseStream,
-            process.StandardOutput.BaseStream,
-            WorkerProtocol.CreateFormatter());
-        var rpc = new JsonRpc(handler);
-        rpc.AddLocalRpcTarget(new CallbackTarget(this));
-        rpc.StartListening();
-        _rpc = rpc;
+        try
+        {
+            process.BeginErrorReadLine();
+            var handler = new HeaderDelimitedMessageHandler(
+                process.StandardInput.BaseStream,
+                process.StandardOutput.BaseStream,
+                WorkerProtocol.CreateFormatter());
+            var rpc = new JsonRpc(handler);
+            _rpc = rpc;
+            rpc.AddLocalRpcTarget(new CallbackTarget(this));
+            rpc.StartListening();
 
-        var init = Request(
-                WorkerProtocol.Init,
-                new WorkerInitRequest { Settings = settings },
-                WorkerJsonContext.Default.WorkerInitRequest,
-                CancellationToken.None)
-            .GetAwaiter()
-            .GetResult();
-        if (!init.Ok)
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(initializationTimeout ?? TimeSpan.FromSeconds(15));
+            try
+            {
+                var request = Request(WorkerProtocol.Init, new WorkerInitRequest { Settings = settings },
+                    WorkerJsonContext.Default.WorkerInitRequest, deadline.Token);
+                var init = await request.WaitAsync(deadline.Token).ConfigureAwait(false);
+                if (!init.Ok) throw new InvalidOperationException(init.Error ?? "OpenTAP worker init failed.");
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                throw new TimeoutException($"OpenTAP worker did not finish initialization: '{exe}'.");
+            }
+        }
+        catch
         {
             Stop(writeDossier: false);
-            throw new InvalidOperationException(init.Error ?? "OpenTAP worker init failed.");
+            throw;
         }
     }
 

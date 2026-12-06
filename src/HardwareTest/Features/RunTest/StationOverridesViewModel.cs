@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using HardwareTest.Core.Settings;
 using HardwareTest.OpenTap.Host;
@@ -88,8 +89,13 @@ public partial class StationOverridesViewModel : ReactiveObject
             : "Station: " + string.Join(", ", _station.InstrumentSlots.Select(s => $"{s.Name}→{s.ResourceName}"));
     }
 
-    public void RefreshParameterFields()
+    private long _parameterRefreshVersion;
+
+    public void RefreshParameterFields() => _ = RefreshParameterFieldsAsync();
+
+    private async Task RefreshParameterFieldsAsync()
     {
+        var version = Interlocked.Increment(ref _parameterRefreshVersion);
         this.RaisePropertyChanged(nameof(AllowsTemporaryDebugOverlay));
         this.RaisePropertyChanged(nameof(TemporaryDebugOverlayHint));
         ParameterFields.Clear();
@@ -100,11 +106,20 @@ public partial class StationOverridesViewModel : ReactiveObject
             return;
         }
 
-        var parameters = _station.EnumerateParameters(
-            OpenTapParameterScope.Step,
-            step.Path,
-            includeReadOnly: true,
-            listing: OpenTapParameterListing.StationOverrides);
+        HasParameterFields = false;
+        IReadOnlyList<OpenTapParameterInfo> parameters;
+        try
+        {
+            parameters = await _station.EnumerateParametersAsync(OpenTapParameterScope.Step, step.Path,
+                includeReadOnly: true, listing: OpenTapParameterListing.StationOverrides).ConfigureAwait(true);
+        }
+        catch (Exception error)
+        {
+            if (Volatile.Read(ref _parameterRefreshVersion) == version) _setStatus($"Cannot read station parameters. {error.Message}");
+            return;
+        }
+
+        if (Volatile.Read(ref _parameterRefreshVersion) != version || !ReferenceEquals(step, _getSelectedStep())) return;
         foreach (var parameter in parameters)
         {
             ParameterFields.Add(new InteractionFieldViewModel(
@@ -124,20 +139,19 @@ public partial class StationOverridesViewModel : ReactiveObject
     }
 
     /// Re-applies the persisted station overrides for the selected plan onto a freshly loaded plan.
-    public void ApplySavedParameterOverrides()
+    internal async Task ApplySavedParameterOverridesAsync(string planId, CancellationToken cancellationToken)
     {
-        var program = _getSelectedProgram();
-        if (program is null)
+        var overrides = _settings.PlanParameterOverrides.Where(o =>
+                string.Equals(o.PlanId, planId, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(o.MemberKey))
+            .ToArray();
+        foreach (var ov in overrides)
         {
-            return;
-        }
-
-        var planId = program.Id;
-        foreach (var ov in _settings.PlanParameterOverrides.Where(o =>
-                     string.Equals(o.PlanId, planId, StringComparison.OrdinalIgnoreCase)
-                     && !string.IsNullOrWhiteSpace(o.MemberKey)))
-        {
-            _ = _station.TrySetParameter(ov.MemberKey, ov.Value ?? string.Empty);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!await _station.TrySetParameterAsync(ov.MemberKey, ov.Value ?? string.Empty, cancellationToken).ConfigureAwait(false))
+            {
+                var settingsPath = _settingsStore?.SettingsPath ?? "settings.json";
+                throw new InvalidOperationException($"Saved parameter override '{ov.MemberKey}' could not be applied. Close Operator, then correct or remove the matching planParameterOverrides entry for plan '{planId}' in '{settingsPath}'. Reopen Operator and select the program again.");
+            }
         }
     }
 

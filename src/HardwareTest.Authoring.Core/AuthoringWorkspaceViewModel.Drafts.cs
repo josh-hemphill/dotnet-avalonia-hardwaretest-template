@@ -4,6 +4,20 @@ public sealed record AuthoringFirstSaveBaseline(string? PlanHash, string? Sideca
 
 public sealed partial class AuthoringWorkspaceViewModel
 {
+    // Preserved across build/validation reads. This is the last source accepted by the editor.
+    private readonly Dictionary<string, string?> _publicationBaselines = new(StringComparer.OrdinalIgnoreCase);
+
+    private void RequireCurrentSource(AuthoringDocumentStore store, string planId, bool restoreRetainedSource = false)
+    {
+        var committed = AuthoringDocumentStore.ComputeHash(store.GetDocumentPath(planId));
+        if (committed is null && restoreRetainedSource) return;
+        if (committed != _publicationBaselines.GetValueOrDefault(planId))
+            throw new AuthoringWorkspaceException($"The saved authoring source for '{planId}' changed since it was opened. Reopen the workspace to reconcile the source. Your draft is still open.");
+    }
+
+    private void PublishSource(AuthoringDocumentStore store, AuthoringDocumentDto document)
+        => _publicationBaselines[document.PlanId] = store.SaveVersion(document);
+
     private readonly Dictionary<string, AuthoringDocumentDto> _compiledOnlyBaselines = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _expectedAuthoringSources = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, AuthoringDocumentDto> _sourceDocuments = new(StringComparer.OrdinalIgnoreCase);
@@ -146,13 +160,14 @@ public sealed partial class AuthoringWorkspaceViewModel
 
     internal sealed record PreparedSourceState(Dictionary<string, AuthoringDocumentDto> Baselines,
         Dictionary<string, AuthoringDocumentDto> Sources, Dictionary<string, AuthoringDocumentDto> Recoverable,
-        HashSet<string> Conflicts, HashSet<string> Uncompiled, HashSet<string> MeasureSectionMigrations, string? Error);
+        Dictionary<string, string?> SourceHashes, HashSet<string> Conflicts, HashSet<string> Uncompiled, HashSet<string> MeasureSectionMigrations, string? Error);
 
     internal static PreparedSourceState PrepareSourceState(AuthoringWorkspace workspace, IReadOnlyList<ProgramDraft> programs,
-        IReadOnlySet<string>? measureSectionMigrations = null)
+        IReadOnlySet<string>? measureSectionMigrations = null, IReadOnlyDictionary<string, CompiledAuthoringInputs>? importedInputs = null)
     {
         var baselines = new Dictionary<string, AuthoringDocumentDto>(StringComparer.OrdinalIgnoreCase);
         var sources = new Dictionary<string, AuthoringDocumentDto>(StringComparer.OrdinalIgnoreCase);
+        var sourceHashes = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
         var recoverable = new Dictionary<string, AuthoringDocumentDto>(StringComparer.OrdinalIgnoreCase);
         var conflicts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var uncompiled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -173,6 +188,7 @@ public sealed partial class AuthoringWorkspaceViewModel
         foreach (var draft in programs)
         {
             var rawSource = store.Load(draft.PlanId);
+            sourceHashes[draft.PlanId] = rawSource.Exists ? AuthoringDocumentStore.Fingerprint(rawSource.OriginalBytes) : null;
             if (rawSource is { IsReadOnly: false, Document: { HasConfigurableMeasureSections: false } legacy }
                 && !legacy.Measure.Any(node => node.Kind == "section"))
             {
@@ -189,10 +205,14 @@ public sealed partial class AuthoringWorkspaceViewModel
             else
             {
                 var path = PathFor(draft.PlanId);
+                var imported = path is null ? null : importedInputs?.GetValueOrDefault(Path.GetFullPath(path));
                 baselines[draft.PlanId] = AuthoringDocumentDto.FromDraft(draft,
-                    compiledPlanHash: AuthoringDocumentStore.ComputeHash(path),
-                    compiledSidecarHash: AuthoringDocumentStore.ComputeHash(path is null ? null : PlanCompiler.SidecarPath(path)));
-                baselines[draft.PlanId].CompiledAssetHashes = ProcedureAssetFiles.Hashes(draft.ImportedData.Keys, path);
+                    compiledPlanHash: imported is null ? AuthoringDocumentStore.ComputeHash(path) : imported.Plan,
+                    compiledSidecarHash: imported is not null ? imported.Sidecar
+                        : AuthoringDocumentStore.ComputeHash(path is null ? null : PlanCompiler.SidecarPath(path)));
+                baselines[draft.PlanId].CompiledAssetHashes = imported is not null && draft.ImportedData.Count > 0
+                    ? draft.ImportedData.Keys.ToDictionary(name => name, name => imported.Assets.GetValueOrDefault(name), StringComparer.Ordinal)
+                    : ProcedureAssetFiles.Hashes(draft.ImportedData.Keys, path);
                 if (measureSectionMigrations?.Contains(draft.PlanId) == true)
                 {
                     baselines[draft.PlanId].RequiresCompilation = true;
@@ -218,7 +238,7 @@ public sealed partial class AuthoringWorkspaceViewModel
         // Unread excluded sources retain their bytes and become blockers immediately on inclusion.
         foreach (var id in store.ListDocumentIds())
             if (!AuthoringBuildInclusion.Includes(workspace.Manifest, id) && !sources.ContainsKey(id)) _ = uncompiled.Add(id);
-        return new(baselines, sources, recoverable, conflicts, uncompiled, migrations, errorText);
+        return new(baselines, sources, recoverable, sourceHashes, conflicts, uncompiled, migrations, errorText);
     }
 
     private void InitializeSourceState(PreparedSourceState state)
@@ -226,6 +246,8 @@ public sealed partial class AuthoringWorkspaceViewModel
         StopRecovery();
         _expectedAuthoringSources.Clear(); _expectedAuthoringSources.UnionWith(state.Sources.Keys);
         _compiledOnlyBaselines.Clear(); _sourceDocuments.Clear(); _recoverableDocuments.Clear();
+        _publicationBaselines.Clear();
+        foreach (var pair in state.SourceHashes) _publicationBaselines.Add(pair.Key, pair.Value);
         foreach (var pair in state.Baselines) _compiledOnlyBaselines.Add(pair.Key, pair.Value);
         foreach (var pair in state.Sources) _sourceDocuments.Add(pair.Key, pair.Value);
         foreach (var pair in state.Recoverable) _recoverableDocuments.Add(pair.Key, pair.Value);
@@ -323,20 +345,29 @@ public sealed partial class AuthoringWorkspaceViewModel
     {
         EnsureWritableWorkspace("reconcile external edits");
         if (!_compiledConflicts.Contains(planId)) return;
+        var store = new AuthoringDocumentStore(Workspace!.Root);
+        using var publication = store.AcquirePublicationLease();
+        RequireCurrentSource(store, planId, restoreRetainedSource: !useCompiledContent && _uncompiledDocuments.Contains(planId));
         var path = TryExistingTapPlanPath(planId);
         if (useCompiledContent && path is null) throw new AuthoringWorkspaceException("Compiled plan was removed; retain the source to export it again.");
+        var manifest = Workspace!.Manifest;
+        var compiled = path is null ? null : CompiledAuthoringInputs.Capture(path, manifest);
         var importedNeedsCompilation = false;
         if (useCompiledContent)
         {
-            var imported = ProcedureAssetFiles.Load(_compiler.Load(path!), Workspace!.Manifest, path!);
+            var imported = ProcedureAssetFiles.Load(_compiler.Load(path!), manifest, path!);
             var normalized = AuthoringMeasureSections.HasCompiledLayout(path!) ? imported : AuthoringMeasureSections.Initialize(imported);
+            if (!compiled!.Matches(CompiledAuthoringInputs.Capture(path!, manifest)))
+                throw new AuthoringWorkspaceException($"Compiled inputs for '{planId}' changed during reconciliation. Retry with the current inputs.");
             importedNeedsCompilation = !ReferenceEquals(imported, normalized);
             _ = _documents[planId].ApplyEdit("Import external compiled changes", _ => normalized);
             PresentSession(_documents[planId]);
         }
         _sourceDocuments[planId] = AuthoringDocumentDto.FromDraft(_documents[planId].Draft, _documents[planId].Revision,
-            compiledPlanHash: AuthoringDocumentStore.ComputeHash(path), compiledSidecarHash: AuthoringDocumentStore.ComputeHash(path is null ? null : PlanCompiler.SidecarPath(path)));
-        _sourceDocuments[planId].CompiledAssetHashes = ProcedureAssetFiles.Hashes(_documents[planId].Draft.ImportedData.Keys, path);
+            compiledPlanHash: compiled?.Plan, compiledSidecarHash: compiled?.Sidecar);
+        var assets = _documents[planId].Draft.ImportedData.Keys;
+        _sourceDocuments[planId].CompiledAssetHashes = compiled is null || !assets.Any() ? null
+            : assets.ToDictionary(name => name, name => compiled.Assets.GetValueOrDefault(name), StringComparer.Ordinal);
         if (importedNeedsCompilation)
         {
             _ = _measureSectionMigrations.Add(planId);
@@ -346,7 +377,7 @@ public sealed partial class AuthoringWorkspaceViewModel
         if (!useCompiledContent)
         {
             _sourceDocuments[planId].RequiresCompilation = true;
-            new AuthoringDocumentStore(Workspace!.Root).Save(_sourceDocuments[planId]);
+            PublishSource(store, _sourceDocuments[planId]);
             _ = _measureSectionMigrations.Remove(planId);
             _ = _uncompiledDocuments.Add(planId);
         }

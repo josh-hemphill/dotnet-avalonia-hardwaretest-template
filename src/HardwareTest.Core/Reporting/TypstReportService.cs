@@ -51,19 +51,29 @@ public sealed class TypstReportService(
         return artifacts.Single(a => string.Equals(a.Kind, ReportKinds.Status, StringComparison.OrdinalIgnoreCase)).PdfPath;
     }
 
-    public async Task<IReadOnlyList<RunReportArtifact>> GenerateReportsAsync(
+    public Task<IReadOnlyList<RunReportArtifact>> GenerateReportsAsync(
         TestRunRecord run,
         IReadOnlyList<string> kinds,
         DutHistoryReport? history = null,
         CancellationToken cancellationToken = default,
         ReportAttestation? compileIdentity = null)
+        => GenerateReportsAsync(run, kinds, history, compileIdentity, useSuiteAggregate: false, cancellationToken);
+
+    private async Task<IReadOnlyList<RunReportArtifact>> GenerateReportsAsync(
+        TestRunRecord run, IReadOnlyList<string> kinds, DutHistoryReport? history, ReportAttestation? compileIdentity,
+        bool useSuiteAggregate, CancellationToken cancellationToken)
     {
         ReportAttestationService.RequireReportWritable(run, _runStore.GetRunDirectory(run.RunId));
         using var operation = await ReportRevisions.LockAsync(_runStore.GetRunDirectory(run.RunId), cancellationToken).ConfigureAwait(false);
-        var candidate = ReportRevisions.Clone(run);
-        await ReportRevisions.RefreshHistoryAsync(candidate, _runStore, cancellationToken).ConfigureAwait(false);
+        var (candidate, baseline) = await ReportRevisions.CaptureInputsAsync(run, _runStore, cancellationToken).ConfigureAwait(false);
+        if (useSuiteAggregate)
+        {
+            candidate = ReportRevisions.Clone(run);
+            if (baseline is not null) ReportRevisions.MergeHistory(candidate, baseline.Run);
+        }
+        ReportAttestationService.RequireCompletedAttempt(candidate);
         var normalized = NormalizeKinds(kinds);
-        var artifacts = await GenerateReportsCoreAsync(candidate, normalized, history, compileIdentity, cancellationToken).ConfigureAwait(false);
+        var artifacts = await GenerateReportsCoreAsync(candidate, normalized, history, compileIdentity, baseline, cancellationToken).ConfigureAwait(false);
         ReportRevisions.PublishHistory(run, candidate);
         return artifacts;
     }
@@ -73,6 +83,7 @@ public sealed class TypstReportService(
         IReadOnlyList<string> kinds,
         DutHistoryReport? history,
         ReportAttestation? compileIdentity,
+        RunEvidenceSnapshot? baseline,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -92,24 +103,53 @@ public sealed class TypstReportService(
         ReportAttestationService.RequireReportWritable(run, dir);
         var artifacts = new List<RunReportArtifact>();
         var now = DateTimeOffset.UtcNow;
-        foreach (var (Kind, Title, Pdf) in compiled)
+        var generation = Guid.NewGuid().ToString("N");
+        var saveAttempted = false;
+        try
         {
-            var path = Path.Combine(dir, $"{Kind}.pdf");
-            await AtomicFile.WriteAllBytesAsync(path, Pdf, cancellationToken).ConfigureAwait(false);
-            artifacts.Add(new RunReportArtifact
+            foreach (var (Kind, Title, Pdf) in compiled)
             {
-                Kind = Kind,
-                Title = Title,
-                PdfPath = path,
-                GeneratedAt = now,
-                Role = ReportArtifactRoles.Working,
-            });
-            _logger.Information("Wrote {Kind} PDF for run {RunId} to {Path}", Kind, run.RunId, path);
-        }
+                var path = Path.Combine(dir, $"{Kind}-working-{generation}.pdf");
+                await AtomicFile.WriteAllBytesAsync(path, Pdf, cancellationToken).ConfigureAwait(false);
+                artifacts.Add(new RunReportArtifact
+                {
+                    Kind = Kind,
+                    Title = Title,
+                    PdfPath = path,
+                    GeneratedAt = now,
+                    Role = ReportArtifactRoles.Working,
+                });
+                _logger.Information("Wrote {Kind} PDF for run {RunId} to {Path}", Kind, run.RunId, path);
+            }
 
-        MergeGeneratedArtifacts(run, artifacts);
-        await _runStore.SaveAsync(run, cancellationToken).ConfigureAwait(false);
+            MergeGeneratedArtifacts(run, artifacts);
+            saveAttempted = true;
+            await _runStore.PublishReportEvidenceAsync(run, baseline, kinds, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            await DiscardUnpublishedReportsAsync(run.RunId, artifacts, saveAttempted).ConfigureAwait(false);
+            throw;
+        }
         return artifacts;
+    }
+
+    private async Task DiscardUnpublishedReportsAsync(string runId, List<RunReportArtifact> artifacts, bool saveAttempted)
+    {
+        try
+        {
+            // Read back the committed metadata before deleting files after an ambiguous save failure.
+            var persisted = saveAttempted ? await _runStore.LoadAsync(runId, CancellationToken.None).ConfigureAwait(false) : null;
+            foreach (var artifact in artifacts)
+            {
+                if (persisted is null || !ReportAttestationService.RunOwnsPdf(persisted, artifact.PdfPath))
+                    File.Delete(artifact.PdfPath);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.Warning(ex, "Could not discard unpublished reports for run {RunId}", runId);
+        }
     }
 
     public async Task<string> GenerateSuitePdfAsync(SuiteRunRecord suiteRun, CancellationToken cancellationToken = default)
@@ -152,7 +192,9 @@ public sealed class TypstReportService(
             Steps = [.. suiteRun.PlanRuns.SelectMany(p => p.Steps)],
         };
 
-        var path = await GeneratePdfAsync(aggregate, cancellationToken).ConfigureAwait(false);
+        var reports = await GenerateReportsAsync(aggregate, [ReportKinds.Status], history: null, compileIdentity: null,
+            useSuiteAggregate: true, cancellationToken).ConfigureAwait(false);
+        var path = reports.Single().PdfPath;
         suiteRun.ReportPdfPath = path;
         if (_suiteRunStore is not null)
         {

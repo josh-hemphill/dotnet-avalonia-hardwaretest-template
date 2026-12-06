@@ -325,6 +325,7 @@ public sealed class DanglingRunReconcilerTests
         await store.SaveAsync(new TestRunRecord
         {
             RunId = "dangling-1",
+            IsInProgress = true,
             PlanName = "Plan",
             StartedAt = DateTimeOffset.UtcNow.AddMinutes(-5),
             Result = RunResult.Unknown,
@@ -332,11 +333,20 @@ public sealed class DanglingRunReconcilerTests
         });
 
         var clock = new Time.FakeClock(new DateTimeOffset(2026, 6, 1, 10, 0, 0, TimeSpan.Zero));
-        var count = await new DanglingRunReconciler(store, clock).ReconcileAsync("abc12345");
+        var reconcile = new DanglingRunReconciler(store, clock);
+        using (var owner = RunAttemptOwnership.TryAcquire(store.GetRunDirectory("dangling-1")))
+        {
+            Assert.NotNull(owner);
+            Assert.Equal(0, await reconcile.ReconcileAsync());
+            Assert.True((await store.LoadAsync("dangling-1"))!.IsInProgress);
+        }
+        var count = await reconcile.ReconcileAsync("abc12345");
         Assert.Equal(1, count);
         var loaded = await store.LoadAsync("dangling-1");
         Assert.NotNull(loaded);
         Assert.Equal(RunResult.Cancelled, loaded.Result);
+        Assert.False(loaded.IsInProgress);
+        HardwareTest.Core.Credentials.ReportAttestationService.RequireCompletedAttempt(loaded);
         Assert.Equal(clock.UtcNow, loaded.CompletedAt);
         Assert.Contains(DanglingRunReconciler.ProcessInterruptedReason, loaded.ErrorMessage, StringComparison.Ordinal);
         Assert.Contains("abc12345", loaded.ErrorMessage, StringComparison.Ordinal);

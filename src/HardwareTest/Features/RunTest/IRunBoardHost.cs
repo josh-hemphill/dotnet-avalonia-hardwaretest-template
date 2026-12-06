@@ -50,7 +50,7 @@ public interface IRunBoardHost : IRunBoardUiPump
     /// Sets sticky severity notice state and publishes it to the shell strip when wired.
     void SetBanner(RunBannerSeverity severity, string message);
 
-    Task LoadSelectedProgramAsync(string? preserveStagePath = null, string? preserveStepPath = null);
+    Task LoadSelectedProgramAsync(string? preserveStagePath = null, string? preserveStepPath = null, CancellationToken cancellationToken = default);
 
     /// Re-mirrors host node state onto the tree and refreshes hero + shown detail.
     void SyncHierarchyLive();
