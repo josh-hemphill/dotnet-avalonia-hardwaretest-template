@@ -100,7 +100,7 @@ def main() -> int:
     native = root / "native/worker-supervisor"
     commands: list[dict] = []
     receipt: dict = {
-        "scope": "Disconnected Linux process, shared-state, proof, endpoint and mapping primitives; full supervisor and physical hardware are unqualified.",
+        "scope": "Disconnected Linux process, shared-state, proof, endpoint, mapping and ancillary receipt primitives; full supervisor and physical hardware are unqualified.",
         "platform": platform.platform(),
         "machine": platform.machine(),
         "minimumKernel": {
@@ -134,6 +134,8 @@ def main() -> int:
                   native / "tests/supervisor_endpoints_tests.c", native / "tests/supervisor_endpoints_linux_tests.c",
                   native / "mailbox_linux.h", native / "mailbox_linux.c", native / "MAPPING.md",
                   native / "tests/mailbox_linux_tests.c",
+                  native / "rights_linux.h", native / "rights_linux.c", native / "RIGHTS.md",
+                  native / "tests/rights_linux_tests.c",
                   Path(__file__).resolve(), root / ".github/workflows/ci-suite.yml"]
         receipt["sources"] = [{"path": str(path.relative_to(root)),
                                "sha256": hashlib.sha256(path.read_bytes()).hexdigest()} for path in inputs]
@@ -283,8 +285,57 @@ def main() -> int:
             raise RuntimeError("Actual mailbox extent order regression failed.")
         map_lines.extend((output / "map-owner-order-tests.log").read_text(encoding="utf-8").splitlines())
         receipt["mapOwnerCaseIds"] = sorted(validate_cases(map_lines, frozenset(f"map-owner-{number:02d}" for number in range(1, 13))))
+        rights = output / "rights-tests"
+        rights_sources = [str(native / name) for name in ("rights_linux.c", "mailbox_linux.c", "supervisor_mailbox.c", "tests/rights_linux_tests.c")]
+        if run(["cc", *flags, *rights_sources, "-o", str(rights)], "rights-build.log").returncode != 0:
+            raise RuntimeError("Ancillary receipt fixture compilation failed.")
+        receipt["rightsBinarySha256"] = hashlib.sha256(rights.read_bytes()).hexdigest()
+        if run(["readelf", "-d", str(rights)], "rights-elf.log").returncode != 0:
+            raise RuntimeError("Ancillary receipt ELF audit failed.")
+        if "BIND_NOW" not in (output / "rights-elf.log").read_text(encoding="utf-8"):
+            raise RuntimeError("Actual ancillary receipt ELF must use eager binding.")
+        rights_lines = []
+        for mode, arguments in (("normal", []), ("limit-0", ["--limit-0"]), ("limit-1", ["--limit-1"]),
+                                ("limit-2", ["--limit-2"]), ("close-deny", ["--close-deny"]), ("fd-zero", ["--fd-zero"])):
+            log = f"rights-{mode}.log"
+            if run([str(rights), *arguments], log).returncode != 0:
+                raise RuntimeError(f"Actual ancillary receipt {mode} fixture failed.")
+            rights_lines.extend((output / log).read_text(encoding="utf-8").splitlines())
+        defensive = output / "rights-defensive-tests"
+        if run(["cc", *flags, "-DHWT_RIGHTS_DEFENSIVE_TEST", *rights_sources, "-Wl,--wrap=getsockopt", "-Wl,--wrap=recvmsg",
+                "-o", str(defensive)], "rights-defensive-build.log").returncode != 0:
+            raise RuntimeError("Test-only defensive ancillary fixture compilation failed.")
+        receipt["rightsDefensiveBinarySha256"] = hashlib.sha256(defensive.read_bytes()).hexdigest()
+        if run(["readelf", "-d", str(defensive)], "rights-defensive-elf.log").returncode != 0:
+            raise RuntimeError("Defensive ancillary ELF audit failed.")
+        if "BIND_NOW" not in (output / "rights-defensive-elf.log").read_text(encoding="utf-8"):
+            raise RuntimeError("Actual defensive ancillary ELF must use eager binding.")
+        for mode in ("unknown-control", "malformed-control", "malformed-pidfd", "malformed-rights"):
+            log = f"rights-{mode}.log"
+            if run([str(defensive), "--" + mode], log).returncode != 0:
+                raise RuntimeError(f"Actual defensive ancillary {mode} fixture failed.")
+            rights_lines.extend((output / log).read_text(encoding="utf-8").splitlines())
+        pidfd_cases = ((rights, "pidfd-preflight", "rights-21"), (defensive, "pidfd-zero", "rights-15"),
+                       (defensive, "pidfd-error", "rights-16"))
+        unavailable = set()
+        for executable, mode, case in pidfd_cases:
+            log = f"rights-{mode}.log"
+            result = run([str(executable), "--" + mode], log)
+            lines = (output / log).read_text(encoding="utf-8").splitlines()
+            if result.returncode == 77 and lines == [f"UNVERIFIED {case} | SO_PASSPIDFD unavailable (ENOPROTOOPT)"]:
+                unavailable.add(case)
+            elif result.returncode != 0:
+                raise RuntimeError(f"Actual PIDFD {mode} fixture failed.")
+            rights_lines.extend(lines)
+        if unavailable and len(unavailable) != len(pidfd_cases):
+            raise RuntimeError("Inconsistent SO_PASSPIDFD availability across PIDFD fixtures.")
+        receipt["rightsUnverifiedCaseIds"] = sorted(unavailable)
+        receipt["pidfdFixtureSupport"] = "unavailable (ENOPROTOOPT)" if unavailable else "supported and exercised"
+        expected_rights = frozenset(f"rights-{number:02d}" for number in range(1, 22)) - unavailable
+        receipt["rightsCaseIds"] = sorted(validate_cases(rights_lines, expected_rights))
         receipt["status"] = "passed"
-        print(f"Native checks passed: {receipt['nativeCasesPassed']} process, 6 mailbox, 7 auth, 6 endpoint, 12 map owner cases; {output}")
+        print(f"Native checks passed: {receipt['nativeCasesPassed']} process, 6 mailbox, 7 auth, 6 endpoint, 12 map owner, "
+              f"{len(receipt['rightsCaseIds'])} ancillary receipt cases. PIDFD fixtures: {receipt['pidfdFixtureSupport']}; {output}")
         return 0
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         receipt["status"] = "failed"

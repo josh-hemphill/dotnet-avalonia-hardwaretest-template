@@ -58,6 +58,7 @@ A separately compiled test-only fstat wrapper reproduces shrink-and-seal after
 the old size sample; the corrected validator refuses before that unsafe sample.
 The wrapper is absent from the normal binary and production source.
 
-Actual SCM_RIGHTS delivery/extra ancillary ownership, cross-process endpoint
-admission, Root preparation, Windows unnamed-section counterpart, original
+RIGHTS.md describes the separate actual SCM_RIGHTS receipt and malformed-offer
+ownership fixtures. Authenticated cross-process endpoint admission, Root
+preparation, Windows unnamed-section counterpart, original
 clock proof, supervisor/parent integration and full H2 remain open.
