@@ -5,7 +5,7 @@ using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Hardware.Safety;
 using Xunit;
 
-namespace HardwareTest.Tests.OpenTap;
+namespace HardwareTest.Tests.Hardware.Safety;
 
 public sealed class BenchSafetyCoordinatorTests
 {
