@@ -48,7 +48,7 @@ def main() -> int:
     native = root / "native/worker-supervisor"
     output = arguments.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
-    receipt = {"scope": "Disconnected Windows process, shared-state, proof and endpoint primitives; full supervisor/hardware unqualified.",
+    receipt = {"scope": "Disconnected Windows process, shared-state, proof, endpoint and local mapping primitives; full supervisor/hardware unqualified.",
                "platform": platform.platform(), "machine": platform.machine(), "commands": []}
 
     def run(command: list[str], log: str, timeout: int = 30) -> subprocess.CompletedProcess:
@@ -76,6 +76,8 @@ def main() -> int:
                   native / "WINDOWS.md", native / "tests/test_check_windows.py",
                   native / "supervisor_mailbox.h", native / "supervisor_mailbox.c",
                   native / "tests/supervisor_mailbox_tests.c", native / "tests/supervisor_mailbox_windows_tests.c",
+                  native / "mailbox_windows.h", native / "mailbox_windows.c",
+                  native / "tests/mailbox_windows_owner_tests.c", native / "MAPPING-WINDOWS.md",
                   native / "MAILBOX.md",
                   native / "supervisor_auth.h", native / "supervisor_auth.c", native / "AUTH.md",
                   native / "tests/supervisor_auth_tests.c", native / "tests/supervisor_auth_windows_tests.c",
@@ -208,8 +210,48 @@ def main() -> int:
                 count != 1 for count in endpoint_found.values()):
             raise RuntimeError("Actual endpoint fixture must report every registered case exactly once.")
         receipt["endpointsCaseIds"] = sorted(endpoint_found)
+        map_output = output / "mailbox-owner-build"
+        map_output.mkdir()
+        map_owner = map_output / "mailbox-owner-tests.exe"
+        if run(["cl", *flags, str(native / "supervisor_mailbox.c"), str(native / "mailbox_windows.c"),
+                str(native / "tests/mailbox_windows_owner_tests.c"), f"/Fo{map_output}{os.sep}", f"/Fe:{map_owner}",
+                "/link", "/DYNAMICBASE", "/NXCOMPAT", "/HIGHENTROPYVA", "/guard:cf"], "map-owner-build.log").returncode:
+            raise RuntimeError("Windows mailbox owner compilation failed.")
+        receipt["mapOwnerBinarySha256"] = hashlib.sha256(map_owner.read_bytes()).hexdigest()
+        if run(["dumpbin", "/headers", str(map_owner)], "map-owner-headers.log").returncode:
+            raise RuntimeError("Windows mailbox owner PE audit failed.")
+        receipt["mapOwnerPe"] = validate_pe(map_owner.read_bytes())
+        if run([str(map_owner)], "map-owner-tests.log").returncode:
+            raise RuntimeError("Actual Windows mailbox owner fixtures failed.")
+        map_lines = (output / "map-owner-tests.log").read_text(encoding="utf-8").splitlines()
+        map_found = Counter(line.removeprefix("PASS ") for line in map_lines if line.startswith("PASS "))
+        if map_found.keys() != {f"win-map-owner-{number:02d}" for number in range(1, 11)} or any(
+                count != 1 for count in map_found.values()):
+            raise RuntimeError("Actual Windows mailbox owner fixture must report every registered case exactly once.")
+        receipt["mapOwnerCaseIds"] = sorted(map_found)
+        map_fault_output = output / "mailbox-owner-fault-build"
+        map_fault_output.mkdir()
+        map_fault = map_fault_output / "mailbox-owner-fault-tests.exe"
+        if run(["cl", *flags, "/DHWT_MAILBOX_WIN_FAULT", str(native / "supervisor_mailbox.c"),
+                str(native / "mailbox_windows.c"), str(native / "tests/mailbox_windows_owner_tests.c"),
+                f"/Fo{map_fault_output}{os.sep}", f"/Fe:{map_fault}", "/link", "/DYNAMICBASE", "/NXCOMPAT",
+                "/HIGHENTROPYVA", "/guard:cf"], "map-owner-fault-build.log").returncode:
+            raise RuntimeError("Windows mailbox owner fault compilation failed.")
+        receipt["mapOwnerFaultBinarySha256"] = hashlib.sha256(map_fault.read_bytes()).hexdigest()
+        if run(["dumpbin", "/headers", str(map_fault)], "map-owner-fault-headers.log").returncode:
+            raise RuntimeError("Windows mailbox owner fault PE audit failed.")
+        receipt["mapOwnerFaultPe"] = validate_pe(map_fault.read_bytes())
+        if run([str(map_fault)], "map-owner-fault-tests.log").returncode:
+            raise RuntimeError("Actual Windows mailbox owner fault fixtures failed.")
+        map_fault_lines = (output / "map-owner-fault-tests.log").read_text(encoding="utf-8").splitlines()
+        map_fault_found = Counter(line.removeprefix("PASS ") for line in map_fault_lines if line.startswith("PASS "))
+        map_expected = map_found.keys() | {f"win-map-owner-fault-{number:02d}" for number in range(1, 7)}
+        if map_fault_found.keys() != map_expected or any(count != 1 for count in map_fault_found.values()):
+            raise RuntimeError("Actual Windows mailbox owner fault build must report every registered case exactly once.")
+        receipt["mapOwnerFaultCaseIds"] = sorted(map_fault_found)
         receipt["status"] = "passed"
-        print(f"Windows native checks passed: {len(found)} ordinary, 5 fault, 6 mailbox, 7 auth, 6 endpoint cases; {output}")
+        print(f"Windows native checks passed: {len(found)} ordinary, 5 fault, 6 mailbox, 7 auth, 6 endpoint, "
+              f"10 map owner and 6 map fault cases; {output}")
         return 0
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         receipt["status"] = "failed"
