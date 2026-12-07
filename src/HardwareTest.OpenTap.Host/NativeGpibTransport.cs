@@ -1,5 +1,4 @@
 using System.Collections.Frozen;
-using System.Globalization;
 using System.Runtime.CompilerServices;
 using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Settings;
@@ -29,15 +28,13 @@ internal sealed class NativeGpibTransport
         Func<string, AccessModes, int, Ivi.Visa.IVisaSession>? open = null)
     {
         _open = open ?? GlobalResourceManager.Open;
+        var settings = endpoints.ToArray();
+        if (NativeGpibEndpoint.ValidationError(settings) is { } error) throw new InvalidDataException(error);
         var routes = new Dictionary<string, Route>(StringComparer.Ordinal);
-        foreach (var setting in endpoints)
+        foreach (var setting in settings)
         {
-            if (setting is null || !TryParse(setting.Address, out var board, out var device)
-                || setting.MaxMessageBytes is < 1 or > 1_000_000
-                || !routes.TryAdd(setting.Address, new(setting, new("HardwareTest.Visa", board), device)))
-            {
-                throw new InvalidDataException("Native GPIB requires unique canonical GPIB<n>::<primary>[::<secondary>]::INSTR bindings and a message bound of 1–1,000,000 bytes.");
-            }
+            _ = NativeGpibEndpoint.TryParseAddress(setting.Address, out var board, out var primary, out var secondary);
+            routes.Add(setting.Address, new(setting, new("HardwareTest.Visa", board), new(primary, secondary)));
         }
         _routes = routes.ToFrozenDictionary(StringComparer.Ordinal);
         _approvedAliases = HostBusOwnership.SealApprovedAliases();
@@ -132,12 +129,5 @@ internal sealed class NativeGpibTransport
             catch (Exception releaseFailure) { throw new ResourceSetupException(setupFailure, releaseFailure); }
             throw;
         }
-    }
-
-    private static bool TryParse(string? address, out uint board, out BusDeviceAddress device)
-    {
-        var valid = NativeGpibAddress.TryParse(address, out board, out var primary, out var secondary);
-        device = valid ? new(primary, secondary) : default;
-        return valid;
     }
 }

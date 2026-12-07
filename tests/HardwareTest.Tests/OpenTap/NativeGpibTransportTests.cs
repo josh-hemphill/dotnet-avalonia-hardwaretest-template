@@ -21,6 +21,41 @@ public sealed class NativeGpibTransportTests
     private const string Commissioning = "QualifiedNativeTraceNormalModeConfirmed";
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(1);
 
+    public NativeGpibTransportTests() => _ = PublishedLibraryMetadataFixture.Assembly;
+
+    [Fact]
+    public void Catalog_exposes_both_hp3585_modes_with_their_bound_capabilities()
+    {
+        const string capture = "SpectrumAnalyzerFetchSpectrum";
+        var descriptor = DeviceDriverCatalog.Find(HpDriver);
+        Assert.Equal("hpib", descriptor.EndpointScheme);
+        var sweep = Assert.IsType<DeviceSweepBindingOptions>(descriptor.SweepBindingOptions);
+        Assert.Equal(1, sweep.MinimumTimeoutMilliseconds);
+        Assert.Equal(600_000, sweep.MaximumTimeoutMilliseconds);
+        Assert.Equal(60_000, sweep.DefaultTimeoutMilliseconds);
+        Assert.Contains("SpectrumAnalyzerCaptureTimeTrace", sweep.UngatedZeroSpanOperations);
+        Assert.All(sweep.UngatedZeroSpanOperations, operation => Assert.DoesNotContain(operation,
+            DeviceDriverCatalog.AvailableOperations(new(HpDriver, Address, Commissioning: Commissioning))));
+        var qualified = DeviceDriverCatalog.AvailableOperations(new(HpDriver, Address, Commissioning: Commissioning,
+            SweepTimeoutMilliseconds: 75_000, UngatedZeroSpanNormalModeConfirmed: true));
+        Assert.All(sweep.UngatedZeroSpanOperations, operation => Assert.Contains(operation, qualified));
+        Assert.Collection(descriptor.CommissioningOptions,
+            scalar =>
+            {
+                Assert.Equal("QualifiedNativeScalarConfirmed", scalar.Value);
+                Assert.DoesNotContain(capture, scalar.Operations);
+            },
+            trace =>
+            {
+                Assert.Equal(Commissioning, trace.Value);
+                Assert.Contains(capture, trace.Operations);
+            });
+        foreach (var mode in descriptor.CommissioningOptions)
+        {
+            Assert.Equal(mode.Operations, DeviceDriverCatalog.AvailableOperations(new(HpDriver, Address, Commissioning: mode.Value)));
+        }
+    }
+
     [Fact]
     public void Commissioned_endpoint_opens_exclusively_and_preserves_line_feed_inside_a_raw_message()
     {

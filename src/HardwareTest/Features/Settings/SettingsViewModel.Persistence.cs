@@ -11,19 +11,32 @@ namespace HardwareTest.Features.Settings;
 
 public partial class SettingsViewModel
 {
-    private async Task SaveAsync()
+    private async Task SaveAsync(bool saveNativeGpibEndpoints = false)
     {
         var started = false;
+        List<NativeGpibEndpoint>? nativeEndpoints = null;
         await UiDispatch.RunAsync(() =>
         {
             if (IsBusy) return;
+            if (saveNativeGpibEndpoints && CanEditNativeGpibEndpoints)
+            {
+                var endpoints = NativeGpibEndpoints.Select(endpoint => endpoint.ToEndpoint()).ToList();
+                if (NativeGpibEndpoint.ValidationError(endpoints) is { } error)
+                {
+                    Status = error;
+                    return;
+                }
+
+                if (!_settingsStore.AppSettings.NativeGpibEndpoints.SequenceEqual(endpoints))
+                    nativeEndpoints = endpoints;
+            }
             IsBusy = true;
             started = true;
         }, UiScheduler).ConfigureAwait(false);
         if (!started) return;
         try
         {
-            await SaveCoreAsync();
+            await SaveCoreAsync(nativeEndpoints);
         }
         finally
         {
@@ -31,7 +44,7 @@ public partial class SettingsViewModel
         }
     }
 
-    private async Task SaveCoreAsync()
+    private async Task SaveCoreAsync(List<NativeGpibEndpoint>? nativeEndpoints)
     {
         var s = _settingsStore.AppSettings;
         string? visaApplyStatus = null;
@@ -183,7 +196,18 @@ public partial class SettingsViewModel
             ApplyCredentialSettings(s);
         }, UiScheduler).ConfigureAwait(false);
 
-        await _settingsStore.SaveAppSettingsAsync().ConfigureAwait(false);
+        var previousEndpoints = s.NativeGpibEndpoints;
+        if (nativeEndpoints is not null) s.NativeGpibEndpoints = nativeEndpoints;
+        var persisted = false;
+        try
+        {
+            await _settingsStore.SaveAppSettingsAsync().ConfigureAwait(false);
+            persisted = _settingsStore.IsSettingsWritable;
+        }
+        finally
+        {
+            if (nativeEndpoints is not null && !persisted) s.NativeGpibEndpoints = previousEndpoints;
+        }
         await UiDispatch.RunAsync(() =>
         {
             ThemeApplier.Apply(s);
@@ -200,6 +224,7 @@ public partial class SettingsViewModel
                 : visaApplyStatus is not null
                     ? $"Saved at {FormatSavedAt()}. {visaApplyStatus}"
                     : $"Saved at {FormatSavedAt()}. Restart may be required for logging sink changes.";
+            if (nativeEndpoints is not null) Status += " Restart Operator to apply native GPIB endpoint changes.";
         }, UiScheduler).ConfigureAwait(false);
     }
 

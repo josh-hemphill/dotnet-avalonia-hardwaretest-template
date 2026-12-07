@@ -51,10 +51,10 @@ public sealed class AuthoringDestructiveInteraction(Window owner)
         => new HardwareBindingReviewWindow(owner, impact).ShowDialog<bool>(owner);
 
     public Task<bool> ConfirmHardwareDefinitionRemovalAsync(AuthoringHardwareDefinitionImpact impact)
-        => ConfirmHardwareAsync("Remove workspace hardware definition",
+        => ConfirmAsync("Remove workspace hardware definition",
             $"Definition: {impact.Name}\nRemove the workspace template; existing program bindings remain independent.\n{string.Join(Environment.NewLine, impact.ProgramConsequences)}\nSave All to persist the workspace catalog.", "Remove hardware definition");
 
-    private Task<bool> ConfirmHardwareAsync(string title, string details, string action)
+    public Task<bool> ConfirmAsync(string title, string details, string action)
     {
         var (dialog, _, cancel, confirm) = Build(title, details, action);
         cancel.Click += (_, _) => dialog.Close(false);

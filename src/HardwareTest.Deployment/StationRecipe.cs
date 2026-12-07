@@ -15,10 +15,16 @@ public sealed record StationRecipe
     public string[] ProgramAssets { get; set; } = [];
     public StationPluginFile[] PluginFiles { get; set; } = [];
     public string? StationSettings { get; set; }
+    public StationNativeGpibEndpoint[]? NativeGpibEndpoints { get; set; }
     public string[] ReportAssets { get; set; } = [];
     public StationSmoke? Smoke { get; set; }
     public StationArtifact[] Artifacts { get; set; } = [];
 }
+
+public sealed record StationNativeGpibEndpoint(string Address, bool AppendLineFeed = false,
+    bool RequireTrailingLineFeed = false, int MaxMessageBytes = 65_536,
+    string DriverId = "", string Channels = "", string Outputs = "", string Commissioning = "",
+    int? SweepTimeoutMilliseconds = null, bool? UngatedZeroSpanNormalModeConfirmed = null);
 
 public sealed record StationWorkspacePackage(string Source, string Sha256, string? Rid = null);
 
@@ -58,6 +64,7 @@ internal sealed record PackedWorkspace(string[] Files);
 [JsonSourceGenerationOptions(WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     UseStringEnumConverter = true, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow)]
 [JsonSerializable(typeof(StationRecipe))]
+[JsonSerializable(typeof(StationNativeGpibEndpoint[]))]
 [JsonSerializable(typeof(StationReceipt))]
 [JsonSerializable(typeof(StationArtifactReceipt))]
 [JsonSerializable(typeof(StationSmokeRequest))]

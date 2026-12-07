@@ -79,6 +79,49 @@
             <TextBlock Text="Show instrument tools, plan inspection and diagnostic controls. This changes presentation only; it does not grant authorization." TextWrapping="Wrap" Opacity="0.75" FontSize="12" Margin="28,0,0,8"/>
             <StackPanel Spacing="10" IsVisible="{Binding IsEngineerDebugMode}">
               <CheckBox Content="Use mock VISA" IsChecked="{Binding UseMockVisa}" IsEnabled="{Binding !UseMockVisaReadOnly}" ToolTip.Tip="Applies immediately when idle (no active run or open VISA session). Refused flips revert this checkbox. When off, demo MOCK:: resources cannot run." MinHeight="40"/>
+              <Expander Header="Native GPIB endpoints" HorizontalContentAlignment="Stretch" AutomationProperties.Name="Native GPIB endpoints">
+                <StackPanel Spacing="10" Margin="0,8,8,0">
+                  <TextBlock Text="Add the station addresses qualified for native GPIB. Use Save all settings, then restart Operator. Physical routes require mock VISA to be off." TextWrapping="Wrap"/>
+                  <StackPanel Spacing="10" IsEnabled="{Binding CanEditNativeGpibEndpoints}">
+                    <ItemsControl ItemsSource="{Binding NativeGpibEndpoints}">
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:NativeGpibEndpointDraft">
+                          <Border Padding="12" Margin="0,0,0,8" Background="{DynamicResource SystemControlBackgroundChromeMediumLowBrush}" CornerRadius="6">
+                            <StackPanel Spacing="6">
+                              <TextBlock Text="VISA resource address"/>
+                              <TextBox Text="{Binding Address}" PlaceholderText="GPIB0::18::INSTR" AutomationProperties.Name="Native GPIB address"/>
+                              <CheckBox Content="Append LF when writing" IsChecked="{Binding AppendLineFeed}"/>
+                              <CheckBox Content="Require trailing LF when reading" IsChecked="{Binding RequireTrailingLineFeed}"/>
+                              <TextBlock Text="Maximum message bytes"/>
+                              <TextBox Text="{Binding MaxMessageBytes}" AutomationProperties.Name="Native GPIB maximum message bytes"/>
+                              <Expander Header="Station driver defaults (optional)" HorizontalContentAlignment="Stretch">
+                                <StackPanel Spacing="6">
+                                  <TextBlock Text="Catalog driver ID"/>
+                                  <TextBox Text="{Binding DriverId}" AutomationProperties.Name="Native GPIB catalog driver ID"/>
+                                  <TextBlock Text="Channels"/>
+                                  <TextBox Text="{Binding Channels}" AutomationProperties.Name="Native GPIB channels"/>
+                                  <TextBlock Text="Outputs"/>
+                                  <TextBox Text="{Binding Outputs}" AutomationProperties.Name="Native GPIB outputs"/>
+                                  <TextBlock Text="Commissioning"/>
+                                  <TextBox Text="{Binding Commissioning}" AutomationProperties.Name="Native GPIB commissioning" TextWrapping="Wrap" AcceptsReturn="True"/>
+                                  <TextBlock Text="HP 3585B sweep timeout (ms)"/>
+                                  <TextBox Text="{Binding SweepTimeoutMilliseconds}" PlaceholderText="Leave blank to use the driver default" AutomationProperties.Name="Native GPIB sweep timeout"/>
+                                  <CheckBox IsThreeState="True" IsChecked="{Binding UngatedZeroSpanNormalModeConfirmed}"
+                                            Content="Confirm ungated zero-span operation in normal mode"
+                                            ToolTip.Tip="A mixed state leaves this setting unspecified. Clear the check to record an explicit denial."
+                                            AutomationProperties.Name="Native GPIB ungated zero-span confirmation"/>
+                                </StackPanel>
+                              </Expander>
+                              <Button Content="Remove endpoint" Command="{Binding RemoveCommand}" HorizontalAlignment="Left" AutomationProperties.Name="Remove native GPIB endpoint"/>
+                            </StackPanel>
+                          </Border>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <Button Content="Add endpoint" Command="{Binding AddNativeGpibEndpointCommand}" HorizontalAlignment="Left" AutomationProperties.Name="Add native GPIB endpoint"/>
+                  </StackPanel>
+                </StackPanel>
+              </Expander>
               <Grid ColumnDefinitions="180,*" ColumnSpacing="12">
                 <TextBlock x:Name="LogLevelLabel" Text="Log level" VerticalAlignment="Center" TextWrapping="Wrap"/>
                 <ComboBox Grid.Column="1" ItemsSource="{Binding LogLevelOptions}" SelectedItem="{Binding LogMinimumLevel}" IsEnabled="{Binding !LogMinimumLevelReadOnly}" MinWidth="160" AutomationProperties.LabeledBy="{Binding #LogLevelLabel}" AutomationProperties.Name="Log level" MinHeight="40"/>

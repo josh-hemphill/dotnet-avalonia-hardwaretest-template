@@ -26,9 +26,25 @@ public static partial class DeviceDriverCatalog
             { Commissioning = nameof(Hp5334Commissioning.NativeInternalGatingConfirmed), EndpointScheme = "hpib" };
         }
 
-        yield return Info(new Hp3585Factory([new(endpoint, Hp3585Commissioning.QualifiedNativeTraceNormalModeConfirmed, UngatedZeroSpanConfirmed: true)], connector).Descriptor)
-            with
-        { Commissioning = nameof(Hp3585Commissioning.QualifiedNativeScalarConfirmed), EndpointScheme = "hpib", ConfigurationExample = "QualifiedNativeTraceNormalModeConfirmed" };
+        var scalar = Hp3585Commissioning.QualifiedNativeScalarConfirmed;
+        var trace = Hp3585Commissioning.QualifiedNativeTraceNormalModeConfirmed;
+        var scalarDescriptor = new Hp3585Factory([new(endpoint, scalar)], connector).Descriptor;
+        var traceDescriptor = new Hp3585Factory([new(endpoint, trace)], connector).Descriptor;
+        var qualifiedDescriptor = new Hp3585Factory([new(endpoint, trace, UngatedZeroSpanConfirmed: true)], connector).Descriptor;
+        yield return Info(qualifiedDescriptor) with
+        {
+            Commissioning = scalar.ToString(),
+            EndpointScheme = "hpib",
+            ConfigurationExample = trace.ToString(),
+            SweepBindingOptions = new(1, 600_000, 60_000, Operations(qualifiedDescriptor.Operations.Except(traceDescriptor.Operations).ToHashSet())),
+            CommissioningOptions =
+            [
+                new(scalar.ToString(), "Scalar and markers", "Confirm native HP-IB scalar commands and marker reads.",
+                    Operations(scalarDescriptor.Operations)),
+                new(trace.ToString(), "Scalar, markers and spectrum traces", "Confirm native HP-IB trace acquisition in normal mode. Ungated zero-span use needs separate confirmation.",
+                    Operations(traceDescriptor.Operations))
+            ]
+        };
         var acquisition = new Hp3497Configuration(true, true, [new(1, 0, 0, Hp3497Module.Option010, Hp3497Compensation.None)]);
         yield return Info(new Hp3497Factory([new(endpoint, acquisition)], connector).Descriptor)
             with

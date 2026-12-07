@@ -14,6 +14,9 @@ public sealed partial class AuthoringWorkspaceViewModel
     } = string.Empty;
     public bool IsNewRegisteredDevice => NewInstrumentTypeId == DeviceDriverCatalog.RegisteredTypeId;
     public bool IsEditingRegisteredDevice => HardwareEditType?.TypeId == DeviceDriverCatalog.RegisteredTypeId;
+    private static readonly DeviceCommissioningOption InheritCommissioning = new(string.Empty,
+        "Inherit station commissioning", "Use the station declaration for the selected address.", []);
+
     public DeviceDriverInfo? NewDeviceDriver
     {
         get;
@@ -22,8 +25,14 @@ public sealed partial class AuthoringWorkspaceViewModel
             if (!SetField(ref field, value)) return;
             if (value is not null) NewInstrumentTypeId = DeviceDriverCatalog.RegisteredTypeId;
             NewDeviceCommissioning = string.Empty;
+            NewDeviceSweepTimeoutMilliseconds = null;
+            NewDeviceUngatedZeroSpanNormalModeConfirmed = null;
+            OnPropertyChanged(nameof(NewDeviceSweepBindingOptions));
             OnPropertyChanged(nameof(NewDeviceGuidance));
             OnPropertyChanged(nameof(NewDeviceConfigurationExample));
+            OnPropertyChanged(nameof(NewDeviceCommissioningOptions));
+            OnPropertyChanged(nameof(HasNewDeviceCommissioningOptions));
+            OnPropertyChanged(nameof(NewDeviceCommissioningChoice));
             OnPropertyChanged(nameof(NewInstrumentAvailabilityText));
             OnPropertyChanged(nameof(CanAddInstrumentSlot));
         }
@@ -36,11 +45,61 @@ public sealed partial class AuthoringWorkspaceViewModel
             if (!SetField(ref field, value)) return;
             OnPropertyChanged(nameof(EditDeviceGuidance));
             OnPropertyChanged(nameof(EditDeviceConfigurationExample));
+            OnPropertyChanged(nameof(EditDeviceCommissioningOptions));
+            OnPropertyChanged(nameof(HasEditDeviceCommissioningOptions));
+            OnPropertyChanged(nameof(EditDeviceCommissioningChoice));
         }
     }
-    public string NewDeviceCommissioning { get; set => SetField(ref field, value ?? string.Empty); } = string.Empty;
-    public string EditDeviceCommissioning { get; set => SetField(ref field, value ?? string.Empty); } = string.Empty;
+    public string NewDeviceCommissioning
+    {
+        get;
+        set
+        {
+            if (!SetField(ref field, value ?? string.Empty)) return;
+            OnPropertyChanged(nameof(NewDeviceCommissioningChoice));
+            OnPropertyChanged(nameof(NewInstrumentAvailabilityText));
+            OnPropertyChanged(nameof(CanAddInstrumentSlot));
+        }
+    } = string.Empty;
+
+    public string EditDeviceCommissioning
+    {
+        get;
+        set
+        {
+            if (SetField(ref field, value ?? string.Empty)) OnPropertyChanged(nameof(EditDeviceCommissioningChoice));
+        }
+    } = string.Empty;
+
+    public IReadOnlyList<DeviceCommissioningOption> NewDeviceCommissioningOptions => CommissioningChoices(NewDeviceDriver);
+    public IReadOnlyList<DeviceCommissioningOption> EditDeviceCommissioningOptions => CommissioningChoices(EditDeviceDriver);
+
+    private static IReadOnlyList<DeviceCommissioningOption> CommissioningChoices(DeviceDriverInfo? driver)
+        => driver?.CommissioningOptions is { Count: > 0 } options ? [InheritCommissioning, .. options] : [];
+    public bool HasNewDeviceCommissioningOptions => NewDeviceCommissioningOptions.Count > 0;
+    public bool HasEditDeviceCommissioningOptions => EditDeviceCommissioningOptions.Count > 0;
+
+    public DeviceCommissioningOption? NewDeviceCommissioningChoice
+    {
+        get => NewDeviceCommissioningOptions.FirstOrDefault(option => option.Value == NewDeviceCommissioning);
+        set
+        {
+            if (value is not null) NewDeviceCommissioning = value.Value;
+        }
+    }
+
+    public DeviceCommissioningOption? EditDeviceCommissioningChoice
+    {
+        get => EditDeviceCommissioningOptions.FirstOrDefault(option => option.Value == EditDeviceCommissioning);
+        set
+        {
+            if (value is not null) EditDeviceCommissioning = value.Value;
+        }
+    }
     public string EditDeviceChannels { get; set => SetField(ref field, value ?? string.Empty); } = string.Empty;
+    public DeviceSweepBindingOptions? NewDeviceSweepBindingOptions => NewDeviceDriver?.SweepBindingOptions;
+    public int? NewDeviceSweepTimeoutMilliseconds { get; set => SetField(ref field, value); }
+    public bool? NewDeviceUngatedZeroSpanNormalModeConfirmed { get; set => SetField(ref field, value); }
     public int? EditDeviceSweepTimeoutMilliseconds { get; set => SetField(ref field, value); }
     public bool? EditDeviceUngatedZeroSpanNormalModeConfirmed { get; set => SetField(ref field, value); }
     public DeviceExecutionPolicy EditDeviceExecutionPolicy { get; set => SetField(ref field, value); } = DeviceExecutionPolicy.LegacySeparateCalls;
@@ -52,7 +111,8 @@ public sealed partial class AuthoringWorkspaceViewModel
     public string EditDeviceConfigurationExample => EditDeviceDriver?.ConfigurationExample ?? string.Empty;
     private static string DeviceGuidance(DeviceDriverInfo? info) => info is null ? "Choose a vendor and model. The core library has no bundled device drivers."
         : $"{info.Summary}. Package: {info.Package} {DeviceDriverCatalog.Version}. {info.Operations.Count} published operations. "
-            + (info.Commissioning.Length == 0 ? "No specialized commissioning assertion. " : $"Before running, confirm: {info.Commissioning}. ")
+            + (info.CommissioningOptions.Count > 0 ? "Select the commissioning confirmed for this device. "
+                : info.Commissioning.Length == 0 ? "No specialized commissioning assertion. " : $"Before running, confirm: {info.Commissioning}. ")
             + "Software preview; physical bench qualification is pending. Selecting a model does not probe the device.";
 
     public string SelectedDeviceArgumentHelp
@@ -67,9 +127,21 @@ public sealed partial class AuthoringWorkspaceViewModel
         }
     }
 
-    private IReadOnlyDictionary<string, string> NewDeviceSettings() => IsNewRegisteredDevice
-        ? new Dictionary<string, string> { ["DriverId"] = NewDeviceDriver?.Id ?? string.Empty, ["Commissioning"] = NewDeviceCommissioning.Trim(), ["ExecutionPolicy"] = nameof(DeviceExecutionPolicy.OwnedWorkflows) }
-        : [];
+    private IReadOnlyDictionary<string, string> NewDeviceSettings()
+    {
+        if (!IsNewRegisteredDevice) return new Dictionary<string, string>();
+        var settings = new Dictionary<string, string>
+        {
+            ["DriverId"] = NewDeviceDriver?.Id ?? string.Empty,
+            ["Commissioning"] = NewDeviceCommissioning.Trim(),
+            ["ExecutionPolicy"] = nameof(DeviceExecutionPolicy.OwnedWorkflows)
+        };
+        if (NewDeviceSweepTimeoutMilliseconds is { } sweep)
+            settings["SweepTimeoutMilliseconds"] = sweep.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (NewDeviceUngatedZeroSpanNormalModeConfirmed is { } ungated)
+            settings["UngatedZeroSpanNormalModeConfirmed"] = ungated.ToString();
+        return settings;
+    }
 
     private void LoadDeviceEditorSettings(IReadOnlyDictionary<string, string> settings)
     {
