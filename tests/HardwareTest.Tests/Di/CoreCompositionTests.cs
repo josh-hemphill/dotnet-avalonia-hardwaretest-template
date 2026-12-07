@@ -1,10 +1,12 @@
 using HardwareTest.Core;
+using HardwareTest.Core.Credentials;
 using HardwareTest.Core.Engine;
 using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Reporting;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Settings;
 using HardwareTest.Core.StationHealth;
+using HardwareTest.Reporting;
 using HardwareTest.Tests.Fixtures;
 using Microsoft.Extensions.DependencyInjection;
 using Serilog;
@@ -15,7 +17,7 @@ namespace HardwareTest.Tests.Di;
 public sealed class CoreCompositionTests
 {
     [Fact]
-    public async Task AddHardwareTestCore_resolves_required_services()
+    public async Task Core_and_reporting_composition_resolves_required_services()
     {
         Log.Logger = new LoggerConfiguration().CreateLogger();
         using var temp = new TempDataDirectory();
@@ -25,6 +27,16 @@ public sealed class CoreCompositionTests
 
         var services = new ServiceCollection();
         _ = services.AddHardwareTestCore(store);
+        await using (var core = services.BuildServiceProvider())
+        {
+            Assert.Null(core.GetService<IReportService>());
+            Assert.Null(core.GetService<IReportAttestationService>());
+            store.AppSettings.UseMockOperatorCredential = false;
+            var physical = core.GetRequiredService<IOperatorCredentialBroker>();
+            Assert.False(physical.CanSignPdf);
+        }
+
+        _ = services.AddHardwareTestReporting();
         await using var sp = services.BuildServiceProvider();
 
         Assert.NotNull(sp.GetRequiredService<IVisaSessionFactory>());
@@ -45,10 +57,11 @@ public sealed class CoreCompositionTests
         Assert.NotNull(sp.GetRequiredService<ISafetyController>());
         _ = Assert.IsType<NoOpSafetyController>(sp.GetRequiredService<ISafetyController>());
         Assert.False(sp.GetRequiredService<ISafetyController>().IsArmed);
-        _ = Assert.IsType<Core.Credentials.PcscOperatorCredentialBroker>(
-            sp.GetRequiredService<Core.Credentials.IOperatorCredentialPresenceBroker>());
-        _ = Assert.IsType<Core.Credentials.SettingsBackedCredentialBroker>(
-            sp.GetRequiredService<Core.Credentials.IOperatorCredentialBroker>());
-        Assert.NotNull(sp.GetRequiredService<Core.Credentials.IReportAttestationService>());
+        _ = Assert.IsType<PcscOperatorCredentialBroker>(
+            sp.GetRequiredService<IOperatorCredentialPresenceBroker>());
+        _ = Assert.IsType<SettingsBackedCredentialBroker>(
+            sp.GetRequiredService<IOperatorCredentialBroker>());
+        Assert.True(sp.GetRequiredService<IOperatorCredentialBroker>().CanSignPdf);
+        Assert.NotNull(sp.GetRequiredService<IReportAttestationService>());
     }
 }

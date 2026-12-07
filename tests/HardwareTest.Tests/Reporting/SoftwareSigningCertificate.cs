@@ -1,6 +1,6 @@
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
-using HardwareTest.Core.Reporting;
+using HardwareTest.Reporting.Pdf;
 
 namespace HardwareTest.Tests.Reporting;
 

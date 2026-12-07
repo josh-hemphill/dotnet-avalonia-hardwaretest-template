@@ -177,10 +177,7 @@
           "Serilog.Sinks.File": "[7.0.0, )",
           "Serilog.Sinks.SyslogMessages": "[4.1.0, )",
           "SerilogTracing": "[2.4.0, )",
-          "System.CommandLine": "[2.0.12, )",
-          "System.Security.Cryptography.Pkcs": "[10.0.14, )",
-          "TypstInterop": "[2.1.0, )",
-          "miPDFlib": "[1.5.2, )"
+          "System.CommandLine": "[2.0.12, )"
         }
       },
       "hardwaretest.opentap.host": {
@@ -361,15 +358,6 @@
         "resolved": "10.0.12",
         "contentHash": "9/qymSh7hVDMGTGwrLz8MRp5zRyXy9adGDOs4HwRdnLil3oZGYuWeZjbmHgCQ9BL1qBroVfgUK3U/nb61617Cw=="
       },
-      "miPDFlib": {
-        "type": "CentralTransitive",
-        "requested": "[1.5.2, )",
-        "resolved": "1.5.2",
-        "contentHash": "0aaG5Ybv7wnGXxt2nN6DcxNcdIQeg6bqwLgPwDwxZNd9VkKEXOsVmMwyxbUrF1y1M9jj5S7ZqfZi2IWWhi2zpw==",
-        "dependencies": {
-          "System.Security.Cryptography.Pkcs": "10.0.14"
-        }
-      },
       "PCSC": {
         "type": "CentralTransitive",
         "requested": "[7.0.1, )",
@@ -487,18 +475,6 @@
         "requested": "[2.0.12, )",
         "resolved": "2.0.12",
         "contentHash": "FpW672e6qqrTd1EfKqsvUtFZaJWlTlszUR1o8tdakXhkzKbnEZVndtpfd4K3fUPCFcIs9UmcswMyYGJP1zp/rg=="
-      },
-      "System.Security.Cryptography.Pkcs": {
-        "type": "CentralTransitive",
-        "requested": "[10.0.14, )",
-        "resolved": "10.0.14",
-        "contentHash": "Wz+IgL2xpg8KJ4i2VWj6uz1PmZNu4Q0Ljlwd73P9Vze5NcOBtctLii3itV0PB2MpOqwqDEGfB6RCdv94A4E5yQ=="
-      },
-      "TypstInterop": {
-        "type": "CentralTransitive",
-        "requested": "[2.1.0, )",
-        "resolved": "2.1.0",
-        "contentHash": "73tCy2dfne1xBwiYiadI7x9Fj6cuLx4zCDopwhmWJGY7bRrEs47DCpcFYPGsaDJ7UXjWDT5BBfze47rqJC+7Rg=="
       }
     },
     "net10.0/linux-x64": {
@@ -536,26 +512,6 @@
         "type": "Transitive",
         "resolved": "8.0.0",
         "contentHash": "fdYxcRjQqTTacKId/2IECojlDSFvp7LP5N78+0z/xH7v/Tuw5ZAxu23Y6PTCRinqyu2ePx+Gn1098NC6jM6d+A=="
-      },
-      "TypstInterop.runtime.linux-x64": {
-        "type": "Transitive",
-        "resolved": "2.1.0",
-        "contentHash": "4CbOJXL5iqIoKON09ihXblk4dAz4khJsmK+3hKEgQ6WNea36IN4r6ioRdDAvJp+hoM3+oNHb43lDcl2Lya4JvQ=="
-      },
-      "System.Security.Cryptography.Pkcs": {
-        "type": "CentralTransitive",
-        "requested": "[10.0.14, )",
-        "resolved": "10.0.14",
-        "contentHash": "Wz+IgL2xpg8KJ4i2VWj6uz1PmZNu4Q0Ljlwd73P9Vze5NcOBtctLii3itV0PB2MpOqwqDEGfB6RCdv94A4E5yQ=="
-      },
-      "TypstInterop": {
-        "type": "CentralTransitive",
-        "requested": "[2.1.0, )",
-        "resolved": "2.1.0",
-        "contentHash": "73tCy2dfne1xBwiYiadI7x9Fj6cuLx4zCDopwhmWJGY7bRrEs47DCpcFYPGsaDJ7UXjWDT5BBfze47rqJC+7Rg==",
-        "dependencies": {
-          "TypstInterop.runtime.linux-x64": "2.1.0"
-        }
       }
     },
     "net10.0/osx-arm64": {
@@ -593,26 +549,6 @@
         "type": "Transitive",
         "resolved": "8.0.0",
         "contentHash": "fdYxcRjQqTTacKId/2IECojlDSFvp7LP5N78+0z/xH7v/Tuw5ZAxu23Y6PTCRinqyu2ePx+Gn1098NC6jM6d+A=="
-      },
-      "TypstInterop.runtime.osx-arm64": {
-        "type": "Transitive",
-        "resolved": "2.1.0",
-        "contentHash": "1ypmIDCeGZP8d/YbAkI4Y/zqTU+7NNkrIrd963Sm35oHsDtAjgqJbha+QQKUmSSJyI4TdyFGtyDjKHBNssI1Nw=="
-      },
-      "System.Security.Cryptography.Pkcs": {
-        "type": "CentralTransitive",
-        "requested": "[10.0.14, )",
-        "resolved": "10.0.14",
-        "contentHash": "Wz+IgL2xpg8KJ4i2VWj6uz1PmZNu4Q0Ljlwd73P9Vze5NcOBtctLii3itV0PB2MpOqwqDEGfB6RCdv94A4E5yQ=="
-      },
-      "TypstInterop": {
-        "type": "CentralTransitive",
-        "requested": "[2.1.0, )",
-        "resolved": "2.1.0",
-        "contentHash": "73tCy2dfne1xBwiYiadI7x9Fj6cuLx4zCDopwhmWJGY7bRrEs47DCpcFYPGsaDJ7UXjWDT5BBfze47rqJC+7Rg==",
-        "dependencies": {
-          "TypstInterop.runtime.osx-arm64": "2.1.0"
-        }
       }
     },
     "net10.0/win-x64": {
@@ -650,26 +586,6 @@
         "type": "Transitive",
         "resolved": "8.0.0",
         "contentHash": "fdYxcRjQqTTacKId/2IECojlDSFvp7LP5N78+0z/xH7v/Tuw5ZAxu23Y6PTCRinqyu2ePx+Gn1098NC6jM6d+A=="
-      },
-      "TypstInterop.runtime.win-x64": {
-        "type": "Transitive",
-        "resolved": "2.1.0",
-        "contentHash": "t2naSK+R5B3o7GNzOFBG5+1lV1HDI0IWKPaMLbWD2/7giElA/Px2AcTssYY2Jn89JlMXVshqw+HUd4OO/Yy6kA=="
-      },
-      "System.Security.Cryptography.Pkcs": {
-        "type": "CentralTransitive",
-        "requested": "[10.0.14, )",
-        "resolved": "10.0.14",
-        "contentHash": "Wz+IgL2xpg8KJ4i2VWj6uz1PmZNu4Q0Ljlwd73P9Vze5NcOBtctLii3itV0PB2MpOqwqDEGfB6RCdv94A4E5yQ=="
-      },
-      "TypstInterop": {
-        "type": "CentralTransitive",
-        "requested": "[2.1.0, )",
-        "resolved": "2.1.0",
-        "contentHash": "73tCy2dfne1xBwiYiadI7x9Fj6cuLx4zCDopwhmWJGY7bRrEs47DCpcFYPGsaDJ7UXjWDT5BBfze47rqJC+7Rg==",
-        "dependencies": {
-          "TypstInterop.runtime.win-x64": "2.1.0"
-        }
       }
     }
   }

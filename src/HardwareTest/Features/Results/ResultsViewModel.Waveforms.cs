@@ -1,8 +1,8 @@
 using System.Globalization;
-using HardwareTest.Core.Reporting;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Text;
 using HardwareTest.Features.Presentation;
+using HardwareTest.Reporting.Pdf;
 using HardwareTest.Widgets.MeasurementPlot;
 
 namespace HardwareTest.Features.Results;

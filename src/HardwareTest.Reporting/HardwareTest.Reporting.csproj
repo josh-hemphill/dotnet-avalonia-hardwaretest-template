@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Connects HardwareTest run evidence and Operator credentials to PDF reporting.</Description>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../HardwareTest.Core/HardwareTest.Core.csproj" />
+    <ProjectReference Include="../HardwareTest.Reporting.Pdf/HardwareTest.Reporting.Pdf.csproj" />
+  </ItemGroup>
+</Project>

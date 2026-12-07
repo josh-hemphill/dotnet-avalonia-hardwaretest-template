@@ -566,11 +566,11 @@ public sealed class TypstReportServiceTests
         _ = Assert.Single(run.Attestations);
         Assert.Empty(run.Reports);
         if (failure == "future")
-            _ = Assert.Throws<SchemaReadOnlyException>(() => ReportAttestationService.RequireReportWritable(run, dir));
+            _ = Assert.Throws<SchemaReadOnlyException>(() => ReportEvidenceWriteGuard.RequireReportWritable(run, dir));
         else if (failure == "unsupported")
-            _ = Assert.Throws<UnsupportedDocumentSchemaException>(() => ReportAttestationService.RequireReportWritable(run, dir));
+            _ = Assert.Throws<UnsupportedDocumentSchemaException>(() => ReportEvidenceWriteGuard.RequireReportWritable(run, dir));
         else
-            _ = Assert.ThrowsAny<JsonException>(() => ReportAttestationService.RequireReportWritable(run, dir));
+            _ = Assert.ThrowsAny<JsonException>(() => ReportEvidenceWriteGuard.RequireReportWritable(run, dir));
         _ = Assert.Single(run.Attestations);
         Assert.Equal("frozen stamp", await File.ReadAllTextAsync(sidecar));
     }
