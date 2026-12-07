@@ -161,6 +161,8 @@ public sealed class InstrumentsViewModelTests
         public int Opens;
         public Task<IVisaSession> OpenAsync(string resourceName, CancellationToken cancellationToken = default)
         {
+            _ = resourceName;
+            _ = cancellationToken;
             Opens++; throw new InvalidOperationException("Diagnostic unexpectedly allocated a transport.");
         }
     }
@@ -171,16 +173,22 @@ public sealed class InstrumentsViewModelTests
     public async Task Pending_saved_slot_stays_pending_after_address_edits_and_never_opens_identity(bool deployment)
     {
         var store = new FakeSettingsStore();
-        if (deployment) store.Provenance = [new SettingProvenance
+        if (deployment)
         {
-            Key = nameof(AppSettings.PlanSlotOverrides), EffectiveValue = "[]", Source = SettingSource.Environment,
-        }];
+            store.Provenance = [new SettingProvenance
+            {
+                Key = nameof(AppSettings.PlanSlotOverrides), EffectiveValue = "[]", Source = SettingSource.Environment,
+            }];
+        }
         var factory = new RefusingVisaFactory();
         var vm = CreateVm(store, visaSessions: factory);
         vm.SlotOverrides.Clear();
         var slot = new SlotOverrideItemViewModel("portable", "Portable counter", new OpenTapInstrumentSlot
         {
-            Name = "Counter", TypeName = "HP 5334A", RoleHint = "counter", ResourceName = "MOCK::RAW",
+            Name = "Counter",
+            TypeName = "HP 5334A",
+            RoleHint = "counter",
+            ResourceName = "MOCK::RAW",
             ConfigurationWarning = "Station inventory or commissioning remains unresolved.",
         }, null, useMockVisa: true);
         vm.SlotOverrides.Add(slot);
@@ -211,17 +219,23 @@ public sealed class InstrumentsViewModelTests
     {
         var store = new FakeSettingsStore();
         store.AppSettings.UseMockVisa = false;
-        if (deployment) store.Provenance = [new SettingProvenance
+        if (deployment)
         {
-            Key = nameof(AppSettings.PlanSlotOverrides), EffectiveValue = "[]", Source = SettingSource.Environment,
-        }];
+            store.Provenance = [new SettingProvenance
+            {
+                Key = nameof(AppSettings.PlanSlotOverrides), EffectiveValue = "[]", Source = SettingSource.Environment,
+            }];
+        }
         var vm = CreateVm(store);
         vm.SlotOverrides.Clear();
         foreach (var declaration in new[]
         {
             new OpenTapInstrumentSlot { Name = "Pending", TypeName = "Counter", RoleHint = "counter", ResourceName = "GPIB0::7::INSTR", ConfigurationWarning = "Commissioning unresolved." },
             new OpenTapInstrumentSlot { Name = "NeedsBinding", TypeName = "DMM", RoleHint = "dmm", ResourceName = mockConflict ? "MOCK::DMM" : "" },
-        }) vm.SlotOverrides.Add(new("portable", "Portable plan", declaration, null, useMockVisa: false));
+        })
+        {
+            vm.SlotOverrides.Add(new("portable", "Portable plan", declaration, null, useMockVisa: false));
+        }
         vm.FocusProgram("portable", "Pending");
         Assert.Equal(deployment, vm.BindingsReadOnly);
         Assert.Equal("Station commissioning pending", vm.SelectedSlot!.StatusText);
@@ -248,7 +262,10 @@ public sealed class InstrumentsViewModelTests
             new OpenTapInstrumentSlot { Name = "Ready", TypeName = "DMM", RoleHint = "dmm", ResourceName = "MOCK::SHARED", SupportsIdentityQuery = true },
             new OpenTapInstrumentSlot
             {
-                Name = "Constrained", TypeName = "Counter", RoleHint = "counter", ResourceName = "MOCK::SHARED",
+                Name = "Constrained",
+                TypeName = "Counter",
+                RoleHint = "counter",
+                ResourceName = "MOCK::SHARED",
                 ConfigurationWarning = concern == "warning" ? "Unresolved." : "",
                 ConfigurationIssue = concern == "issue" ? "Invalid." : "", SupportsIdentityQuery = concern != "unsupported",
             },
@@ -265,7 +282,10 @@ public sealed class InstrumentsViewModelTests
         // A slot selected elsewhere must not hide matching declarations either.
         vm.SelectedSlot = new("other", "Other plan", new OpenTapInstrumentSlot
         {
-            Name = "Other", TypeName = "DMM", RoleHint = "dmm", ResourceName = "MOCK::OTHER",
+            Name = "Other",
+            TypeName = "DMM",
+            RoleHint = "dmm",
+            ResourceName = "MOCK::OTHER",
         }, null, useMockVisa: true);
         await vm.QuerySelectedIdnCommand.ExecuteAsync();
         Assert.Equal(0, factory.Opens);

@@ -26,7 +26,10 @@ public sealed class StationReadinessEvaluatorTests
     {
         var slot = StationReadinessEvaluator.EvaluateSlot(new StationSlotSnapshot
         {
-            SlotName = "Counter", EffectiveResource = address, ConfigurationIssue = issue, ConfigurationWarning = "Unresolved.",
+            SlotName = "Counter",
+            EffectiveResource = address,
+            ConfigurationIssue = issue,
+            ConfigurationWarning = "Unresolved.",
         }, mock);
         Assert.Equal(expected, slot.Kind);
         Assert.True(slot.BlocksRun);
