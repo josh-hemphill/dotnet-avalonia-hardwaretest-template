@@ -54,9 +54,9 @@ struct hwt_mailbox_snapshot {
 };
 struct hwt_phase_commit { enum hwt_startup_phase phase; bool won; };
 
-/* Construction exists for native fixtures and the shared ABI oracle only.
- * Root production preparation must independently create/protect/map the exact
- * capability objects before acceptance. No initializer may touch a live page. */
+/* Initialize only newly created unpublished capability objects. The caller
+ * owns extent, backing allocation and access proof before calling. No
+ * initializer may touch a live page. */
 bool hwt_mailbox_initialize(struct hwt_deadline_page *deadline, struct hwt_phase_page *phase,
     const unsigned char startup_id[16], uint64_t clock_frequency, int64_t startup_deadline);
 bool hwt_mailbox_validate(struct hwt_mailbox_view view, const unsigned char expected_id[16],

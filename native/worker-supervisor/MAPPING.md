@@ -58,7 +58,35 @@ A separately compiled test-only fstat wrapper reproduces shrink-and-seal after
 the old size sample; the corrected validator refuses before that unsafe sample.
 The wrapper is absent from the normal binary and production source.
 
-RIGHTS.md describes the separate actual SCM_RIGHTS receipt and malformed-offer
-ownership fixtures. Authenticated cross-process endpoint admission, Root
-preparation, Windows unnamed-section counterpart, original
-clock proof, supervisor/parent integration and full H2 remain open.
+RIGHTS.md describes the separate SCM_RIGHTS receipt and malformed-offer
+fixtures. Authenticated cross-process endpoint admission, original-clock
+proof, and coordinator integration remain open. The Windows receiver storage
+and mapping contracts are documented in MAPPING-WINDOWS.md.
+
+## Parent storage on Linux
+
+The private parent owner prepares two 4096-byte anonymous memfds with
+`MFD_ALLOW_SEALING` and close-on-exec. It allocates the full backing range,
+seals each extent before reading its identity or mapping it, and initializes
+both writable local views before offering any descriptor. It opens its own
+deadline object through `/proc/self/fd` to obtain a genuine read-only file
+description and verifies its identity, extent, access mode and close-on-exec
+flag. Deployments using this code require the local procfs descriptor path and
+4096-byte pages. Preparation failures grant no offer and retain actual
+descriptor and mapping ownership until close.
+
+The coordinator must establish the original authenticated endpoint-pair ACK
+and commit the single offer before borrowing its two descriptor slots. After
+the original supervisor acknowledges both received mappings, the coordinator
+may request the one-use final seal. The parent attempts both objects and
+records separate errors. The supervisor checks both final seal sets again,
+and the coordinator must receive that final ACK before sending Start. Closing
+the owner requires the actual send and all object users to have joined. A
+failed release leaves the relevant obligation unresolved.
+
+The Linux runner covers a real descriptor transfer to the existing receiver,
+then verifies both seal sets, denied writes and new writable maps, and
+continued use of the original authorized views. The fixture uses a local
+connected socket pair with the steps explicitly ordered. Authentication,
+original control ACKs and worker launch require integration with the actual
+coordinator.

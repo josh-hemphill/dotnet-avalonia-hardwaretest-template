@@ -100,7 +100,7 @@ def main() -> int:
     native = root / "native/worker-supervisor"
     commands: list[dict] = []
     receipt: dict = {
-        "scope": "Disconnected Linux process, shared-state, proof, endpoint, mapping and ancillary receipt primitives; full supervisor and physical hardware are unqualified.",
+        "scope": "Disconnected Linux process, shared-state, proof, endpoint, parent/receiver mapping and ancillary receipt primitives; full supervisor and physical hardware are unqualified.",
         "platform": platform.platform(),
         "machine": platform.machine(),
         "minimumKernel": {
@@ -136,6 +136,8 @@ def main() -> int:
                   native / "tests/mailbox_linux_tests.c",
                   native / "rights_linux.h", native / "rights_linux.c", native / "RIGHTS.md",
                   native / "tests/rights_linux_tests.c",
+                  native / "root_mailbox_linux.h", native / "root_mailbox_linux.c",
+                  native / "tests/root_mailbox_linux_tests.c",
                   Path(__file__).resolve(), root / ".github/workflows/ci-suite.yml"]
         receipt["sources"] = [{"path": str(path.relative_to(root)),
                                "sha256": hashlib.sha256(path.read_bytes()).hexdigest()} for path in inputs]
@@ -333,9 +335,35 @@ def main() -> int:
         receipt["pidfdFixtureSupport"] = "unavailable (ENOPROTOOPT)" if unavailable else "supported and exercised"
         expected_rights = frozenset(f"rights-{number:02d}" for number in range(1, 22)) - unavailable
         receipt["rightsCaseIds"] = sorted(validate_cases(rights_lines, expected_rights))
+        root_map_sources = [str(native / name) for name in ("root_mailbox_linux.c",
+                            "supervisor_mailbox.c", "mailbox_linux.c", "rights_linux.c",
+                            "tests/root_mailbox_linux_tests.c")]
+        root_map_results = {}
+        for variant, extra, count in (
+            ("normal", [], 3),
+            ("fault", ["-DHWT_ROOT_MAILBOX_FAULT", "-Wl,--wrap=munmap", "-Wl,--wrap=close"], 4),
+        ):
+            label = f"root-map-{variant}"
+            executable = output / f"{label}-tests"
+            if run(["cc", *flags, *extra, *root_map_sources, "-o", str(executable)], f"{label}-build.log").returncode != 0:
+                raise RuntimeError(f"Parent mailbox {variant} compilation failed.")
+            elf_log = f"{label}-elf.log"
+            if run(["readelf", "-d", str(executable)], elf_log).returncode != 0:
+                raise RuntimeError(f"Parent mailbox {variant} ELF audit failed.")
+            if "BIND_NOW" not in (output / elf_log).read_text(encoding="utf-8"):
+                raise RuntimeError(f"Parent mailbox {variant} ELF must use eager binding.")
+            test_log = f"{label}-tests.log"
+            if run([str(executable)], test_log).returncode != 0:
+                raise RuntimeError(f"Actual parent mailbox {variant} fixture failed.")
+            lines = (output / test_log).read_text(encoding="utf-8").splitlines()
+            cases = frozenset(f"root-map-{number:02d}" for number in range(1, count + 1))
+            root_map_results[variant] = {"caseIds": sorted(validate_cases(lines, cases)),
+                                         "binarySha256": hashlib.sha256(executable.read_bytes()).hexdigest()}
+        receipt["rootMap"] = root_map_results
         receipt["status"] = "passed"
         print(f"Native checks passed: {receipt['nativeCasesPassed']} process, 6 mailbox, 7 auth, 6 endpoint, 12 map owner, "
-              f"{len(receipt['rightsCaseIds'])} ancillary receipt cases. PIDFD fixtures: {receipt['pidfdFixtureSupport']}; {output}")
+              f"{len(receipt['rightsCaseIds'])} ancillary receipt and {len(root_map_results['fault']['caseIds'])} parent map cases. "
+              f"PIDFD fixtures: {receipt['pidfdFixtureSupport']}; {output}")
         return 0
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         receipt["status"] = "failed"
