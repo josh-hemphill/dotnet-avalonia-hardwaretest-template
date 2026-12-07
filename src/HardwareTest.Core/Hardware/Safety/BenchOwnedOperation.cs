@@ -2,7 +2,7 @@ using System.Runtime.CompilerServices;
 
 namespace HardwareTest.Core.Hardware.Safety;
 
-public enum BenchOwnedWorkKind { Participant, Control, Adapter, TargetRelease, MapSupervisor, MapRelease }
+public enum BenchOwnedWorkKind { Participant, Control, Adapter, TargetRelease, MapSupervisor, MapRelease, Lifetime, ProcessExit }
 public enum BenchOwnedHandoffState { Prepared, WorkerOwned, Rejected, NotStarted }
 internal interface IBenchOwnedThreadLauncher
 {
@@ -10,6 +10,7 @@ internal interface IBenchOwnedThreadLauncher
     // Private scheduling phases; failures remain distinguishable from a
     // provider invocation. Production scheduling needs no extra action here.
     void BeforeObserverRegistration(BenchOwnedWorkKind kind) { }
+    void AfterObserverRegistration(BenchOwnedWorkKind kind) { }
     void BeforeObserverEntry(BenchOwnedWorkKind kind) { }
     void BeforeObserverExit(BenchOwnedWorkKind kind) { }
     void AfterUnusedWorkClosed(BenchOwnedWorkKind kind) { }
@@ -98,6 +99,8 @@ internal sealed class BenchOwnedOperation
         try { _launcher.Prepare(kind); }
         catch (Exception error) { _preparationFailure = error; }
     }
+    internal bool IsCurrentOwnedFlow => BenchCallOrigin.IsOwnedFlow(_origin);
+    internal bool IsCurrentSynchronousOwner => BenchCallOrigin.IsSynchronousOwned(_origin);
     internal Task<BenchOwnedOperationSnapshot> JoinOwnedCompletion(object key) { Validate(key); return _completion.Task; }
     internal void Start(object key)
     {

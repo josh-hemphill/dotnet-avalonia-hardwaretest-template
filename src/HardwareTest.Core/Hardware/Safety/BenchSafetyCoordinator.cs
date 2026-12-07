@@ -132,9 +132,9 @@ internal sealed partial class BenchSafetyCoordinator : IBenchOperationCoordinato
             if (_closing) { statusMessage = "The bench admission owner is retired."; return false; }
             if (_stopping is not null) { statusMessage = "A bench safety stop is still draining."; return false; }
             if (_current is { } held) { statusMessage = BenchOperationCoordinator.BusyMessage(operation, held.Operation); return false; }
-            if (_participants.Values.Any(state => state.Activities != 0 || state.ResourceRetired))
+            if (_participants.Values.Any(state => state.Activities != 0 || OrdinaryOwnershipClosed(state)))
             { statusMessage = "Prior bench work or resource release is still draining."; return false; }
-            var admitted = new Lease(this, operation, BenchForwardGrant.ForParent(_writer));
+            var admitted = new Lease(this, operation, BenchForwardGrant.ForParent(_writer, _tokenKey));
             _current = admitted; lease = admitted; statusMessage = string.Empty; return true;
         }
     }
@@ -144,6 +144,7 @@ internal sealed partial class BenchSafetyCoordinator : IBenchOperationCoordinato
     internal Participant RegisterParticipant(Lease admission, IBenchStopTarget target)
     {
         ArgumentNullException.ThrowIfNull(target);
+        if (target is IBenchLifetimeTarget) throw new InvalidOperationException("Process targets require their preowned startup registration.");
         if (DeniesOrdinaryAuthority) throw new InvalidOperationException("Callback and teardown contexts cannot register owners.");
         lock (_sync)
         {
@@ -165,7 +166,7 @@ internal sealed partial class BenchSafetyCoordinator : IBenchOperationCoordinato
         ObjectDisposedException.ThrowIf(_closing, this);
         if (_stopping is not null || !ReferenceEquals(_current, admission) || !admission.Grant.TryCommit())
             throw new InvalidOperationException("This action requires the exact active bench admission.");
-        if (_participants.Values.Any(state => state.ResourceRetired))
+        if (_participants.Values.Any(OrdinaryOwnershipClosed))
             throw new InvalidOperationException("Resource wrapper release must settle before new lifetime or activity admission.");
     }
     private IDisposable AcquireActivity(Participant participant, Lease admission)
@@ -176,6 +177,12 @@ internal sealed partial class BenchSafetyCoordinator : IBenchOperationCoordinato
             RequireAdmission(admission);
             if (!_participants.TryGetValue(participant, out var state) || state.ResourceRetired || state.ReleaseClaimed)
                 throw new InvalidOperationException("The exact lifetime owner is retired.");
+            if (state.Lifetime is not null && (!state.LifetimeInitializationSettled || state.LifetimeInitializationFailure is not null
+                || state.LifetimeStart != BenchLifetimeStartState.StartCommitted || state.LifetimeOrdinaryClosed))
+            {
+                throw new InvalidOperationException("Ordinary activity requires the exact initialized, open lifetime.");
+            }
+
             if (state.Activities >= MaximumActivities) throw new InvalidOperationException("Bench activity capacity exceeded.");
             var activity = new Activity(this, state); state.Activities++; state.Observation.PublishActivities(_tokenKey, state.Activities); return activity;
         }
@@ -197,12 +204,14 @@ internal sealed partial class BenchSafetyCoordinator : IBenchOperationCoordinato
     private BenchSafetyRequest RequestEmergency(bool exit)
     {
         if (DeniesOrdinaryAuthority) throw new InvalidOperationException("Callback and teardown contexts cannot mint a central stop action.");
-        Attempt attempt; bool start, dispatch; SafetyStopDisposition disposition;
+        var cutTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
+        Attempt attempt; bool start, dispatch; SafetyStopDisposition disposition; ParticipantState[] unused;
         lock (_sync)
         {
             ObjectDisposedException.ThrowIf(_fullyDisposed, this);
             if (exit) _closing = true;
             (attempt, start) = AcceptRetirement();
+            unused = CloseLifetimeReservations(cutTimestamp);
             dispatch = attempt.Emergency == BenchEmergencyState.Dormant;
             if (dispatch)
             {
@@ -217,7 +226,11 @@ internal sealed partial class BenchSafetyCoordinator : IBenchOperationCoordinato
         // branch's bookkeeping fails. Physical dispatch is not behind logical
         // roster receipt construction or synchronous cancellation.
         try { if (dispatch) ScheduleAdapter(attempt); }
-        finally { if (start) ScheduleAttempt(attempt); }
+        finally
+        {
+            foreach (var state in unused) CloseUnusedLifetime(state);
+            if (start) ScheduleAttempt(attempt);
+        }
         ScheduleReadyReleases();
         return CreateRequest(attempt, disposition);
     }
@@ -331,6 +344,7 @@ internal sealed partial class BenchSafetyCoordinator : IBenchOperationCoordinato
         lock (_sync)
         {
             if (!_participants.TryGetValue(participant, out var state)) return;
+            if (state.Lifetime is not null) throw new InvalidOperationException("A process lifetime must report through its exact owned lifetime context.");
             if (!BenchCallOrigin.CanReportRetirement(state.LifetimeOwner))
                 throw new InvalidOperationException("Only the exact live lifetime owner or its matching stop control can report retirement.");
             state.ResourceRetired = true; state.Observation.PublishResourceRetired(_tokenKey);
@@ -359,7 +373,7 @@ internal sealed partial class BenchSafetyCoordinator : IBenchOperationCoordinato
         ParticipantState[] ready;
         lock (_sync)
         {
-            ready = [.. _participants.Values.Where(state => state.ResourceRetired && state.Activities == 0 && !state.ReleaseClaimed
+            ready = [.. _participants.Values.Where(state => state.ResourceRetired && state.Activities == 0 && !state.ReleaseClaimed && LifetimeReleaseReady(state)
                 && (!state.Claimed || (state.StopWorkJoined && state.StopRecoveryJoined && (!state.Observation.StopInvocation.Entered || state.Observation.StopInvocation.Returned)
                     && state.Stop is { Dispatch: not BenchStopDispatch.InvocationUnconfirmed } && state.Controls is not null)))];
             foreach (var state in ready) state.ReleaseClaimed = true;
@@ -402,12 +416,15 @@ internal sealed partial class BenchSafetyCoordinator : IBenchOperationCoordinato
     private void Exit(Lease lease)
     {
         if (DeniesOrdinaryAuthority) throw new InvalidOperationException("Callbacks cannot release an ordinary bench admission.");
+        var cutTimestamp = System.Diagnostics.Stopwatch.GetTimestamp(); ParticipantState[] unused;
         lock (_sync)
         {
             if (!ReferenceEquals(_current, lease)) return;
+            unused = CloseLifetimeReservations(cutTimestamp, lease);
             lease.ReleaseGrant(_tokenKey); _current = null;
             if (_stopping is { } attempt) CompleteDrain(attempt);
         }
+        foreach (var state in unused) CloseUnusedLifetime(state);
         ScheduleReadyReleases();
     }
     internal BenchSafetyRequest RequestShutdown()
@@ -417,7 +434,8 @@ internal sealed partial class BenchSafetyCoordinator : IBenchOperationCoordinato
     }
     private BenchSafetyRequest BeginShutdown(bool requestOnly = false)
     {
-        Attempt attempt; bool start;
+        var cutTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
+        Attempt attempt; bool start; ParticipantState[] unused;
         lock (_sync)
         {
             if (requestOnly) ObjectDisposedException.ThrowIf(_fullyDisposed, this);
@@ -426,8 +444,10 @@ internal sealed partial class BenchSafetyCoordinator : IBenchOperationCoordinato
             if (_stopping is null && DeniesOrdinaryAuthority) throw new InvalidOperationException("Callbacks cannot mint a shutdown action.");
             _closing = true;
             (attempt, start) = AcceptRetirement();
+            unused = CloseLifetimeReservations(cutTimestamp);
             CompleteDrain(attempt);
         }
+        foreach (var state in unused) CloseUnusedLifetime(state);
         if (start) ScheduleAttempt(attempt);
         ScheduleReadyReleases();
         return CreateRequest(attempt, attempt.Quarantined ? SafetyStopDisposition.RefusedQuarantined : SafetyStopDisposition.Shutdown);
@@ -456,6 +476,15 @@ internal sealed partial class BenchSafetyCoordinator : IBenchOperationCoordinato
     {
         internal readonly Guid Id;
         internal readonly IBenchStopTarget Target;
+        internal Lifetime? Lifetime;
+        internal BenchLifetimeStartState LifetimeStart;
+        internal bool LifetimeAccepted, LifetimeInitializationSettled, LifetimeStartupActivity,
+            LifetimeRetirementReported, LifetimeWorkJoined, LifetimeObserverJoined, LifetimeOrdinaryClosed, LifetimeReportingClosed,
+            LifetimeInitializationSuccessRequested, LifetimeInvocationRegistered;
+        internal Task? LifetimeActualTask, LifetimeObserver;
+        internal IReadOnlyList<BenchControlOwnershipOutcome>? LifetimeControls;
+        internal Exception? LifetimeInvocationFailure, LifetimeBookkeepingFailure, LifetimeObserverFailure, LifetimeRestorationFailure,
+            LifetimeInitializationFailure, LifetimeObserverExitFailure, LifetimeRevocationFailure;
         internal readonly object LifetimeOwner = new();
         internal readonly BenchStopContext Context;
         internal readonly BenchParticipantObservation Observation;
@@ -572,7 +601,12 @@ internal sealed partial class BenchSafetyCoordinator : IBenchOperationCoordinato
         internal void RetireGrant(object key)
         {
             if (!ReferenceEquals(key, owner._tokenKey)) throw new InvalidOperationException("This grant has no owner retirement authority.");
-            grant.Retire();
+            grant.RetireOwned(key);
+        }
+        internal bool StartupSourceStillOpen(object key)
+        {
+            if (!ReferenceEquals(key, owner._tokenKey)) throw new InvalidOperationException("This startup has no parent source authority.");
+            return grant.ValidateOwnedSource(key);
         }
         internal void ReleaseGrant(object key)
         {

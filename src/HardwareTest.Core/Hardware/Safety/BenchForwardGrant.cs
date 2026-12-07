@@ -8,19 +8,20 @@ internal sealed class BenchForwardGrant : IDisposable, IBenchForwardCheck
     private readonly BenchEpochPage.Pin _page;
     private readonly long _expectedEpoch;
     private readonly ParentLifetimeWitness? _parent;
+    private readonly object? _ownerKey;
     private int _retired;
     private int _released;
     internal Guid OperationId { get; } = Guid.NewGuid();
-    private BenchForwardGrant(BenchEpochPage.Pin page, long expectedEpoch, ParentLifetimeWitness? parent)
+    private BenchForwardGrant(BenchEpochPage.Pin page, long expectedEpoch, ParentLifetimeWitness? parent, object? ownerKey = null)
     {
         if (expectedEpoch <= 0 || (expectedEpoch & 1) != 0) throw new ArgumentOutOfRangeException(nameof(expectedEpoch));
-        _page = page; _expectedEpoch = expectedEpoch; _parent = parent;
+        _page = page; _expectedEpoch = expectedEpoch; _parent = parent; _ownerKey = ownerKey;
     }
-    internal static BenchForwardGrant ForParent(BenchEpochWriter writer)
+    internal static BenchForwardGrant ForParent(BenchEpochWriter writer, object? ownerKey = null)
     {
         if (BenchSafetyCoordinator.DeniesOrdinaryAuthority) throw new InvalidOperationException("Unprivileged callbacks cannot mint a forward grant.");
         var pin = writer.RetainLifetime();
-        try { return new(pin, writer.OpenEpoch, null); }
+        try { return new(pin, writer.OpenEpoch, null, ownerKey); }
         catch { pin.Dispose(); throw; }
     }
     internal static BenchForwardGrant ForChild(BenchEpochPage page, long expectedEpoch, ParentLifetimeWitness parent)
@@ -46,6 +47,20 @@ internal sealed class BenchForwardGrant : IDisposable, IBenchForwardCheck
     internal bool TryCommit()
     {
         if (BenchSafetyCoordinator.DeniesOrdinaryAuthority) return false;
+        return SourceStillOpen();
+    }
+    // Root-only bookkeeping, keyed before the grant is issued. Neither method
+    // grants forwarding permission to a denial-origin caller. In particular,
+    // SourceStillOpen is used only to settle the preaccepted startup result.
+    internal bool ValidateOwnedSource(object key) { RequireOwner(key); return SourceStillOpen(); }
+    internal void RetireOwned(object key) { RequireOwner(key); _ = Interlocked.Exchange(ref _retired, 1); }
+    private void RequireOwner(object key)
+    {
+        if (_ownerKey is null || !ReferenceEquals(_ownerKey, key))
+            throw new InvalidOperationException("Forward-grant bookkeeping has no matching parent owner.");
+    }
+    private bool SourceStillOpen()
+    {
         if (Volatile.Read(ref _retired) != 0) return false;
         if (!_page.TryRead(out var epoch)) return false;
         if (epoch != _expectedEpoch) return false;

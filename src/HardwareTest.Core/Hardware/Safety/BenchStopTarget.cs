@@ -91,17 +91,20 @@ internal sealed class BenchStopContext
     private readonly object _lifetimeOwner;
     private readonly BenchParticipantObservation? _observation;
     private readonly IBenchOwnedThreadLauncher _launcher;
+    private readonly BenchOwnedOperation? _lifetimeEntry;
     private readonly Action<BenchControlOwnershipOutcome>? _ownershipPublished;
     private readonly List<BenchControlSlot> _slots = [];
     // Stable lifetime roster is independent of allocating aggregate projection.
     private BenchControlSlot[] _ownedSlots = [];
+    private readonly Exception?[] _lifetimeUnusedCloseFailures = new Exception?[MaximumControls];
     private bool _frozen;
     private bool _prepared, _validationRecorded;
     private Exception? _validationFailure;
     private readonly Exception _missingReceipt = new InvalidOperationException("Target returned a missing, foreign or reused initiation receipt.");
     private BenchStopInitiationOutcome? _frozenOutcome;
-    internal BenchStopContext(object ownerKey, object? lifetimeOwner = null, BenchParticipantObservation? observation = null, IBenchOwnedThreadLauncher? launcher = null, Action<BenchControlOwnershipOutcome>? ownershipPublished = null)
+    internal BenchStopContext(object ownerKey, object? lifetimeOwner = null, BenchParticipantObservation? observation = null, IBenchOwnedThreadLauncher? launcher = null, Action<BenchControlOwnershipOutcome>? ownershipPublished = null, BenchOwnedOperation? lifetimeEntry = null)
     {
+        _lifetimeEntry = lifetimeEntry;
         _ownershipPublished = ownershipPublished;
         _ownerKey = ownerKey; _lifetimeOwner = lifetimeOwner ?? ownerKey; _observation = observation;
         _launcher = launcher ?? BenchOwnedThreadLauncher.Instance; Initiated = new(_receiptKey);
@@ -111,6 +114,40 @@ internal sealed class BenchStopContext
     internal IReadOnlyList<BenchControlSlot> ReserveAll(ReadOnlySpan<BenchControlKind> kinds)
     {
         EnsureEntry();
+        return ReserveCore(kinds);
+    }
+    internal IReadOnlyList<BenchControlSlot> PrepareLifetimeControls(object ownerKey)
+    {
+        if (_lifetimeEntry is null || !ReferenceEquals(ownerKey, _ownerKey))
+            throw new InvalidOperationException("Only the exact lifetime preparer may own this fixed control roster.");
+        return ReserveCore([BenchControlKind.Cancellation, BenchControlKind.AbortRequest, BenchControlKind.Watchdog]);
+    }
+    internal Task<BenchControlOwnershipOutcome[]> JoinPreparedLifetimeControls(object ownerKey)
+    {
+        if (_lifetimeEntry is null || !ReferenceEquals(ownerKey, _ownerKey) || !_prepared)
+            throw new InvalidOperationException("Only the exact prepared lifetime may retain its fixed control join.");
+        return JoinControls(_ownedSlots);
+    }
+    internal Exception? CloseLifetimeUnusedControls(object ownerKey)
+    {
+        if (_lifetimeEntry is null || !ReferenceEquals(ownerKey, _ownerKey))
+            throw new InvalidOperationException("Unused lifetime controls have no matching owner.");
+        lock (_sync)
+        {
+            _frozen = true;
+            for (var index = 0; index < _ownedSlots.Length; index++)
+            {
+                try { _ownedSlots[index].SettleNoStartIfReserved(_receiptKey); }
+                catch (Exception error) { _lifetimeUnusedCloseFailures[index] ??= error; }
+            }
+            // Every slot is independently closed before projecting failures.
+            // Retain the bounded originals even if aggregate allocation fails.
+            var failures = _lifetimeUnusedCloseFailures.OfType<Exception>().ToArray();
+            return failures.Length switch { 0 => null, 1 => failures[0], _ => new AggregateException("Unused lifetime control closure failed.", failures) };
+        }
+    }
+    private IReadOnlyList<BenchControlSlot> ReserveCore(ReadOnlySpan<BenchControlKind> kinds)
+    {
         if (kinds.Length > MaximumControls) throw new InvalidOperationException("Stop control capacity exceeded before any start.");
         var owned = kinds.ToArray();
         if (owned.Any(kind => !Enum.IsDefined(kind))) throw new ArgumentOutOfRangeException(nameof(kinds));
@@ -141,7 +178,8 @@ internal sealed class BenchStopContext
     }
     private void EnsureEntry()
     {
-        var allowed = _observation is null ? !BenchCallOrigin.DeniesNewAuthority : BenchCallOrigin.IsSynchronousTarget(_lifetimeOwner);
+        var allowed = _lifetimeEntry is not null ? _lifetimeEntry.IsCurrentSynchronousOwner
+            : _observation is null ? !BenchCallOrigin.DeniesNewAuthority : BenchCallOrigin.IsSynchronousTarget(_lifetimeOwner);
         if (!allowed) throw new InvalidOperationException("Only the exact live synchronous target entry can prepare or start these controls.");
     }
     private static async Task RunControl(BenchControlSlot slot, Func<Task> starter, object key, BenchOwnedOperation operation)

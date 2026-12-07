@@ -3,7 +3,7 @@ namespace HardwareTest.Core.Hardware.Safety;
 internal sealed class BenchParticipantObservationUnavailableException(Guid participantId, string phase, Exception inner)
     : InvalidOperationException($"Participant {phase} observation is unavailable; inspect retained actual work and invocation facts.", inner)
 { internal Guid ParticipantId { get; } = participantId; internal string Phase { get; } = phase; }
-public enum BenchParticipantReleaseKind { Returned, BlockedByControl, BlockedByParticipant, DispatchNotEntered, Unconfirmed }
+public enum BenchParticipantReleaseKind { Returned, BlockedByControl, BlockedByParticipant, DispatchNotEntered, Unconfirmed, BlockedByLifetime }
 internal sealed record BenchParticipantRelease(Guid ParticipantId, Exception? Failure,
     BenchParticipantReleaseKind Kind = BenchParticipantReleaseKind.Returned, IReadOnlyList<BenchControlOwnershipOutcome>? BlockingControls = null,
     Exception? ActualFailure = null, Exception? DispatchFailure = null, Exception? ObservationFailure = null);

@@ -9,6 +9,36 @@ using HardwareTest.OpenTap.Host.Worker;
 using Ivi.Visa;
 using CoreSession = HardwareTest.Core.Hardware.IVisaSession;
 
+// Exact-process lifetime oracle. This path never creates an instrument provider
+// or starts the Worker RPC server. A descendant deliberately retains stderr so
+// parent kernel exit can be tested independently of redirected-stream EOF.
+if (args is ["--kernel-writer-fixture", var releaseFile])
+{
+    await File.WriteAllTextAsync(releaseFile + ".ready", Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
+    var deadline = System.Diagnostics.Stopwatch.StartNew();
+    while (!File.Exists(releaseFile))
+    {
+        if (deadline.Elapsed > TimeSpan.FromSeconds(60)) throw new TimeoutException("Kernel writer fixture was not released.");
+        await Task.Delay(10);
+    }
+    return;
+}
+if (args is ["--kernel-exit-fixture", var writerRelease])
+{
+    var info = new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false };
+    info.ArgumentList.Add("--kernel-writer-fixture"); info.ArgumentList.Add(writerRelease);
+    using var child = System.Diagnostics.Process.Start(info) ?? throw new InvalidOperationException("No kernel writer child.");
+    var deadline = System.Diagnostics.Stopwatch.StartNew();
+    while (!File.Exists(writerRelease + ".ready"))
+    {
+        if (deadline.Elapsed > TimeSpan.FromSeconds(30)) throw new TimeoutException("Kernel writer did not start.");
+        await Task.Delay(10);
+    }
+    await Console.Error.WriteLineAsync("kernel-fixture-ready");
+    _ = await Console.In.ReadLineAsync();
+    return;
+}
+
 // Test-only executable. Both providers are replaced; every unmatched request fails.
 // Standard output is exclusively the actual production Worker's JSON-RPC stream.
 Console.SetOut(new StreamWriter(Console.OpenStandardError(), new UTF8Encoding(false)) { AutoFlush = true });
