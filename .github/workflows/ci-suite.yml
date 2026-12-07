@@ -172,3 +172,32 @@ jobs:
           path: artifacts/publish/${{ inputs.rid }}
           if-no-files-found: error
           retention-days: 14
+
+  native-windows:
+    if: inputs.suite == 'windows'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Qualify the native Windows exact-child primitive
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $installation = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or -not $installation) { throw 'An x64 MSVC installation is required.' }
+          & (Join-Path $installation 'Common7/Tools/Launch-VsDevShell.ps1') -SkipAutomaticLocation -Arch amd64 -HostArch amd64
+          if (-not (Get-Command cl.exe -ErrorAction SilentlyContinue)) { throw 'MSVC developer environment was not initialized.' }
+          python native/worker-supervisor/check_windows.py --output artifacts/native-windows-tests
+          if ($LASTEXITCODE -ne 0) { throw 'Native Windows qualification failed.' }
+      - name: Upload native Windows evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: native-windows-evidence
+          path: artifacts/native-windows-tests
+          if-no-files-found: warn
+          retention-days: 14
