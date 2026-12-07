@@ -290,7 +290,9 @@ public sealed class AlphaOperatorPersonaTests
                 Name = "Commissioned Agilent DMM",
                 DriverId = "keysight.34401a",
                 VisaAddress = "MOCK::AGILENT",
-                Commissioning = commissioned ? "GpibScpiConfirmed" : ""
+                // Omission is a portable declaration; this scenario repairs an
+                // explicit invalid commissioning assertion instead.
+                Commissioning = commissioned ? "GpibScpiConfirmed" : "Unknown"
             };
             var plan = new global::OpenTap.TestPlan();
             plan.ChildTestSteps.Add(new OpenTap.Plugins.Basic.OperatorPromptStep { Name = "Confirm serviced fixture", Message = "Simulated service workflow: confirm fixture before measurement." });
@@ -318,7 +320,9 @@ public sealed class AlphaOperatorPersonaTests
             Assert.NotEqual("alpha-service", main.RunTest.Session.ProgramId);
             instruments.SelectedSlot = Assert.Single(instruments.VisibleSlots);
             await E2EHarness.PumpUiAsync();
-            Assert.Contains(instruments.VisibleSlots, slot => !string.IsNullOrWhiteSpace(slot.ConfigurationIssue));
+            var invalid = Assert.Single(instruments.VisibleSlots);
+            Assert.Contains("requires explicit commissioning: GpibScpiConfirmed", invalid.ConfigurationIssue, StringComparison.OrdinalIgnoreCase);
+            Assert.True(invalid.Readiness.BlocksRun);
             Capture(window, "operator-instruments-configuration-error-900");
             // A service technician obtains the repaired plan from Authoring; operator cannot silently assert commissioning.
             Save(true);
