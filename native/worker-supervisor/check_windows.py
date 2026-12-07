@@ -77,6 +77,9 @@ def main() -> int:
                   native / "supervisor_mailbox.h", native / "supervisor_mailbox.c",
                   native / "tests/supervisor_mailbox_tests.c", native / "tests/supervisor_mailbox_windows_tests.c",
                   native / "MAILBOX.md",
+                  native / "supervisor_auth.h", native / "supervisor_auth.c", native / "AUTH.md",
+                  native / "tests/supervisor_auth_tests.c", native / "tests/supervisor_auth_windows_tests.c",
+                  native / "tests/auth_vectors.py",
                   root / ".github/workflows/ci-suite.yml"]
         receipt["toolPaths"] = {tool: shutil.which(tool) for tool in ("cl", "dumpbin", "git")}
         receipt["sources"] = [{"path": str(path.relative_to(root)).replace("\\", "/"),
@@ -157,10 +160,36 @@ def main() -> int:
                 count != 1 for count in mailbox_found.values()):
             raise RuntimeError("Actual mailbox fixture must report every registered case exactly once.")
         receipt["mailboxCaseIds"] = sorted(mailbox_found)
+        auth_output = output / "auth-build"
+        auth_output.mkdir()
+        auth = auth_output / "supervisor-auth-tests.exe"
+        if run(["cl", *flags, str(native / "supervisor_auth.c"), str(native / "tests/supervisor_auth_tests.c"),
+                str(native / "tests/supervisor_auth_windows_tests.c"), f"/Fo{auth_output}{os.sep}", f"/Fe:{auth}",
+                "/link", "/DYNAMICBASE", "/NXCOMPAT", "/HIGHENTROPYVA", "/guard:cf"], "auth-build.log").returncode:
+            raise RuntimeError("Auth codec fixture compilation failed.")
+        receipt["authBinarySha256"] = hashlib.sha256(auth.read_bytes()).hexdigest()
+        if run(["dumpbin", "/headers", str(auth)], "auth-headers.log").returncode:
+            raise RuntimeError("Auth PE audit failed.")
+        receipt["authPe"] = validate_pe(auth.read_bytes())
+        if run([str(auth)], "auth-tests.log").returncode:
+            raise RuntimeError("Actual Windows crypto codec fixtures failed.")
+        auth_lines = (output / "auth-tests.log").read_text(encoding="utf-8").splitlines()
+        auth_found = Counter(line.removeprefix("PASS ") for line in auth_lines if line.startswith("PASS "))
+        if auth_found.keys() != {f"auth-{number:02d}" for number in range(1, 8)} or any(
+                count != 1 for count in auth_found.values()):
+            raise RuntimeError("Actual auth fixture must report every registered case exactly once.")
+        receipt["authCaseIds"] = sorted(auth_found)
+        if run([sys.executable, "-B", str(native / "tests/auth_vectors.py")], "auth-vectors.json").returncode:
+            raise RuntimeError("Independent authentication vector oracle failed.")
+        expected = json.loads((output / "auth-vectors.json").read_text(encoding="utf-8"))
+        vectors = [line.split()[1:] for line in auth_lines if line.startswith("VECTOR ")]
+        if any(len(pair) != 2 for pair in vectors) or len(vectors) != 3 or dict(vectors) != expected:
+            raise RuntimeError("Actual native vectors do not match the independent stdlib codec.")
+        receipt["authVectors"] = expected
         receipt["status"] = "passed"
-        print(f"Windows exact-child checks passed: {len(found)} ordinary, 5 fault and 6 mailbox cases; {output}")
+        print(f"Windows native checks passed: {len(found)} ordinary, 5 fault, 6 mailbox, 7 auth codec cases; {output}")
         return 0
-    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         receipt["status"] = "failed"
         receipt["failure"] = str(error)
         print(f"Native Windows check failed: {error}", file=sys.stderr)

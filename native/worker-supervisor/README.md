@@ -1,11 +1,12 @@
 # Native Worker supervisor work in progress
 
 This directory contains disconnected Linux and Windows exact-child backends,
-native process fixtures, and a shared startup/deadline memory ABI. The complete
+native process fixtures, a shared startup/deadline memory ABI, and fixed mutual
+proof codecs backed by platform crypto. The complete
 supervisor, authenticated capability transfer and IO, pumps, managed parent
 enrollment and application cutover are not implemented. This code must not
 enable physical instrument access. See WINDOWS.md and MAILBOX.md for their
-separate evidence and integration limits.
+separate evidence and integration limits; AUTH.md covers the proof codec.
 
 The selected Linux implementation requires x64 and Linux 5.9 or later, including
 actual availability of `clone3`, pidfds, `waitid(P_PIDFD)` and `close_range` under

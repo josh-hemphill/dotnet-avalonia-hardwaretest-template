@@ -113,7 +113,7 @@ def main() -> int:
         return run_owned(command, root, output / log, timeout, record)
 
     try:
-        for tool in ("cc", "readelf", "objdump", "nm"):
+        for tool in ("cc", "readelf", "objdump", "nm", "openssl", "env"):
             if shutil.which(tool) is None:
                 raise RuntimeError(f"Required native tool is unavailable: {tool}")
         inputs = [native / "worker_child.h", native / "worker_child_linux.c",
@@ -122,6 +122,10 @@ def main() -> int:
                   native / "supervisor_mailbox.h", native / "supervisor_mailbox.c",
                   native / "tests/supervisor_mailbox_tests.c", native / "tests/supervisor_mailbox_linux_tests.c",
                   native / "MAILBOX.md",
+                  native / "supervisor_auth.h", native / "supervisor_auth.c", native / "AUTH.md",
+                  native / "tests/supervisor_auth_tests.c", native / "tests/supervisor_auth_linux_tests.c",
+                  native / "tests/auth_vectors.py",
+                  native / "tests/test_auth_runner.py",
                   Path(__file__).resolve(), root / ".github/workflows/ci-suite.yml"]
         receipt["sources"] = [{"path": str(path.relative_to(root)),
                                "sha256": hashlib.sha256(path.read_bytes()).hexdigest()} for path in inputs]
@@ -198,10 +202,40 @@ def main() -> int:
             raise RuntimeError("Mailbox fixtures failed.")
         receipt["mailboxCaseIds"] = sorted(validate_cases((output / "mailbox-tests.log").read_text(encoding="utf-8").splitlines(),
                                                          frozenset(f"mailbox-{number:02d}" for number in range(1, 7))))
+        if run(["openssl", "version", "-a"], "crypto-version.log").returncode != 0:
+            raise RuntimeError("Crypto provenance failed.")
+        auth = output / "supervisor-auth-tests"
+        if run(["cc", *flags, str(native / "supervisor_auth.c"), str(native / "tests/supervisor_auth_tests.c"),
+                str(native / "tests/supervisor_auth_linux_tests.c"), "-lcrypto", "-o", str(auth)], "auth-build.log").returncode != 0:
+            raise RuntimeError("Auth codec compilation failed.")
+        receipt["authBinarySha256"] = hashlib.sha256(auth.read_bytes()).hexdigest()
+        if run(["readelf", "-d", str(auth)], "auth-elf.log").returncode != 0:
+            raise RuntimeError("Auth ELF audit failed.")
+        if "BIND_NOW" not in (output / "auth-elf.log").read_text(encoding="utf-8"):
+            raise RuntimeError("Actual auth ELF must use eager binding.")
+        configuration = output / "null-provider.cnf"
+        configuration.write_text("openssl_conf = initialization\n[initialization]\nproviders = provider_list\n"
+                                 "[provider_list]\nnull = null_provider\n[null_provider]\nactivate = 1\n", encoding="utf-8")
+        receipt["configurationFixtureSha256"] = hashlib.sha256(configuration.read_bytes()).hexdigest()
+        override = ["env", f"OPENSSL_CONF={configuration}"]
+        negative = run([*override, "openssl", "dgst", "-sha256", str(auth)], "config-negative.log")
+        if negative.returncode != 1 or "unsupported" not in (output / "config-negative.log").read_text(encoding="utf-8"):
+            raise RuntimeError("Null-only configuration did not produce its intended unsupported-SHA negative control.")
+        if run([*override, str(auth)], "auth-tests.log").returncode != 0:
+            raise RuntimeError("Actual auth codec checks failed.")
+        auth_lines = (output / "auth-tests.log").read_text(encoding="utf-8").splitlines()
+        receipt["authCaseIds"] = sorted(validate_cases(auth_lines, frozenset(f"auth-{number:02d}" for number in range(1, 8))))
+        if run([sys.executable, "-B", str(native / "tests/auth_vectors.py")], "auth-vectors.json").returncode != 0:
+            raise RuntimeError("Independent authentication vector oracle failed.")
+        expected = json.loads((output / "auth-vectors.json").read_text(encoding="utf-8"))
+        vectors = [line.split()[1:] for line in auth_lines if line.startswith("VECTOR ")]
+        if any(len(pair) != 2 for pair in vectors) or len(vectors) != 3 or dict(vectors) != expected:
+            raise RuntimeError("Actual native vectors do not match the independent stdlib codec.")
+        receipt["authVectors"] = expected
         receipt["status"] = "passed"
-        print(f"Native exact-child checks passed: {receipt['nativeCasesPassed']} real-process and 6 mailbox cases; {output}")
+        print(f"Native checks passed: {receipt['nativeCasesPassed']} process, 6 mailbox, 7 auth codec cases; {output}")
         return 0
-    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         receipt["status"] = "failed"
         receipt["failure"] = str(error)
         print(f"Native checks failed: {error}", file=sys.stderr)
