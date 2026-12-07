@@ -79,7 +79,11 @@ public sealed class OperatorBenchReferenceWorkflowTests
             }, TimeSpan.FromMinutes(2));
             await execution;
             var runs = app.Services.GetRequiredService<IRunStore>();
-            var source = Assert.IsType<TestRunRecord>(await runs.LoadAsync(run.LastRunId!));
+            var runDiagnostic = $"Run returned without saved evidence. Status: {run.Status}; program: {run.ProgramAvailabilityMessage}; references: {run.ReferenceReadinessSummary}; runId: {run.LastRunId ?? "<none>"}.";
+            Assert.False(string.IsNullOrWhiteSpace(run.LastRunId), runDiagnostic);
+            var savedRun = await runs.LoadAsync(run.LastRunId!);
+            Assert.True(savedRun is not null, runDiagnostic);
+            var source = Assert.IsType<TestRunRecord>(savedRun);
             Assert.Equal(RunExecutionScopes.ReferenceAcquisition, source.ExecutionScope);
             Assert.Equal(RunResult.Passed, source.Result);
             var sourcePath = Path.Combine(runs.GetRunDirectory(source.RunId), "run.json");

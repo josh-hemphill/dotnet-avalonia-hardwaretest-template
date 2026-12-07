@@ -17,6 +17,10 @@ public static class TestAppBuilder
 
     public static AppBuilder BuildAvaloniaApp()
     {
+        // Device-plan fixtures use published result-policy types during JIT.
+        // Load verified bundled metadata before any test body is compiled;
+        // this fixture opens no instrument and binds no execution transport.
+        _ = HardwareTest.Tests.OpenTap.PublishedLibraryMetadataFixture.Assembly;
         App.SettingsStoreFactory = CreateIsolatedSettingsStore;
         var builder = AppBuilder.Configure<App>()
             .UseSkia()
