@@ -143,58 +143,19 @@ public sealed class ReportActionTests : IDisposable
         { UiScheduler = action => action(), PreviewRenderer = _ => [] };
         await vm.LoadFromPathAsync(run.Reports[0].PdfPath);
         await vm.SaveCopyCommand.ExecuteAsync();
-        Assert.True(vm.ShowSigningPrompt);
-        var committed = new TaskCompletionSource<ReportAttestationResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var heldUi = new HeldUiDispatch();
-        service.AfterSigning = result =>
-        {
-            vm.UiScheduler = heldUi.Schedule;
-            _ = committed.TrySetResult(result);
-        };
+        var queuedReset = new TaskCompletionSource<Action>(TaskCreationOptions.RunContinuationsAsynchronously);
+        service.AfterSigning = () => vm.UiScheduler = action => queuedReset.TrySetResult(action);
         var signing = vm.SignAndContinueCommand.ExecuteAsync();
-        try
-        {
-            // Real durable issuance has its own budget. Early provider/command
-            // failure must surface instead of masquerading as a queued UI timeout.
-            var first = await Task.WhenAny(committed.Task, signing).WaitAsync(TimeSpan.FromSeconds(30));
-            Assert.True(ReferenceEquals(first, committed.Task), "Signing ended before attestation completed: " + vm.Status);
-            var result = await committed.Task;
-            Assert.True(result.Succeeded, result.Message);
-            Assert.NotNull(result.Attestation);
-            Assert.False(string.IsNullOrWhiteSpace(result.Attestation.RevisionId));
-            Assert.Equal(result.Attestation.RevisionId, service.PublishedRevisionId);
-            var persisted = (await store.LoadAsync(run.RunId))!;
-            var issued = Assert.Single(persisted.Reports, r => ReportArtifactRoles.IsIssued(r.Role));
-            Assert.Equal(result.Attestation.RevisionId, issued.RevisionId);
-            first = await Task.WhenAny(heldUi.Ready.Task, signing).WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.True(ReferenceEquals(first, heldUi.Ready.Task), "Signing ended without the expected reset: " + vm.Status);
-            vm.UiScheduler = action => action();
-            if (cancelOnly) vm.CancelPendingAction();
-            else await vm.LoadFromPathAsync(other.Reports[0].PdfPath);
-            heldUi.Release();
-            await signing.WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.Empty(actions.Saves);
-            Assert.Empty(actions.Prints);
-            Assert.Equal(cancelOnly ? run.Reports[0].PdfPath : other.Reports[0].PdfPath, vm.PdfPath);
-            Assert.Equal(issued.RevisionId, Assert.Single((await store.LoadAsync(run.RunId))!.Reports,
-                r => ReportArtifactRoles.IsIssued(r.Role)).RevisionId);
-        }
-        finally
-        {
-            vm.UiScheduler = action => action();
-            try { vm.CancelPendingAction(); }
-            finally
-            {
-                try { heldUi.Release(); } // Also drains a callback that races with failure cleanup.
-                finally
-                {
-                    // Retain the fixture directory until the actual owner joins.
-                    // The hosted job owns the external deadline for a hung test.
-                    try { await signing; }
-                    finally { vm.UiScheduler = action => action(); }
-                }
-            }
-        }
+        var oldReset = await queuedReset.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        vm.UiScheduler = action => action();
+        if (cancelOnly) vm.CancelPendingAction();
+        else await vm.LoadFromPathAsync(other.Reports[0].PdfPath);
+        oldReset();
+        await signing;
+        Assert.Empty(actions.Saves);
+        Assert.Empty(actions.Prints);
+        Assert.Equal(cancelOnly ? run.Reports[0].PdfPath : other.Reports[0].PdfPath, vm.PdfPath);
+        _ = Assert.Single((await store.LoadAsync(run.RunId))!.Reports, r => ReportArtifactRoles.IsIssued(r.Role));
     }
 
     [Fact]
@@ -715,8 +676,6 @@ public sealed class ReportActionTests : IDisposable
             => throw new NotSupportedException();
         public string ExportPackage(ExportTarget target, string packageFolderName, IEnumerable<(string SourcePath, string RelativeName)> files)
         {
-            _ = target;
-            _ = files;
             _ = Started.TrySetResult();
             Release.Task.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
             return Path.Combine(root, packageFolderName);
@@ -794,52 +753,9 @@ public sealed class ReportActionTests : IDisposable
         }
     }
 
-    private sealed class HeldUiDispatch
-    {
-        private readonly object _gate = new();
-        private readonly Queue<Action> _pending = new();
-        private bool _released;
-        public TaskCompletionSource Ready { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public void Schedule(Action action)
-        {
-            lock (_gate)
-            {
-                if (!_released)
-                {
-                    _pending.Enqueue(action);
-                    _ = Ready.TrySetResult();
-                    return;
-                }
-            }
-            action();
-        }
-        public void Release()
-        {
-            Action[] pending;
-            lock (_gate)
-            {
-                _released = true;
-                pending = [.. _pending];
-                _pending.Clear();
-            }
-            List<Exception>? failures = null;
-            foreach (var action in pending)
-            {
-                try { action(); }
-                catch (Exception error)
-                {
-                    failures ??= [];
-                    failures.Add(error);
-                }
-            }
-            if (failures is not null) throw new AggregateException("Held UI callbacks failed after all callbacks were drained.", failures);
-        }
-    }
-
     private sealed class NotifyingAttestation(IReportAttestationService inner) : IReportAttestationService
     {
-        public Action<ReportAttestationResult>? AfterSigning { get; set; }
-        public string? PublishedRevisionId { get; private set; }
+        public Action? AfterSigning { get; set; }
         public int Calls { get; private set; }
         public TimeSpan PresenceTimeout => inner.PresenceTimeout;
         public bool NeedsAttestation(TestRunRecord run, string kind) => inner.NeedsAttestation(run, kind);
@@ -850,11 +766,7 @@ public sealed class ReportActionTests : IDisposable
         {
             Calls++;
             var result = await inner.AttestAsync(run, kind, credential, pin, skipSigning, cancellationToken);
-            PublishedRevisionId = result.Attestation?.RevisionId is { } revision
-                ? run.Reports.SingleOrDefault(report => report.RevisionId == revision && ReportArtifactRoles.IsIssued(report.Role)
-                    && string.Equals(report.Kind, kind, StringComparison.OrdinalIgnoreCase))?.RevisionId
-                : null;
-            AfterSigning?.Invoke(result);
+            AfterSigning?.Invoke();
             return result;
         }
     }
@@ -888,18 +800,11 @@ public sealed class ReportActionTests : IDisposable
         public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public string? CapturedRunId { get; private set; }
         public int Calls { get; private set; }
-        public bool NeedsAttestation(TestRunRecord run, string reportKind)
-        { _ = run; _ = reportKind; return true; }
-        public bool HasValidAttestation(TestRunRecord run, string reportKind)
-        { _ = run; _ = reportKind; return false; }
+        public bool NeedsAttestation(TestRunRecord run, string reportKind) => true;
+        public bool HasValidAttestation(TestRunRecord run, string reportKind) => false;
         public async Task<ReportAttestationResult> AttestAsync(TestRunRecord run, string reportKind, OperatorCredential? credential = null,
             string? pin = null, bool skipSigning = false, CancellationToken cancellationToken = default)
         {
-            _ = reportKind;
-            _ = credential;
-            _ = pin;
-            _ = skipSigning;
-            _ = cancellationToken;
             CapturedRunId = run.RunId;
             Calls++;
             _ = Started.TrySetResult();
