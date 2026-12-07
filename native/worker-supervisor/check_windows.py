@@ -15,6 +15,29 @@ import subprocess
 import sys
 
 
+def validate_pe(data: bytes) -> dict:
+    """Read fixed PE header fields; no localized dumpbin text is authority."""
+    if len(data) < 64 or data[:2] != b"MZ":
+        raise RuntimeError("Missing bounded DOS/PE header.")
+    pe_offset = struct.unpack_from("<I", data, 60)[0]
+    if pe_offset < 64 or pe_offset + 24 > len(data) or data[pe_offset:pe_offset + 4] != b"PE\0\0":
+        raise RuntimeError("Invalid bounded PE signature.")
+    machine, sections, _, _, _, optional_bytes, characteristics = struct.unpack_from("<HHIIIHH", data, pe_offset + 4)
+    optional = pe_offset + 24
+    if (machine != 0x8664 or not characteristics & 0x0002 or not sections
+            or optional_bytes < 112 or optional + optional_bytes + sections * 40 > len(data)):
+        raise RuntimeError("Expected a bounded executable Windows x64 image.")
+    if struct.unpack_from("<H", data, optional)[0] != 0x20B:
+        raise RuntimeError("Expected the PE32+ optional header.")
+    dll_flags = struct.unpack_from("<H", data, optional + 70)[0]
+    # IMAGE_DLLCHARACTERISTICS_HIGH_ENTROPY_VA, DYNAMIC_BASE, NX_COMPAT, GUARD_CF.
+    required = 0x0020 | 0x0040 | 0x0100 | 0x4000
+    if dll_flags & required != required:
+        raise RuntimeError("Actual PE lacks required ASLR/DEP/CFG flags.")
+    return {"machine": machine, "optionalMagic": 0x20B, "dllCharacteristics": dll_flags,
+            "requiredDllCharacteristics": required}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path)
@@ -50,12 +73,16 @@ def main() -> int:
                 raise RuntimeError(f"Required tool unavailable: {tool}; enter the x64 MSVC developer environment.")
         inputs = [native / "worker_child_windows.h", native / "worker_child_windows.c",
                   native / "tests/worker_child_windows_tests.c", Path(__file__).resolve(),
-                  native / "WINDOWS.md", root / ".github/workflows/ci-suite.yml"]
+                  native / "WINDOWS.md", native / "tests/test_check_windows.py",
+                  root / ".github/workflows/ci-suite.yml"]
         receipt["toolPaths"] = {tool: shutil.which(tool) for tool in ("cl", "dumpbin", "git")}
         receipt["sources"] = [{"path": str(path.relative_to(root)).replace("\\", "/"),
                                "sha256": hashlib.sha256(path.read_bytes()).hexdigest()} for path in inputs]
         if run(["git", "-C", str(root), "rev-parse", "HEAD"], "base-commit.log").returncode:
             raise RuntimeError("Source provenance failed.")
+        if run([sys.executable, "-B", "-m", "unittest", "discover", "-s", str(native / "tests"),
+                "-p", "test_check_windows.py"], "oracles.log").returncode:
+            raise RuntimeError("PE qualification oracle tests failed.")
         binary = output / "worker-child-tests.exe"
         flags = ["/nologo", "/Bv", "/std:c11", "/W4", "/WX", "/O2", "/sdl", "/guard:cf", "/MT"]
         if run(["cl", *flags, str(native / "worker_child_windows.c"),
@@ -65,10 +92,7 @@ def main() -> int:
         receipt["binarySha256"] = hashlib.sha256(binary.read_bytes()).hexdigest()
         if run(["dumpbin", "/headers", str(binary)], "headers.log").returncode:
             raise RuntimeError("Native PE audit failed.")
-        headers = (output / "headers.log").read_text(encoding="utf-8", errors="replace")
-        for expected in (r"8664 machine \(x64\)", r"Dynamic base", r"NX compatible", r"High Entropy Virtual Addresses", r"Guard CF"):
-            if not re.search(expected, headers, re.IGNORECASE):
-                raise RuntimeError(f"Required actual PE property absent: {expected}")
+        receipt["pe"] = validate_pe(binary.read_bytes())
         if run([str(binary)], "tests.log").returncode:
             raise RuntimeError("Native process fixtures failed; inspect tests.log.")
         lines = (output / "tests.log").read_text(encoding="utf-8").splitlines()
@@ -86,6 +110,9 @@ def main() -> int:
                 "/link", "/DYNAMICBASE", "/NXCOMPAT", "/HIGHENTROPYVA", "/guard:cf"], "fault-build.log").returncode:
             raise RuntimeError("Native fault-fixture compilation failed.")
         receipt["faultBinarySha256"] = hashlib.sha256(fault_binary.read_bytes()).hexdigest()
+        if run(["dumpbin", "/headers", str(fault_binary)], "fault-headers.log").returncode:
+            raise RuntimeError("Fault-fixture PE audit failed.")
+        receipt["faultPe"] = validate_pe(fault_binary.read_bytes())
         if run([str(fault_binary)], "fault-tests.log").returncode:
             raise RuntimeError("Actual native fault fixtures failed.")
         fault_lines = (output / "fault-tests.log").read_text(encoding="utf-8").splitlines()

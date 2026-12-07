@@ -35,7 +35,8 @@ inheritance, and every other native resource must be noninheritable.
 
 The Windows-only check records MSVC `/Bv` identity and tool paths, builds with
 warnings as errors, static CRT, control
-flow guard, ASLR and DEP, and inspects the actual x64 PE before executing ten
+flow guard, ASLR and DEP, and checks numeric PE machine/optional-header/protection
+fields on both actual binaries before executing ten
 native process fixtures. It checks unused/invalid/one-use launch, byte-exact IO,
 graceful and forced exit, suspended-child termination, independent target
 identity, no-child image failure, exit 259, an unrelated inheritable event,
