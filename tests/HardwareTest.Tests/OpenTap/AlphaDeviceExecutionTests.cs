@@ -15,6 +15,8 @@ namespace HardwareTest.Tests.OpenTap;
 [Collection("OpenTapSerial")]
 public sealed class AlphaDeviceExecutionTests
 {
+    public AlphaDeviceExecutionTests() => _ = PublishedLibraryMetadataFixture.Assembly;
+
     [Theory]
     [InlineData(2, RunResult.Passed, "Pass")]
     [InlineData(0.5, RunResult.Failed, "Fail")]
@@ -357,7 +359,12 @@ public sealed class AlphaDeviceExecutionTests
                 ":WAVeform:DATA?" => "1.25,2.5,3.75",
                 _ => throw new InvalidOperationException("Unexpected query " + command)
             });
-            public ValueTask DisposeAsync() { owner.Closes++; return ValueTask.CompletedTask; }
+            public ValueTask DisposeAsync()
+            {
+                // OpenTAP may release independent resources concurrently.
+                Interlocked.Increment(ref owner.Closes);
+                return ValueTask.CompletedTask;
+            }
         }
     }
 
