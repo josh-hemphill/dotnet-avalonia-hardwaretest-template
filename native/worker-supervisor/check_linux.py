@@ -103,7 +103,11 @@ def main() -> int:
         "scope": "Linux exact-child primitive only; full supervisor and physical hardware are unqualified.",
         "platform": platform.platform(),
         "machine": platform.machine(),
-        "minimumKernel": "5.9 plus actual clone3/pidfd/waitid/close_range policy support",
+        "minimumKernel": {
+            "childPrimitive": "5.9 plus actual clone3/pidfd/waitid/close_range policy support",
+            "endpointNamespaceBinding": "upstream 5.14 or explicitly qualified SO_NETNS_COOKIE backport; matching headers and actual runtime option support",
+            "completeSupervisor": "the combined requirements; not yet integrated or qualified",
+        },
         "commands": commands,
     }
 
@@ -126,6 +130,8 @@ def main() -> int:
                   native / "tests/supervisor_auth_tests.c", native / "tests/supervisor_auth_linux_tests.c",
                   native / "tests/auth_vectors.py",
                   native / "tests/test_auth_runner.py",
+                  native / "supervisor_endpoints.h", native / "supervisor_endpoints.c", native / "ENDPOINTS.md",
+                  native / "tests/supervisor_endpoints_tests.c", native / "tests/supervisor_endpoints_linux_tests.c",
                   Path(__file__).resolve(), root / ".github/workflows/ci-suite.yml"]
         receipt["sources"] = [{"path": str(path.relative_to(root)),
                                "sha256": hashlib.sha256(path.read_bytes()).hexdigest()} for path in inputs]
@@ -232,8 +238,22 @@ def main() -> int:
         if any(len(pair) != 2 for pair in vectors) or len(vectors) != 3 or dict(vectors) != expected:
             raise RuntimeError("Actual native vectors do not match the independent stdlib codec.")
         receipt["authVectors"] = expected
+        endpoints = output / "supervisor-endpoints-tests"
+        if run(["cc", *flags, str(native / "supervisor_endpoints.c"), str(native / "supervisor_auth.c"),
+                str(native / "tests/supervisor_endpoints_tests.c"), str(native / "tests/supervisor_endpoints_linux_tests.c"),
+                "-lcrypto", "-o", str(endpoints)], "endpoints-build.log").returncode != 0:
+            raise RuntimeError("Endpoint fixture compilation failed.")
+        receipt["endpointsBinarySha256"] = hashlib.sha256(endpoints.read_bytes()).hexdigest()
+        if run(["readelf", "-d", str(endpoints)], "endpoints-elf.log").returncode != 0:
+            raise RuntimeError("Endpoint ELF audit failed.")
+        if "BIND_NOW" not in (output / "endpoints-elf.log").read_text(encoding="utf-8"):
+            raise RuntimeError("Actual endpoint ELF must use eager binding.")
+        if run([str(endpoints)], "endpoints-tests.log").returncode != 0:
+            raise RuntimeError("Actual endpoint fixture failed.")
+        receipt["endpointsCaseIds"] = sorted(validate_cases((output / "endpoints-tests.log").read_text(encoding="utf-8").splitlines(),
+                                                           frozenset(f"endpoints-{number:02d}" for number in range(1, 7))))
         receipt["status"] = "passed"
-        print(f"Native checks passed: {receipt['nativeCasesPassed']} process, 6 mailbox, 7 auth codec cases; {output}")
+        print(f"Native checks passed: {receipt['nativeCasesPassed']} process, 6 mailbox, 7 auth, 6 endpoint cases; {output}")
         return 0
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         receipt["status"] = "failed"

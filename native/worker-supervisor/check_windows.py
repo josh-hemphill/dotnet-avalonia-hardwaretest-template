@@ -80,6 +80,8 @@ def main() -> int:
                   native / "supervisor_auth.h", native / "supervisor_auth.c", native / "AUTH.md",
                   native / "tests/supervisor_auth_tests.c", native / "tests/supervisor_auth_windows_tests.c",
                   native / "tests/auth_vectors.py",
+                  native / "supervisor_endpoints.h", native / "supervisor_endpoints.c", native / "ENDPOINTS.md",
+                  native / "tests/supervisor_endpoints_tests.c", native / "tests/supervisor_endpoints_windows_tests.c",
                   root / ".github/workflows/ci-suite.yml"]
         receipt["toolPaths"] = {tool: shutil.which(tool) for tool in ("cl", "dumpbin", "git")}
         receipt["sources"] = [{"path": str(path.relative_to(root)).replace("\\", "/"),
@@ -186,8 +188,28 @@ def main() -> int:
         if any(len(pair) != 2 for pair in vectors) or len(vectors) != 3 or dict(vectors) != expected:
             raise RuntimeError("Actual native vectors do not match the independent stdlib codec.")
         receipt["authVectors"] = expected
+        endpoints_output = output / "endpoints-build"
+        endpoints_output.mkdir()
+        endpoints = endpoints_output / "supervisor-endpoints-tests.exe"
+        if run(["cl", *flags, str(native / "supervisor_endpoints.c"), str(native / "supervisor_auth.c"),
+                str(native / "tests/supervisor_endpoints_tests.c"), str(native / "tests/supervisor_endpoints_windows_tests.c"),
+                f"/Fo{endpoints_output}{os.sep}", f"/Fe:{endpoints}", "/link", "/DYNAMICBASE", "/NXCOMPAT",
+                "/HIGHENTROPYVA", "/guard:cf"], "endpoints-build.log").returncode:
+            raise RuntimeError("Endpoint fixture compilation failed.")
+        receipt["endpointsBinarySha256"] = hashlib.sha256(endpoints.read_bytes()).hexdigest()
+        if run(["dumpbin", "/headers", str(endpoints)], "endpoints-headers.log").returncode:
+            raise RuntimeError("Endpoint PE audit failed.")
+        receipt["endpointsPe"] = validate_pe(endpoints.read_bytes())
+        if run([str(endpoints)], "endpoints-tests.log").returncode:
+            raise RuntimeError("Actual Windows endpoint fixtures failed.")
+        endpoint_lines = (output / "endpoints-tests.log").read_text(encoding="utf-8").splitlines()
+        endpoint_found = Counter(line.removeprefix("PASS ") for line in endpoint_lines if line.startswith("PASS "))
+        if endpoint_found.keys() != {f"endpoints-{number:02d}" for number in range(1, 7)} or any(
+                count != 1 for count in endpoint_found.values()):
+            raise RuntimeError("Actual endpoint fixture must report every registered case exactly once.")
+        receipt["endpointsCaseIds"] = sorted(endpoint_found)
         receipt["status"] = "passed"
-        print(f"Windows native checks passed: {len(found)} ordinary, 5 fault, 6 mailbox, 7 auth codec cases; {output}")
+        print(f"Windows native checks passed: {len(found)} ordinary, 5 fault, 6 mailbox, 7 auth, 6 endpoint cases; {output}")
         return 0
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         receipt["status"] = "failed"

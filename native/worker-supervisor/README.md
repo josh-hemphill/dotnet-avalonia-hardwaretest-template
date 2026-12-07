@@ -8,11 +8,17 @@ enrollment and application cutover are not implemented. This code must not
 enable physical instrument access. See WINDOWS.md and MAILBOX.md for their
 separate evidence and integration limits; AUTH.md covers the proof codec.
 
-The selected Linux implementation requires x64 and Linux 5.9 or later, including
+The Linux exact-child primitive requires x64 and Linux 5.9 or later, including
 actual availability of `clone3`, pidfds, `waitid(P_PIDFD)` and `close_range` under
 the deployment's syscall policy. It fails closed instead of signaling a numeric
 PID. Native child creation belongs in the separate native supervisor process,
 never in the managed Host's process and wait domain.
+
+The complete proposed supervisor also requires actual `SO_NETNS_COOKIE` socket
+namespace binding: upstream Linux 5.14 or an explicitly qualified backport,
+matching headers and runtime policy support. The 5.9 child-primitive baseline
+does not qualify the complete supervisor on 5.9–5.13. These are private app
+supervisor requirements; neutral SDK/calculation packages do not acquire them.
 
 `hwt_child_prepare` allocates one opaque receipt before OS entry. Its launch is
 one-use even after rejection or unused closure. The creation pidfd is stored by
