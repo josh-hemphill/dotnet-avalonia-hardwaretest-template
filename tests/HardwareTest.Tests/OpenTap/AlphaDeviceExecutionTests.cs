@@ -362,7 +362,7 @@ public sealed class AlphaDeviceExecutionTests
             public ValueTask DisposeAsync()
             {
                 // OpenTAP may release independent resources concurrently.
-                Interlocked.Increment(ref owner.Closes);
+                _ = Interlocked.Increment(ref owner.Closes);
                 return ValueTask.CompletedTask;
             }
         }
