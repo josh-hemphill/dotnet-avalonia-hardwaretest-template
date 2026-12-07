@@ -4,6 +4,14 @@ Render Typst reports and vector waveform figures, or verify an embedded Hardware
 
 Use a concrete runtime identifier such as `linux-x64` or `win-x64` when restoring and publishing a program that renders Typst. NuGet resolves the matching Typst native engine. Restore the pinned packages from an approved feed when building offline. Keep the published native files with the application.
 
+For example, add the exact released or source-built package to a .NET 10 application. Set `PDF_VERSION` to the version on the approved feed and `RID` to the target platform.
+
+```sh
+dotnet add package HardwareTest.Reporting.Pdf --version "[$PDF_VERSION]" --no-restore
+dotnet restore -r "$RID" --configfile /approved/NuGet.Config
+dotnet publish -c Release -r "$RID" --no-restore
+```
+
 ```csharp
 using HardwareTest.Reporting.Pdf;
 

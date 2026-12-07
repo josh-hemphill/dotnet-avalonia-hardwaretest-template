@@ -68,13 +68,46 @@ async function validateSdk(path: string, expectedId: SdkId, tag: string): Promis
   }
 }
 
+/** Stages only the dependencies that the release build restored for this RID. */
+async function stagePdfDependencyFeed(root: string, feed: string, rid: ReleaseRid): Promise<void> {
+  const assets = await json<{
+    targets: Record<string, Record<string, { type: string }>>;
+    libraries: Record<string, { path: string }>;
+    packageFolders: Record<string, unknown>;
+  }>(join(root, "src", "HardwareTest.Reporting.Pdf", "obj", "project.assets.json"));
+  const target = assets.targets[`net10.0/${rid}`];
+  if (!target) throw new Error(`The PDF project has no restored dependency graph for ${rid}.`);
+
+  await fs.mkdir(feed);
+  for (const [identity, entry] of Object.entries(target)) {
+    if (entry.type !== "package") continue;
+    const file = identity.toLowerCase().replace("/", ".") + ".nupkg";
+    let copied = false;
+    for (const folder of Object.keys(assets.packageFolders)) {
+      try {
+        await fs.copyFile(join(folder, assets.libraries[identity].path, file), join(feed, file));
+        copied = true;
+        break;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+    }
+    if (!copied) throw new Error(`Could not stage the restored PDF dependency ${identity}.`);
+  }
+}
+
 async function verifyPdfPackage(root: string, feed: string, rid: ReleaseRid, tag: string): Promise<void> {
   const consumer = join(feed, "pdf-consumer");
   await fs.cp(join(root, "tools", "ci", "fixtures", "pdf-consumer"), consumer, { recursive: true });
   await fs.rename(join(consumer, "PdfConsumer.csproj.in"), join(consumer, "PdfConsumer.csproj"));
   await fs.copyFile(join(root, "global.json"), join(consumer, "global.json"));
+  const dependencies = join(consumer, "dependency-feed");
+  await stagePdfDependencyFeed(root, dependencies, rid);
   const version = `-p:PdfPackageVersion=${tag.slice(1)}`;
-  await run(["dotnet", "restore", "-r", rid, "--source", feed, "-p:NuGetAudit=false", version],
+  await run(["dotnet", "restore", "-r", rid,
+    "--packages", join(consumer, "packages"), "--source", feed, "--source", dependencies,
+    "-p:RestoreAdditionalProjectSources=", "-p:RestoreFallbackFolders=", "-p:RestoreAdditionalProjectFallbackFolders=",
+    "-p:DisableImplicitNuGetFallbackFolder=true", "-p:NuGetAudit=false", version],
     { cwd: consumer });
   const assets = await json<{ libraries: Record<string, { sha512: string }> }>(
     join(consumer, "obj", "project.assets.json"));

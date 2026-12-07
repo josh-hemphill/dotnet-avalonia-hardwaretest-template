@@ -8,6 +8,7 @@ on:
       - 'src/HardwareTest.Deploy*/**'
       - 'src/HardwareTest.Reporting*/**'
       - 'tools/ci/fixtures/pdf-consumer/**'
+      - 'templates/reports/**'
       - 'src/HardwareTest/App/DeploymentSmokeCommand.cs'
       - 'examples/AdvancedProcedure/station-deployment.json'
       - 'starters/test-set/**'
