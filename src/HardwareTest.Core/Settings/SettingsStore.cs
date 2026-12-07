@@ -303,6 +303,11 @@ public sealed class SettingsStore : ISettingsStore
             _ = binding.TryApply(to, binding.Format(from), out _, out _);
         }
 
+        if (!IsOverridden(nameof(AppSettings.NativeGpibEndpoints)))
+        {
+            to.NativeGpibEndpoints = CloneList(from.NativeGpibEndpoints, static endpoint => endpoint);
+        }
+
         if (!IsOverridden("PlanSlotOverrides")
             && !AppSettingsEnvironmentBinder.IsListOverridden(_provenance, "PlanSlotOverrides"))
         {

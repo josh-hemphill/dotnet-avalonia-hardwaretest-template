@@ -1,0 +1,69 @@
+<UserControl xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:HardwareTest.Authoring" xmlns:spectra="using:HardwareTest.Core.Spectra"
+             x:Class="HardwareTest.Authoring.SpectrumEnvelopesView" x:DataType="vm:AuthoringWorkspaceViewModel">
+  <Expander Header="Spectrum acceptance envelopes" HorizontalContentAlignment="Stretch" Classes="inspectorSection"
+            AutomationProperties.Name="Spectrum acceptance envelopes">
+    <StackPanel Spacing="10" Margin="0,8,8,0">
+      <TextBlock Text="Match an envelope to a spectrum capture's metric key and unit to score the trace against frequency-dependent limits." TextWrapping="Wrap"/>
+      <StackPanel Spacing="6" IsEnabled="{Binding !HasSpectrumDraft}">
+        <ComboBox ItemsSource="{Binding SpectrumEnvelopes}" SelectedItem="{Binding SelectedSpectrumEnvelope, Mode=TwoWay}"
+                  PlaceholderText="Select an envelope" AutomationProperties.Name="Select spectrum envelope">
+          <ComboBox.ItemTemplate>
+            <DataTemplate x:DataType="spectra:SpectrumEnvelope">
+              <TextBlock TextWrapping="Wrap">
+                <Run Text="{Binding Id}"/><Run Text=" · "/><Run Text="{Binding MetricKey}"/><Run Text=" · "/><Run Text="{Binding Unit}"/>
+              </TextBlock>
+            </DataTemplate>
+          </ComboBox.ItemTemplate>
+        </ComboBox>
+        <WrapPanel>
+          <Button Content="Open envelope" AutomationProperties.Name="Open envelope" IsEnabled="{Binding HasSelectedSpectrumEnvelope}" Click="OnOpenEnvelope"
+                  Classes="authoringAction" Margin="0,0,8,4"/>
+          <Button Content="Add envelope" AutomationProperties.Name="Add envelope" IsEnabled="{Binding CanEditProgramSettings}" Click="OnAddEnvelope"
+                  Classes="authoringAction" Margin="0,0,8,4"/>
+          <Button Content="Remove envelope…" AutomationProperties.Name="Remove envelope…" IsEnabled="{Binding HasSelectedSpectrumEnvelope}"
+                  IsVisible="{Binding CanEditProgramSettings}" Click="OnRemoveEnvelope" Classes="authoringAction" Margin="0,0,8,4"/>
+        </WrapPanel>
+      </StackPanel>
+      <ContentControl Content="{Binding SpectrumDraft}" IsVisible="{Binding HasSpectrumDraft}">
+        <ContentControl.ContentTemplate>
+          <DataTemplate x:DataType="vm:SpectrumEnvelopeDraft">
+            <StackPanel Spacing="6">
+              <TextBlock Text="{Binding LastRevision}" TextWrapping="Wrap"/>
+              <Grid ColumnDefinitions="*,*,*" RowDefinitions="Auto,Auto" ColumnSpacing="10">
+                <TextBlock Text="Envelope ID"/>
+                <TextBox Grid.Row="1" Text="{Binding Id}" IsReadOnly="{Binding IsIdReadOnly}" AutomationProperties.Name="Spectrum envelope ID"/>
+                <TextBlock Grid.Column="1" Text="Revision"/>
+                <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding Revision}" IsReadOnly="{Binding IsReadOnly}" AutomationProperties.Name="Spectrum envelope revision"/>
+                <TextBlock Grid.Column="2" Text="Amplitude unit"/>
+                <ComboBox Grid.Row="1" Grid.Column="2" ItemsSource="{Binding Units}"
+                          SelectedItem="{Binding Unit, Mode=TwoWay}" IsEnabled="{Binding !IsReadOnly}" AutomationProperties.Name="Spectrum envelope amplitude unit"/>
+              </Grid>
+              <TextBlock Text="Capture metric key"/>
+              <TextBox Text="{Binding MetricKey}" IsReadOnly="{Binding IsReadOnly}" AutomationProperties.Name="Spectrum capture metric key"/>
+              <TextBlock Text="Editor"/>
+              <TextBox Text="{Binding EditedBy}" IsReadOnly="{Binding IsReadOnly}" AutomationProperties.Name="Spectrum envelope editor"/>
+              <TextBlock Text="Change reason"/>
+              <TextBox Text="{Binding ChangeReason}" IsReadOnly="{Binding IsReadOnly}" AutomationProperties.Name="Spectrum envelope change reason"/>
+              <TextBlock Text="Frequency knots" FontWeight="SemiBold"/>
+              <TextBlock Text="Frequency (Hz), golden, lower, upper. Enter or paste one row per line, using tabs or commas and a decimal point." TextWrapping="Wrap"/>
+              <TextBox Text="{Binding Knots}" IsReadOnly="{Binding IsReadOnly}" AcceptsReturn="True" FontFamily="monospace"
+                       MinHeight="100" MaxHeight="240" Margin="0,0,8,0" AutomationProperties.Name="Spectrum frequency knots"/>
+              <TextBlock Text="Scoring bands" FontWeight="SemiBold"/>
+              <TextBlock Text="Band name, start (Hz), end (Hz), max deviation (dB), max gap (Hz), minimum points." TextWrapping="Wrap"/>
+              <TextBox Text="{Binding Bands}" IsReadOnly="{Binding IsReadOnly}" AcceptsReturn="True" FontFamily="monospace"
+                       MinHeight="80" MaxHeight="180" Margin="0,0,8,0" AutomationProperties.Name="Spectrum scoring bands"/>
+              <WrapPanel>
+                <Button Content="Apply envelope" AutomationProperties.Name="Apply envelope" IsVisible="{Binding !IsReadOnly}" Click="OnApplyEnvelope"
+                        Classes="authoringAction primaryAction" Margin="0,0,8,4"/>
+                <Button Content="Close editor" AutomationProperties.Name="Close editor" Click="OnCloseEnvelope" Classes="authoringAction" Margin="0,0,8,4"/>
+              </WrapPanel>
+            </StackPanel>
+          </DataTemplate>
+        </ContentControl.ContentTemplate>
+      </ContentControl>
+      <TextBlock Text="{Binding SpectrumEnvelopeFeedback}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"
+                 AutomationProperties.Name="Spectrum envelope feedback"/>
+    </StackPanel>
+  </Expander>
+</UserControl>

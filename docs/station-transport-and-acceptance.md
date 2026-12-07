@@ -2,7 +2,11 @@
 
 ## Commission native GPIB on a station
 
-Install the vendor VISA runtime and confirm the instrument's resource address in the vendor utility. In the station's `settings.json`, set `useMockVisa` to `false` and list the addresses that need native framing. Add the following keys alongside the station's existing settings.
+Install the vendor VISA runtime and confirm the instrument's resource address in the vendor utility. In Operator, open **Settings**, enable **Engineer / debug mode**, and expand **Native GPIB endpoints**. Add each address that needs native framing, set its message bound and line endings, and fill in station driver defaults if needed. Turn off **Use mock VISA**, use **Save all settings**, and restart Operator before running.
+
+For automated deployment, supply `nativeGpibEndpoints` in the station recipe. Deployment writes the list into the packaged `settings.json`, preserving the other fields in the optional `stationSettings` seed. An omitted list inherits the seed's list. An empty list clears it. Set `useMockVisa: false` in the versioned seed for a physical station.
+
+A directly managed station can set the following fields alongside the existing settings.
 
 ```json
 {
@@ -20,11 +24,15 @@ Install the vendor VISA runtime and confirm the instrument's resource address in
 
 Use a canonical `GPIB<n>::<primary>::INSTR` or `GPIB<n>::<primary>::<secondary>::INSTR` address. Bind the plan instrument or station slot to the same address. Choose an existing Instrument Components driver and supply its required inventory or commissioning settings. For library OpenTAP instruments, the station entry can also declare `driverId`, `channels`, `outputs` and `commissioning` to supply the driver's station-specific configuration.
 
+For an HP 3585B, choose **Scalar and markers** (`QualifiedNativeScalarConfirmed`) for its scalar and marker subset, or **Scalar, markers and spectrum traces** (`QualifiedNativeTraceNormalModeConfirmed`) once normal-mode trace acquisition has been qualified. Authoring's hardware editor exposes these choices. The host catalog lists their operation sets in `DeviceDriverCatalog.Find("keysight.hp3585b").CommissioningOptions`. The same values apply to the station's `commissioning` field.
+
 Host and Worker load the Instrument Components adapters from the embedded VISA package for EOI framing, bounded raw responses, status-byte reads, addressed device clear and exclusive transactions on configured endpoints. Plan preflight checks the selected driver's operations against the route and size bound before opening the instrument. Incoming complete messages use native END indication and retain any embedded LF byte. `appendLineFeed` controls the outgoing text suffix. `requireTrailingLineFeed` adds a validation requirement for text responses. The station's managed text route serves other VISA resources. Device clear acts on the addressed instrument and only when a driver operation calls for it. Qualify each configured route, message size and shared-bus workflow on the physical station before putting it into service.
 
 ## Add golden spectrum acceptance to a program
 
-Add `spectrumEnvelopes` to the program's `*.program.json`. Each envelope declares a stable `id`, a positive integer `revision`, the published `metricKey` and `unit` (`dBm` or `dBV`), and `editedBy`, `editedAt` and `changeReason`. The station matches one frequency capture in Hz per metric and unit. Assign a unique channel to the acceptance capture if a procedure uses several acquisitions.
+In Authoring, open the program's **Instruments** page and expand **Spectrum acceptance envelopes**. Select an existing envelope and choose **Open envelope**, or choose **Add envelope**. Enter the capture metric key, amplitude unit, editor and reason. Paste frequency knots and scoring bands from a spreadsheet as tab-separated rows, or enter comma-separated rows with decimal points. **Apply envelope** checks the complete declaration, records the edit time and stages it in the program. **Save all** writes it to the selected program's `*.program.json`.
+
+Each `spectrumEnvelopes` entry declares a stable `id`, a positive integer `revision`, the published `metricKey` and `unit` (`dBm` or `dBV`), and `editedBy`, `editedAt` and `changeReason`. The station matches one frequency capture in Hz per metric and unit. Assign a unique channel to the acceptance capture if a procedure uses several acquisitions.
 
 - Enter ordered `knots`, with `hz`, `golden`, `lower` and `upper` at each knot. Values between knots are interpolated in Hz.
 - Enter ordered `bands`, with `name`, `startHz`, `endHz`, `maximumDeviationDb`, `maximumGapHz` and optional `minimumPoints` (default 2). Set the spacing limit for the sweep's frequency resolution. Adjacent bands can share an endpoint.

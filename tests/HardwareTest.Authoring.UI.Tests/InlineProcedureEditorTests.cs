@@ -14,6 +14,68 @@ namespace HardwareTest.Authoring.UI.Tests;
 
 public sealed class InlineProcedureEditorTests
 {
+    [AvaloniaFact]
+    public void Imported_procedure_envelope_is_validated_applied_and_reopened_from_the_sidecar()
+    {
+        using var fixture = new AuthoringUiFixture(rememberWorkspace: true);
+        InstallFixture(fixture.WorkspaceRoot);
+        var window = fixture.Show(960, 640);
+        fixture.OpenRememberedWorkspace();
+        Assert.True(fixture.ViewModel.HasImportedProcedure, fixture.ViewModel.Error);
+        fixture.NavigateTask(1);
+        fixture.Control<Expander>("Spectrum acceptance envelopes").IsExpanded = true;
+        AuthoringUiFixture.Drain();
+        AuthoringUiFixture.Click(fixture.Control<Button>("Add envelope"));
+
+        fixture.Control<TextBox>("Spectrum envelope ID").Text = "fixture-spectrum";
+        fixture.Control<TextBox>("Spectrum capture metric key").Text = "fixture.capture";
+        fixture.Control<TextBox>("Spectrum envelope editor").Text = "Test engineer";
+        fixture.Control<TextBox>("Spectrum envelope change reason").Text = "Commissioning baseline";
+        fixture.Control<TextBox>("Spectrum frequency knots").Text = "100,-10,-11,-9\n200,-10,-11,-9";
+        fixture.Control<TextBox>("Spectrum scoring bands").Text = "Carrier,100,300,1,50,2";
+        AuthoringUiFixture.Drain();
+        AuthoringUiFixture.Click(fixture.Control<Button>("Apply envelope"));
+        Assert.Contains("within its knots", fixture.Control<TextBlock>("Spectrum envelope feedback").Text);
+        Assert.Empty(fixture.ViewModel.SpectrumEnvelopes);
+
+        fixture.Control<TextBox>("Spectrum scoring bands").Text = "Carrier\t100\t200\t1\t50\t2";
+        AuthoringUiFixture.Drain();
+        AuthoringUiFixture.Click(fixture.Control<Button>("Apply envelope"));
+        Assert.Contains("Applied fixture-spectrum", fixture.ViewModel.SpectrumEnvelopeFeedback);
+        var firstRevision = Assert.Single(fixture.ViewModel.SpectrumEnvelopes);
+        Assert.Equal("fixture.capture", firstRevision.MetricKey);
+        Assert.Equal(1, firstRevision.Revision);
+        AuthoringUiFixture.Click(fixture.Control<Button>("Open envelope"));
+        Assert.Equal("2", fixture.Control<TextBox>("Spectrum envelope revision").Text);
+        fixture.Control<TextBox>("Spectrum envelope editor").Text = "Test engineer";
+        fixture.Control<TextBox>("Spectrum envelope change reason").Text = "Adjust tolerance";
+        fixture.Control<TextBox>("Spectrum scoring bands").Text = "Carrier,100,200,0.5,50,2";
+        AuthoringUiFixture.Drain();
+        AuthoringUiFixture.Click(fixture.Control<Button>("Apply envelope"));
+        AuthoringUiFixture.Click(fixture.Control<Button>("Save all"));
+
+        var path = Path.Combine(fixture.WorkspaceRoot, "inline-fixture.TapPlan");
+        var reopened = new PlanCompiler().Load(path);
+        var envelope = Assert.Single(reopened.Sidecar.SpectrumEnvelopes!);
+        Assert.Equal(2, envelope.Revision);
+        Assert.Equal("Adjust tolerance", envelope.ChangeReason);
+        Assert.Equal(0.5, Assert.Single(envelope.Bands).MaximumDeviationDb);
+        Assert.Equal(fixture.ViewModel.SpectrumEnvelopes[0].EditedAt, envelope.EditedAt);
+
+        var remove = fixture.Control<Button>("Remove envelope…");
+        AuthoringUiFixture.Click(remove);
+        var dialog = Assert.Single(window.OwnedWindows);
+        AuthoringUiFixture.Click(fixture.Control<Button>("Cancel destructive operation", dialog));
+        _ = Assert.Single(fixture.ViewModel.SpectrumEnvelopes);
+
+        AuthoringUiFixture.Click(remove);
+        dialog = Assert.Single(window.OwnedWindows);
+        AuthoringUiFixture.Click(fixture.Control<Button>("Remove envelope", dialog));
+        Assert.Empty(fixture.ViewModel.SpectrumEnvelopes);
+        AuthoringUiFixture.Click(fixture.Control<Button>("Save all"));
+        Assert.Empty(new PlanCompiler().Load(path).Sidecar.SpectrumEnvelopes!);
+    }
+
     [AvaloniaTheory]
     [InlineData(false)]
     [InlineData(true)]

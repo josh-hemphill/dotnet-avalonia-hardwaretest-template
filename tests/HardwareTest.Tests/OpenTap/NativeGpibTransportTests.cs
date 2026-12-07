@@ -20,6 +20,29 @@ public sealed class NativeGpibTransportTests
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(1);
 
     [Fact]
+    public void Catalog_exposes_both_hp3585_modes_with_their_bound_capabilities()
+    {
+        const string capture = "SpectrumAnalyzerFetchSpectrum";
+        var descriptor = DeviceDriverCatalog.Find(HpDriver);
+        Assert.Equal("hpib", descriptor.EndpointScheme);
+        Assert.Collection(descriptor.CommissioningOptions,
+            scalar =>
+            {
+                Assert.Equal("QualifiedNativeScalarConfirmed", scalar.Value);
+                Assert.DoesNotContain(capture, scalar.Operations);
+            },
+            trace =>
+            {
+                Assert.Equal(Commissioning, trace.Value);
+                Assert.Contains(capture, trace.Operations);
+            });
+        foreach (var mode in descriptor.CommissioningOptions)
+        {
+            Assert.Equal(mode.Operations, DeviceDriverCatalog.AvailableOperations(new(HpDriver, Address, Commissioning: mode.Value)));
+        }
+    }
+
+    [Fact]
     public void Commissioned_endpoint_opens_exclusively_and_preserves_line_feed_inside_a_raw_message()
     {
         var visa = MakeVisa();

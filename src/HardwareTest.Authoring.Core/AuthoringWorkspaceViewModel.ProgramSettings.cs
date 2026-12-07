@@ -188,6 +188,7 @@ public sealed partial class AuthoringWorkspaceViewModel
     private void RaiseSidecarProperties()
     {
         RaiseHardwareProperties();
+        RefreshSpectrumEnvelopes();
         OnPropertyChanged(nameof(DisplayName));
         OnPropertyChanged(nameof(DutFamily));
         OnPropertyChanged(nameof(RequireSerial));

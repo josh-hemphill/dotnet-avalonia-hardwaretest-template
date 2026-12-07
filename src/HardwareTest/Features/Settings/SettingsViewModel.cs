@@ -138,7 +138,9 @@ public partial class SettingsViewModel : ReactiveObject
         DataFreeSpaceCriticalGbReadOnly = settingsStore.IsOverridden(nameof(AppSettings.DataFreeSpaceCriticalBytes));
         InitCredentialSettings(settingsStore);
 
-        SaveCommand = ReactiveCommand.CreateFromTask(SaveAsync);
+        foreach (var endpoint in s.NativeGpibEndpoints)
+            AddNativeGpibDraft(endpoint ?? new(string.Empty));
+        SaveCommand = ReactiveCommand.CreateFromTask(() => SaveAsync(saveNativeGpibEndpoints: true));
         RefreshPackagesCommand = ReactiveCommand.Create(RefreshPackages);
         CopyPathCommand = ReactiveCommand.CreateFromTask(CopySelectedPathAsync);
         OpenFolderCommand = ReactiveCommand.Create(OpenSelectedFolder);
@@ -165,7 +167,8 @@ public partial class SettingsViewModel : ReactiveObject
 
         PropertyChanged += (_, args) =>
         {
-            if (IsOfflineBundleProperty(args.PropertyName)) return;
+            if (IsOfflineBundleProperty(args.PropertyName) || args.PropertyName == nameof(CanEditNativeGpibEndpoints)) return;
+            if (args.PropertyName == nameof(IsBusy)) this.RaisePropertyChanged(nameof(CanEditNativeGpibEndpoints));
             if (args.PropertyName == nameof(SelectedPackage) && SelectedPackage is not null)
             {
                 SelectedPluginDirectory = null;
