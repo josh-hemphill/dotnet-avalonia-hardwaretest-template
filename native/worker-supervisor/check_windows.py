@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Actual Windows x64 native primitive checks; no provider or hardware access."""
+"""Actual Windows x64 disconnected native supervisor checks; no provider or hardware access."""
 
 import argparse
 from collections import Counter
@@ -48,7 +48,7 @@ def main() -> int:
     native = root / "native/worker-supervisor"
     output = arguments.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
-    receipt = {"scope": "Windows exact-child primitive only; full supervisor/hardware unqualified.",
+    receipt = {"scope": "Disconnected Windows process, shared-state, proof and endpoint primitives; full supervisor/hardware unqualified.",
                "platform": platform.platform(), "machine": platform.machine(), "commands": []}
 
     def run(command: list[str], log: str, timeout: int = 30) -> subprocess.CompletedProcess:

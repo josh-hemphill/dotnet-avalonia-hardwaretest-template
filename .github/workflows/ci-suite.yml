@@ -100,7 +100,7 @@ jobs:
         id: build
         run: pnpm exec node tools/ci/main.ts build --rid ${{ inputs.rid }}
 
-      - name: Qualify the native Linux exact-child primitive
+      - name: Check disconnected native Linux supervisor primitives
         id: native_child
         if: runner.os == 'Linux' && inputs.suite == 'host'
         run: |
@@ -183,7 +183,7 @@ jobs:
         with:
           python-version: '3.12'
           architecture: x64
-      - name: Qualify the native Windows exact-child primitive
+      - name: Check disconnected native Windows supervisor primitives
         shell: pwsh
         run: |
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Source-bound native primitive check; no provider or physical device is loaded."""
+"""Source-bound disconnected native supervisor checks; no provider or physical device is loaded."""
 
 import argparse
 from collections import Counter
@@ -100,7 +100,7 @@ def main() -> int:
     native = root / "native/worker-supervisor"
     commands: list[dict] = []
     receipt: dict = {
-        "scope": "Linux exact-child primitive only; full supervisor and physical hardware are unqualified.",
+        "scope": "Disconnected Linux process, shared-state, proof, endpoint and mapping primitives; full supervisor and physical hardware are unqualified.",
         "platform": platform.platform(),
         "machine": platform.machine(),
         "minimumKernel": {
@@ -132,6 +132,8 @@ def main() -> int:
                   native / "tests/test_auth_runner.py",
                   native / "supervisor_endpoints.h", native / "supervisor_endpoints.c", native / "ENDPOINTS.md",
                   native / "tests/supervisor_endpoints_tests.c", native / "tests/supervisor_endpoints_linux_tests.c",
+                  native / "mailbox_linux.h", native / "mailbox_linux.c", native / "MAPPING.md",
+                  native / "tests/mailbox_linux_tests.c",
                   Path(__file__).resolve(), root / ".github/workflows/ci-suite.yml"]
         receipt["sources"] = [{"path": str(path.relative_to(root)),
                                "sha256": hashlib.sha256(path.read_bytes()).hexdigest()} for path in inputs]
@@ -252,8 +254,37 @@ def main() -> int:
             raise RuntimeError("Actual endpoint fixture failed.")
         receipt["endpointsCaseIds"] = sorted(validate_cases((output / "endpoints-tests.log").read_text(encoding="utf-8").splitlines(),
                                                            frozenset(f"endpoints-{number:02d}" for number in range(1, 7))))
+        map_owner = output / "mailbox-owner-tests"
+        if run(["cc", *flags, str(native / "mailbox_linux.c"), str(native / "supervisor_mailbox.c"),
+                str(native / "tests/mailbox_linux_tests.c"), "-o", str(map_owner)], "map-owner-build.log").returncode != 0:
+            raise RuntimeError("Mailbox owner compilation failed.")
+        receipt["mapOwnerBinarySha256"] = hashlib.sha256(map_owner.read_bytes()).hexdigest()
+        if run(["readelf", "-d", str(map_owner)], "map-owner-elf.log").returncode != 0:
+            raise RuntimeError("Mailbox owner ELF audit failed.")
+        if "BIND_NOW" not in (output / "map-owner-elf.log").read_text(encoding="utf-8"):
+            raise RuntimeError("Actual mailbox owner ELF must use eager binding.")
+        map_lines = []
+        for mode, arguments in (("normal", []), ("close-deny", ["--close-deny"]), ("unmap-deny", ["--unmap-deny"])):
+            log = f"map-owner-{mode}.log"
+            if run([str(map_owner), *arguments], log).returncode != 0:
+                raise RuntimeError(f"Actual mailbox owner {mode} fixture failed.")
+            map_lines.extend((output / log).read_text(encoding="utf-8").splitlines())
+        order_probe = output / "mailbox-owner-order-tests"
+        if run(["cc", *flags, "-DHWT_MAP_ORDER_TEST", str(native / "mailbox_linux.c"), str(native / "supervisor_mailbox.c"),
+                str(native / "tests/mailbox_linux_tests.c"), "-Wl,--wrap=fstat", "-o", str(order_probe)],
+               "map-owner-order-build.log").returncode != 0:
+            raise RuntimeError("Test-only mailbox extent order fixture compilation failed.")
+        receipt["mapOwnerOrderBinarySha256"] = hashlib.sha256(order_probe.read_bytes()).hexdigest()
+        if run(["readelf", "-d", str(order_probe)], "map-owner-order-elf.log").returncode != 0:
+            raise RuntimeError("Mailbox order fixture ELF audit failed.")
+        if "BIND_NOW" not in (output / "map-owner-order-elf.log").read_text(encoding="utf-8"):
+            raise RuntimeError("Actual mailbox order fixture ELF must use eager binding.")
+        if run([str(order_probe), "--extent-order"], "map-owner-order-tests.log").returncode != 0:
+            raise RuntimeError("Actual mailbox extent order regression failed.")
+        map_lines.extend((output / "map-owner-order-tests.log").read_text(encoding="utf-8").splitlines())
+        receipt["mapOwnerCaseIds"] = sorted(validate_cases(map_lines, frozenset(f"map-owner-{number:02d}" for number in range(1, 13))))
         receipt["status"] = "passed"
-        print(f"Native checks passed: {receipt['nativeCasesPassed']} process, 6 mailbox, 7 auth, 6 endpoint cases; {output}")
+        print(f"Native checks passed: {receipt['nativeCasesPassed']} process, 6 mailbox, 7 auth, 6 endpoint, 12 map owner cases; {output}")
         return 0
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         receipt["status"] = "failed"
