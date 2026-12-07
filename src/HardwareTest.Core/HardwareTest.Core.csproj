@@ -1,9 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RootNamespace>HardwareTest.Core</RootNamespace>
     <Description>Avalonia-free core: logging, settings, VISA, runs, reporting</Description>
   </PropertyGroup>
 
+  <ItemGroup><InternalsVisibleTo Include="HardwareTest.OpenTap.Host" /></ItemGroup>
   <ItemGroup>
     <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
       <_Parameter1>HardwareTest.Tests</_Parameter1>
