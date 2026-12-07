@@ -133,6 +133,7 @@ public sealed class WorkerSnapshot
             RoleHint = slot.RoleHint,
             ResourceName = slot.ResourceName,
             ConfigurationIssue = slot.ConfigurationIssue,
+            ConfigurationWarning = slot.ConfigurationWarning,
             SupportsIdentityQuery = slot.SupportsIdentityQuery,
         };
 }

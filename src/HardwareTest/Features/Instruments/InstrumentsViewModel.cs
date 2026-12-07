@@ -410,7 +410,20 @@ public partial class InstrumentsViewModel : ReactiveObject
             return;
         }
 
-        if (BoundSlotForResource(address)?.SupportsIdentityQuery == false)
+        // An explicitly selected matching slot identifies the diagnostic target.
+        // Discovery alone must account for every matching declaration, rather
+        // than depend on the display ordering of shared-address slots.
+        var boundSlots = SlotsForIdentityQuery(address);
+        if (boundSlots.Any(slot => !string.IsNullOrWhiteSpace(slot.ConfigurationIssue)
+            || !string.IsNullOrWhiteSpace(slot.ConfigurationWarning)))
+        {
+            Status = "Resolve device configuration and station commissioning for the matching plan slot(s) before querying identity: "
+                + string.Join(", ", boundSlots.Where(slot => !string.IsNullOrWhiteSpace(slot.ConfigurationIssue)
+                    || !string.IsNullOrWhiteSpace(slot.ConfigurationWarning)).Select(slot => slot.PlanId + "/" + slot.SlotName))
+                + ". Verify the model and asset label manually.";
+            return;
+        }
+        if (boundSlots.Any(slot => slot.SupportsIdentityQuery == false))
         {
             Status = "Identity query is unavailable for this device on the station connection. Verify the model and asset label manually.";
             return;

@@ -18,6 +18,32 @@ public sealed class PlanDeviceAdmissionTests
         .Invoke(session, [plan, "admission.TapPlan", "admission", null]);
     private static TestPlan Plan(params ITestStep[] steps) { var plan = new TestPlan(); foreach (var step in steps) plan.ChildTestSteps.Add(step); return plan; }
     [Fact]
+    public void Portable_warning_survives_worker_snapshot_and_pure_station_composition_can_resolve_it()
+    {
+        var resource = new RegisteredInstrument { Name = "DMM", DriverId = "keysight.34401a", VisaAddress = "MOCK::RAW" };
+        var plan = Plan(new DeviceOperationStep { Instrument = resource });
+        var session = new OpenTapSession(new AppSettings { UseMockVisa = true });
+        Bind(session, plan);
+        var snapshot = HardwareTest.OpenTap.Host.Worker.WorkerSnapshot.Capture(session);
+        var payload = HardwareTest.OpenTap.Host.Worker.WorkerProtocol.SerializePayload(snapshot,
+            HardwareTest.OpenTap.Host.Worker.WorkerJsonContext.Default.WorkerSnapshot);
+        var roundTrip = HardwareTest.OpenTap.Host.Worker.WorkerProtocol.ReadPayload(
+            new HardwareTest.OpenTap.Host.Worker.WorkerEnvelope { Payload = payload },
+            HardwareTest.OpenTap.Host.Worker.WorkerJsonContext.Default.WorkerSnapshot)!;
+        var unresolved = Assert.Single(roundTrip.InstrumentSlots);
+        Assert.Equal("Station inventory or commissioning remains unresolved.", unresolved.ConfigurationWarning);
+        Assert.Empty(unresolved.ConfigurationIssue);
+        var context = new StationDeviceContext("admission",
+            [new("GPIB246::7::INSTR", DriverId: resource.DriverId, Commissioning: "GpibScpiConfirmed")],
+            new Dictionary<string, string> { { "DMM", "GPIB246::7::INSTR" } });
+        var composed = Assert.Single(InstrumentSlotCollector.FromPlan(plan, context, "admission"));
+        Assert.Empty(composed.ConfigurationWarning);
+        Assert.Empty(composed.ConfigurationIssue);
+        Assert.Equal("GPIB246::7::INSTR", composed.ResourceName);
+        Assert.Equal("MOCK::RAW", resource.VisaAddress);
+        Assert.Empty(resource.Commissioning);
+    }
+    [Fact]
     public async Task Early_abort_from_admission_observer_never_enters_the_engine()
     {
         var session = new OpenTapSession(new AppSettings { UseMockVisa = true }); var step = new ReentrantStep(); Bind(session, Plan(step));

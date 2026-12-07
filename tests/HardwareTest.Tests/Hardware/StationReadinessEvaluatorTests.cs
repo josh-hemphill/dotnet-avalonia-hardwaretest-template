@@ -6,6 +6,33 @@ namespace HardwareTest.Tests.Hardware;
 public sealed class StationReadinessEvaluatorTests
 {
     [Fact]
+    public void Bound_unresolved_declaration_is_pending_instead_of_ready()
+    {
+        var report = StationReadinessEvaluator.Evaluate(
+            [new StationSlotSnapshot { SlotName = "Counter", EffectiveResource = "GPIB0::7::INSTR", ConfigurationWarning = "Commissioning unresolved." }], false);
+        Assert.False(report.CanRun);
+        var slot = Assert.Single(report.Slots);
+        Assert.Equal(StationSlotReadinessKind.PendingStationConfiguration, slot.Kind);
+        Assert.Equal("Commissioning unresolved.", slot.Detail);
+        Assert.Contains("composed bindings", report.OperatorSummary);
+    }
+
+    [Theory]
+    [InlineData("invalid setting", "", false, StationSlotReadinessKind.ConfigurationError)]
+    [InlineData("", "", false, StationSlotReadinessKind.Unbound)]
+    [InlineData("", "MOCK::counter", false, StationSlotReadinessKind.DemoOnly)]
+    [InlineData("", "MOCK::counter", true, StationSlotReadinessKind.PendingStationConfiguration)]
+    public void Pending_warning_preserves_error_address_and_mock_priorities(string issue, string address, bool mock, StationSlotReadinessKind expected)
+    {
+        var slot = StationReadinessEvaluator.EvaluateSlot(new StationSlotSnapshot
+        {
+            SlotName = "Counter", EffectiveResource = address, ConfigurationIssue = issue, ConfigurationWarning = "Unresolved.",
+        }, mock);
+        Assert.Equal(expected, slot.Kind);
+        Assert.True(slot.BlocksRun);
+    }
+
+    [Fact]
     public void Unbound_slot_blocks_run()
     {
         var report = StationReadinessEvaluator.Evaluate(
@@ -15,6 +42,22 @@ public sealed class StationReadinessEvaluatorTests
         Assert.Equal(["DMM"], report.BlockingSlotNames);
         Assert.Equal(StationSlotReadinessKind.Unbound, report.Slots[0].Kind);
         Assert.Contains("unbound", report.OperatorSummary, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Mixed_pending_unbound_and_mock_conflicts_keep_all_actions_visible()
+    {
+        var report = StationReadinessEvaluator.Evaluate(
+        [
+            new StationSlotSnapshot { SlotName = "Pending", EffectiveResource = "GPIB0::7::INSTR", ConfigurationWarning = "Unresolved." },
+            new StationSlotSnapshot { SlotName = "Unbound" },
+            new StationSlotSnapshot { SlotName = "Demo", EffectiveResource = "MOCK::DMM" },
+        ], false);
+        Assert.False(report.CanRun);
+        Assert.Equal(3, report.BlockingSlotNames.Count);
+        Assert.Contains("Bind unbound", report.OperatorSummary);
+        Assert.Contains("Bind real addresses", report.OperatorSummary);
+        Assert.Contains("commissioning pending", report.OperatorSummary);
     }
 
     [Fact]

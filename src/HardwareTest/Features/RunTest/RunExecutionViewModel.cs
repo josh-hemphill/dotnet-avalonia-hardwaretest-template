@@ -370,6 +370,9 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
                 RoleHint = s.RoleHint,
                 TypeName = s.TypeName,
                 ConfigurationIssue = s.ConfigurationIssue,
+                // A raw plan may defer commissioning to station inventory. Do not
+                // promote its advisory warning into a pre-composition Run blocker.
+                // The Worker validates effective bindings for actual participants.
                 EffectiveResource = resource,
             };
         }).ToList();

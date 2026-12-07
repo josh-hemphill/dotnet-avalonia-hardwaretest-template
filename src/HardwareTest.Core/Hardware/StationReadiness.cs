@@ -1,12 +1,14 @@
 namespace HardwareTest.Core.Hardware;
 
-/// Why a plan slot is ready or blocked for Run.
+/// Why the supplied slot snapshot is ready or needs attention. A raw plan may
+/// await station composition; this report is not an execution capability.
 public enum StationSlotReadinessKind
 {
     Ready = 0,
     Unbound = 1,
     DemoOnly = 2,
     ConfigurationError = 3,
+    PendingStationConfiguration = 4,
 }
 
 /// One slot's readiness for the selected program.
@@ -36,6 +38,9 @@ public sealed class StationSlotSnapshot
     public string RoleHint { get; init; } = string.Empty;
     public string TypeName { get; init; } = string.Empty;
     public string ConfigurationIssue { get; init; } = string.Empty;
+    /// Passive declaration warning. Supply only for the composition being evaluated;
+    /// a raw plan warning must not authorize or prohibit an effective run binding.
+    public string ConfigurationWarning { get; init; } = string.Empty;
     public string EffectiveResource { get; init; } = string.Empty;
 }
 
@@ -85,6 +90,17 @@ public static class StationReadinessEvaluator
             };
         }
 
+        if (!string.IsNullOrWhiteSpace(slot.ConfigurationWarning))
+        {
+            return new StationSlotReadiness
+            {
+                SlotName = slot.SlotName,
+                Kind = StationSlotReadinessKind.PendingStationConfiguration,
+                EffectiveResource = resource,
+                Detail = slot.ConfigurationWarning,
+            };
+        }
+
         return new StationSlotReadiness
         {
             SlotName = slot.SlotName,
@@ -112,16 +128,14 @@ public static class StationReadinessEvaluator
             return "Device configuration needs authoring review: " + string.Join("; ", blocking.Where(slot => slot.Kind == StationSlotReadinessKind.ConfigurationError).Select(slot => slot.SlotName + ": " + slot.Detail));
         var unbound = blocking.Where(b => b.Kind == StationSlotReadinessKind.Unbound).Select(b => b.SlotName).ToList();
         var demo = blocking.Where(b => b.Kind == StationSlotReadinessKind.DemoOnly).Select(b => b.SlotName).ToList();
-        if (unbound.Count > 0 && demo.Count == 0)
-        {
-            return $"Bind unbound instrument slots on Instruments: {string.Join(", ", unbound)}";
-        }
-
-        if (demo.Count > 0 && unbound.Count == 0)
-        {
-            return $"Mock instruments blocked while Use mock VISA is off. Bind real addresses for: {string.Join(", ", demo)}";
-        }
-
-        return $"Finish Instruments commissioning for: {string.Join(", ", blocking.Select(b => b.SlotName))}";
+        var pending = blocking.Where(b => b.Kind == StationSlotReadinessKind.PendingStationConfiguration).Select(b => b.SlotName).ToList();
+        var actions = new List<string>();
+        if (unbound.Count > 0)
+            actions.Add($"Bind unbound instrument slots on Instruments: {string.Join(", ", unbound)}.");
+        if (demo.Count > 0)
+            actions.Add($"Mock instruments blocked while Use mock VISA is off. Bind real addresses for: {string.Join(", ", demo)}.");
+        if (pending.Count > 0)
+            actions.Add($"Station commissioning pending for: {string.Join(", ", pending)}. Run validates the composed bindings for its selected steps.");
+        return string.Join(" ", actions);
     }
 }

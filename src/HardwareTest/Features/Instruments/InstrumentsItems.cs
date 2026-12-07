@@ -96,6 +96,7 @@ public partial class SlotOverrideItemViewModel : ReactiveObject
         SlotName = slot.Name;
         TypeName = slot.TypeName;
         ConfigurationIssue = slot.ConfigurationIssue;
+        ConfigurationWarning = slot.ConfigurationWarning;
         SupportsIdentityQuery = slot.SupportsIdentityQuery;
         RoleHint = slot.RoleHint;
         PlanDefaultResource = slot.ResourceName;
@@ -126,6 +127,7 @@ public partial class SlotOverrideItemViewModel : ReactiveObject
     public string SlotName { get; }
     public string TypeName { get; }
     public string ConfigurationIssue { get; }
+    public string ConfigurationWarning { get; }
     public bool? SupportsIdentityQuery { get; }
     public string RoleHint { get; }
     public string PlanDefaultResource { get; }
@@ -147,6 +149,7 @@ public partial class SlotOverrideItemViewModel : ReactiveObject
             RoleHint = RoleHint,
             TypeName = TypeName,
             ConfigurationIssue = ConfigurationIssue,
+            ConfigurationWarning = ConfigurationWarning,
             EffectiveResource = EffectiveResource,
         },
         UseMockVisa);
@@ -156,6 +159,7 @@ public partial class SlotOverrideItemViewModel : ReactiveObject
         StationSlotReadinessKind.Unbound => "Unbound",
         StationSlotReadinessKind.DemoOnly => "Demo only",
         StationSlotReadinessKind.ConfigurationError => "Review device configuration",
+        StationSlotReadinessKind.PendingStationConfiguration => "Station commissioning pending",
         _ => IsOverridden ? "Overridden" : "Ready",
     };
 

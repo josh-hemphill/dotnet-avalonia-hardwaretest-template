@@ -165,6 +165,112 @@ public sealed class InstrumentsViewModelTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Pending_saved_slot_stays_pending_after_address_edits_and_never_opens_identity(bool deployment)
+    {
+        var store = new FakeSettingsStore();
+        if (deployment) store.Provenance = [new SettingProvenance
+        {
+            Key = nameof(AppSettings.PlanSlotOverrides), EffectiveValue = "[]", Source = SettingSource.Environment,
+        }];
+        var factory = new RefusingVisaFactory();
+        var vm = CreateVm(store, visaSessions: factory);
+        vm.SlotOverrides.Clear();
+        var slot = new SlotOverrideItemViewModel("portable", "Portable counter", new OpenTapInstrumentSlot
+        {
+            Name = "Counter", TypeName = "HP 5334A", RoleHint = "counter", ResourceName = "MOCK::RAW",
+            ConfigurationWarning = "Station inventory or commissioning remains unresolved.",
+        }, null, useMockVisa: true);
+        vm.SlotOverrides.Add(slot);
+        vm.FocusProgram("portable", "Counter");
+        Assert.Equal(deployment, vm.BindingsReadOnly);
+        Assert.Equal("Station commissioning pending", slot.StatusText);
+        Assert.Contains("station composition", vm.CommissionHint);
+        if (deployment) Assert.Contains(vm.BindingOwnershipHint, vm.CommissionHint);
+        else Assert.Contains("Save any address changes", vm.CommissionHint);
+        Assert.Contains("pending", vm.ReadinessSummary, StringComparison.OrdinalIgnoreCase);
+        slot.OverrideResource = "MOCK::EDIT";
+        Assert.Equal("MOCK::RAW", slot.PlanDefaultResource);
+        Assert.Equal("Station commissioning pending", slot.StatusText);
+        slot.OverrideResource = "";
+        Assert.Equal("MOCK::RAW", slot.EffectiveResource);
+        await vm.QuerySelectedIdnCommand.ExecuteAsync();
+        Assert.Equal(0, factory.Opens);
+        Assert.Contains("station commissioning", vm.Status);
+        Assert.False(slot.HasLastIdn);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void Pending_slot_does_not_hide_unbound_or_mock_off_guidance(bool deployment, bool mockConflict)
+    {
+        var store = new FakeSettingsStore();
+        store.AppSettings.UseMockVisa = false;
+        if (deployment) store.Provenance = [new SettingProvenance
+        {
+            Key = nameof(AppSettings.PlanSlotOverrides), EffectiveValue = "[]", Source = SettingSource.Environment,
+        }];
+        var vm = CreateVm(store);
+        vm.SlotOverrides.Clear();
+        foreach (var declaration in new[]
+        {
+            new OpenTapInstrumentSlot { Name = "Pending", TypeName = "Counter", RoleHint = "counter", ResourceName = "GPIB0::7::INSTR", ConfigurationWarning = "Commissioning unresolved." },
+            new OpenTapInstrumentSlot { Name = "NeedsBinding", TypeName = "DMM", RoleHint = "dmm", ResourceName = mockConflict ? "MOCK::DMM" : "" },
+        }) vm.SlotOverrides.Add(new("portable", "Portable plan", declaration, null, useMockVisa: false));
+        vm.FocusProgram("portable", "Pending");
+        Assert.Equal(deployment, vm.BindingsReadOnly);
+        Assert.Equal("Station commissioning pending", vm.SelectedSlot!.StatusText);
+        Assert.Contains("pending", vm.ReadinessSummary, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(mockConflict ? "mock VISA is off" : "unbound", vm.ReadinessSummary, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(deployment ? "Deployment bindings need attention" : mockConflict ? "2 · Bind slot" : "1 · Discover", vm.CommissionTitle);
+        Assert.Contains(deployment ? vm.BindingOwnershipHint : mockConflict ? "real resource" : "Discover", vm.CommissionHint);
+    }
+
+    [Theory]
+    [InlineData(false, "warning")]
+    [InlineData(true, "warning")]
+    [InlineData(false, "issue")]
+    [InlineData(true, "issue")]
+    [InlineData(false, "unsupported")]
+    [InlineData(true, "unsupported")]
+    public async Task Discovered_shared_address_checks_all_declarations_in_either_order(bool reverse, string concern)
+    {
+        var factory = new RefusingVisaFactory();
+        var vm = CreateVm(visaSessions: factory);
+        vm.SlotOverrides.Clear();
+        var declarations = new[]
+        {
+            new OpenTapInstrumentSlot { Name = "Ready", TypeName = "DMM", RoleHint = "dmm", ResourceName = "MOCK::SHARED", SupportsIdentityQuery = true },
+            new OpenTapInstrumentSlot
+            {
+                Name = "Constrained", TypeName = "Counter", RoleHint = "counter", ResourceName = "MOCK::SHARED",
+                ConfigurationWarning = concern == "warning" ? "Unresolved." : "",
+                ConfigurationIssue = concern == "issue" ? "Invalid." : "", SupportsIdentityQuery = concern != "unsupported",
+            },
+        };
+        foreach (var declaration in reverse ? declarations.Reverse() : declarations)
+            vm.SlotOverrides.Add(new("shared", "Shared plan", declaration, null, useMockVisa: true));
+        vm.FocusProgram("shared");
+        vm.SelectedSlot = null;
+        vm.SelectedVisa = new DiscoveredResourceItem { Resource = "MOCK::SHARED", Description = "Shared", SupportsMessageQuery = true };
+        await vm.QuerySelectedIdnCommand.ExecuteAsync();
+        Assert.Equal(0, factory.Opens);
+        Assert.Contains(concern == "unsupported" ? "unavailable" : "station commissioning", vm.Status);
+        if (concern != "unsupported") Assert.Contains("shared/Constrained", vm.Status);
+        // A slot selected elsewhere must not hide matching declarations either.
+        vm.SelectedSlot = new("other", "Other plan", new OpenTapInstrumentSlot
+        {
+            Name = "Other", TypeName = "DMM", RoleHint = "dmm", ResourceName = "MOCK::OTHER",
+        }, null, useMockVisa: true);
+        await vm.QuerySelectedIdnCommand.ExecuteAsync();
+        Assert.Equal(0, factory.Opens);
+    }
+
     [Fact]
     public async Task Query_IDN_refused_when_bench_holds_a_device_transfer()
     {
