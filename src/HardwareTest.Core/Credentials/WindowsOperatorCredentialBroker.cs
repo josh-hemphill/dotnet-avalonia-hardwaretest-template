@@ -1,7 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
-using HardwareTest.Core.Reporting;
 using HardwareTest.Core.Time;
 
 namespace HardwareTest.Core.Credentials;
@@ -16,16 +15,17 @@ public sealed class WindowsOperatorCredentialBroker : IOperatorCredentialBroker,
     private readonly IOperatorCredentialPresenceBroker _presence;
     private readonly IClock _clock;
     private readonly Func<bool> _isWindows;
+    private readonly PdfCertificateSigner? _signPdf;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
-    public WindowsOperatorCredentialBroker(INativeSigningDialogOwner? owner = null, IClock? clock = null, IOperatorCredentialPresenceBroker? presence = null)
-        : this(new WindowsSigningNative(), new WindowsSigningCertificateSource(), owner ?? new HeadlessSigningDialogOwner(), clock, presence, OperatingSystem.IsWindows) { }
+    public WindowsOperatorCredentialBroker(INativeSigningDialogOwner? owner = null, IClock? clock = null, IOperatorCredentialPresenceBroker? presence = null, PdfCertificateSigner? signPdf = null)
+        : this(new WindowsSigningNative(), new WindowsSigningCertificateSource(), owner ?? new HeadlessSigningDialogOwner(), clock, presence, OperatingSystem.IsWindows, signPdf) { }
     internal WindowsOperatorCredentialBroker(IWindowsSigningNative native, IWindowsSigningCertificateSource certificates, INativeSigningDialogOwner owner,
-        IClock? clock = null, IOperatorCredentialPresenceBroker? presence = null, Func<bool>? isWindows = null)
-    { _native = native; _certificates = certificates; _owner = owner; _clock = clock ?? SystemClock.Instance; _presence = presence ?? new PcscOperatorCredentialBroker(_clock); _isWindows = isWindows ?? OperatingSystem.IsWindows; }
+        IClock? clock = null, IOperatorCredentialPresenceBroker? presence = null, Func<bool>? isWindows = null, PdfCertificateSigner? signPdf = null)
+    { _native = native; _certificates = certificates; _owner = owner; _clock = clock ?? SystemClock.Instance; _presence = presence ?? new PcscOperatorCredentialBroker(_clock); _isWindows = isWindows ?? OperatingSystem.IsWindows; _signPdf = signPdf; }
     public bool IsMock => false;
     public bool CanSign => true;
-    public bool CanSignPdf => true;
+    public bool CanSignPdf => _signPdf is not null;
     public string? SigningAlgorithm => null;
     public string StatusText => "Windows smart-card signing uses middleware PIN dialogs.";
     public async Task<CredentialCaptureResult> WaitForPresenceAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
@@ -86,7 +86,7 @@ public sealed class WindowsOperatorCredentialBroker : IOperatorCredentialBroker,
             if (!string.IsNullOrWhiteSpace(reader) && !string.IsNullOrWhiteSpace(credential.ReaderName) && !string.Equals(reader, credential.ReaderName, StringComparison.OrdinalIgnoreCase))
                 return CredentialPreparationResult.Failed(CredentialSignResult.Failure(CredentialFailureKind.CertificateMismatch, "Windows selected a different signing reader.", "reader-binding"));
             ct.ThrowIfCancellationRequested();
-            var session = new PreparedWindowsSession(_native, worker, key.Value, selected, credential, _gate, _clock);
+            var session = new PreparedWindowsSession(_native, worker, key.Value, selected, credential, _gate, _clock, _signPdf);
             transferred = true;
             return CredentialPreparationResult.Ready(session);
         }
@@ -130,6 +130,8 @@ public sealed class WindowsOperatorCredentialBroker : IOperatorCredentialBroker,
     private async Task<CredentialSignResult> SignAsync(byte[] data, OperatorCredential credential, DateTimeOffset? at, bool pdf, CancellationToken ct)
     {
         if (data.Length == 0) return CredentialSignResult.Failed("Nothing to sign.");
+        ct.ThrowIfCancellationRequested();
+        if (pdf && !CanSignPdf) return CredentialSignResult.Failed("PDF certification is unavailable.");
         var prepared = await PrepareSigningAsync(credential, cancellationToken: ct).ConfigureAwait(false);
         using var session = prepared.Session;
         if (session is null) return prepared.Failure!;
@@ -148,20 +150,21 @@ internal sealed class PreparedWindowsSession : IPreparedCredentialSession, IEmbe
     private readonly OperatorCredential _credential;
     private readonly SemaphoreSlim _gate;
     private readonly IClock _clock;
+    private readonly PdfCertificateSigner? _signPdf;
     private readonly object _state = new();
     private bool _disposed;
     private readonly bool _rsa;
     private readonly int _keySize;
     private readonly HashAlgorithmName _digest;
-    public PreparedWindowsSession(IWindowsSigningNative native, WindowsSigningWorker worker, WindowsSigningKey key, X509Certificate2 certificate, OperatorCredential credential, SemaphoreSlim gate, IClock clock)
+    public PreparedWindowsSession(IWindowsSigningNative native, WindowsSigningWorker worker, WindowsSigningKey key, X509Certificate2 certificate, OperatorCredential credential, SemaphoreSlim gate, IClock clock, PdfCertificateSigner? signPdf)
     {
-        _native = native; _worker = worker; _key = key; _certificate = certificate; _credential = credential; _gate = gate; _clock = clock;
+        _native = native; _worker = worker; _key = key; _certificate = certificate; _credential = credential; _gate = gate; _clock = clock; _signPdf = signPdf;
         using var rsa = certificate.GetRSAPublicKey(); using var ec = certificate.GetECDsaPublicKey();
         _rsa = rsa is not null; _keySize = rsa?.KeySize ?? ec!.KeySize; _digest = !_rsa && _keySize == 384 ? HashAlgorithmName.SHA384 : HashAlgorithmName.SHA256;
     }
     public bool IsMock => false;
     public bool CanSign => true;
-    public bool CanSignPdf => true;
+    public bool CanSignPdf => _signPdf is not null;
     public string? SigningAlgorithm => _rsa ? AttestationAlgorithm.PivRsaPkcs1Sha256 : _keySize == 384 ? AttestationAlgorithm.PivEcdsaSha384 : AttestationAlgorithm.PivEcdsaSha256;
     public string StatusText => "Windows signing session prepared.";
     public Task<CredentialCaptureResult> WaitForPresenceAsync(TimeSpan timeout, CancellationToken cancellationToken = default) => throw new NotSupportedException();
@@ -204,6 +207,8 @@ internal sealed class PreparedWindowsSession : IPreparedCredentialSession, IEmbe
     public Task<CredentialSignResult> TrySignPdfAsync(byte[] pdf, OperatorCredential credential, string? pin = null, DateTimeOffset? signingTime = null, CancellationToken cancellationToken = default)
         => Execute(credential, cancellationToken, () =>
         {
+            if (_signPdf is null) return CredentialSignResult.Failed("PDF certification is unavailable.");
+
             Exception? failure = null;
             byte[] SignDigest(byte[] hash)
             {
@@ -211,7 +216,7 @@ internal sealed class PreparedWindowsSession : IPreparedCredentialSession, IEmbe
                 catch (Exception ex) { failure = ex; throw; }
             }
 
-            if (!PadesSignature.TrySign(pdf, _certificate, _digest, SignDigest, credential.DisplayName,
+            if (!_signPdf(pdf, _certificate, _digest, SignDigest, credential.DisplayName,
                 signingTime ?? _clock.UtcNow, out var signed, out var cms, out var error))
             {
                 if (failure is OperationCanceledException) cancellationToken.ThrowIfCancellationRequested();

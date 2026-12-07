@@ -186,7 +186,7 @@ internal static class PlanContractSidecar
     public static string? ReportDeclarationError(ProgramSidecar sidecar)
     {
         var kinds = sidecar.ReportKinds ?? [ReportKinds.Status];
-        if (kinds.Length == 0 || kinds.Any(kind => !ReportTemplateSnapshot.IsKindId(kind))
+        if (kinds.Length == 0 || kinds.Any(kind => !ReportTemplateRules.IsKindId(kind))
             || kinds.Distinct(StringComparer.OrdinalIgnoreCase).Count() != kinds.Length)
         {
             return "reportKinds must list unique IDs using letters, digits, hyphens or underscores.";
@@ -199,7 +199,7 @@ internal static class PlanContractSidecar
         {
             if (!kinds.Contains(kind, StringComparer.OrdinalIgnoreCase))
                 return $"reportTemplates kind '{kind}' must be listed in reportKinds.";
-            if (!ReportTemplateSnapshot.IsTemplatePath(path) || !path.StartsWith("reports/", StringComparison.Ordinal))
+            if (!ReportTemplateRules.IsTemplatePath(path) || !path.StartsWith("reports/", StringComparison.Ordinal))
                 return $"reportTemplates kind '{kind}' must name a plan-relative .typ file under reports/.";
         }
         return null;

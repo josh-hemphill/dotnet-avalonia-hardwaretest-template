@@ -8,9 +8,10 @@ using MiPdf.Forms;
 using MiPdf.Objects;
 using MiPdf.Signatures;
 
-namespace HardwareTest.Core.Reporting;
+namespace HardwareTest.Reporting.Pdf;
 
-internal static class PadesSignature
+/// Creates and verifies the HardwareTest embedded PDF certification profile.
+public static class PadesSignature
 {
     private const int SignatureSize = 32 * 1024;
     private const string FieldName = "HardwareTestCertification";
@@ -21,8 +22,8 @@ internal static class PadesSignature
     private static readonly PdfName DocMdp = PdfName.Get("DocMDP");
     private static readonly SearchValues<byte> HexDigits = SearchValues.Create("0123456789ABCDEFabcdef"u8);
 
-    // The provider signs a digest using its retained key. ECDSA providers return native P1363 bytes.
-    internal static bool TrySign(
+    /// Certifies the PDF using an external digest signer. ECDSA signers supply IEEE P1363 bytes.
+    public static bool TrySign(
         byte[] pdf, X509Certificate2 certificate, HashAlgorithmName digestAlgorithm, Func<byte[], byte[]> signHash,
         string displayName, DateTimeOffset signingTime, out byte[] signedPdf, out byte[] cms, out string? error)
     {
@@ -71,7 +72,8 @@ internal static class PadesSignature
         return CmsUtil.AssembleSignedData(attributes, signature, certificate, digestAlgorithm: digestAlgorithm);
     }
 
-    internal static bool TryVerify(byte[] pdf, string? expectedSignerThumbprint, out string? error)
+    /// Verifies whole-file certification and binds the signature to the expected certificate thumbprint.
+    public static bool TryVerify(byte[] pdf, string? expectedSignerThumbprint, out string? error)
     {
         if (string.IsNullOrWhiteSpace(expectedSignerThumbprint))
         {

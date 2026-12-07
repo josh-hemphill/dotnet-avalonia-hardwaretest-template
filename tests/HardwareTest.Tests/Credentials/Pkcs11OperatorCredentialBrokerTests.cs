@@ -1,5 +1,6 @@
 using HardwareTest.Core.Credentials;
 using HardwareTest.Core.Settings;
+using HardwareTest.Reporting.Pdf;
 using HardwareTest.Tests.Reporting;
 using Net.Pkcs11Interop.Common;
 using Xunit;
@@ -197,7 +198,7 @@ public sealed class Pkcs11OperatorCredentialBrokerTests
     }
 
     private static Pkcs11OperatorCredentialBroker CreateBroker(IOperatorCredentialPresenceBroker? presence = null)
-        => new(new AppSettings { Pkcs11LibraryPath = "definitely-not-a-real-pkcs11-module" }, presence: presence);
+        => new(new AppSettings { Pkcs11LibraryPath = "definitely-not-a-real-pkcs11-module" }, presence: presence, signPdf: PadesSignature.TrySign);
 
     private static OperatorCredential CapturedBadge()
         => new() { DisplayName = "Jane Certifier", Serial = "badge-1", Thumbprint = "001122" };

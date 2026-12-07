@@ -1,13 +1,12 @@
 using System.Globalization;
-using System.Text;
 using System.Text.Json;
 using HardwareTest.Core.Credentials;
 using HardwareTest.Core.IO;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Serialization;
 using HardwareTest.Core.Settings;
+using HardwareTest.Reporting.Pdf;
 using Serilog;
-using TypstInterop;
 
 namespace HardwareTest.Core.Reporting;
 
@@ -40,7 +39,7 @@ public sealed class TypstReportService(
     private readonly IRunStore _runStore = runStore;
     private readonly ISuiteRunStore? _suiteRunStore = suiteRunStore;
     private readonly AppSettings _settings = settings;
-    private readonly Lazy<TypstCompiler> _compiler = new(() => new TypstCompiler());
+    private readonly Lazy<TypstPdfRenderer> _compiler = new(() => new TypstPdfRenderer());
     private readonly ILogger _logger = logger ?? Log.ForContext<TypstReportService>();
     private bool _disposed;
 
@@ -63,7 +62,7 @@ public sealed class TypstReportService(
         TestRunRecord run, IReadOnlyList<string> kinds, DutHistoryReport? history, ReportAttestation? compileIdentity,
         bool useSuiteAggregate, CancellationToken cancellationToken)
     {
-        ReportAttestationService.RequireReportWritable(run, _runStore.GetRunDirectory(run.RunId));
+        ReportEvidenceWriteGuard.RequireReportWritable(run, _runStore.GetRunDirectory(run.RunId));
         using var operation = await ReportRevisions.LockAsync(_runStore.GetRunDirectory(run.RunId), cancellationToken).ConfigureAwait(false);
         var (candidate, baseline) = await ReportRevisions.CaptureInputsAsync(run, _runStore, cancellationToken).ConfigureAwait(false);
         if (useSuiteAggregate)
@@ -71,7 +70,7 @@ public sealed class TypstReportService(
             candidate = ReportRevisions.Clone(run);
             if (baseline is not null) ReportRevisions.MergeHistory(candidate, baseline.Run);
         }
-        ReportAttestationService.RequireCompletedAttempt(candidate);
+        ReportEvidenceWriteGuard.RequireCompletedAttempt(candidate);
         var normalized = NormalizeKinds(kinds);
         var artifacts = await GenerateReportsCoreAsync(candidate, normalized, history, compileIdentity, baseline, cancellationToken).ConfigureAwait(false);
         ReportRevisions.PublishHistory(run, candidate);
@@ -88,7 +87,7 @@ public sealed class TypstReportService(
     {
         cancellationToken.ThrowIfCancellationRequested();
         var dir = _runStore.GetRunDirectory(run.RunId);
-        ReportAttestationService.RequireReportWritable(run, dir);
+        ReportEvidenceWriteGuard.RequireReportWritable(run, dir);
         var compiled = new List<(string Kind, string Title, byte[] Pdf)>();
         foreach (var kind in kinds)
         {
@@ -100,7 +99,7 @@ public sealed class TypstReportService(
             compiled.Add((kind, title, pdfBytes));
         }
 
-        ReportAttestationService.RequireReportWritable(run, dir);
+        ReportEvidenceWriteGuard.RequireReportWritable(run, dir);
         var artifacts = new List<RunReportArtifact>();
         var now = DateTimeOffset.UtcNow;
         var generation = Guid.NewGuid().ToString("N");
@@ -156,7 +155,7 @@ public sealed class TypstReportService(
     {
         foreach (var child in suiteRun.PlanRuns)
         {
-            ReportAttestationService.RequireReportWritable(child, _runStore.GetRunDirectory(child.RunId));
+            ReportEvidenceWriteGuard.RequireReportWritable(child, _runStore.GetRunDirectory(child.RunId));
         }
         if (suiteRun.IsSchemaReadOnly)
         {
@@ -264,7 +263,7 @@ public sealed class TypstReportService(
             }
 
             var kind = raw.Trim().ToLowerInvariant();
-            if (!ReportTemplateSnapshot.IsKindId(kind)) throw new InvalidDataException($"Invalid report kind '{raw}'.");
+            if (!ReportTemplateRules.IsKindId(kind)) throw new InvalidDataException($"Invalid report kind '{raw}'.");
             if (!list.Contains(kind, StringComparer.OrdinalIgnoreCase))
             {
                 list.Add(kind);
@@ -343,54 +342,40 @@ public sealed class TypstReportService(
             : null;
         ReportAttestationStamp.FormatInputs(attestation, out var attestationKind, out var attestationDetail, out var attestationAt);
 
-        var result = _compiler.Value.Compile(c =>
+        return _compiler.Value.Compile(assets, new Dictionary<string, string>
         {
-            var builder = c
-                .WithSource(assets.Template)
-                .WithFile("run.json", resultJson, Encoding.UTF8)
-                .WithInput("title", title)
-                .WithInput("runId", run.RunId)
-                .WithInput("planName", run.PlanName)
-                .WithInput("executionScope", run.ExecutionScopeText)
-                .WithInput("executionScopeKind", run.ExecutionScope ?? string.Empty)
-                .WithInput("referenceEvidence", HardwareTest.Core.BenchReferences.BenchReferenceEvidence.Describe(run))
-                .WithInput("includeReferenceEvidence", run.ReferenceRules.Count > 0 || run.ReferenceUses.Count > 0 ? "true" : "false")
-                .WithInput("dutSerial", run.DutSerial ?? "n/a")
-                .WithInput("result", run.Result.ToString())
-                .WithInput("startedAt", run.StartedAt.ToString("u", CultureInfo.InvariantCulture))
-                .WithInput("completedAt", run.CompletedAt?.ToString("u", CultureInfo.InvariantCulture) ?? "n/a")
-                .WithInput("sampleCount", run.Samples.Count.ToString(CultureInfo.InvariantCulture))
-                .WithInput("appVersion", run.AppVersion ?? "unknown")
-                .WithInput("appCommit", run.AppCommitSha ?? "unknown")
-                .WithInput(
-                    "notes",
-                    includePlots
-                        ? $"Generated by HardwareTest {run.AppVersion ?? "unknown"} (commit {run.AppCommitSha ?? "unknown"}). Samples={run.Samples.Count}. Trace={run.TraceId}. Charts from sample data."
-                        : $"Generated by HardwareTest {run.AppVersion ?? "unknown"} (commit {run.AppCommitSha ?? "unknown"}). Samples={run.Samples.Count}. Trace={run.TraceId}.")
-                .WithInput("attemptSummary", FormatAttemptSummary(run))
-                .WithInput("measurementOutcomes", string.Join("\n", run.Steps
-                    .Where(step => !string.IsNullOrWhiteSpace(step.OutcomeDetail))
-                    .Select(step => $"{step.StepPath}: {step.OutcomeDetail}")))
-                .WithInput("runJson", resultJson)
-                .WithInput("includePlots", includePlots ? "true" : "false")
-                .WithInput("includeHistory", includeHistory ? "true" : "false")
-                .WithInput("historySummary", historySummary)
-                .WithInput("historySeverity", historySeverity)
-                .WithInput("historyMetrics", historyMetrics)
-                .WithInput("operatorName", operatorName)
-                .WithInput("attestationKind", attestationKind)
-                .WithInput("attestationDetail", attestationDetail)
-                .WithInput("attestationAt", attestationAt);
-
-            return assets.RegisterLibraries(builder, cancellationToken);
-        });
-
-        if (!result.IsSuccess)
-        {
-            throw new InvalidOperationException($"Typst compilation failed: {result.ErrorMessage}");
-        }
-
-        return result.Output.ToArray();
+            ["title"] = title,
+            ["runId"] = run.RunId,
+            ["planName"] = run.PlanName,
+            ["executionScope"] = run.ExecutionScopeText,
+            ["executionScopeKind"] = run.ExecutionScope ?? string.Empty,
+            ["referenceEvidence"] = HardwareTest.Core.BenchReferences.BenchReferenceEvidence.Describe(run),
+            ["includeReferenceEvidence"] = run.ReferenceRules.Count > 0 || run.ReferenceUses.Count > 0 ? "true" : "false",
+            ["dutSerial"] = run.DutSerial ?? "n/a",
+            ["result"] = run.Result.ToString(),
+            ["startedAt"] = run.StartedAt.ToString("u", CultureInfo.InvariantCulture),
+            ["completedAt"] = run.CompletedAt?.ToString("u", CultureInfo.InvariantCulture) ?? "n/a",
+            ["sampleCount"] = run.Samples.Count.ToString(CultureInfo.InvariantCulture),
+            ["appVersion"] = run.AppVersion ?? "unknown",
+            ["appCommit"] = run.AppCommitSha ?? "unknown",
+            ["notes"] = includePlots
+                ? $"Generated by HardwareTest {run.AppVersion ?? "unknown"} (commit {run.AppCommitSha ?? "unknown"}). Samples={run.Samples.Count}. Trace={run.TraceId}. Charts from sample data."
+                : $"Generated by HardwareTest {run.AppVersion ?? "unknown"} (commit {run.AppCommitSha ?? "unknown"}). Samples={run.Samples.Count}. Trace={run.TraceId}.",
+            ["attemptSummary"] = FormatAttemptSummary(run),
+            ["measurementOutcomes"] = string.Join("\n", run.Steps
+                .Where(step => !string.IsNullOrWhiteSpace(step.OutcomeDetail))
+                .Select(step => $"{step.StepPath}: {step.OutcomeDetail}")),
+            ["runJson"] = resultJson,
+            ["includePlots"] = includePlots ? "true" : "false",
+            ["includeHistory"] = includeHistory ? "true" : "false",
+            ["historySummary"] = historySummary,
+            ["historySeverity"] = historySeverity,
+            ["historyMetrics"] = historyMetrics,
+            ["operatorName"] = operatorName,
+            ["attestationKind"] = attestationKind,
+            ["attestationDetail"] = attestationDetail,
+            ["attestationAt"] = attestationAt,
+        }, new Dictionary<string, string> { ["run.json"] = resultJson }, cancellationToken);
     }
 
     private static string FormatHistoryMetrics(DutHistoryReport history)

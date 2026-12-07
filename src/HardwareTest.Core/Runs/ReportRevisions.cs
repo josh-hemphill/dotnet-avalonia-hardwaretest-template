@@ -178,8 +178,8 @@ public sealed class FileReportRevisionStore(IRunStore runs, IClock? clock = null
         using var operation = operationLockHeld ? null : await ReportRevisions.LockAsync(runs.GetRunDirectory(run.RunId), cancellationToken).ConfigureAwait(false);
         if (PortableFileNames.Sanitize(kind) != kind || kind is "." or "..")
             throw new ArgumentException("Report kind must be a portable filename.", nameof(kind));
-        ReportAttestationService.RequireReportWritable(run, runs.GetRunDirectory(run.RunId));
-        ReportAttestationService.RequireCompletedAttempt(run);
+        ReportEvidenceWriteGuard.RequireReportWritable(run, runs.GetRunDirectory(run.RunId));
+        ReportEvidenceWriteGuard.RequireCompletedAttempt(run);
         var candidate = ReportRevisions.Clone(run);
         await ReportRevisions.RefreshHistoryAsync(candidate, runs, cancellationToken).ConfigureAwait(false);
         var snapshot = JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord);

@@ -2,7 +2,6 @@ using HardwareTest.Core.Credentials;
 using HardwareTest.Core.Engine;
 using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Logging;
-using HardwareTest.Core.Reporting;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Settings;
 using HardwareTest.Core.StationHealth;
@@ -76,19 +75,8 @@ public static class CoreServiceCollectionExtensions
                     settingsStore.AppSettings,
                     sp.GetService<INativeSigningDialogOwner>(),
                     sp.GetRequiredService<IClock>(),
-                    sp.GetRequiredService<IOperatorCredentialPresenceBroker>())));
-        _ = services.AddSingleton<IReportService>(sp =>
-            new TypstReportService(
-                sp.GetRequiredService<IRunStore>(),
-                settingsStore.AppSettings,
-                sp.GetRequiredService<ISuiteRunStore>()));
-        _ = services.AddSingleton<IReportAttestationService>(sp =>
-            new ReportAttestationService(
-                sp.GetRequiredService<IOperatorCredentialBroker>(),
-                sp.GetRequiredService<IRunStore>(),
-                settingsStore.AppSettings,
-                sp.GetRequiredService<IClock>(),
-                new Lazy<IReportService>(sp.GetRequiredService<IReportService>)));
+                    sp.GetRequiredService<IOperatorCredentialPresenceBroker>(),
+                    sp.GetService<PdfCertificateSigner>())));
         _ = services.AddSingleton<IStorageHealthService>(_ =>
             new StorageHealthService(settingsStore.AppSettings, settingsStore.RootDirectory));
         _ = services.AddSingleton<IRunRetentionService>(sp =>

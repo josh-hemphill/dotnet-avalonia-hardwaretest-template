@@ -11,18 +11,19 @@ public sealed class SmartCardSigningRouter : IOperatorCredentialBroker, IEmbedde
     private readonly Func<AppSettings, IOperatorCredentialBroker> _windows;
     private readonly Func<AppSettings, IOperatorCredentialBroker> _pkcs11;
     private readonly SemaphoreSlim _gate = new(1, 1);
-    public SmartCardSigningRouter(AppSettings settings, INativeSigningDialogOwner? owner = null, IClock? clock = null, IOperatorCredentialPresenceBroker? presence = null)
+    public SmartCardSigningRouter(AppSettings settings, INativeSigningDialogOwner? owner = null, IClock? clock = null, IOperatorCredentialPresenceBroker? presence = null, PdfCertificateSigner? signPdf = null)
     {
         _settings = settings; _presence = presence ?? new PcscOperatorCredentialBroker(clock);
-        _windows = _ => new WindowsOperatorCredentialBroker(owner, clock, _presence);
-        _pkcs11 = snapshot => new Pkcs11OperatorCredentialBroker(snapshot, clock, _presence);
+        _windows = _ => new WindowsOperatorCredentialBroker(owner, clock, _presence, signPdf);
+        _pkcs11 = snapshot => new Pkcs11OperatorCredentialBroker(snapshot, clock, _presence, signPdf);
+        CanSignPdf = signPdf is not null;
     }
     internal SmartCardSigningRouter(AppSettings settings, IOperatorCredentialPresenceBroker presence,
         Func<AppSettings, IOperatorCredentialBroker> windows, Func<AppSettings, IOperatorCredentialBroker> pkcs11)
-    { _settings = settings; _presence = presence; _windows = windows; _pkcs11 = pkcs11; }
+    { _settings = settings; _presence = presence; _windows = windows; _pkcs11 = pkcs11; CanSignPdf = true; }
     public bool IsMock => false;
     public bool CanSign => true;
-    public bool CanSignPdf => true;
+    public bool CanSignPdf { get; }
     public string? SigningAlgorithm => null;
     public string StatusText => _presence.StatusText;
     public async Task<CredentialCaptureResult> WaitForPresenceAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
@@ -48,8 +49,8 @@ public sealed class SmartCardSigningRouter : IOperatorCredentialBroker, IEmbedde
                 ? await _pkcs11(snapshot).PrepareSigningAsync(credential, pin, cancellationToken).ConfigureAwait(false)
                 : await _windows(snapshot).PrepareSigningAsync(credential, cancellationToken: cancellationToken).ConfigureAwait(false);
             if (result.Session is null) return result;
-            if (result.Session is not { IsMock: false, CanSign: true, CanSignPdf: true }
-                or not IEmbeddedPdfSigningBroker)
+            if (result.Session is not { IsMock: false, CanSign: true }
+                || (CanSignPdf && result.Session is not ({ CanSignPdf: true } and IEmbeddedPdfSigningBroker)))
             {
                 Pkcs11OperatorCredentialBroker.DisposeResource(result.Session);
                 return CredentialPreparationResult.Failed(CredentialSignResult.Failure(CredentialFailureKind.ConfigurationError,
@@ -67,6 +68,7 @@ public sealed class SmartCardSigningRouter : IOperatorCredentialBroker, IEmbedde
     {
         ct.ThrowIfCancellationRequested();
         if (data.Length == 0) return CredentialSignResult.Failed("Nothing to sign.");
+        if (pdf && !CanSignPdf) return CredentialSignResult.Failed("PDF certification is unavailable.");
         var prepared = await PrepareSigningAsync(credential, pin, ct).ConfigureAwait(false);
         using var session = prepared.Session;
         if (session is null) return prepared.Failure!;

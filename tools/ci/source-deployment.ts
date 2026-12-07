@@ -11,6 +11,7 @@ import {
   hashFile,
   packNativePayload,
   readBuildIdentity,
+  releaseSdkIds,
   stageSample,
   tarExecutable,
 } from "./release.ts";
@@ -226,19 +227,21 @@ async function build(kit: string, options: Inputs): Promise<void> {
       commit,
       repository,
     );
-    await run([
-      "dotnet",
-      "pack",
-      "src/HardwareTest.Deployment",
-      "-c",
-      "Release",
-      "--no-restore",
-      `-p:RuntimeIdentifier=${rid}`,
-      `-p:PackageVersion=${identity.tag.slice(1)}`,
-      "-o",
-      join(candidate, "sdk"),
-      ...sourceProperties,
-    ], { cwd: root, env });
+    for (const id of releaseSdkIds) {
+      await run([
+        "dotnet",
+        "pack",
+        `src/${id}`,
+        "-c",
+        "Release",
+        "--no-restore",
+        `-p:RuntimeIdentifier=${rid}`,
+        `-p:PackageVersion=${identity.tag.slice(1)}`,
+        "-o",
+        join(candidate, "sdk"),
+        ...sourceProperties,
+      ], { cwd: root, env });
+    }
     if (await hashFile(config) !== nugetConfigSha256) {
       throw new Error("NuGet configuration changed during the build.");
     }
@@ -249,6 +252,7 @@ async function build(kit: string, options: Inputs): Promise<void> {
       sdk: sdk.stdout.trim(),
       nugetConfigSha256,
       nugetPackages: await restoredPackages(packages),
+      sdkPackages: await restoredPackages(join(candidate, "sdk")),
       instrument: {
         sha256: instrumentSha256,
         source: instrumentSource ?? "Pinned InstrumentComponents release",

@@ -1,7 +1,6 @@
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
-using HardwareTest.Core.Reporting;
 using HardwareTest.Core.Settings;
 using HardwareTest.Core.Time;
 using Net.Pkcs11Interop.Common;
@@ -17,19 +16,21 @@ public sealed class Pkcs11OperatorCredentialBroker : IOperatorCredentialBroker, 
     private readonly IClock _clock;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly Func<string, IPkcs11Backend> _open;
+    private readonly PdfCertificateSigner? _signPdf;
 
-    public Pkcs11OperatorCredentialBroker(AppSettings settings, IClock? clock = null, IOperatorCredentialPresenceBroker? presence = null)
-        : this(settings, module => new Pkcs11Backend(module), clock, presence) { }
+    public Pkcs11OperatorCredentialBroker(AppSettings settings, IClock? clock = null, IOperatorCredentialPresenceBroker? presence = null, PdfCertificateSigner? signPdf = null)
+        : this(settings, module => new Pkcs11Backend(module), clock, presence, signPdf) { }
 
     internal Pkcs11OperatorCredentialBroker(AppSettings settings, Func<string, IPkcs11Backend> open,
-        IClock? clock = null, IOperatorCredentialPresenceBroker? presence = null)
+        IClock? clock = null, IOperatorCredentialPresenceBroker? presence = null, PdfCertificateSigner? signPdf = null)
     {
         _settings = settings; _open = open; _clock = clock ?? SystemClock.Instance;
         _presence = presence ?? new PcscOperatorCredentialBroker(_clock);
+        _signPdf = signPdf;
     }
     public bool IsMock => false;
     public bool CanSign => true;
-    public bool CanSignPdf => true;
+    public bool CanSignPdf => _signPdf is not null;
     public string? SigningAlgorithm => null;
     public string StatusText { get; private set; } = "Signing provider not queried yet.";
 
@@ -94,7 +95,7 @@ public sealed class Pkcs11OperatorCredentialBroker : IOperatorCredentialBroker, 
             stage = "private-key-binding";
             Token.BindPrivateKey(Certificate.Id);
             cancellationToken.ThrowIfCancellationRequested();
-            var session = new PreparedSession(backend, Token, Certificate.Der, credential, _gate, _clock);
+            var session = new PreparedSession(backend, Token, Certificate.Der, credential, _gate, _clock, _signPdf);
             transferred = true;
             return CredentialPreparationResult.Ready(session);
         }
@@ -197,12 +198,14 @@ public sealed class Pkcs11OperatorCredentialBroker : IOperatorCredentialBroker, 
     public async Task<CredentialSignResult> TrySignPdfAsync(byte[] pdf, OperatorCredential credential, string? pin = null, DateTimeOffset? signingTime = null, CancellationToken cancellationToken = default)
     {
         if (pdf.Length == 0) return CredentialSignResult.Failed("Nothing to sign.");
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!CanSignPdf) return CredentialSignResult.Failed("PDF certification is unavailable.");
         var preparation = await PrepareSigningAsync(credential, pin, cancellationToken).ConfigureAwait(false);
         using var session = preparation.Session;
         return session is null ? preparation.Failure! : await ((IEmbeddedPdfSigningBroker)session).TrySignPdfAsync(pdf, credential, pin, signingTime, cancellationToken).ConfigureAwait(false);
     }
 
-    private sealed class PreparedSession(IPkcs11Backend backend, IPkcs11Token token, byte[] der, OperatorCredential credential, SemaphoreSlim gate, IClock clock) : IPreparedCredentialSession, IEmbeddedPdfSigningBroker
+    private sealed class PreparedSession(IPkcs11Backend backend, IPkcs11Token token, byte[] der, OperatorCredential credential, SemaphoreSlim gate, IClock clock, PdfCertificateSigner? signPdf) : IPreparedCredentialSession, IEmbeddedPdfSigningBroker
     {
         private readonly IPkcs11Backend _backend = backend;
         private readonly IPkcs11Token _token = token;
@@ -210,12 +213,13 @@ public sealed class Pkcs11OperatorCredentialBroker : IOperatorCredentialBroker, 
         private readonly OperatorCredential _credential = credential;
         private readonly SemaphoreSlim _gate = gate;
         private readonly IClock _clock = clock;
+        private readonly PdfCertificateSigner? _signPdf = signPdf;
         private readonly object _operation = new();
         private bool _disposed;
 
         public bool IsMock => false;
         public bool CanSign => true;
-        public bool CanSignPdf => true;
+        public bool CanSignPdf => _signPdf is not null;
         private bool Rsa => _certificate.GetKeyAlgorithm() == "1.2.840.113549.1.1.1";
         private bool Sha384 { get { using var ec = _certificate.GetECDsaPublicKey(); return ec?.KeySize >= 384; } }
         private HashAlgorithmName Digest => Sha384 ? HashAlgorithmName.SHA384 : HashAlgorithmName.SHA256;
@@ -270,6 +274,8 @@ public sealed class Pkcs11OperatorCredentialBroker : IOperatorCredentialBroker, 
         public Task<CredentialSignResult> TrySignPdfAsync(byte[] pdf, OperatorCredential credential, string? pin = null, DateTimeOffset? signingTime = null, CancellationToken cancellationToken = default)
             => Task.FromResult(Execute(credential, cancellationToken, () =>
             {
+                if (_signPdf is null) return CredentialSignResult.Failed("PDF certification is unavailable.");
+
                 Exception? callbackFailure = null;
                 byte[] SignDigest(byte[] hash)
                 {
@@ -277,7 +283,7 @@ public sealed class Pkcs11OperatorCredentialBroker : IOperatorCredentialBroker, 
                     catch (Exception ex) { callbackFailure = ex; throw; }
                 }
 
-                if (!PadesSignature.TrySign(pdf, _certificate, Digest, SignDigest, credential.DisplayName,
+                if (!_signPdf(pdf, _certificate, Digest, SignDigest, credential.DisplayName,
                     signingTime ?? _clock.UtcNow, out var signed, out var cms, out var error))
                 {
                     if (callbackFailure is OperationCanceledException) cancellationToken.ThrowIfCancellationRequested();
