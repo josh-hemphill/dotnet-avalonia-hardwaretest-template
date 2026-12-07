@@ -56,6 +56,8 @@ public sealed partial class AuthoringWorkspaceViewModel
         if (AuthoringInstrumentCatalog.IsLibrary(adapter.TypeId) && string.IsNullOrWhiteSpace(NewInstrumentVisa))
             return "Enter the instrument address for the selected library device.";
         if (IsNewRegisteredDevice && NewDeviceDriver is null) return "Choose a vendor and model before adding the device.";
+        if (IsNewRegisteredDevice && HasNewDeviceCommissioningOptions && NewDeviceCommissioningChoice is null)
+            return "Select the commissioning mode confirmed for this device.";
         if (AuthoringWorkspaceCatalog.Normalize(NewInstrumentSlot) is not { } slot) return "Enter a logical slot name for this instrument.";
         if (InstrumentSlots.Any(existing => string.Equals(existing, slot, StringComparison.OrdinalIgnoreCase))) return $"Slot '{slot}' already exists. Choose a unique logical name.";
         if (EnvironmentInspectionPending) return "Wait for instrument package inspection before adding a slot.";

@@ -171,14 +171,17 @@
             </Grid>
           </TabItem>
           <TabItem Header="Instruments">
-            <Panel>
-              <vm:ProgramSettingsView IsVisible="{Binding !HasImportedProcedure}" IsEnabled="{Binding CanEditProgramSettings}"/>
-              <StackPanel IsVisible="{Binding HasImportedProcedure}" Spacing="10">
-                <TextBlock Text="Procedure instruments" Classes="routeTitle"/>
-                <TextBlock Text="Select a procedure step in Sequence to edit its instrument bindings." TextWrapping="Wrap"/>
-                <Button Content="Open Sequence" Click="OnShowProcedure" Classes="authoringAction" HorizontalAlignment="Left"/>
+            <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+              <StackPanel Spacing="16" Classes="routeBody" MaxWidth="1120">
+                <vm:ProgramSettingsView IsVisible="{Binding !HasImportedProcedure}" IsEnabled="{Binding CanEditProgramSettings}"/>
+                <StackPanel IsVisible="{Binding HasImportedProcedure}" Spacing="10">
+                  <TextBlock Text="Procedure instruments" Classes="routeTitle"/>
+                  <TextBlock Text="Select a procedure step in Sequence to edit its instrument bindings." TextWrapping="Wrap"/>
+                  <Button Content="Open Sequence" Click="OnShowProcedure" Classes="authoringAction" HorizontalAlignment="Left"/>
+                </StackPanel>
+                <vm:SpectrumEnvelopesView/>
               </StackPanel>
-            </Panel>
+            </ScrollViewer>
           </TabItem>
           <TabItem Header="Issues"><ContentControl x:Name="IssuesRoute"/></TabItem>
           <TabItem Header="Environment"><vm:WorkspaceEnvironmentView/></TabItem>

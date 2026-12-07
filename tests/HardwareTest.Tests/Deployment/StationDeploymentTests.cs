@@ -24,6 +24,30 @@ public sealed class StationDeploymentTests
     }
 
     [Fact]
+    public async Task Recipe_parses_typed_native_GPIB_and_rejects_duplicate_routes_before_extraction()
+    {
+        using var temp = new TempDataDirectory();
+        var path = Path.Combine(temp.Path, "recipe.json");
+        const string json = """
+            {
+              "schemaVersion":1,"releaseLock":"missing.json","programId":"bench","programDirectory":"program",
+              "nativeGpibEndpoints":[
+                {"address":"GPIB0::7::2::INSTR","requireTrailingLineFeed":true,"driverId":"keysight.hp3585b","commissioning":"QualifiedNativeTraceNormalModeConfirmed"},
+                {"address":"GPIB0::7::2::INSTR"}
+              ]
+            }
+            """;
+        File.WriteAllText(path, json);
+        var recipe = JsonSerializer.Deserialize(json, StationDeploymentJson.Default.StationRecipe)!;
+        Assert.Equal(new StationNativeGpibEndpoint("GPIB0::7::2::INSTR", RequireTrailingLineFeed: true,
+            DriverId: "keysight.hp3585b", Commissioning: "QualifiedNativeTraceNormalModeConfirmed"), recipe.NativeGpibEndpoints![0]);
+        var output = Path.Combine(temp.Path, "payload");
+        var failure = await Assert.ThrowsAsync<InvalidDataException>(() => new StationDeployment(path).AssembleAsync(output));
+        Assert.Contains("configured more than once", failure.Message);
+        Assert.False(Directory.Exists(output));
+    }
+
+    [Fact]
     public async Task Installation_copies_locked_payload_and_seed_without_inheriting_station_data()
     {
         using var temp = new TempDataDirectory();

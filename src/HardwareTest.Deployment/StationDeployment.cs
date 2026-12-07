@@ -44,8 +44,7 @@ public sealed partial class StationDeployment(string recipePath)
             var plugins = StagePlugins(recipe, input, stage, rid);
             var plan = FindProgram(app, recipe.ProgramId);
             await ValidatePlanAsync(app, plan, plugins, cancellationToken).ConfigureAwait(false);
-            if (recipe.StationSettings is not null)
-                DeploymentFiles.Copy(Resolve(input, recipe.StationSettings), Path.Combine(stage, "seed", "settings.json"));
+            StageSettings(recipe, input, stage);
             foreach (var relative in recipe.ReportAssets)
             {
                 DeploymentFiles.Copy(DeploymentFiles.Under(Path.Combine(input, "reports"), relative),
@@ -177,6 +176,11 @@ public sealed partial class StationDeployment(string recipePath)
             throw new InvalidDataException("An authoringHome or workspacePackages apply to an Authoring workspace.");
         if (recipe.AuthoringHome is not null && recipe.WorkspacePackages.Length != 0)
             throw new InvalidDataException("Choose an authoringHome or explicit workspacePackages for deployment.");
+        if (recipe.NativeGpibEndpoints is { } endpoints && Core.Settings.NativeGpibAddress.ValidationError(
+            endpoints.Select(endpoint => (endpoint?.Address, endpoint?.MaxMessageBytes ?? 0))) is { } error)
+        {
+            throw new InvalidDataException(error);
+        }
         if (recipe.Smoke is { TimeoutSeconds: < 1 or > 1800 }) throw new InvalidDataException("Smoke timeout must be between 1 and 1800 seconds.");
     }
 

@@ -24,6 +24,9 @@ public sealed partial class AuthoringWorkspaceViewModel
             NewDeviceCommissioning = string.Empty;
             OnPropertyChanged(nameof(NewDeviceGuidance));
             OnPropertyChanged(nameof(NewDeviceConfigurationExample));
+            OnPropertyChanged(nameof(NewDeviceCommissioningOptions));
+            OnPropertyChanged(nameof(HasNewDeviceCommissioningOptions));
+            OnPropertyChanged(nameof(NewDeviceCommissioningChoice));
             OnPropertyChanged(nameof(NewInstrumentAvailabilityText));
             OnPropertyChanged(nameof(CanAddInstrumentSlot));
         }
@@ -36,10 +39,54 @@ public sealed partial class AuthoringWorkspaceViewModel
             if (!SetField(ref field, value)) return;
             OnPropertyChanged(nameof(EditDeviceGuidance));
             OnPropertyChanged(nameof(EditDeviceConfigurationExample));
+            OnPropertyChanged(nameof(EditDeviceCommissioningOptions));
+            OnPropertyChanged(nameof(HasEditDeviceCommissioningOptions));
+            OnPropertyChanged(nameof(EditDeviceCommissioningChoice));
         }
     }
-    public string NewDeviceCommissioning { get; set => SetField(ref field, value ?? string.Empty); } = string.Empty;
-    public string EditDeviceCommissioning { get; set => SetField(ref field, value ?? string.Empty); } = string.Empty;
+    public string NewDeviceCommissioning
+    {
+        get;
+        set
+        {
+            if (!SetField(ref field, value ?? string.Empty)) return;
+            OnPropertyChanged(nameof(NewDeviceCommissioningChoice));
+            OnPropertyChanged(nameof(NewInstrumentAvailabilityText));
+            OnPropertyChanged(nameof(CanAddInstrumentSlot));
+        }
+    } = string.Empty;
+
+    public string EditDeviceCommissioning
+    {
+        get;
+        set
+        {
+            if (SetField(ref field, value ?? string.Empty)) OnPropertyChanged(nameof(EditDeviceCommissioningChoice));
+        }
+    } = string.Empty;
+
+    public IReadOnlyList<DeviceCommissioningOption> NewDeviceCommissioningOptions => NewDeviceDriver?.CommissioningOptions ?? [];
+    public IReadOnlyList<DeviceCommissioningOption> EditDeviceCommissioningOptions => EditDeviceDriver?.CommissioningOptions ?? [];
+    public bool HasNewDeviceCommissioningOptions => NewDeviceCommissioningOptions.Count > 0;
+    public bool HasEditDeviceCommissioningOptions => EditDeviceCommissioningOptions.Count > 0;
+
+    public DeviceCommissioningOption? NewDeviceCommissioningChoice
+    {
+        get => NewDeviceCommissioningOptions.FirstOrDefault(option => option.Value == NewDeviceCommissioning);
+        set
+        {
+            if (value is not null) NewDeviceCommissioning = value.Value;
+        }
+    }
+
+    public DeviceCommissioningOption? EditDeviceCommissioningChoice
+    {
+        get => EditDeviceCommissioningOptions.FirstOrDefault(option => option.Value == EditDeviceCommissioning);
+        set
+        {
+            if (value is not null) EditDeviceCommissioning = value.Value;
+        }
+    }
     public string EditDeviceChannels { get; set => SetField(ref field, value ?? string.Empty); } = string.Empty;
     public string EditDeviceOutputs { get; set => SetField(ref field, value ?? string.Empty); } = string.Empty;
     public string NewDeviceGuidance => DeviceGuidance(NewDeviceDriver);
@@ -48,7 +95,8 @@ public sealed partial class AuthoringWorkspaceViewModel
     public string EditDeviceConfigurationExample => EditDeviceDriver?.ConfigurationExample ?? string.Empty;
     private static string DeviceGuidance(DeviceDriverInfo? info) => info is null ? "Choose a vendor and model. The core library has no bundled device drivers."
         : $"{info.Summary}. Package: {info.Package} {DeviceDriverCatalog.Version}. {info.Operations.Count} published operations. "
-            + (info.Commissioning.Length == 0 ? "No specialized commissioning assertion. " : $"Before running, confirm: {info.Commissioning}. ")
+            + (info.CommissioningOptions.Count > 0 ? "Select the commissioning confirmed for this device. "
+                : info.Commissioning.Length == 0 ? "No specialized commissioning assertion. " : $"Before running, confirm: {info.Commissioning}. ")
             + "Software preview; physical bench qualification is pending. Selecting a model does not probe the device.";
 
     public string SelectedDeviceArgumentHelp

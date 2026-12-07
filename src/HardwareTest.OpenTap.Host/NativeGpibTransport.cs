@@ -1,5 +1,4 @@
 using System.Collections.Frozen;
-using System.Globalization;
 using System.Runtime.CompilerServices;
 using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Settings;
@@ -27,15 +26,13 @@ internal sealed class NativeGpibTransport
         Func<string, AccessModes, int, Ivi.Visa.IVisaSession>? open = null)
     {
         _open = open ?? GlobalResourceManager.Open;
+        var settings = endpoints.ToArray();
+        if (NativeGpibEndpoint.ValidationError(settings) is { } error) throw new InvalidDataException(error);
         var routes = new Dictionary<string, Route>(StringComparer.OrdinalIgnoreCase);
-        foreach (var setting in endpoints)
+        foreach (var setting in settings)
         {
-            if (setting is null || !TryParse(setting.Address, out var board, out var device)
-                || setting.MaxMessageBytes is < 1 or > 1_000_000
-                || !routes.TryAdd(setting.Address, new(setting, new("HardwareTest.Visa", board), device)))
-            {
-                throw new InvalidDataException("Native GPIB requires unique canonical GPIB<n>::<primary>[::<secondary>]::INSTR bindings and a message bound of 1–1,000,000 bytes.");
-            }
+            _ = NativeGpibEndpoint.TryParseAddress(setting.Address, out var board, out var primary, out var secondary);
+            routes.Add(setting.Address, new(setting, new("HardwareTest.Visa", board), new(primary, secondary)));
         }
         _routes = routes.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
         if (_routes.Count > 0) NativeGpibAdapters.EnsureConnector();
@@ -121,29 +118,4 @@ internal sealed class NativeGpibTransport
             throw;
         }
     }
-
-    private static bool TryParse(string? address, out uint board, out BusDeviceAddress device)
-    {
-        board = 0;
-        device = default;
-        var parts = address?.Split("::", StringSplitOptions.None);
-        if (parts is not { Length: 3 or 4 } || parts[^1] != "INSTR" || !parts[0].StartsWith("GPIB", StringComparison.Ordinal)
-            || !uint.TryParse(parts[0].AsSpan(4), NumberStyles.None, CultureInfo.InvariantCulture, out board)
-            || parts[0] != FormattableString.Invariant($"GPIB{board}") || !TryDeviceAddress(parts[1], out var primary))
-        {
-            return false;
-        }
-        byte? secondary = null;
-        if (parts.Length == 4)
-        {
-            if (!TryDeviceAddress(parts[2], out var number)) return false;
-            secondary = number;
-        }
-        device = new(primary, secondary);
-        return true;
-    }
-
-    private static bool TryDeviceAddress(string text, out byte address)
-        => byte.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out address) && address <= 30
-            && text == address.ToString(CultureInfo.InvariantCulture);
 }
