@@ -5,6 +5,7 @@ public sealed partial class StandaloneBoundaryTests
     private sealed class RejectionWorkingDirectory : IDisposable
     {
         internal string DirectoryPath { get; } = Directory.CreateTempSubdirectory("ht-standalone-rejection-").FullName;
+        private bool _retained;
 
         internal RejectionWorkingDirectory()
         {
@@ -22,6 +23,11 @@ public sealed partial class StandaloneBoundaryTests
             }
         }
 
-        public void Dispose() => RemoveOwnedDirectory(DirectoryPath);
+        internal void Retain() => _retained = true;
+
+        public void Dispose()
+        {
+            if (!_retained) RemoveOwnedDirectory(DirectoryPath);
+        }
     }
 }

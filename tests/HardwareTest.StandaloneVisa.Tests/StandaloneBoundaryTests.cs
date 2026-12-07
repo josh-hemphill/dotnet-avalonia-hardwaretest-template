@@ -1,9 +1,11 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json.Nodes;
 using System.Xml.Linq;
 using HardwareTest.Authoring;
@@ -15,8 +17,12 @@ namespace HardwareTest.StandaloneVisa.Tests;
 public sealed partial class StandaloneBoundaryTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "ht-standalone-test-" + Guid.NewGuid().ToString("N"));
+    private bool _retainFixtureDirectory;
     public StandaloneBoundaryTests() => Directory.CreateDirectory(_root);
-    public void Dispose() => RemoveOwnedDirectory(_root);
+    public void Dispose()
+    {
+        if (!_retainFixtureDirectory) RemoveOwnedDirectory(_root);
+    }
 
     private static void RemoveOwnedDirectory(string directory)
     {
@@ -589,7 +595,7 @@ public sealed partial class StandaloneBoundaryTests : IDisposable
         }
     }
 
-    private static async Task<(int Code, string Output)> Run(string home, string assembly, string argument, string mode = "--managed", bool allowFailure = false)
+    private async Task<(int Code, string Output)> Run(string home, string assembly, string argument, string mode = "--managed", bool allowFailure = false)
     {
         using var rejectionDirectory = mode is "--invalid-selected-metadata" or "--invalid-multiple-roots" or "--replace-approved-contract" or "--replace-approved-provider"
             ? new RejectionWorkingDirectory() : null;
@@ -605,18 +611,157 @@ public sealed partial class StandaloneBoundaryTests : IDisposable
         start.ArgumentList.Add(Path.Combine(rejectionDirectory?.DirectoryPath ?? home, assembly));
         if (assembly != StandaloneVisaPackage.WrapperFileName) start.ArgumentList.Add(mode);
         start.ArgumentList.Add(argument);
-        using var child = Process.Start(start)!;
-        var stdout = child.StandardOutput.ReadToEndAsync();
-        var stderr = child.StandardError.ReadToEndAsync();
-        try { await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30)); }
-        catch
+        var elapsed = Stopwatch.StartNew();
+        using var childLifetime = new FixtureChildLifetime(Process.Start(start)!);
+        var child = childLifetime.Child;
+        var childId = child.Id;
+        var stdoutReader = child.StandardOutput;
+        var stderrReader = child.StandardError;
+        using var drainStop = new CancellationTokenSource();
+        var stdout = new FixtureOutput();
+        var stderr = new FixtureOutput();
+        var stdoutRead = stdout.ReadAsync(stdoutReader, drainStop.Token);
+        var stderrRead = stderr.ReadAsync(stderrReader, drainStop.Token);
+        var drain = Task.WhenAll(stdoutRead, stderrRead);
+        var exit = child.WaitForExitAsync();
+        var phase = "waiting for child exit";
+        try
         {
-            if (!child.HasExited) child.Kill(entireProcessTree: true);
-            await child.WaitForExitAsync();
-            throw;
+            await exit.WaitAsync(TimeSpan.FromSeconds(30));
+            phase = "draining redirected output after child exit";
+            await drain.WaitAsync(TimeSpan.FromSeconds(10));
         }
-        var output = await stdout + await stderr;
+        catch (Exception primary)
+        {
+            var failedAt = elapsed.Elapsed;
+            var statesAtFailure = $"Exit task {exit.Status}, stdout {stdoutRead.Status}, stderr {stderrRead.Status}.";
+            var failures = new List<Exception> { primary };
+            if (!exit.IsCompletedSuccessfully)
+            {
+                try { if (!child.HasExited) child.Kill(entireProcessTree: true); }
+                catch (Exception cleanup) { failures.Add(cleanup); }
+                try { await exit.WaitAsync(TimeSpan.FromSeconds(10)); }
+                catch (Exception cleanup) { failures.Add(cleanup); }
+            }
+            // Disposal requests release of each reader. An entered anonymous
+            // pipe read can still be pending, so report the observed outcome.
+            try { drainStop.Cancel(); }
+            catch (Exception cleanup) { failures.Add(cleanup); }
+            try { stdoutReader.Dispose(); }
+            catch (Exception cleanup) { failures.Add(cleanup); }
+            try { stderrReader.Dispose(); }
+            catch (Exception cleanup) { failures.Add(cleanup); }
+            bool drainSettled = await Task.WhenAny(drain, Task.Delay(TimeSpan.FromSeconds(5))) == drain;
+            foreach (var read in new[] { stdoutRead, stderrRead })
+            {
+                if (read.Exception is { } readFailure)
+                {
+                    foreach (var error in readFailure.InnerExceptions)
+                        if (!ReferenceEquals(error, primary)) failures.Add(error);
+                }
+            }
+            // Observe the aggregate as well as the individual reader results.
+            _ = drain.ContinueWith(static task => _ = task.Exception, CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            if (!exit.IsCompletedSuccessfully) childLifetime.Retain(exit);
+            if (!exit.IsCompletedSuccessfully || !drainSettled)
+            {
+                _retainFixtureDirectory = true;
+                rejectionDirectory?.Retain();
+            }
+            string rejectionLog = string.Empty;
+            if (rejectionDirectory is not null && exit.IsCompletedSuccessfully)
+            {
+                try { rejectionLog = ReadRejectionTail(rejectionDirectory.DirectoryPath); }
+                catch (Exception cleanup) { failures.Add(cleanup); }
+            }
+            throw new InvalidOperationException(
+                $"Standalone VISA fixture {mode} ({assembly}, PID {childId}) failed while {phase} after {failedAt.TotalSeconds:F1}s. "
+                + statesAtFailure + " "
+                + $"Exit observed after cleanup: {exit.IsCompletedSuccessfully}. Reader tasks settled: {drainSettled} "
+                + $"(stdout {stdoutRead.Status}, stderr {stderrRead.Status}). "
+                + $"Working directory: {start.WorkingDirectory}.\n"
+                + $"stdout tail:\n{stdout.Tail}\nstderr tail:\n{stderr.Tail}\nrejection log tail:\n{rejectionLog}",
+                new AggregateException(failures));
+        }
+        var output = stdout.Text + stderr.Text;
+        try { stdoutReader.Dispose(); }
+        finally { stderrReader.Dispose(); }
         if (!allowFailure) Assert.True(child.ExitCode is 0 or 17, output);
         return (child.ExitCode, output);
+    }
+
+    private static string ReadRejectionTail(string directory)
+    {
+        var path = Path.Combine(directory, "rejection.log");
+        if (!File.Exists(path)) return string.Empty;
+        using var stream = File.OpenRead(path);
+        _ = stream.Seek(Math.Max(0, stream.Length - FixtureOutput.TailSize), SeekOrigin.Begin);
+        using var reader = new StreamReader(stream);
+        return reader.ReadToEnd();
+    }
+
+    private sealed class FixtureChildLifetime(Process child) : IDisposable
+    {
+        private static readonly ConcurrentDictionary<Process, Task> UnconfirmedChildren = new();
+        private bool _retained;
+        internal Process Child { get; } = child;
+
+        internal void Retain(Task exit)
+        {
+            // Preserve Process's original watcher. Disposing it on failure can
+            // unregister the only observation of an eventual child exit.
+            _retained = true;
+            UnconfirmedChildren[Child] = exit;
+            _ = exit.ContinueWith(observed =>
+            {
+                if (!observed.IsCompletedSuccessfully)
+                {
+                    _ = observed.Exception;
+                    return;
+                }
+                try
+                {
+                    Child.Dispose();
+                    _ = UnconfirmedChildren.TryRemove(Child, out _);
+                }
+                catch (Exception cleanup)
+                {
+                    // Keep the exact owner and the release error in a failed
+                    // test process until the enclosing runner retires it.
+                    UnconfirmedChildren[Child] = Task.FromException(cleanup);
+                    _ = UnconfirmedChildren[Child].Exception;
+                }
+            }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+        }
+
+        public void Dispose()
+        {
+            if (!_retained) Child.Dispose();
+        }
+    }
+
+    private sealed class FixtureOutput
+    {
+        internal const int TailSize = 8 * 1024;
+        private readonly StringBuilder _captured = new();
+        internal string Text => _captured.ToString();
+        internal string Tail
+        {
+            get
+            {
+                lock (_captured)
+                    return _captured.ToString(Math.Max(0, _captured.Length - TailSize), Math.Min(_captured.Length, TailSize));
+            }
+        }
+
+        internal async Task ReadAsync(StreamReader reader, CancellationToken cancellationToken)
+        {
+            var buffer = new char[2048];
+            while (await reader.ReadAsync(buffer.AsMemory(), cancellationToken) is > 0 and var count)
+            {
+                lock (_captured) _ = _captured.Append(buffer, 0, count);
+            }
+        }
     }
 }
