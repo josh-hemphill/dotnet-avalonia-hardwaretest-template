@@ -47,9 +47,9 @@ public sealed class BenchSafetyServiceTests
         Assert.Equal(BenchOwnershipSettlement.Drained, closed.Ownership); Assert.False(closed.AdmissionReopened);
         Assert.Equal(BenchEmergencyState.NeverRequested, closed.EmergencyStateAtSettlement);
         Assert.Equal(BenchEmergencyOutcome.NeverRequested, (await shutdown.AdapterCompletion).Outcome);
-        Assert.Throws<ObjectDisposedException>(() => noAdapter.RequestStop());
-        Assert.Throws<ObjectDisposedException>(() => noAdapter.RequestExitStop());
-        Assert.Throws<ObjectDisposedException>(() => noAdapter.BeginShutdown()); noAdapter.Dispose(); noAdapter.Dispose();
+        _ = Assert.Throws<ObjectDisposedException>(noAdapter.RequestStop);
+        _ = Assert.Throws<ObjectDisposedException>(noAdapter.RequestExitStop);
+        _ = Assert.Throws<ObjectDisposedException>(noAdapter.BeginShutdown); noAdapter.Dispose(); noAdapter.Dispose();
     }
 
     [Fact]
@@ -57,7 +57,7 @@ public sealed class BenchSafetyServiceTests
     {
         var entered = Signal(); var finish = Signal(); var calls = 0;
         using var owner = new BenchSafetyService(new Adapter(() =>
-        { Interlocked.Increment(ref calls); entered.SetResult(); finish.Task.GetAwaiter().GetResult(); }));
+        { _ = Interlocked.Increment(ref calls); entered.SetResult(); finish.Task.GetAwaiter().GetResult(); }));
         var first = owner.RequestStop(); await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         try
         {
@@ -66,13 +66,13 @@ public sealed class BenchSafetyServiceTests
             Assert.Same(first.AdapterCompletion, second.AdapterCompletion); Assert.Same(first.DrainCompletion, second.DrainCompletion);
             Assert.Same(first.SettlementCompletion, second.SettlementCompletion);
             using var stop = new CancellationTokenSource(); stop.Cancel();
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await first.AdapterCompletion.WaitAsync(stop.Token));
-            await Assert.ThrowsAsync<TimeoutException>(async () => await first.DrainCompletion.WaitAsync(TimeSpan.FromMilliseconds(1)));
+            _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await first.AdapterCompletion.WaitAsync(stop.Token));
+            _ = await Assert.ThrowsAsync<TimeoutException>(async () => await first.DrainCompletion.WaitAsync(TimeSpan.FromMilliseconds(1)));
             Assert.False(first.AdapterCompletion.IsCompleted); Assert.False(first.DrainCompletion.IsCompleted);
             Assert.False(owner.TryEnter(BenchOperation.Run, out _, out _)); Assert.Equal(1, calls);
             var live = first.Diagnostics; Assert.True(live.AdapterFacts.Entered); Assert.False(live.AdapterFacts.Returned);
         }
-        finally { finish.TrySetResult(); }
+        finally { _ = finish.TrySetResult(); }
         var result = await first.DrainCompletion.WaitAsync(TimeSpan.FromSeconds(5)); Assert.True(result.AdmissionReopened);
         Assert.Equal(SafetyAttemptStatus.Unverified, (await first.AdapterCompletion).Status); Assert.Equal(1, calls);
     }
@@ -84,8 +84,8 @@ public sealed class BenchSafetyServiceTests
         owner = new(new Adapter(() =>
         {
             owner!.Dispose();
-            Assert.Throws<InvalidOperationException>(() => owner.BeginShutdown());
-            Assert.Throws<InvalidOperationException>(() => owner.RequestStop());
+            _ = Assert.Throws<InvalidOperationException>(() => owner.BeginShutdown());
+            _ = Assert.Throws<InvalidOperationException>(() => owner.RequestStop());
             entered.SetResult(); finish.Task.GetAwaiter().GetResult();
         }));
         using (owner)
@@ -96,7 +96,7 @@ public sealed class BenchSafetyServiceTests
                 await entered.Task.WaitAsync(TimeSpan.FromSeconds(5)); Assert.False(owner.TryEnter(BenchOperation.IdQuery, out _, out _));
                 var repeat = owner.RequestExitStop(); Assert.Equal(request.ActionId, repeat.ActionId);
             }
-            finally { finish.TrySetResult(); }
+            finally { _ = finish.TrySetResult(); }
             Assert.False((await request.DrainCompletion.WaitAsync(TimeSpan.FromSeconds(5))).AdmissionReopened);
             Assert.Equal(BenchEmergencyOutcome.Invoked, (await request.AdapterCompletion).Outcome);
         }
@@ -106,22 +106,22 @@ public sealed class BenchSafetyServiceTests
     public async Task Captured_public_awaiters_and_nested_wait_views_refuse_callback_joins_but_allow_status_polling()
     {
         using var completed = new BenchSafetyService(new NoOpSafetyController()); var prior = completed.RequestStop();
-        await prior.DrainCompletion.WaitAsync(TimeSpan.FromSeconds(5));
+        _ = await prior.DrainCompletion.WaitAsync(TimeSpan.FromSeconds(5));
         var adapter = prior.AdapterCompletion.WaitAsync(TimeSpan.FromSeconds(5)).WaitAsync(CancellationToken.None).GetAwaiter();
         var drain = prior.DrainCompletion.WaitAsync(TimeSpan.FromSeconds(5)).WaitAsync(CancellationToken.None).GetAwaiter();
         var settlement = prior.SettlementCompletion.GetAwaiter();
         using var owner = new BenchSafetyService(new Adapter(() =>
         {
             Assert.True(adapter.IsCompleted); Assert.True(drain.IsCompleted); Assert.True(settlement.IsCompleted);
-            Assert.Throws<InvalidOperationException>(() => adapter.GetResult());
-            Assert.Throws<InvalidOperationException>(() => drain.GetResult());
-            Assert.Throws<InvalidOperationException>(() => settlement.GetResult());
-            Assert.Throws<InvalidOperationException>(() => adapter.OnCompleted(() => throw new InvalidOperationException("must not register")));
-            Assert.Throws<InvalidOperationException>(() => adapter.UnsafeOnCompleted(() => throw new InvalidOperationException("must not register")));
-            Assert.Throws<InvalidOperationException>(() => drain.OnCompleted(() => throw new InvalidOperationException("must not register")));
-            Assert.Throws<InvalidOperationException>(() => drain.UnsafeOnCompleted(() => throw new InvalidOperationException("must not register")));
-            Assert.Throws<InvalidOperationException>(() => prior.DrainCompletion.WaitAsync(CancellationToken.None));
-            Assert.Throws<InvalidOperationException>(() => prior.AdapterCompletion.GetAwaiter());
+            _ = Assert.Throws<InvalidOperationException>(() => adapter.GetResult());
+            _ = Assert.Throws<InvalidOperationException>(() => drain.GetResult());
+            _ = Assert.Throws<InvalidOperationException>(() => settlement.GetResult());
+            _ = Assert.Throws<InvalidOperationException>(() => adapter.OnCompleted(() => throw new InvalidOperationException("must not register")));
+            _ = Assert.Throws<InvalidOperationException>(() => adapter.UnsafeOnCompleted(() => throw new InvalidOperationException("must not register")));
+            _ = Assert.Throws<InvalidOperationException>(() => drain.OnCompleted(() => throw new InvalidOperationException("must not register")));
+            _ = Assert.Throws<InvalidOperationException>(() => drain.UnsafeOnCompleted(() => throw new InvalidOperationException("must not register")));
+            _ = Assert.Throws<InvalidOperationException>(() => prior.DrainCompletion.WaitAsync(CancellationToken.None));
+            _ = Assert.Throws<InvalidOperationException>(() => prior.AdapterCompletion.GetAwaiter());
             Assert.False(completed.TryEnter(BenchOperation.Run, out _, out _));
         }));
         var request = owner.RequestStop(); var result = await request.AdapterCompletion.WaitAsync(TimeSpan.FromSeconds(5));
@@ -145,7 +145,7 @@ public sealed class BenchSafetyServiceTests
         Assert.Contains(live.Failures, failure => failure.Phase == "Adapter.Invocation" && failure.Error.ErrorId == error.ErrorId);
         Assert.Equal(error.ErrorId, Assert.Single(settled.AdapterResult!.Failures).Error.ErrorId);
         Assert.DoesNotContain(typeof(BenchError).GetProperties(), property => typeof(Exception).IsAssignableFrom(property.PropertyType));
-        Assert.Throws<NotSupportedException>(() => ((IList<BenchErrorCause>)error.Causes).Clear());
+        _ = Assert.Throws<NotSupportedException>(() => ((IList<BenchErrorCause>)error.Causes).Clear());
         Assert.True((await request.DrainCompletion.WaitAsync(TimeSpan.FromSeconds(5))).AdmissionReopened);
     }
 
@@ -179,7 +179,7 @@ public sealed class BenchSafetyServiceTests
             Assert.Equal(1, calls); Assert.Equal(BenchEmergencyState.Dormant, early.EmergencyStateAtSettlement); Assert.Null(early.AdapterResult);
             Assert.True(Assert.Single(emergency.Diagnostics.Participants, participant => participant.Id == slow.Id).ReleasePending);
         }
-        finally { held.TrySetResult(); }
+        finally { _ = held.TrySetResult(); }
         Assert.Null((await slow.Observation.Release.WaitAsync(TimeSpan.FromSeconds(5))).Failure);
     }
 
@@ -208,11 +208,12 @@ public sealed class BenchSafetyServiceTests
         => (BenchEpochWriter)typeof(BenchSafetyCoordinator).GetField("_writer", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(owner.Coordinator)!;
 
     [Theory]
-    [InlineData(false)] [InlineData(true)]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task Public_captured_joins_and_all_wait_layers_refuse_actual_release_teardown(bool suspend)
     {
         using var priorOwner = new BenchSafetyService(new NoOpSafetyController()); var prior = priorOwner.RequestStop();
-        await prior.DrainCompletion.WaitAsync(TimeSpan.FromSeconds(5));
+        _ = await prior.DrainCompletion.WaitAsync(TimeSpan.FromSeconds(5));
         var adapterView = prior.AdapterCompletion.WaitAsync(TimeSpan.FromSeconds(5)).WaitAsync(CancellationToken.None);
         var drainView = prior.DrainCompletion.WaitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
         var settlementView = prior.SettlementCompletion.WaitAsync(TimeSpan.FromSeconds(5)).WaitAsync(CancellationToken.None);
@@ -222,22 +223,22 @@ public sealed class BenchSafetyServiceTests
         {
             releaseEntered.SetResult(); if (suspend) await continueRelease.Task.ConfigureAwait(false);
             Assert.True(adapter.IsCompleted); Assert.True(drain.IsCompleted);
-            Assert.Throws<InvalidOperationException>(() => adapter.GetResult());
-            Assert.Throws<InvalidOperationException>(() => drain.GetResult());
-            Assert.Throws<InvalidOperationException>(() => settlement.GetResult());
-            Assert.Throws<InvalidOperationException>(() => adapter.OnCompleted(() => Interlocked.Increment(ref continuations)));
-            Assert.Throws<InvalidOperationException>(() => adapter.UnsafeOnCompleted(() => Interlocked.Increment(ref continuations)));
-            Assert.Throws<InvalidOperationException>(() => drain.OnCompleted(() => Interlocked.Increment(ref continuations)));
-            Assert.Throws<InvalidOperationException>(() => drain.UnsafeOnCompleted(() => Interlocked.Increment(ref continuations)));
-            Assert.Throws<InvalidOperationException>(() => settlement.OnCompleted(() => Interlocked.Increment(ref continuations)));
-            Assert.Throws<InvalidOperationException>(() => settlement.UnsafeOnCompleted(() => Interlocked.Increment(ref continuations)));
-            Assert.Throws<InvalidOperationException>(() => adapterView.WaitAsync(TimeSpan.FromSeconds(5)));
-            Assert.Throws<InvalidOperationException>(() => adapterView.WaitAsync(CancellationToken.None));
-            Assert.Throws<InvalidOperationException>(() => drainView.WaitAsync(TimeSpan.FromSeconds(5)));
-            Assert.Throws<InvalidOperationException>(() => drainView.WaitAsync(CancellationToken.None));
-            Assert.Throws<InvalidOperationException>(() => settlementView.WaitAsync(TimeSpan.FromSeconds(5)));
-            Assert.Throws<InvalidOperationException>(() => settlementView.WaitAsync(CancellationToken.None));
-            Assert.Throws<InvalidOperationException>(() => priorOwner.RequestStop());
+            _ = Assert.Throws<InvalidOperationException>(adapter.GetResult);
+            _ = Assert.Throws<InvalidOperationException>(drain.GetResult);
+            _ = Assert.Throws<InvalidOperationException>(settlement.GetResult);
+            _ = Assert.Throws<InvalidOperationException>(() => adapter.OnCompleted(() => Interlocked.Increment(ref continuations)));
+            _ = Assert.Throws<InvalidOperationException>(() => adapter.UnsafeOnCompleted(() => Interlocked.Increment(ref continuations)));
+            _ = Assert.Throws<InvalidOperationException>(() => drain.OnCompleted(() => Interlocked.Increment(ref continuations)));
+            _ = Assert.Throws<InvalidOperationException>(() => drain.UnsafeOnCompleted(() => Interlocked.Increment(ref continuations)));
+            _ = Assert.Throws<InvalidOperationException>(() => settlement.OnCompleted(() => Interlocked.Increment(ref continuations)));
+            _ = Assert.Throws<InvalidOperationException>(() => settlement.UnsafeOnCompleted(() => Interlocked.Increment(ref continuations)));
+            _ = Assert.Throws<InvalidOperationException>(() => adapterView.WaitAsync(TimeSpan.FromSeconds(5)));
+            _ = Assert.Throws<InvalidOperationException>(() => adapterView.WaitAsync(CancellationToken.None));
+            _ = Assert.Throws<InvalidOperationException>(() => drainView.WaitAsync(TimeSpan.FromSeconds(5)));
+            _ = Assert.Throws<InvalidOperationException>(() => drainView.WaitAsync(CancellationToken.None));
+            _ = Assert.Throws<InvalidOperationException>(() => settlementView.WaitAsync(TimeSpan.FromSeconds(5)));
+            _ = Assert.Throws<InvalidOperationException>(() => settlementView.WaitAsync(CancellationToken.None));
+            _ = Assert.Throws<InvalidOperationException>(priorOwner.RequestStop);
             Assert.False(priorOwner.TryEnter(BenchOperation.Run, out _, out _));
             Assert.Equal(BenchEmergencyOutcome.NoAdapter, prior.Diagnostics.AdapterResult!.Outcome);
             Assert.Equal(0, continuations);
@@ -253,11 +254,11 @@ public sealed class BenchSafetyServiceTests
             if (suspend)
             {
                 Assert.True(SpinWait.SpinUntil(() => participant.Observation.ReleaseWork.Current is
-                    { ActualReturned: true, RawValueTaskRetained: true, RawResultReturned: false }, TimeSpan.FromSeconds(5)));
+                { ActualReturned: true, RawValueTaskRetained: true, RawResultReturned: false }, TimeSpan.FromSeconds(5)));
                 Assert.False(participant.Observation.Release.IsCompleted);
             }
         }
-        finally { continueRelease.TrySetResult(); }
+        finally { _ = continueRelease.TrySetResult(); }
         Assert.Null((await participant.Observation.Release.WaitAsync(TimeSpan.FromSeconds(5))).Failure);
         Assert.Equal(0, continuations);
     }
@@ -271,29 +272,30 @@ public sealed class BenchSafetyServiceTests
         {
             var stop = owner.RequestStop();
             try { await entered.Task.WaitAsync(TimeSpan.FromSeconds(5)); Assert.False(owner.TryEnter(BenchOperation.Run, out _, out _)); }
-            finally { finish.TrySetResult(); }
+            finally { _ = finish.TrySetResult(); }
             var result = await stop.DrainCompletion.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.False(result.AdmissionReopened); Assert.Equal(BenchOwnershipSettlement.Drained, result.Ownership);
         }
     }
 
     [Theory]
-    [InlineData(false)] [InlineData(true)]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task Live_terminal_adapter_projection_is_readable_without_join_in_callback(bool rejected)
     {
         using var priorOwner = rejected ? new BenchSafetyService(new Adapter(() => throw new InvalidOperationException("must not enter")),
             new Launcher(reject: BenchOwnedWorkKind.Adapter)) : new BenchSafetyService(new NoOpSafetyController());
-        var prior = priorOwner.RequestStop(); await prior.SettlementCompletion.WaitAsync(TimeSpan.FromSeconds(5));
+        var prior = priorOwner.RequestStop(); _ = await prior.SettlementCompletion.WaitAsync(TimeSpan.FromSeconds(5));
         using var observer = new BenchSafetyService(new Adapter(() =>
         {
             var live = prior.Diagnostics;
             Assert.Equal(BenchEmergencyState.Terminal, live.Emergency);
             Assert.Equal(rejected ? BenchEmergencyOutcome.DispatchNotEntered : BenchEmergencyOutcome.NoAdapter, live.AdapterResult!.Outcome);
             Assert.Equal(prior.AttemptId, live.AdapterResult.AttemptId); Assert.Equal(prior.ActionId, live.AdapterResult.ActionId);
-            Assert.Throws<InvalidOperationException>(() => prior.AdapterCompletion.GetAwaiter());
+            _ = Assert.Throws<InvalidOperationException>(() => prior.AdapterCompletion.GetAwaiter());
         }));
         var stop = observer.RequestStop(); Assert.Empty((await stop.AdapterCompletion.WaitAsync(TimeSpan.FromSeconds(5))).Failures);
-        await stop.DrainCompletion.WaitAsync(TimeSpan.FromSeconds(5));
+        _ = await stop.DrainCompletion.WaitAsync(TimeSpan.FromSeconds(5));
     }
 
     [Fact]
@@ -341,8 +343,8 @@ public sealed class BenchSafetyServiceTests
         try
         {
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(5)); await siblingEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            await Assert.ThrowsAsync<BenchParticipantObservationUnavailableException>(async () => await failed.Observation.Initiation.WaitAsync(TimeSpan.FromSeconds(5)));
-            await Assert.ThrowsAsync<BenchParticipantObservationUnavailableException>(async () => await failed.Observation.Controls.WaitAsync(TimeSpan.FromSeconds(5)));
+            _ = await Assert.ThrowsAsync<BenchParticipantObservationUnavailableException>(async () => await failed.Observation.Initiation.WaitAsync(TimeSpan.FromSeconds(5)));
+            _ = await Assert.ThrowsAsync<BenchParticipantObservationUnavailableException>(async () => await failed.Observation.Controls.WaitAsync(TimeSpan.FromSeconds(5)));
             var live = stop.Diagnostics; var failedLive = Assert.Single(live.Participants, participant => participant.Id == failed.Id);
             Assert.Equal(BenchObservationState.Unavailable, failedLive.InitiationState); Assert.Equal(BenchObservationState.Unavailable, failedLive.ControlsState);
             Assert.Null(failedLive.ControlJoinPending); Assert.True(Assert.Single(failedLive.Controls).Work!.ActualTaskPending);
@@ -353,14 +355,14 @@ public sealed class BenchSafetyServiceTests
             var failedFrozen = Assert.Single(early.Participants, participant => participant.Id == failed.Id);
             // Root may publish its as-of quarantine before recovery faults the observation lanes.
             Assert.Equal(BenchObservationState.Pending, failedFrozen.ControlsState); Assert.True(failedFrozen.ControlJoinPending);
-            held.TrySetResult(); await actual!.Observation.Ownership.WaitAsync(TimeSpan.FromSeconds(5));
+            _ = held.TrySetResult(); _ = await actual!.Observation.Ownership.WaitAsync(TimeSpan.FromSeconds(5));
             var later = Assert.Single(stop.Diagnostics.Participants, participant => participant.Id == failed.Id);
             Assert.Equal(BenchObservationState.Unavailable, later.ControlsState); Assert.Null(later.ControlJoinPending);
             Assert.False(Assert.Single(later.Controls).Work!.ActualTaskPending);
             Assert.Equal(BenchObservationState.Pending, Assert.Single(stop.Diagnostics.Participants, participant => participant.Id == sibling.Id).ControlsState);
             failed.MarkRetired(); sibling.MarkRetired();
         }
-        finally { held.TrySetResult(); siblingHeld.TrySetResult(); }
+        finally { _ = held.TrySetResult(); _ = siblingHeld.TrySetResult(); }
         Assert.Null((await sibling.Observation.Release.WaitAsync(TimeSpan.FromSeconds(5))).Failure);
     }
 

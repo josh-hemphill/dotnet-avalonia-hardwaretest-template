@@ -12,23 +12,21 @@ internal sealed record BenchMapRetirementResult(BenchMapRetirementState State, B
 internal sealed class BenchMapRetirementObservation
 {
     private readonly object _key;
-    private BenchOwnedOperationObservation? _work, _pageWork;
     private Func<BenchMapSupervisionFact>? _facts;
     private Task<BenchPageRetirement>? _pageProjection;
-    private BenchCompletion<BenchPageRetirement>? _pageCompletion;
-    private BenchPageLifetimeObservation? _pageLifetime;
-    internal BenchPageLifetimeObservation? PageLifetime => _pageLifetime;
+
+    internal BenchPageLifetimeObservation? PageLifetime { get; private set; }
     // A dormant task is not a pending retirement. Callers can observe the
     // explicit request fact and capture this join only after its producer exists.
-    internal BenchCompletion<BenchPageRetirement>? PageCompletion => _pageLifetime?.Current.Requested == true ? _pageCompletion : null;
+    internal BenchCompletion<BenchPageRetirement>? PageCompletion { get => PageLifetime?.Current.Requested == true ? field : null; private set; }
     internal BenchPageRetirement? CurrentPage => _pageProjection is { IsCompletedSuccessfully: true } ready ? ready.GetAwaiter().GetResult() : null;
-    internal BenchOwnedOperationObservation? Work => _work;
-    internal BenchOwnedOperationObservation? PageWork => _pageWork;
+    internal BenchOwnedOperationObservation? Work { get; private set; }
+    internal BenchOwnedOperationObservation? PageWork { get; private set; }
     internal BenchMapSupervisionFact? LiveFacts => _facts?.Invoke();
     internal void BindWork(object key, BenchOwnedOperationObservation work, BenchOwnedOperationObservation pageWork, Task<BenchPageRetirement> pageProjection, BenchPageLifetimeObservation pageLifetime, Func<BenchMapSupervisionFact> facts)
     {
-        if (!ReferenceEquals(key, _key) || _work is not null) throw new InvalidOperationException("Map work has no matching publication authority.");
-        _facts = facts; _pageWork = pageWork; _pageProjection = pageProjection; _pageCompletion = new(pageProjection); _pageLifetime = pageLifetime; _work = work;
+        if (!ReferenceEquals(key, _key) || Work is not null) throw new InvalidOperationException("Map work has no matching publication authority.");
+        _facts = facts; PageWork = pageWork; _pageProjection = pageProjection; PageCompletion = new(pageProjection); PageLifetime = pageLifetime; Work = work;
     }
     private Exception? _lateSupervisionFailure;
     internal Exception? LateSupervisionFailure => Volatile.Read(ref _lateSupervisionFailure);

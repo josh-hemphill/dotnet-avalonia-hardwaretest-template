@@ -159,7 +159,7 @@ public sealed class BenchSafetyCoordinatorTests
         finally { _ = held.TrySetResult(); }
         var receipt = await request.SettlementCompletion.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Null((await slow.Observation.Release.WaitAsync(TimeSpan.FromSeconds(5))).Failure);
-        Assert.False(receipt.AdmissionReopened); Assert.Single(receipt.Releases);
+        Assert.False(receipt.AdmissionReopened); _ = Assert.Single(receipt.Releases);
         Assert.True(Assert.Single(receipt.ParticipantFacts, fact => fact.Id == slow.Id).ControlJoinPending);
         Assert.Equal(BenchOwnershipSettlement.Unresolved, receipt.Ownership);
         _ = await Assert.ThrowsAsync<BenchOwnershipSettlementException>(async () => { _ = await request.DrainCompletion.WaitAsync(TimeSpan.FromSeconds(5)); });
@@ -924,9 +924,9 @@ public sealed class BenchSafetyCoordinatorTests
         BenchStopContext.BenchControlSlot? slot = null;
         var participant = owner.RegisterParticipant(Assert.IsType<BenchSafetyCoordinator.Lease>(lease), new Target(context =>
         {
-            Interlocked.Increment(ref stops); slot = context.ReserveAll([BenchControlKind.Retirement])[0];
+            _ = Interlocked.Increment(ref stops); slot = context.ReserveAll([BenchControlKind.Retirement])[0];
             slot.Start(() => { entered.SetResult(); return held.Task; }); return context.Initiated;
-        }, () => { Interlocked.Increment(ref releases); return ValueTask.CompletedTask; }));
+        }, () => { _ = Interlocked.Increment(ref releases); return ValueTask.CompletedTask; }));
         lease!.Dispose(); var shutdown = owner.RequestShutdown();
         try
         {
@@ -939,7 +939,7 @@ public sealed class BenchSafetyCoordinatorTests
             typeof(BenchOwnedOperation).GetField("_actualReturned", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(work, false);
             participant.MarkRetired(); Assert.False(shutdown.DrainCompletion.IsCompleted);
         }
-        finally { held.TrySetResult(); }
+        finally { _ = held.TrySetResult(); }
         var controls = await participant.Observation.Controls.WaitAsync(TimeSpan.FromSeconds(5)); var control = Assert.Single(controls);
         Assert.True(control.OwnershipUnresolved); Assert.NotNull(control.SupervisionFailure);
         Assert.True(control.Actual.Started); Assert.Null(control.Actual.Failure);
@@ -974,10 +974,10 @@ public sealed class BenchSafetyCoordinatorTests
         BenchStopContext.BenchControlSlot? unknownSlot = null, sibling = null;
         var participant = owner.RegisterParticipant(admission, new Target(context =>
         {
-            Interlocked.Increment(ref stops); var slots = context.ReserveAll([BenchControlKind.Retirement, BenchControlKind.Watchdog]);
+            _ = Interlocked.Increment(ref stops); var slots = context.ReserveAll([BenchControlKind.Retirement, BenchControlKind.Watchdog]);
             unknownSlot = slots[0]; sibling = slots[1];
             unknownSlot.Start(() => { entered.SetResult(); return held.Task; }); sibling.Start(() => siblingHeld.Task); return context.Initiated;
-        }, () => { Interlocked.Increment(ref releases); return ValueTask.CompletedTask; }));
+        }, () => { _ = Interlocked.Increment(ref releases); return ValueTask.CompletedTask; }));
         var activity = participant.AcquireActivity(admission); var shutdown = owner.RequestShutdown();
         try
         {
@@ -1018,7 +1018,7 @@ public sealed class BenchSafetyCoordinatorTests
             Assert.Null(frozenSibling.Actual); Assert.Null(frozenSibling.Ownership);
             Assert.True(sibling.Observation.CurrentOwnership is { OwnershipUnresolved: false });
         }
-        finally { held.TrySetResult(); siblingHeld.TrySetResult(); activity.Dispose(); lease!.Dispose(); }
+        finally { _ = held.TrySetResult(); _ = siblingHeld.TrySetResult(); activity.Dispose(); lease!.Dispose(); }
     }
 
 
@@ -1031,7 +1031,8 @@ public sealed class BenchSafetyCoordinatorTests
         { if (kind == BenchOwnedWorkKind.Adapter) { Starts++; throw failure; } thread.UnsafeStart(); }
     }
     [Theory]
-    [InlineData(false)] [InlineData(true)]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task Actual_adapter_rejection_is_zero_entry_logical_retirement_still_progresses_and_quarantine_never_retries(bool preparing)
     {
         var launchFailure = new IOException("adapter handoff"); var releaseFailure = new IOException("wrapper release");
@@ -1039,7 +1040,7 @@ public sealed class BenchSafetyCoordinatorTests
         using var owner = new BenchSafetyCoordinator(new Adapter(() => Interlocked.Increment(ref calls)), launcher);
         Assert.True(owner.TryEnter(BenchOperation.Run, out var lease, out _));
         var participant = owner.RegisterParticipant(Assert.IsType<BenchSafetyCoordinator.Lease>(lease), new Target(context =>
-        { Interlocked.Increment(ref stops); return context.Initiated; }, () => ValueTask.FromException(releaseFailure)));
+        { _ = Interlocked.Increment(ref stops); return context.Initiated; }, () => ValueTask.FromException(releaseFailure)));
         lease!.Dispose(); var request = owner.RequestStop();
         var action = await request.AdapterCompletion.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(BenchEmergencyOutcome.DispatchNotEntered, action.Outcome); Assert.Null(action.CallbackFailure); Assert.Same(launchFailure, action.DispatchFailure);
@@ -1107,7 +1108,7 @@ public sealed class BenchSafetyCoordinatorTests
         var actualFailure = new IOException("actual adapter call"); var calls = 0; BenchSafetyCoordinator? owner = null;
         owner = new(new Adapter(() =>
         {
-            Interlocked.Increment(ref calls);
+            _ = Interlocked.Increment(ref calls);
             var flags = BindingFlags.Instance | BindingFlags.NonPublic;
             var attempt = typeof(BenchSafetyCoordinator).GetField("_stopping", flags)!.GetValue(owner)!;
             var operation = (BenchOwnedOperation)attempt.GetType().GetField("AdapterWork", flags)!.GetValue(attempt)!;
@@ -1132,7 +1133,9 @@ public sealed class BenchSafetyCoordinatorTests
 
 
     [Theory]
-    [InlineData(false, false)] [InlineData(true, false)] [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
     public async Task A_missing_adapter_receipt_after_terminal_work_gets_a_joinable_phase_accurate_unresolved_result(bool actualCall, bool bookkeepingFault)
     {
         var rejection = new IOException("rejected before actual callback"); var calls = 0; BenchSafetyCoordinator? owner = null;
@@ -1147,7 +1150,7 @@ public sealed class BenchSafetyCoordinatorTests
         var launcher = actualCall ? null : new LateAdapterLauncher(thread => { CorruptReceiptPublication(); throw rejection; });
         owner = new(new Adapter(() =>
         {
-            Interlocked.Increment(ref calls); CorruptReceiptPublication();
+            _ = Interlocked.Increment(ref calls); CorruptReceiptPublication();
             if (bookkeepingFault)
             {
                 var flags = BindingFlags.Instance | BindingFlags.NonPublic;
@@ -1183,7 +1186,7 @@ public sealed class BenchSafetyCoordinatorTests
         var entered = Signal(); var finish = Signal(); var calls = 0; BenchSafetyCoordinator? owner = null;
         owner = new(new Adapter(() =>
         {
-            Interlocked.Increment(ref calls); entered.SetResult(); finish.Task.GetAwaiter().GetResult();
+            _ = Interlocked.Increment(ref calls); entered.SetResult(); finish.Task.GetAwaiter().GetResult();
             var flags = BindingFlags.Instance | BindingFlags.NonPublic;
             var attempt = typeof(BenchSafetyCoordinator).GetField("_stopping", flags)!.GetValue(owner)!;
             attempt.GetType().GetField("Emergency", flags)!.SetValue(attempt, BenchEmergencyState.Terminal);
@@ -1207,7 +1210,7 @@ public sealed class BenchSafetyCoordinatorTests
                 export.Dispose(); var map = await request.Map.Completion.WaitAsync(TimeSpan.FromSeconds(5));
                 Assert.True(map.Page!.Value.WrapperDisposalsCompleted); Assert.Equal(BenchMapRetirementState.Pending, snapshot.MapAtSettlement.State);
             }
-            finally { finish.TrySetResult(); }
+            finally { _ = finish.TrySetResult(); }
         }
     }
     [Fact]
@@ -1219,7 +1222,7 @@ public sealed class BenchSafetyCoordinatorTests
             var observation = new BenchSafetyObservation(key);
             var actor = Task.Run(() =>
             {
-                observation.RecordInvocationEntered(key); Thread.Yield(); observation.RecordInvocationReturn(key, failure);
+                observation.RecordInvocationEntered(key); _ = Thread.Yield(); observation.RecordInvocationReturn(key, failure);
             });
             do
             {
@@ -1258,7 +1261,8 @@ public sealed class BenchSafetyCoordinatorTests
         return (BenchOwnedOperation[])attempt.GetType().GetField("StopWorks", flags)!.GetValue(attempt)!;
     }
     [Theory]
-    [InlineData(false)] [InlineData(true)]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task Actual_participant_rejection_has_zero_stop_entry_and_retains_its_cause_without_blocking_adapter(bool preparing)
     {
         var failure = new IOException("participant handoff"); var stops = 0; var releases = 0; var adapterCalls = 0;
@@ -1266,7 +1270,7 @@ public sealed class BenchSafetyCoordinatorTests
         using var owner = new BenchSafetyCoordinator(new Adapter(() => Interlocked.Increment(ref adapterCalls)), launcher);
         Assert.True(owner.TryEnter(BenchOperation.Run, out var lease, out _));
         var participant = owner.RegisterParticipant(Assert.IsType<BenchSafetyCoordinator.Lease>(lease), new Target(context =>
-        { Interlocked.Increment(ref stops); return context.Initiated; }, () => { Interlocked.Increment(ref releases); return ValueTask.CompletedTask; }));
+        { _ = Interlocked.Increment(ref stops); return context.Initiated; }, () => { _ = Interlocked.Increment(ref releases); return ValueTask.CompletedTask; }));
         lease!.Dispose(); var request = owner.RequestStop();
         var stop = Assert.Single(await request.StopCompletion.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Equal(BenchStopDispatch.SchedulingFailed, stop.Dispatch); Assert.Same(failure, stop.Failure);
@@ -1299,7 +1303,7 @@ public sealed class BenchSafetyCoordinatorTests
         {
             Assert.True(owner.TryEnter(BenchOperation.Run, out var lease, out _));
             var participant = owner.RegisterParticipant(Assert.IsType<BenchSafetyCoordinator.Lease>(lease), new Target(context =>
-            { Interlocked.Increment(ref stops); return context.Initiated; }, () => { Interlocked.Increment(ref releases); return ValueTask.CompletedTask; }));
+            { _ = Interlocked.Increment(ref stops); return context.Initiated; }, () => { _ = Interlocked.Increment(ref releases); return ValueTask.CompletedTask; }));
             lease!.Dispose(); var request = owner.RequestStop();
             try
             {
@@ -1310,7 +1314,7 @@ public sealed class BenchSafetyCoordinatorTests
                 tail.SetResult(); _ = await request.DrainCompletion.WaitAsync(TimeSpan.FromSeconds(5));
                 Assert.True(participant.Observation.StopWork.Completion.IsCompleted); Assert.Equal(1, releases);
             }
-            finally { tail.TrySetResult(); }
+            finally { _ = tail.TrySetResult(); }
         }
     }
     [Fact]
@@ -1322,7 +1326,7 @@ public sealed class BenchSafetyCoordinatorTests
         Assert.True(owner.TryEnter(BenchOperation.Run, out var lease, out _));
         var participant = owner.RegisterParticipant(Assert.IsType<BenchSafetyCoordinator.Lease>(lease), new Target(context =>
         {
-            Interlocked.Increment(ref calls);
+            _ = Interlocked.Increment(ref calls);
             context.ReserveAll([BenchControlKind.AbortRequest])[0].Start(async () => { entered.SetResult(); await held.Task; throw controlFailure; });
             var work = Assert.Single(ActualParticipantWorks(owner));
             typeof(BenchOwnedOperation).GetField("_actualReturned", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(work, true);
@@ -1333,7 +1337,7 @@ public sealed class BenchSafetyCoordinatorTests
             var flags = BindingFlags.Instance | BindingFlags.NonPublic;
             Assert.False(((BenchCallOrigin)state.GetType().GetField("StopObserverOrigin", flags)!.GetValue(state)!).Active);
             Assert.True((bool)state.GetType().GetField("StopRecoveryJoined", flags)!.GetValue(state)!);
-            Interlocked.Increment(ref releases); return ValueTask.CompletedTask;
+            _ = Interlocked.Increment(ref releases); return ValueTask.CompletedTask;
         }));
         lease!.Dispose(); var request = owner.RequestStop();
         try
@@ -1351,7 +1355,7 @@ public sealed class BenchSafetyCoordinatorTests
             Assert.Same(actual, fact.Initiation!.Failure); Assert.Null(fact.StopObserverFailure);
             Assert.True(fact.StopInvocation.Returned); Assert.Same(actual, fact.StopInvocation.Failure);
         }
-        finally { held.TrySetResult(); }
+        finally { _ = held.TrySetResult(); }
     }
 
     private static object ActualSingleParticipantState(BenchSafetyCoordinator owner)
@@ -1392,7 +1396,7 @@ public sealed class BenchSafetyCoordinatorTests
                 context.ReserveAll([BenchControlKind.Retirement])[0].Start(() => held.Task);
                 typeof(BenchOwnedOperation).GetField("_actualReturned", flags)!.SetValue(Assert.Single(ActualParticipantWorks(owner)), true);
                 return context.Initiated;
-            }, () => { Interlocked.Increment(ref releaseCalls); return ValueTask.CompletedTask; }));
+            }, () => { _ = Interlocked.Increment(ref releaseCalls); return ValueTask.CompletedTask; }));
             lease!.Dispose(); var request = owner.RequestShutdown();
             try
             {
@@ -1409,7 +1413,7 @@ public sealed class BenchSafetyCoordinatorTests
                 Assert.Equal(0, releaseCalls); Assert.False(owner.TryEnter(BenchOperation.Run, out _, out _));
                 _ = await Assert.ThrowsAsync<BenchOwnershipSettlementException>(async () => { _ = await request.DrainCompletion; });
             }
-            finally { held.TrySetResult(); allowRecovery.TrySetResult(); }
+            finally { _ = held.TrySetResult(); _ = allowRecovery.TrySetResult(); }
         }
     }
     [Fact]
@@ -1444,13 +1448,13 @@ public sealed class BenchSafetyCoordinatorTests
         lease!.Dispose(); var request = owner.RequestStop();
         try
         {
-            Assert.Single(await request.StopCompletion.WaitAsync(TimeSpan.FromSeconds(5)));
+            _ = Assert.Single(await request.StopCompletion.WaitAsync(TimeSpan.FromSeconds(5)));
             participant.MarkRetired(); held.SetResult();
             _ = await request.DrainCompletion.WaitAsync(TimeSpan.FromSeconds(5));
             var attempt = typeof(BenchSafetyCoordinator).GetField("_stopping", flags)!.GetValue(owner);
             Assert.Null(attempt); // no duplicate decrement can strand the drain
         }
-        finally { held.TrySetResult(); }
+        finally { _ = held.TrySetResult(); }
     }
 
     [Fact]
@@ -1461,7 +1465,7 @@ public sealed class BenchSafetyCoordinatorTests
         using var owner = new BenchSafetyCoordinator(new NoOpSafetyController(), launcher);
         Assert.True(owner.TryEnter(BenchOperation.Run, out var lease, out _));
         var participant = owner.RegisterParticipant(Assert.IsType<BenchSafetyCoordinator.Lease>(lease), new Target(context =>
-        { Interlocked.Increment(ref calls); return context.Initiated; }, () => { Interlocked.Increment(ref releases); return ValueTask.CompletedTask; }));
+        { _ = Interlocked.Increment(ref calls); return context.Initiated; }, () => { _ = Interlocked.Increment(ref releases); return ValueTask.CompletedTask; }));
         lease!.Dispose(); var request = owner.RequestStop();
         var stop = Assert.Single(await request.StopCompletion.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Same(failure, stop.Failure); Assert.Equal(BenchStopDispatch.SchedulingFailed, stop.Dispatch);
@@ -1489,10 +1493,10 @@ public sealed class BenchSafetyCoordinatorTests
         {
             Assert.True(owner.TryEnter(BenchOperation.Run, out var lease, out _));
             var participant = owner.RegisterParticipant(Assert.IsType<BenchSafetyCoordinator.Lease>(lease), new Target(context =>
-            { Interlocked.Increment(ref calls); return context.Initiated; }, () => { Interlocked.Increment(ref releases); return ValueTask.CompletedTask; }));
+            { _ = Interlocked.Increment(ref calls); return context.Initiated; }, () => { _ = Interlocked.Increment(ref releases); return ValueTask.CompletedTask; }));
             lease!.Dispose(); var request = owner.RequestStop();
             var stop = Assert.Single(await request.StopCompletion.WaitAsync(TimeSpan.FromSeconds(5)));
-            Assert.Equal(BenchStopDispatch.SchedulingFailed, stop.Dispatch); Assert.IsType<InvalidOperationException>(stop.Failure);
+            Assert.Equal(BenchStopDispatch.SchedulingFailed, stop.Dispatch); _ = Assert.IsType<InvalidOperationException>(stop.Failure);
             var work = await participant.Observation.StopWork!.Completion.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(BenchOwnedHandoffState.WorkerOwned, work.Handoff); Assert.False(work.ActualEntered);
             participant.MarkRetired(); var settled = await request.DrainCompletion.WaitAsync(TimeSpan.FromSeconds(5));
@@ -1500,7 +1504,8 @@ public sealed class BenchSafetyCoordinatorTests
         }
     }
     [Theory]
-    [InlineData(false)] [InlineData(true)]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task Observer_phase_failure_keeps_held_actual_controls_owned_and_terminalizes_unavailable_projection(bool loseProjectionRoster)
     {
         var held = Signal(); var entry = Signal(); var observerFailure = new IOException("observer scope setup");
@@ -1530,7 +1535,7 @@ public sealed class BenchSafetyCoordinatorTests
                 actualSlot.Start(() => { entry.SetResult(); return held.Task; });
                 typeof(BenchOwnedOperation).GetField("_actualReturned", flags)!.SetValue(Assert.Single(ActualParticipantWorks(owner)), true);
                 throw actualFailure;
-            }, () => { Interlocked.Increment(ref releases); return ValueTask.CompletedTask; }));
+            }, () => { _ = Interlocked.Increment(ref releases); return ValueTask.CompletedTask; }));
             lease!.Dispose(); var request = owner.RequestShutdown();
             try
             {
@@ -1565,7 +1570,7 @@ public sealed class BenchSafetyCoordinatorTests
                 if (!loseProjectionRoster) Assert.Equal(2, (await participant.Observation.Controls.WaitAsync(TimeSpan.FromSeconds(5))).Count);
                 Assert.Equal(0, releases);
             }
-            finally { held.TrySetResult(); }
+            finally { _ = held.TrySetResult(); }
         }
     }
 
@@ -1578,7 +1583,7 @@ public sealed class BenchSafetyCoordinatorTests
         using var owner = new BenchSafetyCoordinator(new NoOpSafetyController(), launcher);
         Assert.True(owner.TryEnter(BenchOperation.Run, out var lease, out _));
         var participant = owner.RegisterParticipant(Assert.IsType<BenchSafetyCoordinator.Lease>(lease), new Target(context =>
-        { Interlocked.Increment(ref calls); return context.Initiated; }));
+        { _ = Interlocked.Increment(ref calls); return context.Initiated; }));
         lease!.Dispose(); var request = owner.RequestShutdown();
         var stop = Assert.Single(await request.StopCompletion.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Equal(BenchStopDispatch.SchedulingFailed, stop.Dispatch); Assert.Same(dispatchFailure, stop.Failure);
@@ -1604,8 +1609,8 @@ public sealed class BenchSafetyCoordinatorTests
         var participant = owner.RegisterParticipant(Assert.IsType<BenchSafetyCoordinator.Lease>(lease), new Target(context =>
         {
             var slots = context.ReserveAll([BenchControlKind.AbortRequest, BenchControlKind.Watchdog]);
-            slots[0].Start(() => { Interlocked.Increment(ref rejectedCalls); return Task.CompletedTask; });
-            slots[1].Start(() => { Interlocked.Increment(ref siblingCalls); return Task.CompletedTask; }); return context.Initiated;
+            slots[0].Start(() => { _ = Interlocked.Increment(ref rejectedCalls); return Task.CompletedTask; });
+            slots[1].Start(() => { _ = Interlocked.Increment(ref siblingCalls); return Task.CompletedTask; }); return context.Initiated;
         }));
         lease!.Dispose(); var request = owner.RequestStop();
         _ = await request.StopCompletion.WaitAsync(TimeSpan.FromSeconds(5));
@@ -1632,7 +1637,7 @@ public sealed class BenchSafetyCoordinatorTests
             // beyond Work closure. It must find the original canonical receipt.
             Assert.True(SpinWait.SpinUntil(() => slot!.Observation.Ownership.IsCompleted, TimeSpan.FromSeconds(5)));
             var canonical = typeof(BenchStopContext.BenchControlSlot).GetField("_noStartOutcome", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(slot);
-            Assert.Same(canonical, slot!.Observation.Current); Interlocked.Increment(ref observed);
+            Assert.Same(canonical, slot!.Observation.Current); _ = Interlocked.Increment(ref observed);
         });
         using var owner = new BenchSafetyCoordinator(new NoOpSafetyController(), launcher);
         Assert.True(owner.TryEnter(BenchOperation.Run, out var lease, out _));
@@ -1645,7 +1650,8 @@ public sealed class BenchSafetyCoordinatorTests
         Assert.Equal(1, observed); Assert.Null(participant.Observation.StopWork!.Current.SupervisorFailure);
     }
     [Theory]
-    [InlineData(false)] [InlineData(true)]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task Final_control_ownership_waits_for_held_observer_exit_and_retains_finalization_failure(bool failExit)
     {
         var exitEntered = Signal(); using var allowExit = new ManualResetEventSlim(); var releases = 0;
@@ -1660,7 +1666,7 @@ public sealed class BenchSafetyCoordinatorTests
         var participant = owner.RegisterParticipant(Assert.IsType<BenchSafetyCoordinator.Lease>(lease), new Target(context =>
         {
             slot = context.ReserveAll([BenchControlKind.AbortRequest])[0]; slot.Start(() => Task.CompletedTask); return context.Initiated;
-        }, () => { Interlocked.Increment(ref releases); return ValueTask.CompletedTask; }));
+        }, () => { _ = Interlocked.Increment(ref releases); return ValueTask.CompletedTask; }));
         lease!.Dispose(); var request = owner.RequestStop();
         try
         {
@@ -1700,7 +1706,7 @@ public sealed class BenchSafetyCoordinatorTests
             var original = (Action<BenchControlOwnershipOutcome>)field.GetValue(context)!;
             field.SetValue(context, (Action<BenchControlOwnershipOutcome>)(outcome => { original(outcome); throw notificationFailure; }));
             slot = context.ReserveAll([BenchControlKind.AbortRequest])[0]; slot.Start(() => Task.CompletedTask); return context.Initiated;
-        }, () => { Interlocked.Increment(ref releases); return ValueTask.CompletedTask; }));
+        }, () => { _ = Interlocked.Increment(ref releases); return ValueTask.CompletedTask; }));
         lease!.Dispose(); var request = owner.RequestShutdown();
         _ = await request.StopCompletion.WaitAsync(TimeSpan.FromSeconds(5));
         var actualOwnership = await slot!.Observation.Ownership.WaitAsync(TimeSpan.FromSeconds(5));
@@ -1726,7 +1732,7 @@ public sealed class BenchSafetyCoordinatorTests
         {
             slot = context.ReserveAll([BenchControlKind.AbortRequest])[0]; slot.Start(() => heldControl.Task);
             entered.SetResult(); Assert.True(allowTargetReturn.Wait(TimeSpan.FromSeconds(5))); return context.Initiated;
-        }, () => { Interlocked.Increment(ref releases); return ValueTask.CompletedTask; }));
+        }, () => { _ = Interlocked.Increment(ref releases); return ValueTask.CompletedTask; }));
         lease!.Dispose(); var request = owner.RequestShutdown();
         try
         {
@@ -1740,12 +1746,12 @@ public sealed class BenchSafetyCoordinatorTests
             var facts = Assert.Single(frozen.ParticipantFacts); Assert.Null(facts.Initiation); Assert.False(request.StopCompletion.IsCompleted);
             Assert.Equal(BenchParticipantReleaseKind.BlockedByControl, Assert.Single(frozen.Releases).Kind);
             Assert.Equal(BenchOwnedHandoffState.NotStarted, participant.Observation.ReleaseWork.Current.Handoff); Assert.Equal(0, releases);
-            allowTargetReturn.Set(); Assert.Single(await request.StopCompletion.WaitAsync(TimeSpan.FromSeconds(5)));
+            allowTargetReturn.Set(); _ = Assert.Single(await request.StopCompletion.WaitAsync(TimeSpan.FromSeconds(5)));
             _ = await participant.Observation.Controls.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Empty(frozen.Stops); Assert.Null(facts.Initiation); Assert.NotNull(participant.Observation.CurrentStop);
             participant.MarkRetired(); Assert.Equal(0, releases);
         }
-        finally { heldControl.TrySetResult(); allowTargetReturn.Set(); }
+        finally { _ = heldControl.TrySetResult(); allowTargetReturn.Set(); }
     }
 
 }

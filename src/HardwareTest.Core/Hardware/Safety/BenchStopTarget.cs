@@ -95,7 +95,6 @@ internal sealed class BenchStopContext
     private readonly List<BenchControlSlot> _slots = [];
     // Stable lifetime roster is independent of allocating aggregate projection.
     private BenchControlSlot[] _ownedSlots = [];
-    private readonly BenchStopInitiation _receipt;
     private bool _frozen;
     private bool _prepared, _validationRecorded;
     private Exception? _validationFailure;
@@ -105,9 +104,9 @@ internal sealed class BenchStopContext
     {
         _ownershipPublished = ownershipPublished;
         _ownerKey = ownerKey; _lifetimeOwner = lifetimeOwner ?? ownerKey; _observation = observation;
-        _launcher = launcher ?? BenchOwnedThreadLauncher.Instance; _receipt = new(_receiptKey);
+        _launcher = launcher ?? BenchOwnedThreadLauncher.Instance; Initiated = new(_receiptKey);
     }
-    internal BenchStopInitiation Initiated => _receipt;
+    internal BenchStopInitiation Initiated { get; }
 
     internal IReadOnlyList<BenchControlSlot> ReserveAll(ReadOnlySpan<BenchControlKind> kinds)
     {
@@ -147,11 +146,13 @@ internal sealed class BenchStopContext
     }
     private static async Task RunControl(BenchControlSlot slot, Func<Task> starter, object key, BenchOwnedOperation operation)
     {
-        Exception? actualFailure = null, supervisionFailure = null; Task? returned = null; var started = false;
-        operation.RecordActualEntry(key); started = true;
+        Exception? actualFailure = null, supervisionFailure = null; Task? returned = null;
+        operation.RecordActualEntry(key); var started = true;
         try { returned = starter() ?? throw new InvalidOperationException("Control starter returned no owned task."); }
         catch (Exception error) { actualFailure = error; }
-        finally { starter = null!; }
+        // The returned task is the remaining obligation. Drop the one-use
+        // starter and its unrelated captures before an indefinitely held await.
+        finally { _ = Interlocked.Exchange(ref starter, null!); }
         // Slot storage owns the returned task before fallible observation or
         // adoption bookkeeping. Its independent join survives a failed frame.
         if (returned is not null) slot.RetainReturnedTask(key, returned);
@@ -311,7 +312,7 @@ internal sealed class BenchStopContext
                     _owner._launcher.BeforeObserverEntry(BenchOwnedWorkKind.Control);
                     flowed = _observerOrigin.EnterFlowed();
                 }
-                outcome = await ProjectOwnedOwnership(key).ConfigureAwait(false);
+                outcome = await ProjectOwnedOwnership().ConfigureAwait(false);
             }
             catch (Exception error)
             {
@@ -319,7 +320,7 @@ internal sealed class BenchStopContext
                 // Scope setup may fail before projection. Recover from the
                 // same phase-aware actual facts and exact retained Task; no
                 // starter or failed observer hook is invoked again.
-                try { outcome = await ProjectOwnedOwnership(key).ConfigureAwait(false); }
+                try { outcome = await ProjectOwnedOwnership().ConfigureAwait(false); }
                 catch (Exception recoveryFailure) { observationFailure = new AggregateException(error, recoveryFailure); }
             }
             finally
@@ -357,7 +358,7 @@ internal sealed class BenchStopContext
             {
                 // Owned supervision is terminal, so a missing actual receipt is
                 // an explicit unknown outcome, not an unbounded TCS wait.
-                var actualKnown = !work.ActualEntered || work.ActualReturned && !work.ReturnedOwnershipUnresolved;
+                var actualKnown = !work.ActualEntered || (work.ActualReturned && !work.ReturnedOwnershipUnresolved);
                 var rejectionFailure = !work.ActualEntered && _acceptedStart
                     ? work.Handoff == BenchOwnedHandoffState.Rejected
                         ? work.LauncherFailure ?? work.PreparationFailure
@@ -371,7 +372,7 @@ internal sealed class BenchStopContext
             }
             return actual;
         }
-        private async Task<BenchControlOwnershipOutcome> ProjectOwnedOwnership(object key)
+        private async Task<BenchControlOwnershipOutcome> ProjectOwnedOwnership()
         {
             var work = Observation.Work.Current;
             Exception? returnedFailure = null; var retained = _returnedTask;

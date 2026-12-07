@@ -1,7 +1,7 @@
 using System.Threading.Tasks.Sources;
 using HardwareTest.Core.Crash;
-using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Engine;
+using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Hardware.Safety;
 using Xunit;
 
@@ -19,12 +19,18 @@ public sealed class BenchOwnedOperationTests
         { Prepared = thread; _ = Interlocked.Increment(ref Starts); if (start is null) thread.UnsafeStart(); else start(thread); }
     }
     [Theory]
-    [InlineData(0, false)] [InlineData(0, true)]
-    [InlineData(1, false)] [InlineData(1, true)]
-    [InlineData(2, false)] [InlineData(2, true)]
-    [InlineData(3, false)] [InlineData(3, true)]
-    [InlineData(4, false)] [InlineData(4, true)]
-    [InlineData(5, false)] [InlineData(5, true)]
+    [InlineData(0, false)]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    [InlineData(1, true)]
+    [InlineData(2, false)]
+    [InlineData(2, true)]
+    [InlineData(3, false)]
+    [InlineData(3, true)]
+    [InlineData(4, false)]
+    [InlineData(4, true)]
+    [InlineData(5, false)]
+    [InlineData(5, true)]
     public async Task Every_finite_role_retains_preparation_or_launch_rejection_with_zero_body_entry(int role, bool preparing)
     {
         var key = new object(); var failure = new IOException("owned handoff rejection"); var bodies = 0; var publications = 0;
@@ -36,14 +42,14 @@ public sealed class BenchOwnedOperationTests
                 Assert.Same(failure, error); _ = Interlocked.Increment(ref publications);
                 Assert.True(BenchSafetyCoordinator.DeniesOrdinaryAuthority);
                 Assert.False(BenchCallOrigin.CanReportRetirement(new object()));
-                Assert.Throws<InvalidOperationException>(BenchSafetyCoordinator.EnsureCanWait);
+                _ = Assert.Throws<InvalidOperationException>(BenchSafetyCoordinator.EnsureCanWait);
             }, BenchOriginKind.Teardown, launcher: launcher);
         operation.Start(key); var receipt = await operation.Completion.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(BenchOwnedHandoffState.Rejected, receipt.Handoff); Assert.False(receipt.BodyEntered);
         Assert.Same(failure, receipt.LauncherFailure); Assert.Equal(preparing ? failure : null, receipt.PreparationFailure);
         Assert.Null(receipt.PublicationFailure); Assert.Equal(preparing ? 0 : 1, launcher.Starts);
         Assert.Equal(0, bodies); Assert.Equal(1, publications);
-        Assert.Throws<InvalidOperationException>(() => operation.Start(key));
+        _ = Assert.Throws<InvalidOperationException>(() => operation.Start(key));
     }
     [Fact]
     public async Task A_thread_started_after_caller_rejection_cannot_enter_the_body()
@@ -144,7 +150,7 @@ public sealed class BenchOwnedOperationTests
             try { return owned.AttachRetainedValueTask(key); }
             catch
             {
-                Assert.Throws<InvalidOperationException>(() => { _ = owned.AttachRetainedValueTask(key); });
+                _ = Assert.Throws<InvalidOperationException>(() => { _ = owned.AttachRetainedValueTask(key); });
                 throw;
             }
         }, (unused, error) => { Assert.Same(source.Failure, error); _ = Interlocked.Increment(ref failures); }, BenchOriginKind.Teardown);
@@ -152,14 +158,17 @@ public sealed class BenchOwnedOperationTests
         Assert.True(receipt.RawValueTaskRetained); Assert.True(receipt.AttachmentAttempted);
         Assert.Same(source.Failure, receipt.AttachmentFailure); Assert.True(receipt.ActualEntered); Assert.True(receipt.ActualReturned);
         Assert.True(source.HasRegisteredContinuation); Assert.Equal(1, source.Registrations); Assert.Equal(0, source.Results);
-        Assert.Throws<InvalidOperationException>(() => { _ = operation.AttachRetainedValueTask(key); });
+        _ = Assert.Throws<InvalidOperationException>(() => { _ = operation.AttachRetainedValueTask(key); });
         Assert.Equal(1, source.Registrations); Assert.Equal(1, failures);
         var sibling = new BenchOwnedOperation(key, BenchOwnedWorkKind.Adapter, _ => Task.CompletedTask,
             (_, _) => Assert.Fail("Independent sibling must not fail."), BenchOriginKind.SafetyCallback);
         sibling.Start(key); Assert.Null((await sibling.Completion.WaitAsync(TimeSpan.FromSeconds(5))).SupervisorFailure);
     }
     [Theory]
-    [InlineData(0)] [InlineData(1)] [InlineData(2)] [InlineData(3)]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
     public async Task Actual_work_remains_owned_after_a_distinct_body_returns_or_fails(int bodyMode)
     {
         var key = new object(); var first = Signal(); var second = Signal();
@@ -179,7 +188,7 @@ public sealed class BenchOwnedOperationTests
             Assert.True(operation.Current.ActualTaskPending); Assert.False(operation.Completion.IsCompleted);
             if (bodyMode is 1 or 2) Assert.True(SpinWait.SpinUntil(() => operation.Current.SupervisorFailure is not null, TimeSpan.FromSeconds(5)));
         }
-        finally { first.TrySetException(actualOne); second.TrySetException(actualTwo); }
+        finally { _ = first.TrySetException(actualOne); _ = second.TrySetException(actualTwo); }
         var receipt = await operation.Completion.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.False(receipt.ActualTaskPending); Assert.False(receipt.BodyTaskPending);
         var both = Assert.IsType<AggregateException>(receipt.ActualTaskFailure).Flatten();
@@ -194,21 +203,21 @@ public sealed class BenchOwnedOperationTests
         var key = new object(); var known = new IOException("known return");
         var operation = new BenchOwnedOperation(key, BenchOwnedWorkKind.Adapter, owned =>
         {
-            Assert.Throws<InvalidOperationException>(() => owned.RecordActualReturn(key, null));
-            Assert.Throws<InvalidOperationException>(() => owned.RetainActualTask(key, Task.CompletedTask));
-            Assert.Throws<InvalidOperationException>(() => owned.RetainRawValueTask(key, ValueTask.CompletedTask));
+            _ = Assert.Throws<InvalidOperationException>(() => owned.RecordActualReturn(key, null));
+            _ = Assert.Throws<InvalidOperationException>(() => owned.RetainActualTask(key, Task.CompletedTask));
+            _ = Assert.Throws<InvalidOperationException>(() => owned.RetainRawValueTask(key, ValueTask.CompletedTask));
             owned.RecordActualEntry(key);
-            Assert.Throws<InvalidOperationException>(() => owned.RecordActualEntry(key));
+            _ = Assert.Throws<InvalidOperationException>(() => owned.RecordActualEntry(key));
             owned.RecordActualReturn(key, known);
-            Assert.Throws<InvalidOperationException>(() => owned.RecordActualReturn(key, null));
+            _ = Assert.Throws<InvalidOperationException>(() => owned.RecordActualReturn(key, null));
             return Task.CompletedTask;
         }, (_, _) => Assert.Fail("No supervisor failure expected."), BenchOriginKind.SafetyCallback);
-        Assert.Throws<InvalidOperationException>(() => operation.RecordActualEntry(key));
-        Assert.Throws<InvalidOperationException>(() => operation.RecordActualReturn(key, null));
+        _ = Assert.Throws<InvalidOperationException>(() => operation.RecordActualEntry(key));
+        _ = Assert.Throws<InvalidOperationException>(() => operation.RecordActualReturn(key, null));
         operation.Start(key); var receipt = await operation.Completion.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Same(known, receipt.ActualFailure); Assert.True(receipt.ActualReturned);
-        Assert.Throws<InvalidOperationException>(() => operation.RecordActualReturn(key, null));
-        Assert.Throws<InvalidOperationException>(() => operation.RetainActualTask(key, Task.CompletedTask));
+        _ = Assert.Throws<InvalidOperationException>(() => operation.RecordActualReturn(key, null));
+        _ = Assert.Throws<InvalidOperationException>(() => operation.RetainActualTask(key, Task.CompletedTask));
     }
     private sealed class ProbeDisposable : IDisposable
     {
@@ -222,9 +231,9 @@ public sealed class BenchOwnedOperationTests
         var callbackCalls = 0; using var registration = cancellation.Token.Register(() => callbackCalls++); var resource = new ProbeDisposable();
         var inner = new BenchOwnedOperation(key, BenchOwnedWorkKind.Control, _ => Task.CompletedTask, (_, _) =>
         {
-            Assert.Throws<InvalidOperationException>(() => { using var ignored = BenchCallOrigin.EnterDelivery(); });
-            Assert.Throws<InvalidOperationException>(() => BenchCallOrigin.DeliverCancellation(cancellation));
-            Assert.Throws<InvalidOperationException>(() => BenchCallOrigin.DisposeResource(resource));
+            _ = Assert.Throws<InvalidOperationException>(() => { using var ignored = BenchCallOrigin.EnterDelivery(); });
+            _ = Assert.Throws<InvalidOperationException>(() => BenchCallOrigin.DeliverCancellation(cancellation));
+            _ = Assert.Throws<InvalidOperationException>(() => BenchCallOrigin.DisposeResource(resource));
         }, BenchOriginKind.StopControl, launcher: new Launcher(start: _ => throw rejection));
         var outer = new BenchOwnedOperation(key, BenchOwnedWorkKind.Participant, _ => { inner.Start(key); return Task.CompletedTask; },
             (_, _) => Assert.Fail("Outer operation should progress."), BenchOriginKind.SafetyCallback);
@@ -254,7 +263,7 @@ public sealed class BenchOwnedOperationTests
             Results++;
             Assert.True(BenchSafetyCoordinator.DeniesOrdinaryAuthority);
             Assert.False(bench.TryEnter(BenchOperation.Run, out _, out _));
-            Assert.Throws<InvalidOperationException>(bench.RequestStop);
+            _ = Assert.Throws<InvalidOperationException>(bench.RequestStop);
             Assert.Equal(1, Volatile.Read(ref _done));
         }
         internal void CompleteOnNeutralThread()
@@ -282,14 +291,15 @@ public sealed class BenchOwnedOperationTests
     }
 
     [Theory]
-    [InlineData(false)] [InlineData(true)]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task Retained_raw_disposal_without_attachment_is_explicitly_unresolved_and_cannot_be_replaced(bool bodyThrows)
     {
         var key = new object(); var source = new FailedAttachment(); var bodyFailure = new IOException("before attachment");
         var operation = new BenchOwnedOperation(key, BenchOwnedWorkKind.TargetRelease, owned =>
         {
             owned.RecordActualEntry(key); owned.RetainRawValueTask(key, new ValueTask(source, 0)); owned.RecordActualReturn(key, null);
-            Assert.Throws<InvalidOperationException>(() => owned.RetainActualTask(key, Task.CompletedTask));
+            _ = Assert.Throws<InvalidOperationException>(() => owned.RetainActualTask(key, Task.CompletedTask));
             if (bodyThrows) throw bodyFailure;
             return Task.CompletedTask;
         }, (_, _) => { }, BenchOriginKind.Teardown);
@@ -315,8 +325,8 @@ public sealed class BenchOwnedOperationTests
             Assert.False(operation.Completion.IsCompleted); Assert.NotNull(captured);
             ExecutionContext.Run(captured, unused =>
             {
-                Assert.Throws<InvalidOperationException>(() => operation.RecordActualReturn(key, null));
-                Assert.Throws<InvalidOperationException>(() => operation.RetainRawValueTask(key, ValueTask.CompletedTask));
+                _ = Assert.Throws<InvalidOperationException>(() => operation.RecordActualReturn(key, null));
+                _ = Assert.Throws<InvalidOperationException>(() => operation.RetainRawValueTask(key, ValueTask.CompletedTask));
             }, null);
         }
         finally { _ = held.TrySetResult(); }
@@ -340,7 +350,7 @@ public sealed class BenchOwnedOperationTests
         {
             Assert.True(BenchSafetyCoordinator.DeniesOrdinaryAuthority);
             Assert.False(bench.TryEnter(BenchOperation.Run, out _, out _));
-            Assert.Throws<InvalidOperationException>(bench.RequestStop);
+            _ = Assert.Throws<InvalidOperationException>(bench.RequestStop);
         }
         public void GetResult(short token)
         {
@@ -356,10 +366,11 @@ public sealed class BenchOwnedOperationTests
         { Assert.False(BenchSafetyCoordinator.DeniesOrdinaryAuthority); _continuation!(_state); }
         internal void CheckCapturedDenial()
         { Assert.NotNull(Captured); ExecutionContext.Run(Captured, unused => CheckDenied(), null); }
-        public void Dispose() { ReturnGetResult.Set(); DescendantFinish.TrySetResult(); ReturnGetResult.Dispose(); }
+        public void Dispose() { ReturnGetResult.Set(); _ = DescendantFinish.TrySetResult(); ReturnGetResult.Dispose(); }
     }
     [Theory]
-    [InlineData(false)] [InlineData(true)]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task Actual_neutral_GetResult_preserves_denial_in_live_and_stale_descendants_even_after_attachment_failed(bool rejectRegistration)
     {
         var key = new object(); using var bench = new BenchSafetyCoordinator(new NoOpSafetyController());
@@ -378,9 +389,10 @@ public sealed class BenchOwnedOperationTests
         var delivered = Signal();
         var thread = new Thread(() =>
         {
-            try { source.Deliver(); delivered.TrySetResult(); }
-            catch (Exception error) { delivered.TrySetException(error); }
-        }) { IsBackground = true }; thread.UnsafeStart();
+            try { source.Deliver(); _ = delivered.TrySetResult(); }
+            catch (Exception error) { _ = delivered.TrySetException(error); }
+        })
+        { IsBackground = true }; thread.UnsafeStart();
         try
         {
             await source.DescendantEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -390,10 +402,13 @@ public sealed class BenchOwnedOperationTests
             Assert.NotNull(source.Descendant); await source.Descendant.WaitAsync(TimeSpan.FromSeconds(5));
             var receipt = await operation.Completion.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.True(operation.Current.RawConsumptionEntered); Assert.False(operation.Current.ActualTaskPending);
-            if (!rejectRegistration) Assert.Null(receipt.SupervisorFailure);
+            if (!rejectRegistration)
+            {
+                Assert.Null(receipt.SupervisorFailure);
+            }
             else { Assert.True(receipt.ReturnedOwnershipUnresolved); Assert.True(operation.Current.ReturnedOwnershipUnresolved); }
         }
-        finally { source.ReturnGetResult.Set(); source.DescendantFinish.TrySetResult(); }
+        finally { source.ReturnGetResult.Set(); _ = source.DescendantFinish.TrySetResult(); }
         Assert.True(bench.TryEnter(BenchOperation.Run, out var independent, out _)); independent!.Dispose();
     }
 
@@ -430,7 +445,7 @@ public sealed class BenchOwnedOperationTests
             child = Task.Run(() =>
             {
                 Assert.False(owned.Current.AdoptionClosed);
-                Assert.Throws<InvalidOperationException>(() => { _ = owned.AttachRetainedValueTask(key); }); checkedChild.SetResult();
+                _ = Assert.Throws<InvalidOperationException>(() => { _ = owned.AttachRetainedValueTask(key); }); checkedChild.SetResult();
             });
             // Hold this actual body until the descendant has attempted attach.
             Assert.True(SpinWait.SpinUntil(() => checkedChild.Task.IsCompleted, TimeSpan.FromSeconds(5)));
@@ -441,7 +456,8 @@ public sealed class BenchOwnedOperationTests
         Assert.False(receipt.AttachmentAttempted); Assert.True(receipt.ReturnedOwnershipUnresolved); Assert.Equal(0, source.Registrations);
     }
     [Theory]
-    [InlineData(false)] [InlineData(true)]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task A_shared_canceled_task_is_one_actual_outcome_without_an_independent_supervisor_failure(bool asyncCancellation)
     {
         var key = new object(); using var stop = new CancellationTokenSource(); stop.Cancel();
@@ -454,7 +470,7 @@ public sealed class BenchOwnedOperationTests
         }, (_, _) => { }, BenchOriginKind.StopControl);
         operation.Start(key); var receipt = await operation.Completion.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.True(actual.IsCanceled); Assert.Null(receipt.SupervisorFailure); Assert.Null(receipt.BodyTaskFailure);
-        Assert.IsAssignableFrom<OperationCanceledException>(receipt.ActualTaskFailure);
+        _ = Assert.IsAssignableFrom<OperationCanceledException>(receipt.ActualTaskFailure);
         if (asyncCancellation) Assert.Same(original, receipt.ActualTaskFailure);
     }
 

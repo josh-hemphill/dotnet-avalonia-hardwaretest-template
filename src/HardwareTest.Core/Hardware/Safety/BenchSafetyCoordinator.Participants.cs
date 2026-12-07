@@ -38,7 +38,10 @@ internal sealed partial class BenchSafetyCoordinator
                     ScheduleReadyReleases();
                 }
             }
-            else BlockParticipantRelease(state, error);
+            else
+            {
+                BlockParticipantRelease(state, error);
+            }
         }
     }
     private static Exception? ParticipantNoEntryCause(BenchOwnedOperationSnapshot fact)

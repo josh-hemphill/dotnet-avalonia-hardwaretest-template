@@ -73,14 +73,17 @@ internal sealed class BenchOwnedOperation
     {
         get
         {
-            lock (_sync) return new(_id, _kind, (BenchOwnedHandoffState)Volatile.Read(ref _handoff),
+            lock (_sync)
+            {
+                return new(_id, _kind, (BenchOwnedHandoffState)Volatile.Read(ref _handoff),
                 _bodyEntered, _bodyReturned, _bodyTask is { IsCompleted: false }, _actualEntered, _actualReturned,
                 _actualTask is { IsCompleted: false }, _rawValueTaskRetained, _attachmentAttempted, _adoptionClosed, _rawConsumptionEntered, _rawResultReturned,
-                _attachmentFailure is not null || _rawValueTaskRetained && !_attachmentAttempted
-                    || _supervisorFailure is not null && _actualTask is { IsCompleted: false }
-                    || _adoptionClosed && _actualEntered && !_actualReturned, _preparationFailure,
+                _attachmentFailure is not null || (_rawValueTaskRetained && !_attachmentAttempted)
+                    || (_supervisorFailure is not null && _actualTask is { IsCompleted: false })
+                    || (_adoptionClosed && _actualEntered && !_actualReturned), _preparationFailure,
                 _launcherFailure, _supervisorFailure, _bodyTaskFailure, _publicationFailure, _actualFailure, _actualTaskFailure,
                 _attachmentFailure, _rawResultFailure, _sourceSupervisionFailure);
+            }
         }
     }
     internal BenchOwnedOperation(object ownerKey, BenchOwnedWorkKind kind, Func<BenchOwnedOperation, Task> body,
@@ -135,7 +138,11 @@ internal sealed class BenchOwnedOperation
     {
         lock (_sync) _launcherFailure = error;
         if (Interlocked.CompareExchange(ref _handoff, (int)BenchOwnedHandoffState.Rejected, (int)BenchOwnedHandoffState.Prepared)
-            != (int)BenchOwnedHandoffState.Prepared) return;
+            != (int)BenchOwnedHandoffState.Prepared)
+        {
+            return;
+        }
+
         _origin.Retire(); PublishFailure(error);
         _ = _completion.TrySetResult(Current);
     }
@@ -143,7 +150,11 @@ internal sealed class BenchOwnedOperation
     {
         if (Volatile.Read(ref _startRequested) == 0 || !ReferenceEquals(Thread.CurrentThread, _thread)) return;
         if (Interlocked.CompareExchange(ref _handoff, (int)BenchOwnedHandoffState.WorkerOwned, (int)BenchOwnedHandoffState.Prepared)
-            != (int)BenchOwnedHandoffState.Prepared) return;
+            != (int)BenchOwnedHandoffState.Prepared)
+        {
+            return;
+        }
+
         try { _ = Run(); }
         catch (Exception error) { FinishFailedEntry(error); }
     }
@@ -314,7 +325,10 @@ internal sealed class BenchOwnedOperation
         }
         finally { _sourceOrigin.Retire(); }
         var failure = resultFailure ?? scopeFailure;
-        if (failure is null) _ = _attachedValueTask.TrySetResult();
+        if (failure is null)
+        {
+            _ = _attachedValueTask.TrySetResult();
+        }
         else
         {
             lock (_sync) _actualTaskFailure = failure;

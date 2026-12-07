@@ -53,9 +53,13 @@ internal sealed partial class BenchSafetyCoordinator
     private void RecoverAdapterReceipt(Attempt attempt, Exception error)
     {
         if (attempt.Observation.InvocationReturned)
+        {
             SettleAdapter(attempt, attempt.Observation.InvocationFailure, BenchEmergencyOutcome.Invoked);
+        }
         else if (!attempt.Observation.InvocationEntered)
+        {
             SettleAdapter(attempt, error, BenchEmergencyOutcome.DispatchNotEntered);
+        }
         else
         {
             lock (_sync) attempt.AdapterOwnershipUnresolved = true;

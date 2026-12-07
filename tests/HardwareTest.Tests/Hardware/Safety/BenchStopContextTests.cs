@@ -184,7 +184,8 @@ public sealed class BenchStopContextTests
         public void Start(BenchOwnedWorkKind kind, Thread thread) { Thread = thread; throw failure; }
     }
     [Theory]
-    [InlineData(false)] [InlineData(true)]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task Actual_control_preparation_and_launch_rejection_settle_the_owned_slot_with_zero_starter_calls(bool preparing)
     {
         var key = new object(); var failure = new IOException("actual control handoff"); var calls = 0;
@@ -200,7 +201,7 @@ public sealed class BenchStopContextTests
         {
             launcher.Thread!.UnsafeStart(); Assert.True(launcher.Thread.Join(TimeSpan.FromSeconds(5))); Assert.Equal(0, calls);
         }
-        Assert.Throws<InvalidOperationException>(() => slots[0].Start(() => { calls++; return Task.CompletedTask; }));
+        _ = Assert.Throws<InvalidOperationException>(() => slots[0].Start(() => { calls++; return Task.CompletedTask; }));
         var sibling = new BenchStopContext(key); var independent = sibling.ReserveAll([BenchControlKind.Watchdog])[0];
         independent.Start(() => Task.CompletedTask); _ = sibling.Freeze(key, sibling.Initiated, null);
         Assert.Null(Assert.Single(await sibling.JoinOwnedControls(key).WaitAsync(TimeSpan.FromSeconds(5))).Failure);
@@ -219,14 +220,14 @@ public sealed class BenchStopContextTests
         var launcher = new LateControlLauncher(thread =>
         { thread.UnsafeStart(); Assert.True(entered.Wait(TimeSpan.FromSeconds(5))); throw failure; });
         var context = new BenchStopContext(key, launcher: launcher); var slot = context.ReserveAll([BenchControlKind.AbortRequest])[0];
-        slot.Start(() => { Interlocked.Increment(ref calls); entered.Set(); return finish.Task; });
+        slot.Start(() => { _ = Interlocked.Increment(ref calls); entered.Set(); return finish.Task; });
         _ = context.Freeze(key, context.Initiated, null);
         try
         {
             Assert.Same(failure, slot.Observation.Work.Current.LauncherFailure);
             Assert.Null(slot.Observation.Current); Assert.False(context.JoinOwnedControls(key).IsCompleted);
         }
-        finally { finish.TrySetResult(); }
+        finally { _ = finish.TrySetResult(); }
         var outcome = Assert.Single(await context.JoinOwnedControls(key).WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.True(outcome.Started); Assert.Null(outcome.Failure); Assert.Equal(1, calls);
         Assert.True(slot.Observation.Work.Completion.IsCompleted);
@@ -242,7 +243,7 @@ public sealed class BenchStopContextTests
             throw failure;
         });
         var context = new BenchStopContext(key, launcher: launcher); slot = context.ReserveAll([BenchControlKind.Retirement])[0];
-        slot.Start(() => { Interlocked.Increment(ref calls); return Task.CompletedTask; });
+        slot.Start(() => { _ = Interlocked.Increment(ref calls); return Task.CompletedTask; });
         _ = context.Freeze(key, context.Initiated, null);
         var result = Assert.Single(await context.JoinOwnedControls(key).WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Null(result.Failure); Assert.True(result.Started); Assert.Equal(1, calls);
@@ -258,14 +259,15 @@ public sealed class BenchStopContextTests
         { if (Interlocked.Increment(ref _started) == 1 && !preparing) throw failure; thread.UnsafeStart(); }
     }
     [Theory]
-    [InlineData(false)] [InlineData(true)]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task One_control_rejection_does_not_prevent_a_started_sibling_in_the_same_accepted_roster(bool preparing)
     {
         var key = new object(); var failure = new IOException("one control only"); var failedCalls = 0; var siblingCalls = 0;
         var context = new BenchStopContext(key, launcher: new SelectiveControlLauncher(preparing, failure));
         var slots = context.ReserveAll([BenchControlKind.Cancellation, BenchControlKind.Watchdog]);
-        slots[0].Start(() => { Interlocked.Increment(ref failedCalls); return Task.CompletedTask; });
-        slots[1].Start(() => { Interlocked.Increment(ref siblingCalls); return Task.CompletedTask; });
+        slots[0].Start(() => { _ = Interlocked.Increment(ref failedCalls); return Task.CompletedTask; });
+        slots[1].Start(() => { _ = Interlocked.Increment(ref siblingCalls); return Task.CompletedTask; });
         _ = context.Freeze(key, context.Initiated, null);
         var final = await context.JoinOwnedControls(key).WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Same(failure, final[0].Failure); Assert.False(final[0].Started); Assert.Equal(0, failedCalls);
@@ -300,7 +302,8 @@ public sealed class BenchStopContextTests
     }
 
     [Theory]
-    [InlineData(false)] [InlineData(true)]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task A_zero_entry_rejection_keeps_its_cause_when_actual_receipt_publication_also_fails(bool failObserverEntry)
     {
         var key = new object(); var rejection = new IOException("launch rejected before entry"); var observerFailure = new IOException("independent observer entry"); var calls = 0;
@@ -349,6 +352,46 @@ public sealed class BenchStopContextTests
         Assert.NotSame(late, final.Actual.Failure); Assert.Same(late, work.LauncherFailure);
         Assert.NotNull(work.PublicationFailure); Assert.Same(work.PublicationFailure, final.SupervisionFailure);
         Assert.False(final.Actual.OutcomeUnconfirmed);
+    }
+
+
+    private sealed class StarterCapture(Task returned)
+    {
+        internal Task Invoke() => returned;
+    }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static WeakReference StartCapturedDelegate(BenchStopContext.BenchControlSlot slot, Task returned)
+    {
+        var capture = new StarterCapture(returned);
+        slot.Start(capture.Invoke);
+        return new(capture);
+    }
+
+    [Fact]
+    public async Task Invoked_starter_capture_is_released_while_its_exact_returned_task_stays_owned()
+    {
+        var key = new object(); var context = new BenchStopContext(key); var held = Signal();
+        var slot = context.ReserveAll([BenchControlKind.Retirement])[0];
+        var capture = StartCapturedDelegate(slot, held.Task); _ = context.Freeze(key, context.Initiated, null);
+        try
+        {
+            Assert.True(SpinWait.SpinUntil(() => slot.Observation.Work.Current is
+            { BodyReturned: true, BodyTaskPending: true, ActualReturned: true, ActualTaskPending: true }, TimeSpan.FromSeconds(5)));
+            for (var attempt = 0; attempt < 8 && capture.IsAlive; attempt++)
+            {
+                GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+            }
+            Assert.False(capture.IsAlive);
+            Assert.True(slot.Observation.Work.Current.ActualTaskPending);
+            Assert.False(slot.Observation.Work.Completion.IsCompleted); Assert.False(slot.Observation.Ownership.IsCompleted);
+        }
+        finally
+        {
+            _ = held.TrySetResult();
+            _ = await slot.Observation.Work.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        var final = Assert.Single(await context.JoinOwnedControls(key).WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.False(final.OwnershipUnresolved); Assert.Null(final.Actual.Failure);
     }
 
 }

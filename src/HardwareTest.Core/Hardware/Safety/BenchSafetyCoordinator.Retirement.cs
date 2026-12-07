@@ -26,10 +26,14 @@ internal sealed partial class BenchSafetyCoordinator
         // Direct map-close diagnostics are visible immediately, while this
         // settlement still joins the separately owned actual retirement.
         if (map.State == BenchMapRetirementState.Pending && map.CloseFailure is null && map.SupervisionFailure is null
-            && !blocked && !attempt.AdapterOwnershipUnresolved) return;
+            && !blocked && !attempt.AdapterOwnershipUnresolved)
+        {
+            return;
+        }
+
         var unresolved = attempt.AdapterOwnershipUnresolved || attempt.RevocationFailure is not null || map.CloseFailure is not null || map.SupervisionFailure is not null
             || attempt.Participants.Any(state => state.Release?.Failure is not null)
-            || map.Page is { } failedMap && !failedMap.OwnershipConfirmed;
+            || (map.Page is { } failedMap && !failedMap.OwnershipConfirmed);
         if (unresolved)
         {
             // This immutable snapshot labels a dormant slot explicitly. It does
@@ -38,7 +42,7 @@ internal sealed partial class BenchSafetyCoordinator
             PublishSettlement(attempt, false, BenchOwnershipSettlement.Unresolved);
             return;
         }
-        if (attempt.Emergency == BenchEmergencyState.Requested || attempt.Emergency == BenchEmergencyState.Terminal && (!attempt.AdapterWorkJoined || attempt.Receipt is null)) return;
+        if (attempt.Emergency == BenchEmergencyState.Requested || (attempt.Emergency == BenchEmergencyState.Terminal && (!attempt.AdapterWorkJoined || attempt.Receipt is null))) return;
         if (!_closing)
         {
             if (attempt.Emergency != BenchEmergencyState.Terminal) return;
@@ -115,7 +119,10 @@ internal sealed partial class BenchSafetyCoordinator
     {
         attempt.Quarantined = receipt.Ownership == BenchOwnershipSettlement.Unresolved;
         _ = attempt.Settlement.TrySetResult(receipt);
-        if (!attempt.Quarantined) _ = attempt.Drain.TrySetResult(receipt);
+        if (!attempt.Quarantined)
+        {
+            _ = attempt.Drain.TrySetResult(receipt);
+        }
         else
         {
             _ = attempt.Drain.TrySetException(new BenchOwnershipSettlementException(receipt));
@@ -128,7 +135,11 @@ internal sealed partial class BenchSafetyCoordinator
         lock (_sync)
         {
             if (!_closing || _stopping is not { } accepted || accepted.MapClaimed || !ResourcesSettled(accepted)
-                || accepted.Participants.Any(state => state.Release!.Failure is not null)) return;
+                || accepted.Participants.Any(state => state.Release!.Failure is not null))
+            {
+                return;
+            }
+
             attempt = accepted; attempt.MapClaimed = true;
             attempt.MapObservation.Publish(_observationKey, new(BenchMapRetirementState.Pending, null, null, null));
         }
@@ -186,7 +197,7 @@ internal sealed partial class BenchSafetyCoordinator
         // A captured Task has no producer until the exact page commits retirement.
         if (attempt.PageRequested)
         {
-            try { await attempt.ActualPageLifetime.ConfigureAwait(false); Volatile.Write(ref attempt.PageWorkJoined, true); }
+            try { _ = await attempt.ActualPageLifetime.ConfigureAwait(false); Volatile.Write(ref attempt.PageWorkJoined, true); }
             catch (Exception error) { attempt.MapBookkeepingFailure ??= error; }
             try { attempt.PageOutcome = await attempt.PageProjection.ConfigureAwait(false); }
             catch (Exception error) { attempt.MapBookkeepingFailure ??= error; }
@@ -198,12 +209,12 @@ internal sealed partial class BenchSafetyCoordinator
         IDisposable? flowed = null;
         try
         {
-            await attempt.MapWork.JoinOwnedCompletion(_tokenKey).ConfigureAwait(false);
+            _ = await attempt.MapWork.JoinOwnedCompletion(_tokenKey).ConfigureAwait(false);
             Volatile.Write(ref attempt.MapWorkJoined, true);
             if (_writer.RetirementRequested && attempt.MapCloseEntered)
             {
                 attempt.PageRequested = true;
-                try { await attempt.ActualPageLifetime.ConfigureAwait(false); Volatile.Write(ref attempt.PageWorkJoined, true); }
+                try { _ = await attempt.ActualPageLifetime.ConfigureAwait(false); Volatile.Write(ref attempt.PageWorkJoined, true); }
                 catch (Exception error) { attempt.MapBookkeepingFailure ??= error; }
                 try { attempt.PageOutcome ??= await attempt.PageProjection.ConfigureAwait(false); }
                 catch (Exception error) { attempt.MapBookkeepingFailure ??= error; }
@@ -263,7 +274,11 @@ internal sealed partial class BenchSafetyCoordinator
             var result = new BenchMapRetirementResult(state, attempt.PageOutcome, attempt.MapCloseFailure, supervision, WorkFacts: SnapshotMap(attempt));
             if (attempt.MapObservation.Completion.IsCompleted)
             { if (supervision is not null) attempt.MapObservation.RecordLateSupervisionFailure(_observationKey, supervision); }
-            else attempt.MapObservation.Publish(_observationKey, result);
+            else
+            {
+                attempt.MapObservation.Publish(_observationKey, result);
+            }
+
             if (attempt.MapCloseFailure is { } close) attempt.Observation.RecordOwnerCloseFailure(_observationKey, close);
             CompleteDrain(attempt);
         }

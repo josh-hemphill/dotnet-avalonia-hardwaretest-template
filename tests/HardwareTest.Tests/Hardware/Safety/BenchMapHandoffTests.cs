@@ -42,7 +42,10 @@ public sealed class BenchMapHandoffTests
     private static object Attempt(BenchSafetyCoordinator owner)
         => typeof(BenchSafetyCoordinator).GetField("_stopping", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(owner)!;
     [Theory]
-    [InlineData(0, false)] [InlineData(0, true)] [InlineData(1, false)] [InlineData(1, true)]
+    [InlineData(0, false)]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    [InlineData(1, true)]
     public async Task Map_roles_reject_preparation_or_start_without_actual_entry_and_preserve_first_actual_emergency(int role, bool preparing)
     {
         var kind = role == 0 ? BenchOwnedWorkKind.MapSupervisor : BenchOwnedWorkKind.MapRelease;
@@ -115,7 +118,8 @@ public sealed class BenchMapHandoffTests
         Assert.Null(request.Map.PageCompletion); Assert.Equal(BenchOwnedHandoffState.Prepared, request.Map.PageWork!.Current.Handoff);
     }
     [Theory]
-    [InlineData(0)] [InlineData(1)]
+    [InlineData(0)]
+    [InlineData(1)]
     public async Task Positive_map_completion_waits_for_actual_role_work_after_native_wrappers_finish(int role)
     {
         var kind = role == 0 ? BenchOwnedWorkKind.MapSupervisor : BenchOwnedWorkKind.MapRelease;
@@ -144,11 +148,14 @@ public sealed class BenchMapHandoffTests
                 tail.SetResult(); Assert.True((await request.Map.Completion.WaitAsync(TimeSpan.FromSeconds(5))).Page!.Value.OwnershipConfirmed);
                 Assert.Equal(BenchOwnershipSettlement.Drained, (await request.DrainCompletion.WaitAsync(TimeSpan.FromSeconds(5))).Ownership);
             }
-            finally { tail.TrySetResult(); }
+            finally { _ = tail.TrySetResult(); }
         }
     }
     [Theory]
-    [InlineData(0, false)] [InlineData(0, true)] [InlineData(1, false)] [InlineData(1, true)]
+    [InlineData(0, false)]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    [InlineData(1, true)]
     public async Task Actual_map_observer_finalization_is_joined_and_a_fault_blocks_positive_seal(int role, bool failExit)
     {
         var kind = role == 0 ? BenchOwnedWorkKind.MapSupervisor : BenchOwnedWorkKind.MapRelease;
@@ -174,7 +181,7 @@ public sealed class BenchMapHandoffTests
     {
         internal int Calls;
         public BenchPageReleaseReceipt Release(BenchPageReleaseOperation operation)
-        { Interlocked.Increment(ref Calls); var receipt = operation.Release(); if (operation.Resource == BenchPageResource.View) throw policyFailure; return receipt; }
+        { _ = Interlocked.Increment(ref Calls); var receipt = operation.Release(); if (operation.Resource == BenchPageResource.View) throw policyFailure; return receipt; }
     }
     [Fact]
     public async Task Native_policy_error_is_not_masked_by_delivery_finalization_and_other_wrappers_still_release()
@@ -196,8 +203,12 @@ public sealed class BenchMapHandoffTests
         return (BenchOwnedOperation)typeof(BenchEpochPage).GetField("_releaseWork", flags)!.GetValue(page)!;
     }
     [Theory]
-    [InlineData(0, 0)] [InlineData(0, 1)] [InlineData(0, 2)]
-    [InlineData(1, 0)] [InlineData(1, 1)] [InlineData(1, 2)]
+    [InlineData(0, 0)]
+    [InlineData(0, 1)]
+    [InlineData(0, 2)]
+    [InlineData(1, 0)]
+    [InlineData(1, 1)]
+    [InlineData(1, 2)]
     public async Task Map_observer_preflight_entry_or_publication_failure_has_a_finite_negative_result(int role, int phase)
     {
         var kind = role == 0 ? BenchOwnedWorkKind.MapSupervisor : BenchOwnedWorkKind.MapRelease;
@@ -210,7 +221,10 @@ public sealed class BenchMapHandoffTests
         _ = await work.Completion.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(phase == 0 ? BenchOwnedHandoffState.NotStarted : BenchOwnedHandoffState.WorkerOwned, work.Current.Handoff);
         if (phase == 0) Assert.False(work.Current.ActualEntered);
-        if (role == 0) Assert.Same(error, map.SupervisionFailure);
+        if (role == 0)
+        {
+            Assert.Same(error, map.SupervisionFailure);
+        }
         else
         {
             var page = Assert.IsType<BenchPageRetirement>(map.Page);
@@ -220,7 +234,8 @@ public sealed class BenchMapHandoffTests
         Assert.Equal(BenchOwnershipSettlement.Unresolved, (await request.SettlementCompletion.WaitAsync(TimeSpan.FromSeconds(5))).Ownership);
     }
     [Theory]
-    [InlineData(0)] [InlineData(1)]
+    [InlineData(0)]
+    [InlineData(1)]
     public async Task A_real_worker_can_fail_setup_before_actual_map_or_native_entry_without_becoming_a_launcher_rejection(int role)
     {
         var kind = role == 0 ? BenchOwnedWorkKind.MapSupervisor : BenchOwnedWorkKind.MapRelease;
@@ -244,7 +259,8 @@ public sealed class BenchMapHandoffTests
         }
     }
     [Theory]
-    [InlineData(0)] [InlineData(1)]
+    [InlineData(0)]
+    [InlineData(1)]
     public async Task A_delayed_thread_after_rejected_handoff_cannot_enter_either_map_body(int role)
     {
         var kind = role == 0 ? BenchOwnedWorkKind.MapSupervisor : BenchOwnedWorkKind.MapRelease;
@@ -258,7 +274,10 @@ public sealed class BenchMapHandoffTests
         Assert.Equal(BenchOwnershipSettlement.Unresolved, (await request.SettlementCompletion.WaitAsync(TimeSpan.FromSeconds(5))).Ownership);
     }
     [Theory]
-    [InlineData(0, false)] [InlineData(0, true)] [InlineData(1, false)] [InlineData(1, true)]
+    [InlineData(0, false)]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    [InlineData(1, true)]
     public async Task A_worker_winning_before_a_launcher_error_keeps_held_or_completed_actual_map_lifetime_owned(int role, bool finishedFirst)
     {
         var kind = role == 0 ? BenchOwnedWorkKind.MapSupervisor : BenchOwnedWorkKind.MapRelease;
@@ -293,7 +312,7 @@ public sealed class BenchMapHandoffTests
                 if (finishedFirst) Assert.Null(terminal.LauncherFailure); else Assert.Same(late, terminal.LauncherFailure);
                 Assert.Equal(BenchOwnershipSettlement.Drained, (await request.DrainCompletion.WaitAsync(TimeSpan.FromSeconds(5))).Ownership);
             }
-            finally { tail.TrySetResult(); }
+            finally { _ = tail.TrySetResult(); }
         }
     }
     private sealed class FailedTarget(Exception error) : IBenchStopTarget
@@ -329,7 +348,7 @@ public sealed class BenchMapHandoffTests
         var launcher = new Launcher(BenchOwnedWorkKind.MapRelease, policyExit: resource =>
         {
             if (resource != BenchPageResource.View) return;
-            _ = Assert.Throws<InvalidOperationException>(() => policy.Captured!.Release()); Interlocked.Increment(ref refused);
+            _ = Assert.Throws<InvalidOperationException>(() => policy.Captured!.Release()); _ = Interlocked.Increment(ref refused);
         });
         using var page = BenchEpochPage.Create(out _, policy, launcher); page.Dispose();
         var result = await page.Retirement.WaitAsync(TimeSpan.FromSeconds(5));
@@ -394,7 +413,7 @@ public sealed class BenchMapHandoffTests
         // Hold the exact one-use closure return AFTER it calls the real runtime
         // Dispose. This is a private boundary fixture, not a claim that the BCL
         // or OS syscall itself is stalled or that IsClosed proves completion.
-        field.SetValue(view, (Action)(() => { original(); entered.SetResult(); Assert.True(allowReturn.Wait(TimeSpan.FromSeconds(5))); }));
+        field.SetValue(view, () => { original(); entered.SetResult(); Assert.True(allowReturn.Wait(TimeSpan.FromSeconds(5))); });
         page.Dispose();
         try
         {

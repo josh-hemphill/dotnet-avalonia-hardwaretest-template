@@ -23,8 +23,11 @@ internal sealed partial class BenchSafetyCoordinator
             state.ReleaseRegistrationFailure = error; state.ReleaseDispatchFailure = error;
             // This scheduling owner publishes the exact pre-entry cause before
             // closing unused Work can wake an installed observer.
-            try { PublishTargetRelease(state, error, BenchParticipantReleaseKind.DispatchNotEntered,
-                dispatchFailure: error, observationFailure: error); }
+            try
+            {
+                PublishTargetRelease(state, error, BenchParticipantReleaseKind.DispatchNotEntered,
+                dispatchFailure: error, observationFailure: error);
+            }
             finally { CloseUnusedTargetRelease(state); }
             return;
         }
@@ -144,7 +147,7 @@ internal sealed partial class BenchSafetyCoordinator
         var observation = state.ReleaseObserverFailure ?? state.ReleaseRestorationFailure ?? state.ReleaseRegistrationFailure
             ?? state.ReleaseAdoptionFailure ?? state.ReleaseReturnBookkeepingFailure ?? fact.SourceSupervisionFailure ?? fact.AttachmentFailure
             ?? fact.PublicationFailure ?? fact.SupervisorFailure;
-        var unknown = state.ReleaseUnconfirmed || state.ReleaseEntered && (!state.ReleaseReturned || !state.ReleaseHasValue || !state.ReleaseCompletionKnown)
+        var unknown = state.ReleaseUnconfirmed || (state.ReleaseEntered && (!state.ReleaseReturned || !state.ReleaseHasValue || !state.ReleaseCompletionKnown))
             || fact.ReturnedOwnershipUnresolved || observation is not null;
         if (!state.ReleaseEntered && dispatch is null) { unknown = true; observation ??= state.MissingRelease; }
         var actual = state.ReleaseActualFailure;

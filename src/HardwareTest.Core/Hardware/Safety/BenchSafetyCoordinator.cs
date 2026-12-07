@@ -62,8 +62,8 @@ internal sealed class BenchSafetyObservation(object writerKey)
     { Validate(key); _receipt = receipt; Volatile.Write(ref _receiptPublished, 1); }
     private Exception? _ownerCloseFailure, _revocationFailure, _adapterSupervisorFailure, _adapterObserverFailure, _invocationFailure;
     private int _invocationEntered, _invocationReturned;
-    private BenchOwnedOperationObservation? _adapterWork;
-    internal BenchOwnedOperationObservation? AdapterWork => _adapterWork;
+
+    internal BenchOwnedOperationObservation? AdapterWork { get; private set; }
     internal BenchInvocationFact Invocation
     {
         get
@@ -81,7 +81,7 @@ internal sealed class BenchSafetyObservation(object writerKey)
     internal Exception? AdapterObserverFailure => Volatile.Read(ref _adapterObserverFailure);
     internal void RecordAdapterObserverFailure(object key, Exception error)
     { Validate(key); _ = Interlocked.CompareExchange(ref _adapterObserverFailure, error, null); }
-    internal void BindAdapterWork(object key, BenchOwnedOperationObservation work) { Validate(key); _adapterWork = work; }
+    internal void BindAdapterWork(object key, BenchOwnedOperationObservation work) { Validate(key); AdapterWork = work; }
     internal void RecordInvocationEntered(object key)
     { Validate(key); Volatile.Write(ref _status, (int)SafetyAttemptStatus.Unverified); Volatile.Write(ref _invocationEntered, 1); }
     internal void RecordInvocationReturn(object key, Exception? error)
@@ -106,7 +106,7 @@ internal sealed partial class BenchSafetyCoordinator : IBenchOperationCoordinato
 {
     internal const int MaximumParticipants = 16;
     internal const int MaximumActivities = 8;
-    private static readonly ConditionalWeakTable<IBenchStopTarget, object> AcceptedTargets = new();
+    private static readonly ConditionalWeakTable<IBenchStopTarget, object> AcceptedTargets = [];
     private readonly object _sync = new();
     private readonly object _tokenKey = new();
     private readonly object _observationKey = new();
@@ -267,7 +267,11 @@ internal sealed partial class BenchSafetyCoordinator : IBenchOperationCoordinato
             state.Observation.RecordStopReturn(_tokenKey, state.StopActualFailure);
             operation.RecordActualReturn(_tokenKey, state.StopActualFailure);
         }
-        else state.StopReturnedReceipt = state.Context.Initiated;
+        else
+        {
+            state.StopReturnedReceipt = state.Context.Initiated;
+        }
+
         var outcome = state.Context.Freeze(_tokenKey, state.StopReturnedReceipt, state.StopActualFailure);
         PublishInitiation(attempt, state, skipped ? BenchStopDispatch.SkippedRetired : BenchStopDispatch.Invoked, outcome);
         var controls = await state.Context.JoinOwnedControls(_tokenKey).ConfigureAwait(false);
@@ -298,7 +302,10 @@ internal sealed partial class BenchSafetyCoordinator : IBenchOperationCoordinato
     {
         if (attempt.PendingStops != 0 || attempt.Stops.Task.IsCompleted) return;
         var failures = attempt.Participants.Where(state => state.StopObservationFailure is not null).Select(state => state.StopObservationFailure!).ToArray();
-        if (failures.Length == 0) _ = attempt.Stops.TrySetResult(Array.AsReadOnly(attempt.Participants.Select(state => state.Stop!).ToArray()));
+        if (failures.Length == 0)
+        {
+            _ = attempt.Stops.TrySetResult(Array.AsReadOnly(attempt.Participants.Select(state => state.Stop!).ToArray()));
+        }
         else { _ = attempt.Stops.TrySetException(failures); _ = attempt.Stops.Task.Exception; }
     }
     private void SettleAdapter(Attempt attempt, Exception? failure, BenchEmergencyOutcome outcome)
@@ -333,7 +340,7 @@ internal sealed partial class BenchSafetyCoordinator : IBenchOperationCoordinato
     private void ReportControlOwnership(ParticipantState state, BenchControlOwnershipOutcome outcome)
     {
         if (!outcome.OwnershipUnresolved) return;
-        var controls = Array.AsReadOnly(new[] { outcome });
+        var controls = Array.AsReadOnly([outcome]);
         var failure = new BenchControlOwnershipUnresolvedException(state.Id, controls);
         var prepared = new BenchParticipantRelease(state.Id, failure, BenchParticipantReleaseKind.BlockedByControl, controls);
         lock (_sync)
@@ -352,9 +359,9 @@ internal sealed partial class BenchSafetyCoordinator : IBenchOperationCoordinato
         ParticipantState[] ready;
         lock (_sync)
         {
-            ready = _participants.Values.Where(state => state.ResourceRetired && state.Activities == 0 && !state.ReleaseClaimed
+            ready = [.. _participants.Values.Where(state => state.ResourceRetired && state.Activities == 0 && !state.ReleaseClaimed
                 && (!state.Claimed || (state.StopWorkJoined && state.StopRecoveryJoined && (!state.Observation.StopInvocation.Entered || state.Observation.StopInvocation.Returned)
-                    && state.Stop is { Dispatch: not BenchStopDispatch.InvocationUnconfirmed } && state.Controls is not null))).ToArray();
+                    && state.Stop is { Dispatch: not BenchStopDispatch.InvocationUnconfirmed } && state.Controls is not null)))];
             foreach (var state in ready) state.ReleaseClaimed = true;
         }
         foreach (var state in ready)
@@ -536,9 +543,9 @@ internal sealed partial class BenchSafetyCoordinator : IBenchOperationCoordinato
         internal Attempt(BenchSafetyCoordinator owner, bool noAdapter, ParticipantState[] participants, object observationKey)
         {
             NoAdapter = noAdapter; Participants = participants; PendingStops = participants.Length;
-            StopWorks = participants.Select(state => new BenchOwnedOperation(owner._tokenKey, BenchOwnedWorkKind.Participant,
+            StopWorks = [.. participants.Select(state => new BenchOwnedOperation(owner._tokenKey, BenchOwnedWorkKind.Participant,
                 operation => owner.InvokeStop(this, state, operation), (operation, error) => { /* Exact Work retains its own failure; observer diagnostics are separate. */ },
-                BenchOriginKind.SafetyCallback, state.LifetimeOwner, this, owner._launcher)).ToArray();
+                BenchOriginKind.SafetyCallback, state.LifetimeOwner, this, owner._launcher))];
             Observations = Array.AsReadOnly(participants.Select(state => state.Observation).ToArray());
             if (participants.Length == 0) _ = Stops.TrySetResult(Array.Empty<BenchParticipantStop>());
             Observation = new(observationKey); MapObservation = new(Id, observationKey);

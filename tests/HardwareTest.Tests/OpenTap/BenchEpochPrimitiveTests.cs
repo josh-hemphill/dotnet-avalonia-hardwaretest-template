@@ -306,9 +306,14 @@ public sealed class BenchEpochPrimitiveTests
         using var witness = ParentLifetimeWitness.Open(child.Id);
         witness.Confirm(child.Id, witness.Challenge);
         _ = Assert.Throws<InvalidDataException>(() => BenchForwardGrant.ForChild(reader, writer.OpenEpoch, witness));
+        var expectedEpoch = writer.OpenEpoch; Assert.Equal(expectedEpoch, pin.Read());
         child.Kill(entireProcessTree: true);
-        await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
-        Assert.Equal(writer.OpenEpoch, pin.Read());
+        // Windows managed HasExited/WaitForExitAsync may take an exit-code
+        // shortcut before the process object signals. The finite wait on this
+        // still-owned Process waits its exact kernel handle, independently of
+        // redirected-stream EOF. A timeout/error is never an exit observation.
+        Assert.True(child.WaitForExit(milliseconds: 10_000));
+        Assert.Equal(expectedEpoch, pin.Read());
         Assert.False(witness.IsAlive);
     }
 

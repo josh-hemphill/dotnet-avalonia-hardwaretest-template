@@ -7,8 +7,8 @@ namespace HardwareTest.Core.Hardware.Safety;
 internal static class BenchStopProjection
 {
     private sealed class ErrorIdentity { internal readonly Guid Id = Guid.NewGuid(); }
-    private static readonly ConditionalWeakTable<Exception, ErrorIdentity> ErrorIds = new();
-    private static readonly ConditionalWeakTable<BenchStopReceipt, BenchOwnershipResult> Settlements = new();
+    private static readonly ConditionalWeakTable<Exception, ErrorIdentity> ErrorIds = [];
+    private static readonly ConditionalWeakTable<BenchStopReceipt, BenchOwnershipResult> Settlements = [];
     private static Guid ErrorId(Exception error) => ErrorIds.GetValue(error, static _ => new()).Id;
     private static string TypeName(Exception error)
     {

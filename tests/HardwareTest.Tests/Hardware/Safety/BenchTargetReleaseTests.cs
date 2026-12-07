@@ -22,16 +22,24 @@ public sealed class BenchTargetReleaseTests
         lease!.Dispose(); return participant;
     }
     [Theory]
-    [InlineData(0)] [InlineData(1)] [InlineData(2)] [InlineData(3)]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
     public async Task Release_requires_an_explicit_valid_value_and_never_retries_default_or_null_task(int form)
     {
         var calls = 0;
         using var owner = new BenchSafetyCoordinator(new NoOpSafetyController());
         var participant = Register(owner, new Target(() =>
         {
-            Interlocked.Increment(ref calls);
-            return form switch { 0 => default, 1 => BenchTargetRelease.FromTask(null!),
-                2 => BenchTargetRelease.FromValueTask(default), _ => BenchTargetRelease.Completed };
+            _ = Interlocked.Increment(ref calls);
+            return form switch
+            {
+                0 => default,
+                1 => BenchTargetRelease.FromTask(null!),
+                2 => BenchTargetRelease.FromValueTask(default),
+                _ => BenchTargetRelease.Completed
+            };
         }));
         var request = owner.RequestStop(); _ = await request.StopCompletion.WaitAsync(TimeSpan.FromSeconds(5)); participant.MarkRetired();
         var release = await participant.Observation.Release.WaitAsync(TimeSpan.FromSeconds(5));
@@ -40,7 +48,7 @@ public sealed class BenchTargetReleaseTests
         if (form < 2)
         {
             Assert.NotNull(release.Failure); Assert.Equal(BenchParticipantReleaseKind.Unconfirmed, release.Kind);
-            if (form == 1) Assert.IsType<ArgumentNullException>(release.ActualFailure); else Assert.Null(release.ActualFailure);
+            if (form == 1) _ = Assert.IsType<ArgumentNullException>(release.ActualFailure); else Assert.Null(release.ActualFailure);
             var snapshot = await request.SettlementCompletion.WaitAsync(TimeSpan.FromSeconds(5)); Assert.Equal(BenchOwnershipSettlement.Unresolved, snapshot.Ownership);
             Assert.Equal(SafetyStopDisposition.RefusedQuarantined, owner.RequestStop().Disposition); Assert.Equal(1, calls);
             _ = await Assert.ThrowsAsync<BenchOwnershipSettlementException>(async () => { _ = await request.DrainCompletion; });
@@ -71,7 +79,7 @@ public sealed class BenchTargetReleaseTests
     {
         var entered = Signal(); var held = Signal(); var calls = 0;
         using var owner = new BenchSafetyCoordinator(new NoOpSafetyController());
-        var participant = Register(owner, new Target(() => { Interlocked.Increment(ref calls); entered.SetResult(); return BenchTargetRelease.FromTask(held.Task); }));
+        var participant = Register(owner, new Target(() => { _ = Interlocked.Increment(ref calls); entered.SetResult(); return BenchTargetRelease.FromTask(held.Task); }));
         var request = owner.RequestShutdown(); _ = await request.StopCompletion.WaitAsync(TimeSpan.FromSeconds(5)); participant.MarkRetired();
         try
         {
@@ -81,7 +89,7 @@ public sealed class BenchTargetReleaseTests
             Assert.Null((await participant.Observation.Release.WaitAsync(TimeSpan.FromSeconds(5))).Failure);
             Assert.Equal(BenchOwnershipSettlement.Drained, (await request.DrainCompletion.WaitAsync(TimeSpan.FromSeconds(5))).Ownership); Assert.Equal(1, calls);
         }
-        finally { held.TrySetResult(); }
+        finally { _ = held.TrySetResult(); }
     }
     private sealed class ReleaseLauncher(bool prepareFailure, Exception error) : IBenchOwnedThreadLauncher
     {
@@ -92,14 +100,15 @@ public sealed class BenchTargetReleaseTests
         { if (kind == BenchOwnedWorkKind.TargetRelease && Interlocked.Increment(ref _starts) == 1 && !prepareFailure) throw error; thread.UnsafeStart(); }
     }
     [Theory]
-    [InlineData(false)] [InlineData(true)]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task Release_rejection_has_zero_actual_entry_while_a_sibling_and_emergency_still_progress(bool preparing)
     {
         var error = new IOException("target release dispatch"); var failedCalls = 0; var siblingCalls = 0;
         using var owner = new BenchSafetyCoordinator(new NoOpSafetyController(), new ReleaseLauncher(preparing, error));
         Assert.True(owner.TryEnter(BenchOperation.Run, out var lease, out _)); var admission = Assert.IsType<BenchSafetyCoordinator.Lease>(lease);
-        var failed = owner.RegisterParticipant(admission, new Target(() => { Interlocked.Increment(ref failedCalls); return BenchTargetRelease.Completed; }));
-        var sibling = owner.RegisterParticipant(admission, new Target(() => { Interlocked.Increment(ref siblingCalls); return BenchTargetRelease.Completed; }));
+        var failed = owner.RegisterParticipant(admission, new Target(() => { _ = Interlocked.Increment(ref failedCalls); return BenchTargetRelease.Completed; }));
+        var sibling = owner.RegisterParticipant(admission, new Target(() => { _ = Interlocked.Increment(ref siblingCalls); return BenchTargetRelease.Completed; }));
         lease!.Dispose(); var shutdown = owner.RequestShutdown(); _ = await shutdown.StopCompletion.WaitAsync(TimeSpan.FromSeconds(5));
         failed.MarkRetired(); var release = await failed.Observation.Release.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(BenchParticipantReleaseKind.DispatchNotEntered, release.Kind); Assert.Same(error, release.DispatchFailure); Assert.Null(release.ActualFailure);
@@ -125,26 +134,27 @@ public sealed class BenchTargetReleaseTests
         }
         public void GetResult(short token)
         {
-            Interlocked.Increment(ref Results); LiveDenied = BenchCallOrigin.DeniesNewAuthority && BenchCallOrigin.DeniesWait;
-            Assert.False(other.TryEnter(BenchOperation.Run, out _, out _)); _ = Assert.Throws<InvalidOperationException>(() => other.RequestStop());
+            _ = Interlocked.Increment(ref Results); LiveDenied = BenchCallOrigin.DeniesNewAuthority && BenchCallOrigin.DeniesWait;
+            Assert.False(other.TryEnter(BenchOperation.Run, out _, out _)); _ = Assert.Throws<InvalidOperationException>(other.RequestStop);
             Descendant = Task.Run(async () => { await AllowDescendant.Task; return BenchCallOrigin.DeniesNewAuthority && !other.TryEnter(BenchOperation.Run, out _, out _); });
             Consumed.SetResult(); if (resultError is not null) throw resultError;
         }
         internal void Complete()
         {
             Volatile.Write(ref _done, 1);
-            ThreadPool.UnsafeQueueUserWorkItem(static action => action(), (Action)(() => _continuation!(_state)), false);
+            _ = ThreadPool.UnsafeQueueUserWorkItem(static action => action(), () => _continuation!(_state), false);
         }
     }
     [Theory]
-    [InlineData(false)] [InlineData(true)]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task Raw_release_consumes_once_on_neutral_delivery_with_live_and_stale_descendants_denied(bool ambiguousRegistration)
     {
         var registration = ambiguousRegistration ? new IOException("attached then threw") : null;
         using var other = new BenchSafetyCoordinator(new NoOpSafetyController());
         var source = new RawReleaseSource(other, registration); var calls = 0;
         using var owner = new BenchSafetyCoordinator(new NoOpSafetyController());
-        var participant = Register(owner, new Target(() => { Interlocked.Increment(ref calls); return BenchTargetRelease.FromValueTask(new ValueTask(source, 0)); }));
+        var participant = Register(owner, new Target(() => { _ = Interlocked.Increment(ref calls); return BenchTargetRelease.FromValueTask(new ValueTask(source, 0)); }));
         var request = owner.RequestShutdown(); _ = await request.StopCompletion.WaitAsync(TimeSpan.FromSeconds(5)); participant.MarkRetired();
         BenchStopReceipt? early = null;
         try
@@ -157,7 +167,11 @@ public sealed class BenchTargetReleaseTests
                 early = await request.SettlementCompletion.WaitAsync(TimeSpan.FromSeconds(5));
                 Assert.Equal(BenchOwnershipSettlement.Unresolved, early.Ownership);
             }
-            else Assert.False(participant.Observation.Release.IsCompleted);
+            else
+            {
+                Assert.False(participant.Observation.Release.IsCompleted);
+            }
+
             source.Complete(); await source.Consumed.Task.WaitAsync(TimeSpan.FromSeconds(5));
             if (!ambiguousRegistration) Assert.Null((await participant.Observation.Release.WaitAsync(TimeSpan.FromSeconds(5))).Failure);
             Assert.True(SpinWait.SpinUntil(() => !participant.Observation.ReleaseWork.Current.ActualTaskPending, TimeSpan.FromSeconds(5)));
@@ -173,9 +187,12 @@ public sealed class BenchTargetReleaseTests
                 Assert.Equal(BenchEmergencyOutcome.NoAdapter, (await firstEmergency.AdapterCompletion.WaitAsync(TimeSpan.FromSeconds(5))).Outcome);
                 Assert.Equal(SafetyStopDisposition.RefusedQuarantined, owner.RequestStop().Disposition);
             }
-            else _ = await request.DrainCompletion.WaitAsync(TimeSpan.FromSeconds(5));
+            else
+            {
+                _ = await request.DrainCompletion.WaitAsync(TimeSpan.FromSeconds(5));
+            }
         }
-        finally { source.AllowDescendant.TrySetResult(); }
+        finally { _ = source.AllowDescendant.TrySetResult(); }
     }
     private sealed class ReleasePhaseLauncher(Action<Thread>? start = null, Action? beforeRegistration = null, Action? beforeEntry = null,
         Action? beforeSourceEntry = null, Action? beforeSourceExit = null, Action? beforePublication = null) : IBenchOwnedThreadLauncher
@@ -190,13 +207,14 @@ public sealed class BenchTargetReleaseTests
         { if (kind == BenchOwnedWorkKind.TargetRelease && start is not null) start(thread); else thread.UnsafeStart(); }
     }
     [Theory]
-    [InlineData(false)] [InlineData(true)]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task Release_observer_phase_failure_remains_separate_from_actual_callback_and_terminal_work(bool preflight)
     {
         var error = new IOException("release observer phase"); var calls = 0;
         var launcher = new ReleasePhaseLauncher(beforeRegistration: () => { if (preflight) throw error; }, beforeEntry: () => { if (!preflight) throw error; });
         using var owner = new BenchSafetyCoordinator(new NoOpSafetyController(), launcher);
-        var participant = Register(owner, new Target(() => { Interlocked.Increment(ref calls); return BenchTargetRelease.Completed; }));
+        var participant = Register(owner, new Target(() => { _ = Interlocked.Increment(ref calls); return BenchTargetRelease.Completed; }));
         var request = owner.RequestStop(); _ = await request.StopCompletion.WaitAsync(TimeSpan.FromSeconds(5)); participant.MarkRetired();
         var release = await participant.Observation.Release.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Same(error, release.ObservationFailure); Assert.Null(release.ActualFailure); Assert.Equal(preflight ? 0 : 1, calls);
@@ -218,7 +236,7 @@ public sealed class BenchTargetReleaseTests
         using var owner = new BenchSafetyCoordinator(new NoOpSafetyController());
         var participant = Register(owner, new Target(() =>
         {
-            Interlocked.Increment(ref calls); var state = SingleState(owner); var flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            _ = Interlocked.Increment(ref calls); var state = SingleState(owner); var flags = BindingFlags.Instance | BindingFlags.NonPublic;
             var work = (BenchOwnedOperation)state.GetType().GetField("ReleaseWork", flags)!.GetValue(state)!;
             typeof(BenchOwnedOperation).GetField("_actualReturned", flags)!.SetValue(work, true);
             entered.SetResult(); return BenchTargetRelease.FromTask(held.Task);
@@ -229,12 +247,12 @@ public sealed class BenchTargetReleaseTests
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(5)); Assert.False(participant.Observation.Release.IsCompleted);
             Assert.False(participant.Observation.ReleaseWork.Completion.IsCompleted); held.SetException(actual);
             var result = await participant.Observation.Release.WaitAsync(TimeSpan.FromSeconds(5)); Assert.Same(actual, result.ActualFailure); Assert.Same(actual, result.Failure);
-            Assert.IsType<InvalidOperationException>(result.ObservationFailure); Assert.Null(result.DispatchFailure);
+            _ = Assert.IsType<InvalidOperationException>(result.ObservationFailure); Assert.Null(result.DispatchFailure);
             Assert.Equal(BenchParticipantReleaseKind.Unconfirmed, result.Kind); Assert.Equal(1, calls);
             var frozen = await request.SettlementCompletion.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.True(Assert.Single(frozen.ParticipantFacts).ReleaseFacts.CompletionKnown); Assert.Equal(BenchOwnershipSettlement.Unresolved, frozen.Ownership);
         }
-        finally { held.TrySetResult(); }
+        finally { _ = held.TrySetResult(); }
     }
     [Fact]
     public async Task Completed_release_and_late_launcher_error_keep_actual_receipt_immutable_and_diagnostic_live()
@@ -245,7 +263,7 @@ public sealed class BenchTargetReleaseTests
             thread.UnsafeStart(); Assert.True(SpinWait.SpinUntil(() => participant!.Observation.ReleaseWork.Completion.IsCompleted, TimeSpan.FromSeconds(5))); throw late;
         });
         using var owner = new BenchSafetyCoordinator(new NoOpSafetyController(), launcher);
-        participant = Register(owner, new Target(() => { Interlocked.Increment(ref calls); return BenchTargetRelease.Completed; }));
+        participant = Register(owner, new Target(() => { _ = Interlocked.Increment(ref calls); return BenchTargetRelease.Completed; }));
         var request = owner.RequestStop(); _ = await request.StopCompletion.WaitAsync(TimeSpan.FromSeconds(5)); participant.MarkRetired();
         var actual = await participant.Observation.Release.WaitAsync(TimeSpan.FromSeconds(5)); Assert.Null(actual.Failure); Assert.Equal(BenchParticipantReleaseKind.Returned, actual.Kind);
         // Another readiness actor may own the launcher. Actual completion can
@@ -258,7 +276,9 @@ public sealed class BenchTargetReleaseTests
     }
 
     [Theory]
-    [InlineData(true, false)] [InlineData(false, false)] [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
     public async Task Raw_source_guard_failure_is_separate_from_the_actual_GetResult_outcome(bool setupFailure, bool resultFailure)
     {
         var supervision = new IOException("raw source guard phase"); var actual = resultFailure ? new IOException("actual GetResult") : null;
@@ -266,7 +286,7 @@ public sealed class BenchTargetReleaseTests
             beforeSourceExit: () => { if (!setupFailure) throw supervision; });
         using var other = new BenchSafetyCoordinator(new NoOpSafetyController()); var source = new RawReleaseSource(other, null, actual);
         using var owner = new BenchSafetyCoordinator(new NoOpSafetyController(), launcher);
-        var calls = 0; var participant = Register(owner, new Target(() => { Interlocked.Increment(ref calls); return BenchTargetRelease.FromValueTask(new ValueTask(source, 0)); }));
+        var calls = 0; var participant = Register(owner, new Target(() => { _ = Interlocked.Increment(ref calls); return BenchTargetRelease.FromValueTask(new ValueTask(source, 0)); }));
         var request = owner.RequestShutdown(); _ = await request.StopCompletion.WaitAsync(TimeSpan.FromSeconds(5)); participant.MarkRetired();
         try
         {
@@ -280,16 +300,17 @@ public sealed class BenchTargetReleaseTests
             Assert.Equal(BenchOwnershipSettlement.Unresolved, frozen.Ownership); Assert.Equal(1, calls);
             source.AllowDescendant.SetResult(); if (source.Descendant is { } descendant) Assert.True(await descendant.WaitAsync(TimeSpan.FromSeconds(5)));
         }
-        finally { source.AllowDescendant.TrySetResult(); }
+        finally { _ = source.AllowDescendant.TrySetResult(); }
     }
     [Theory]
-    [InlineData(false)] [InlineData(true)]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task Receipt_publication_failure_has_a_finite_negative_recovery_without_reinvoking_release(bool failActual)
     {
         var publication = new IOException("release result projection"); var actual = failActual ? new IOException("actual release task") : null; var calls = 0;
         var launcher = new ReleasePhaseLauncher(beforePublication: () => throw publication);
         using var owner = new BenchSafetyCoordinator(new NoOpSafetyController(), launcher);
-        var participant = Register(owner, new Target(() => { Interlocked.Increment(ref calls); return actual is null ? BenchTargetRelease.Completed : BenchTargetRelease.FromTask(Task.FromException(actual)); }));
+        var participant = Register(owner, new Target(() => { _ = Interlocked.Increment(ref calls); return actual is null ? BenchTargetRelease.Completed : BenchTargetRelease.FromTask(Task.FromException(actual)); }));
         var request = owner.RequestShutdown(); _ = await request.StopCompletion.WaitAsync(TimeSpan.FromSeconds(5)); participant.MarkRetired();
         var result = await participant.Observation.Release.WaitAsync(TimeSpan.FromSeconds(5)); Assert.Equal(BenchParticipantReleaseKind.Unconfirmed, result.Kind);
         Assert.Same(actual, result.ActualFailure); Assert.Same(publication, result.ObservationFailure); Assert.Null(result.DispatchFailure);
@@ -312,7 +333,7 @@ public sealed class BenchTargetReleaseTests
         owner = new(new NoOpSafetyController(), launcher);
         using (owner)
         {
-            var participant = Register(owner, new Target(() => { Interlocked.Increment(ref calls); return BenchTargetRelease.Completed; }));
+            var participant = Register(owner, new Target(() => { _ = Interlocked.Increment(ref calls); return BenchTargetRelease.Completed; }));
             var request = owner.RequestStop(); _ = await request.StopCompletion.WaitAsync(TimeSpan.FromSeconds(5)); participant.MarkRetired();
             var result = await participant.Observation.Release.WaitAsync(TimeSpan.FromSeconds(5)); var work = participant.Observation.ReleaseWork.Current;
             Assert.Equal(BenchOwnedHandoffState.WorkerOwned, work.Handoff); Assert.False(work.ActualEntered); Assert.Equal(0, calls);
@@ -344,7 +365,7 @@ public sealed class BenchTargetReleaseTests
                 tail.SetResult(); Assert.Null((await participant.Observation.Release.WaitAsync(TimeSpan.FromSeconds(5))).Failure);
                 _ = await request.DrainCompletion.WaitAsync(TimeSpan.FromSeconds(5));
             }
-            finally { tail.TrySetResult(); }
+            finally { _ = tail.TrySetResult(); }
         }
     }
 
@@ -370,7 +391,7 @@ public sealed class BenchTargetReleaseTests
         owner = new(new NoOpSafetyController(), launcher);
         using (owner)
         {
-            var participant = Register(owner, new Target(() => { Interlocked.Increment(ref calls); entered.SetResult(); return BenchTargetRelease.FromTask(held.Task); }));
+            var participant = Register(owner, new Target(() => { _ = Interlocked.Increment(ref calls); entered.SetResult(); return BenchTargetRelease.FromTask(held.Task); }));
             var request = owner.RequestShutdown(); _ = await request.StopCompletion.WaitAsync(TimeSpan.FromSeconds(5)); participant.MarkRetired();
             try
             {
@@ -378,11 +399,11 @@ public sealed class BenchTargetReleaseTests
                 Assert.False(participant.Observation.Release.IsCompleted); Assert.False(request.DrainCompletion.IsCompleted);
                 Assert.True(participant.Observation.ReleaseFacts!.Value.RetainedTaskPending);
                 held.SetException(actual); var result = await participant.Observation.Release.WaitAsync(TimeSpan.FromSeconds(5));
-                Assert.Same(actual, result.ActualFailure); Assert.IsType<InvalidOperationException>(result.ObservationFailure);
+                Assert.Same(actual, result.ActualFailure); _ = Assert.IsType<InvalidOperationException>(result.ObservationFailure);
                 _ = await Assert.ThrowsAsync<InvalidOperationException>(async () => await isolatedBody!);
                 Assert.Equal(1, calls); Assert.Equal(BenchOwnershipSettlement.Unresolved, (await request.SettlementCompletion.WaitAsync(TimeSpan.FromSeconds(5))).Ownership);
             }
-            finally { held.TrySetResult(); }
+            finally { _ = held.TrySetResult(); }
         }
     }
     [Fact]
@@ -401,7 +422,7 @@ public sealed class BenchTargetReleaseTests
         owner = new(new NoOpSafetyController(), launcher);
         using (owner)
         {
-            var participant = Register(owner, new Target(() => { Interlocked.Increment(ref calls); return BenchTargetRelease.Completed; }));
+            var participant = Register(owner, new Target(() => { _ = Interlocked.Increment(ref calls); return BenchTargetRelease.Completed; }));
             var request = owner.RequestStop(); _ = await request.StopCompletion.WaitAsync(TimeSpan.FromSeconds(5)); participant.MarkRetired();
             var result = await participant.Observation.Release.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(BenchParticipantReleaseKind.DispatchNotEntered, result.Kind); Assert.Same(error, result.DispatchFailure); Assert.Null(result.ActualFailure);
@@ -429,7 +450,7 @@ public sealed class BenchTargetReleaseTests
         owner = new(new NoOpSafetyController(), launcher);
         using (owner)
         {
-            var participant = Register(owner, new Target(() => { Interlocked.Increment(ref calls); return BenchTargetRelease.Completed; }));
+            var participant = Register(owner, new Target(() => { _ = Interlocked.Increment(ref calls); return BenchTargetRelease.Completed; }));
             var state = SingleState(owner); var request = owner.RequestStop(); _ = await request.StopCompletion.WaitAsync(TimeSpan.FromSeconds(5)); participant.MarkRetired();
             var result = await participant.Observation.Release.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(BenchParticipantReleaseKind.DispatchNotEntered, result.Kind); Assert.Same(registration, result.DispatchFailure);
@@ -452,7 +473,7 @@ public sealed class BenchTargetReleaseTests
     {
         var entered = Signal(); var held = Signal(); var error = new IOException("held release fails"); var adapterCalls = 0; var releaseCalls = 0;
         using var owner = new BenchSafetyCoordinator(new Adapter(() => Interlocked.Increment(ref adapterCalls)));
-        var participant = Register(owner, new Target(() => { Interlocked.Increment(ref releaseCalls); entered.SetResult(); return BenchTargetRelease.FromTask(held.Task); }));
+        var participant = Register(owner, new Target(() => { _ = Interlocked.Increment(ref releaseCalls); entered.SetResult(); return BenchTargetRelease.FromTask(held.Task); }));
         var shutdown = owner.RequestShutdown(); _ = await shutdown.StopCompletion.WaitAsync(TimeSpan.FromSeconds(5)); participant.MarkRetired();
         try
         {
@@ -463,7 +484,7 @@ public sealed class BenchTargetReleaseTests
             Assert.Equal(BenchOwnershipSettlement.Unresolved, (await shutdown.SettlementCompletion.WaitAsync(TimeSpan.FromSeconds(5))).Ownership);
             Assert.Equal(SafetyStopDisposition.RefusedQuarantined, owner.RequestStop().Disposition); Assert.Equal(1, adapterCalls); Assert.Equal(1, releaseCalls);
         }
-        finally { held.TrySetResult(); }
+        finally { _ = held.TrySetResult(); }
     }
     private static void AssertCoherent(BenchTargetReleaseSettlementFact fact)
     {
@@ -484,7 +505,7 @@ public sealed class BenchTargetReleaseTests
         try
         {
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            var progress = Task.Run(() => held.SetResult()); sibling.MarkRetired();
+            var progress = Task.Run(held.SetResult); sibling.MarkRetired();
             // Actor invariant supplement, not a forced recreation of a specific
             // machine instruction interleaving in the previous read ordering.
             for (var index = 0; index < 1024; index++) AssertCoherent(healthy.Observation.ReleaseFacts!.Value);
@@ -493,7 +514,7 @@ public sealed class BenchTargetReleaseTests
             Assert.Null((await healthy.Observation.Release.WaitAsync(TimeSpan.FromSeconds(5))).Failure);
             Assert.Equal(BenchOwnershipSettlement.Unresolved, frozen.Ownership);
         }
-        finally { held.TrySetResult(); }
+        finally { _ = held.TrySetResult(); }
     }
 
 }

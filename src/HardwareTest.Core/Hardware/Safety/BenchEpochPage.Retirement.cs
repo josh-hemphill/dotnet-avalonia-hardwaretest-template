@@ -11,7 +11,7 @@ internal sealed partial class BenchEpochPage
     {
         internal readonly Exception[][] Arrays = CreateReleaseFailureArrays();
         internal readonly IReadOnlyList<Exception>[] Views;
-        internal ReleaseFailureSnapshots() => Views = Arrays.Select(Array.AsReadOnly).Cast<IReadOnlyList<Exception>>().ToArray();
+        internal ReleaseFailureSnapshots() => Views = [.. Arrays.Select(Array.AsReadOnly).Cast<IReadOnlyList<Exception>>()];
     }
     private static Exception[][] CreateReleaseFailureArrays()
     {
@@ -80,7 +80,7 @@ internal sealed partial class BenchEpochPage
         IDisposable? flowed = null;
         try
         {
-            await _releaseWork.JoinOwnedCompletion(_releaseKey).ConfigureAwait(false);
+            _ = await _releaseWork.JoinOwnedCompletion(_releaseKey).ConfigureAwait(false);
             Volatile.Write(ref _releaseWorkJoined, true);
             using var publication = BenchCallOrigin.EnterPublication();
             _launcher.BeforeObserverEntry(BenchOwnedWorkKind.MapRelease);

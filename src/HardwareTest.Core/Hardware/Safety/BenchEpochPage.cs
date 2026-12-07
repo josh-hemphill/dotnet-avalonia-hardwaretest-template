@@ -20,12 +20,25 @@ internal readonly record struct BenchPageRetirement(bool WrapperDisposalsComplet
         {
             if (!WrapperDisposalsCompleted || PublicationFailure is not null || ReleaseFailures.Count != 0 || !WorkJoined
                 || Work is not { Handoff: BenchOwnedHandoffState.WorkerOwned, ActualEntered: true, ActualReturned: true, SupervisorFailure: null, PublicationFailure: null, ReturnedOwnershipUnresolved: false }
-                || ObserverFailure is not null || FinalizationFailure is not null || ObservationPublicationFailure is not null) return false;
+                || ObserverFailure is not null || FinalizationFailure is not null || ObservationPublicationFailure is not null)
+            {
+                return false;
+            }
+
             if (Resources is not { } resources || ExpectedResources is < 2 or > 3 || resources.Count != ExpectedResources) return false;
             for (var index = 0; index < resources.Count; index++)
-                if (resources[index] is not { NativeEntered: true, NativeReturned: true, NativeSucceeded: true, PolicyEntered: true,
-                    PolicyReturned: true, NativeFailure: null, PolicyFailure: null, DeliveryFailure: null, ObservationFailure: null }
-                    || resources[index].Resource != (BenchPageResource)index) return false;
+            {
+                if (resources[index] is not
+                    {
+                        NativeEntered: true, NativeReturned: true, NativeSucceeded: true, PolicyEntered: true,
+                        PolicyReturned: true, NativeFailure: null, PolicyFailure: null, DeliveryFailure: null, ObservationFailure: null
+                    }
+                    || resources[index].Resource != (BenchPageResource)index)
+                {
+                    return false;
+                }
+            }
+
             return true;
         }
     }
@@ -136,14 +149,16 @@ internal sealed unsafe partial class BenchEpochPage : IDisposable
     private readonly IBenchOwnedThreadLauncher _launcher;
     private readonly BenchOwnedOperation _releaseWork;
     private readonly BenchCallOrigin _releaseObserverOrigin = new(BenchOriginKind.Teardown);
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE0052:Remove unread private members",
+        Justification = "Retains the exact asynchronous page observer for this page lifetime; its ownership must not be discarded as fire-and-forget work.")]
     private Task? _releaseObserver;
     private bool _releaseWorkJoined;
     private Exception? _releaseObserverFailure, _releaseFinalizationFailure, _releaseObservationPublicationFailure, _releasePreflightFailure;
     private readonly BenchPageResourceFact[] _resourceFacts;
     private readonly IReadOnlyList<BenchPageResourceFact> _resourceFactsView;
     private readonly object _releaseObservationGate = new();
-    private IReadOnlyList<BenchPageReleaseOperationObservation> _resourceObservations = Array.Empty<BenchPageReleaseOperationObservation>();
-    internal IReadOnlyList<BenchPageReleaseOperationObservation> ResourceObservations => _resourceObservations;
+
+    internal IReadOnlyList<BenchPageReleaseOperationObservation> ResourceObservations { get; } = Array.Empty<BenchPageReleaseOperationObservation>();
     internal BenchPageLifetimeObservation Lifetime { get; }
     internal BenchPageLifetimeFact LifetimeFact
     {
@@ -308,7 +323,7 @@ internal sealed unsafe partial class BenchEpochPage : IDisposable
             _releaseOperations = _file is null
                 ? [new(BenchPageResource.View, _view.Dispose, _releaseKey), new(BenchPageResource.Mapping, _mapping.Dispose, _releaseKey)]
                 : [new(BenchPageResource.View, _view.Dispose, _releaseKey), new(BenchPageResource.Mapping, _mapping.Dispose, _releaseKey), new(BenchPageResource.Backing, _file.Dispose, _releaseKey)];
-            _resourceObservations = Array.AsReadOnly(_releaseOperations.Select(operation => operation.Observation).ToArray());
+            ResourceObservations = Array.AsReadOnly(_releaseOperations.Select(operation => operation.Observation).ToArray());
             _constructed = true;
         }
         catch (Exception primary) { CollectConstructionCleanup(primary); throw; }
