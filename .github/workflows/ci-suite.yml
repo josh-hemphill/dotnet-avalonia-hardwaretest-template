@@ -97,7 +97,15 @@ jobs:
             libx11-6 libxcursor1 libxext6 libxi6 libxrandr2 libxrender1
 
       - name: Build and verify real package provisioning
+        id: build
         run: pnpm exec node tools/ci/main.ts build --rid ${{ inputs.rid }}
+
+      - name: Qualify the native Linux exact-child primitive
+        id: native_child
+        if: runner.os == 'Linux' && inputs.suite == 'host'
+        run: |
+          python -B -m unittest discover -s native/worker-supervisor/tests -p 'test_*.py'
+          python native/worker-supervisor/check_linux.py --output artifacts/native-child-tests
 
       # Report VM regressions before the long authoring suites, on every profile.
       - name: Run Windows ViewModel suite
@@ -106,6 +114,7 @@ jobs:
         run: pnpm exec node tools/ci/main.ts test:vm --rid "$CI_RID"
 
       - name: Run selected suite
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (success() || steps.native_child.outcome == 'failure') }}
         shell: bash
         run: |
           set -euo pipefail
@@ -150,6 +159,7 @@ jobs:
           path: |
             artifacts/test-results
             artifacts/coverage
+            artifacts/native-child-tests
             tests/**/bin/**/SessionLogs/**
           if-no-files-found: ignore
           retention-days: 14

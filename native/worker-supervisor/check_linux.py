@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""Source-bound native primitive check; no provider or physical device is loaded."""
+
+import argparse
+from collections import Counter
+import hashlib
+import json
+import platform
+import re
+import shutil
+import os
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+REQUIRED_CASES = frozenset(f"native-{number:02d}" for number in range(1, 21))
+TRAMPOLINE_NAME = re.compile(r"^(?:child_exec|child_error)(?:\.(?:cold|isra\.\d+|constprop\.\d+))*$")
+
+
+def validate_cases(lines: list[str]) -> set[str]:
+    found = [line.split(" | ", 1)[0].removeprefix("PASS ") for line in lines if line.startswith("PASS ")]
+    counts = Counter(found)
+    missing = REQUIRED_CASES - counts.keys()
+    unexpected = counts.keys() - REQUIRED_CASES
+    duplicates = [name for name, count in counts.items() if count != 1]
+    if missing or unexpected or duplicates:
+        raise RuntimeError(f"Incomplete native cases: missing={sorted(missing)}, unexpected={sorted(unexpected)}, duplicates={duplicates}")
+    return set(found)
+
+
+def validate_opaque_rejection(code: int, diagnostic: str) -> None:
+    expected = re.search(r"(?:invalid use of (?:undefined|incomplete) type|dereferencing pointer to incomplete type|incomplete definition of type)[^\n]*hwt_child", diagnostic)
+    unrelated = re.search(r"internal compiler error|fatal error|segmentation fault|killed signal|terminated by signal", diagnostic, re.IGNORECASE)
+    if code != 1 or not expected or "pidfd" not in diagnostic or unrelated:
+        raise RuntimeError("Opaque negative did not produce its intended normal incomplete-type rejection.")
+
+
+def validate_trampoline(assembly: str, target: str, ranges: dict[str, tuple[int, int]]) -> bool:
+    instructions = []
+    for line in assembly.splitlines():
+        item = re.match(r"\s*([0-9a-f]+):\s+([a-z][a-z0-9.]*)\s*(.*)$", line)
+        if item:
+            instructions.append((int(item[1], 16), item[2], item[3]))
+    if not instructions:
+        raise RuntimeError(f"Empty child disassembly: {target}")
+    lower, upper = ranges[target]
+    for address, mnemonic, operand in instructions:
+        if not lower <= address < upper:
+            raise RuntimeError(f"Child instruction outside its exact symbol: {target}")
+        if mnemonic.startswith(("ret", "iret", "lret")):
+            raise RuntimeError("Nonreturning child trampoline contains a return.")
+        if not (mnemonic.startswith("j") or mnemonic.startswith("loop") or mnemonic in ("call", "callq")):
+            continue
+        annotated = re.search(r"<([^>]+)>", operand)
+        symbol = annotated.group(1).split("@")[0].split("+")[0] if annotated else ""
+        destination = re.match(r"([0-9a-f]+)\b", operand)
+        if destination and any(start <= int(destination[1], 16) < end for start, end in ranges.values()):
+            continue
+        if mnemonic in ("call", "callq") and symbol in ("syscall", "__errno_location"):
+            continue
+        raise RuntimeError(f"Unaudited child transfer in {target}: {mnemonic} {operand}")
+    return any(mnemonic == "ud2" for _, mnemonic, _ in instructions)
+
+
+def run_owned(command: list[str], cwd: Path, log: Path, timeout: float, record: dict) -> subprocess.CompletedProcess:
+    environment = dict(os.environ, LC_ALL="C", LANG="C")
+    with log.open("w", encoding="utf-8") as stream:
+        process = subprocess.Popen(command, cwd=cwd, stdout=stream, stderr=subprocess.STDOUT,
+                                   text=True, env=environment, start_new_session=True)
+        record["ownedProcessGroup"] = process.pid
+        try:
+            code = process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            record["timedOut"] = True
+            # No wait/reap occurred on this exception path. The unreaped group
+            # leader still pins its ID while the exact owned group is stopped.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except OSError as error:
+                record["groupCleanupUnknown"] = str(error)
+                process.kill()
+            record["exitCode"] = process.wait(timeout=5)
+            raise
+        record["exitCode"] = code
+        return subprocess.CompletedProcess(command, code)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", required=True, type=Path)
+    arguments = parser.parse_args()
+    if sys.platform != "linux" or platform.machine().lower() not in ("x86_64", "amd64"):
+        parser.error("This check requires actual Linux x64; other platforms are not qualified by it.")
+    root = Path(__file__).resolve().parents[2]
+    output = arguments.output.resolve()
+    output.mkdir(parents=True, exist_ok=False)  # Never overwrite a previous receipt.
+    native = root / "native/worker-supervisor"
+    commands: list[dict] = []
+    receipt: dict = {
+        "scope": "Linux exact-child primitive only; full supervisor and physical hardware are unqualified.",
+        "platform": platform.platform(),
+        "machine": platform.machine(),
+        "minimumKernel": "5.9 plus actual clone3/pidfd/waitid/close_range policy support",
+        "commands": commands,
+    }
+
+    def run(command: list[str], log: str, timeout: int = 30) -> subprocess.CompletedProcess:
+        record = {"command": command, "cwd": str(root), "log": log}
+        commands.append(record)
+        return run_owned(command, root, output / log, timeout, record)
+
+    try:
+        for tool in ("cc", "readelf", "objdump", "nm"):
+            if shutil.which(tool) is None:
+                raise RuntimeError(f"Required native tool is unavailable: {tool}")
+        inputs = [native / "worker_child.h", native / "worker_child_linux.c",
+                  native / "tests/worker_child_linux_tests.c", native / "README.md",
+                  native / "tests/test_check_linux.py",
+                  Path(__file__).resolve(), root / ".github/workflows/ci-suite.yml"]
+        receipt["sources"] = [{"path": str(path.relative_to(root)),
+                               "sha256": hashlib.sha256(path.read_bytes()).hexdigest()} for path in inputs]
+        for command, log in ((["cc", "--version"], "compiler.log"),
+                             (["git", "rev-parse", "HEAD"], "base-commit.log")):
+            if run(command, log).returncode != 0:
+                raise RuntimeError(f"Native provenance command failed: {log}")
+        binary = output / "worker-child-tests"
+        flags = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-Wpedantic", "-O2", "-fno-plt",
+                 "-fstack-protector-strong", "-D_FORTIFY_SOURCE=3", "-Wl,-z,now", "-Wl,-z,relro", "-pthread"]
+        command = ["cc", *flags, str(native / "worker_child_linux.c"),
+                   str(native / "tests/worker_child_linux_tests.c"), "-o", str(binary)]
+        if run(command, "build.log").returncode != 0:
+            raise RuntimeError("Native compilation failed; inspect build.log.")
+        receipt["binarySha256"] = hashlib.sha256(binary.read_bytes()).hexdigest()
+        if run(["readelf", "-d", str(binary)], "elf.log").returncode != 0:
+            raise RuntimeError("ELF audit failed.")
+        if "BIND_NOW" not in (output / "elf.log").read_text(encoding="utf-8"):
+            raise RuntimeError("Post-clone code requires actual eager symbol binding.")
+        if run(["nm", "-S", "-n", "--defined-only", str(binary)], "symbols.log").returncode != 0:
+            raise RuntimeError("Native symbol audit failed.")
+        symbols = (output / "symbols.log").read_text(encoding="utf-8").splitlines()
+        ranges = {}
+        for line in symbols:
+            parts = line.split()
+            if len(parts) == 4 and parts[2] in ("t", "T") and TRAMPOLINE_NAME.fullmatch(parts[3]):
+                start, size = int(parts[0], 16), int(parts[1], 16)
+                if not size:
+                    raise RuntimeError("Zero-size child text symbol.")
+                ranges[parts[3]] = (start, start + size)
+        targets = list(ranges)
+        if not any(name.startswith("child_exec") for name in targets) or not any(name.startswith("child_error") for name in targets):
+            raise RuntimeError("Auditable child trampoline symbols are absent.")
+        terminal_trap = False
+        for index, target in enumerate(targets):
+            log = f"trampoline-{index}.log"
+            if run(["objdump", "-d", "--no-show-raw-insn", f"--disassemble={target}", str(binary)], log).returncode != 0:
+                raise RuntimeError("Child trampoline disassembly failed.")
+            assembly = (output / log).read_text(encoding="utf-8")
+            trap = validate_trampoline(assembly, target, ranges)
+            if target.split(".")[0] == "child_error":
+                terminal_trap |= trap
+        if not terminal_trap:
+            raise RuntimeError("Child error path lacks its fixed terminal trap instruction.")
+        receipt["trampolineSymbols"] = targets
+        # Audit compiled child code before allowing any fixture to create a child.
+        if run([str(binary)], "tests.log").returncode != 0:
+            raise RuntimeError("Actual native process checks failed; inspect tests.log.")
+        passed = (output / "tests.log").read_text(encoding="utf-8").splitlines()
+        receipt["nativeCaseIds"] = sorted(validate_cases(passed))
+        receipt["nativeCasesPassed"] = len(receipt["nativeCaseIds"])
+        # Direct field access is rejected; whole API authority also requires source review.
+        positive = output / "opaque-positive.c"
+        positive.write_text('#include "worker_child.h"\nint check(void) { return hwt_child_prepare() == 0; }\n', encoding="utf-8")
+        negative = output / "opaque-negative.c"
+        negative.write_text('#include "worker_child.h"\nvoid check(struct hwt_child *c) { c->pidfd = 0; }\n', encoding="utf-8")
+        if run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(native), "-c", str(positive),
+                "-o", str(output / "opaque-positive.o")], "opaque-positive.log").returncode != 0:
+            raise RuntimeError("Opaque API positive consumer failed.")
+        rejection = run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(native), "-c", str(negative),
+                         "-o", str(output / "opaque-negative.o")], "opaque-negative.log")
+        validate_opaque_rejection(rejection.returncode, (output / "opaque-negative.log").read_text(encoding="utf-8"))
+        receipt["status"] = "passed"
+        print(f"Native exact-child checks passed: {receipt['nativeCasesPassed']} real-process cases; {output}")
+        return 0
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        receipt["status"] = "failed"
+        receipt["failure"] = str(error)
+        print(f"Native checks failed: {error}", file=sys.stderr)
+        return 1
+    finally:
+        (output / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
