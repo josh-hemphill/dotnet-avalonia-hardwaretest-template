@@ -74,6 +74,9 @@ def main() -> int:
         inputs = [native / "worker_child_windows.h", native / "worker_child_windows.c",
                   native / "tests/worker_child_windows_tests.c", Path(__file__).resolve(),
                   native / "WINDOWS.md", native / "tests/test_check_windows.py",
+                  native / "supervisor_mailbox.h", native / "supervisor_mailbox.c",
+                  native / "tests/supervisor_mailbox_tests.c", native / "tests/supervisor_mailbox_windows_tests.c",
+                  native / "MAILBOX.md",
                   root / ".github/workflows/ci-suite.yml"]
         receipt["toolPaths"] = {tool: shutil.which(tool) for tool in ("cl", "dumpbin", "git")}
         receipt["sources"] = [{"path": str(path.relative_to(root)).replace("\\", "/"),
@@ -135,8 +138,27 @@ def main() -> int:
             raise RuntimeError("Opaque negative did not produce the intended ordinary incomplete-type rejection.")
         if re.search(r"fatal error|internal compiler error|C1001", diagnostic, re.IGNORECASE):
             raise RuntimeError("Compiler failure is not an opacity proof.")
+        mailbox_output = output / "mailbox-build"
+        mailbox_output.mkdir()
+        mailbox = mailbox_output / "supervisor-mailbox-tests.exe"
+        if run(["cl", *flags, str(native / "supervisor_mailbox.c"), str(native / "tests/supervisor_mailbox_tests.c"),
+                str(native / "tests/supervisor_mailbox_windows_tests.c"), f"/Fo{mailbox_output}{os.sep}", f"/Fe:{mailbox}",
+                "/link", "/DYNAMICBASE", "/NXCOMPAT", "/HIGHENTROPYVA", "/guard:cf"], "mailbox-build.log").returncode:
+            raise RuntimeError("Mailbox fixture compilation failed.")
+        receipt["mailboxBinarySha256"] = hashlib.sha256(mailbox.read_bytes()).hexdigest()
+        if run(["dumpbin", "/headers", str(mailbox)], "mailbox-headers.log").returncode:
+            raise RuntimeError("Mailbox PE audit failed.")
+        receipt["mailboxPe"] = validate_pe(mailbox.read_bytes())
+        if run([str(mailbox)], "mailbox-tests.log").returncode:
+            raise RuntimeError("Actual Windows mailbox fixtures failed.")
+        mailbox_lines = (output / "mailbox-tests.log").read_text(encoding="utf-8").splitlines()
+        mailbox_found = Counter(line.removeprefix("PASS ") for line in mailbox_lines if line.startswith("PASS "))
+        if mailbox_found.keys() != {f"mailbox-{number:02d}" for number in range(1, 7)} or any(
+                count != 1 for count in mailbox_found.values()):
+            raise RuntimeError("Actual mailbox fixture must report every registered case exactly once.")
+        receipt["mailboxCaseIds"] = sorted(mailbox_found)
         receipt["status"] = "passed"
-        print(f"Windows exact-child checks passed: {len(found)} ordinary and 5 fault cases; {output}")
+        print(f"Windows exact-child checks passed: {len(found)} ordinary, 5 fault and 6 mailbox cases; {output}")
         return 0
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         receipt["status"] = "failed"

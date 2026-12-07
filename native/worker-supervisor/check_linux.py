@@ -18,11 +18,11 @@ REQUIRED_CASES = frozenset(f"native-{number:02d}" for number in range(1, 21))
 TRAMPOLINE_NAME = re.compile(r"^(?:child_exec|child_error)(?:\.(?:cold|isra\.\d+|constprop\.\d+))*$")
 
 
-def validate_cases(lines: list[str]) -> set[str]:
+def validate_cases(lines: list[str], required: frozenset[str] = REQUIRED_CASES) -> set[str]:
     found = [line.split(" | ", 1)[0].removeprefix("PASS ") for line in lines if line.startswith("PASS ")]
     counts = Counter(found)
-    missing = REQUIRED_CASES - counts.keys()
-    unexpected = counts.keys() - REQUIRED_CASES
+    missing = required - counts.keys()
+    unexpected = counts.keys() - required
     duplicates = [name for name, count in counts.items() if count != 1]
     if missing or unexpected or duplicates:
         raise RuntimeError(f"Incomplete native cases: missing={sorted(missing)}, unexpected={sorted(unexpected)}, duplicates={duplicates}")
@@ -119,6 +119,9 @@ def main() -> int:
         inputs = [native / "worker_child.h", native / "worker_child_linux.c",
                   native / "tests/worker_child_linux_tests.c", native / "README.md",
                   native / "tests/test_check_linux.py",
+                  native / "supervisor_mailbox.h", native / "supervisor_mailbox.c",
+                  native / "tests/supervisor_mailbox_tests.c", native / "tests/supervisor_mailbox_linux_tests.c",
+                  native / "MAILBOX.md",
                   Path(__file__).resolve(), root / ".github/workflows/ci-suite.yml"]
         receipt["sources"] = [{"path": str(path.relative_to(root)),
                                "sha256": hashlib.sha256(path.read_bytes()).hexdigest()} for path in inputs]
@@ -181,8 +184,22 @@ def main() -> int:
         rejection = run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(native), "-c", str(negative),
                          "-o", str(output / "opaque-negative.o")], "opaque-negative.log")
         validate_opaque_rejection(rejection.returncode, (output / "opaque-negative.log").read_text(encoding="utf-8"))
+        mailbox = output / "supervisor-mailbox-tests"
+        if run(["cc", *flags, str(native / "supervisor_mailbox.c"),
+                str(native / "tests/supervisor_mailbox_tests.c"), str(native / "tests/supervisor_mailbox_linux_tests.c"),
+                "-o", str(mailbox)], "mailbox-build.log").returncode != 0:
+            raise RuntimeError("Mailbox compilation failed.")
+        receipt["mailboxBinarySha256"] = hashlib.sha256(mailbox.read_bytes()).hexdigest()
+        if run(["readelf", "-d", str(mailbox)], "mailbox-elf.log").returncode != 0:
+            raise RuntimeError("Mailbox ELF audit failed.")
+        if "BIND_NOW" not in (output / "mailbox-elf.log").read_text(encoding="utf-8"):
+            raise RuntimeError("Actual mailbox test ELF must use eager binding.")
+        if run([str(mailbox)], "mailbox-tests.log").returncode != 0:
+            raise RuntimeError("Mailbox fixtures failed.")
+        receipt["mailboxCaseIds"] = sorted(validate_cases((output / "mailbox-tests.log").read_text(encoding="utf-8").splitlines(),
+                                                         frozenset(f"mailbox-{number:02d}" for number in range(1, 7))))
         receipt["status"] = "passed"
-        print(f"Native exact-child checks passed: {receipt['nativeCasesPassed']} real-process cases; {output}")
+        print(f"Native exact-child checks passed: {receipt['nativeCasesPassed']} real-process and 6 mailbox cases; {output}")
         return 0
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         receipt["status"] = "failed"
