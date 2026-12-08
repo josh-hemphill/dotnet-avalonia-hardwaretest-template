@@ -183,6 +183,20 @@ async function verifyPdfPackage(
     await fs.copyFile(join(root, "global.json"), join(consumer, "global.json"));
     const dependencies = join(consumer, "dependency-feed");
     await stagePdfDependencyFeed(root, dependencies, rid);
+    const config = join(consumer, "NuGet.Config");
+    // This independent consumer restores only the staged SDK and its dependencies.
+    await fs.writeFile(
+        config,
+        `<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <packageSources>
+    <clear />
+    <add key="sdk" value=".." />
+    <add key="dependencies" value="dependency-feed" />
+  </packageSources>
+</configuration>
+`,
+    );
     const version = `-p:PdfPackageVersion=${tag.slice(1)}`;
     await run([
         "dotnet",
@@ -191,10 +205,7 @@ async function verifyPdfPackage(
         rid,
         "--packages",
         join(consumer, "packages"),
-        "--source",
-        feed,
-        "--source",
-        dependencies,
+        `-p:RestoreConfigFile=${config}`,
         "-p:RestoreAdditionalProjectSources=",
         "-p:RestoreFallbackFolders=",
         "-p:RestoreAdditionalProjectFallbackFolders=",
