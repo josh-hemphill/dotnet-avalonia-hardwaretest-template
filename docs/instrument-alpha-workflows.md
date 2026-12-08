@@ -72,6 +72,8 @@ The 0.1 API and the alpha graph are incompatible. Preparation rejects an install
 
 For an existing `0.4.0-alpha.1` or `0.4.0-alpha.2` workspace, change the saved requirement to `0.4.0-alpha.3` and prepare a fresh home. Keep the previous home for rollback. Existing capture steps and stored dBm results retain their original schema. Rebuild the deployment package with the new exact dependency after validating its saved plans.
 
+If a workspace was prepared with the alpha.3 candidate, keep the same dependency version and select a fresh OpenTAP home before preparing it with the public build. Preparation can reuse a compatible installed home with the same version, including one created with candidate bytes. Redeploy stations that used the candidate into a fresh installation from the public build.
+
 ## Package and validation provenance
 
 The alpha.3 integration uses the official TAP archive and NuGet packages recorded in the [public cohort receipt](../tools/instruments/cohort.json). Release checks retain the selected archive digest and cohort provenance. The genuine TAP plugin bytes remain isolated from NuGet copies of the facade and OpenTAP plugin. The owned standalone archive carries the wrapper, registered-device plugin, SCPI, VISA and five vendor payloads. The selected home supplies the genuine base and OpenTAP runtime.
