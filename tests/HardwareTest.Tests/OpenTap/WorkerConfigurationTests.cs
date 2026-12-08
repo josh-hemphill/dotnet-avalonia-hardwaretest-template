@@ -310,6 +310,26 @@ public sealed class WorkerConfigurationTests
     }
 
     [Fact]
+    public async Task Concurrent_parameter_refreshes_and_station_preparation_share_the_worker_plan_lane()
+    {
+        using var root = new TempDataDirectory();
+        using var client = new OpenTapWorkerClient(new() { UseMockVisa = true, DataDirectory = root.Path, CrashEnabled = false });
+        await client.LoadPlanShapeAsync(PlanShapeFixtures.FlatLeavesName);
+
+        var requests = new List<Task>();
+        for (var index = 0; index < 12; index++)
+        {
+            requests.Add(client.EnumerateParametersAsync(OpenTapParameterScope.Plan, null, true,
+                OpenTapParameterListing.StationOverrides));
+            requests.Add(client.ApplyStationAndDutAsync(new(new Dictionary<string, string>()), new("station-plan-lane")));
+        }
+
+        await Task.WhenAll(requests).WaitAsync(TimeSpan.FromSeconds(15));
+        var result = await client.RunAsync().WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.Equal(HardwareTest.Core.Runs.RunResult.Passed, result.Result);
+    }
+
+    [Fact]
     public async Task Ready_generation_readonly_queries_do_not_emit_plan_change_events()
     {
         using var root = new TempDataDirectory(); using var client = new OpenTapWorkerClient(new() { UseMockVisa = true, DataDirectory = root.Path, CrashEnabled = false });
