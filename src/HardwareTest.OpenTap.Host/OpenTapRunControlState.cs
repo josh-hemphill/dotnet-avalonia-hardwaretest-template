@@ -128,9 +128,13 @@ public sealed class OpenTapRunControlState : IDisposable
             IsAwaitingOperator = false;
             OperatorPromptMessage = null;
             PendingInteraction = null;
-            IsPaused = false;
-            _pauseGate.Set();
             cancellation = _cts;
+            // During a run, OnRunCancelled opens the pause gate after the token is signalled.
+            if (cancellation is null)
+            {
+                IsPaused = false;
+                _pauseGate.Set();
+            }
         }
 
         try
@@ -148,10 +152,13 @@ public sealed class OpenTapRunControlState : IDisposable
     {
         while (true)
         {
-            Token.ThrowIfCancellationRequested();
-            if (!IsPaused)
+            lock (_sync)
             {
-                return;
+                _cts?.Token.ThrowIfCancellationRequested();
+                if (!IsPaused)
+                {
+                    return;
+                }
             }
 
             _ = _pauseGate.Wait(50);
