@@ -20,7 +20,7 @@ public sealed partial class AuthoringWorkspaceViewModel
             RaiseBoardProperties();
         }
     }
-    public bool OperationCleanupPending => _operations?.HasPendingCleanup == true;
+    public bool OperationCleanupPending => _operations?.HasPendingCleanup == true || _workspaceImports?.HasPendingCleanup == true;
     public string? OperationStage { get; private set => SetField(ref field, value); }
     public IReadOnlyList<AuthoringOperationLog> OperationLogs => _operations?.Logs ?? [];
     public string OperationLogText => string.Join("", OperationLogs.Select(log => $"[{log.Stream}] {log.Text}"));
@@ -53,6 +53,7 @@ public sealed partial class AuthoringWorkspaceViewModel
     {
         _operationGeneration++;
         _operations?.Dispose();
+        _workspaceImports?.Dispose();
         OperationBusy = false;
         OperationStage = null;
     }
@@ -61,7 +62,8 @@ public sealed partial class AuthoringWorkspaceViewModel
         _operationGeneration++;
         OperationBusy = false;
         OperationStage = null;
-        return _operations?.StopAsync() ?? Task.CompletedTask;
+        return Task.WhenAll(_operations?.StopAsync() ?? Task.CompletedTask,
+            _workspaceImports?.StopAsync() ?? Task.CompletedTask);
     }
     private void ReplaceOperationWorkspace()
     {

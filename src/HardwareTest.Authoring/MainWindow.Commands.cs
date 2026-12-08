@@ -51,7 +51,12 @@ public partial class MainWindow
     internal void OnExpertKeyDown(object? sender, KeyEventArgs e)
     {
         if (e.Handled) return;
-        if (_viewModel.LoadingBusy) { e.Handled = true; return; }
+        if (_viewModel.LoadingBusy)
+        {
+            if (e.Key == Key.Escape) _ = _viewModel.CancelWorkspaceImport();
+            e.Handled = true;
+            return;
+        }
         var modifiers = e.KeyModifiers;
         if (e.Key == Key.P && modifiers == (PrimaryModifier | KeyModifiers.Shift))
         { OnOpenCommandPalette(this, new RoutedEventArgs()); e.Handled = true; return; }

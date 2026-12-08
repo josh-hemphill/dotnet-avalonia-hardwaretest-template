@@ -133,14 +133,19 @@ public sealed class OpenTapRunControlState : IDisposable
             IsAwaitingOperator = false;
             OperatorPromptMessage = null;
             PendingInteraction = null;
-            IsPaused = false;
-            _pauseGate.Set();
             cancellation = _cts;
-            if (cancellation is not null) _cancelLeases[cancellation]++;
+            // During a run, OnRunCancelled opens the pause gate after the token is signalled.
+            if (cancellation is null)
+            {
+                IsPaused = false;
+                _pauseGate.Set();
+            }
+            else
+            {
+                _cancelLeases[cancellation]++;
+            }
         }
 
-        Exception? notificationFailure = null;
-        try { RaiseOperatorState(); } catch (Exception error) { notificationFailure = error; } // Cancellation must still run.
         try
         {
             cancellation?.Cancel();
@@ -159,17 +164,20 @@ public sealed class OpenTapRunControlState : IDisposable
             }
             retired?.Dispose();
         }
-        if (notificationFailure is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(notificationFailure).Throw();
+        RaiseOperatorState();
     }
 
     public void WaitIfPaused()
     {
         while (true)
         {
-            Token.ThrowIfCancellationRequested();
-            if (!IsPaused)
+            lock (_sync)
             {
-                return;
+                _cts?.Token.ThrowIfCancellationRequested();
+                if (!IsPaused)
+                {
+                    return;
+                }
             }
 
             _ = _pauseGate.Wait(50);

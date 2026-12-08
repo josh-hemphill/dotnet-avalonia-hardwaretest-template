@@ -204,6 +204,8 @@
         <ProgressBar IsIndeterminate="True" Height="4" AutomationProperties.Name="Loading progress"/>
         <TextBlock Text="Preparing plans and checking the workspace environment. Large workspaces can take a moment."
             Classes="purpose" TextWrapping="Wrap"/>
+        <Button Content="Cancel import" Click="OnCancelWorkspaceImport" IsVisible="{Binding CanCancelWorkspaceImport}"
+                Classes="authoringAction" AutomationProperties.Name="Cancel workspace import"/>
       </StackPanel>
     </Border>
   </Border>

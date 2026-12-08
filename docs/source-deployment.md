@@ -26,6 +26,21 @@ A local-only `NuGet.Config` can use a folder of `.nupkg` files. Use an absolute 
 
 The build uses a fresh NuGet cache and locked restore against the supplied configuration. Allow several GB of free space for the cache and native publish outputs. It disables the separate online NuGet audit so the restore can run disconnected. Scan and approve package inputs during intake. Missing packages fail restore against the supplied feed. Use a file feed and your usual network controls for a disconnected build. Build commands execute the reviewed MSBuild projects and package targets.
 
+## Use the cohort for local builds
+
+Use the `instrument-candidate` artifact from a successful CI run for your checkout, or obtain the equivalent verified files through your approved dependency mirror. Unpack it as a directory so `candidate.json`, `NuGet.Config`, the `nuget/` feed and the TAP archive stay together. Use the values printed by the verifier to set these variables in the terminal where you will build and launch the apps or the Advanced Procedure demo.
+
+```sh
+python tools/ci/verify_instrument_cohort.py --manifest /approved/instrument-candidate/candidate.json
+export RestoreConfigFile=/approved/instrument-candidate/NuGet.Config
+export InstrumentComponentsReleaseArchive=/approved/instrument-candidate/InstrumentComponents.OpenTap.0.4.0-alpha.3.TapPackage
+export ApprovedInstrumentComponentsArchiveSha256='<sha256 printed by the verifier>'
+export ApprovedInstrumentComponentsBundleVersion=0.4.0-alpha.3
+dotnet build
+```
+
+In PowerShell, set each variable with `$env:Name = 'value'` and use absolute paths. The shared CI tasks also accept the absolute path to `candidate.json` in `HARDWARETEST_CI_COHORT_MANIFEST` and pass these inputs to the .NET CLI. Keep the package set and digest with the reviewed source revision for repeatable builds.
+
 ## Build the native kit
 
 From the HardwareTest checkout, replace `<commit>` with the full reviewed Git SHA. These commands are shown on single lines so they work in both Bash and PowerShell. Change paths to suit the host.

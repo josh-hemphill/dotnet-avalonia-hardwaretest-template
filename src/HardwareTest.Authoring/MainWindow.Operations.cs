@@ -4,6 +4,9 @@ namespace HardwareTest.Authoring;
 
 public partial class MainWindow
 {
+    internal void EnableOwnedWorkspaceImports()
+        => _viewModel.ConfigureWorkspaceImport(CreateOperationRunner());
+
     private static AuthoringChildProcessRunner CreateOperationRunner()
     {
         var assembly = typeof(Program).Assembly.Location;

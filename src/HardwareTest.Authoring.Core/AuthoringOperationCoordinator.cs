@@ -93,9 +93,13 @@ public sealed class AuthoringOperationCoordinator(AuthoringChildProcessRunner ru
             Report(new("Waiting for authoring lane"));
             await Lane.WaitAsync(token).ConfigureAwait(false);
             entered = true;
-            var inheritedEnvironment = AuthoringBuildService.CaptureEnvironment();
-            var request = new AuthoringChildRequest(1, id, kind, Path.GetFullPath(workspaceRoot), owned, string.IsNullOrWhiteSpace(home) ? null : Path.GetFullPath(home), offline,
-                PackageRepositoryUrl: packageRepositoryUrl);
+            // Workspace import reads saved plans and does not evaluate MSBuild.
+            var inheritedEnvironment = kind == AuthoringOperationKind.ImportWorkspace
+                ? new Dictionary<string, string?>() : AuthoringBuildService.CaptureEnvironment();
+            var importWorkspace = kind == AuthoringOperationKind.ImportWorkspace;
+            var request = new AuthoringChildRequest(1, id, kind, Path.GetFullPath(workspaceRoot), owned,
+                importWorkspace || string.IsNullOrWhiteSpace(home) ? null : Path.GetFullPath(home), offline,
+                PackageRepositoryUrl: packageRepositoryUrl, ImportHomeOverride: importWorkspace ? NormalizeImportHome(home) : null);
             _ = OperatingSystem.IsWindows()
                 ? Directory.CreateDirectory(owned)
                 : Directory.CreateDirectory(owned, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
@@ -117,8 +121,12 @@ public sealed class AuthoringOperationCoordinator(AuthoringChildProcessRunner ru
             }, Report, token).ConfigureAwait(false);
             CheckCurrent();
             var resultPath = Path.Combine(owned, "result.json");
-            var result = JsonSerializer.Deserialize(await File.ReadAllBytesAsync(resultPath, token).ConfigureAwait(false),
-                AuthoringOperationJsonContext.Default.AuthoringChildResult) ?? throw new InvalidDataException("Empty child result.");
+            AuthoringChildResult result;
+            await using (var stream = File.OpenRead(resultPath))
+            {
+                result = await JsonSerializer.DeserializeAsync(stream, AuthoringOperationJsonContext.Default.AuthoringChildResult, token).ConfigureAwait(false)
+                    ?? throw new InvalidDataException("Empty child result.");
+            }
             if (result.Version != 1 || result.Id != id || result.Kind != kind || result.OwnedRoot != owned)
                 throw new InvalidDataException("Child result does not belong to this operation.");
             if (exitCode != 0 || result.Error is not null)
@@ -126,9 +134,13 @@ public sealed class AuthoringOperationCoordinator(AuthoringChildProcessRunner ru
             if (!AuthoringBuildService.EnvironmentIdentity(inheritedEnvironment).SequenceEqual(result.Environment))
                 throw new AuthoringWorkspaceException("BUILD_ENVIRONMENT_CHANGED: Child and parent inherited environments differ.");
             var value = result.Result ?? throw new InvalidDataException("Child omitted operation result.");
-            var selectedRoot = Path.GetFullPath(string.IsNullOrWhiteSpace(home)
-                ? Path.Combine(request.WorkspaceRoot, OpenTapHomeBootstrapper.DefaultHomeRelativePath) : home);
+            var selectedRoot = request.ResolveSelectedHome();
             if (value.Home != selectedRoot) throw new InvalidDataException("Child returned a different selected home.");
+            if ((value.ImportedWorkspace is not null) != (kind == AuthoringOperationKind.ImportWorkspace)
+                || (value.ImportedWorkspace is { } imported && imported.Workspace.Root != request.WorkspaceRoot))
+            {
+                throw new InvalidDataException("Child returned a different workspace import.");
+            }
             if (kind == AuthoringOperationKind.Pack)
             {
                 var snapshot = result.Snapshot ?? throw new InvalidDataException("Child omitted saved build identity.");
@@ -161,16 +173,14 @@ public sealed class AuthoringOperationCoordinator(AuthoringChildProcessRunner ru
             }
             else if (value.Validation is not null || value.Build is not null || result.Snapshot is not null)
             {
-                throw new InvalidDataException("Child returned invalid bootstrap output.");
+                throw new InvalidDataException("Child returned invalid workspace operation output.");
             }
 
             if (kind == AuthoringOperationKind.Bootstrap)
             {
                 Report(new("Publishing prepared home"));
                 var selected = result.SelectedHome ?? throw new InvalidDataException("Child omitted home identity.");
-                var expectedHome = Path.GetFullPath(string.IsNullOrWhiteSpace(home)
-                    ? Path.Combine(request.WorkspaceRoot, OpenTapHomeBootstrapper.DefaultHomeRelativePath) : home);
-                if (selected.Root != expectedHome || value.Home != expectedHome || selected.StageRelativePath != "operation-home"
+                if (selected.Root != selectedRoot || selected.StageRelativePath != "operation-home"
                     || selected.Materialize || !selected.Recursive)
                 {
                     throw new InvalidDataException("Child home does not match selected destination.");
@@ -185,7 +195,7 @@ public sealed class AuthoringOperationCoordinator(AuthoringChildProcessRunner ru
                 {
                     CheckCurrent();
                     AuthoringBuildService.Recheck(identity);
-                    AuthoringBuildService.Publish(Path.Combine(owned, "home"), expectedHome, token,
+                    AuthoringBuildService.Publish(Path.Combine(owned, "home"), selectedRoot, token,
                         validate: () => { CheckCurrent(); AuthoringBuildService.Recheck(workspaceIdentity); });
                 }, token).ConfigureAwait(false);
             }
@@ -228,6 +238,18 @@ public sealed class AuthoringOperationCoordinator(AuthoringChildProcessRunner ru
                 token.ThrowIfCancellationRequested();
                 if (disposed || capturedGeneration != generation) throw new OperationCanceledException("Workspace changed.", token);
             }
+        }
+    }
+
+    private static string? NormalizeImportHome(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        try { return Path.GetFullPath(path); }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            // Keep the invalid setting so the importer and the editor can use the
+            // existing unavailable-home path without silently selecting another home.
+            return path;
         }
     }
 

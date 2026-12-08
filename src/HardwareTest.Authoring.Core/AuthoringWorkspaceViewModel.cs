@@ -197,8 +197,10 @@ public sealed partial class AuthoringWorkspaceViewModel : INotifyPropertyChanged
     public PreparedAuthoringWorkspace PrepareOpen(string root) => PrepareOpen(root, Prefs.OpenTapHomeOverride);
 
     private PreparedAuthoringWorkspace PrepareOpen(string root, string? home)
+        => PrepareOpen(AuthoringSourceWorkspaceLoader.LoadForEditing(root, home, _usesDefaultCompiler ? null : _compiler), home);
+
+    private static PreparedAuthoringWorkspace PrepareOpen(DraftWorkspace draft, string? home)
     {
-        var draft = LoadWithSources(root, home);
         var preview = WorkspacePackPlan.Describe(draft.Files, string.IsNullOrWhiteSpace(home) ? null : home);
         var datasets = RunDatasetCatalog.List(draft.Files);
         return new PreparedAuthoringWorkspace(draft, preview, datasets);
