@@ -1,10 +1,33 @@
-# Adopting the candidate instrument helpers
+# Adopting the published instrument helpers
 
-Use the complete candidate package cohort. The application retains the historical
-public release receipt separately; a supplied candidate archive must match the
-configured SDK version, approved SHA-256, internal manifest and all five expected
-neutral payload DLLs. Loose or substituted assemblies do not grant installed
-library provenance. Source development references are not release qualification.
+The public Instrument Components SDK, drivers and OpenTAP integration use
+`0.4.0-alpha.3`. IO, Analysis and Workflows use `0.1.0-alpha.1`. This checkout
+still qualifies the candidate graph and requires an explicitly approved TAP
+archive. Its verifier checks the configured version, approved SHA-256, internal
+manifest and the expected neutral payload DLLs. [Main prerelease](https://github.com/josh-hemphill/instrument-components/releases/tag/v0.4.0-alpha.3) · [SDK and helpers](https://github.com/josh-hemphill/instrument-components/releases/tag/driver-sdk-v0.4.0-alpha.3)
+
+## Move the application to the public packages
+
+1. Update the app's approved TAP provenance to the official alpha.3 release
+   asset and verify its digest against the build inputs. Regenerate the consumer
+   receipt and package locks from a fresh NuGet.org restore or a mirror of those
+   exact public packages. Keep the installed TAP plugin assemblies isolated
+   from NuGet-only compile references.
+2. Run the Windows and Linux package/install and Worker smoke checks using that
+   graph. Create a new prepared environment for saved plans and retain the old
+   one for rollback. Verify managed OpenTAP plan load and save, Operator and
+   Authoring behavior, cancellation and typed result exports. The SDK's
+   Native AOT evidence covers the standalone consumers tested upstream.
+3. Extend one simulated plan through existing owned steps and verify its
+   artifacts end to end. The Advanced Procedure already publishes typed
+   acquisition records and deploys IO and Analysis helpers. The tested
+   `OwnedStationPilot` offers a starting point for a separate mock
+   source/switch/DMM plan with explicit failure and cleanup results.
+
+Keep the reviewed [candidate build procedure](source-deployment.md#use-the-cohort-for-local-builds)
+for checkouts that still use CI artifacts. The upstream
+[alpha.3 integration handoff](https://github.com/josh-hemphill/instrument-components/blob/latest/docs/releases/0.4.0-alpha.3/INTEGRATION.md)
+links the released graph and verification runs.
 
 ## Migrate resources and steps deliberately
 

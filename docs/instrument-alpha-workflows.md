@@ -21,7 +21,7 @@ Specialized factories require host assertions and, where applicable, frozen modu
 | --- | --- |
 | Agilent/HP/Keysight 34401A, 53132A | `GpibScpiConfirmed`. The 34401A accepts `GpibScpiRevision2Confirmed` for the extended firmware-dependent options. |
 | Agilent/Keysight 33210A, 33220A | `NormalModeOutputProgrammingAuthorized` and an exclusive-session transport for guarded source programming. |
-| Agilent/HP 33120A | `ContinuousSine50OhmVppOutputChangesAuthorized` |
+| Agilent/HP 33120A | `ContinuousSine50OhmVppOutputChangesAuthorized`. The qualified source has a fixed live output. Use independent station safety controls and keep output enable, shutdown and high-impedance requests out of this binding. |
 | HP 5334A/B | `NativeInternalGatingConfirmed` — native language, internal gating and exclusive REMOTE |
 | HP 3585B | `QualifiedNativeScalarConfirmed`, or `QualifiedNativeTraceNormalModeConfirmed` with verified END/EOI, status-byte and exclusive-session transport. |
 | Tektronix TDS1002 | `QualifiedGpibNormalModeConfirmed;Tds2Cm;X10;X10`, replacing the communication module and both probe factors with the actual configuration. Accepted modules: Tds2Cm/Tds2Cma/Tds2Cmax; probe factors: X1/X10/X100/X1000. |
@@ -30,6 +30,12 @@ Specialized factories require host assertions and, where applicable, frozen modu
 | HP 8920A/B, 8921A | JSON containing exact model, firmware, attenuator, input-power option, source port, receiver input and commissioning. Confirm native GPIB, initial Manual RX/TX, independent frequency display, inhibited external PTT, exclusive access and qualified carrier. |
 
 Hardware shows copyable JSON skeletons for complex configurations. Their `Unknown`/false values deliberately require completion; they cannot authorize execution. The released factory validates firmware ranges, module/channel mappings, probe factors and capability subsets. Only configured operations are available; for example, an input-only digital port does not grant digital output. Specialized model subsets may lack identity, reset or shutdown operations. Do not add lifecycle steps that their configured descriptor does not advertise.
+
+After the public-package cutover, a commissioned 33210A or 33220A can use
+**Function Generator Set Load** with `ohms=9.9e37` for high impedance. In typed
+C# code, use `Source332xFactory.HighImpedanceLoadOhms`. This selects the
+instrument's voltage scaling. Its physical output impedance is 50 Ω.
+[Keysight source and load guidance](https://github.com/josh-hemphill/instrument-components-keysight/blob/driver-v0.4.0-alpha.3/README.md)
 
 ## Operator and service workflow
 
@@ -74,7 +80,7 @@ For an existing `0.4.0-alpha.1` or `0.4.0-alpha.2` workspace, change the saved r
 
 ## Package and validation provenance
 
-The alpha.3 integration uses the TAP archive and NuGet packages verified together against the [candidate cohort](../tools/instruments/candidate-cohort.json). Release checks retain the selected archive digest and cohort provenance. The genuine TAP plugin bytes remain isolated from NuGet copies of the facade and OpenTAP plugin. The owned standalone archive carries the wrapper, registered-device plugin, SCPI, VISA and five vendor payloads. The selected home supplies the genuine base and OpenTAP runtime.
+The alpha.3 source build still uses the TAP archive and NuGet packages verified together against the [candidate cohort](../tools/instruments/candidate-cohort.json). The official alpha.3 packages and TAP release are public. Updating the approved product inputs and proving a public-package build are separate application work. [Public package cutover](instrument-helper-adoption.md#move-the-application-to-the-public-packages) Release checks retain the selected archive digest and cohort provenance. The genuine TAP plugin bytes remain isolated from NuGet copies of the facade and OpenTAP plugin. The owned standalone archive carries the wrapper, registered-device plugin, SCPI, VISA and five vendor payloads. The selected home supplies the genuine base and OpenTAP runtime.
 
 The alpha.2 public release is recorded in its [consumer cohort manifest](../tools/instruments/cohort.json). Its [upstream handoff](https://github.com/josh-hemphill/instrument-components/blob/2d94891806d73233a0a424e6c44de33b662275cd/INTEGRATION.md) describes device-specific transport, recovery and commissioning prerequisites.
 

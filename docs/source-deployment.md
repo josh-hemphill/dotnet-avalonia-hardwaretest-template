@@ -28,7 +28,7 @@ The build uses a fresh NuGet cache and locked restore against the supplied confi
 
 ## Use the cohort for local builds
 
-Use the `instrument-candidate` artifact from a successful CI run for your checkout, or obtain the equivalent verified files through your approved dependency mirror. Unpack it as a directory so `candidate.json`, `NuGet.Config`, the `nuget/` feed and the TAP archive stay together. Use the values printed by the verifier to set these variables in the terminal where you will build and launch the apps or the Advanced Procedure demo.
+This checkout still validates the candidate cohort for local builds. Use the `instrument-candidate` artifact from a successful CI run for your checkout, or obtain the equivalent verified files through your approved dependency mirror. For the future public restore path, see [public package cutover](instrument-helper-adoption.md#move-the-application-to-the-public-packages). Unpack it as a directory so `candidate.json`, `NuGet.Config`, the `nuget/` feed and the TAP archive stay together. Use the values printed by the verifier to set these variables in the terminal where you will build and launch the apps or the Advanced Procedure demo.
 
 ```sh
 python tools/ci/verify_instrument_cohort.py --manifest /approved/instrument-candidate/candidate.json
