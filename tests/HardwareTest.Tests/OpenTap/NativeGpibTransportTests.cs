@@ -14,10 +14,14 @@ namespace HardwareTest.Tests.OpenTap;
 [Collection("OpenTapSerial")]
 public sealed class NativeGpibTransportTests
 {
-    private const string Address = "GPIB42::7::INSTR";
+    private static int _nextBoard = 90;
+    private readonly int _board = Interlocked.Increment(ref _nextBoard);
+    private string Address => FormattableString.Invariant($"GPIB{_board}::7::INSTR");
     private const string HpDriver = "keysight.hp3585b";
     private const string Commissioning = "QualifiedNativeTraceNormalModeConfirmed";
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(1);
+
+    public NativeGpibTransportTests() => _ = PublishedLibraryMetadataFixture.Assembly;
 
     [Fact]
     public void Catalog_exposes_both_hp3585_modes_with_their_bound_capabilities()
@@ -25,6 +29,16 @@ public sealed class NativeGpibTransportTests
         const string capture = "SpectrumAnalyzerFetchSpectrum";
         var descriptor = DeviceDriverCatalog.Find(HpDriver);
         Assert.Equal("hpib", descriptor.EndpointScheme);
+        var sweep = Assert.IsType<DeviceSweepBindingOptions>(descriptor.SweepBindingOptions);
+        Assert.Equal(1, sweep.MinimumTimeoutMilliseconds);
+        Assert.Equal(600_000, sweep.MaximumTimeoutMilliseconds);
+        Assert.Equal(60_000, sweep.DefaultTimeoutMilliseconds);
+        Assert.Contains("SpectrumAnalyzerCaptureTimeTrace", sweep.UngatedZeroSpanOperations);
+        Assert.All(sweep.UngatedZeroSpanOperations, operation => Assert.DoesNotContain(operation,
+            DeviceDriverCatalog.AvailableOperations(new(HpDriver, Address, Commissioning: Commissioning))));
+        var qualified = DeviceDriverCatalog.AvailableOperations(new(HpDriver, Address, Commissioning: Commissioning,
+            SweepTimeoutMilliseconds: 75_000, UngatedZeroSpanNormalModeConfirmed: true));
+        Assert.All(sweep.UngatedZeroSpanOperations, operation => Assert.Contains(operation, qualified));
         Assert.Collection(descriptor.CommissioningOptions,
             scalar =>
             {
@@ -56,7 +70,9 @@ public sealed class NativeGpibTransportTests
 
         var capabilities = native.Capabilities(Address);
         Assert.True(capabilities is { RawMessages: true, EndOfMessage: true, StatusByte: true, AddressedClear: true, ExclusiveSession: true });
-        Assert.Null(native.Capabilities("GPIB42::9::INSTR"));
+        Assert.Null(native.Capabilities(FormattableString.Invariant($"GPIB{_board}::9::INSTR")));
+        Assert.Null(native.Capabilities(Address.ToLowerInvariant()));
+        Assert.Null(native.Capabilities(FormattableString.Invariant($"GPIB0{_board}::07::INSTR")));
         using (var io = native.RouteConnector(UnusedBroker(), Timeout).Open(Context(Address)))
         {
             Assert.Empty(visa.Writes);
@@ -142,7 +158,7 @@ public sealed class NativeGpibTransportTests
     private static DriverOpenContext Context(string address)
         => new(new(new("hpib", address), new()), ConnectionOwnership.Owned);
 
-    private static VisaScript MakeVisa(int primary = 7)
+    private VisaScript MakeVisa(int primary = 7)
     {
         var visa = new VisaScript();
         var raw = DispatchProxy.Create<IMessageBasedRawIO, MethodProxy>();
@@ -169,7 +185,7 @@ public sealed class NativeGpibTransportTests
             {
                 case "get_ResourceClass": return "INSTR";
                 case "get_HardwareInterfaceType": return HardwareInterfaceType.Gpib;
-                case "get_HardwareInterfaceNumber": return Numeric(42);
+                case "get_HardwareInterfaceNumber": return Numeric(_board);
                 case "get_PrimaryAddress": return Numeric(primary);
                 case "get_SecondaryAddress": return Numeric(-1);
                 case "set_TerminationCharacterEnabled": visa.TerminationEnabled = (bool)args[0]!; break;

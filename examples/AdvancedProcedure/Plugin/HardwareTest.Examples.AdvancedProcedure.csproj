@@ -6,9 +6,17 @@
     <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
   </PropertyGroup>
   <ItemGroup>
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo"><_Parameter1>HardwareTest.Tests</_Parameter1></AssemblyAttribute>
+  </ItemGroup>
+  <ItemGroup>
     <PackageReference Include="OpenTAP" />
-    <PackageReference Include="InstrumentComponents.OpenTap" ExcludeAssets="runtime" PrivateAssets="all" />
+    <PackageReference Include="InstrumentComponents.OpenTap" ExcludeAssets="runtime" PrivateAssets="all"  Condition="'$(InstrumentComponentsSourceRoot)' == ''" />
+    <ProjectReference Include="$(InstrumentComponentsSourceRoot)/dotnet/src/InstrumentComponents.OpenTap/InstrumentComponents.OpenTap.csproj" Condition="'$(InstrumentComponentsSourceRoot)' != ''" />
     <PackageReference Include="System.IO.Ports" />
+    <PackageReference Include="InstrumentComponents.Analysis" Condition="'$(InstrumentComponentsSourceRoot)' == ''" />
+    <ProjectReference Include="$(InstrumentComponentsSourceRoot)/dotnet/src/InstrumentComponents.Analysis/InstrumentComponents.Analysis.csproj" Condition="'$(InstrumentComponentsSourceRoot)' != ''" />
+    <PackageReference Include="InstrumentComponents.IO" Condition="'$(InstrumentComponentsSourceRoot)' == ''" />
+    <ProjectReference Include="$(InstrumentComponentsSourceRoot)/dotnet/src/InstrumentComponents.IO/InstrumentComponents.IO.csproj" Condition="'$(InstrumentComponentsSourceRoot)' != ''" />
     <ProjectReference Include="../../../src/HardwareTest.OpenTap.Plugins.Basic/HardwareTest.OpenTap.Plugins.Basic.csproj" />
     <ProjectReference Include="../../../src/HardwareTest.OpenTap.Plugins.Instruments/HardwareTest.OpenTap.Plugins.Instruments.csproj" />
   </ItemGroup>

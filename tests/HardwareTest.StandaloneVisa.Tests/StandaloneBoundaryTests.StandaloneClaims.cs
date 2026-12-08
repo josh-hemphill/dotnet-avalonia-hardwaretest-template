@@ -82,12 +82,11 @@ public sealed partial class StandaloneBoundaryTests
         using (var stream = StandaloneVisaPackage.OpenArchive())
         using (var archive = new ZipArchive(stream, ZipArchiveMode.Read))
             foreach (var entry in archive.Entries) File.Delete(Path.Combine(home, entry.FullName));
-        // Broker execution still carries the application's explicit SDK/vendor graph.
-        // These runtime dependencies do not constitute an installed standalone counterpart.
+        // Broker execution still needs the application's runtime dependency graph,
+        // including Core and the SDK/vendor assemblies shared with the standalone
+        // package. Restore those dependencies without its wrapper or metadata.
         foreach (var source in Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "BoundaryFixture"), "*.dll")
-            .Where(path => Path.GetFileName(path) == "InstrumentComponents.Scpi.dll"
-                || Path.GetFileName(path).StartsWith("InstrumentComponents.Drivers.", StringComparison.Ordinal)
-                || Path.GetFileName(path) == "HardwareTest.OpenTap.Plugins.Instruments.dll"))
+            .Where(path => Path.GetFileName(path) != StandaloneVisaPackage.WrapperFileName))
         {
             File.Copy(source, Path.Combine(home, Path.GetFileName(source)), overwrite: true);
         }

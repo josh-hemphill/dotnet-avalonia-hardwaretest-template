@@ -89,7 +89,7 @@ public sealed partial class StandaloneBoundaryTests
             "duplicate-metadata" => "noncanonical or duplicate installed package identities",
             "stale-hash" => "does not match its package metadata hash",
             "malformed-hash" => "Malformed library payload hash",
-            "wrong-version" => "requires current 0.4.0-alpha.2 library assemblies",
+            "wrong-version" => $"requires current {PublishedInstrumentComponents.BundledVersion} library assemblies",
             _ => "Configured execution roots contain different Instrument Components payloads"
         }, Output);
         var after = new[] { first, second }.SelectMany(home => Directory.EnumerateFiles(home, "*", SearchOption.AllDirectories))

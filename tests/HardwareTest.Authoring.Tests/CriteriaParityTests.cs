@@ -10,6 +10,24 @@ namespace HardwareTest.Authoring.Tests;
 [Collection("AuthoringOpenTap")]
 public sealed class CriteriaParityTests
 {
+    [Theory]
+    [InlineData(AuthoringFunctionIds.WorkflowScalarSeries)]
+    [InlineData(AuthoringFunctionIds.WorkflowDcPolling)]
+    [InlineData(AuthoringFunctionIds.WorkflowScopeCapture)]
+    [InlineData(AuthoringFunctionIds.WorkflowZeroSpan)]
+    [InlineData("Device.SpectrumAnalyzerFetchCompletedTimeTrace")]
+    public void Collection_steps_cannot_silently_ignore_scalar_criteria(string function)
+    {
+        var metric = new MetricDraft("Capture", "capture", "timeseries", "V", null, null,
+            new MeasureSource("instrument", function, new Dictionary<string, string>()));
+        AuthoringCriteria.Validate(metric);
+        foreach (var limits in new[] { new LimitSpec(-1, 1, null), new LimitSpec(null, null, 0) })
+        {
+            var error = Assert.Throws<AuthoringWorkspaceException>(() => AuthoringCriteria.Validate(metric with { Limits = limits }));
+            Assert.Contains("separate analysis", error.Message);
+        }
+    }
+
     private static MetricDraft Average(double? threshold = 2) => new("Average", "mean", "scalar", "V",
         threshold is null ? null : new(null, null, threshold), null, new ExpressionAlgorithm(["input"], "mean(input)"));
 

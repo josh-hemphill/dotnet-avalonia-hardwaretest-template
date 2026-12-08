@@ -33,6 +33,28 @@ public static partial class DeviceDriverCatalog
     private static ScpiProfile? GenericProfile(DeviceBinding binding)
         => Find(binding.DriverId).Commissioning.Length == 0 || UsesLegacySourceProfile(binding) ? BoundProfile(binding) : null;
 
+    /// <summary>Confirmed logical channel keys from the exact configured inventory, never a live probe.
+    /// Null means unknown. This describes host commissioning, not observed physical installation.</summary>
+    public static IReadOnlyList<uint>? ConfirmedChannelInventory(DeviceBinding binding)
+    {
+        DeviceBindingSettings.Validate(binding);
+        if (InspectConfiguredOperations(binding) is null) return null;
+        var metadata = string.IsNullOrWhiteSpace(binding.Address) ? binding with { Address = "UNBOUND" } : binding;
+        var factory = CreateFactory(metadata, new PassiveConnector());
+        if (factory is not IScpiFactoryInspection inspection) return null;
+        var context = new InstrumentComponents.Drivers.DriverOpenContext(new(new(Find(binding.DriverId).EndpointScheme, metadata.Address), new()),
+            InstrumentComponents.Drivers.ConnectionOwnership.Owned);
+        var inventory = inspection.InspectNumericChannels(context, new MessageCapabilities(BoundedQueries: true));
+        return inventory is null ? null : Array.AsReadOnly(inventory.Channels.Order().ToArray());
+    }
+
+    internal static void ValidateScopeChannels(DeviceBinding binding, InstrumentComponents.Workflows.ScopeCapturePlan plan)
+    {
+        var known = ConfirmedChannelInventory(binding);
+        if (known is not null && plan.Channels.Concat(plan.HostDeclaredAvailableChannels).Except(known).Any())
+            throw new ArgumentException("The capture's selected or declared numeric channels exceed the configured factory inventory.");
+    }
+
     public static void ValidateRequest(DeviceBinding binding, CatalogRequest request)
     {
         request.Validate();
@@ -82,11 +104,17 @@ public static partial class DeviceDriverCatalog
         var template = DeviceOperationRequests.Template(operation);
         if (GenericProfile(binding) is not { } profile) return template;
         var plan = profile.OperationPlans.FirstOrDefault(plan => plan.Operation.ToString() == operation);
-        if (plan?.Tokens is null) return template;
+        var metadata = Enum.Parse<CatalogOperation>(operation).Describe();
         return string.Join("; ", template.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Select(pair =>
         {
             var key = pair.Split('=', 2)[0];
-            return plan.Tokens.TryGetValue(key, out var tokens) && pair.EndsWith("=EDIT", StringComparison.Ordinal)
+            if (metadata.Parameters.Any(parameter => parameter.Name == key && parameter.Kind == ParameterKind.Channel)
+                && profile.ChannelIds is { Count: > 0 } channels)
+            {
+                return key + "=" + channels[0].ToString(CultureInfo.InvariantCulture);
+            }
+
+            return plan?.Tokens is { } mappings && mappings.TryGetValue(key, out var tokens) && pair.EndsWith("=EDIT", StringComparison.Ordinal)
                 ? key + "=" + tokens.Keys.First() : pair;
         }));
     }
@@ -104,8 +132,10 @@ public static partial class DeviceDriverCatalog
             return parameter.Name + (parameter.Kind == ParameterKind.OptionalNumber ? " (optional" : " (required")
                 + (string.IsNullOrWhiteSpace(detail) ? ")" : ": " + detail + ")");
         }));
-        var transport = ManagedTextOperations(binding).Contains(operation, StringComparer.Ordinal)
-            ? string.Empty : "Requires a commissioned station connector with capabilities beyond the built-in managed VISA text session.";
+        var declaredOperations = InspectConfiguredOperations(binding) is null ? null : ManagedTextOperations(binding);
+        var transport = declaredOperations is null ? "Transport requirements are unknown until the configured resource opens."
+            : declaredOperations.Contains(operation, StringComparer.Ordinal) ? string.Empty
+            : "Requires a commissioned station connector with capabilities beyond the built-in managed VISA text session.";
         var guidance = operation switch
         {
             nameof(CatalogOperation.CounterSetTimeIntervalStopDelay) => "HP 53132A ignores stop events for 1 ms to 10 s after the start event. Use 10 µs steps below 100 ms and 1 ms steps from 100 ms. Omit seconds to restore immediate stop arming. This setting is independent of gate time and the transfer timeout.",

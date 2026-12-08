@@ -18,13 +18,33 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
     public const string ExecutableName = "HardwareTest.OpenTap.Worker";
 
     private readonly ILogger _logger = logger ?? Log.ForContext<OpenTapWorkerProcess>();
-    private readonly ConcurrentDictionary<long, Action<WorkerEnvelope>> _eventHandlers = new();
+    private readonly ConcurrentDictionary<long, ProgressAdmission> _eventHandlers = new();
     private readonly StringBuilder _stderr = new();
     private readonly object _stderrLock = new();
+    private readonly object _lifecycleSync = new();
+    private readonly SemaphoreSlim _startGate = new(1, 1);
+    private long _generation;
+    internal long Generation => Interlocked.Read(ref _generation);
+    private int? _lastExitCode;
     private Process? _process;
     private JsonRpc? _rpc;
     private long _nextId = 1;
     private int _disposed;
+    private long _lostGeneration = -1;
+    private Task _lostConnectionDrain = Task.CompletedTask;
+    internal Func<long, Task>? LostConnectionRetirement { get; init; }
+
+    private Task BeginLostConnectionRetirement(long generation)
+    {
+        lock (_lifecycleSync)
+        {
+            if (Generation != generation) return Task.CompletedTask;
+            if (_lostGeneration == generation) return _lostConnectionDrain;
+            _lostGeneration = generation;
+            var retire = LostConnectionRetirement;
+            return _lostConnectionDrain = retire is null ? Task.CompletedTask : Task.Run(() => retire(generation));
+        }
+    }
 
     public string? ExecutablePath { get; } = executablePath;
 
@@ -49,7 +69,7 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
         {
             try
             {
-                return _process is { HasExited: true } p ? p.ExitCode : null;
+                return _process is { HasExited: true } p ? p.ExitCode : _process is null ? _lastExitCode : null;
             }
             catch (InvalidOperationException)
             {
@@ -93,10 +113,20 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
 
     public void Start(AppSettings settings) => StartAsync(settings, CancellationToken.None).GetAwaiter().GetResult();
 
-    public async Task StartAsync(AppSettings settings, CancellationToken cancellationToken)
+    public Task StartAsync(AppSettings settings, CancellationToken cancellationToken)
+        => StartPreparedAsync(WorkerStartupConfiguration.Prepare(settings), cancellationToken);
+
+    internal async Task StartPreparedAsync(WorkerStartupConfiguration startup, CancellationToken cancellationToken, Action? committingReplacement = null)
     {
+        await _startGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try { await StartPreparedCoreAsync(startup, cancellationToken, committingReplacement).ConfigureAwait(false); }
+        finally { _ = _startGate.Release(); }
+    }
+
+    private async Task StartPreparedCoreAsync(WorkerStartupConfiguration startup, CancellationToken cancellationToken, Action? committingReplacement)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         cancellationToken.ThrowIfCancellationRequested();
-        Stop(writeDossier: false);
         var exe = ResolveExecutablePath(ExecutablePath);
         var psi = new ProcessStartInfo
         {
@@ -107,63 +137,60 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
             RedirectStandardError = true,
             UseShellExecute = false,
             CreateNoWindow = true,
-            StandardErrorEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8
         };
         psi.Environment["DOTNET_SYSTEM_CONSOLE_ALLOW_ANSI_COLOR_REDIRECTION"] = "false";
-
         var process = new Process { StartInfo = psi, EnableRaisingEvents = true };
-        process.ErrorDataReceived += (_, e) =>
+        process.ErrorDataReceived += (_, eventArgs) =>
         {
-            if (string.IsNullOrEmpty(e.Data))
-            {
-                return;
-            }
-
-            AppendStderr(e.Data);
-            _logger.Debug("OpenTAP worker stderr: {Line}", e.Data);
+            if (string.IsNullOrEmpty(eventArgs.Data)) return;
+            if (!ReferenceEquals(Volatile.Read(ref _process), process)) return;
+            AppendStderr(eventArgs.Data);
+            _logger.Debug("OpenTAP worker stderr: {Line}", eventArgs.Data);
         };
-
+        long? generation = null;
         try
         {
-            if (!process.Start())
-                throw new InvalidOperationException($"Failed to start OpenTAP worker '{exe}'.");
-        }
-        catch
-        {
-            process.Dispose();
-            throw;
-        }
-
-        _process = process;
-        try
-        {
-            process.BeginErrorReadLine();
-            var handler = new HeaderDelimitedMessageHandler(
-                process.StandardInput.BaseStream,
-                process.StandardOutput.BaseStream,
-                WorkerProtocol.CreateFormatter());
-            var rpc = new JsonRpc(handler);
-            _rpc = rpc;
-            rpc.AddLocalRpcTarget(new CallbackTarget(this));
-            rpc.StartListening();
-
+            lock (_lifecycleSync)
+            {
+                ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+                cancellationToken.ThrowIfCancellationRequested();
+                RequireRetirementComplete();
+                committingReplacement?.Invoke(); // Internal view invalidation, before old-channel commitment.
+                StopUnderLock(writeDossier: false);
+                generation = Generation;
+                _lastExitCode = null;
+                if (!process.Start()) throw new InvalidOperationException($"Failed to start OpenTAP worker '{exe}'.");
+                _process = process;
+                process.BeginErrorReadLine();
+                var handler = new HeaderDelimitedMessageHandler(process.StandardInput.BaseStream, process.StandardOutput.BaseStream, WorkerProtocol.CreateFormatter());
+                var rpc = new JsonRpc(handler);
+                _rpc = rpc;
+                rpc.AddLocalRpcTarget(new CallbackTarget(this));
+                rpc.StartListening();
+            }
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             deadline.CancelAfter(initializationTimeout ?? TimeSpan.FromSeconds(15));
             try
             {
-                var request = Request(WorkerProtocol.Init, new WorkerInitRequest { Settings = settings },
-                    WorkerJsonContext.Default.WorkerInitRequest, deadline.Token);
-                var init = await request.WaitAsync(deadline.Token).ConfigureAwait(false);
+                var init = await RequestGeneration(generation.Value, WorkerProtocol.Init, startup.InitPayload,
+                    WorkerJsonContext.Default.JsonElement, deadline.Token).WaitAsync(deadline.Token).ConfigureAwait(false);
                 if (!init.Ok) throw new InvalidOperationException(init.Error ?? "OpenTAP worker init failed.");
+                lock (_lifecycleSync)
+                {
+                    if (Generation != generation.Value || !ReferenceEquals(_process, process) || _rpc is null || !IsAlive)
+                        throw new OpenTapWorkerProcessException("Worker initialization completed for a retired generation.");
+                }
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-            {
-                throw new TimeoutException($"OpenTAP worker did not finish initialization: '{exe}'.");
-            }
+            { throw new TimeoutException($"OpenTAP worker did not finish initialization: '{exe}'."); }
         }
-        catch
+        catch (Exception primary)
         {
-            Stop(writeDossier: false);
+            try { if (generation is { } owned) _ = StopGeneration(owned); }
+            catch (Exception cleanup)
+            { throw new AggregateException("Worker startup failed and retirement is unverified.", primary, cleanup); }
+            finally { if (!ReferenceEquals(_process, process)) process.Dispose(); }
             throw;
         }
     }
@@ -176,34 +203,89 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
         TPayload payload,
         System.Text.Json.Serialization.Metadata.JsonTypeInfo<TPayload> payloadType,
         CancellationToken cancellationToken,
-        Action<WorkerEnvelope>? onEvent = null)
-        => RequestCore(method, payload, payloadType, cancellationToken, onEvent);
+        Action<WorkerEnvelope>? onEvent = null, string? runAttempt = null)
+        => RequestCore(method, payload, payloadType, cancellationToken, onEvent, runAttempt: runAttempt);
+
+    internal Task<WorkerEnvelope> RequestGeneration(long generation, string method, CancellationToken stop)
+        => RequestCore<object?>(method, null, null, stop, null, generation);
+
+    internal Task<WorkerEnvelope> RequestGeneration<T>(long generation, string method, T payload,
+        System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> type, CancellationToken stop,
+        Action<WorkerEnvelope>? onEvent = null, string? runAttempt = null)
+        => RequestCore(method, payload, type, stop, onEvent, generation, runAttempt);
+
+    internal void RequireRetirementComplete()
+    {
+        lock (_lifecycleSync)
+            if (!_lostConnectionDrain.IsCompleted) throw new OpenTapWorkerProcessException("The prior Worker retirement is still draining; replacement is blocked.");
+    }
+
+    internal Task WaitForLostConnectionRetirementAsync()
+    {
+        lock (_lifecycleSync) return _lostConnectionDrain;
+    }
+
+    internal async Task<bool> WaitForExitGenerationAsync(long generation, TimeSpan timeout)
+    {
+        Process? process;
+        lock (_lifecycleSync)
+        {
+            if (Generation != generation) return true;
+            process = _process;
+        }
+        if (process is null) return true;
+        using var deadline = new CancellationTokenSource(timeout);
+        try { await process.WaitForExitAsync(deadline.Token).ConfigureAwait(false); return true; }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested) { return false; }
+        catch (Exception error) when (error is InvalidOperationException or ObjectDisposedException)
+        {
+            lock (_lifecycleSync)
+            {
+                if (Generation != generation) return true; // Only confirmed exit advances identity.
+            }
+            throw;
+        }
+    }
+
+    internal bool StopGeneration(long generation)
+    {
+        lock (_lifecycleSync)
+        {
+            if (Generation != generation) return false;
+            Stop(writeDossier: false);
+            return true;
+        }
+    }
 
     private async Task<WorkerEnvelope> RequestCore<TPayload>(
         string method,
         TPayload? payload,
         System.Text.Json.Serialization.Metadata.JsonTypeInfo<TPayload>? payloadType,
         CancellationToken cancellationToken,
-        Action<WorkerEnvelope>? onEvent)
+        Action<WorkerEnvelope>? onEvent, long? expectedGeneration = null, string? runAttempt = null)
     {
-        var rpc = _rpc;
+        JsonRpc? rpc; long generation;
+        lock (_lifecycleSync)
+        {
+            generation = Generation;
+            if (expectedGeneration is not null && expectedGeneration != generation)
+                throw new OpenTapWorkerProcessException("The selected Worker generation is no longer current.");
+            RequireRetirementComplete();
+            rpc = _rpc;
+        }
         if (!IsAlive || rpc is null)
         {
             throw new OpenTapWorkerProcessException("OpenTAP worker is not running.");
         }
 
         var id = Interlocked.Increment(ref _nextId);
-        if (onEvent is not null)
-        {
-            _eventHandlers[id] = onEvent;
-        }
-
-        var envelope = new WorkerEnvelope { Id = id, Method = method, Ok = true };
+        var envelope = new WorkerEnvelope { Id = id, Method = method, Ok = true, RunAttempt = runAttempt };
         if (payload is not null && payloadType is not null)
         {
             envelope.Payload = WorkerProtocol.SerializePayload(payload, payloadType);
         }
 
+        if (onEvent is not null) _eventHandlers[id] = new ProgressAdmission(onEvent);
         try
         {
             var response = await rpc.InvokeWithCancellationAsync<WorkerEnvelope>(
@@ -213,7 +295,7 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
                 .ConfigureAwait(false);
             if (method == WorkerProtocol.Shutdown && response.Ok)
             {
-                Stop(writeDossier: false);
+                _ = StopGeneration(generation);
             }
 
             return response;
@@ -221,12 +303,17 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
         catch (ConnectionLostException ex)
         {
             var stderr = StderrTail.Trim();
-            throw new OpenTapWorkerProcessException(
+            var connectionFailure = new OpenTapWorkerProcessException(
                 string.IsNullOrWhiteSpace(stderr) ? ex.Message : $"{ex.Message} {stderr}");
+            // Start the finite child-exit budget before awaiting an entered caller
+            // progress handler. The run owner subsequently joins both lifetimes.
+            try { await BeginLostConnectionRetirement(generation).ConfigureAwait(false); }
+            catch (Exception cleanup) { throw new AggregateException("Worker connection and retirement failed.", connectionFailure, cleanup); }
+            throw connectionFailure;
         }
         finally
         {
-            _ = _eventHandlers.TryRemove(id, out _);
+            if (_eventHandlers.TryRemove(id, out var admission)) await admission.CloseAsync().ConfigureAwait(false);
         }
     }
 
@@ -245,15 +332,22 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
                 process.Kill(entireProcessTree: true);
             }
 
-            _ = process.WaitForExit(milliseconds: 2000);
+            if (!process.WaitForExit(milliseconds: 2000))
+                throw new OpenTapWorkerProcessException("The prior Worker has not exited; replacement is blocked.");
         }
         catch (Exception ex)
         {
-            _logger.Warning(ex, "Failed to kill OpenTAP worker process tree.");
+            _logger.Warning(ex, "Failed to retire OpenTAP worker process tree.");
+            throw new OpenTapWorkerProcessException("The prior Worker exit is unverified; replacement is blocked: " + ex.Message);
         }
     }
 
     public void Stop(bool writeDossier)
+    {
+        lock (_lifecycleSync) StopUnderLock(writeDossier);
+    }
+
+    private void StopUnderLock(bool writeDossier)
     {
         _ = writeDossier;
         try
@@ -266,8 +360,10 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
         }
 
         _rpc = null;
-        _eventHandlers.Clear();
+        // Request owners remove and drain their own callback admission; an already
+        // entered callback cannot be forgotten merely because the channel closed.
         KillTree();
+        _lastExitCode = _process is { HasExited: true } exited ? exited.ExitCode : _lastExitCode;
         try
         {
             _process?.Dispose();
@@ -278,6 +374,8 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
         }
 
         _process = null;
+        // A generation change is evidence the prior process really exited.
+        _ = Interlocked.Increment(ref _generation);
         lock (_stderrLock)
         {
             _ = _stderr.Clear();
@@ -295,7 +393,7 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
     private WorkerEnvelope DispatchProgress(WorkerEnvelope envelope)
     {
         var acknowledgement = new WorkerEnvelope { Id = envelope.Id, Method = WorkerProtocol.Progress, Ok = true };
-        if (!_eventHandlers.TryGetValue(envelope.Id, out var handler))
+        if (!_eventHandlers.TryGetValue(envelope.Id, out var handler) || !handler.TryEnter())
         {
             acknowledgement.Ok = false;
             acknowledgement.Error = "Worker progress request is inactive; no callback can accept this event.";
@@ -304,16 +402,38 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
 
         try
         {
-            handler(envelope);
+            handler.Callback(envelope);
         }
         catch (Exception ex)
         {
-            _logger.Warning(ex, "OpenTAP worker event handler failed.");
+            try { _logger.Warning(ex, "OpenTAP worker event handler failed."); } catch { }
             var cause = ex.GetBaseException();
             acknowledgement.Ok = false;
             acknowledgement.Error = $"{cause.GetType().Name}: {cause.Message}";
         }
+        finally { handler.Leave(); }
         return acknowledgement;
+    }
+
+    private sealed class ProgressAdmission(Action<WorkerEnvelope> callback)
+    {
+        private readonly object _sync = new();
+        private readonly TaskCompletionSource _drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private bool _closed;
+        private int _active;
+        internal Action<WorkerEnvelope> Callback { get; } = callback;
+        internal bool TryEnter()
+        {
+            lock (_sync) { if (_closed) return false; _active++; return true; }
+        }
+        internal void Leave()
+        {
+            lock (_sync) { if (--_active == 0 && _closed) _ = _drained.TrySetResult(); }
+        }
+        internal Task CloseAsync()
+        {
+            lock (_sync) { _closed = true; if (_active == 0) _ = _drained.TrySetResult(); return _drained.Task; }
+        }
     }
 
     private void AppendStderr(string line)

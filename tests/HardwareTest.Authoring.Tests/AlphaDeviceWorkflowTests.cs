@@ -12,6 +12,69 @@ namespace HardwareTest.Authoring.Tests;
 [Collection("AuthoringOpenTap")]
 public sealed class AlphaDeviceWorkflowTests : IDisposable
 {
+    [Theory]
+    [InlineData("keysight.e3631a", "psu:2")]
+    [InlineData("keysight.n6705c", "psu:2")]
+    public void Scalar_series_palette_uses_confirmed_channel_two_and_real_quantity_unit(string driver, string outputs)
+    {
+        var home = Home(); _ = AuthoringInstrumentCatalog.Discover(home);
+        var instrument = new InstrumentRef("supply", DeviceDriverCatalog.RegisteredTypeId, "MOCK::scalar-two")
+        {
+            Settings = new Dictionary<string, string> { ["DriverId"] = driver, ["Channels"] = "2", ["Outputs"] = outputs, ["ExecutionPolicy"] = "OwnedWorkflows" }
+        };
+        var initial = new AuthoringPlanInitializer().Construct(new("scalar-two") { Home = home, Instruments = [instrument], IncludeSafeShutdown = false }).Draft;
+        var draft = AuthoringRecipeCatalog.Apply(initial, "workflow:ScalarSeries", "supply");
+        var metric = AuthoringRecipeCatalog.EnumerateMetrics(draft.Measure).Single();
+        var source = Assert.IsType<MeasureSource>(metric.Source);
+        var request = DeviceOperationRequests.Create(source.Settings["Operation"], source.Settings["Arguments"]);
+        Assert.Contains("channel=2", source.Settings["Arguments"]);
+        DeviceDriverCatalog.ValidateRequest(new(driver, instrument.VisaAddress, "2", outputs), request);
+        Assert.True(Enum.TryParse<Unit>(source.Settings["Unit"], out var unit));
+        Assert.True(ContractValidation.PhysicalUnitMatches(request.Result.Unit, unit));
+        var compiler = new PlanCompiler(selectedHome: home); var path = Path.Combine(_root, "scalar-two.TapPlan");
+        compiler.Save(draft, path);
+        var reloaded = Assert.IsType<MeasureSource>(AuthoringRecipeCatalog.EnumerateMetrics(compiler.Load(path).Measure).Single().Source);
+        Assert.Equal(source.Settings["Operation"], reloaded.Settings["Operation"]);
+        Assert.Equal(source.Settings["Arguments"], reloaded.Settings["Arguments"]);
+    }
+
+    [Theory]
+    [InlineData("ScalarSeries", "keysight.34461a", "")]
+    [InlineData("DcPolling", "keysight.34401a", "GpibScpiConfirmed")]
+    [InlineData("ScopeCapture", "tektronix.tds1002", "QualifiedGpibNormalModeConfirmed;Tds2Cm;X10;X1")]
+    [InlineData("ZeroSpan", "keysight.hp3585b", "QualifiedNativeTraceNormalModeConfirmed")]
+    public void All_composite_custom_settings_survive_actual_save_load_and_invalid_enum_is_rejected(string recipe, string driver, string commissioning)
+    {
+        var home = Home(); _ = AuthoringInstrumentCatalog.Discover(home);
+        var instrument = new InstrumentRef("device", DeviceDriverCatalog.RegisteredTypeId, "GPIB247::7::INSTR")
+        { Settings = new Dictionary<string, string> { { "DriverId", driver }, { "Commissioning", commissioning }, { "ExecutionPolicy", "OwnedWorkflows" }, { "UngatedZeroSpanNormalModeConfirmed", "True" } } };
+        var settings = new Dictionary<string, string> { { "TimeoutMilliseconds", "12345" }, { "CleanupTimeoutMilliseconds", "2345" } };
+        switch (recipe)
+        {
+            case "ScalarSeries": settings["Operation"] = "DmmMeasureVoltageDc"; settings["Arguments"] = "range=10"; settings["Unit"] = "Volt"; settings["Count"] = "3"; settings["DelayAfterCompletionMilliseconds"] = "7"; break;
+            case "DcPolling": settings["Count"] = "3"; settings["DelayAfterCompletionMilliseconds"] = "7"; settings["ExclusiveControlConfirmed"] = "True"; settings["ZeroTriggerDelayAuthorized"] = "True"; break;
+            case "ScopeCapture": settings["CaptureChannels"] = "2"; settings["HostDeclaredAvailableChannels"] = "1,2"; settings["RequiredRepresentation"] = "Samples"; settings["HostDeclaredRepresentation"] = "Samples"; settings["MaximumTotalVoltageValues"] = "12345"; break;
+            case "ZeroSpan": settings["CarrierHz"] = "1000000"; settings["InputOhms"] = "1000000"; settings["AmplitudeUnit"] = "Dbv"; settings["ReferenceLevel"] = "-10"; settings["SweepSeconds"] = "0.025"; settings["ReadinessPollIntervalMilliseconds"] = "5"; settings["MaximumReadinessQueries"] = "100"; settings["SweepTimeToleranceSeconds"] = "0.0001"; settings["UngatedNormalModeConfirmed"] = "True"; break;
+        }
+        var initial = new AuthoringPlanInitializer().Construct(new("composite-roundtrip") { Home = home, Instruments = [instrument], IncludeSafeShutdown = false }).Draft;
+        var metric = new MetricDraft("Composite", "capture", "timeseries", "", null, null, new MeasureSource("device", "Workflow." + recipe, settings));
+        var draft = initial with { Measure = [new MetricNode(metric)] };
+        var compiler = new PlanCompiler(selectedHome: home); var path = Path.Combine(_root, "composite-roundtrip.TapPlan"); compiler.Save(draft, path);
+        var loaded = Assert.IsType<MeasureSource>(AuthoringRecipeCatalog.EnumerateMetrics(compiler.Load(path).Measure).Single().Source);
+        Assert.Equal("Workflow." + recipe, loaded.FunctionId);
+        foreach (var pair in settings) Assert.Equal(pair.Value, loaded.Settings[pair.Key]);
+        if (recipe is "ScalarSeries" or "ScopeCapture" or "ZeroSpan")
+        {
+            var enumKey = recipe == "ScalarSeries" ? "Unit" : recipe == "ScopeCapture" ? "RequiredRepresentation" : "AmplitudeUnit";
+            foreach (var invalid in new[] { "UnknownTypo", "2147483647" })
+            {
+                var bad = new Dictionary<string, string>(settings) { [enumKey] = invalid };
+                var badDraft = draft with { Measure = [new MetricNode(metric with { Source = new MeasureSource("device", "Workflow." + recipe, bad) })] };
+                _ = Assert.Throws<AuthoringWorkspaceException>(() => compiler.Save(badDraft, path));
+            }
+        }
+    }
+
     private readonly string _root = Path.Combine(Path.GetTempPath(), "ht-alpha-" + Guid.NewGuid().ToString("N"));
     private OpenTapHome Home()
     {
@@ -84,7 +147,7 @@ public sealed class AlphaDeviceWorkflowTests : IDisposable
         foreach (var (binding, operation) in new[] { (counter, stopDelay), (analyzer, setReference), (analyzer, capture) })
         {
             Assert.Contains(operation, DeviceDriverCatalog.AvailableOperations(binding));
-            Assert.DoesNotContain(operation, DeviceDriverCatalog.ManagedTextOperations(binding));
+            Assert.DoesNotContain(operation, Assert.IsAssignableFrom<IReadOnlyList<string>>(DeviceDriverCatalog.ManagedTextOperations(binding)));
         }
 
         var home = Home();

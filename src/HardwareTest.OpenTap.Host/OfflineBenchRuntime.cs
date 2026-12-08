@@ -108,7 +108,7 @@ public static partial class OfflineBenchRuntime
             }
         }
         // Only declared dependency assets and the two fixed shipped archives are release content.
-        foreach (var path in new[] { "PublishedArtifacts/" + PublishedInstrumentComponents.ArchiveName, "PublishedArtifacts/" + StandaloneVisaPackage.ArchiveName }) Add(path);
+        foreach (var path in new[] { "PublishedArtifacts/" + PublishedInstrumentComponents.BundledArchiveName, "PublishedArtifacts/" + StandaloneVisaPackage.ArchiveName }) Add(path);
         var owned = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
         var capturedModes = new Dictionary<string, UnixFileMode>(StringComparer.OrdinalIgnoreCase);
         long total = 0;
@@ -165,7 +165,7 @@ public static partial class OfflineBenchRuntime
                     "opentap" => typeof(TestPlan).Assembly.GetName().Version!.ToString(3),
                     "hardwaretest basic" => typeof(Plugins.Basic.IdentityCheckStep).Assembly.GetName().Version!.ToString(3),
                     "hardwaretest mixins" => typeof(Plugins.Mixins.PresentationMixin).Assembly.GetName().Version!.ToString(3),
-                    "instrumentcomponents.opentap" => PublishedInstrumentComponents.Version,
+                    "instrumentcomponents.opentap" => PublishedInstrumentComponents.BundledVersion,
                     _ => StandaloneVisaPackage.Version,
                 };
                 var anchor = archive.Name.ToLowerInvariant() switch

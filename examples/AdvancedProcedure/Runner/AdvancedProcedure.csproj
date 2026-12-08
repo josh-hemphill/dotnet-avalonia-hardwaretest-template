@@ -5,6 +5,7 @@
     <InstallCreatedOpenTapPackage>false</InstallCreatedOpenTapPackage>
   </PropertyGroup>
   <ItemGroup>
+    <None Include="../INSTRUMENT-COMPONENTS-NOTICE.txt" Link="INSTRUMENT-COMPONENTS-NOTICE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <PackageReference Include="OpenTAP" />
     <ProjectReference Include="../Plugin/HardwareTest.Examples.AdvancedProcedure.csproj" />
     <ProjectReference Include="../../../src/HardwareTest.Authoring.Core/HardwareTest.Authoring.Core.csproj" />

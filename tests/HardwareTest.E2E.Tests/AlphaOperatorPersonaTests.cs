@@ -220,10 +220,12 @@ public sealed class AlphaOperatorPersonaTests
             Assert.False(instruments.SelectedSlot!.HasLastIdn);
             Assert.Empty(instruments.SelectedSlot.LastIdnSummary);
             Activate(window, window.GetVisualDescendants().OfType<Button>().Where(control => control.IsEffectivelyVisible).Single(button => Equals(button.Content, "Save overrides")));
-            await E2EHarness.WaitUntilAsync(() => instruments.Status.Contains("Saved", StringComparison.OrdinalIgnoreCase));
+            await E2EHarness.WaitUntilAsync(() => !instruments.IsBusy && instruments.Status.StartsWith("Saved ", StringComparison.Ordinal));
             Capture(window, $"operator-instruments-rebound-{width}");
             var slotName = instruments.SelectedSlot.SlotName;
-            Activate(window, window.GetVisualDescendants().OfType<Button>().Single(button => AutomationProperties.GetName(button) == "Refresh plan slots" && button.IsEffectivelyVisible));
+            var refreshSlots = window.GetVisualDescendants().OfType<Button>().Single(button => AutomationProperties.GetName(button) == "Refresh plan slots" && button.IsEffectivelyVisible);
+            await E2EHarness.WaitUntilAsync(() => refreshSlots.IsEnabled);
+            Activate(window, refreshSlots);
             await E2EHarness.PumpUiAsync();
             Assert.Equal("mixed-alpha", instruments.SelectedSlot!.PlanId);
             Assert.Equal(slotName, instruments.SelectedSlot.SlotName);
@@ -234,7 +236,7 @@ public sealed class AlphaOperatorPersonaTests
             // Restore a simulated resource; station edits must not rewrite the plan's driver identity.
             Type(window, edit, "MOCK::keysight.34461a");
             Activate(window, window.GetVisualDescendants().OfType<Button>().Where(control => control.IsEffectivelyVisible).Single(button => Equals(button.Content, "Save overrides")));
-            await E2EHarness.PumpUiAsync();
+            await E2EHarness.WaitUntilAsync(() => !instruments.IsBusy && instruments.Status.StartsWith("Saved ", StringComparison.Ordinal));
             Capture(window, $"operator-instruments-ready-{width}");
             main.NavigateToPageId("RunTest");
             var run = E2EHarness.RunTestVm(main);
@@ -290,7 +292,9 @@ public sealed class AlphaOperatorPersonaTests
                 Name = "Commissioned Agilent DMM",
                 DriverId = "keysight.34401a",
                 VisaAddress = "MOCK::AGILENT",
-                Commissioning = commissioned ? "GpibScpiConfirmed" : ""
+                // Omission is a portable declaration; this scenario repairs an
+                // explicit invalid commissioning assertion instead.
+                Commissioning = commissioned ? "GpibScpiConfirmed" : "Unknown"
             };
             var plan = new global::OpenTap.TestPlan();
             plan.ChildTestSteps.Add(new OpenTap.Plugins.Basic.OperatorPromptStep { Name = "Confirm serviced fixture", Message = "Simulated service workflow: confirm fixture before measurement." });
@@ -318,7 +322,9 @@ public sealed class AlphaOperatorPersonaTests
             Assert.NotEqual("alpha-service", main.RunTest.Session.ProgramId);
             instruments.SelectedSlot = Assert.Single(instruments.VisibleSlots);
             await E2EHarness.PumpUiAsync();
-            Assert.Contains(instruments.VisibleSlots, slot => !string.IsNullOrWhiteSpace(slot.ConfigurationIssue));
+            var invalid = Assert.Single(instruments.VisibleSlots);
+            Assert.Contains("requires explicit commissioning: GpibScpiConfirmed", invalid.ConfigurationIssue, StringComparison.OrdinalIgnoreCase);
+            Assert.True(invalid.Readiness.BlocksRun);
             Capture(window, "operator-instruments-configuration-error-900");
             // A service technician obtains the repaired plan from Authoring; operator cannot silently assert commissioning.
             Save(true);

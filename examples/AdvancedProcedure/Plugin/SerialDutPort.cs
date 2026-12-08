@@ -1,157 +1,166 @@
 using System.Diagnostics;
 using System.IO.Ports;
+using System.Text;
+using HardwareTest.Core.Hardware;
+using InstrumentComponents.IO;
 using OpenTap;
 
 namespace HardwareTest.Examples.AdvancedProcedure;
 
-[Display("Serial DUT Port", Groups: ["HardwareTest Examples"], Description: "Bounded, line-oriented ASCII request and reply.")]
+[Display("Serial DUT Port", Groups: ["HardwareTest Examples"], Description: "Typed example DUT operations over checked bounded ASCII exchanges.")]
 public sealed class SerialDutPort : Instrument
 {
     public const string MockAddress = "MOCK::SERIAL";
+    private readonly Func<string, int, IBoundedBytePort>? _testPortFactory;
+    public SerialDutPort() { }
+    internal SerialDutPort(Func<string, int, IBoundedBytePort> testPortFactory) => _testPortFactory = testPortFactory;
+    private bool _testOpenUnresolved;
+    private bool _openAttemptFailed;
+    private int _busy;
+    private LineSession? _session;
+    private SerialEndpointOwnership.Claim? _claim;
+    private Configuration? _opened;
+    private SerialPort? _failedOpeningPort;
 
-    private readonly object _sync = new();
-    private SerialPort? _port;
-    private bool _exchangeFailed;
-
+    private sealed record Configuration(string Address, int Baud, int Timeout, bool Physical);
+    private Configuration ConfigurationNow => new(Address, BaudRate, TimeoutMs, EnablePhysicalPort);
     public string Address { get; set; } = MockAddress;
     public int BaudRate { get; set; } = 115200;
     public int TimeoutMs { get; set; } = 1000;
     public bool EnablePhysicalPort { get; set; }
+    // Getter-only evidence is part of the OpenTAP reflection/serialization contract.
+#pragma warning disable IDE0032 // An auto-property would add a setter to evidence metadata.
+    private Guid? _lastUncertainGeneration;
+    public Guid? PeerBoundaryGeneration => _claim?.Generation ?? _lastUncertainGeneration;
+#pragma warning restore IDE0032
 
-    public override void Close()
+    private void Enter()
+    { if (Interlocked.CompareExchange(ref _busy, 1, 0) != 0) throw new InvalidOperationException("The serial DUT resource is busy; no concurrent operation was admitted."); }
+    private void Leave() => Volatile.Write(ref _busy, 0);
+    public override void Open()
     {
-        lock (_sync)
+        Enter();
+        try
         {
-            try
-            {
-                DisposePort();
-            }
-            finally
-            {
-                _exchangeFailed = false;
-                base.Close();
-            }
+            if (IsConnected) { EnsureUnchanged(); return; }
+            if (_opened is not null) throw new InvalidOperationException("The previous serial release is unresolved.");
+            var config = ConfigurationNow;
+            if (config.Timeout is < 1 or > 60000 || config.Baud <= 0) throw new ArgumentException("Use a positive baud rate and a timeout of 1..60000 ms.");
+            bool mock = config.Address.Equals(MockAddress, StringComparison.OrdinalIgnoreCase);
+            if (!mock && !config.Physical) throw new InvalidOperationException("EnablePhysicalPort is required before opening a physical resource.");
+            _claim = mock ? null : SerialEndpointOwnership.Acquire(config.Address);
+            _opened = config;
+            base.Open();
         }
+        finally { Leave(); }
     }
-
-    public string Query(string command, CancellationToken cancellationToken = default)
+    private void EnsureUnchanged()
+    { if (_opened != ConfigurationNow) throw new InvalidOperationException("Serial configuration changed while open; close before applying it."); }
+    private LineSession Session()
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(command);
-        if (command.Length > 128 || command.Any(c => c is < ' ' or > '~'))
-            throw new ArgumentException("Supply one printable ASCII command of at most 128 characters.", nameof(command));
-
-        lock (_sync)
+        EnsureUnchanged(); var config = _opened ?? throw new InvalidOperationException("Open the DUT resource first.");
+        if (_openAttemptFailed) throw new InvalidOperationException("The previous serial open failed; release and confirm its peer boundary before reopening.");
+        if (_session is not null) return _session;
+        // Lazy OS port initialization is outside the checked transfer deadline. The DUT
+        // may be attached at a prompt. No flush/discard is used as peer-boundary evidence.
+        IBoundedBytePort port;
+        if (_testPortFactory is not null)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (!IsConnected)
-                throw new InvalidOperationException("Open the serial DUT resource before querying it.");
-            if (string.Equals(Address, MockAddress, StringComparison.OrdinalIgnoreCase))
-                return MockReply(command);
-            if (!EnablePhysicalPort)
-                throw new InvalidOperationException("EnablePhysicalPort must be set before using a physical serial port.");
-            if (_exchangeFailed)
-                throw new InvalidOperationException("The serial exchange is out of sync. End the resource session before querying again.");
-            if (TimeoutMs is < 1 or > 60000 || BaudRate <= 0)
-                throw new InvalidOperationException("Set a positive baud rate and a timeout between 1 and 60000 ms.");
-
-            try
-            {
-                // The DUT may be plugged in at an operator prompt after OpenTAP opens resources.
-                _port ??= OpenPort();
-                _port.WriteLine(command);
-                return ReadReply(_port, cancellationToken);
-            }
+            // Internal deterministic seam; serialized/public construction always uses the real adapter or shared mock.
+            try { port = _testPortFactory(config.Address, config.Baud) ?? throw new InvalidOperationException("Missing test port."); }
+            catch { _openAttemptFailed = true; _testOpenUnresolved = true; MarkUncertain(); throw; }
+        }
+        else if (config.Address.Equals(MockAddress, StringComparison.OrdinalIgnoreCase))
+        {
+            port = new MockPort();
+        }
+        else
+        {
+            var serial = new SerialPort(config.Address, config.Baud, Parity.None, 8, StopBits.One) { Handshake = Handshake.None };
+            try { serial.Open(); port = new PhysicalPort(serial); }
             catch
             {
-                // Physical commands are never retried. A late reply must not feed another query in this run.
-                _exchangeFailed = true;
-                try
-                {
-                    DisposePort();
-                }
-                catch (Exception closeError)
-                {
-                    Log.Warning("Could not close {0} after a serial exchange failed: {1}", Address, closeError.Message);
-                }
+                _openAttemptFailed = true; MarkUncertain();
+                try { serial.Dispose(); } catch { _failedOpeningPort = serial; }
                 throw;
             }
         }
+        return _session = new LineSession(port, new(128, 512, OneReplyPerRequest: true));
     }
-
-    private SerialPort OpenPort()
+    private T Exchange<T>(string command, Func<string, T> decode, CancellationToken stop)
     {
-        var port = new SerialPort(Address, BaudRate, Parity.None, 8, StopBits.One)
-        {
-            NewLine = "\n",
-            WriteTimeout = TimeoutMs,
-            Handshake = Handshake.None,
-        };
+        Enter();
         try
         {
-            port.Open();
-            port.DiscardInBuffer();
-            return port;
-        }
-        catch
-        {
-            port.Dispose();
-            throw;
-        }
-    }
-
-    private string ReadReply(SerialPort port, CancellationToken cancellationToken)
-    {
-        var started = Stopwatch.StartNew();
-        var buffer = new char[512];
-        var count = 0;
-        var carriageReturn = false;
-        while (true)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var remaining = TimeoutMs - (int)started.ElapsedMilliseconds;
-            if (remaining <= 0)
-                throw new TimeoutException($"Serial reply timed out on {Address}.");
-            port.ReadTimeout = Math.Min(remaining, 50);
-
-            int next;
+            stop.ThrowIfCancellationRequested();
+            if (!IsConnected) throw new InvalidOperationException("Open the serial DUT resource first.");
             try
             {
-                next = port.ReadByte();
+                long start = Stopwatch.GetTimestamp();
+                var session = Session(); // OS open is not interruptible; recheck before any command.
+                stop.ThrowIfCancellationRequested();
+                var remaining = TimeSpan.FromMilliseconds(_opened!.Timeout) - Stopwatch.GetElapsedTime(start);
+                if (remaining <= TimeSpan.Zero) throw new TimeoutException("The serial operation deadline elapsed during port initialization; no command was sent.");
+                return decode(session.Exchange(command, remaining, stop));
             }
-            catch (TimeoutException)
-            {
-                continue;
-            }
-
-            if (next == '\n')
-                return new string(buffer, 0, count);
-            if (carriageReturn)
-                throw new IOException("Expected LF immediately after CR.");
-            if (next == '\r')
-            {
-                carriageReturn = true;
-                continue;
-            }
-            if (next is < 32 or > 126 || count == buffer.Length)
-                throw new IOException("Serial reply exceeded 512 printable ASCII characters or used invalid framing.");
-            buffer[count++] = (char)next;
+            catch (LineExchangeException error) { if (error.DispatchAttempted || _session?.Quarantined == true) MarkUncertain(); throw; }
         }
+        finally { Leave(); }
     }
-
-    private void DisposePort()
+    public DutIdentity ReadIdentity(CancellationToken stop = default) => Exchange("*IDN?", DutProtocol.Identity, stop);
+    public bool Ping(CancellationToken stop = default) => Exchange("PING", DutProtocol.Pong, stop);
+    public DutStatus ReadStatus(CancellationToken stop = default) => Exchange("STATUS?", DutProtocol.Status, stop);
+    public double ReadCurrentAmperes(CancellationToken stop = default) => Exchange("SENSOR:CURRENT?", DutProtocol.Current, stop);
+    public uint ReadCounter(CancellationToken stop = default) => Exchange("COUNTER?", DutProtocol.Counter, stop);
+    private void MarkUncertain() { _claim?.MarkUncertain(); _lastUncertainGeneration = _claim?.Generation; }
+    public override void Close()
     {
-        var port = _port;
-        _port = null;
-        port?.Dispose();
+        // A concurrent closer is refused before changing ownership. The accepted
+        // operation retains the endpoint until terminal; callers can retry Close.
+        Enter();
+        try
+        {
+            try
+            {
+                if (_testOpenUnresolved) throw new InvalidOperationException("Port factory failed without actual release evidence.");
+                _session?.JoinClose(); _failedOpeningPort?.Dispose(); _failedOpeningPort = null;
+            }
+            catch { _claim?.RecordCloseTerminal(released: false); throw; }
+            _claim?.RecordCloseTerminal(released: true);
+            _session = null; _claim = null; _opened = null; _openAttemptFailed = false;
+            if (IsConnected) base.Close();
+        }
+        finally { Leave(); }
     }
-
-    private static string MockReply(string command) => command switch
+    private sealed class PhysicalPort(SerialPort port) : IBoundedBytePort
     {
-        "*IDN?" => "Example Instruments,Signal Board,SIM-001,1.0",
-        "PING" => "PONG",
-        "STATUS?" => "READY",
-        "SENSOR:CURRENT?" => "0.496",
-        "COUNTER?" => "1036",
-        _ => throw new InvalidOperationException($"No simulated reply for '{command}'."),
-    };
+        public int? BufferedByteCount => port.BytesToRead;
+        private static int Milliseconds(TimeSpan remaining)
+        { var ms = (int)Math.Min(60000, Math.Floor(remaining.TotalMilliseconds)); return ms > 0 ? ms : throw new TimeoutException("No whole provider millisecond remains."); }
+        public int Write(ReadOnlySpan<byte> buffer, TimeSpan remaining)
+        { port.WriteTimeout = Milliseconds(remaining); var copy = buffer.ToArray(); port.Write(copy, 0, copy.Length); return copy.Length; }
+        public int Read(Span<byte> buffer, TimeSpan remaining)
+        { port.ReadTimeout = Milliseconds(remaining); var copy = new byte[buffer.Length]; int count = port.Read(copy, 0, copy.Length); copy.AsSpan(0, count).CopyTo(buffer); return count; }
+        public void Dispose() => port.Dispose();
+    }
+    private sealed class MockPort : IBoundedBytePort
+    {
+        private readonly List<byte> _request = []; private readonly Queue<byte> _reply = [];
+        public int? BufferedByteCount => _reply.Count;
+        public int Write(ReadOnlySpan<byte> buffer, TimeSpan remaining)
+        {
+            foreach (byte b in buffer)
+            {
+                if (b != 10)
+                {
+                    _request.Add(b);
+                }
+                else { foreach (byte reply in Encoding.ASCII.GetBytes(DutProtocol.MockReply(Encoding.ASCII.GetString([.. _request])) + "\n")) _reply.Enqueue(reply); _request.Clear(); }
+            }
+            return buffer.Length;
+        }
+        public int Read(Span<byte> buffer, TimeSpan remaining)
+        { int count = 0; while (count < buffer.Length && _reply.TryDequeue(out var b)) buffer[count++] = b; return count; }
+        public void Dispose() { _request.Clear(); _reply.Clear(); }
+    }
 }

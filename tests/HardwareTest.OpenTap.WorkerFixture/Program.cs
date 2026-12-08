@@ -1,0 +1,198 @@
+using System.Globalization;
+using System.Reflection;
+using System.Text;
+using System.Text.Json;
+using HardwareTest.Core.Hardware;
+using HardwareTest.Core.Settings;
+using HardwareTest.OpenTap.Host;
+using HardwareTest.OpenTap.Host.Worker;
+using Ivi.Visa;
+using CoreSession = HardwareTest.Core.Hardware.IVisaSession;
+
+// Exact-process lifetime oracle. This path never creates an instrument provider
+// or starts the Worker RPC server. A descendant deliberately retains stderr so
+// parent kernel exit can be tested independently of redirected-stream EOF.
+if (args is ["--kernel-writer-fixture", var releaseFile])
+{
+    await File.WriteAllTextAsync(releaseFile + ".ready", Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
+    var deadline = System.Diagnostics.Stopwatch.StartNew();
+    while (!File.Exists(releaseFile))
+    {
+        if (deadline.Elapsed > TimeSpan.FromSeconds(60)) throw new TimeoutException("Kernel writer fixture was not released.");
+        await Task.Delay(10);
+    }
+    return;
+}
+if (args is ["--kernel-exit-fixture", var writerRelease])
+{
+    var info = new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false };
+    info.ArgumentList.Add("--kernel-writer-fixture"); info.ArgumentList.Add(writerRelease);
+    using var child = System.Diagnostics.Process.Start(info) ?? throw new InvalidOperationException("No kernel writer child.");
+    var deadline = System.Diagnostics.Stopwatch.StartNew();
+    while (!File.Exists(writerRelease + ".ready"))
+    {
+        if (deadline.Elapsed > TimeSpan.FromSeconds(30)) throw new TimeoutException("Kernel writer did not start.");
+        await Task.Delay(10);
+    }
+    await Console.Error.WriteLineAsync("kernel-fixture-ready");
+    _ = await Console.In.ReadLineAsync();
+    return;
+}
+
+// Test-only executable. Both providers are replaced; every unmatched request fails.
+// Standard output is exclusively the actual production Worker's JSON-RPC stream.
+Console.SetOut(new StreamWriter(Console.OpenStandardError(), new UTF8Encoding(false)) { AutoFlush = true });
+await OpenTapWorkerServer.RunAsync(Console.OpenStandardInput(), Console.OpenStandardOutput(), CancellationToken.None,
+    settings => new ScriptedStation(settings).Composition);
+
+internal sealed class ScriptedStation
+{
+    private readonly string _directory;
+    private readonly JsonElement[] _commands;
+    private readonly string _address;
+    private int _index;
+    private int _opens;
+    private int _closes;
+    private byte[]? _pending;
+    private int _offset;
+    private bool _block;
+    private readonly object _sync = new();
+    internal WorkerTransportComposition Composition => new((_, _, _) => (new RejectManaged(Fail), new EmptyDiscovery()), Open);
+    internal ScriptedStation(AppSettings settings)
+    {
+        _directory = settings.DataDirectory;
+        if (File.Exists(Path.Combine(_directory, "exit-during-init.fixture"))) Environment.Exit(42);
+        var path = Path.Combine(_directory, "worker-transport-script.json");
+        if (new FileInfo(path).Length > 2000000) throw Fail("Fixture script exceeds its bound.");
+        using var document = JsonDocument.Parse(File.ReadAllBytes(path));
+        var root = document.RootElement; _address = root.GetProperty("Address").GetString()!;
+        if (!settings.NativeGpibEndpoints.Any(route => route.Address == _address)) throw Fail("Fixture address must be explicitly commissioned.");
+        _commands = [.. root.GetProperty("Script").EnumerateArray().Select(command => command.Clone())];
+        if (_commands.Length > 10000) throw Fail("Fixture command count exceeds its bound.");
+        Mark("fixture-ready");
+    }
+    private InvalidDataException Fail(string message)
+    {
+        File.AppendAllText(Path.Combine(_directory, "provider-violations.log"), message + "\n");
+        return new InvalidDataException(message);
+    }
+    private Func<MethodInfo, object?[], object?> Guard(Func<MethodInfo, object?[], object?> callback) => (method, arguments) =>
+    {
+        try { return callback(method, arguments); }
+        catch (Exception error) { _ = Fail(method.Name + ": " + error.Message); throw; }
+    };
+    private void Mark(string name) => File.WriteAllText(Path.Combine(_directory, name), Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
+    private JsonElement Next(string kind, string? message = null)
+    {
+        if (_index >= _commands.Length) throw Fail("Unexpected fixture command after transcript.");
+        var next = _commands[_index];
+        if (next.GetProperty("kind").GetString() != kind || (message is not null && next.GetProperty("message").GetString() != message))
+            throw Fail($"Fixture command {_index}: expected {next}, received {kind} {message}.");
+        _index++;
+        File.AppendAllText(Path.Combine(_directory, "wire.log"), kind + " " + message + "\n");
+        return next;
+    }
+    private Ivi.Visa.IVisaSession Open(string address, AccessModes access, int timeout)
+    {
+        if (address != _address || access != AccessModes.ExclusiveLock || timeout is < 1 or > 600000 || Interlocked.Increment(ref _opens) != 1)
+            throw Fail("Fixture rejects unmatched or repeated native open.");
+        Mark("provider-opened");
+        var parts = address.Split("::");
+        var raw = DispatchProxy.Create<IMessageBasedRawIO, MethodProxy>();
+        ((MethodProxy)(object)raw).Handle = Guard((method, arguments) =>
+        {
+            if (method.Name == "Write")
+            {
+                lock (_sync)
+                {
+                    if (_pending is not null) throw Fail("A reply was not drained.");
+                    var message = Encoding.ASCII.GetString((byte[])arguments[0]!);
+                    if (_index >= _commands.Length) throw Fail("Unexpected write.");
+                    var kind = _commands[_index].GetProperty("kind").GetString()!;
+                    if (kind is not ("write" or "query" or "raw")) throw Fail("Expected fixture control operation.");
+                    var command = Next(kind, message);
+                    if (kind != "write")
+                    {
+                        _pending = command.TryGetProperty("bytes", out var bytes) ? [.. bytes.EnumerateArray().Select(value => value.GetByte())]
+                            : Encoding.ASCII.GetBytes(command.GetProperty("response").GetString()!);
+                        _offset = 0; _block = command.TryGetProperty("blockUntilAbort", out var flag) && flag.GetBoolean();
+                    }
+                    return null;
+                }
+            }
+            if (method.Name != "Read") throw Fail("Unexpected raw method: " + method.Name);
+            if (_block)
+            {
+                Mark("provider-entered");
+                if (!BrokerDeviceConnector.RunCancellation.WaitHandle.WaitOne(TimeSpan.FromSeconds(30))) throw new TimeoutException("No actual Worker stop reached the provider.");
+                Mark("provider-stop-observed");
+                var until = System.Diagnostics.Stopwatch.StartNew();
+                while (!File.Exists(Path.Combine(_directory, "release-provider")))
+                { if (until.Elapsed > TimeSpan.FromSeconds(30)) throw new TimeoutException("Parent did not release fixture provider."); Thread.Sleep(5); }
+                _block = false; Mark("provider-returning");
+            }
+            lock (_sync)
+            {
+                if (_pending is null) throw Fail("Read without a fixture query.");
+                var count = Math.Min(Convert.ToInt32(arguments[0], CultureInfo.InvariantCulture), _pending.Length - _offset);
+                if (count <= 0) throw Fail("Invalid fixture read bound.");
+                var result = _pending.AsSpan(_offset, count).ToArray(); _offset += count;
+                arguments[1] = _offset == _pending.Length ? ReadStatus.EndReceived : ReadStatus.MaximumCountReached;
+                if (_offset == _pending.Length) _pending = null;
+                return result;
+            }
+        });
+        var session = DispatchProxy.Create<IGpibSession, MethodProxy>();
+        ((MethodProxy)(object)session).Handle = Guard((method, arguments) =>
+        {
+            object Numeric(int value)
+            {
+                return Convert.ChangeType(value, method.ReturnType, CultureInfo.InvariantCulture);
+            }
+
+            lock (_sync)
+            {
+                switch (method.Name)
+                {
+                    case "get_ResourceClass": return "INSTR";
+                    case "get_HardwareInterfaceType": return HardwareInterfaceType.Gpib;
+                    case "get_HardwareInterfaceNumber": return Numeric(int.Parse(parts[0].AsSpan(4), CultureInfo.InvariantCulture));
+                    case "get_PrimaryAddress": return Numeric(int.Parse(parts[1], CultureInfo.InvariantCulture));
+                    case "get_SecondaryAddress": return Numeric(parts.Length == 4 ? int.Parse(parts[2], CultureInfo.InvariantCulture) : -1);
+                    case "set_TerminationCharacterEnabled": case "set_SendEndEnabled": return null;
+                    case "set_TimeoutMilliseconds": if (Convert.ToInt32(arguments[0], CultureInfo.InvariantCulture) is < 1 or > 600000) throw Fail("Bad timeout."); return null;
+                    case "get_RawIO": return raw;
+                    case "ReadStatusByte": return (StatusByteFlags)Next("status").GetProperty("value").GetByte();
+                    case "Clear": _ = Next("clear"); return null;
+                    case "Dispose":
+                        if (++_closes != 1) throw Fail("Duplicate actual provider close.");
+                        if (_pending is not null) throw Fail("Close with undrained response.");
+                        _ = Next("close");
+                        if (_index != _commands.Length) throw Fail("Close before the transcript completed.");
+                        if (File.Exists(Path.Combine(_directory, "provider-violations.log"))) throw Fail("A previous fixture protocol violation remains unresolved.");
+                        File.WriteAllText(Path.Combine(_directory, "provider-terminal.json"), JsonSerializer.Serialize(new
+                        {
+                            Environment.ProcessId,
+                            Opens = _opens,
+                            Closes = _closes,
+                            Consumed = _index,
+                            Expected = _commands.Length,
+                            ScriptSha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(Path.Combine(_directory, "worker-transport-script.json"))))
+                        }));
+                        Mark("provider-released"); return null;
+                    default: throw Fail("Unexpected session method: " + method.Name);
+                }
+            }
+        });
+        return session;
+    }
+    private sealed class RejectManaged(Func<string, InvalidDataException> fail) : IVisaSessionFactory
+    { public Task<CoreSession> OpenAsync(string resourceName, CancellationToken cancellationToken = default) => throw fail("Fixture forbids every managed provider open: " + resourceName); }
+    private sealed class EmptyDiscovery : IVisaResourceDiscovery
+    { public Task<IReadOnlyList<VisaResourceInfo>> FindAsync(CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<VisaResourceInfo>>([]); }
+}
+public class MethodProxy : DispatchProxy
+{
+    public Func<MethodInfo, object?[], object?> Handle { get; set; } = null!;
+    protected override object? Invoke(MethodInfo? method, object?[]? arguments) => Handle(method!, arguments ?? []);
+}

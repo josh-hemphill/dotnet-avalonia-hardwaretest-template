@@ -1,3 +1,4 @@
+using System.Globalization;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.VisualTree;
@@ -35,6 +36,8 @@ public partial class HardwareView : UserControl
             or nameof(AuthoringWorkspaceViewModel.HardwareEditAddress) or nameof(AuthoringWorkspaceViewModel.HardwareEditTimeout)
             or nameof(AuthoringWorkspaceViewModel.EditDeviceDriver) or nameof(AuthoringWorkspaceViewModel.EditDeviceChannels)
             or nameof(AuthoringWorkspaceViewModel.EditDeviceOutputs) or nameof(AuthoringWorkspaceViewModel.EditDeviceCommissioning)
+            or nameof(AuthoringWorkspaceViewModel.EditDeviceSweepTimeoutMilliseconds)
+            or nameof(AuthoringWorkspaceViewModel.EditDeviceUngatedZeroSpanNormalModeConfirmed)
             or nameof(AuthoringWorkspaceViewModel.CanReviewLoadedHardwareBinding) or nameof(AuthoringWorkspaceViewModel.SelectedInstrument)
             or nameof(AuthoringWorkspaceViewModel.SelectedInstrumentSlot))
         {
@@ -56,7 +59,9 @@ public partial class HardwareView : UserControl
                 || (string.Equals(vm.EditDeviceDriver?.Id, selected.Settings.GetValueOrDefault("DriverId"), StringComparison.Ordinal)
                     && MatchesSetting(vm.EditDeviceChannels, "Channels")
                     && MatchesSetting(vm.EditDeviceOutputs, "Outputs")
-                    && MatchesSetting(vm.EditDeviceCommissioning, "Commissioning")));
+                    && MatchesSetting(vm.EditDeviceCommissioning, "Commissioning")
+                    && MatchesSweepSettings()));
+
         BindingDraftState.Text = !vm.CanReviewLoadedHardwareBinding
             ? "Load the selected binding to edit it. Your retained values have not changed the plan."
             : matches ? "Matches the applied binding."
@@ -65,6 +70,16 @@ public partial class HardwareView : UserControl
         bool MatchesSetting(string value, string key)
         {
             return string.Equals(value.Trim(), selected?.Settings.GetValueOrDefault(key) ?? string.Empty, StringComparison.Ordinal);
+        }
+
+        bool MatchesSweepSettings()
+        {
+            int? appliedTimeout = int.TryParse(selected?.Settings.GetValueOrDefault("SweepTimeoutMilliseconds"),
+                NumberStyles.Integer, CultureInfo.InvariantCulture, out var timeout) ? timeout : null;
+            bool? appliedConfirmation = bool.TryParse(selected?.Settings.GetValueOrDefault("UngatedZeroSpanNormalModeConfirmed"),
+                out var confirmation) ? confirmation : null;
+            return vm.EditDeviceSweepTimeoutMilliseconds == appliedTimeout
+                && vm.EditDeviceUngatedZeroSpanNormalModeConfirmed == appliedConfirmation;
         }
     }
     // ItemsSource refreshes and inactive task controls may temporarily clear selection.

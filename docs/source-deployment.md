@@ -9,7 +9,7 @@ Build the Operator, Authoring, OpenTAP Worker, and deployment CLI from a reviewe
 | HardwareTest source | An approved Git checkout or mirror containing the full commit you plan to build. Use a commit that includes the source deployment tooling. |
 | Tools | Git, Node.js 26, `tar` (Windows includes `tar.exe`), and the .NET SDK listed in the pinned commit's `global.json`. Install them through your approved workstation or CI setup. The commands below run on Linux or Windows x64. |
 | NuGet packages | An approved internal mirror or a local NuGet feed containing the committed dependency graph and the SDK runtime/app-host packs for your target. Use the original package bytes for the committed locks. Rebuilding a NuGet dependency that changes its content hash requires reviewing and committing the updated locks in your source fork. |
-| Instrument Components | A local copy of `InstrumentComponents.OpenTap.0.4.0-alpha.2.TapPackage`, or a compatible package rebuilt from approved upstream source. This is separate from its NuGet packages. [Instrument workflows](instrument-alpha-workflows.md) |
+| Instrument Components | The approved `InstrumentComponents.OpenTap.0.4.0-alpha.3.TapPackage` and corresponding NuGet packages from the same qualified cohort. [Instrument workflows](instrument-alpha-workflows.md) |
 | Station prerequisites | Your approved OS libraries, vendor VISA middleware for physical runs, and, if applicable, an installer toolchain or approved OS image. [Platform prerequisites](releases.md) · [Installer and image adapters](../starters/test-set/README.md#package-delivery-artifacts) |
 
 A local-only `NuGet.Config` can use a folder of `.nupkg` files. Use an absolute path if the same configuration will be used by several checkouts. Replace `/approved/nuget` with the folder on your build host.
@@ -26,15 +26,32 @@ A local-only `NuGet.Config` can use a folder of `.nupkg` files. Use an absolute 
 
 The build uses a fresh NuGet cache and locked restore against the supplied configuration. Allow several GB of free space for the cache and native publish outputs. It disables the separate online NuGet audit so the restore can run disconnected. Scan and approve package inputs during intake. Missing packages fail restore against the supplied feed. Use a file feed and your usual network controls for a disconnected build. Build commands execute the reviewed MSBuild projects and package targets.
 
+## Use the cohort for local builds
+
+Use the `instrument-candidate` artifact from a successful CI run for your checkout, or obtain the equivalent verified files through your approved dependency mirror. Unpack it as a directory so `candidate.json`, `NuGet.Config`, the `nuget/` feed and the TAP archive stay together. Use the values printed by the verifier to set these variables in the terminal where you will build and launch the apps or the Advanced Procedure demo.
+
+```sh
+python tools/ci/verify_instrument_cohort.py --manifest /approved/instrument-candidate/candidate.json
+export RestoreConfigFile=/approved/instrument-candidate/NuGet.Config
+export InstrumentComponentsReleaseArchive=/approved/instrument-candidate/InstrumentComponents.OpenTap.0.4.0-alpha.3.TapPackage
+export ApprovedInstrumentComponentsArchiveSha256='<sha256 printed by the verifier>'
+export ApprovedInstrumentComponentsBundleVersion=0.4.0-alpha.3
+dotnet build
+```
+
+In PowerShell, set each variable with `$env:Name = 'value'` and use absolute paths. The shared CI tasks also accept the absolute path to `candidate.json` in `HARDWARETEST_CI_COHORT_MANIFEST` and pass these inputs to the .NET CLI. Keep the package set and digest with the reviewed source revision for repeatable builds.
+
 ## Build the native kit
 
 From the HardwareTest checkout, replace `<commit>` with the full reviewed Git SHA. These commands are shown on single lines so they work in both Bash and PowerShell. Change paths to suit the host.
 
 ```text
-node tools/ci/source-deployment.ts build ../hardwaretest-kit --commit <commit> --nuget-config /approved/NuGet.Config --instrument-archive /approved/InstrumentComponents.OpenTap.0.4.0-alpha.2.TapPackage
+node tools/ci/source-deployment.ts build ../hardwaretest-kit --commit <commit> --nuget-config /approved/NuGet.Config --instrument-archive /approved/InstrumentComponents.OpenTap.0.4.0-alpha.3.TapPackage --instrument-version 0.4.0-alpha.3 --instrument-sha256 <approved-sha256> --instrument-source <reviewed-cohort-reference>
 ```
 
-The tool publishes directly from the pinned commit's files in a fresh temporary directory. It verifies the instrument package against the SHA-256 pinned in that source. For a locally rebuilt OpenTAP package, supply `--instrument-sha256 <approved-sha256> --instrument-source <reviewed-upstream-commit-or-reference>` as well. The hash is checked at build and when the instrument library is loaded. The rebuilt package must satisfy the pinned Instrument Components version, assembly identities, and broker contract. Its source reference and digest travel with the kit in `source-build.json`.
+The current preproduction API requires one explicitly approved archive, version, SHA-256 and source/cohort reference. This replaces the former implicit historical alpha.2 pin. Use the shared `instrument-candidate` artifact's `NuGet.Config`, original `nuget/` feed and TAP file together; read the version and digest from its `candidate.json`. Run `python tools/ci/verify_instrument_cohort.py --manifest /approved/candidate.json` before building. The verifier checks the original SDK and five driver archives and the TAP's five exact NuGet assembly payloads.
+
+The tool builds the pinned application's source in a fresh temporary directory. The instrument library itself comes from the approved packages. Its hash is checked at build and when the library is loaded; its version, assembly identities and broker contract must also match. The supplied version, source/cohort reference and digest travel with the kit in `source-build.json`. Qualification of these software artifacts does not establish physical instrument validation.
 
 Keep the local kit's `hardwaretest-release.json`, native archive, `deploy/`, and `source-build.json` together. The lock binds the archive bytes and app version to the source commit. `source-build.json` records the configuration hash and SHA-256 of every restored NuGet archive, including SDK packs. Keep your dependency intake records with the build. The kit is labeled for local deployment and can be reviewed or signed through your organization's distribution process. The kit’s `sdk/` directory is a local NuGet source for `HardwareTest.Deployment` and `HardwareTest.Reporting.Pdf`. The build record includes each package’s SHA-256. [PDF package](../src/HardwareTest.Reporting.Pdf/README.md)
 

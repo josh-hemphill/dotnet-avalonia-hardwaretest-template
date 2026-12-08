@@ -15,13 +15,18 @@ public sealed class NativeGpibEndpointDraft(NativeGpibEndpoint endpoint, Action<
     public string Channels { get; set; } = endpoint.Channels;
     public string Outputs { get; set; } = endpoint.Outputs;
     public string Commissioning { get; set; } = endpoint.Commissioning;
+    public string? SweepTimeoutMilliseconds { get; set; } = endpoint.SweepTimeoutMilliseconds?.ToString(CultureInfo.InvariantCulture);
+    public bool? UngatedZeroSpanNormalModeConfirmed { get; set; } = endpoint.UngatedZeroSpanNormalModeConfirmed;
     public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> RemoveCommand
         => field ??= ReactiveCommand.Create(() => remove(this));
 
     internal NativeGpibEndpoint ToEndpoint() => new(Address?.Trim() ?? string.Empty, AppendLineFeed, RequireTrailingLineFeed,
         int.TryParse(MaxMessageBytes, NumberStyles.None, CultureInfo.InvariantCulture, out var bytes) ? bytes : 0,
         DriverId?.Trim() ?? string.Empty, Channels?.Trim() ?? string.Empty, Outputs?.Trim() ?? string.Empty,
-        Commissioning?.Trim() ?? string.Empty);
+        Commissioning?.Trim() ?? string.Empty,
+        string.IsNullOrWhiteSpace(SweepTimeoutMilliseconds) ? null
+            : int.TryParse(SweepTimeoutMilliseconds, NumberStyles.None, CultureInfo.InvariantCulture, out var sweep) ? sweep : 0,
+        UngatedZeroSpanNormalModeConfirmed);
 }
 
 public partial class SettingsViewModel

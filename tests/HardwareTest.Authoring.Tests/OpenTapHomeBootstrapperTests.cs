@@ -74,17 +74,17 @@ public sealed class OpenTapHomeBootstrapperTests
                   ],
                   "includeTui": false
                 }
-                """);
+                """.Replace("0.4.0-alpha.2", HardwareTest.OpenTap.Host.PublishedInstrumentComponents.BundledVersion));
 
             var workspace = AuthoringWorkspaceLoader.Load(dir);
             var home = new OpenTapHomeBootstrapper().Bootstrap(workspace,
                 new BootstrapOptions { HomeDirectory = NewTempDir(), Offline = true });
             Assert.Contains(OpenTapHomeBootstrapper.ListInstalledPackages(home),
-                package => package.Name == HardwareTest.OpenTap.Host.PublishedInstrumentComponents.PackageName && package.Version == "0.4.0-alpha.2");
+                package => package.Name == HardwareTest.OpenTap.Host.PublishedInstrumentComponents.PackageName && package.Version == HardwareTest.OpenTap.Host.PublishedInstrumentComponents.BundledVersion);
             Assert.True(File.Exists(Path.Combine(home.Root, "InstrumentComponents.OpenTap.dll")));
             var provenance = File.ReadAllText(Path.Combine(home.Root, "Packages", "InstrumentComponents.OpenTap", "hardwaretest-provenance.json"));
-            Assert.Contains(HardwareTest.OpenTap.Host.PublishedInstrumentComponents.Origin, provenance);
-            Assert.Contains(HardwareTest.OpenTap.Host.PublishedInstrumentComponents.Sha256, provenance);
+            Assert.Contains(HardwareTest.OpenTap.Host.PublishedInstrumentComponents.BundledOrigin, provenance);
+            Assert.Contains(HardwareTest.OpenTap.Host.PublishedInstrumentComponents.BundledSha256, provenance);
         }
         finally
         {
@@ -113,7 +113,7 @@ public sealed class OpenTapHomeBootstrapperTests
                 { "package": "InstrumentComponents.OpenTap", "version": "0.4.0-alpha.2" }
               ]
             }
-            """);
+            """.Replace("0.4.0-alpha.2", HardwareTest.OpenTap.Host.PublishedInstrumentComponents.BundledVersion));
 
         var workspace = AuthoringWorkspaceLoader.Load(workspaceRoot);
         var home = new OpenTapHomeBootstrapper().Bootstrap(
@@ -143,7 +143,7 @@ public sealed class OpenTapHomeBootstrapperTests
                 { "package": "InstrumentComponents.OpenTap", "version": "0.4.0-alpha.2" }
               ]
             }
-            """);
+            """.Replace("0.4.0-alpha.2", HardwareTest.OpenTap.Host.PublishedInstrumentComponents.BundledVersion));
         var icDir = Path.Combine(NewTempDir(), "ic");
         _ = Directory.CreateDirectory(icDir);
         CopyLibraryInput(icDir);
@@ -165,7 +165,7 @@ public sealed class OpenTapHomeBootstrapperTests
 
     private static void CopyLibraryInput(string destination)
     {
-        foreach (var file in new[] { "package.xml", "InstrumentComponents.dll", "InstrumentComponents.OpenTap.dll", "InstrumentComponents.Abstractions.dll", "InstrumentComponents.Runtime.dll" })
+        foreach (var file in new[] { "package.xml" }.Concat(PublishedLibraryFixture.PayloadFiles))
             File.Copy(Path.Combine(PublishedLibraryFixture.PackageRoot, file), Path.Combine(destination, file));
     }
 

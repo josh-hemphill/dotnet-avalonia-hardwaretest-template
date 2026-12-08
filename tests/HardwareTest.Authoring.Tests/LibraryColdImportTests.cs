@@ -21,7 +21,7 @@ public sealed class LibraryColdImportTests
             var home = new OpenTapHome(Path.Combine(root, "actual-home"));
             var workspace = new AuthoringWorkspace(root, new AuthoringManifest
             {
-                Dependencies = [new() { Package = AuthoringInstrumentCatalog.LibraryPackage, Version = "0.4.0-alpha.2" }],
+                Dependencies = [new() { Package = AuthoringInstrumentCatalog.LibraryPackage, Version = HardwareTest.OpenTap.Host.PublishedInstrumentComponents.BundledVersion }],
                 InstrumentComponentsPackage = package
             }, []);
             _ = new OpenTapHomeBootstrapper().Bootstrap(workspace, new() { HomeDirectory = home.Root, Offline = true });

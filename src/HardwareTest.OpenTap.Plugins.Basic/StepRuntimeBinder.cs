@@ -24,7 +24,19 @@ public static class StepRuntimeBinder
     }
 
     public static void Detach(ITestStepParent parent)
-        => Attach(parent, NoOpStepRuntime.Instance);
+    {
+        ArgumentNullException.ThrowIfNull(parent);
+        List<Exception>? failures = null;
+        var steps = (parent is IRuntimeAwareStep root ? new[] { root } : [])
+            .Concat(Flatten(parent).OfType<IRuntimeAwareStep>()).ToArray();
+        foreach (var step in steps)
+        {
+            try { step.AttachRuntime(NoOpStepRuntime.Instance); }
+            catch (Exception error) { (failures ??= []).Add(error); }
+        }
+
+        if (failures is not null) throw new AggregateException("Runtime detachment failed for one or more steps.", failures);
+    }
 
     public static IEnumerable<ITestStep> Flatten(ITestStepParent parent)
     {

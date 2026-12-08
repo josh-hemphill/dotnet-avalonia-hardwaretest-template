@@ -58,7 +58,7 @@ public sealed class AuthoringStandaloneClaimTests : IDisposable
         if (OperatingSystem.IsWindows() && (alias is "case" or "metadata-file-case" or "metadata-directory-case"))
             Assert.Skip("Distinct case-alias entries require a case-sensitive filesystem.");
         var (workspace, home, plan) = PrepareMockHome();
-        workspace.Manifest.Dependencies.Add(new() { Package = PublishedInstrumentComponents.PackageName, Version = PublishedInstrumentComponents.Version });
+        workspace.Manifest.Dependencies.Add(new() { Package = PublishedInstrumentComponents.PackageName, Version = PublishedInstrumentComponents.BundledVersion });
         _ = new OpenTapHomeBootstrapper().Bootstrap(workspace, new() { HomeDirectory = home.Root, Offline = true });
         Assert.True(StandaloneVisaReadiness.Assess(home).Available);
         _ = workspace.Manifest.Dependencies.RemoveAll(dependency => dependency.Package.Equals(PublishedInstrumentComponents.PackageName, StringComparison.OrdinalIgnoreCase));

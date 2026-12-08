@@ -34,6 +34,10 @@ public static class AuthoringRecipeCatalog
 {
     public static IReadOnlyList<AuthoringRecipe> Palette { get; } =
     [
+        new("workflow:ScalarSeries", "Sample scalar series", "Owned workflow", "Finite observations with host brackets; select an OwnedWorkflows device."),
+        new("workflow:DcPolling", "Poll configured DC voltage", "Owned workflow", "One READ per Poll and independent End; qualified configuration and explicit authority required."),
+        new("workflow:ScopeCapture", "Capture scope channels", "Owned workflow", "One Single/Wait and a channel group; independent axes and no simultaneity claim."),
+        new("workflow:ZeroSpan", "Capture zero-span sweep", "Owned workflow", "One retained ungated nominal-time sweep; explicit unit/calibration authority required."),
         new(AuthoringRecipeIds.Identity, "Identity Check", "Check", "Confirm DUT serial against the instrument."),
         new(AuthoringRecipeIds.Prompt, "Operator Prompt", "Operator action", "Pause for the operator to confirm a message."),
         new(AuthoringRecipeIds.Input, "Operator Input", "Operator action", "Typed fixture / operator fields."),
@@ -65,6 +69,18 @@ public static class AuthoringRecipeCatalog
                 $"{AuthoringCompileCodes.DialogStep}: '{recipeId}' is not an authoring recipe.");
         }
 
+        if (recipeId.StartsWith("workflow:", StringComparison.Ordinal))
+        {
+            var function = "Workflow." + recipeId[9..];
+            if (!AuthoringFunctionCatalog.TryGet(function, out _)) throw new AuthoringWorkspaceException("Unknown owned workflow.");
+            var slot = instrumentSlot ?? DefaultSlot(draft);
+            var selected = draft.Instruments.FirstOrDefault(item => item.SlotName == slot)
+                ?? throw new AuthoringWorkspaceException("Choose a registered device slot.");
+            AuthoringInstrumentCatalog.EnsureCompatible(selected, function);
+            var settings = function == AuthoringFunctionIds.WorkflowScalarSeries ? ScalarDefaults(selected) : [];
+            return WithMeasure(draft, new MetricDraft(recipeId[9..], "workflow." + recipeId[9..], PresentationDisplayRoles.Timeseries, "", null, null,
+                new MeasureSource(slot, function, settings)));
+        }
         if (recipeId.StartsWith("device:", StringComparison.Ordinal))
         {
             var operation = recipeId[7..];
@@ -75,7 +91,7 @@ public static class AuthoringRecipeCatalog
                 ? global::HardwareTest.OpenTap.Plugins.Instruments.DeviceDriverCatalog.ArgumentTemplate(AuthoringInstrumentCatalog.DeviceBindingFor(selected), operation)
                 : global::HardwareTest.OpenTap.Plugins.Instruments.DeviceOperationRequests.Template(operation);
             var role = Enum.Parse<CatalogOperation>(operation).Describe().Result
-                is ReplyKind.Trace or ReplyKind.Samples or ReplyKind.CalibratedWaveform or ReplyKind.SpectrumTrace or ReplyKind.SpectrumCapture
+                is ReplyKind.Trace or ReplyKind.Samples or ReplyKind.CalibratedWaveform or ReplyKind.SpectrumTrace or ReplyKind.SpectrumCapture or ReplyKind.SpectrumTimeTrace
                 ? PresentationDisplayRoles.Timeseries : PresentationDisplayRoles.Scalar;
             var metric = new MetricDraft(FriendlyOperation(operation), operation, role, "", null, null,
                 new MeasureSource(instrumentSlot ?? DefaultSlot(draft), "Device." + operation,
@@ -109,6 +125,31 @@ public static class AuthoringRecipeCatalog
             _ => throw new AuthoringWorkspaceException(
                 $"{AuthoringCompileCodes.UnknownFunction}: recipe '{recipeId}' is not in the authoring palette."),
         };
+    }
+
+    private static Dictionary<string, string> ScalarDefaults(InstrumentRef selected)
+    {
+        var binding = AuthoringInstrumentCatalog.DeviceBindingFor(selected);
+        var configured = HardwareTest.OpenTap.Plugins.Instruments.DeviceDriverCatalog.InspectConfiguredOperations(binding);
+        var candidates = configured ?? HardwareTest.OpenTap.Plugins.Instruments.DeviceDriverCatalog.Find(binding.DriverId).Operations;
+        foreach (var name in candidates)
+        {
+            var operation = Enum.Parse<CatalogOperation>(name); var description = operation.Describe();
+            if (description.Result != ReplyKind.Quantity || InstrumentComponents.Workflows.CatalogLifecycles.Role(operation) != InstrumentComponents.Workflows.CatalogLifecycleRole.Atomic) continue;
+            var units = Enum.GetValues<Unit>().Where(unit => ContractValidation.PhysicalUnitMatches(description.Unit, unit)).ToArray();
+            if (units.Length != 1) continue; // Never invent the actual unit of a state-dependent numeric result.
+            try
+            {
+                var arguments = HardwareTest.OpenTap.Plugins.Instruments.DeviceDriverCatalog.ArgumentTemplate(binding, name);
+                var request = HardwareTest.OpenTap.Plugins.Instruments.DeviceOperationRequests.Create(name, arguments);
+                if (configured is not null) HardwareTest.OpenTap.Plugins.Instruments.DeviceDriverCatalog.ValidateRequest(binding, request);
+                else request.Validate();
+                return new() { ["Operation"] = name, ["Arguments"] = arguments, ["Unit"] = units[0].ToString() };
+            }
+            catch (Exception failure) when (failure is ArgumentException or FormatException or OverflowException or InstrumentComponents.Drivers.DriverException)
+            { /* Another eligible operation may have a valid configured default. */ }
+        }
+        throw new AuthoringWorkspaceException("Select an advertised atomic quantity and its actual physical unit explicitly; this binding has no unambiguous scalar-series default.");
     }
 
     public static void EnsureScalarLimits(ProgramDraft draft)

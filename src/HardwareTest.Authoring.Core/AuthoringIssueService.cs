@@ -145,11 +145,18 @@ public static class AuthoringIssueService
             {
                 try
                 {
-                    var settings = instrument.Settings;
-                    _ = global::HardwareTest.OpenTap.Plugins.Instruments.DeviceDriverCatalog.AvailableOperations(new(
-                        settings.GetValueOrDefault("DriverId") ?? string.Empty, instrument.VisaAddress,
-                        settings.GetValueOrDefault("Channels") ?? string.Empty, settings.GetValueOrDefault("Outputs") ?? string.Empty,
-                        settings.GetValueOrDefault("Commissioning") ?? string.Empty));
+                    var binding = AuthoringInstrumentCatalog.DeviceBindingFor(instrument);
+                    global::HardwareTest.OpenTap.Plugins.Instruments.DeviceBindingSettings.Validate(binding);
+                    if (!string.IsNullOrWhiteSpace(binding.DriverId))
+                    {
+                        if (global::HardwareTest.OpenTap.Plugins.Instruments.DeviceDriverCatalog.InspectConfiguredOperations(binding) is null)
+                            issues.Add(new("INSTRUMENT_CONFIGURATION_UNRESOLVED", instrument.SlotName + ": commissioning is inherited from the deployment station; this draft does not establish opened support.", draft.PlanId, Guid.Empty) { Severity = HardwareTest.OpenTap.Host.PlanContractSeverity.Warning });
+                    }
+                    if (binding.DriverId == "keysight.hp3585b" && binding.UngatedZeroSpanNormalModeConfirmed is null)
+                    {
+                        issues.Add(new("INSTRUMENT_AUTHORITY_UNRESOLVED", instrument.SlotName + ": ungated zero-span authority is inherited from the selected station. This draft does not establish it; execution requires an effective true declaration and opened support.", draft.PlanId, Guid.Empty)
+                        { Severity = HardwareTest.OpenTap.Host.PlanContractSeverity.Warning });
+                    }
                 }
                 catch (Exception error) when (error is ArgumentException or FormatException or OverflowException or InstrumentComponents.Drivers.DriverException)
                 { issues.Add(new("INSTRUMENT_CONFIGURATION", instrument.SlotName + ": " + error.Message, draft.PlanId, Guid.Empty)); }

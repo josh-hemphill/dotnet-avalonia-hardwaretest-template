@@ -14,6 +14,7 @@ public static class WorkerProtocol
     public const string Init = "init";
     public const string ApplySettings = "applySettings";
     public const string Ping = "ping";
+    public const string GetSnapshot = "getSnapshot";
     public const string Shutdown = "shutdown";
     public const string LoadPlan = "loadPlan";
     public const string LoadSample = "loadSample";
@@ -30,6 +31,7 @@ public static class WorkerProtocol
     public const string Pause = "pause";
     public const string Resume = "resume";
     public const string Abort = "abort";
+    public const string GetRunAttemptState = "getRunAttemptState";
     public const string ApplyStationAndDut = "applyStationAndDut";
     public const string TrySetAcquireSettings = "trySetAcquireSettings";
     public const string TrySetMeanGteThreshold = "trySetMeanGteThreshold";
@@ -67,14 +69,23 @@ public static class WorkerProtocol
 public sealed class WorkerEnvelope
 {
     public long Id { get; set; }
+    public string? RunAttempt { get; set; }
     public string Method { get; set; } = string.Empty;
     public bool Ok { get; set; } = true;
     public string? Error { get; set; }
     public JsonElement? Payload { get; set; }
 }
 
+public sealed class WorkerSettingsApplyResult
+{
+    public bool Applied { get; set; }
+    public bool EffectiveUseMockVisa { get; set; }
+    public string? Reason { get; set; }
+    public WorkerSnapshot? Snapshot { get; set; }
+}
 public sealed class WorkerSnapshot
 {
+    public bool? EffectiveUseMockVisa { get; set; }
     public string? LoadedPlanPath { get; set; }
     public string? LoadedPlanName { get; set; }
     public List<OpenTapStepNode> StepTree { get; set; } = [];
@@ -122,6 +133,7 @@ public sealed class WorkerSnapshot
             RoleHint = slot.RoleHint,
             ResourceName = slot.ResourceName,
             ConfigurationIssue = slot.ConfigurationIssue,
+            ConfigurationWarning = slot.ConfigurationWarning,
             SupportsIdentityQuery = slot.SupportsIdentityQuery,
         };
 }

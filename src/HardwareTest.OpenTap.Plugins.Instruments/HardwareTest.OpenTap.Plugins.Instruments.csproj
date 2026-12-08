@@ -3,15 +3,27 @@
     <CreateOpenTapPackage>false</CreateOpenTapPackage>
     <Description>Explicitly composed Instrument Components device families and shared device resources.</Description>
   </PropertyGroup>
+  <ItemGroup><InternalsVisibleTo Include="HardwareTest.OpenTap.Host" /></ItemGroup>
   <ItemGroup>
     <PackageReference Include="OpenTAP" />
-    <PackageReference Include="InstrumentComponents.OpenTap" ExcludeAssets="runtime" PrivateAssets="all" />
-    <PackageReference Include="InstrumentComponents.Runtime" />
-    <PackageReference Include="InstrumentComponents.Scpi" />
-    <PackageReference Include="InstrumentComponents.Drivers.Keysight" />
-    <PackageReference Include="InstrumentComponents.Drivers.Keithley" />
-    <PackageReference Include="InstrumentComponents.Drivers.Rigol" />
-    <PackageReference Include="InstrumentComponents.Drivers.Siglent" />
-    <PackageReference Include="InstrumentComponents.Drivers.Tektronix" />
+    <PackageReference Include="InstrumentComponents.OpenTap" ExcludeAssets="runtime" PrivateAssets="all"  Condition="'$(InstrumentComponentsSourceRoot)' == ''" />
+    <ProjectReference Include="$(InstrumentComponentsSourceRoot)/dotnet/src/InstrumentComponents.OpenTap/InstrumentComponents.OpenTap.csproj" Condition="'$(InstrumentComponentsSourceRoot)' != ''" />
+    <PackageReference Include="InstrumentComponents.Runtime"  Condition="'$(InstrumentComponentsSourceRoot)' == ''" />
+    <ProjectReference Include="$(InstrumentComponentsSourceRoot)/dotnet/src/InstrumentComponents.Runtime/InstrumentComponents.Runtime.csproj" Condition="'$(InstrumentComponentsSourceRoot)' != ''" />
+    <PackageReference Include="InstrumentComponents.Workflows"  Condition="'$(InstrumentComponentsSourceRoot)' == ''" />
+    <ProjectReference Include="$(InstrumentComponentsSourceRoot)/dotnet/src/InstrumentComponents.Workflows/InstrumentComponents.Workflows.csproj" Condition="'$(InstrumentComponentsSourceRoot)' != ''" />
+    <ProjectReference Include="../HardwareTest.Core/HardwareTest.Core.csproj" />
+    <PackageReference Include="InstrumentComponents.Scpi"  Condition="'$(InstrumentComponentsSourceRoot)' == ''" />
+    <ProjectReference Include="$(InstrumentComponentsSourceRoot)/dotnet/src/InstrumentComponents.Scpi/InstrumentComponents.Scpi.csproj" Condition="'$(InstrumentComponentsSourceRoot)' != ''" />
+    <PackageReference Condition="'$(InstrumentComponentsSourceRoot)' == ''" Include="InstrumentComponents.Drivers.Keysight" />
+    <PackageReference Condition="'$(InstrumentComponentsSourceRoot)' == ''" Include="InstrumentComponents.Drivers.Keithley" />
+    <PackageReference Condition="'$(InstrumentComponentsSourceRoot)' == ''" Include="InstrumentComponents.Drivers.Rigol" />
+    <PackageReference Condition="'$(InstrumentComponentsSourceRoot)' == ''" Include="InstrumentComponents.Drivers.Siglent" />
+    <PackageReference Condition="'$(InstrumentComponentsSourceRoot)' == ''" Include="InstrumentComponents.Drivers.Tektronix" />
   </ItemGroup>
+  <ItemGroup><ProjectReference Include="$(InstrumentComponentsSourceRoot)-keysight/dotnet/InstrumentComponents.Drivers.Keysight/InstrumentComponents.Drivers.Keysight.csproj" Condition="'$(InstrumentComponentsSourceRoot)' != ''" /></ItemGroup>
+  <ItemGroup><ProjectReference Include="$(InstrumentComponentsSourceRoot)-tektronix/dotnet/InstrumentComponents.Drivers.Tektronix/InstrumentComponents.Drivers.Tektronix.csproj" Condition="'$(InstrumentComponentsSourceRoot)' != ''" /></ItemGroup>
+  <ItemGroup><ProjectReference Include="$(InstrumentComponentsSourceRoot)-keithley/dotnet/InstrumentComponents.Drivers.Keithley/InstrumentComponents.Drivers.Keithley.csproj" Condition="'$(InstrumentComponentsSourceRoot)' != ''" /></ItemGroup>
+  <ItemGroup><ProjectReference Include="$(InstrumentComponentsSourceRoot)-rigol/dotnet/InstrumentComponents.Drivers.Rigol/InstrumentComponents.Drivers.Rigol.csproj" Condition="'$(InstrumentComponentsSourceRoot)' != ''" /></ItemGroup>
+  <ItemGroup><ProjectReference Include="$(InstrumentComponentsSourceRoot)-siglent/dotnet/InstrumentComponents.Drivers.Siglent/InstrumentComponents.Drivers.Siglent.csproj" Condition="'$(InstrumentComponentsSourceRoot)' != ''" /></ItemGroup>
 </Project>

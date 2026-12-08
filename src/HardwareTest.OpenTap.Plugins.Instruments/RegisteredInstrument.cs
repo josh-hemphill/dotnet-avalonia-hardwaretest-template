@@ -1,21 +1,85 @@
 using System.ComponentModel;
 using System.Xml.Serialization;
+using HardwareTest.Core.Hardware;
 using InstrumentComponents.Drivers;
 using InstrumentComponents.Drivers.Catalog;
+using InstrumentComponents.OpenTap;
 using InstrumentComponents.Runtime;
 using InstrumentComponents.Scpi;
+using InstrumentComponents.Workflows;
 using OpenTap;
 
 namespace HardwareTest.OpenTap.Plugins.Instruments;
 
 /// Session-local host connector. Metadata and constructors do not initialize transport.
+public interface IRegisteredDeviceStep { RegisteredInstrument Instrument { get; set; } }
+/// <summary>Passive configured-step validation. It does not open or dispatch a device.</summary>
+public interface IRegisteredDeviceValidationStep : IRegisteredDeviceStep
+{
+    string? ValidationIssue(DeviceBinding? configuredBinding = null, bool allowUnresolvedConfiguration = false);
+}
+/// <summary>Authoring metadata for an ordinary registered operation without loading publication types.</summary>
+public interface IRegisteredDeviceTransportStep : IRegisteredDeviceValidationStep
+{
+    IReadOnlyList<string> RequiredOperations { get; }
+    string? ConfiguredTransportIssue(MessageCapabilities? capabilities, bool managedTextKnown = false, DeviceBinding? configuredBinding = null);
+}
+public interface IRegisteredDeviceOperationStep : IRegisteredDeviceTransportStep
+{
+    string Operation { get; }
+}
+
+public enum DeviceExecutionPolicy { LegacySeparateCalls, OwnedWorkflows }
+
+/// <summary>Report and host presentation captured from one private opened generation.</summary>
+public sealed class RegisteredCapture<T>
+{
+    public WorkflowReport<T> Report { get; }
+    public OpenTapDevicePresentation Presentation { get; }
+    internal RegisteredCapture(WorkflowReport<T> report, OpenTapDevicePresentation presentation) { Report = report; Presentation = presentation; }
+}
+
 public static class RegisteredDevices
 {
     private static readonly SessionLocal<Func<TimeSpan, IScpiConnector>?> Binding = new(null, autoDispose: false);
     public static Func<TimeSpan, IScpiConnector>? Connector { get => Binding.Value; set => Binding.Value = value; }
+    private static readonly SessionLocal<Guid?> Composition = new(null, autoDispose: false);
+    private static readonly AsyncLocal<Guid?> ClrComposition = new();
+    internal static Guid? CompositionOwner
+    {
+        get => Composition.Value ?? ClrComposition.Value;
+        set { Composition.Value = value; ClrComposition.Value = value; }
+    }
+    internal static void ClearClrComposition() => ClrComposition.Value = null;
+
+    // External observers run in a separate OpenTAP context and cannot inherit
+    // the engine's private CLR or TAP composition value, including child tasks.
+    internal static void InvokeObserver(Action observer)
+    {
+        var previousClr = ClrComposition.Value;
+        try
+        {
+            TapThread.WithNewContext(() =>
+            {
+                using var scope = Session.Create(SessionOptions.None);
+                Composition.Value = null; ClrComposition.Value = null;
+                observer();
+            }, null!);
+        }
+        finally { ClrComposition.Value = previousClr; }
+    }
+    private static readonly SessionLocal<Func<DeviceBinding, DeviceBinding>?> Resolver = new(null, autoDispose: false);
+    public static Func<DeviceBinding, DeviceBinding>? BindingResolver { get => Resolver.Value; set => Resolver.Value = value; }
+    private static readonly SessionLocal<IReadOnlyDictionary<Guid, string>?> Slots = new(null, autoDispose: false);
+    public static IReadOnlyDictionary<Guid, string>? AuthoredSlots { get => Slots.Value; internal set => Slots.Value = value; }
+    public static string AuthoredSlot(Guid stepId, RegisteredInstrument instrument) => AuthoredSlots?.GetValueOrDefault(stepId) ?? instrument.Name;
+    public static DeviceBinding ResolveBinding(DeviceBinding raw) => BindingResolver?.Invoke(raw) ?? DeviceBindingSettings.Merge(raw, new("", raw.Address));
     private static readonly SessionLocal<Action<string, Exception>?> Failure = new(null, autoDispose: false);
     public static Action<string, Exception>? OperationFailure { get => Failure.Value; set => Failure.Value = value; }
     private static readonly SessionLocal<Action?> Gate = new(null, autoDispose: false);
+    private static readonly SessionLocal<CancellationToken> RunStop = new(CancellationToken.None, autoDispose: false);
+    public static CancellationToken RunCancellation { get => RunStop.Value; set => RunStop.Value = value; }
+    public static CancellationTokenSource LinkStepCancellation() => CancellationTokenSource.CreateLinkedTokenSource(RunCancellation, TapThread.Current.AbortToken);
     /// The owning run gates new operations; closing a resource must never wait for Resume.
     public static Action? WaitForExecution { get => Gate.Value; set => Gate.Value = value; }
 
@@ -23,19 +87,24 @@ public static class RegisteredDevices
     /// physical device, so bind its capability steps to one instance before execution.
     public static void SharePlanResources(ITestStepParent plan)
     {
+        ArgumentNullException.ThrowIfNull(plan);
         var slots = new Dictionary<string, RegisteredInstrument>(StringComparer.OrdinalIgnoreCase);
+        var assignments = new List<(IRegisteredDeviceStep Step, RegisteredInstrument Resource)>();
         Visit(plan);
+        // Validate the entire plan before mutating any step association. Distinct slot
+        // names must survive load, even when portable placeholder addresses match.
+        foreach (var assignment in assignments) assignment.Step.Instrument = assignment.Resource;
         void Visit(ITestStepParent parent)
         {
             foreach (var step in parent.ChildTestSteps)
             {
-                if (step is DeviceOperationStep { Instrument: { } resource } operation)
+                if (step is IRegisteredDeviceStep { Instrument: { } resource } operation)
                 {
                     if (slots.TryGetValue(resource.Name, out var existing))
                     {
-                        if (existing.Binding != resource.Binding)
-                            throw new InvalidOperationException($"Instrument slot '{resource.Name}' has conflicting device bindings. Repair its configuration in Authoring before running.");
-                        operation.Instrument = existing;
+                        if (existing.ExecutionPolicy != resource.ExecutionPolicy || existing.Binding != resource.Binding)
+                            throw new InvalidOperationException($"Instrument slot '{resource.Name}' has conflicting saved bindings. Repair it before running.");
+                        assignments.Add((operation, existing));
                     }
                     else
                     {
@@ -51,13 +120,37 @@ public static class RegisteredDevices
 [Display("Registered device", Groups: ["HardwareTest", "Instrument Components"], Description: "One physical device with explicitly selected vendor driver and shared capability views.")]
 public sealed class RegisteredInstrument : Instrument
 {
+    private readonly object _sync = new();
     private DeviceHandle? _handle;
+    private SyncDeviceClient? _client;
+    private DeviceBinding? _openedBinding;
+    private DeviceBinding? _composedBinding;
+    private Guid? _compositionOwner;
+    private DeviceBinding? _compositionRawBinding;
+    private bool _compositionReleased;
+    private DeviceBinding? _rawOpenedBinding;
+    private DeviceExecutionPolicy _openedPolicy;
+    private bool _opening;
+    [Display("Execution policy", Group: "Connection", Order: 4, Description: "Legacy preserves separate calls in saved plans. Owned workflows enforce acquired-state lifecycles and enable composite steps.")]
+    public DeviceExecutionPolicy ExecutionPolicy
+    {
+        get { lock (_sync) return field; }
+        set { lock (_sync) { if (_compositionOwner is not null || _opening || _closing || _handle is not null || _client is not null) throw new InvalidOperationException("Execution policy is fixed until actual run/resource release."); field = value; } }
+    }
+    [Browsable(false), XmlIgnore]
+    public DeviceBinding EffectiveBinding => _openedBinding ?? _composedBinding ?? RegisteredDevices.ResolveBinding(Binding);
+    [Browsable(false), XmlIgnore]
+    public DeviceExecutionPolicy EffectiveExecutionPolicy => _openedBinding is null ? ExecutionPolicy : _openedPolicy;
     [VisaAddress, Display("Resource address", Group: "Connection", Order: 1)]
     public string VisaAddress { get; set; } = string.Empty;
     [Display("Device model / driver", Group: "Connection", Order: 2)]
     public string DriverId { get; set; } = string.Empty;
     [Display("I/O timeout (ms)", Group: "Connection", Order: 3)]
     public int IoTimeoutMilliseconds { get; set; } = 5000;
+    [Display("Sweep timeout (ms)", Group: "Sweep qualification", Description: "Optional driver sweep/completion budget, separate from the per-transfer I/O bound. Null inherits the station declaration; conflicting explicit values refuse.")]
+    public int? SweepTimeoutMilliseconds { get; set; }
+    [Display("Ungated zero-span normal mode confirmed", Group: "Sweep qualification", Description: "Null inherits a station declaration; false is an explicit denial. This is host commissioning, not live physical proof.")]
+    public bool? UngatedZeroSpanNormalModeConfirmed { get; set; }
     [Display("Confirmed channels", Group: "Inventory", Description: "Optional comma-separated positive channels. Empty uses the published profile inventory.")]
     public string Channels { get; set; } = string.Empty;
     [Display("Confirmed output inventory", Group: "Inventory", Description: "Empty retains unknown inventory. Use none, fgen or psu:1,psu:2 only after confirming all outputs.")]
@@ -65,39 +158,244 @@ public sealed class RegisteredInstrument : Instrument
     [Display("Commissioning assertion", Group: "Inventory", Description: "Required only by specialized factories. A saved assertion is not physical qualification.")]
     public string Commissioning { get; set; } = string.Empty;
     [Browsable(false), XmlIgnore]
-    public DeviceBinding Binding => new(DriverId, VisaAddress, Channels, Outputs, Commissioning, IoTimeoutMilliseconds);
+    public DeviceBinding Binding => new(DriverId, VisaAddress, Channels, Outputs, Commissioning, IoTimeoutMilliseconds, SweepTimeoutMilliseconds, UngatedZeroSpanNormalModeConfirmed);
     [Browsable(false), XmlIgnore]
-    public IReadOnlyList<string> AvailableOperations => _handle is { } handle
-        ? DeviceDriverCatalog.Operations(handle.Operations) : DeviceDriverCatalog.AvailableOperations(Binding);
+    public IReadOnlyList<string> AvailableOperations => _client is { } client ? DeviceDriverCatalog.Operations(client.Operations)
+        : _handle is { } handle ? DeviceDriverCatalog.Operations(handle.Operations) : DeviceDriverCatalog.AvailableOperations(EffectiveBinding);
 
     public override void Open()
     {
-        if (IsConnected) return;
-        var connector = RegisteredDevices.Connector ?? throw new InvalidOperationException("No HardwareTest device connector is registered. Prepare the application environment before running.");
-        var binding = Binding;
-        _ = DeviceDriverCatalog.AvailableOperations(binding); // Validate before transport allocation.
-        var handle = DeviceDriverCatalog.Open(binding, connector(TimeSpan.FromMilliseconds(IoTimeoutMilliseconds)));
-        try { _handle = handle; base.Open(); }
-        catch { _handle = null; handle.Close(); throw; }
+        DeviceBinding raw; DeviceBinding? composed; DeviceExecutionPolicy policy;
+        lock (_sync)
+        {
+            RequireCompositionOwner();
+            if (_compositionReleased) throw new InvalidOperationException("This run resource has already reached actual release.");
+            if (_opening || _closing) throw new InvalidOperationException("This resource is opening or closing.");
+            if (_handle is not null || _client is not null)
+            { EnsureUnchanged(); if (!IsConnected) throw new InvalidOperationException("The previous resource release is unresolved."); return; }
+            if (_compositionRawBinding is not null && _compositionRawBinding != Binding)
+                throw new InvalidOperationException("Raw resource configuration changed after run admission.");
+            raw = Binding; composed = _composedBinding; policy = ExecutionPolicy;
+            if (!Enum.IsDefined(policy)) throw new ArgumentException("Unknown execution policy.");
+            _opening = true;
+        }
+        DeviceHandle? handle = null; SyncDeviceClient? client = null;
+        try
+        {
+            var binding = composed ?? RegisteredDevices.ResolveBinding(raw);
+            var connector = RegisteredDevices.Connector ?? throw new InvalidOperationException("No HardwareTest device connector is registered.");
+            _ = DeviceDriverCatalog.AvailableOperations(binding);
+            var transport = connector(TimeSpan.FromMilliseconds(binding.TimeoutMilliseconds));
+            if (policy == DeviceExecutionPolicy.OwnedWorkflows) client = DeviceDriverCatalog.OpenClient(binding, transport);
+            else handle = DeviceDriverCatalog.Open(binding, transport);
+            lock (_sync) { _handle = handle; _client = client; _openedBinding = binding; _rawOpenedBinding = raw; _openedPolicy = policy; }
+            base.Open();
+        }
+        catch (Exception primary)
+        {
+            var failures = new List<Exception> { primary };
+            try { client?.JoinClose(); handle?.Close(); } catch (Exception cleanup) { failures.Add(cleanup); }
+            try { ClearReleased(); } catch (Exception cleanup) { failures.Add(cleanup); }
+            if (failures.Count > 1) throw new AggregateException("Device open failed; actual release also reported a failure.", failures);
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(primary).Throw(); throw;
+        }
+        finally { lock (_sync) _opening = false; }
     }
-
-    public CatalogReply Invoke(CatalogRequest request)
+    internal Action ComposeExistingRunOwner(DeviceBinding effective, Guid owner)
+    {
+        lock (_sync)
+        {
+            if (_compositionOwner is not null || _opening || _closing || _client is not null || _handle is not null || IsConnected)
+                throw new InvalidOperationException("Another execution owns this resource configuration, or resource release remains unresolved.");
+            if (owner == Guid.Empty) throw new ArgumentException("Run composition requires an owner.", nameof(owner));
+            _compositionOwner = owner; _compositionRawBinding = Binding; _compositionReleased = false;
+            var previous = _composedBinding; _composedBinding = effective;
+            return () =>
+            {
+                lock (_sync)
+                {
+                    if (_compositionOwner != owner) throw new InvalidOperationException("Run composition ownership does not match.");
+                    if (_opening || _closing || _client is not null || _handle is not null || IsConnected)
+                        throw new InvalidOperationException("Cannot restore a run binding before actual resource release.");
+                    _composedBinding = previous; _compositionOwner = null; _compositionRawBinding = null; _compositionReleased = false;
+                }
+            };
+        }
+    }
+    // A run owner retains the already composed declaration and provenance. Public
+    // saved properties remain raw authoring data on the original resource.
+    internal RegisteredInstrument CreateRunOwner(DeviceBinding effective)
+    {
+        DeviceBindingSettings.Validate(effective);
+        return new RegisteredInstrument
+        {
+            Name = Name,
+            VisaAddress = effective.Address,
+            DriverId = effective.DriverId,
+            IoTimeoutMilliseconds = effective.TimeoutMilliseconds,
+            Channels = effective.Channels,
+            Outputs = effective.Outputs,
+            Commissioning = effective.Commissioning,
+            SweepTimeoutMilliseconds = effective.SweepTimeoutMilliseconds,
+            UngatedZeroSpanNormalModeConfirmed = effective.UngatedZeroSpanNormalModeConfirmed,
+            ExecutionPolicy = ExecutionPolicy,
+        };
+    }
+    private void RequireCompositionOwner()
+    {
+        var caller = RegisteredDevices.CompositionOwner;
+        if ((_compositionOwner is not null || caller is not null) && caller != _compositionOwner)
+            throw new InvalidOperationException("This resource does not belong to the current run composition.");
+    }
+    private void EnsureUnchanged()
+    {
+        RequireCompositionOwner();
+        if (_openedBinding is not null && (_rawOpenedBinding != Binding || _openedPolicy != ExecutionPolicy))
+            throw new InvalidOperationException("Connection configuration changed while open. Close the resource before applying it.");
+    }
+    private SyncDeviceClient Owned()
+    {
+        lock (_sync)
+        { EnsureUnchanged(); return _client ?? throw new InvalidOperationException("Choose OwnedWorkflows and open this resource before using composite or manual workflow APIs."); }
+    }
+    [Browsable(false), XmlIgnore]
+    public OpenTapDevicePresentation ResultPresentation
+    {
+        get
+        {
+            DeviceBinding binding; DeviceExecutionPolicy policy;
+            lock (_sync) { EnsureUnchanged(); binding = _openedBinding ?? throw new InvalidOperationException("Device is not open."); policy = _openedPolicy; }
+            return Presentation(binding, policy);
+        }
+    }
+    private OpenTapDevicePresentation Presentation(DeviceBinding binding, DeviceExecutionPolicy policy, string? authoredLogicalSlot = null)
+        => new(hostClaims: new Dictionary<string, string>
+        {
+            ["AuthoredLogicalSlot"] = authoredLogicalSlot ?? Name,
+            ["ActualOwnerSlot"] = Name,
+            ["Endpoint"] = binding.Address,
+            ["Commissioning"] = binding.Commissioning,
+            ["ExecutionPolicy"] = policy.ToString(),
+            ["SweepTimeoutMilliseconds"] = binding.SweepTimeoutMilliseconds?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "DriverDefault",
+            ["SweepTimeoutSource"] = binding.SweepTimeoutSource.ToString(),
+            ["UngatedZeroSpanNormalModeConfirmed"] = (binding.UngatedZeroSpanNormalModeConfirmed ?? false).ToString(),
+            ["UngatedZeroSpanSource"] = binding.UngatedZeroSpanSource.ToString(),
+        });
+    public OpenTapExecutionResult Execute(CatalogRequest request, CancellationToken cancellationToken = default, string? authoredLogicalSlot = null)
     {
         try
         {
-            var handle = _handle ?? throw new InvalidOperationException("Device is not open.");
-            if (!handle.Operations.Contains(request.Operation.Runtime()))
-                throw new DriverException(DriverErrorKind.UnsupportedOperation, $"{request.Operation} is unavailable on the selected device and transport.");
-            return handle.Invoke(request);
+            DeviceHandle? handle; SyncDeviceClient? client; DeviceBinding binding; DeviceExecutionPolicy policy;
+            lock (_sync) { EnsureUnchanged(); handle = _handle; client = _client; binding = _openedBinding ?? throw new InvalidOperationException("Device is not open."); policy = _openedPolicy; }
+            var presentation = Presentation(binding, policy, authoredLogicalSlot);
+            return client is not null ? CatalogResultPublisher.Execute(client, request, presentation, cancellationToken)
+                : CatalogResultPublisher.Execute(handle!, request, presentation, cancellationToken);
         }
-        catch (Exception error) { RegisteredDevices.OperationFailure?.Invoke($"{Name} [{VisaAddress}] / {request.Operation}", error); throw; }
+        catch (Exception error)
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                if (error is OperationCanceledException) throw;
+                if (error is DriverException { Kind: DriverErrorKind.Cancelled or DriverErrorKind.CancelledBeforeDispatch })
+                    throw new OperationCanceledException("Requested device operation stop.", error, cancellationToken);
+            }
+            try { RegisteredDevices.OperationFailure?.Invoke($"{authoredLogicalSlot ?? Name} (owner {Name}) [{EffectiveBinding.Address}] / {request.Operation}", error); }
+            catch { /* Preserve the original device/validation failure if a host diagnostic sink fails. */ }
+            throw;
+        }
     }
+    public CatalogReply Invoke(CatalogRequest request) => Execute(request).Reply;
+    public WorkflowReport<ObservationSeries> Sample(ScalarSeriesPlan plan, CancellationToken stop = default) => Owned().Sample(plan, stop);
+    public WorkflowReport<ObservationSeries> PollVoltageDc(DcPollingPlan plan, CancellationToken stop = default) => Owned().PollVoltageDc(plan, stop);
+    public WorkflowReport<ScopeCaptureGroup> CaptureChannels(ScopeCapturePlan plan, CancellationToken stop = default)
+        => CaptureChannelsWithPresentation(plan, stop).Report;
+    public RegisteredCapture<ScopeCaptureGroup> CaptureChannelsWithPresentation(ScopeCapturePlan plan, CancellationToken stop = default, string? authoredLogicalSlot = null)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        var context = CaptureContext();
+        DeviceDriverCatalog.ValidateScopeChannels(context.Binding, plan);
+        return new(context.Client.CaptureChannels(plan, stop), Presentation(context.Binding, context.Policy, authoredLogicalSlot));
+    }
+    public WorkflowReport<ZeroSpanCapture> CaptureZeroSpan(ZeroSpanPlan plan, CancellationToken stop = default)
+        => CaptureZeroSpanWithPresentation(plan, stop).Report;
+    public RegisteredCapture<ZeroSpanCapture> CaptureZeroSpanWithPresentation(ZeroSpanPlan plan, CancellationToken stop = default, string? authoredLogicalSlot = null)
+    {
+        ArgumentNullException.ThrowIfNull(plan); var context = CaptureContext();
+        if (context.Binding.UngatedZeroSpanNormalModeConfirmed != true)
+            throw new InvalidOperationException("Zero-span acquisition requires confirmed ungated normal-mode authority in the opened binding before any setup or arm operation.");
+        return new(context.Client.CaptureZeroSpan(plan, stop), Presentation(context.Binding, context.Policy, authoredLogicalSlot));
+    }
+    private (SyncDeviceClient Client, DeviceBinding Binding, DeviceExecutionPolicy Policy) CaptureContext()
+    {
+        lock (_sync)
+        {
+            EnsureUnchanged();
+            if (_opening || _closing || _client is null || _openedBinding is null)
+                throw new InvalidOperationException("Open an OwnedWorkflows resource before capturing.");
+            return (_client, _openedBinding, _openedPolicy);
+        }
+    }
+    /// <summary>Passive envelope and explicit host-declaration evidence. Unknown endpoint facts remain unknown.</summary>
+    public PreflightReport Inspect(WorkflowRequirements requirements, EndpointFacts? facts = null)
+        => DeviceDriverCatalog.Inspect(EffectiveBinding, requirements, facts);
+    /// <summary>Evaluate actual opened private-client capabilities, preserving unknown physical authority.</summary>
+    public PreflightReport EvaluateOpened(WorkflowRequirements requirements, EndpointFacts? facts = null)
+    { ArgumentNullException.ThrowIfNull(requirements); return requirements.EvaluateOpened(Owned(), facts); }
+    public DeviceReservation ReserveManual(IEnumerable<CatalogOperation> required, WorkflowOptions options, CancellationToken stop = default)
+        => Owned().Reserve(required, options, stop);
 
+    private int _procedurePins;
+    private bool _closing;
+    internal sealed class ProcedurePin(RegisteredInstrument resource, SyncDeviceClient client, DeviceBinding binding) : IDisposable
+    {
+        private int _disposed;
+        internal SyncDeviceClient Client { get; } = client;
+        internal DeviceBinding Binding { get; } = binding;
+        public void Dispose() { if (Interlocked.Exchange(ref _disposed, 1) == 0) lock (resource._sync) resource._procedurePins--; }
+    }
+    internal ProcedurePin PinForProcedure()
+    {
+        lock (_sync)
+        {
+            EnsureUnchanged();
+            if (_opening || _closing || _procedurePins != 0 || _client is null || _client.Snapshot.Health != ClientHealth.Idle)
+                throw new InvalidOperationException("Procedure participants must be opened, idle OwnedWorkflows resources.");
+            _procedurePins++; return new(this, _client, _openedBinding ?? throw new InvalidOperationException("Missing opened binding."));
+        }
+    }
     public override void Close()
     {
-        var handle = _handle;
-        _handle = null;
-        try { handle?.Close(); }
-        finally { if (IsConnected) base.Close(); }
+        DeviceHandle? handle; SyncDeviceClient? client;
+        lock (_sync)
+        {
+            RequireCompositionOwner();
+            if (_opening || _closing) throw new InvalidOperationException("A resource open or close is still active.");
+            if (_procedurePins != 0) throw new InvalidOperationException("A procedure still owns this host resource; stop and drain it before closing.");
+            _closing = true; if (_compositionOwner is not null) _compositionReleased = true; handle = _handle; client = _client;
+        }
+        Exception? primary = null;
+        try
+        {
+            try { client?.JoinClose(); handle?.Close(); } catch (Exception error) { primary = error; }
+            try { ClearReleased(); }
+            catch (Exception cleanup)
+            {
+                if (primary is not null) throw new AggregateException("Device close and host release bookkeeping failed.", primary, cleanup);
+                throw;
+            }
+            if (primary is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(primary).Throw();
+        }
+        finally { lock (_sync) _closing = false; }
+    }
+    private void ClearReleased()
+    {
+        bool released;
+        lock (_sync)
+        {
+            released = (_client is null || _client.CloseReceipt.Resource.ResourceReleased)
+                && (_handle is null || _handle.ResourceReleaseSnapshot.ResourceReleased);
+            if (released) { _handle = null; _client = null; _openedBinding = null; _rawOpenedBinding = null; }
+        }
+        if (released && IsConnected) base.Close();
     }
 }

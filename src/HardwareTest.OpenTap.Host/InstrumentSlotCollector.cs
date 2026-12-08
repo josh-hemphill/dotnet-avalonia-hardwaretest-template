@@ -5,39 +5,75 @@ namespace HardwareTest.OpenTap.Host;
 /// Builds instrument slot metadata from a plan without binding the live OpenTAP session.
 public static class InstrumentSlotCollector
 {
-    public static IReadOnlyList<OpenTapInstrumentSlot> FromPlan(TestPlan plan)
+    public static IReadOnlyList<OpenTapInstrumentSlot> FromPlan(TestPlan plan, StationDeviceContext? stationContext = null, string? planId = null)
     {
         ArgumentNullException.ThrowIfNull(plan);
-        global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.SharePlanResources(plan);
-        return InstrumentResourceAccess.CollectFromPlan(plan)
-            .Select(i => new OpenTapInstrumentSlot
+        if (stationContext is not null) ArgumentException.ThrowIfNullOrWhiteSpace(planId);
+        var resources = new List<Instrument>(); var named = new Dictionary<string, Plugins.Instruments.RegisteredInstrument>(StringComparer.OrdinalIgnoreCase);
+        foreach (var resource in InstrumentResourceAccess.CollectFromPlan(plan))
+        {
+            if (resource is Plugins.Instruments.RegisteredInstrument registered)
             {
-                Name = string.IsNullOrWhiteSpace(i.Name) ? i.GetType().Name : i.Name,
-                TypeName = i is Plugins.Instruments.RegisteredInstrument registered
-                    ? (global::HardwareTest.OpenTap.Plugins.Instruments.DeviceDriverCatalog.All.FirstOrDefault(info => info.Id == registered.DriverId)?.Summary ?? registered.DriverId) + " · " + PublishedInstrumentComponents.Version
-                    : i.GetType().Name,
-                RoleHint = i is Plugins.Instruments.RegisteredInstrument device
-                    ? global::HardwareTest.OpenTap.Plugins.Instruments.DeviceDriverCatalog.All.FirstOrDefault(info => info.Id == device.DriverId)?.Families ?? "device" : GuessRole(i.Name),
-                ResourceName = InstrumentResourceAccess.GetResource(i),
-                ConfigurationIssue = ConfigurationIssue(i),
-                SupportsIdentityQuery = IdentitySupport(i),
-            })
-            .ToList();
+                if (named.TryGetValue(resource.Name, out var previous))
+                {
+                    if (previous.Binding != registered.Binding || previous.ExecutionPolicy != registered.ExecutionPolicy)
+                        throw new InvalidOperationException($"Instrument slot '{resource.Name}' has conflicting saved declarations.");
+                    continue;
+                }
+                named.Add(resource.Name, registered);
+            }
+            resources.Add(resource);
+        }
+        return resources.Select(resource => Describe(resource, stationContext, planId)).ToArray();
     }
-
-    private static bool? IdentitySupport(Instrument instrument)
+    private static OpenTapInstrumentSlot Describe(Instrument resource, StationDeviceContext? context, string? planId)
     {
-        if (instrument is not Plugins.Instruments.RegisteredInstrument registered) return null;
-        try { return Plugins.Instruments.DeviceDriverCatalog.ManagedTextOperations(registered.Binding).Contains("QueryIdentity", StringComparer.Ordinal); }
-        catch (Exception error) when (error is ArgumentException or FormatException or OverflowException or InstrumentComponents.Drivers.DriverException) { return false; }
-    }
-
-    private static string ConfigurationIssue(Instrument instrument)
-    {
-        if (instrument is not Plugins.Instruments.RegisteredInstrument registered) return string.Empty;
-        try { _ = registered.AvailableOperations; return string.Empty; }
-        catch (Exception error) when (error is ArgumentException or FormatException or OverflowException or InstrumentComponents.Drivers.DriverException)
-        { return error.Message; }
+        var name = string.IsNullOrWhiteSpace(resource.Name) ? resource.GetType().Name : resource.Name;
+        var issue = string.Empty; var warning = string.Empty; bool? identity = null;
+        var address = InstrumentResourceAccess.GetResource(resource); var driver = (resource as Plugins.Instruments.RegisteredInstrument)?.DriverId;
+        if (resource is Plugins.Instruments.RegisteredInstrument registered)
+        {
+            try
+            {
+                var binding = context?.ResolvePortable(planId!, name, registered.Binding) ?? registered.Binding;
+                driver = binding.DriverId; address = binding.Address;
+                var configured = Plugins.Instruments.DeviceDriverCatalog.InspectConfiguredOperations(binding);
+                if (configured is null)
+                {
+                    warning = "Station inventory or commissioning remains unresolved.";
+                }
+                else
+                {
+                    identity = (context?.Capabilities(binding.Address) is { } capabilities
+                    ? Plugins.Instruments.DeviceDriverCatalog.TransportOperations(binding, capabilities)
+                    : Plugins.Instruments.DeviceDriverCatalog.ManagedTextOperations(binding))?.Contains("QueryIdentity", StringComparer.Ordinal);
+                }
+            }
+            catch (Exception error) when (error is ArgumentException or FormatException or OverflowException or InstrumentComponents.Drivers.DriverException)
+            { issue = error.Message; }
+        }
+        if (resource is not Plugins.Instruments.RegisteredInstrument && context is not null)
+        {
+            try
+            {
+                address = InstrumentResourceAccess.UsesVisaAddress(resource)
+                    ? context.Resolve(planId!, name, new("", address)).Address : context.ResolveIndependentAddress(name, address);
+                if (address != InstrumentResourceAccess.GetResource(resource) && !InstrumentResourceAccess.HasWritableResourceProperty(resource))
+                    issue = "The selected address is read-only and cannot be rebound safely.";
+            }
+            catch (ArgumentException error) { issue = error.Message; }
+        }
+        var model = driver is null ? null : Plugins.Instruments.DeviceDriverCatalog.All.FirstOrDefault(info => info.Id == driver);
+        return new()
+        {
+            Name = name,
+            TypeName = driver is null ? resource.GetType().Name : (model?.Summary ?? driver) + " · " + PublishedInstrumentComponents.BundledVersion,
+            RoleHint = model?.Families ?? GuessRole(name),
+            ResourceName = address,
+            ConfigurationIssue = issue,
+            ConfigurationWarning = warning,
+            SupportsIdentityQuery = identity
+        };
     }
 
     /// Materializes a catalog entry as an in-memory plan (no session mutation).

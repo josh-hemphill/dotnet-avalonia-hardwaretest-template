@@ -153,8 +153,26 @@
       "files/instrument-components/LICENSE-MIT"
     ]
   },
+  "instrumentcomponents.abstractions/0.4.0-alpha.3": {
+    "source": "https://github.com/josh-hemphill/instrument-components/tree/aa9c12c7d93c951284dbeccb8d7c76e30f739d39",
+    "files": [
+      "files/instrument-components/LICENSE-MIT"
+    ]
+  },
+  "instrumentcomponents.analysis/0.1.0-alpha.1": {
+    "source": "https://github.com/josh-hemphill/instrument-components/tree/aa9c12c7d93c951284dbeccb8d7c76e30f739d39",
+    "files": [
+      "files/instrument-components/LICENSE-MIT"
+    ]
+  },
   "instrumentcomponents.drivers.keithley/0.4.0-alpha.2": {
     "source": "https://github.com/josh-hemphill/instrument-components-keithley/tree/8998711f9b2556af5cff3dc112234c457d534257",
+    "files": [
+      "files/instrument-components/LICENSE-MIT"
+    ]
+  },
+  "instrumentcomponents.drivers.keithley/0.4.0-alpha.3": {
+    "source": "https://github.com/josh-hemphill/instrument-components-keithley/tree/000105a7bf673b79b36aea3d409e5af44d2ce80c",
     "files": [
       "files/instrument-components/LICENSE-MIT"
     ]
@@ -165,8 +183,20 @@
       "files/instrument-components/LICENSE-MIT"
     ]
   },
+  "instrumentcomponents.drivers.keysight/0.4.0-alpha.3": {
+    "source": "https://github.com/josh-hemphill/instrument-components-keysight/tree/521f160b4fde5090042295f1f98ea8795e90928e",
+    "files": [
+      "files/instrument-components/LICENSE-MIT"
+    ]
+  },
   "instrumentcomponents.drivers.rigol/0.4.0-alpha.2": {
     "source": "https://github.com/josh-hemphill/instrument-components-rigol/tree/438f9ce7e1bb4b4783e86d53c937f3c237fd3a25",
+    "files": [
+      "files/instrument-components/LICENSE-MIT"
+    ]
+  },
+  "instrumentcomponents.drivers.rigol/0.4.0-alpha.3": {
+    "source": "https://github.com/josh-hemphill/instrument-components-rigol/tree/1a21d6ab3ff02c815d0f36a98d18fe9b7ec60829",
     "files": [
       "files/instrument-components/LICENSE-MIT"
     ]
@@ -177,8 +207,38 @@
       "files/instrument-components/LICENSE-MIT"
     ]
   },
+  "instrumentcomponents.drivers.siglent/0.4.0-alpha.3": {
+    "source": "https://github.com/josh-hemphill/instrument-components-siglent/tree/9c865eec9dda00a44aa50e8da540e84b54670b6b",
+    "files": [
+      "files/instrument-components/LICENSE-MIT"
+    ]
+  },
   "instrumentcomponents.drivers.tektronix/0.4.0-alpha.2": {
     "source": "https://github.com/josh-hemphill/instrument-components-tektronix/tree/b01dbb865e0585fcf60e27c7fbb3c829046b6238",
+    "files": [
+      "files/instrument-components/LICENSE-MIT"
+    ]
+  },
+  "instrumentcomponents.drivers.tektronix/0.4.0-alpha.3": {
+    "source": "https://github.com/josh-hemphill/instrument-components-tektronix/tree/40b7289b8d51d5ca53b176825ae9972e6f83ef68",
+    "files": [
+      "files/instrument-components/LICENSE-MIT"
+    ]
+  },
+  "instrumentcomponents.io/0.1.0-alpha.1": {
+    "source": "https://github.com/josh-hemphill/instrument-components/tree/aa9c12c7d93c951284dbeccb8d7c76e30f739d39",
+    "files": [
+      "files/instrument-components/LICENSE-MIT"
+    ]
+  },
+  "instrumentcomponents.opentap.visa/0.4.0-alpha.3": {
+    "source": "https://github.com/josh-hemphill/instrument-components/tree/aa9c12c7d93c951284dbeccb8d7c76e30f739d39",
+    "files": [
+      "files/instrument-components/LICENSE-MIT"
+    ]
+  },
+  "instrumentcomponents.opentap/0.4.0-alpha.3": {
+    "source": "https://github.com/josh-hemphill/instrument-components/tree/aa9c12c7d93c951284dbeccb8d7c76e30f739d39",
     "files": [
       "files/instrument-components/LICENSE-MIT"
     ]
@@ -189,8 +249,44 @@
       "files/instrument-components/LICENSE-MIT"
     ]
   },
+  "instrumentcomponents.runtime/0.4.0-alpha.3": {
+    "source": "https://github.com/josh-hemphill/instrument-components/tree/aa9c12c7d93c951284dbeccb8d7c76e30f739d39",
+    "files": [
+      "files/instrument-components/LICENSE-MIT"
+    ]
+  },
   "instrumentcomponents.scpi/0.4.0-alpha.2": {
     "source": "https://github.com/josh-hemphill/instrument-components/tree/3e1f3589ff2d1c102af3cb6e2a1e5b2bcd77c49c",
+    "files": [
+      "files/instrument-components/LICENSE-MIT"
+    ]
+  },
+  "instrumentcomponents.scpi/0.4.0-alpha.3": {
+    "source": "https://github.com/josh-hemphill/instrument-components/tree/aa9c12c7d93c951284dbeccb8d7c76e30f739d39",
+    "files": [
+      "files/instrument-components/LICENSE-MIT"
+    ]
+  },
+  "instrumentcomponents.testkit/0.4.0-alpha.3": {
+    "source": "https://github.com/josh-hemphill/instrument-components/tree/aa9c12c7d93c951284dbeccb8d7c76e30f739d39",
+    "files": [
+      "files/instrument-components/LICENSE-MIT"
+    ]
+  },
+  "instrumentcomponents.visa/0.4.0-alpha.3": {
+    "source": "https://github.com/josh-hemphill/instrument-components/tree/aa9c12c7d93c951284dbeccb8d7c76e30f739d39",
+    "files": [
+      "files/instrument-components/LICENSE-MIT"
+    ]
+  },
+  "instrumentcomponents.workflows/0.1.0-alpha.1": {
+    "source": "https://github.com/josh-hemphill/instrument-components/tree/aa9c12c7d93c951284dbeccb8d7c76e30f739d39",
+    "files": [
+      "files/instrument-components/LICENSE-MIT"
+    ]
+  },
+  "instrumentcomponents/0.4.0-alpha.3": {
+    "source": "https://github.com/josh-hemphill/instrument-components/tree/aa9c12c7d93c951284dbeccb8d7c76e30f739d39",
     "files": [
       "files/instrument-components/LICENSE-MIT"
     ]

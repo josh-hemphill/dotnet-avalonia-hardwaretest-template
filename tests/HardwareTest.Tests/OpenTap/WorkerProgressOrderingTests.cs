@@ -11,6 +11,7 @@ namespace HardwareTest.Tests.OpenTap;
 [Collection("OpenTapSerial")]
 public sealed class WorkerProgressOrderingTests
 {
+    private static long _nextAttempt;
     [Fact]
     public void Late_listener_telemetry_keeps_the_pending_prompt_until_authoritative_completion()
     {
@@ -117,26 +118,42 @@ public sealed class WorkerProgressOrderingTests
                 _ = Interlocked.Decrement(ref active);
                 _ = callbackExited.TrySetResult();
             }
-        });
+        }, attempt: "1");
 
         try
         {
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(60));
             var ping = await process.Request(WorkerProtocol.Ping, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
             Assert.True(ping.Ok, ping.Error);
-            // Resume is a real control RPC and returns the session snapshot. The plan must
-            // finish even while the first remote progress handler remains blocked.
+            // Executable getters are fenced for the whole admitted attempt.
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            Assert.False((await process.Request(WorkerProtocol.TryGetStepConditionSummary,
+                new WorkerPathRequest { Path = "1" }, WorkerJsonContext.Default.WorkerPathRequest, deadline.Token)).Ok);
+
             WorkerSnapshot snapshot;
             do
             {
-                var control = await process.Request(WorkerProtocol.Resume, deadline.Token);
-                Assert.True(control.Ok, control.Error);
-                snapshot = WorkerProtocol.ReadPayload(control, WorkerJsonContext.Default.WorkerSnapshot)!;
-                Assert.NotNull(snapshot);
-            }
-            while (snapshot.IsExecuting);
+                var snapshotReply = await process.Request(WorkerProtocol.GetSnapshot, deadline.Token);
+                Assert.True(snapshotReply.Ok, snapshotReply.Error);
+                snapshot = WorkerProtocol.ReadPayload(snapshotReply, WorkerJsonContext.Default.WorkerSnapshot)!;
+            } while (snapshot.IsExecuting);
 
+            WorkerEnvelope state;
+            do
+            {
+                state = await process.Request(WorkerProtocol.GetRunAttemptState, new WorkerResumeRequest(),
+                    WorkerJsonContext.Default.WorkerResumeRequest, deadline.Token, runAttempt: "1");
+                Assert.True(state.Ok, state.Error);
+            }
+            while (WorkerProtocol.ReadPayload(state, WorkerJsonContext.Default.WorkerBoolResult)?.Ok != true);
+            foreach (var method in new[] { WorkerProtocol.Abort, WorkerProtocol.Pause, WorkerProtocol.Resume })
+                Assert.False((await process.Request(method, new WorkerResumeRequest(), WorkerJsonContext.Default.WorkerResumeRequest, deadline.Token, runAttempt: "1")).Ok);
+            Assert.False((await process.Request(WorkerProtocol.LoadSample, deadline.Token)).Ok);
+            Assert.False((await process.Request(WorkerProtocol.Shutdown, deadline.Token)).Ok);
+            var settings = await process.Request(WorkerProtocol.ApplySettings, new AppSettings { UseMockVisa = true }, WorkerJsonContext.Default.AppSettings, deadline.Token);
+            Assert.False(WorkerProtocol.ReadPayload(settings, WorkerJsonContext.Default.WorkerSettingsApplyResult)!.Applied);
+            var overlapping = await process.Request(WorkerProtocol.Run, new WorkerRunRequest(), WorkerJsonContext.Default.WorkerRunRequest, deadline.Token, runAttempt: "2");
+            Assert.False(overlapping.Ok);
             Assert.False(run.IsCompleted);
             Assert.Equal(1, Volatile.Read(ref count));
             release.Set();
@@ -265,7 +282,8 @@ public sealed class WorkerProgressOrderingTests
         var error = await Record.ExceptionAsync(() => client.RunAsync(progress).WaitAsync(TimeSpan.FromSeconds(60)));
 
         Assert.True(rejected);
-        _ = Assert.IsType<InvalidOperationException>(error);
+        var delivery = Assert.IsType<OpenTapWorkerRunException>(error);
+        Assert.NotNull(delivery.Summary);
         Assert.Contains("client prompt delivery rejected", error.Message, StringComparison.Ordinal);
         Assert.False(client.IsExecuting);
         Assert.False(client.IsAwaitingOperator);
@@ -335,7 +353,7 @@ public sealed class WorkerProgressOrderingTests
     }
 
     [Fact]
-    public async Task Stopping_connection_releases_pending_run_even_with_blocked_callback()
+    public async Task Stopping_connection_waits_for_the_entered_local_progress_callback_to_drain()
     {
         using var temp = new TempDataDirectory();
         using var process = StartWorker(temp.Path);
@@ -359,6 +377,10 @@ public sealed class WorkerProgressOrderingTests
         {
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(60));
             process.Stop(writeDossier: false);
+            Assert.False(process.IsAlive);
+            Assert.False(run.IsCompleted);
+            release.Set();
+            await exited.Task.WaitAsync(TimeSpan.FromSeconds(10));
             var error = await Record.ExceptionAsync(() => run.WaitAsync(TimeSpan.FromSeconds(10)));
             _ = Assert.IsType<OpenTapWorkerProcessException>(error);
             Assert.False(process.IsAlive);
@@ -389,9 +411,9 @@ public sealed class WorkerProgressOrderingTests
         Assert.True(response.Ok, response.Error);
     }
 
-    private static Task<WorkerEnvelope> RunAsync(OpenTapWorkerProcess process, Action<WorkerEnvelope> callback)
+    private static Task<WorkerEnvelope> RunAsync(OpenTapWorkerProcess process, Action<WorkerEnvelope> callback, string? attempt = null)
         => process.Request(WorkerProtocol.Run, new WorkerRunRequest(),
-            WorkerJsonContext.Default.WorkerRunRequest, CancellationToken.None, callback);
+            WorkerJsonContext.Default.WorkerRunRequest, CancellationToken.None, callback, runAttempt: attempt ?? Interlocked.Increment(ref _nextAttempt).ToString(System.Globalization.CultureInfo.InvariantCulture));
 
     private sealed class CallbackProgress(Action<OpenTapProgress> callback) : IProgress<OpenTapProgress>
     {

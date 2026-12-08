@@ -1,0 +1,82 @@
+name: Qualified instrument candidate
+on:
+  workflow_call:
+    outputs:
+      artifact_id:
+        value: ${{ jobs.stage.outputs.artifact_id }}
+      artifact_digest:
+        value: ${{ jobs.stage.outputs.artifact_digest }}
+permissions:
+  contents: read
+  actions: read
+jobs:
+  stage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: josh-hemphill/instrument-components
+          ref: e3acab48448cbefc78655221a2af6cfc3c481fc2
+          path: cohort-validator
+          persist-credentials: false
+          sparse-checkout: |
+            tools/intake-driver-cohort.py
+            tools/intake-device-cohort.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: josh-hemphill/instrument-components
+          ref: aa9c12c7d93c951284dbeccb8d7c76e30f739d39
+          path: qualified-sdk-source
+          persist-credentials: false
+          sparse-checkout: dotnet/src/InstrumentComponents.OpenTap/package.xml
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68
+        with:
+          dotnet-version: '9.0.x'
+      - name: Intake the exact qualified SDK and five canonical driver archives
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import hashlib,json,os,pathlib,subprocess,sys
+          root=pathlib.Path(os.environ['RUNNER_TEMP']);lock=pathlib.Path('tools/instruments/candidate-cohort.json')
+          cohort=json.loads(lock.read_text());sdk_lock=root/'sdk-cohort.json';sdk_lock.write_text(json.dumps(cohort['sdkCohort'],sort_keys=True,indent=2)+'\n')
+          if hashlib.sha256(sdk_lock.read_bytes()).hexdigest()!=cohort['sdkCohortSha256']:raise ValueError('SDK descriptor serialization differs')
+          for directory,expected in [('cohort-validator','e3acab48448cbefc78655221a2af6cfc3c481fc2'),('qualified-sdk-source',cohort['sdkCohort']['sourceCommit'])]:
+              if subprocess.check_output(['git','rev-parse','HEAD'],cwd=directory,text=True).strip()!=expected:raise ValueError('Qualified source checkout drift')
+          subprocess.run([sys.executable,'cohort-validator/tools/intake-driver-cohort.py','--lock',str(sdk_lock),'--output',str(root/'sdk-artifact')],check=True)
+          subprocess.run([sys.executable,'cohort-validator/tools/intake-device-cohort.py','--lock',str(lock),'--sdk-artifact',str(root/'sdk-artifact'),'--output',str(root/'device-artifacts')],check=True)
+      - name: Package exact neutral NuGet assemblies and verify the relocatable selection
+        shell: python
+        run: |
+          import json,os,pathlib,subprocess,sys,urllib.request
+          root=pathlib.Path(os.environ['RUNNER_TEMP']);toolchain=json.loads(pathlib.Path('tools/instruments/candidate-toolchain.json').read_text());version=toolchain['openTapVersion']
+          archive=root/'opentap.nupkg'
+          with urllib.request.urlopen('https://api.nuget.org/v3-flatcontainer/opentap/'+version+'/opentap.'+version+'.nupkg',timeout=120) as source,archive.open('xb') as target:
+              total=0
+              while chunk:=source.read(65536):
+                  total+=len(chunk)
+                  if total>128*1024**2:raise ValueError('OpenTAP packager transfer exceeds bound')
+                  target.write(chunk)
+          output=root/'instrument-candidate'
+          subprocess.run([sys.executable,'tools/ci/stage_instrument_cohort.py','--sdk',str(root/'sdk-artifact'),'--devices',str(root/'device-artifacts'),'--lock','tools/instruments/candidate-cohort.json','--toolchain-lock','tools/instruments/candidate-toolchain.json','--opentap-nuget',str(archive),'--package-definition','qualified-sdk-source/dotnet/src/InstrumentComponents.OpenTap/package.xml','--output',str(output)],check=True)
+          with (output/'verification.json').open('w') as receipt:
+              subprocess.run([sys.executable,'tools/ci/verify_instrument_cohort.py','--manifest',str(output/'candidate.json')],stdout=receipt,check=True)
+      - id: upload
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: instrument-candidate
+          path: ${{ runner.temp }}/instrument-candidate/
+          if-no-files-found: error
+          retention-days: 14

@@ -12,6 +12,7 @@
 
   <ItemGroup>
     <Compile Include="../HardwareTest.Tests/OpenTap/AlphaDevicePlanFixture.cs" Link="AlphaDevicePlanFixture.cs" />
+    <Compile Include="../HardwareTest.Tests/OpenTap/PublishedLibraryMetadataFixture.cs" Link="PublishedLibraryMetadataFixture.cs" />
     <ProjectReference Include="..\..\src\HardwareTest\HardwareTest.csproj" />
     <ProjectReference Include="..\..\src\HardwareTest.OpenTap.Worker\HardwareTest.OpenTap.Worker.csproj" />
   </ItemGroup>

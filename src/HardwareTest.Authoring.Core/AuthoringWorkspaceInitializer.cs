@@ -44,7 +44,7 @@ public sealed partial class AuthoringWorkspaceInitializer
             IncludeTui = request.IncludeTui
         };
         if (request.IncludeLibraryPackage && !manifest.Dependencies.Any(p => p.Package == AuthoringInstrumentCatalog.LibraryPackage))
-            manifest.Dependencies.Add(new() { Package = AuthoringInstrumentCatalog.LibraryPackage, Version = "0.4.0-alpha.2" });
+            manifest.Dependencies.Add(new() { Package = AuthoringInstrumentCatalog.LibraryPackage, Version = HardwareTest.OpenTap.Host.PublishedInstrumentComponents.BundledVersion });
         PlanInitializationResult? plan = null;
         if (request.Template != WorkspaceTemplateKind.Empty)
         {

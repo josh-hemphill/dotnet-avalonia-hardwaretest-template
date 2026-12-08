@@ -14,6 +14,7 @@
     <PackageReference Include="xunit.v3" />
     <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
   </ItemGroup>
+  <ItemGroup><Compile Include="../HardwareTest.Authoring.Tests/PublishedLibraryFixture.cs" Link="PublishedLibraryFixture.cs" /></ItemGroup>
   <Target Name="CopyBoundaryFixture" AfterTargets="Build">
     <PropertyGroup>
       <_BoundaryOutput>../HardwareTest.StandaloneVisa.ProcessFixture/bin/$(Configuration)/$(TargetFramework)/$(RuntimeIdentifier)/</_BoundaryOutput>

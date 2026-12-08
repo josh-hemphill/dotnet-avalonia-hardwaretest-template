@@ -15,6 +15,8 @@ namespace HardwareTest.Tests.OpenTap;
 [Collection("OpenTapSerial")]
 public sealed class AlphaDeviceExecutionTests
 {
+    public AlphaDeviceExecutionTests() => _ = PublishedLibraryMetadataFixture.Assembly;
+
     [Theory]
     [InlineData(2, RunResult.Passed, "Pass")]
     [InlineData(0.5, RunResult.Failed, "Fail")]
@@ -84,7 +86,7 @@ public sealed class AlphaDeviceExecutionTests
         Assert.DoesNotContain("FunctionGeneratorSetAmplitude", DeviceDriverCatalog.AvailableOperations(source.Binding));
         var commissioned = source.Binding with { Commissioning = "NormalModeOutputProgrammingAuthorized" };
         Assert.Contains("FunctionGeneratorProgramAmplitude", DeviceDriverCatalog.AvailableOperations(commissioned));
-        Assert.DoesNotContain("FunctionGeneratorProgramAmplitude", DeviceDriverCatalog.ManagedTextOperations(commissioned));
+        Assert.DoesNotContain("FunctionGeneratorProgramAmplitude", Assert.IsAssignableFrom<IReadOnlyList<string>>(DeviceDriverCatalog.ManagedTextOperations(commissioned)));
         Assert.Contains("commissioned station connector", DeviceDriverCatalog.ArgumentHelp(commissioned, "FunctionGeneratorProgramAmplitude"));
     }
 
@@ -139,7 +141,8 @@ public sealed class AlphaDeviceExecutionTests
             Assert.Contains("Overload: no valid measurement (V)", step.OutcomeDetail);
             Assert.Contains("keysight.34401a [MOCK::AGILENT-OVERLOAD]", step.OutcomeDetail);
             Assert.Contains("Overload", Assert.Single(host.StepTree).KeyValue);
-            var csv = Assert.Single(Directory.GetFiles(Path.Combine(root.Path, "runs", result.RunId, "opentap-results"), "*.csv"));
+            var csv = Assert.Single(Directory.GetFiles(Path.Combine(root.Path, "runs", result.RunId, "opentap-results"), "MeasurementOutcome.csv"));
+            Assert.True(File.Exists(Path.Combine(root.Path, "runs", result.RunId, "opentap-results", "HardwareTest.AuthoredSlots.csv")));
             Assert.Contains("MeasurementOutcome", Path.GetFileName(csv));
             Assert.Contains("Overload,V,MOCK::AGILENT-OVERLOAD", File.ReadAllText(csv));
         }
@@ -356,7 +359,12 @@ public sealed class AlphaDeviceExecutionTests
                 ":WAVeform:DATA?" => "1.25,2.5,3.75",
                 _ => throw new InvalidOperationException("Unexpected query " + command)
             });
-            public ValueTask DisposeAsync() { owner.Closes++; return ValueTask.CompletedTask; }
+            public ValueTask DisposeAsync()
+            {
+                // OpenTAP may release independent resources concurrently.
+                _ = Interlocked.Increment(ref owner.Closes);
+                return ValueTask.CompletedTask;
+            }
         }
     }
 
@@ -368,12 +376,13 @@ public sealed class AlphaDeviceExecutionTests
     [InlineData("cancel")]
     [InlineData("cancel-close")]
     [InlineData("close")]
-    public async Task Device_faults_and_stop_close_every_owned_lease_and_allow_a_clean_next_run(string fault)
+    public async Task Device_faults_preserve_release_evidence_and_quarantine_uncertain_endpoints(string fault)
     {
         using var root = new TempDataDirectory();
         var broker = new FaultBroker { Fault = fault };
         var session = new OpenTapSession(new() { UseMockVisa = true, DataDirectory = root.Path }, visaBroker: broker);
-        var path = SavePlan(root.Path);
+        var prefix = Guid.NewGuid().ToString("N");
+        var path = SaveFaultPlan(root.Path, prefix);
         if (fault == "timeout") File.WriteAllText(path, File.ReadAllText(path).Replace("<IoTimeoutMilliseconds>5000", "<IoTimeoutMilliseconds>100", StringComparison.Ordinal));
         await session.LoadPlanAsync(path);
         var running = session.RunAsync();
@@ -382,25 +391,62 @@ public sealed class AlphaDeviceExecutionTests
             await broker.QueryEntered.Task.WaitAsync(TimeSpan.FromSeconds(15));
             session.Abort();
         }
-        var failed = await running.WaitAsync(TimeSpan.FromSeconds(20));
-        Assert.NotEqual(RunResult.Passed, failed.Result);
-        if (fault != "cancel")
+        var uncertainClose = fault is "close" or "cancel-close";
+        if (uncertainClose)
         {
-            Assert.Contains("Device I/O failed", failed.ErrorMessage);
-            Assert.Contains("MOCK::", failed.ErrorMessage);
-            Assert.Contains("before retrying", failed.ErrorMessage);
+            var error = await Assert.ThrowsAsync<PlanBindingRestoreException>(() => running.WaitAsync(TimeSpan.FromSeconds(20)));
+            Assert.Contains("Simulated transport close failure", error.ToString());
+            Assert.Equal(broker.Opens, broker.Closes); Assert.Equal(0, broker.SuccessfulCloses);
+            _ = await Assert.ThrowsAsync<InvalidOperationException>(() => session.RunAsync());
         }
-        if (fault == "query") Assert.Contains("Simulated command failure", failed.ErrorMessage);
-        if (fault is "query" or "parse") Assert.Contains(failed.Steps, step => step.OutcomeLabel == "Error");
-        if (fault == "timeout") Assert.Contains("timed out", failed.ErrorMessage);
-        if (fault.StartsWith("cancel", StringComparison.Ordinal)) Assert.Equal(RunResult.Cancelled, failed.Result);
-        Assert.Equal(broker.Opens, broker.Closes);
+        else
+        {
+            var failed = await running.WaitAsync(TimeSpan.FromSeconds(20)); Assert.NotEqual(RunResult.Passed, failed.Result);
+            if (fault != "cancel")
+            {
+                Assert.Contains("Device I/O failed", failed.ErrorMessage); Assert.Contains("MOCK::", failed.ErrorMessage); Assert.Contains("before retrying", failed.ErrorMessage);
+            }
+            if (fault == "query") Assert.Contains("Simulated command failure", failed.ErrorMessage);
+            if (fault is "query" or "parse") Assert.Contains(failed.Steps, step => step.OutcomeLabel == "Error");
+            if (fault == "timeout") Assert.Contains("timed out", failed.ErrorMessage);
+            if (fault == "cancel") Assert.Equal(RunResult.Cancelled, failed.Result);
+            Assert.Equal(broker.Opens, broker.SuccessfulCloses);
+        }
         broker.Fault = "";
-        await session.LoadPlanAsync(SavePlan(root.Path));
+        if (uncertainClose || fault == "open")
+        {
+            await session.LoadPlanAsync(path);
+            var refused = await session.RunAsync().WaitAsync(TimeSpan.FromSeconds(20));
+            Assert.Equal(RunResult.Error, refused.Result); Assert.Contains("pending, live or unresolved owner", refused.ErrorMessage);
+            // A different station endpoint can be tested; the uncertain physical
+            // addresses remain fenced even after reloading the authored plan.
+            path = SaveFaultPlan(root.Path, Guid.NewGuid().ToString("N"));
+        }
+        var releasedBefore = broker.SuccessfulCloses;
+        await session.LoadPlanAsync(path);
         var recovered = await session.RunAsync().WaitAsync(TimeSpan.FromSeconds(20));
-        Assert.True(recovered.Result == RunResult.Passed, recovered.ErrorMessage);
-        Assert.Equal(5, recovered.Samples.Count);
-        Assert.Equal(broker.Opens, broker.Closes);
+        Assert.True(recovered.Result == RunResult.Passed, recovered.ErrorMessage); Assert.Equal(5, recovered.Samples.Count);
+        Assert.Equal(releasedBefore + 5, broker.SuccessfulCloses);
+    }
+
+    private static string SaveFaultPlan(string root, string prefix)
+    {
+        var path = SavePlan(root); File.WriteAllText(path, File.ReadAllText(path).Replace("MOCK::", "MOCK::" + prefix + "::", StringComparison.Ordinal)); return path;
+    }
+
+    [Fact]
+    public async Task One_uncertain_close_does_not_prevent_actual_peer_release_or_peer_reuse()
+    {
+        using var root = new TempDataDirectory(); var broker = new FaultBroker { Fault = "close-one" };
+        var session = new OpenTapSession(new() { UseMockVisa = true, DataDirectory = root.Path }, visaBroker: broker);
+        var path = SaveFaultPlan(root.Path, Guid.NewGuid().ToString("N")); await session.LoadPlanAsync(path);
+        _ = await Assert.ThrowsAsync<PlanBindingRestoreException>(() => session.RunAsync().WaitAsync(TimeSpan.FromSeconds(20)));
+        Assert.Equal(5, broker.Opens); Assert.Equal(5, broker.Closes); Assert.Equal(4, broker.SuccessfulCloses);
+        var peers = TestPlan.Load(path); var excluded = OpenTapStepTree.Flatten(peers).OfType<DeviceOperationStep>().Where(step => step.Instrument.DriverId == "rigol.ds1054z").ToArray(); _ = Assert.Single(excluded);
+        foreach (var step in excluded) _ = Assert.IsAssignableFrom<ITestStepParent>(step.Parent).ChildTestSteps.Remove(step);
+        var peersPath = Path.Combine(root.Path, "peers.TapPlan"); peers.Save(peersPath); broker.Fault = ""; await session.LoadPlanAsync(peersPath);
+        var result = await session.RunAsync().WaitAsync(TimeSpan.FromSeconds(20)); Assert.True(result.Result == RunResult.Passed, result.ErrorMessage); Assert.Equal(4, result.Samples.Count);
+        Assert.Equal(9, broker.Opens); Assert.Equal(9, broker.Closes); Assert.Equal(8, broker.SuccessfulCloses);
     }
 
     private sealed class FaultBroker : IVisaBroker
@@ -408,6 +454,7 @@ public sealed class AlphaDeviceExecutionTests
         public string Fault = "";
         public int Opens;
         public int Closes;
+        public int SuccessfulCloses;
         public TaskCompletionSource QueryEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Task<IVisaSession> OpenAsync(string resourceName, CancellationToken cancellationToken = default)
         {
@@ -427,7 +474,7 @@ public sealed class AlphaDeviceExecutionTests
                 if (owner.Fault is "cancel" or "cancel-close" or "timeout") await Task.Delay(Timeout.Infinite, cancellationToken);
                 if (owner.Fault == "query") throw new IOException("Simulated command failure");
                 if (owner.Fault == "parse") return "not-a-number";
-                var (Driver, Operation, Arguments, Query, Reply, Unit) = Cases.Single(item => resource == "MOCK::" + item.Driver);
+                var (Driver, Operation, Arguments, Query, Reply, Unit) = Cases.Single(item => resource.EndsWith("::" + item.Driver, StringComparison.Ordinal));
                 Assert.Equal(Query, command);
                 return Reply;
             }
@@ -435,7 +482,8 @@ public sealed class AlphaDeviceExecutionTests
             {
                 Assert.Equal(0, Interlocked.Exchange(ref _disposed, 1));
                 _ = Interlocked.Increment(ref owner.Closes);
-                if (owner.Fault is "close" or "cancel-close") throw new IOException("Simulated transport close failure");
+                if (owner.Fault is "close" or "cancel-close" || (owner.Fault == "close-one" && resource.Contains("rigol", StringComparison.Ordinal))) throw new IOException("Simulated transport close failure");
+                _ = Interlocked.Increment(ref owner.SuccessfulCloses);
                 return ValueTask.CompletedTask;
             }
         }

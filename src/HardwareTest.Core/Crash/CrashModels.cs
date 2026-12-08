@@ -10,6 +10,23 @@ public enum SafeStopOutcome
     Failed = 3,
 }
 
+/// A command attempt is separate from verified physical safe-state evidence.
+public enum SafetyAttemptStatus
+{
+    NotAttempted = 0,
+    Unverified = 1,
+    Failed = 2,
+}
+
+/// Evidence owned by one crash capture, including callbacks that outlive its wait.
+public sealed class SafetyAttemptObservation
+{
+    private int _status;
+    public SafetyAttemptStatus Status => (SafetyAttemptStatus)Volatile.Read(ref _status);
+    public void MarkUnverified() => Interlocked.CompareExchange(ref _status, (int)SafetyAttemptStatus.Unverified, (int)SafetyAttemptStatus.NotAttempted);
+    public void MarkFailed() => Interlocked.Exchange(ref _status, (int)SafetyAttemptStatus.Failed);
+}
+
 /// One link in the exception chain captured for a dossier.
 public sealed class CrashExceptionFrame
 {
@@ -27,6 +44,7 @@ public sealed class CrashReportDocument
     public bool IsFatal { get; set; }
     public string Source { get; set; } = string.Empty;
     public SafeStopOutcome SafeStopOutcome { get; set; }
+    public SafetyAttemptStatus? SafetyAttempt { get; set; }
     public string? AppVersion { get; set; }
     public string? AppCommitSha { get; set; }
     public string? InformationalVersion { get; set; }

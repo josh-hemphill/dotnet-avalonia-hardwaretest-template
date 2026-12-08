@@ -17,9 +17,11 @@ public sealed class PublishedDmmBrokerTests
     {
         var gate = new VisaSessionGate();
         var broker = new VisaModeController(true, gate, new RunControl(gate));
-        await using var diagnostics = await broker.OpenAsync("GPIB0::22::INSTR");
+        // Native declarations persist for the process. Keep this managed-only
+        // fixture on a dedicated board with two distinct physical endpoints.
+        await using var diagnostics = await broker.OpenAsync("GPIB230::22::INSTR");
         var connector = new BrokerDeviceConnector(broker, TimeSpan.FromSeconds(5));
-        using var device = connector.Open(new(new(new("scpi", "BENCH_DMM"), new()), ConnectionOwnership.Owned));
+        using var device = connector.Open(new(new(new("scpi", "GPIB230::23::INSTR"), new()), ConnectionOwnership.Owned));
         using var queued = new ManualResetEventSlim();
         using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         Task<string>? pending = null;
@@ -65,7 +67,7 @@ public sealed class PublishedDmmBrokerTests
             BrokerDeviceConnector.OnDeviceFailure = failure => configurationFailure.TrySetResult(failure);
             try
             {
-                using var device = connector.Open(new(new(new("scpi", "GPIB0::22::INSTR"), new()), ConnectionOwnership.Owned));
+                using var device = connector.Open(new(new(new("scpi", "GPIB230::22::INSTR"), new()), ConnectionOwnership.Owned));
             }
             finally
             {
@@ -113,7 +115,7 @@ public sealed class PublishedDmmBrokerTests
         {
             BrokerDeviceConnector.RunCancellation = cancellation.Token;
             _ = Assert.ThrowsAny<OperationCanceledException>(
-                () => connector.Open(new(new(new("scpi", "GPIB0::22::INSTR"), new()), ConnectionOwnership.Owned)));
+                () => connector.Open(new(new(new("scpi", "GPIB230::22::INSTR"), new()), ConnectionOwnership.Owned)));
         }
         finally
         {

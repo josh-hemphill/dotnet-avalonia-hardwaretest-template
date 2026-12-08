@@ -61,7 +61,7 @@ public sealed class StandaloneVisaPreparationClaimTests : IDisposable
         var root = AuthoringBuildSnapshotTests.Workspace();
         var workspace = AuthoringWorkspaceLoader.Load(root); workspace.Manifest.SchemaVersion = 2;
         workspace.Manifest.Package.Name = "Standalone preparation claim control";
-        workspace.Manifest.Dependencies.Add(new() { Package = PublishedInstrumentComponents.PackageName, Version = PublishedInstrumentComponents.Version });
+        workspace.Manifest.Dependencies.Add(new() { Package = PublishedInstrumentComponents.PackageName, Version = PublishedInstrumentComponents.BundledVersion });
         AuthoringWorkspaceLoader.SaveManifest(root, workspace.Manifest);
         var home = AuthoringBuildSnapshotTests.Home(workspace);
         Assert.True(StandaloneVisaReadiness.Assess(home).Available);

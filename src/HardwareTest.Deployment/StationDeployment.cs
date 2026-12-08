@@ -177,7 +177,7 @@ public sealed partial class StationDeployment(string recipePath)
         if (recipe.AuthoringHome is not null && recipe.WorkspacePackages.Length != 0)
             throw new InvalidDataException("Choose an authoringHome or explicit workspacePackages for deployment.");
         if (recipe.NativeGpibEndpoints is { } endpoints && Core.Settings.NativeGpibAddress.ValidationError(
-            endpoints.Select(endpoint => (endpoint?.Address, endpoint?.MaxMessageBytes ?? 0))) is { } error)
+            endpoints.Select(endpoint => (endpoint?.Address, endpoint?.MaxMessageBytes ?? 0, endpoint?.SweepTimeoutMilliseconds))) is { } error)
         {
             throw new InvalidDataException(error);
         }

@@ -1,5 +1,5 @@
-// Generated from Instrument Components 0.4.0-alpha.2 CatalogGenerated.cs.
-// Source SHA256: 32f919735f301e2ab79032fd86357f1e03f124a18a897a16c46cc68c9810d617
+// Generated from Instrument Components 0.4.0-alpha.3 CatalogGenerated.cs.
+// Source SHA256: f759bfda0dc351f93770d997efc48c5a513013c21266dfc38097e43d805766f6
 using InstrumentComponents.Drivers.Catalog;
 
 namespace HardwareTest.OpenTap.Plugins.Instruments;
@@ -172,6 +172,28 @@ public static partial class DeviceOperationRequests
         "CounterSetTimeIntervalStopDelay" => new CounterSetTimeIntervalStopDelayRequest(Optional(values, "seconds")),
         "SpectrumAnalyzerSetReferenceLevel" => new SpectrumAnalyzerSetReferenceLevelRequest(Number(values, "level"), EnumValue<SpectrumAmplitudeUnit>(values, "amplitude_unit")),
         "SpectrumAnalyzerFetchSpectrum" => new SpectrumAnalyzerFetchSpectrumRequest(),
+        "CounterSetRelativeTriggerLevel" => new CounterSetRelativeTriggerLevelRequest(Unsigned(values, "event"), Number(values, "percent")),
+        "SwitchOpenAllAnalogBuses" => new SwitchOpenAllAnalogBusesRequest(),
+        "DmmSetAutoZero" => new DmmSetAutoZeroRequest(EnumValue<AutoZeroMode>(values, "mode")),
+        "DmmReadAutoZero" => new DmmReadAutoZeroRequest(),
+        "DmmSetDisplayEnabled" => new DmmSetDisplayEnabledRequest(Boolean(values, "enabled")),
+        "DmmReadDisplayEnabled" => new DmmReadDisplayEnabledRequest(),
+        "DmmSetMathEnabled" => new DmmSetMathEnabledRequest(Boolean(values, "enabled")),
+        "DmmReadMathEnabled" => new DmmReadMathEnabledRequest(),
+        "DmmBeginVoltageDcPolling" => new DmmBeginVoltageDcPollingRequest(Boolean(values, "exclusive_control"), Boolean(values, "zero_trigger_delay")),
+        "DmmPollVoltageDc" => new DmmPollVoltageDcRequest(),
+        "DmmEndVoltageDcPolling" => new DmmEndVoltageDcPollingRequest(),
+        "OscilloscopeSetHorizontalView" => new OscilloscopeSetHorizontalViewRequest(EnumValue<HorizontalView>(values, "view")),
+        "OscilloscopeSetDelayedTimebaseScale" => new OscilloscopeSetDelayedTimebaseScaleRequest(Number(values, "seconds_per_div")),
+        "OscilloscopeReadDelayedTimebaseScale" => new OscilloscopeReadDelayedTimebaseScaleRequest(),
+        "OscilloscopeSetHorizontalPosition" => new OscilloscopeSetHorizontalPositionRequest(Number(values, "seconds")),
+        "OscilloscopeReadHorizontalPosition" => new OscilloscopeReadHorizontalPositionRequest(),
+        "OscilloscopeSetProbeFactor" => new OscilloscopeSetProbeFactorRequest(Unsigned(values, "channel"), Unsigned(values, "factor")),
+        "OscilloscopeReadProbeFactor" => new OscilloscopeReadProbeFactorRequest(Unsigned(values, "channel")),
+        "SpectrumAnalyzerWaitOpcWithTimeout" => new SpectrumAnalyzerWaitOpcWithTimeoutRequest(Number(values, "seconds")),
+        "SpectrumAnalyzerReadSweepComplete" => new SpectrumAnalyzerReadSweepCompleteRequest(Optional(values, "timeout_seconds")),
+        "SpectrumAnalyzerCaptureTimeTrace" => new SpectrumAnalyzerCaptureTimeTraceRequest(Optional(values, "timeout_seconds")),
+        "SpectrumAnalyzerFetchCompletedTimeTrace" => new SpectrumAnalyzerFetchCompletedTimeTraceRequest(),
         _ => throw new ArgumentException($"Unknown operation: {operation}.")
     };
 }

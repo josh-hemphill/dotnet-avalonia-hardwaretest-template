@@ -30,16 +30,18 @@ public static partial class DeviceDriverCatalog
         var trace = Hp3585Commissioning.QualifiedNativeTraceNormalModeConfirmed;
         var scalarDescriptor = new Hp3585Factory([new(endpoint, scalar)], connector).Descriptor;
         var traceDescriptor = new Hp3585Factory([new(endpoint, trace)], connector).Descriptor;
-        yield return Info(traceDescriptor) with
+        var qualifiedDescriptor = new Hp3585Factory([new(endpoint, trace, UngatedZeroSpanConfirmed: true)], connector).Descriptor;
+        yield return Info(qualifiedDescriptor) with
         {
             Commissioning = scalar.ToString(),
             EndpointScheme = "hpib",
             ConfigurationExample = trace.ToString(),
+            SweepBindingOptions = new(1, 600_000, 60_000, Operations(qualifiedDescriptor.Operations.Except(traceDescriptor.Operations).ToHashSet())),
             CommissioningOptions =
             [
                 new(scalar.ToString(), "Scalar and markers", "Confirm native HP-IB scalar commands and marker reads.",
                     Operations(scalarDescriptor.Operations)),
-                new(trace.ToString(), "Scalar, markers and spectrum traces", "Confirm native HP-IB trace acquisition in normal mode.",
+                new(trace.ToString(), "Scalar, markers and spectrum traces", "Confirm native HP-IB trace acquisition in normal mode. Ungated zero-span use needs separate confirmation.",
                     Operations(traceDescriptor.Operations))
             ]
         };
@@ -48,8 +50,8 @@ public static partial class DeviceDriverCatalog
             with
         { Commissioning = "Confirmed Option001 and normal DVM routing; explicit module input inventory (JSON)", EndpointScheme = "hpib", ConfigurationExample = "{\"option001\":false,\"normalDvmRoutingConfirmed\":false,\"inputs\":[{\"channel\":1,\"slot\":0,\"local\":0,\"module\":\"Unknown\",\"compensation\":\"Unknown\"}]}" };
         var mainframe = new Hp34980Configuration(Hp34980Commissioning.NoAutonomousActionsConfirmed,
-            [new(1, 1, 1, Hp34980Module.Hp34937A)], [new(1, 2, 101, Hp34980Direction.Input), new(2, 2, 102, Hp34980Direction.Output)],
-            [new(1, 2)], [new(1, 2, 301)], ChassisOpenAllAuthorized: true);
+            [new(1, 1, 1, Hp34980Module.Hp34937A), new(2, 3, 1, Hp34980Module.Hp34922A)], [new(1, 2, 101, Hp34980Direction.Input), new(2, 2, 102, Hp34980Direction.Output)],
+            [new(1, 2)], [new(1, 2, 301)], ChassisOpenAllAuthorized: true, ChassisAnalogBusOpenAllAuthorized: true);
         yield return Info(new Hp34980Factory([new(CatalogEndpoint, mainframe)], connector).Descriptor)
             with
         { Commissioning = "No autonomous actions; explicit 34937A/34922A switching, 34950A ports/clocks/counters and chassis authorization (JSON)", ConfigurationExample = "{\"commissioning\":\"Unknown\",\"switches\":[{\"channel\":1,\"slot\":1,\"local\":1,\"module\":\"Unknown\"}],\"ports\":[],\"clocks\":[],\"counters\":[],\"chassisOpenAllAuthorized\":false}" };
@@ -87,7 +89,7 @@ public static partial class DeviceDriverCatalog
                 {
                     throw new ArgumentException("Confirm native scalar or normal-mode trace commissioning.");
                 }
-                return new Hp3585Factory([new(endpoint, spectrum)], connector);
+                return new Hp3585Factory([new(endpoint, spectrum, binding.SweepTimeoutMilliseconds is { } sweep ? TimeSpan.FromMilliseconds(sweep) : null, binding.UngatedZeroSpanNormalModeConfirmed ?? false)], connector);
             case "keysight.hp3497a":
                 return new Hp3497Factory([new(endpoint, Configuration(binding.Commissioning, DeviceConfigurationJsonContext.Default.Hp3497Configuration))], connector);
             case "keysight.34980a":

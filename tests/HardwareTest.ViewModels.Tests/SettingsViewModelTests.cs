@@ -32,12 +32,15 @@ public sealed class SettingsViewModelTests
             row.RequireTrailingLineFeed = true;
             row.DriverId = "keysight.hp3585b";
             row.Commissioning = "QualifiedNativeTraceNormalModeConfirmed";
+            row.SweepTimeoutMilliseconds = "75000";
+            row.UngatedZeroSpanNormalModeConfirmed = false;
             await vm.SaveCommand.ExecuteAsync();
             Assert.Contains("Restart Operator", vm.Status);
             var reopened = new SettingsStore(root.FullName);
             await reopened.LoadAsync();
             Assert.Equal(new NativeGpibEndpoint(row.Address, RequireTrailingLineFeed: true, MaxMessageBytes: 70_000,
-                DriverId: row.DriverId, Commissioning: row.Commissioning), Assert.Single(reopened.AppSettings.NativeGpibEndpoints));
+                DriverId: row.DriverId, Commissioning: row.Commissioning, SweepTimeoutMilliseconds: 75_000,
+                UngatedZeroSpanNormalModeConfirmed: false), Assert.Single(reopened.AppSettings.NativeGpibEndpoints));
 
             await row.RemoveCommand.ExecuteAsync();
             await vm.SaveCommand.ExecuteAsync();

@@ -184,13 +184,15 @@
       "hardwaretest.opentap.plugins.instruments": {
         "type": "Project",
         "dependencies": {
-          "InstrumentComponents.Drivers.Keithley": "[0.4.0-alpha.2, 0.4.0-alpha.2]",
-          "InstrumentComponents.Drivers.Keysight": "[0.4.0-alpha.2, 0.4.0-alpha.2]",
-          "InstrumentComponents.Drivers.Rigol": "[0.4.0-alpha.2, 0.4.0-alpha.2]",
-          "InstrumentComponents.Drivers.Siglent": "[0.4.0-alpha.2, 0.4.0-alpha.2]",
-          "InstrumentComponents.Drivers.Tektronix": "[0.4.0-alpha.2, 0.4.0-alpha.2]",
-          "InstrumentComponents.Runtime": "[0.4.0-alpha.2, 0.4.0-alpha.2]",
-          "InstrumentComponents.Scpi": "[0.4.0-alpha.2, 0.4.0-alpha.2]",
+          "HardwareTest.Core": "[0.1.0, )",
+          "InstrumentComponents.Drivers.Keithley": "[0.4.0-alpha.3, 0.4.0-alpha.3]",
+          "InstrumentComponents.Drivers.Keysight": "[0.4.0-alpha.3, 0.4.0-alpha.3]",
+          "InstrumentComponents.Drivers.Rigol": "[0.4.0-alpha.3, 0.4.0-alpha.3]",
+          "InstrumentComponents.Drivers.Siglent": "[0.4.0-alpha.3, 0.4.0-alpha.3]",
+          "InstrumentComponents.Drivers.Tektronix": "[0.4.0-alpha.3, 0.4.0-alpha.3]",
+          "InstrumentComponents.Runtime": "[0.4.0-alpha.3, 0.4.0-alpha.3]",
+          "InstrumentComponents.Scpi": "[0.4.0-alpha.3, 0.4.0-alpha.3]",
+          "InstrumentComponents.Workflows": "[0.1.0-alpha.1, 0.1.0-alpha.1]",
           "OpenTAP": "[9.35.0, )"
         }
       },
@@ -202,71 +204,80 @@
       },
       "InstrumentComponents.Abstractions": {
         "type": "CentralTransitive",
-        "requested": "[0.4.0-alpha.2, 0.4.0-alpha.2]",
-        "resolved": "0.4.0-alpha.2",
-        "contentHash": "nfKTsyFj79W38jf1OSRLhnBeU6xTgWHFmYr32LmTA1E/4hGfaN8ZsVXtSFjPDax/d04B0l8va0zUlnqcXE4kQQ=="
+        "requested": "[0.4.0-alpha.3, 0.4.0-alpha.3]",
+        "resolved": "0.4.0-alpha.3",
+        "contentHash": "hcmpDxEK5pk2FOrPUTTlYCXSHHCey95heGeozYPwohh5eEHu1hVh6cGSQkmOOb4yph+aBGJ/L6BPQ2M3LL+tRA=="
       },
       "InstrumentComponents.Drivers.Keithley": {
         "type": "CentralTransitive",
-        "requested": "[0.4.0-alpha.2, 0.4.0-alpha.2]",
-        "resolved": "0.4.0-alpha.2",
-        "contentHash": "FB/TAfmdV0p1uWzhvGdrQ3IscJpy92ZUSqU0ry/UYWVwB6wn8MY+J7N2bw6ebgqTeH6HMhZarB5AufaXqInExQ==",
+        "requested": "[0.4.0-alpha.3, 0.4.0-alpha.3]",
+        "resolved": "0.4.0-alpha.3",
+        "contentHash": "LLRpzg0s/N3vFnK8ghMzRW52ppmQT9H0Ti5Jw2h8CvecCmCxqA52SFBgUq9tut1p6Kpw+g580tU2Px6WxRBskg==",
         "dependencies": {
-          "InstrumentComponents.Scpi": "[0.4.0-alpha.2]"
+          "InstrumentComponents.Scpi": "[0.4.0-alpha.3]"
         }
       },
       "InstrumentComponents.Drivers.Keysight": {
         "type": "CentralTransitive",
-        "requested": "[0.4.0-alpha.2, 0.4.0-alpha.2]",
-        "resolved": "0.4.0-alpha.2",
-        "contentHash": "E6mXpco0vE6vbHy6Sh+VDU+/4hrvRDE7z/Zsw0fOh57m9Tjz/aG1VxZG4gXAWBZu5057r3lmhLRDSpvM1Bcg7A==",
+        "requested": "[0.4.0-alpha.3, 0.4.0-alpha.3]",
+        "resolved": "0.4.0-alpha.3",
+        "contentHash": "uYALmlV4Z9g8wgdFKbnci0ZZkM78PTTIpl8WBfc828iYqSi99aJpCo1Pa/dkJYl4uweEKWd9UQbkUX+Z58UWYQ==",
         "dependencies": {
-          "InstrumentComponents.Scpi": "[0.4.0-alpha.2]"
+          "InstrumentComponents.Scpi": "[0.4.0-alpha.3]"
         }
       },
       "InstrumentComponents.Drivers.Rigol": {
         "type": "CentralTransitive",
-        "requested": "[0.4.0-alpha.2, 0.4.0-alpha.2]",
-        "resolved": "0.4.0-alpha.2",
-        "contentHash": "29oVOyf2g8nFP5sfK9x3OKpffT9Crzr5lxDSmwDNBJEA1qZdaHidVIifCQw+aHKrXiZ3oXZis4PuGJM6yuGH1g==",
+        "requested": "[0.4.0-alpha.3, 0.4.0-alpha.3]",
+        "resolved": "0.4.0-alpha.3",
+        "contentHash": "f7/MCljn6of1iBNCTwHS8qt/o0Ib3mHWo+mZMHP/90aBR+9/oi14WJNXo9drjczoQ4QdYQwq+LhglHrkl1NgXg==",
         "dependencies": {
-          "InstrumentComponents.Scpi": "[0.4.0-alpha.2]"
+          "InstrumentComponents.Scpi": "[0.4.0-alpha.3]"
         }
       },
       "InstrumentComponents.Drivers.Siglent": {
         "type": "CentralTransitive",
-        "requested": "[0.4.0-alpha.2, 0.4.0-alpha.2]",
-        "resolved": "0.4.0-alpha.2",
-        "contentHash": "cMDYgSjvCmqfmzcru22QViMWJzfGMx8msJmJtUunZxIZkeU9XmshY8SSVSWBQJwsfDW03lezqW+edS/AayeAjg==",
+        "requested": "[0.4.0-alpha.3, 0.4.0-alpha.3]",
+        "resolved": "0.4.0-alpha.3",
+        "contentHash": "gCq475aLB+tF4Bc7BrazW3f3yIHBFwreBSQZXYFl7fjQ7sipYkLXpan6hhOmlV7y1y2V8V9xQo4pdM9vBplmTA==",
         "dependencies": {
-          "InstrumentComponents.Scpi": "[0.4.0-alpha.2]"
+          "InstrumentComponents.Scpi": "[0.4.0-alpha.3]"
         }
       },
       "InstrumentComponents.Drivers.Tektronix": {
         "type": "CentralTransitive",
-        "requested": "[0.4.0-alpha.2, 0.4.0-alpha.2]",
-        "resolved": "0.4.0-alpha.2",
-        "contentHash": "1wEmaA3jadaCur00yKGpekrxN+Cc5t7DdrzpNcR83NLQ/4bGFFHCOHfKN0RbVq0Kl8gdID3mK1isd3afzGO5Jw==",
+        "requested": "[0.4.0-alpha.3, 0.4.0-alpha.3]",
+        "resolved": "0.4.0-alpha.3",
+        "contentHash": "Gij2fdMCgPhdfEjbFlSRmwdUlirQIehhz0sDkK6MDCXicWxgtS0eM7fNhEfj22VGcU6fBQHETkQfMSPFF9vDvw==",
         "dependencies": {
-          "InstrumentComponents.Scpi": "[0.4.0-alpha.2]"
+          "InstrumentComponents.Scpi": "[0.4.0-alpha.3]"
         }
       },
       "InstrumentComponents.Runtime": {
         "type": "CentralTransitive",
-        "requested": "[0.4.0-alpha.2, 0.4.0-alpha.2]",
-        "resolved": "0.4.0-alpha.2",
-        "contentHash": "HZDdt7HZmAsoJnJKmiTCQPFpjf0sZywiij8vdnySDeG2D1ak4oH/9JVpPZ//857L3d3/UV9WOowe6BGFHbrn5w==",
+        "requested": "[0.4.0-alpha.3, 0.4.0-alpha.3]",
+        "resolved": "0.4.0-alpha.3",
+        "contentHash": "DuaTFCx+XCuohXTSGewxA4rh8blfNdIXumiIe1Bj9qKIXnTj+/TB2nt2SaNDrSLeSuGEzg1ZN5JULJme0Zy1bQ==",
         "dependencies": {
-          "InstrumentComponents.Abstractions": "[0.4.0-alpha.2]"
+          "InstrumentComponents.Abstractions": "[0.4.0-alpha.3]"
         }
       },
       "InstrumentComponents.Scpi": {
         "type": "CentralTransitive",
-        "requested": "[0.4.0-alpha.2, 0.4.0-alpha.2]",
-        "resolved": "0.4.0-alpha.2",
-        "contentHash": "mc4Z1H5ZkJAwWkpxeeDzIF6KqcHmhnWryZyi+aBdm5teWVbPLwZ6mjUdoLl9wNQoG1qdnuUczqHLD/MomBgzxA==",
+        "requested": "[0.4.0-alpha.3, 0.4.0-alpha.3]",
+        "resolved": "0.4.0-alpha.3",
+        "contentHash": "GnSU6U9d3Oo4UOmSyLYnQizXMRTXaaN9M0rzDSPKALZa9di2EUUUgWLMmOQGAhyZPFmw/w8MYwbApFmkYTiO0w==",
         "dependencies": {
-          "InstrumentComponents.Abstractions": "[0.4.0-alpha.2]"
+          "InstrumentComponents.Abstractions": "[0.4.0-alpha.3]"
+        }
+      },
+      "InstrumentComponents.Workflows": {
+        "type": "CentralTransitive",
+        "requested": "[0.1.0-alpha.1, 0.1.0-alpha.1]",
+        "resolved": "0.1.0-alpha.1",
+        "contentHash": "t4MwQoLdPLOeLqclrzdFsTVkLLdX3b0OYt3RXIczFZyYp3/l5H85gUaBkKPH8qYnteJn3T9+5AUCMO0rD/misA==",
+        "dependencies": {
+          "InstrumentComponents.Runtime": "[0.4.0-alpha.3]"
         }
       },
       "IviFoundation.Visa": {

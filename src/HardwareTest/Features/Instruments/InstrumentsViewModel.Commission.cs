@@ -128,10 +128,10 @@ public partial class InstrumentsViewModel
         return true;
     }
 
-    private SlotOverrideItemViewModel? BoundSlotForResource(string resource)
+    private IReadOnlyList<SlotOverrideItemViewModel> SlotsForIdentityQuery(string resource)
         => SelectedSlot is { } selected && string.Equals(selected.EffectiveResource, resource, StringComparison.OrdinalIgnoreCase)
-            ? selected
-            : VisibleSlots.FirstOrDefault(slot => string.Equals(slot.EffectiveResource, resource, StringComparison.OrdinalIgnoreCase));
+            ? [selected]
+            : VisibleSlots.Where(slot => string.Equals(slot.EffectiveResource, resource, StringComparison.OrdinalIgnoreCase)).ToArray();
 
     private void RefreshCommission()
     {
@@ -143,6 +143,7 @@ public partial class InstrumentsViewModel
             RoleHint = s.RoleHint,
             TypeName = s.TypeName,
             ConfigurationIssue = s.ConfigurationIssue,
+            ConfigurationWarning = s.ConfigurationWarning,
             EffectiveResource = s.EffectiveResource,
         }).ToList();
         var useMock = _visaModeController?.EffectiveUseMockVisa ?? _settingsStore.AppSettings.UseMockVisa;
@@ -156,13 +157,26 @@ public partial class InstrumentsViewModel
             CommissionHint = configuration.SlotName + ": " + configuration.ConfigurationIssue + " Correct the saved binding in Authoring, then refresh plan slots.";
             ShowCommissionStrip = true; return;
         }
+        var pending = VisibleSlots.FirstOrDefault(slot => slot.Readiness.Kind == StationSlotReadinessKind.PendingStationConfiguration);
+        var needsBinding = VisibleSlots.FirstOrDefault(slot => slot.Readiness.Kind == StationSlotReadinessKind.Unbound)
+            ?? VisibleSlots.FirstOrDefault(slot => slot.Readiness.Kind == StationSlotReadinessKind.DemoOnly);
+        if (pending is not null && needsBinding is null)
+        {
+            CommissionStepIndex = 1;
+            CommissionTitle = "Station commissioning pending";
+            CommissionHint = pending.SlotName + ": " + pending.ConfigurationWarning
+                + " Review the station inventory and address binding. This saved plan awaits station composition; Run validates the effective bindings for its selected steps."
+                + (BindingsReadOnly ? " " + BindingOwnershipHint : " Save any address changes.");
+            ShowCommissionStrip = true;
+            return;
+        }
         if (BindingsReadOnly)
         {
             CommissionStepIndex = report.CanRun ? 3 : 1;
             CommissionTitle = report.CanRun ? "Deployment bindings" : "Deployment bindings need attention";
             CommissionHint = report.CanRun
                 ? "Inspect the configured slots or query their identities. Go to Run when ready."
-                : BindingOwnershipHint;
+                : report.OperatorSummary + " " + BindingOwnershipHint;
             ShowCommissionStrip = true;
             return;
         }
@@ -175,13 +189,14 @@ public partial class InstrumentsViewModel
             return;
         }
 
-        var unbound = VisibleSlots.FirstOrDefault(s => s.Readiness.Kind == StationSlotReadinessKind.Unbound)
-                      ?? VisibleSlots.FirstOrDefault(s => s.Readiness.BlocksRun);
+        var unbound = needsBinding;
         if (unbound is not null)
         {
             CommissionStepIndex = 1;
             CommissionTitle = "2 · Bind slot";
-            CommissionHint = $"{unbound.SlotName}: select a resource, then Apply selected resource.";
+            CommissionHint = unbound.Readiness.Kind == StationSlotReadinessKind.DemoOnly
+                ? $"{unbound.SlotName}: Use mock VISA is off. Select a real resource, then Apply selected resource."
+                : $"{unbound.SlotName}: select a resource, then Apply selected resource.";
             ShowCommissionStrip = true;
             return;
         }

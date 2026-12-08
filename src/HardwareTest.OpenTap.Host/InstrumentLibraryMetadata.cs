@@ -7,7 +7,7 @@ namespace HardwareTest.OpenTap.Host;
 /// Shared installed-library declarations; readers enforce their own physical boundary.
 internal static class InstrumentLibraryMetadata
 {
-    internal static readonly string[] Files = ["InstrumentComponents.Abstractions.dll", "InstrumentComponents.Runtime.dll", "InstrumentComponents.dll", "InstrumentComponents.OpenTap.dll"];
+    internal static readonly string[] Files = ["InstrumentComponents.Abstractions.dll", "InstrumentComponents.Runtime.dll", "InstrumentComponents.Workflows.dll", "InstrumentComponents.dll", "InstrumentComponents.OpenTap.dll"];
 
     internal static XElement[] Validate(XElement package, Func<string, byte[]> readPayload)
     {
@@ -20,8 +20,8 @@ internal static class InstrumentLibraryMetadata
         try
         {
             var version = SemanticVersion.Parse((string?)package.Attribute("Version") ?? "");
-            if (version.ToString().Split('+')[0] != PublishedInstrumentComponents.Version)
-                throw new IOException($"Library package must use current version {PublishedInstrumentComponents.Version}.");
+            if (version.ToString().Split('+')[0] != PublishedInstrumentComponents.BundledVersion)
+                throw new IOException($"Library package must use current version {PublishedInstrumentComponents.BundledVersion}.");
         }
         catch (Exception error) when (error is FormatException or ArgumentException)
         { throw new IOException("Library package version metadata is invalid.", error); }

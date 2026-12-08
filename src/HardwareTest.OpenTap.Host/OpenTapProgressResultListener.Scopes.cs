@@ -29,9 +29,22 @@ internal sealed partial class ProgressResultListener
             ? OpenTapPresentation.TryReadMixin(OpenTapLoopProgress.FindStepById(_plan, execution.Producer))
             : null;
 
+    private void ExportLogicalSlot(Guid stepRunId)
+    {
+        if (_executions.TryGetValue(stepRunId, out var execution)
+            && _authoredSlots.TryGetValue(execution.Producer, out var logical))
+        {
+            _export?.WriteLogicalSlot(stepRunId, execution.Producer, logical, _ownerSlots.GetValueOrDefault(execution.Producer) ?? "");
+        }
+    }
+
     private void StampExecution(StoredSample sample, Guid stepRunId)
     {
         if (!_executions.TryGetValue(stepRunId, out var execution)) return;
+        sample.AuthoredLogicalSlot = _authoredSlots.GetValueOrDefault(execution.Producer);
+        sample.ActualOwnerSlot = _ownerSlots.GetValueOrDefault(execution.Producer);
+        if (sample.AuthoredLogicalSlot is { } logical)
+            _export?.WriteLogicalSlot(stepRunId, execution.Producer, logical, sample.ActualOwnerSlot ?? "");
         sample.ProducerStepId = execution.Producer;
         sample.StepRunId = stepRunId;
         sample.LoopRunId = execution.LoopRunId;

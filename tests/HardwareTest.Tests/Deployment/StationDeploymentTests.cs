@@ -32,7 +32,7 @@ public sealed class StationDeploymentTests
             {
               "schemaVersion":1,"releaseLock":"missing.json","programId":"bench","programDirectory":"program",
               "nativeGpibEndpoints":[
-                {"address":"GPIB0::7::2::INSTR","requireTrailingLineFeed":true,"driverId":"keysight.hp3585b","commissioning":"QualifiedNativeTraceNormalModeConfirmed"},
+                {"address":"GPIB0::7::2::INSTR","requireTrailingLineFeed":true,"driverId":"keysight.hp3585b","commissioning":"QualifiedNativeTraceNormalModeConfirmed","sweepTimeoutMilliseconds":75000,"ungatedZeroSpanNormalModeConfirmed":false},
                 {"address":"GPIB0::7::2::INSTR"}
               ]
             }
@@ -40,7 +40,8 @@ public sealed class StationDeploymentTests
         File.WriteAllText(path, json);
         var recipe = JsonSerializer.Deserialize(json, StationDeploymentJson.Default.StationRecipe)!;
         Assert.Equal(new StationNativeGpibEndpoint("GPIB0::7::2::INSTR", RequireTrailingLineFeed: true,
-            DriverId: "keysight.hp3585b", Commissioning: "QualifiedNativeTraceNormalModeConfirmed"), recipe.NativeGpibEndpoints![0]);
+            DriverId: "keysight.hp3585b", Commissioning: "QualifiedNativeTraceNormalModeConfirmed",
+            SweepTimeoutMilliseconds: 75_000, UngatedZeroSpanNormalModeConfirmed: false), recipe.NativeGpibEndpoints![0]);
         var output = Path.Combine(temp.Path, "payload");
         var failure = await Assert.ThrowsAsync<InvalidDataException>(() => new StationDeployment(path).AssembleAsync(output));
         Assert.Contains("configured more than once", failure.Message);

@@ -69,6 +69,9 @@
                 <TextBox Text="{Binding EditDeviceChannels}" AutomationProperties.Name="Confirmed device channels"/>
                 <TextBlock Text="Confirmed outputs (empty = unknown)"/>
                 <TextBox Text="{Binding EditDeviceOutputs}" PlaceholderText="none, fgen, or psu:1,psu:2" AutomationProperties.Name="Confirmed device outputs"/>
+                <ComboBox ItemsSource="{Binding DeviceExecutionPolicies}" SelectedItem="{Binding EditDeviceExecutionPolicy}" AutomationProperties.Name="Device execution policy"/>
+                <NumericUpDown Value="{Binding EditDeviceSweepTimeoutMilliseconds}" Minimum="1" Maximum="600000" PlaceholderText="Inherit station sweep budget" AutomationProperties.Name="Sweep timeout milliseconds"/>
+                <CheckBox IsThreeState="True" IsChecked="{Binding EditDeviceUngatedZeroSpanNormalModeConfirmed}" Content="Ungated zero-span confirmed (indeterminate inherits station)" AutomationProperties.Name="Ungated zero span authority"/>
                 <TextBlock Text="Confirm every physical output before using Shutdown. Empty retains the published inventory; unknown output coverage cannot pass shutdown." TextWrapping="Wrap" Classes="purpose"/>
                 <StackPanel Spacing="4" IsVisible="{Binding HasEditDeviceCommissioningOptions}">
                   <TextBlock Text="Confirmed commissioning"/>
@@ -147,6 +150,15 @@
                 </DataTemplate>
               </ComboBox.ItemTemplate>
             </ComboBox>
+          </StackPanel>
+          <StackPanel Spacing="4" IsVisible="{Binding NewDeviceSweepBindingOptions, Converter={x:Static ObjectConverters.IsNotNull}}">
+            <TextBlock Text="Sweep timeout (ms)"/>
+            <NumericUpDown Value="{Binding NewDeviceSweepTimeoutMilliseconds}" Minimum="1" Maximum="600000"
+                           PlaceholderText="Inherit station sweep budget" AutomationProperties.Name="New device sweep timeout milliseconds"/>
+            <CheckBox IsThreeState="True" IsChecked="{Binding NewDeviceUngatedZeroSpanNormalModeConfirmed}"
+                      Content="Confirm ungated zero-span operation in normal mode"
+                      ToolTip.Tip="A mixed state inherits the station declaration. Clear the check to record an explicit denial."
+                      AutomationProperties.Name="New device ungated zero span authority"/>
           </StackPanel>
           <StackPanel Spacing="4" IsVisible="{Binding !HasNewDeviceCommissioningOptions}">
             <TextBlock Text="Commissioning assertion (only when required)"/>

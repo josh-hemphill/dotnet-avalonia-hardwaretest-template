@@ -104,6 +104,12 @@
                                   <TextBox Text="{Binding Outputs}" AutomationProperties.Name="Native GPIB outputs"/>
                                   <TextBlock Text="Commissioning"/>
                                   <TextBox Text="{Binding Commissioning}" AutomationProperties.Name="Native GPIB commissioning" TextWrapping="Wrap" AcceptsReturn="True"/>
+                                  <TextBlock Text="HP 3585B sweep timeout (ms)"/>
+                                  <TextBox Text="{Binding SweepTimeoutMilliseconds}" PlaceholderText="Leave blank to use the driver default" AutomationProperties.Name="Native GPIB sweep timeout"/>
+                                  <CheckBox IsThreeState="True" IsChecked="{Binding UngatedZeroSpanNormalModeConfirmed}"
+                                            Content="Confirm ungated zero-span operation in normal mode"
+                                            ToolTip.Tip="A mixed state leaves this setting unspecified. Clear the check to record an explicit denial."
+                                            AutomationProperties.Name="Native GPIB ungated zero-span confirmation"/>
                                 </StackPanel>
                               </Expander>
                               <Button Content="Remove endpoint" Command="{Binding RemoveCommand}" HorizontalAlignment="Left" AutomationProperties.Name="Remove native GPIB endpoint"/>

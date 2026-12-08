@@ -8,8 +8,17 @@ public sealed record CriterionRequirements(bool RequiresThreshold, bool Requires
 
 public static class AuthoringCriteria
 {
+    internal static bool CollectsScalarSeries(MetricDraft metric)
+        => metric.Source is MeasureSource { FunctionId: AuthoringFunctionIds.WorkflowScalarSeries or AuthoringFunctionIds.WorkflowDcPolling };
+
     internal static bool UsesUnitAwareSpectrum(MetricDraft metric)
-        => metric.Source is MeasureSource { FunctionId: "Device." + nameof(CatalogOperation.SpectrumAnalyzerFetchSpectrum) };
+    {
+        if (metric.Source is not MeasureSource source) return false;
+        if (source.FunctionId is AuthoringFunctionIds.WorkflowZeroSpan or AuthoringFunctionIds.WorkflowScopeCapture) return true;
+        return source.FunctionId.StartsWith("Device.", StringComparison.Ordinal)
+            && Enum.TryParse<CatalogOperation>(source.FunctionId[7..], out var operation) && Enum.IsDefined(operation)
+            && operation.Describe().Result is ReplyKind.Trace or ReplyKind.Samples or ReplyKind.CalibratedWaveform or ReplyKind.SpectrumTrace or ReplyKind.SpectrumCapture or ReplyKind.SpectrumTimeTrace;
+    }
 
     public static CriterionRequirements? Requirements(MetricDraft metric)
     {
@@ -50,9 +59,13 @@ public static class AuthoringCriteria
         }
 
         if (limits is null) return;
+        if (CollectsScalarSeries(metric) && (limits.Low.HasValue || limits.High.HasValue || limits.Threshold.HasValue))
+        {
+            throw new AuthoringWorkspaceException($"{AuthoringCompileCodes.CollectionLimits}: Clear the criteria on '{metric.ChannelKey}'. This step collects observations; use a separate analysis to choose and evaluate a series statistic or compliance rule.");
+        }
         if (UsesUnitAwareSpectrum(metric) && (limits.Low.HasValue || limits.High.HasValue || limits.Threshold.HasValue))
         {
-            throw new AuthoringWorkspaceException($"{AuthoringCompileCodes.SpectrumCaptureLimits}: Clear the criteria on '{metric.ChannelKey}'. Use a separate analysis with limits in the reported dBm or dBV unit.");
+            throw new AuthoringWorkspaceException($"{AuthoringCompileCodes.SpectrumCaptureLimits}: Clear the criteria on '{metric.ChannelKey}'. Use a separate analysis with limits in the capture's reported unit.");
         }
 
         foreach (var value in new[] { limits.Low, limits.High, limits.Threshold })

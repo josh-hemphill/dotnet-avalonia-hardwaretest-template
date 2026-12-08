@@ -8,65 +8,60 @@ public sealed partial class OpenTapSession
 {
     public bool TrySetStepEnabled(string stepPath, bool enabled)
     {
-        if (IsExecuting)
+        lock (_sync)
         {
-            return false;
-        }
+            if (IsExecuting || _editingPlan) return false;
+            using var edit = EnterPlanEdit_NoLock();
 
-        var step = FindStepByPath(stepPath);
-        if (step is null || (step is RequireOperatorReferenceAcceptanceStep && !enabled))
-        {
-            return false;
-        }
+            var step = FindStepByPath(stepPath);
+            if (step is null || (step is RequireOperatorReferenceAcceptanceStep && !enabled))
+            {
+                return false;
+            }
 
-        step.Enabled = enabled;
-        ClearReferencePreparation();
-        RefreshTreeEnabled();
-        return true;
+            step.Enabled = enabled;
+            ClearReferencePreparation();
+            RefreshTreeEnabled();
+            return true;
+        }
     }
 
     public bool TrySetAcquireSettings(string stepPath, int? sampleCount, int? intervalMs)
     {
-        if (IsExecuting)
+        lock (_sync)
         {
-            return false;
-        }
+            if (IsExecuting || _editingPlan) return false;
+            using var edit = EnterPlanEdit_NoLock();
 
-        if (FindStepByPath(stepPath) is not AcquireVoltageStep)
-        {
-            return false;
-        }
+            if (FindStepByPath(stepPath) is not AcquireVoltageStep)
+            {
+                return false;
+            }
 
-        var ok = true;
-        if (sampleCount is > 0)
-        {
-            ok &= TrySetParameterForStepPath(stepPath, nameof(AcquireVoltageStep.SampleCount), sampleCount.Value.ToString(CultureInfo.InvariantCulture));
-        }
+            var ok = true;
+            if (sampleCount is > 0)
+            {
+                ok &= TrySetParameterForStepPath(stepPath, nameof(AcquireVoltageStep.SampleCount), sampleCount.Value.ToString(CultureInfo.InvariantCulture), currentEdit: true);
+            }
 
-        if (intervalMs is >= 0)
-        {
-            ok &= TrySetParameterForStepPath(stepPath, nameof(AcquireVoltageStep.IntervalMs), intervalMs.Value.ToString(CultureInfo.InvariantCulture));
-        }
+            if (intervalMs is >= 0)
+            {
+                ok &= TrySetParameterForStepPath(stepPath, nameof(AcquireVoltageStep.IntervalMs), intervalMs.Value.ToString(CultureInfo.InvariantCulture), currentEdit: true);
+            }
 
-        return ok;
+            return ok;
+        }
     }
 
     public bool TrySetMeanGteThreshold(string stepPath, double threshold)
     {
-        if (IsExecuting)
+        lock (_sync)
         {
-            return false;
+            if (IsExecuting || _editingPlan) return false;
+            using var edit = EnterPlanEdit_NoLock();
+            if (FindStepByPath(stepPath) is not MeanGteStep) return false;
+            return TrySetParameterForStepPath(stepPath, nameof(MeanGteStep.Threshold), threshold.ToString(CultureInfo.InvariantCulture), currentEdit: true);
         }
-
-        if (FindStepByPath(stepPath) is not MeanGteStep)
-        {
-            return false;
-        }
-
-        return TrySetParameterForStepPath(
-            stepPath,
-            nameof(MeanGteStep.Threshold),
-            threshold.ToString(CultureInfo.InvariantCulture));
     }
 
     public IReadOnlyList<OpenTapParameterInfo> EnumerateParameters(
@@ -75,6 +70,7 @@ public sealed partial class OpenTapSession
         bool includeReadOnly = false,
         OpenTapParameterListing listing = OpenTapParameterListing.StationOverrides)
     {
+        using var read = TryEnterPlanRead() ?? throw new InvalidOperationException("The plan is owned by an execution, read or edit.");
         if (_plan is null)
         {
             return [];
@@ -110,6 +106,8 @@ public sealed partial class OpenTapSession
     public bool TryGetParameter(string memberKey, out string? value)
     {
         value = null;
+        using var read = TryEnterPlanRead();
+        if (read is null) return false;
         if (!TryResolveOwner(memberKey, out var owner, out var memberName))
         {
             return false;
@@ -120,11 +118,15 @@ public sealed partial class OpenTapSession
 
     public bool TrySetParameter(string memberKey, string value)
     {
-        if (IsExecuting)
+        lock (_sync)
         {
-            return false;
+            if (IsExecuting || _editingPlan) return false;
+            using var edit = EnterPlanEdit_NoLock();
+            return TrySetParameterUnderEdit(memberKey, value);
         }
-
+    }
+    private bool TrySetParameterUnderEdit(string memberKey, string value)
+    {
         if (!TryResolveOwner(memberKey, out var owner, out var memberName))
         {
             return false;
@@ -140,7 +142,7 @@ public sealed partial class OpenTapSession
         return ok;
     }
 
-    private bool TrySetParameterForStepPath(string stepPath, string memberName, string value)
+    private bool TrySetParameterForStepPath(string stepPath, string memberName, string value, bool currentEdit = false)
     {
         var step = FindStepByPath(stepPath);
         if (step is null)
@@ -148,7 +150,8 @@ public sealed partial class OpenTapSession
             return false;
         }
 
-        return TrySetParameter(OpenTapParameterBridge.FormatStepMemberKey(step.Id.ToString(), memberName), value);
+        return currentEdit ? TrySetParameterUnderEdit(OpenTapParameterBridge.FormatStepMemberKey(step.Id.ToString(), memberName), value)
+            : TrySetParameter(OpenTapParameterBridge.FormatStepMemberKey(step.Id.ToString(), memberName), value);
     }
 
     private bool TryResolveOwner(string memberKey, out object owner, out string memberName)
@@ -179,6 +182,8 @@ public sealed partial class OpenTapSession
 
     public bool TryGetStepConditionSummary(string stepPath, out string? summary)
     {
+        using var read = TryEnterPlanRead();
+        if (read is null) { summary = null; return false; }
         summary = null;
         var step = FindStepByPath(stepPath);
         if (step is null)
@@ -217,11 +222,8 @@ public sealed partial class OpenTapSession
 
         lock (_sync)
         {
-            if (IsExecuting)
-            {
-                return false;
-            }
-
+            if (IsExecuting || _editingPlan) return false;
+            using var edit = EnterPlanEdit_NoLock();
             var bound = TryBindSlotResource_NoLock(slotName, resource);
             if (bound) ClearReferencePreparation();
             return bound;
@@ -244,12 +246,13 @@ public sealed partial class OpenTapSession
         }
 
         var trimmed = resource.Trim();
-        if (!InstrumentResourceAccess.TrySetResource(instr, trimmed))
-        {
-            return false;
-        }
-
-        slot.ResourceName = trimmed;
+        var overrides = new Dictionary<string, string>(_stationSlotAddresses, StringComparer.OrdinalIgnoreCase) { [slotName] = trimmed };
+        List<OpenTapInstrumentSlot> slots;
+        try { slots = DescribeStationSlots_NoLock(overrides); }
+        catch (ArgumentException) { return false; }
+        _stationSlotAddresses = System.Collections.Frozen.FrozenDictionary.ToFrozenDictionary(overrides, StringComparer.OrdinalIgnoreCase);
+        _slots = slots;
+        Raise(nameof(InstrumentSlots));
 
         return true;
     }

@@ -11,13 +11,18 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: ui-review-capture-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
+  instrument-candidate:
+    uses: ./.github/workflows/instrument-candidate.yml
+
   capture:
+    needs: instrument-candidate
     if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.body, '<!-- authoring-ui-review -->')
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -29,6 +34,23 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          artifact-ids: ${{ needs.instrument-candidate.outputs.artifact_id }}
+          path: ${{ runner.temp }}/instrument-candidate
+          merge-multiple: true
+      - name: Verify the selected package cohort
+        shell: pwsh
+        run: |
+          $manifest = Join-Path $env:RUNNER_TEMP 'instrument-candidate/candidate.json'
+          python tools/ci/verify_instrument_cohort.py --manifest $manifest
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate artifact verification failed.' }
+          "HARDWARETEST_CI_COHORT_MANIFEST=$manifest" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "NUGET_PACKAGES=$(Join-Path $env:RUNNER_TEMP 'candidate-nuget-cache')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
       - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
         env:
           DOTNET_INSTALL_DIR: ${{ runner.temp }}/hardwaretest-dotnet

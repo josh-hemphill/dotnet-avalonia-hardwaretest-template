@@ -53,3 +53,7 @@ desktop.ini
 
 ## Node tooling
 node_modules/
+
+# CI artifact intake helpers
+__pycache__/
+*.pyc

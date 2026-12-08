@@ -11,12 +11,66 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  instrument-candidate:
+    uses: ./.github/workflows/instrument-candidate.yml
+
+  refresh-candidate-locks:
+    # This diagnostic producer never supplies mutable locks to the qualification
+    # jobs below. Its output is reviewed and committed, then ordinary CI restores
+    # the committed graph in locked mode on both platforms.
+    needs: instrument-candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/hardwaretest-dotnet
+        with:
+          global-json-file: global.json
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          artifact-ids: ${{ needs.instrument-candidate.outputs.artifact_id }}
+          path: ${{ runner.temp }}/instrument-candidate
+          merge-multiple: true
+      - name: Produce real NuGet lock graphs for review
+        shell: python
+        run: |
+          import hashlib,json,os,pathlib,shutil,subprocess,sys
+          root=pathlib.Path(os.environ['RUNNER_TEMP']);stage=root/'instrument-candidate';output=root/'candidate-locks';output.mkdir()
+          subprocess.run([sys.executable,'tools/ci/verify_instrument_cohort.py','--manifest',str(stage/'candidate.json')],check=True)
+          candidate=json.loads((stage/'candidate.json').read_text());records=[]
+          environment=dict(os.environ,NUGET_PACKAGES=str(root/'lock-refresh-nuget'))
+          paths=subprocess.check_output(['git','ls-files','*packages.lock.json','*packages.Debug.lock.json'],text=True).splitlines()
+          before={path:hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest() for path in paths}
+          commands=[]
+          for path in paths:
+              lock=pathlib.Path(path);projects=list(lock.parent.glob('*.csproj'))
+              if len(projects)!=1:raise ValueError('Lockfile project is ambiguous: '+path)
+              configuration='Debug' if lock.name=='packages.Debug.lock.json' else 'Release'
+              command=['dotnet','restore',str(projects[0]),'-p:Configuration='+configuration,'--force-evaluate','-p:RestoreLockedMode=false','-p:InstrumentComponentsSourceRoot=','-p:RestoreConfigFile='+str(stage/'NuGet.Config'),'-p:InstrumentComponentsReleaseArchive='+str(stage/candidate['tapPackage']['file']),'-p:ApprovedInstrumentComponentsArchiveSha256='+candidate['tapPackage']['sha256'],'-p:ApprovedInstrumentComponentsBundleVersion='+candidate['version']]
+              subprocess.run(command,env=environment,check=True);commands.append(dict(project=str(projects[0]),command=command,exitCode=0))
+          for path in paths:
+              lock=pathlib.Path(path);target=output/lock;target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(lock,target)
+              records.append(dict(path=path,beforeSha256=before[path],afterSha256=hashlib.sha256(lock.read_bytes()).hexdigest()))
+          (output/'receipt.json').write_text(json.dumps(dict(sourceCommit=os.environ['GITHUB_SHA'],candidateSha256=hashlib.sha256((stage/'candidate.json').read_bytes()).hexdigest(),commands=commands,records=records),indent=2)+'\n')
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: candidate-locks
+          path: ${{ runner.temp }}/candidate-locks/
+          if-no-files-found: error
+          retention-days: 14
+
   policy:
     runs-on: ubuntu-latest
     outputs:
@@ -37,39 +91,43 @@ jobs:
         run: pnpm exec node tools/ci/profile.ts
 
   linux:
-    needs: policy
+    needs: [policy, instrument-candidate]
     strategy:
       fail-fast: false
       matrix:
         suite: [host, ui, vm, quality]
     uses: ./.github/workflows/ci-suite.yml
     with:
+      candidate_artifact_id: ${{ needs.instrument-candidate.outputs.artifact_id }}
       rid: linux-x64
       suite: ${{ matrix.suite }}
       profile: ${{ needs.policy.outputs.profile }}
 
   windows:
-    needs: policy
+    needs: [policy, instrument-candidate]
     uses: ./.github/workflows/ci-suite.yml
     with:
+      candidate_artifact_id: ${{ needs.instrument-candidate.outputs.artifact_id }}
       rid: win-x64
       suite: windows
       profile: ${{ needs.policy.outputs.profile }}
 
   publish-win:
-    needs: policy
+    needs: [policy, instrument-candidate]
     if: needs.policy.outputs.full == 'true'
     uses: ./.github/workflows/ci-suite.yml
     with:
+      candidate_artifact_id: ${{ needs.instrument-candidate.outputs.artifact_id }}
       rid: win-x64
       suite: publish
       profile: full
 
   publish-linux:
-    needs: policy
+    needs: [policy, instrument-candidate]
     if: needs.policy.outputs.full == 'true'
     uses: ./.github/workflows/ci-suite.yml
     with:
+      candidate_artifact_id: ${{ needs.instrument-candidate.outputs.artifact_id }}
       rid: linux-x64
       suite: publish
       profile: full

@@ -11,7 +11,7 @@ public sealed class StandaloneVisaBootstrapTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "ht-counterpart-bootstrap-" + Guid.NewGuid().ToString("N"));
     private AuthoringWorkspace Workspace(bool library = true) => new(_root, new AuthoringManifest
-    { Dependencies = library ? [new() { Package = PublishedInstrumentComponents.PackageName, Version = PublishedInstrumentComponents.Version }] : [] }, []);
+    { Dependencies = library ? [new() { Package = PublishedInstrumentComponents.PackageName, Version = PublishedInstrumentComponents.BundledVersion }] : [] }, []);
     private OpenTapHome Prepare(AuthoringWorkspace workspace, string? overridePath = null) => new OpenTapHomeBootstrapper().Bootstrap(workspace,
         new() { HomeDirectory = Path.Combine(_root, "home"), Offline = true, InstrumentComponentsPackagePath = overridePath });
 
@@ -38,7 +38,7 @@ public sealed class StandaloneVisaBootstrapTests : IDisposable
     {
         var home = Prepare(Workspace());
         var metadata = Path.Combine(home.Root, "Packages", PublishedInstrumentComponents.PackageName, "package.xml");
-        File.WriteAllText(metadata, File.ReadAllText(metadata).Replace("Version=\"0.4.0-alpha.2\"", $"Version=\"{legacyVersion}\"", StringComparison.Ordinal));
+        var selected = System.Xml.Linq.XDocument.Load(metadata); selected.Root!.SetAttributeValue("Version", legacyVersion); selected.Save(metadata);
         var before = Directory.GetFiles(home.Root, "*", SearchOption.AllDirectories).ToDictionary(path => Path.GetRelativePath(home.Root, path), File.ReadAllBytes);
         var error = Assert.Throws<AuthoringWorkspaceException>(() => Prepare(Workspace(), "missing-override.TapPackage"));
         Assert.Contains("unsupported", error.Message);

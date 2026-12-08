@@ -15,7 +15,13 @@ public static class PublishedInstrumentComponents
     public static string BundledSha256 { get; } = typeof(PublishedInstrumentComponents).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
         .SingleOrDefault(attribute => attribute.Key == "ApprovedInstrumentComponentsArchiveSha256")?.Value?.ToLowerInvariant() ?? Sha256;
 
-    public static string BundledOrigin => BundledSha256 == Sha256 ? Origin : "Local source build. See source-build.json in the application distribution.";
+    /// <summary>Approved candidate identity; the public release pin above remains historical until publication.</summary>
+    public static string BundledVersion { get; } = typeof(PublishedInstrumentComponents).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+        .SingleOrDefault(attribute => attribute.Key == "ApprovedInstrumentComponentsBundleVersion")?.Value ?? Version;
+
+    public static string BundledArchiveName => "InstrumentComponents.OpenTap." + BundledVersion + ".TapPackage";
+
+    public static string BundledOrigin => BundledSha256 == Sha256 ? Origin : "Caller-approved candidate. See the package cohort or source-build receipt in the application distribution.";
 
     /// <summary>Opens an independent, caller-owned stream of the verified release archive.</summary>
     public static Stream OpenArchive() => typeof(PublishedInstrumentComponents).Assembly.GetManifestResourceStream(

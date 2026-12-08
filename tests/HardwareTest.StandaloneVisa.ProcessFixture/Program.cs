@@ -168,7 +168,7 @@ if (args is ["--loaded-unsupported", var unsupportedHome])
     _ = System.Reflection.Assembly.LoadFrom(Path.Combine(unsupportedHome, "replacement.dll"));
     var catalog = new OpenTapHostCatalog(new AppSettings(), Serilog.Log.Logger, new FixtureBroker(), enablePhysicalExecution: true);
     try { catalog.EnsurePlugins(); throw new InvalidOperationException("Unsupported loaded library was accepted."); }
-    catch (InvalidOperationException error) when (error.Message.Contains("current 0.4.0-alpha.2 broker-managed execution contract", StringComparison.Ordinal)) { }
+    catch (InvalidOperationException error) when (error.Message.Contains($"current {PublishedInstrumentComponents.BundledVersion} broker-managed execution contract", StringComparison.Ordinal)) { }
     Console.WriteLine("unsupported-loaded-library-refused");
     return 0;
 }
@@ -225,6 +225,12 @@ static string[] ParseRoots(string json)
 
 static int RunPublishedProbe(FixtureBroker broker)
 {
+    // Metadata collection does not install a global execution provider. Bind
+    // explicitly in this owned session after genuine assembly validation.
+    using var scope = OpenTap.Session.Create(OpenTap.SessionOptions.None);
+    var binder = typeof(OpenTapHostCatalog).Assembly.GetType("HardwareTest.OpenTap.Host.InstrumentComponentsScpiIo")!;
+    if (!(bool)binder.GetMethod("TryRegisterProvider")!.Invoke(null, [broker])!)
+        throw new InvalidOperationException("The owned execution provider was unavailable.");
     // Resolve the typed probe only after the owned loader has established both bases.
     // Main must not make a compiled call to a method containing library type tokens.
     var type = System.Reflection.Assembly.GetExecutingAssembly().GetType("PublishedInterfaceProbe")!;

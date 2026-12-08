@@ -12,8 +12,8 @@ namespace HardwareTest.Authoring.Tests;
 public sealed class BundledLibraryBootstrapTests : IDisposable
 {
     private readonly string root = Path.Combine(Path.GetTempPath(), "ht-bundled-tests-" + Guid.NewGuid().ToString("N"));
-    private AuthoringWorkspace Workspace(string version = "0.4.0-alpha.2") => new(root, new AuthoringManifest
-    { Dependencies = [new() { Package = PublishedInstrumentComponents.PackageName, Version = version }] }, []);
+    private AuthoringWorkspace Workspace(string? version = null) => new(root, new AuthoringManifest
+    { Dependencies = [new() { Package = PublishedInstrumentComponents.PackageName, Version = version ?? PublishedInstrumentComponents.BundledVersion }] }, []);
     private OpenTapHome Prepare(AuthoringWorkspace workspace, string name = "home", string? path = null) => new OpenTapHomeBootstrapper().Bootstrap(workspace,
         new() { HomeDirectory = Path.Combine(root, name), Offline = true, InstrumentComponentsPackagePath = path });
 
@@ -153,8 +153,8 @@ public sealed class BundledLibraryBootstrapTests : IDisposable
         Assert.Contains("Only an InstrumentComponents.OpenTap package", error.Message);
         AssertFiles(before, home);
         var provenance = File.ReadAllText(Path.Combine(home.Root, "Packages", PublishedInstrumentComponents.PackageName, "hardwaretest-provenance.json"));
-        Assert.Contains(PublishedInstrumentComponents.Origin, provenance);
-        Assert.Contains(PublishedInstrumentComponents.Sha256, provenance);
+        Assert.Contains(PublishedInstrumentComponents.BundledOrigin, provenance);
+        Assert.Contains(PublishedInstrumentComponents.BundledSha256, provenance);
         Assert.Equal(before[payload], File.ReadAllBytes(Path.Combine(home.Root, payload)));
     }
 
@@ -236,7 +236,7 @@ public sealed class BundledLibraryBootstrapTests : IDisposable
         var home = Prepare(Workspace());
         File.WriteAllText(Path.Combine(home.Root, "unrelated.txt"), "selected home sentinel");
         File.WriteAllText(Path.Combine(home.Root, "package.xml"),
-            $"""<Package Name="{PublishedInstrumentComponents.PackageName}" Version="{PublishedInstrumentComponents.Version}" />""");
+            $"""<Package Name="{PublishedInstrumentComponents.PackageName}" Version="{PublishedInstrumentComponents.BundledVersion}" />""");
         if (declared)
         {
             var metadata = Path.Combine(home.Root, "Packages", PublishedInstrumentComponents.PackageName, "package.xml");
@@ -468,11 +468,11 @@ public sealed class BundledLibraryBootstrapTests : IDisposable
         var replacement = File.ReadAllBytes(Path.Combine(home.Root, "InstrumentComponents.dll")).Concat(new byte[] { 0 }).ToArray();
         File.WriteAllBytes(Path.Combine(folder, "InstrumentComponents.dll"), replacement);
         File.Copy(Path.Combine(home.Root, "InstrumentComponents.OpenTap.dll"), Path.Combine(folder, "InstrumentComponents.OpenTap.dll"));
-        foreach (var sdk in new[] { "InstrumentComponents.Abstractions.dll", "InstrumentComponents.Runtime.dll" }) File.Copy(Path.Combine(home.Root, sdk), Path.Combine(folder, sdk));
+        foreach (var sdk in new[] { "InstrumentComponents.Abstractions.dll", "InstrumentComponents.Runtime.dll", "InstrumentComponents.Workflows.dll" }) File.Copy(Path.Combine(home.Root, sdk), Path.Combine(folder, sdk));
         var metadata = unpacked ? folder : Path.Combine(folder, "Packages", PublishedInstrumentComponents.PackageName);
         _ = Directory.CreateDirectory(metadata);
-        var version = PublishedInstrumentComponents.Version + (buildMetadata ? "+custom.1" : "");
-        File.WriteAllText(Path.Combine(metadata, "package.xml"), $"""<Package Name="{PublishedInstrumentComponents.PackageName}" Version="{version}"><Files><File Path="InstrumentComponents.dll" /><File Path="InstrumentComponents.OpenTap.dll" /><File Path="InstrumentComponents.Abstractions.dll" /><File Path="InstrumentComponents.Runtime.dll" /></Files></Package>""");
+        var version = PublishedInstrumentComponents.BundledVersion + (buildMetadata ? "+custom.1" : "");
+        File.WriteAllText(Path.Combine(metadata, "package.xml"), $"""<Package Name="{PublishedInstrumentComponents.PackageName}" Version="{version}"><Files><File Path="InstrumentComponents.dll" /><File Path="InstrumentComponents.OpenTap.dll" /><File Path="InstrumentComponents.Abstractions.dll" /><File Path="InstrumentComponents.Runtime.dll" /><File Path="InstrumentComponents.Workflows.dll" /></Files></Package>""");
         if (unpacked) return (folder, replacement);
         var archive = Path.Combine(root, "custom-library.TapPackage");
         ZipFile.CreateFromDirectory(folder, archive);
@@ -495,15 +495,15 @@ public sealed class BundledLibraryBootstrapTests : IDisposable
     private static void AssertBundledProvenance(OpenTapHome home)
     {
         var provenance = Provenance(home);
-        Assert.Contains(PublishedInstrumentComponents.Origin, provenance);
-        Assert.Contains(PublishedInstrumentComponents.Sha256, provenance);
+        Assert.Contains(PublishedInstrumentComponents.BundledOrigin, provenance);
+        Assert.Contains(PublishedInstrumentComponents.BundledSha256, provenance);
     }
     private static void AssertCustomProvenance(OpenTapHome home)
     {
         var provenance = Provenance(home);
         Assert.Equal("""{"source":"custom"}""", provenance);
-        Assert.DoesNotContain(PublishedInstrumentComponents.Origin, provenance);
-        Assert.DoesNotContain(PublishedInstrumentComponents.Sha256, provenance);
+        Assert.DoesNotContain(PublishedInstrumentComponents.BundledOrigin, provenance);
+        Assert.DoesNotContain(PublishedInstrumentComponents.BundledSha256, provenance);
     }
     private static Dictionary<string, byte[]> Files(OpenTapHome home) => Directory.GetFiles(home.Root, "*", SearchOption.AllDirectories)
         .ToDictionary(path => Path.GetRelativePath(home.Root, path), File.ReadAllBytes);

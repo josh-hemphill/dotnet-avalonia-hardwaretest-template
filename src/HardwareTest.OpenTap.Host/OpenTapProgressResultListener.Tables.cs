@@ -15,7 +15,9 @@ internal sealed partial class ProgressResultListener
                 return;
             }
 
+            if (WorkflowObservationTables.HasWorkflowFields(result)) result = WorkflowObservationTables.Snapshot(result);
             _export?.WriteUntyped(stepRunId, result);
+            ExportLogicalSlot(stepRunId);
 
             var capture = string.Equals(result.Name, "Capture", StringComparison.OrdinalIgnoreCase);
             if (capture || string.Equals(result.Name, "Sample", StringComparison.OrdinalIgnoreCase))
@@ -107,7 +109,8 @@ internal sealed partial class ProgressResultListener
         }
         catch
         {
-            // Ignore malformed result rows.
+            if (InstrumentResultTables.IsTyped(result.Name) || WorkflowObservationTables.HasWorkflowFields(result)) RejectInstrumentPublication(result.Name);
+            // Legacy unreserved malformed rows retain their established handling.
         }
     }
 }

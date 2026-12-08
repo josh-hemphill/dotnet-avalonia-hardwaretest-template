@@ -14,30 +14,26 @@ internal static class ProcedureWorkspace
 
     internal static string Stage(string source, string app, string data)
     {
-        var programs = Path.Combine(app, "Programs");
-        var tables = Path.Combine(programs, "tables", "advanced-procedure");
-        var plugins = Path.Combine(data, "plugins", "AdvancedProcedure");
-        _ = Directory.CreateDirectory(tables);
-        _ = Directory.CreateDirectory(plugins);
-        foreach (var file in new[] { ProcedurePlan.PlanName, "advanced-procedure.program.json" })
-            File.Copy(Path.Combine(source, file), Path.Combine(programs, file), overwrite: true);
-        foreach (var file in new[] { "station.json", "tests.json" })
-            File.Copy(Path.Combine(source, "tables", "advanced-procedure", file), Path.Combine(tables, file), overwrite: true);
-        if (File.Exists(Path.Combine(source, FixtureDiagram)))
+        var payload = CapturePluginPayload(AppContext.BaseDirectory);
+        var programFiles = new List<string> { ProcedurePlan.PlanName, "advanced-procedure.program.json",
+            "tables/advanced-procedure/station.json", "tables/advanced-procedure/tests.json" };
+        if (File.Exists(Path.Combine(source, FixtureDiagram))) programFiles.Add(FixtureDiagram);
+        var programPayload = CaptureFiles(source, programFiles);
+        if (IncludesJobOrderReport(programPayload.Single(file => file.Name == "advanced-procedure.program.json").Bytes))
+            programPayload = [.. programPayload, .. CaptureFiles(source, [JobOrderReport], programPayload.Sum(file => file.Bytes.LongLength))];
+        var programs = Path.Combine(Path.GetFullPath(app), "Programs");
+        var plugins = Path.Combine(Path.GetFullPath(data), "plugins", "AdvancedProcedure");
+        using var publication = new StageLocks(Path.GetFullPath(app), Path.GetDirectoryName(plugins)!);
+        // Refuse obvious destination conflicts before changing either tree.
+        if (File.Exists(plugins) || programPayload.Any(file => Directory.Exists(Path.Combine(programs, file.Name))))
+            throw new IOException("A stage destination has the wrong file type.");
+        foreach (var file in programPayload)
         {
-            _ = Directory.CreateDirectory(Path.Combine(programs, "prompts"));
-            File.Copy(Path.Combine(source, FixtureDiagram), Path.Combine(programs, FixtureDiagram), overwrite: true);
+            var destination = Path.Combine(programs, file.Name);
+            _ = Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            File.WriteAllBytes(destination, file.Bytes);
         }
-        var catalog = ProgramCatalog.FromFile(Path.Combine(source, ProcedurePlan.PlanName));
-        if (catalog.ReportTemplates.Values.Contains(JobOrderReport, StringComparer.Ordinal))
-        {
-            _ = Directory.CreateDirectory(Path.Combine(programs, "reports"));
-            File.Copy(Path.Combine(source, JobOrderReport), Path.Combine(programs, JobOrderReport), overwrite: true);
-        }
-        foreach (var file in new[] { "HardwareTest.Examples.AdvancedProcedure.dll", "System.IO.Ports.dll" })
-            File.Copy(Path.Combine(AppContext.BaseDirectory, file), Path.Combine(plugins, file), overwrite: true);
-        foreach (var file in Directory.EnumerateFiles(AppContext.BaseDirectory, "*System.IO.Ports.Native*"))
-            File.Copy(file, Path.Combine(plugins, Path.GetFileName(file)), overwrite: true);
+        PublishPluginPayload(plugins, payload);
         Console.WriteLine($"Staged {Path.GetFullPath(programs)} and {Path.GetFullPath(plugins)}");
         return plugins;
     }
@@ -46,16 +42,21 @@ internal static class ProcedureWorkspace
     {
         if (Directory.Exists(workspace) && Directory.EnumerateFileSystemEntries(workspace).Any())
             throw new IOException("Choose an empty directory for the example Authoring workspace.");
+        var pluginPayload = CapturePluginPayload(AppContext.BaseDirectory);
         const string packName = "HardwareTest Advanced Fixture";
         const string tableDirectory = "tables/advanced-procedure";
         const string planId = "advanced-procedure";
         var assets = new[] { tableDirectory + "/station.json", tableDirectory + "/tests.json", JobOrderReport, FixtureDiagram };
+        var programPayload = CaptureFiles(sourceDirectory, assets.Concat([planId + ".TapPlan", planId + ".program.json"]));
         var plans = Path.Combine(workspace, "plans");
         _ = Directory.CreateDirectory(Path.Combine(plans, tableDirectory));
         _ = Directory.CreateDirectory(Path.Combine(plans, "reports"));
         _ = Directory.CreateDirectory(Path.Combine(plans, "prompts"));
-        foreach (var file in assets.Concat([planId + ".TapPlan", planId + ".program.json"]))
-            File.Copy(Path.Combine(sourceDirectory, file), Path.Combine(plans, file));
+        foreach (var file in programPayload)
+        {
+            using var output = new FileStream(Path.Combine(plans, file.Name), FileMode.CreateNew);
+            output.Write(file.Bytes);
+        }
 
         static string Version(Type type)
         {
@@ -68,7 +69,7 @@ internal static class ProcedureWorkspace
             new { package = "OpenTAP", version = Version(typeof(TestPlan)) },
             new { package = "HardwareTest Basic", version = Version(typeof(MockDmmInstrument)) },
             new { package = "HardwareTest Mixins", version = Version(typeof(OpenTap.Plugins.Mixins.PresentationMixinBuilder)) },
-            new { package = PublishedInstrumentComponents.PackageName, version = PublishedInstrumentComponents.Version },
+            new { package = PublishedInstrumentComponents.PackageName, version = PublishedInstrumentComponents.BundledVersion },
             new { package = packName, version }
         };
         var fileName = $"{packName.Replace(' ', '.')}.{version}.TapPackage";
@@ -91,19 +92,147 @@ internal static class ProcedureWorkspace
             programAssets = new Dictionary<string, string[]> { [planId] = assets }
         };
         File.WriteAllText(Path.Combine(workspace, "authoring.json"), JsonSerializer.Serialize(manifest, new JsonSerializerOptions { WriteIndented = true, TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver() }) + "\n");
-        var payload = new[] { typeof(FixtureProcedureStep).Assembly.Location, typeof(System.IO.Ports.SerialPort).Assembly.Location }
-            .Concat(Directory.EnumerateFiles(AppContext.BaseDirectory, "*System.IO.Ports.Native*"))
-            .Select(path => (Path: path, Entry: $"Packages/{packName}/{Path.GetFileName(path)}")).ToArray();
+        var payload = pluginPayload.Select(file => (file.Bytes, Entry: $"Packages/{packName}/{file.Name}")).ToArray();
         XNamespace xml = "http://opentap.io/schemas/package";
         var metadata = new XDocument(new XElement(xml + "Package", new XAttribute("Name", packName),
-            new XAttribute("Version", version), new XAttribute("Architecture", "AnyCPU"), new XAttribute("OS", CurrentOperatingSystem()),
+            new XAttribute("Version", version), new XAttribute("Architecture", System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()), new XAttribute("OS", CurrentOperatingSystem()),
             new XElement(xml + "Dependencies", dependencies.Take(dependencies.Length - 1).Select(dep => new XElement(xml + "PackageDependency",
                 new XAttribute("Package", dep.package), new XAttribute("Version", dep.version)))),
-            new XElement(xml + "Files", payload.Select(file => new XElement(xml + "File", new XAttribute("Path", file.Entry))))));
+            new XElement(xml + "Files", payload.Select(file => new XElement(xml + "File", new XAttribute("Path", file.Entry),
+                new XElement(xml + "Hash", Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(file.Bytes))))))));
         using var archive = ZipFile.Open(Path.Combine(workspace, fileName), ZipArchiveMode.Create);
-        foreach (var file in payload) _ = archive.CreateEntryFromFile(file.Path, file.Entry);
+        foreach (var (Bytes, Entry) in payload)
+        {
+            using var output = archive.CreateEntry(Entry).Open(); output.Write(Bytes);
+        }
         using var stream = archive.CreateEntry($"Packages/{packName}/package.xml").Open();
         metadata.Save(stream);
+    }
+
+    internal sealed record PluginPayload(string Name, byte[] Bytes);
+    private sealed class StageLocks : IDisposable
+    {
+        private readonly FileStream?[] _locks;
+        internal StageLocks(params string[] directories)
+        {
+            var paths = directories.Select(directory => Path.Combine(directory, ".AdvancedProcedure.stage.lock"))
+                .Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)
+                .Order(StringComparer.Ordinal).ToArray();
+            _locks = new FileStream?[paths.Length];
+            try
+            {
+                for (var index = 0; index < paths.Length; index++)
+                {
+                    _ = Directory.CreateDirectory(Path.GetDirectoryName(paths[index])!);
+                    _locks[index] = new(paths[index], FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                }
+            }
+            catch { Dispose(); throw; }
+        }
+        public void Dispose() { foreach (var held in _locks) held?.Dispose(); }
+    }
+
+    // File operations are injected only for deterministic real-filesystem
+    // commit/rollback failures in tests. The Runner always uses the default.
+    internal interface IDirectoryOperations
+    {
+        void Move(string source, string destination);
+        void Delete(string directory);
+    }
+    private sealed class DirectoryOperations : IDirectoryOperations
+    {
+        public void Move(string source, string destination) => Directory.Move(source, destination);
+        public void Delete(string directory) => Directory.Delete(directory, recursive: true);
+    }
+    internal static void PublishPluginPayload(string destination, PluginPayload[] payload, IDirectoryOperations? operations = null)
+    {
+        var io = operations ?? new DirectoryOperations();
+        var parent = Path.GetDirectoryName(destination)!;
+        _ = Directory.CreateDirectory(parent);
+        var temporary = Path.Combine(parent, ".AdvancedProcedure.stage-" + Guid.NewGuid().ToString("N"));
+        var previous = Path.Combine(parent, ".AdvancedProcedure.previous-" + Guid.NewGuid().ToString("N"));
+        var movedPrevious = false; var committed = false; Exception? failure = null;
+        try
+        {
+            _ = Directory.CreateDirectory(temporary);
+            foreach (var file in payload) File.WriteAllBytes(Path.Combine(temporary, file.Name), file.Bytes);
+            if (Directory.Exists(destination)) { io.Move(destination, previous); movedPrevious = true; }
+            io.Move(temporary, destination); committed = true;
+        }
+        catch (Exception error)
+        {
+            failure = error;
+            if (movedPrevious)
+            {
+                try { io.Move(previous, destination); }
+                catch (Exception rollback)
+                {
+                    failure = new AggregateException("Plugin commit failed; restore also failed. Previous payload retained at " + previous, error, rollback);
+                }
+            }
+        }
+        // Preserve original and recovery failures if temporary cleanup fails.
+        try { if (Directory.Exists(temporary)) io.Delete(temporary); }
+        catch (Exception cleanup)
+        {
+            failure = failure is null ? cleanup : new AggregateException("Plugin publication and temporary cleanup failed at " + temporary + "; " + failure.Message, failure, cleanup);
+        }
+        if (failure is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+        if (committed && movedPrevious)
+        {
+            try { io.Delete(previous); }
+            catch (Exception cleanup)
+            {
+                throw new IOException("New plugin payload IS installed. Previous payload cleanup failed; backup retained at " + previous, cleanup);
+            }
+        }
+    }
+
+    internal static PluginPayload[] CapturePluginPayload(string directory)
+    {
+        // Both staging routes share the same optional-dependency closure and
+        // notice. Capture once so package declarations describe the written bytes.
+        string[] names = ["HardwareTest.Examples.AdvancedProcedure.dll", "InstrumentComponents.IO.dll",
+            "InstrumentComponents.Analysis.dll", "System.IO.Ports.dll", "INSTRUMENT-COMPONENTS-NOTICE.txt"];
+        if (OperatingSystem.IsLinux()) names = [.. names, "libSystem.IO.Ports.Native.so"];
+        else if (OperatingSystem.IsMacOS()) names = [.. names, "libSystem.IO.Ports.Native.dylib"];
+        else if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("No serial plugin payload is defined for this OS.");
+        return CaptureFiles(directory, names);
+    }
+
+    private static bool IncludesJobOrderReport(byte[] sidecarBytes)
+    {
+        // Match catalog fallback semantics without reopening the mutable source
+        // files. The captured sidecar is also the exact sidecar we publish.
+        try
+        {
+            using var stream = new MemoryStream(sidecarBytes, writable: false);
+            using var reader = new StreamReader(stream, new System.Text.UTF8Encoding(false, true), detectEncodingFromByteOrderMarks: true);
+            var raw = reader.ReadToEnd();
+            ProgramReferenceDeclarations.RequireSupportedJson(raw);
+            var sidecar = JsonSerializer.Deserialize(raw, ProgramCatalogJsonContext.Default.ProgramSidecar);
+            return sidecar?.ReportTemplates?.Values.Contains(JobOrderReport, StringComparer.Ordinal) == true;
+        }
+        catch (Exception error) when (error is JsonException or InvalidDataException or ArgumentException)
+        { return false; }
+    }
+
+    private static PluginPayload[] CaptureFiles(string directory, IEnumerable<string> names, long previousBytes = 0)
+    {
+        var payload = new List<PluginPayload>(); var bytes = previousBytes;
+        foreach (var name in names)
+        {
+            var source = Path.Combine(directory, name);
+            using var input = File.OpenRead(source);
+            var length = input.Length;
+            if (length > 16000000 || length > 32000000 - bytes)
+                throw new InvalidDataException("The example plugin payload exceeds the supported bound.");
+            var content = new byte[checked((int)length)]; input.ReadExactly(content);
+            if (input.ReadByte() != -1) throw new IOException("An example dependency grew during capture.");
+            bytes += content.LongLength;
+            payload.Add(new(name, content));
+        }
+        return [.. payload];
     }
 
     private static object SerialProfile(string id, string name, int baudRate, int timeoutMs) => new

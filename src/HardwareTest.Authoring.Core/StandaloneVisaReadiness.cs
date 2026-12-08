@@ -107,7 +107,7 @@ public static class StandaloneVisaReadiness
         if (!Exact(PublishedInstrumentComponents.PackageName, StandaloneVisaPackage.BaseVersion)
             || !Exact("OpenTAP", StandaloneVisaPackage.OpenTapVersion))
         {
-            return "Standalone VISA counterpart requires InstrumentComponents.OpenTap 0.4.0-alpha.2 and OpenTAP 9.35.0. The selected dependency versions are unsupported; prepare or import the current packages.";
+            return $"Standalone VISA counterpart requires InstrumentComponents.OpenTap {StandaloneVisaPackage.BaseVersion} and OpenTAP {StandaloneVisaPackage.OpenTapVersion}. The selected dependency versions are unsupported; prepare or import the current packages.";
         }
 
         var manifest = new AuthoringManifest { Dependencies = [new() { Package = PublishedInstrumentComponents.PackageName, Version = StandaloneVisaPackage.BaseVersion }, new() { Package = "OpenTAP", Version = StandaloneVisaPackage.OpenTapVersion }] };
