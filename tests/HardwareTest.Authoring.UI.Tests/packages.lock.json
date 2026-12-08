@@ -450,6 +450,7 @@
         "type": "Project",
         "dependencies": {
           "HardwareTest.Core": "[0.1.0, )",
+          "HardwareTest.Deployment": "[0.1.0, )",
           "HardwareTest.OpenTap.Host": "[0.1.0, )",
           "HardwareTest.OpenTap.Plugins.Basic": "[0.2.0, )",
           "HardwareTest.OpenTap.Plugins.Mixins": "[0.1.0, )",
@@ -484,6 +485,9 @@
           "SerilogTracing": "[2.4.0, )",
           "System.CommandLine": "[2.0.12, )"
         }
+      },
+      "hardwaretest.deployment": {
+        "type": "Project"
       },
       "hardwaretest.opentap.host": {
         "type": "Project",

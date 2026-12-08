@@ -158,7 +158,7 @@ async function projectPaths(opts: Options): Promise<string[]> {
 async function formatCheck(opts: Options): Promise<void> {
     const workspace = join(opts.root, ".ci-format.slnx");
     const auxiliaryProjects = await Array.fromAsync(fs.glob(
-        ["examples/**/*.csproj", "tools/**/*.csproj"],
+        ["examples/**/*.csproj", "tools/**/*.csproj", "validation/**/*.csproj"],
         {
             cwd: opts.root,
             exclude: ["**/bin/**", "**/obj/**", "**/node_modules/**"],

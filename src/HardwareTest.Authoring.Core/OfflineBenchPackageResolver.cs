@@ -5,7 +5,7 @@ namespace HardwareTest.Authoring;
 
 /// Backtracks across the complete dependency graph; a greedy highest-version walk breaks diamonds.
 internal sealed class OfflineBenchPackageResolver(OfflineBenchPackageInventory inventory, string owned,
-    OfflineBenchExportOptions options, CancellationToken cancellationToken)
+    OfflineBenchExportOptions options, CancellationToken cancellationToken, bool useReleaseBaseline = false)
 {
     private readonly HashSet<string> _queried = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _downloaded = new(StringComparer.OrdinalIgnoreCase);
@@ -41,12 +41,15 @@ internal sealed class OfflineBenchPackageResolver(OfflineBenchPackageInventory i
                 .Where(name => !chosen.ContainsKey(name)).Order(StringComparer.OrdinalIgnoreCase).FirstOrDefault();
             if (next is null) return chosen;
             if (string.IsNullOrWhiteSpace(next)) throw new AuthoringWorkspaceException("A package dependency has an empty name.");
-            inventory.EnsureCandidates(next);
             var required = active.Where(requirement => requirement.Name.Equals(next, StringComparison.OrdinalIgnoreCase)).ToArray();
-            if (options.DownloadMissing && !inventory.Candidates.Any(candidate => candidate.Name.Equals(next, StringComparison.OrdinalIgnoreCase) && Satisfies(candidate, required)))
+            var runtimeProvided = useReleaseBaseline && OfflineBenchBundle.IsRuntimeProvidedPackage(next);
+            if (!runtimeProvided) inventory.EnsureCandidates(next);
+            if (!runtimeProvided && options.DownloadMissing && !inventory.Candidates.Any(candidate => candidate.Name.Equals(next, StringComparison.OrdinalIgnoreCase) && Satisfies(candidate, required)))
                 _ = Download(next, required[0].VersionRange);
-            var candidates = inventory.Candidates.Where(candidate => candidate.Name.Equals(next, StringComparison.OrdinalIgnoreCase) && Satisfies(candidate, required))
-                .OrderBy(candidate => candidate.Priority).ThenByDescending(candidate => candidate.Version).ThenBy(candidate => candidate.Archive, StringComparer.Ordinal).ToArray();
+            var candidates = inventory.Candidates.Where(candidate => candidate.Name.Equals(next, StringComparison.OrdinalIgnoreCase)
+                    && (!runtimeProvided || candidate.Archive.Length == 0) && Satisfies(candidate, required))
+                .OrderBy(candidate => candidate.Priority).ThenByDescending(candidate => candidate.Version)
+                .ThenBy(candidate => candidate.ArchiveSha256, StringComparer.Ordinal).ToArray();
             foreach (var sameVersion in candidates.GroupBy(candidate => candidate.Version.ToString(), StringComparer.Ordinal))
             {
                 if (sameVersion.Select(candidate => candidate.PayloadHash).Distinct(StringComparer.Ordinal).Skip(1).Any())
@@ -61,7 +64,7 @@ internal sealed class OfflineBenchPackageResolver(OfflineBenchPackageInventory i
             }
             // A locally available version can fail only after its transitive closure is considered.
             // In opt-in mode, repository alternatives must still be tried before declaring conflict.
-            if (options.DownloadMissing && Download(next, required[0].VersionRange)) return Search(chosen, constraints);
+            if (!runtimeProvided && options.DownloadMissing && Download(next, required[0].VersionRange)) return Search(chosen, constraints);
             // A parent with available candidates failed because of a real leaf
             // problem; replacing it with the parent's name hides the remedy.
             if (candidates.Length == 0) RecordFailure(next, required, chosen);
@@ -73,6 +76,8 @@ internal sealed class OfflineBenchPackageResolver(OfflineBenchPackageInventory i
             _failure = $"Cannot resolve '{name}' for {options.TargetOS}/{options.TargetArchitecture}; required constraints: {string.Join(" AND ", constraints.Select(requirement => requirement.VersionRange).Distinct(StringComparer.Ordinal))}. A required archive is missing or the dependency constraints conflict."
                 + (chosen.Count == 0 ? string.Empty : " Selected candidates: " + string.Join(", ", chosen.Values.Select(package => package.Name + " " + package.Version)) + ".")
                 + inventory.Diagnostics(name);
+            if (useReleaseBaseline && OfflineBenchBundle.IsRuntimeProvidedPackage(name))
+                _failure += " Use a matching HardwareTest release and declare any required bundled instrument adapters in authoring.json.";
         }
     }
 

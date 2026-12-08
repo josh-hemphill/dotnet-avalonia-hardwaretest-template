@@ -365,9 +365,10 @@ export function tarExecutable(rid: ReleaseRid): string {
 
 async function verifyWorkspaceDeployment(
     deploy: string,
+    author: string,
     scratch: string,
     workspace: string,
-    home: string,
+    rid: ReleaseRid,
     releaseLock: string,
 ): Promise<void> {
     const manifestPath = join(workspace, "authoring.json");
@@ -382,6 +383,10 @@ async function verifyWorkspaceDeployment(
         ...manifest,
         excludedProgramIds: [...manifest.excludedProgramIds ?? [], excluded],
     });
+    const packages = join(scratch, "starter-packages");
+    await run([author, "--lock-packages", workspace, "--out", packages], {
+        cwd: scratch,
+    });
     const recipe = join(scratch, "workspace-recipe.json");
     await writeJson(recipe, {
         schemaVersion: 1,
@@ -389,7 +394,9 @@ async function verifyWorkspaceDeployment(
         archiveDirectory: scratch,
         programId: "starter-voltage",
         workspace,
-        authoringHome: home,
+        workspacePackageLocks: {
+            [rid]: join(packages, "opentap-packages.lock.json"),
+        },
     });
     const staged = join(scratch, "starter-payload");
     await run([deploy, "assemble", recipe, staged], { cwd: scratch });
@@ -576,15 +583,24 @@ async function verifyExtracted(
         rid,
         sha256: await hashFile(runnerPackage),
     }));
+    const runnerLock = join(scratch, "runner-packages");
+    await run([
+        author,
+        "--lock-packages",
+        runnerWorkspace,
+        "--out",
+        runnerLock,
+        "--package-folder",
+        runnerWorkspace,
+    ], { cwd: scratch, env });
     await run([
         author,
         "--bootstrap",
         runnerWorkspace,
-        "--offline",
         "--opentap-home",
         runnerHome,
-        "--local-package",
-        runnerPackage,
+        "--package-lock",
+        join(runnerLock, "opentap-packages.lock.json"),
     ], { cwd: scratch, env });
     await run([
         author,
@@ -631,9 +647,10 @@ async function verifyExtracted(
     });
     await verifyWorkspaceDeployment(
         deploy,
+        author,
         scratch,
         workspace,
-        home,
+        rid,
         recipe.releaseLock,
     );
     const recipeFile = join(scratch, "station-deployment.json");

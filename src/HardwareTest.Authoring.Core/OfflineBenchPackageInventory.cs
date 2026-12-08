@@ -10,7 +10,7 @@ using OpenTap.Package;
 namespace HardwareTest.Authoring;
 
 internal sealed record OfflineBenchCandidate(string Name, SemanticVersion Version, string OS, string Architecture,
-    string Archive, string PayloadHash, int Priority, IReadOnlyList<OfflineBenchRequirement> Dependencies);
+    string Archive, string ArchiveSha256, string PayloadHash, int Priority, IReadOnlyList<OfflineBenchRequirement> Dependencies);
 
 /// Captures package bytes without running installers or changing the selected OpenTAP home.
 internal sealed class OfflineBenchPackageInventory(string owned, OfflineBenchExportOptions options, CancellationToken token,
@@ -146,7 +146,7 @@ internal sealed class OfflineBenchPackageInventory(string owned, OfflineBenchExp
             _ = fingerprint.Append(file).Append(':').Append(mode).Append(':').Append(Convert.ToHexString(SHA256.HashData(input))).Append('\n');
         }
         if (!Compatible(identity.OS, identity.Architecture)) return;
-        Candidates.Add(new(identity.Name, identity.Version, identity.OS, identity.Architecture, snapshot,
+        Candidates.Add(new(identity.Name, identity.Version, identity.OS, identity.Architecture, snapshot, _inputs[snapshot].ToLowerInvariant(),
             BenchProgramHandoff.Hash(Encoding.UTF8.GetBytes(fingerprint.ToString())), priority, Dependencies(xml)));
     }
 
@@ -172,6 +172,17 @@ internal sealed class OfflineBenchPackageInventory(string owned, OfflineBenchExp
             }
             catch (Exception error) when (error is not OperationCanceledException)
             { _pending.Add(new(Path.GetFileName(Path.GetDirectoryName(metadata)), metadata, 1, root)); }
+        }
+    }
+
+    internal void AddReleaseBaseline(OpenTapHome home)
+    {
+        foreach (var package in OpenTapHomeBootstrapper.ListInstalledPackages(home).Where(package => OfflineBenchBundle.IsRuntimeProvidedPackage(package.Name)))
+        {
+            using var metadata = new MemoryStream(Capture(Path.Combine(package.Path, "package.xml")));
+            var version = SemanticVersion.Parse(package.Version);
+            Candidates.Add(new(package.Name, version, options.TargetOS, options.TargetArchitecture, string.Empty, string.Empty, string.Empty, 0,
+                Dependencies(ReadXml(metadata))));
         }
     }
 

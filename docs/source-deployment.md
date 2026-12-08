@@ -66,13 +66,29 @@ The output contains `payload/`, the installed `station/`, and `evidence/` if the
 ### Add source projects and approved packages
 
 - For a DUT plugin with a committed NuGet lock, add `--nuget-config /approved/NuGet.Config --build-project path/to/Device.csproj` to the `station` command. Repeat `--build-project` for additional build roots. List the built DLLs and required platform runtime files under `pluginFiles` in the recipe when running a compiled program. The Advanced Procedure is a runnable example. [Advanced Procedure](../examples/AdvancedProcedure/README.md)
-- For a workspace that uses OpenTAP plugins, build their `.TapPackage` archives using their own projects and package definitions. Record the approved archive paths, SHA-256 values, and optional RIDs in `workspacePackages`. Include transitive OpenTAP packages and declare dependencies in the workspace manifest. The import checks the package platform and dependency versions and accepts declarative file payloads. Packages that need OS installers or executable installation actions belong in the station installer or image adapter. The same offline home is used to validate and pack, and the approved package payload is staged with the program. [Station recipe](../src/HardwareTest.Deployment/README.md)
+- For a workspace that uses OpenTAP plugins, declare the required packages and version ranges in `authoring.json`. Use the package lock workflow below to collect the archives for Authoring and deployment.
 - For a workspace that publishes a shell app, populate the approved NuGet cache for its Release graph before packing. Passing its project to `--build-project` keeps the freshly restored cache available to the offline Authoring step. If its publish graph needs additional runtime or reference packs, restore that graph into an approved `NUGET_PACKAGES` cache and call `HardwareTest.Deploy assemble ... --release-lock <kit-lock>` directly with that cache. [Authoring shell inputs](authoring/build-shell-inputs.md)
 
-To edit a package-backed workspace in Authoring, prepare its persistent local home before opening it. From the built Authoring app directory, pass one `--local-package` for each approved archive whose digest you have checked. The CLI uses the workspace's default `.authoring/opentap` folder unless you supply `--opentap-home`.
+### Prepare an OpenTAP package lock
+
+Use the matching Authoring build on each target platform (Windows x64 or Linux x64). Run `--lock-packages` to resolve the workspace's required and transitive packages, check their declared payloads, and write the archives and SHA-256 pins into a new directory. HardwareTest supplies its bundled runtime and adapters. Declare bundled instrument adapters in `authoring.json` when your workspace needs them.
+
+To acquire packages from a repository you approve, specify its HTTPS URL explicitly. The source checkout command can use `dotnet run --project src/HardwareTest.Authoring --` in place of the built executable.
 
 ```text
-HardwareTest.Authoring --bootstrap /path/to/workspace --offline --local-package /approved/Device.TapPackage --local-package /approved/DeviceDependency.TapPackage
+HardwareTest.Authoring --lock-packages workspace --out opentap/linux-x64 --package-repository https://packages.opentap.io
 ```
+
+For disconnected builds or source-built plugins, omit `--package-repository` and point to a directory of approved `.TapPackage` archives with `--package-folder /approved/opentap`. You can supply both options during intake to use local candidates and fill missing requirements from the selected repository. Packages with executable installation actions or OS prerequisites still belong in the station installer or image adapter.
+
+Review `opentap-packages.lock.json` and keep it under version control with the station recipe. Retain the matching `packages/` directory in your approved artifact store or checkout so builds can use it offline. Paths inside the lock are relative to the lock file. To update versions, generate into a new directory and review the lock diff before switching the recipe to the replacement.
+
+To edit a package-backed workspace, use the same lock to prepare an Authoring home before opening it. Use a fresh home when changing locks. The CLI uses `.authoring/opentap` unless you supply `--opentap-home`.
+
+```text
+HardwareTest.Authoring --bootstrap workspace --package-lock opentap/linux-x64/opentap-packages.lock.json
+```
+
+Add the path to `workspacePackageLocks` in the station recipe. Both Authoring bootstrap and station assembly check the archive bytes against the lock and import them offline. [Station recipe](../src/HardwareTest.Deployment/README.md#approved-opentap-dependencies)
 
 Use `HardwareTest.Deploy artifact` with the generated payload to create a native install kit or a system image. Use a fresh output directory for each attempt. After a failure, the last completed stage remains available for diagnosis. Archive the station receipt and smoke evidence with your approved inputs for repeatable deployment. [Artifact adapters](../starters/test-set/README.md#package-delivery-artifacts)

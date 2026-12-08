@@ -17,6 +17,7 @@ public sealed class StationDeploymentTests
         Assert.Equal(".", recipe.ArchiveDirectory);
         Assert.Empty(recipe.PluginFiles);
         Assert.Empty(recipe.WorkspacePackages);
+        Assert.Empty(recipe.WorkspacePackageLocks);
         Assert.Empty(recipe.Artifacts);
         Assert.Empty(recipe.Smoke!.Slots);
         Assert.Equal(90, recipe.Smoke.TimeoutSeconds);

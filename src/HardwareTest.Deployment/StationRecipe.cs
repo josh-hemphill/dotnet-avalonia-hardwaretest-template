@@ -11,6 +11,7 @@ public sealed record StationRecipe
     public string? Workspace { get; set; }
     public string? AuthoringHome { get; set; }
     public StationWorkspacePackage[] WorkspacePackages { get; set; } = [];
+    public Dictionary<string, string> WorkspacePackageLocks { get; set; } = new(StringComparer.Ordinal);
     public string? ProgramDirectory { get; set; }
     public string[] ProgramAssets { get; set; } = [];
     public StationPluginFile[] PluginFiles { get; set; } = [];
@@ -27,6 +28,10 @@ public sealed record StationNativeGpibEndpoint(string Address, bool AppendLineFe
     int? SweepTimeoutMilliseconds = null, bool? UngatedZeroSpanNormalModeConfirmed = null);
 
 public sealed record StationWorkspacePackage(string Source, string Sha256, string? Rid = null);
+
+public sealed record StationWorkspacePackageLock(int SchemaVersion, string Rid, StationLockedWorkspacePackage[] Packages);
+
+public sealed record StationLockedWorkspacePackage(string Name, string Version, string Source, string Sha256);
 
 public sealed record StationPluginFile(string Source, string Destination, string? Rid = null);
 
@@ -64,6 +69,7 @@ internal sealed record PackedWorkspace(string[] Files);
 [JsonSourceGenerationOptions(WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     UseStringEnumConverter = true, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow)]
 [JsonSerializable(typeof(StationRecipe))]
+[JsonSerializable(typeof(StationWorkspacePackageLock))]
 [JsonSerializable(typeof(StationNativeGpibEndpoint[]))]
 [JsonSerializable(typeof(StationReceipt))]
 [JsonSerializable(typeof(StationArtifactReceipt))]
