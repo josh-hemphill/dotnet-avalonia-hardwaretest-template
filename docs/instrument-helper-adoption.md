@@ -1,10 +1,10 @@
-# Adopting the candidate instrument helpers
+# Adopting the published instrument helpers
 
-Use the complete candidate package cohort. The application retains the historical
-public release receipt separately; a supplied candidate archive must match the
-configured SDK version, approved SHA-256, internal manifest and all five expected
-neutral payload DLLs. Loose or substituted assemblies do not grant installed
-library provenance. Source development references are not release qualification.
+HardwareTest restores the public SDK, drivers and OpenTAP integration at
+`0.4.0-alpha.3` and IO, Analysis and Workflows at `0.1.0-alpha.1`. The
+bundled TAP archive is checked against its published digest, internal manifest
+and five neutral payload DLLs. The default build keeps the installed OpenTAP
+plugin separate from NuGet-only compile references. [Public cohort receipt](../tools/instruments/cohort.json) · [SDK and helpers](https://github.com/josh-hemphill/instrument-components/releases/tag/driver-sdk-v0.4.0-alpha.3)
 
 ## Migrate resources and steps deliberately
 

@@ -1,5 +1,6 @@
 using System.Globalization;
 using InstrumentComponents.Drivers.Catalog;
+using InstrumentComponents.Drivers.Keysight;
 using InstrumentComponents.Scpi;
 
 namespace HardwareTest.OpenTap.Plugins.Instruments;
@@ -83,6 +84,13 @@ public static partial class DeviceDriverCatalog
 
     private static void ValidateCommissionedRequest(string driverId, CatalogRequest request)
     {
+        if (driverId is "keysight.33210a" or "keysight.33220a"
+            && request is FunctionGeneratorSetLoadRequest { Ohms: var ohms }
+            && (ohms is < 1 or > 10000) && ohms != Source332xFactory.HighImpedanceLoadOhms)
+        {
+            throw new ArgumentException("ohms must be between 1 and 10000 Ω or 9.9e37 for high-impedance voltage scaling.");
+        }
+
         if (driverId == "keysight.53132a" && request is CounterSetTimeIntervalStopDelayRequest { Seconds: { } seconds })
         {
             // Match the pinned driver's representable stop-arm intervals without opening a session.
@@ -138,6 +146,8 @@ public static partial class DeviceDriverCatalog
             : "Requires a commissioned station connector with capabilities beyond the built-in managed VISA text session.";
         var guidance = operation switch
         {
+            nameof(CatalogOperation.FunctionGeneratorSetLoad) when binding.DriverId is "keysight.33210a" or "keysight.33220a"
+                => "Enter 1 to 10000 Ω or ohms=9.9e37 to select high-impedance voltage scaling. The output impedance remains 50 Ω.",
             nameof(CatalogOperation.CounterSetTimeIntervalStopDelay) => "HP 53132A ignores stop events for 1 ms to 10 s after the start event. Use 10 µs steps below 100 ms and 1 ms steps from 100 ms. Omit seconds to restore immediate stop arming. This setting is independent of gate time and the transfer timeout.",
             nameof(CatalogOperation.SpectrumAnalyzerSetReferenceLevel) => "Use Dbm or Dbv for amplitude_unit. The HP 3585B accepts only values representable in its native remote format and range.",
             nameof(CatalogOperation.SpectrumAnalyzerFetchSpectrum) => "The capture reports dBm or dBV with its native peak bins and reported sweep time, when available. Use a separate analysis for limits in the reported unit.",

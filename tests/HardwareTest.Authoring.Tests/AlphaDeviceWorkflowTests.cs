@@ -3,6 +3,7 @@ using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Plugins.Instruments;
 using InstrumentComponents.Drivers;
 using InstrumentComponents.Drivers.Catalog;
+using InstrumentComponents.Drivers.Keysight;
 using InstrumentComponents.Scpi;
 using OpenTap;
 using Xunit;
@@ -89,7 +90,7 @@ public sealed class AlphaDeviceWorkflowTests : IDisposable
     [Fact]
     public void Published_alpha_catalog_includes_every_vendor_and_shared_multifunction_capabilities_without_IO()
     {
-        Assert.Equal("0.4.0-alpha.2", PublishedInstrumentComponents.Version);
+        Assert.Equal("0.4.0-alpha.3", PublishedInstrumentComponents.Version);
         var home = Home();
         var adapters = AuthoringInstrumentCatalog.Discover(home);
         Assert.True(adapters.Count > 0, AuthoringInstrumentCatalog.LibraryReadiness(home).Reason);
@@ -109,6 +110,34 @@ public sealed class AlphaDeviceWorkflowTests : IDisposable
         var multifunction = DeviceDriverCatalog.Find("keithley.2602b");
         Assert.Contains("DmmMeasureVoltageDc", multifunction.Operations);
         Assert.Contains("DcPowerSupplyReadVoltage", multifunction.Operations);
+    }
+
+    [Theory]
+    [InlineData("keysight.33210a")]
+    [InlineData("keysight.33220a")]
+    public void Commissioned_sources_accept_and_explain_the_high_impedance_load(string driverId)
+    {
+        const string operation = nameof(CatalogOperation.FunctionGeneratorSetLoad);
+        var binding = new DeviceBinding(driverId, "MOCK::SOURCE",
+            Commissioning: nameof(Source332xCommissioning.NormalModeOutputProgrammingAuthorized));
+        var request = Assert.IsType<FunctionGeneratorSetLoadRequest>(DeviceOperationRequests.Create(operation, "ohms=9.9e37"));
+        Assert.Equal(Source332xFactory.HighImpedanceLoadOhms, request.Ohms);
+        DeviceDriverCatalog.ValidateRequest(binding, request);
+        Assert.Contains("voltage scaling", DeviceDriverCatalog.ArgumentHelp(binding, operation), StringComparison.Ordinal);
+        _ = Assert.Throws<ArgumentException>(() =>
+            DeviceDriverCatalog.ValidateRequest(binding, new FunctionGeneratorSetLoadRequest(10001)));
+    }
+
+    [Fact]
+    public void Commissioned_33120a_keeps_the_fixed_live_output_contract()
+    {
+        var binding = new DeviceBinding("keysight.33120a", "MOCK::33120A",
+            Commissioning: nameof(QualifiedScpiCommissioning.ContinuousSine50OhmVppOutputChangesAuthorized));
+        var operations = DeviceDriverCatalog.AvailableOperations(binding);
+        Assert.Contains(nameof(CatalogOperation.FunctionGeneratorSetFrequency), operations);
+        Assert.DoesNotContain(nameof(CatalogOperation.FunctionGeneratorSetLoad), operations);
+        Assert.DoesNotContain(nameof(CatalogOperation.FunctionGeneratorOutputEnable), operations);
+        Assert.DoesNotContain(nameof(CatalogOperation.Shutdown), operations);
     }
 
     [Fact]

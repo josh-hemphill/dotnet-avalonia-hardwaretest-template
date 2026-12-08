@@ -2,7 +2,7 @@ import * as path from "node:path";
 import { promisify } from "node:util";
 import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import historical from "../../instruments/cohort.json" with { type: "json" };
+import published from "../../instruments/cohort.json" with { type: "json" };
 
 export type InstrumentSelection = {
     name: string;
@@ -15,14 +15,14 @@ export type InstrumentSelection = {
     candidate: boolean;
 };
 
-/** Historical release identity remains explicit when no candidate was selected. */
+/** Select the public release unless a candidate manifest was supplied explicitly. */
 export async function instrumentSelection(
     manifest = process.env.HARDWARETEST_CI_COHORT_MANIFEST,
 ): Promise<InstrumentSelection> {
     if (!manifest) {
         return {
-            ...historical.tapPackage,
-            version: historical.version,
+            ...published.tapPackage,
+            version: published.version,
             candidate: false,
         };
     }
@@ -41,7 +41,11 @@ export async function instrumentSelection(
 }
 
 export function instrumentProperties(selection: InstrumentSelection): string[] {
-    if (!selection.candidate) return [];
+    if (!selection.candidate) {
+        return selection.archive
+            ? [`-p:InstrumentComponentsReleaseArchive=${selection.archive}`]
+            : [];
+    }
     return [
         "-p:RestoreLockedMode=true",
         "-p:InstrumentComponentsSourceRoot=",

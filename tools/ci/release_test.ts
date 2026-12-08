@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import published from "../instruments/cohort.json" with { type: "json" };
 import { stagePublishedNotices } from "./release-notices.ts";
 import {
     archiveName,
@@ -105,6 +106,17 @@ test("candidate cohorts must match across native platforms and cannot imply publ
         instrument,
     }));
     assert.equal(combineInstrumentReceipts(manifests).promotionEligible, false);
+    const released = manifests.map((manifest) => ({
+        ...manifest,
+        instrument: {
+            mode: "public-release" as const,
+            version: published.version,
+            name: published.tapPackage.name,
+            sha256: published.tapPackage.sha256,
+            hardwareValidated: false as const,
+        },
+    }));
+    assert.equal(combineInstrumentReceipts(released).promotionEligible, true);
     assert.throws(
         () =>
             combineInstrumentReceipts(

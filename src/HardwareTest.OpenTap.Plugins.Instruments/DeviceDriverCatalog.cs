@@ -64,7 +64,11 @@ public static partial class DeviceDriverCatalog
         {
             var commissioning = model == QualifiedScpiModel.Agilent33120A
                 ? QualifiedScpiCommissioning.ContinuousSine50OhmVppOutputChangesAuthorized : QualifiedScpiCommissioning.GpibScpiConfirmed;
-            var factory = new QualifiedScpiFactory(model, [new(CatalogEndpoint, commissioning)], new PassiveConnector());
+            var connector = new PassiveConnector();
+            QualifiedScpiBinding[] bindings = [new(CatalogEndpoint, commissioning)];
+            var factory = model == QualifiedScpiModel.Agilent33120A
+                ? QualifiedScpiFactory.For33120A(bindings, connector)
+                : new QualifiedScpiFactory(model, bindings, connector);
             result.Add(Info(factory.Descriptor) with { Commissioning = commissioning.ToString() });
         }
         result.Add(Info(new Tds1002Factory([new(CatalogEndpoint, new(Tds1002CommunicationModule.Tds2Cm, Tds1002Probe.X1, Tds1002Probe.X1, Tds1002Commissioning.QualifiedGpibNormalModeConfirmed))], new PassiveConnector()).Descriptor)
@@ -108,13 +112,15 @@ public static partial class DeviceDriverCatalog
             var endpoint = new Endpoint("scpi", binding.Address);
             if (binding.DriverId == "tektronix.tds1002")
                 return new Tds1002Factory([new(endpoint, TdsConfiguration(binding.Commissioning))], connector);
+            QualifiedScpiBinding[] bindings = [new(endpoint, Enum.Parse<QualifiedScpiCommissioning>(binding.Commissioning))];
+            if (binding.DriverId == "keysight.33120a")
+                return QualifiedScpiFactory.For33120A(bindings, connector);
             var model = binding.DriverId switch
             {
                 "keysight.34401a" => QualifiedScpiModel.Agilent34401A,
-                "keysight.33120a" => QualifiedScpiModel.Agilent33120A,
                 _ => QualifiedScpiModel.Agilent53132A
             };
-            return new QualifiedScpiFactory(model, [new(endpoint, Enum.Parse<QualifiedScpiCommissioning>(binding.Commissioning))], connector);
+            return new QualifiedScpiFactory(model, bindings, connector);
         }
         if (!string.IsNullOrWhiteSpace(binding.Commissioning)) throw new ArgumentException("This model does not accept a commissioned-factory assertion.");
         var profile = BoundProfile(binding);

@@ -81,8 +81,7 @@ templates/reports/                   # Typst templates (embedded)
 
 ## Build & run
 
-This checkout uses the verified Instrument Components alpha.3 candidate feed.
-Set the local build inputs before running the commands below. [Prepare the cohort for local builds](docs/source-deployment.md#use-the-cohort-for-local-builds)
+Ordinary builds restore the published Instrument Components packages from NuGet and verify the official TAP archive from GitHub Releases. [Build from approved local copies](docs/source-deployment.md#use-the-cohort-for-local-builds)
 
 ```bash
 dotnet build

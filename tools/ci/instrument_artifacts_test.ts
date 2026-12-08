@@ -3,9 +3,10 @@ import { test } from "node:test";
 import { makeTempDir, writeTextFile } from "./lib/fs.ts";
 import * as fs from "node:fs/promises";
 import { assertRejects } from "./lib/assert.ts";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { verifyReleaseProvisioning } from "./lib/instrument_artifacts.ts";
 import { repoRoot } from "./lib/paths.ts";
+import { runCapture } from "./lib/run.ts";
 
 test("release verifier accepts a genuine external archive with an absent default cache", async () => {
     const root = repoRoot();
@@ -13,14 +14,22 @@ test("release verifier accepts a genuine external archive with an absent default
         prefix: "ht-offline-release-test-",
     });
     const selected = await instrumentSelection();
-    if (!selected.archive) {
-        throw new Error(
-            "Provisioning qualification needs the verified candidate artifact.",
-        );
-    }
     try {
         const projectRoot = join(root, "src", "HardwareTest.OpenTap.Host");
-        const supplied = selected.archive;
+        const evaluated = await runCapture([
+            "dotnet",
+            "msbuild",
+            join(projectRoot, "HardwareTest.OpenTap.Host.csproj"),
+            "-getProperty:InstrumentComponentsReleaseArchive,NuGetPackageRoot",
+        ], { cwd: root });
+        if (evaluated.code !== 0) {
+            throw new Error(evaluated.stderr || evaluated.stdout);
+        }
+        const properties = JSON.parse(evaluated.stdout).Properties;
+        const supplied = resolve(
+            projectRoot,
+            properties.InstrumentComponentsReleaseArchive,
+        );
         const archive = join(temporary, "external.TapPackage");
         await fs.copyFile(supplied, archive);
         const isolated = join(temporary, "checkout");
@@ -31,7 +40,7 @@ test("release verifier accepts a genuine external archive with an absent default
             "PublishedInstrumentComponents.targets",
         )
             .replaceAll("&", "&amp;").replaceAll('"', "&quot;");
-        const packageRoot = process.env.NUGET_PACKAGES;
+        const packageRoot = properties.NuGetPackageRoot;
         if (!packageRoot) {
             throw new Error(
                 "Provisioning qualification requires the actual restored NuGet cache.",
@@ -57,8 +66,8 @@ test("release verifier accepts a genuine external archive with an absent default
                         host,
                         "obj",
                         "published-instrument-components",
-                        "0.4.0-alpha.2",
-                        "InstrumentComponents.OpenTap.0.4.0-alpha.2.TapPackage",
+                        selected.version,
+                        selected.name,
                     ),
                 ),
             { code: "ENOENT" },
