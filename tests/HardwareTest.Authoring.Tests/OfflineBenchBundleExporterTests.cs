@@ -66,10 +66,10 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
         AuthoringWorkspaceLoader.SaveManifest(root, manifest);
         _ = Archive("Device", "1.0.0", os: OfflineBenchBundle.CurrentOS, dependencies: [("Support", "^1.0.0")]);
         var output = Path.Combine(_output, "locked");
-        Directory.CreateDirectory(output);
+        _ = Directory.CreateDirectory(output);
         var prior = Path.Combine(output, "keep.txt");
         File.WriteAllText(prior, "keep");
-        Assert.Throws<AuthoringWorkspaceException>(() => AuthoringPackageLock.Create(root, output, _archives, null, null));
+        _ = Assert.Throws<AuthoringWorkspaceException>(() => AuthoringPackageLock.Create(root, output, _archives, null, null));
         Assert.Equal("keep", File.ReadAllText(prior));
 
         var next = Path.Combine(_output, "next");

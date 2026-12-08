@@ -32,7 +32,9 @@ internal static class AuthoringPackageLock
             var manifest = JsonSerializer.Deserialize(capturedManifest.ReadToEnd(), AuthoringJsonContext.Default.AuthoringManifest);
             if (JsonSerializer.Serialize(manifest, AuthoringJsonContext.Default.AuthoringManifest)
                 != JsonSerializer.Serialize(workspace.Manifest, AuthoringJsonContext.Default.AuthoringManifest))
+            {
                 throw new AuthoringWorkspaceException("The workspace manifest changed during preparation. Save it and retry.");
+            }
 
             // The release and any declared instrument adapters establish the baseline for this host RID.
             var baseline = new AuthoringManifest

@@ -21,7 +21,9 @@ public static class StationWorkspacePackages
             token.ThrowIfCancellationRequested();
             if (package is null || string.IsNullOrWhiteSpace(package.Name) || string.IsNullOrWhiteSpace(package.Version) || !names.Add(package.Name)
                 || string.IsNullOrWhiteSpace(package.Source) || !paths.Add(package.Source))
+            {
                 throw new InvalidDataException($"Invalid or duplicate package in {lockPath}.");
+            }
 
             var destination = Path.Combine(scratch, $"dependency-{staged.Count}.TapPackage");
             await StageAsync(DeploymentFiles.Under(root, package.Source), destination, package.Sha256, token).ConfigureAwait(false);
