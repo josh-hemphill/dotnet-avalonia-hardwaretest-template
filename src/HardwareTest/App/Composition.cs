@@ -38,6 +38,7 @@ public static class Composition
         var buildInfo = OpenTapBuildInfo.Attach(BuildInfo.FromEntryAssembly());
         _ = services.AddSingleton(buildInfo);
         _ = services.AddHardwareTestCore(settingsStore);
+        _ = services.AddHardwareTestReporting();
         _ = services.AddSingleton<IBenchReferenceStore>(sp => new FileBenchReferenceStore(settingsStore.RootDirectory, sp.GetRequiredService<IClock>()));
         _ = services.AddSingleton<IShellHost>(_ => new ShellHost(settingsStore));
         _ = services.AddShellApplications(new NotesApplication());

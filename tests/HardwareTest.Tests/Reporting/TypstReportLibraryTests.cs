@@ -1,6 +1,7 @@
 using HardwareTest.Core.Reporting;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Settings;
+using HardwareTest.Reporting.Pdf;
 using HardwareTest.Tests.Fixtures;
 using MiPdf;
 using MiPdf.Text;

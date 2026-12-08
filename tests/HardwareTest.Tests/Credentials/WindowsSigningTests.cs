@@ -2,9 +2,9 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using HardwareTest.Core.Credentials;
-using HardwareTest.Core.Reporting;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Settings;
+using HardwareTest.Reporting.Pdf;
 using HardwareTest.Tests.Fixtures;
 using HardwareTest.Tests.Reporting;
 using Xunit;
@@ -202,7 +202,7 @@ public sealed class WindowsSigningTests
         {
             if (algorithm == 0) { _rsa = RSA.Create(2048); _certificate = new CertificateRequest("CN=Synthetic", _rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1).CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1)); }
             else { _ec = ECDsa.Create(algorithm == 1 ? ECCurve.NamedCurves.nistP256 : ECCurve.NamedCurves.nistP384); _certificate = new CertificateRequest("CN=Synthetic", _ec, algorithm == 1 ? HashAlgorithmName.SHA256 : HashAlgorithmName.SHA384).CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1)); }
-            Source = new(_certificate.RawData); Native = new(_rsa, _ec); Broker = new(Native, Source, new Owner(), presence: new MockOperatorCredentialBroker(), isWindows: () => true);
+            Source = new(_certificate.RawData); Native = new(_rsa, _ec); Broker = new(Native, Source, new Owner(), presence: new MockOperatorCredentialBroker(), isWindows: () => true, signPdf: PadesSignature.TrySign);
         }
         public Source Source { get; }
         public Native Native { get; }

@@ -22,6 +22,7 @@ import {
     parseReleaseTag,
     publishNativeDirectory,
     releaseRids,
+    releaseSdkIds,
 } from "./release.ts";
 
 test("validates release tags and uses native archive formats", () => {
@@ -200,26 +201,32 @@ test("collect publishes a complete release in one step and preserves an existing
         );
         await writeFile(join(directory, file), payload);
     }
-    const sdkName = "HardwareTest.Deployment.0.1.0.nupkg";
+    const [sdkName, pdfSdkName] = releaseSdkIds.map((id) =>
+        `${id}.0.1.0.nupkg`
+    );
     const sdk = join(native, "release-linux-x64", sdkName);
+    const pdfSdk = join(native, "release-linux-x64", pdfSdkName);
     const linux = join(
         native,
         "release-linux-x64",
         archiveName(tag, "linux-x64"),
     );
     const sdkSource = join(native, "package-source");
-    const sdkFixture = join(native, "fixture.nupkg");
     await mkdir(sdkSource);
-    await writeFile(
-        join(sdkSource, "HardwareTest.Deployment.nuspec"),
-        "<package><metadata><id>HardwareTest.Deployment</id><version>0.1.0</version></metadata></package>",
-    );
-    await promisify(execFile)("zip", [
-        "-q",
-        sdkFixture,
-        "HardwareTest.Deployment.nuspec",
-    ], { cwd: sdkSource });
-    const validSdk = await readFile(sdkFixture);
+    for (const id of releaseSdkIds) {
+        const spec = `${id}.nuspec`;
+        await writeFile(
+            join(sdkSource, spec),
+            `<package><metadata><id>${id}</id><version>0.1.0</version></metadata></package>`,
+        );
+        await promisify(execFile)("zip", [
+            "-q",
+            join(sdkSource, `${id}.0.1.0.nupkg`),
+            spec,
+        ], { cwd: sdkSource });
+    }
+    const validSdk = await readFile(join(sdkSource, sdkName));
+    const validPdfSdk = await readFile(join(sdkSource, pdfSdkName));
     const linuxManifestPath = join(
         native,
         "release-linux-x64",
@@ -231,10 +238,14 @@ test("collect publishes a complete release in one step and preserves an existing
             linuxManifestPath,
             JSON.stringify({
                 ...linuxManifest,
-                sdk: { file: sdkName, sha256: checksum(bytes) },
+                sdk: [
+                    { file: sdkName, sha256: checksum(bytes) },
+                    { file: pdfSdkName, sha256: checksum(validPdfSdk) },
+                ],
             }),
         );
     await pinSdk(validSdk);
+    await writeFile(pdfSdk, validPdfSdk);
     const collect = () =>
         promisify(execFile)(process.execPath, [
             fileURLToPath(new URL("./release.ts", import.meta.url)),
@@ -270,7 +281,8 @@ test("collect publishes a complete release in one step and preserves an existing
     await writeFile(sdk, validSdk);
     await collect();
     assert.deepEqual((await readdir(output)).sort(), [
-        "HardwareTest.Deployment.0.1.0.nupkg",
+        sdkName,
+        pdfSdkName,
         "SHA256SUMS.txt",
         `hardwaretest-testset-starter-${tag}.zip`,
         archiveName(tag, "linux-x64"),
@@ -283,6 +295,15 @@ test("collect publishes a complete release in one step and preserves an existing
         const [digest, file] = line.split("  ");
         assert.equal(checksum(await readFile(join(output, file))), digest);
     }
+
+    await rm(pdfSdk);
+    await assert.rejects(collect(), /ENOENT/);
+    await writeFile(pdfSdk, invalidSdk);
+    await assert.rejects(
+        collect(),
+        /SDK checksum mismatch: HardwareTest.Reporting.Pdf/,
+    );
+    await writeFile(pdfSdk, validPdfSdk);
 
     await rm(sdk);
     await assert.rejects(collect(), /ENOENT/);

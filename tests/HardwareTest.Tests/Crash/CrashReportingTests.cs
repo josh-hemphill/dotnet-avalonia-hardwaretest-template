@@ -346,7 +346,7 @@ public sealed class DanglingRunReconcilerTests
         Assert.NotNull(loaded);
         Assert.Equal(RunResult.Cancelled, loaded.Result);
         Assert.False(loaded.IsInProgress);
-        HardwareTest.Core.Credentials.ReportAttestationService.RequireCompletedAttempt(loaded);
+        HardwareTest.Core.Runs.ReportEvidenceWriteGuard.RequireCompletedAttempt(loaded);
         Assert.Equal(clock.UtcNow, loaded.CompletedAt);
         Assert.Contains(DanglingRunReconciler.ProcessInterruptedReason, loaded.ErrorMessage, StringComparison.Ordinal);
         Assert.Contains("abc12345", loaded.ErrorMessage, StringComparison.Ordinal);

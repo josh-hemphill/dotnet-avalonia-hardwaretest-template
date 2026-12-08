@@ -1,17 +1,18 @@
 using System.Text;
 using TypstInterop.Abstractions;
 
-namespace HardwareTest.Core.Reporting;
+namespace HardwareTest.Reporting.Pdf;
 
 /// Resolves the main source and its virtual lib tree for one Typst compilation.
-internal sealed record TypstReportAssets(string Template, IReadOnlyDictionary<string, byte[]> Libraries)
+public sealed record TypstReportAssets(string Template, IReadOnlyDictionary<string, byte[]> Libraries)
 {
     private const string ResourcePrefix = "HardwareTest.ReportTemplates/";
     private const string LibraryPrefix = "lib/";
     private static readonly Lazy<IReadOnlyDictionary<string, byte[]>> Bundled = new(ReadBundled);
 
-    public static TypstReportAssets Load(string templateName, string? dataDirectory, CancellationToken cancellationToken)
+    public static TypstReportAssets Load(string templateName, string? dataDirectory, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (templateName.Length == 0 || templateName is "." or ".." || templateName.IndexOfAny(['/', '\\', ':']) >= 0)
             throw new InvalidOperationException($"Invalid report template name '{templateName}'.");
 
@@ -25,7 +26,7 @@ internal sealed record TypstReportAssets(string Template, IReadOnlyDictionary<st
             var name = path[LibraryPrefix.Length..];
             // Existing stations can override a bundled top-level helper beside the template.
             var legacy = root is not null && !name.Contains('/') ? Path.Combine(root, name) : null;
-            libraries.Add(path, File.Exists(legacy) ? File.ReadAllBytes(legacy) : bytes);
+            libraries.Add(path, File.Exists(legacy) ? File.ReadAllBytes(legacy) : [.. bytes]);
         }
 
         if (root is not null)
@@ -60,11 +61,12 @@ internal sealed record TypstReportAssets(string Template, IReadOnlyDictionary<st
             ? bytes : throw new InvalidOperationException($"Embedded Typst resource '{name}' was not found."));
     }
 
-    internal static SortedDictionary<string, byte[]> BundledLibraries()
+    /// Returns independent copies of the bundled Typst library files, including their virtual paths.
+    public static SortedDictionary<string, byte[]> BundledLibraries()
     {
         var libraries = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
         foreach (var (path, bytes) in Bundled.Value)
-            if (path.StartsWith(LibraryPrefix, StringComparison.Ordinal)) libraries.Add(path, bytes);
+            if (path.StartsWith(LibraryPrefix, StringComparison.Ordinal)) libraries.Add(path, [.. bytes]);
         return libraries;
     }
 
@@ -75,7 +77,7 @@ internal sealed record TypstReportAssets(string Template, IReadOnlyDictionary<st
         return reader.ReadToEnd();
     }
 
-    public ITypstConfigurator RegisterLibraries(ITypstConfigurator builder, CancellationToken cancellationToken)
+    internal ITypstConfigurator RegisterLibraries(ITypstConfigurator builder, CancellationToken cancellationToken)
     {
         foreach (var (path, bytes) in Libraries)
         {

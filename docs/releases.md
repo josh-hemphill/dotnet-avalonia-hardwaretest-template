@@ -6,6 +6,8 @@ The starter ZIP contains a sample Authoring workspace, the exact release and arc
 
 Platform archives also include the self-contained `HardwareTest.Deploy` CLI in `tooling/deploy/`. Use the starter's station recipe to assemble an installed test set from the pinned release, run a simulated acceptance check, and pass the same payload to installer or image builders. C# runners can use the `HardwareTest.Deployment` NuGet package from the same release. [SDK and recipe](../src/HardwareTest.Deployment/README.md) · [Starter workflow](../starters/test-set/README.md)
 
+The same release includes the `HardwareTest.Reporting.Pdf` NuGet package for .NET tools that render Typst or waveform PDFs or verify embedded certification. Add the downloaded package to your NuGet feed and restore its dependencies from an approved source. The standard Operator archive already includes PDF support. [PDF package](../src/HardwareTest.Reporting.Pdf/README.md)
+
 ## Build your own platform archive
 
 For builders who need to review source and control dependency retrieval, build a compatible native kit from a pinned local checkout and use the same deployment recipe. The build accepts only the supplied NuGet configuration and a local instrument package. [Source build and station deployment](source-deployment.md)
