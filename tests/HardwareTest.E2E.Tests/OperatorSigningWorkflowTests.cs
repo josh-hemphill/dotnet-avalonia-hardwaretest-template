@@ -91,8 +91,8 @@ public sealed class OperatorSigningWorkflowTests
             exportButton.BringIntoView(); Dispatcher.UIThread.RunJobs();
             Assert.True(exportButton.Focus());
             OperatorWorkflowUiTests.Click(exportButton);
-            await E2EHarness.PumpUiAsync();
-            Assert.True(results.ShowAttestationPrompt);
+            await E2EHarness.WaitUntilAsync(() => results.ShowAttestationPrompt,
+                failureMessage: "Export did not open the signing prompt.");
             var sign = ByName<Button>(view, "Sign and continue");
             Assert.True(sign.IsFocused);
             Assert.False(view.FindControl<Grid>("ResultsLayout")!.IsEffectivelyEnabled);
