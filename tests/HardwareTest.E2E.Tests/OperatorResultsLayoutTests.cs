@@ -309,7 +309,7 @@ public sealed class OperatorResultsLayoutTests
         Assert.Equal(0.8, lines[3].Data.GetScatterPoints().First().Y);
         Assert.Equal(3.2, lines[4].Data.GetScatterPoints().Last().Y);
         Assert.False(plot.Legend.IsVisible);
-        var figure = Assert.IsType<Core.Reporting.WaveformFigure>(results.CreateWaveformFigure(false, true)?.Figure);
+        var figure = Assert.IsType<Reporting.Pdf.WaveformFigure>(results.CreateWaveformFigure(false, true)?.Figure);
         Assert.Equal(3, figure.Traces.Length);
         Assert.Contains(run.RunId, figure.Traces[0].Source, StringComparison.Ordinal);
         Assert.Contains(previous.RunId, figure.Traces[1].Source, StringComparison.Ordinal);

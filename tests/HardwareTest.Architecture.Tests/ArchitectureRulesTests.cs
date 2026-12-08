@@ -69,6 +69,38 @@ public sealed class ArchitectureRulesTests
     }
 
     [Fact]
+    public void Headless_validation_and_worker_do_not_load_PDF_engines()
+    {
+        foreach (var assembly in new[]
+        {
+            typeof(AppSettings).Assembly,
+            typeof(Authoring.AuthoringWorkspace).Assembly,
+            typeof(OpenTap.Worker.Program).Assembly,
+            typeof(PlanValidate.Program).Assembly,
+        })
+        {
+            AssertNoForbiddenReference(assembly,
+                name => name.StartsWith("HardwareTest.Reporting", StringComparison.OrdinalIgnoreCase)
+                    || name.StartsWith("TypstInterop", StringComparison.OrdinalIgnoreCase)
+                    || name.Equals("MiPdf", StringComparison.OrdinalIgnoreCase),
+                "Headless validation and execution should not require PDF rendering or certification.");
+        }
+    }
+
+    [Fact]
+    public void PDF_package_has_no_station_or_desktop_dependencies()
+    {
+        AssertNoForbiddenReference(typeof(Reporting.Pdf.TypstPdfRenderer).Assembly,
+            name => name.StartsWith("HardwareTest.Core", StringComparison.OrdinalIgnoreCase)
+                || name.StartsWith("Avalonia", StringComparison.OrdinalIgnoreCase)
+                || name.StartsWith("OpenTap", StringComparison.OrdinalIgnoreCase)
+                || name.StartsWith("Ivi.", StringComparison.OrdinalIgnoreCase)
+                || name.StartsWith("PCSC", StringComparison.OrdinalIgnoreCase)
+                || name.StartsWith("Pkcs11Interop", StringComparison.OrdinalIgnoreCase),
+            "A standalone PDF consumer should not require station or desktop dependencies.");
+    }
+
+    [Fact]
     public void ShellAbstractions_must_not_reference_Avalonia_or_OpenTap()
     {
         var assembly = typeof(Shell.ShellPageDescriptor).Assembly;

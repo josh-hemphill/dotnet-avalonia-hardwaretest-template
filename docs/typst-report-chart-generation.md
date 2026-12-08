@@ -14,7 +14,7 @@ HardwareTest ships an offline Typst module for numeric plots. It draws axes, tra
         plot-settings.json
 ```
 
-The main template can import `lib/bench/figures.typ`. That module can read `calibration/plot-settings.json` with a path relative to itself. HardwareTest includes regular files in the `lib` directory recursively, including `.typ` sources and assets such as JSON, CSV, and images. The same relative paths apply in an installed application and a local source build. Match import capitalization to the file names for portability. A station file at the same relative path as a bundled module takes precedence over that module. Older flat overrides of bundled top-level helpers, such as `reports/sample-chart.typ`, also work. [Report asset loader](../src/HardwareTest.Core/Reporting/TypstReportAssets.cs)
+The main template can import `lib/bench/figures.typ`. That module can read `calibration/plot-settings.json` with a path relative to itself. HardwareTest includes regular files in the `lib` directory recursively, including `.typ` sources and assets such as JSON, CSV, and images. The same relative paths apply in an installed application and a local source build. Match import capitalization to the file names for portability. A station file at the same relative path as a bundled module takes precedence over that module. Older flat overrides of bundled top-level helpers, such as `reports/sample-chart.typ`, also work. [Report asset loader](../src/HardwareTest.Reporting.Pdf/TypstReportAssets.cs)
 
 ## Plot numeric traces
 
@@ -57,6 +57,6 @@ In Operator, open **Results → Waveforms → Plot options** to shade outside th
 
 ## Rendering and regeneration
 
-Typst runs inside the application and can draw the PDF again from the saved run and local report files. A destination station can install its own fonts, template, and library overrides. The issued PDF, signed run snapshot, and attestation sidecar are the records used for evidence verification. [Report compiler](../src/HardwareTest.Core/Reporting/TypstReportService.cs) · [Attestation](../src/HardwareTest.Core/Credentials/ReportAttestationService.cs)
+Typst runs inside the application and can draw the PDF again from the saved run and local report files. A destination station can install its own fonts, template, and library overrides. The issued PDF, signed run snapshot, and attestation sidecar are the records used for evidence verification. [Report compiler](../src/HardwareTest.Reporting/TypstReportService.cs) · [Attestation](../src/HardwareTest.Reporting/ReportAttestationService.cs)
 
 The Operator's interactive charts use ScottPlot, and the separate C# sample exporter produces PNGs when called directly. Typst fits printed reporting because the same template controls figure sizing, captions, and vector output. A C# renderer could reuse mature interactive chart logic and would need a vector export and an asset contract tying each figure to its run, execution, and source data. [Operator plots](../src/HardwareTest.Widgets/MeasurementPlot/MeasurementPlotView.cs) · [PNG exporter](../src/HardwareTest.Core/Reporting/SamplePlotExporter.cs)

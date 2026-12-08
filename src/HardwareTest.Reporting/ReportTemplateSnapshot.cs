@@ -3,10 +3,9 @@ using System.Security.Cryptography;
 using System.Text;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Settings;
+using HardwareTest.Reporting.Pdf;
 
 namespace HardwareTest.Core.Reporting;
-
-public sealed record ReportTemplateIdentity(string Source, string Path, string Sha256);
 
 /// Freezes explicitly selected Typst entry points and their virtual libraries beside the run.
 public static class ReportTemplateSnapshot
@@ -14,13 +13,6 @@ public static class ReportTemplateSnapshot
     public const string DirectoryName = "report-assets";
     private const string EntryName = "source.typ";
     private const int MaxBundleBytes = 32 * 1024 * 1024;
-
-    public static bool IsKindId(string? id)
-        => id is { Length: > 0 and <= 64 } && char.IsAsciiLetterOrDigit(id[0])
-            && id.All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '-' or '_') && !IsReservedName(id);
-
-    public static bool IsTemplatePath(string? path)
-        => IsAssetPath(path) && path!.EndsWith(".typ", StringComparison.OrdinalIgnoreCase);
 
     public static Dictionary<string, ReportTemplateIdentity> Capture(string runDirectory, IReadOnlyList<string> kinds,
         IReadOnlyDictionary<string, string> programTemplates, string? programPath, AppSettings settings, CancellationToken token = default)
@@ -31,7 +23,7 @@ public static class ReportTemplateSnapshot
         {
             token.ThrowIfCancellationRequested();
             var kind = raw.Trim().ToLowerInvariant();
-            if (!IsKindId(kind)) throw new InvalidDataException($"Invalid report kind '{raw}'.");
+            if (!ReportTemplateRules.IsKindId(kind)) throw new InvalidDataException($"Invalid report kind '{raw}'.");
             if (bundles.ContainsKey(kind)) continue;
             var program = FindPath(programTemplates, kind);
             var station = FindPath(settings.ReportTemplates, kind);
@@ -42,7 +34,7 @@ public static class ReportTemplateSnapshot
                     throw new InvalidDataException($"Report kind '{kind}' requires a registered Typst template.");
                 continue;
             }
-            if (!IsTemplatePath(path) || (program is not null && !path.StartsWith("reports/", StringComparison.Ordinal)))
+            if (!ReportTemplateRules.IsTemplatePath(path) || (program is not null && !path.StartsWith("reports/", StringComparison.Ordinal)))
                 throw new InvalidDataException($"Invalid Typst template path '{path}' for '{kind}'.");
             var root = program is null ? settings.DataDirectory : Path.GetDirectoryName(programPath);
             if (string.IsNullOrWhiteSpace(root)) throw new InvalidDataException($"Report kind '{kind}' has no configured asset directory.");
@@ -89,7 +81,7 @@ public static class ReportTemplateSnapshot
 
     internal static TypstReportAssets Read(string runDirectory, string kind, ReportTemplateIdentity identity, CancellationToken token)
     {
-        if (!IsKindId(kind)) throw new InvalidDataException($"Invalid report kind '{kind}'.");
+        if (!ReportTemplateRules.IsKindId(kind)) throw new InvalidDataException($"Invalid report kind '{kind}'.");
         var path = RequireRegular(runDirectory, $"{DirectoryName}/{kind}/{EntryName}");
         var budget = MaxBundleBytes;
         var template = TypstReportAssets.DecodeSource(ReadBounded(path, ref budget));
@@ -109,21 +101,9 @@ public static class ReportTemplateSnapshot
         return paths.Length == 0 ? null : paths[0].Value ?? throw new InvalidDataException($"Report kind '{kind}' has no template path.");
     }
 
-    private static bool IsAssetPath(string? path)
-        => !string.IsNullOrEmpty(path) && path.Split('/').All(segment => segment.Length > 0
-            && segment is not ("." or "..") && !segment.EndsWith('.') && !IsReservedName(segment)
-            && segment.All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '-' or '_' or '.'));
-
-    private static bool IsReservedName(string name)
-    {
-        var stem = name.Split('.', 2)[0].ToUpperInvariant();
-        return stem is "CON" or "PRN" or "AUX" or "NUL"
-            || (stem.Length == 4 && stem[3] is >= '0' and <= '9' && (stem.StartsWith("COM", StringComparison.Ordinal) || stem.StartsWith("LPT", StringComparison.Ordinal)));
-    }
-
     private static string RequireRegular(string root, string relative)
     {
-        if (!IsAssetPath(relative)) throw new InvalidDataException($"Invalid report asset path '{relative}'.");
+        if (!ReportTemplateRules.IsAssetPath(relative)) throw new InvalidDataException($"Invalid report asset path '{relative}'.");
         var path = Path.GetFullPath(root);
         _ = RejectLink(path);
         foreach (var segment in relative.Split('/'))
@@ -172,7 +152,7 @@ public static class ReportTemplateSnapshot
                     continue;
                 }
                 var relative = Path.GetRelativePath(root, entry).Replace(Path.DirectorySeparatorChar, '/');
-                if (!IsAssetPath(relative) || !observed.Add(relative))
+                if (!ReportTemplateRules.IsAssetPath(relative) || !observed.Add(relative))
                     throw new InvalidDataException($"Invalid or case-conflicting report library asset '{relative}'.");
                 if (!libraries.ContainsKey(relative) && libraries.Keys.Any(key => string.Equals(key, relative, StringComparison.OrdinalIgnoreCase)))
                     throw new InvalidDataException($"Use the bundled library's file name casing for '{relative}'.");

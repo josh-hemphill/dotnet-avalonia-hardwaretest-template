@@ -7,6 +7,7 @@ using HardwareTest.Core.Runs;
 using HardwareTest.Core.Serialization;
 using HardwareTest.Core.Settings;
 using HardwareTest.Core.Time;
+using HardwareTest.Reporting.Pdf;
 
 namespace HardwareTest.Core.Credentials;
 
@@ -106,11 +107,6 @@ public sealed class ReportAttestationService : IReportAttestationService
             && string.Equals(r.Kind, kind, StringComparison.OrdinalIgnoreCase)
             && PathEquals(r.PdfPath, pdfPath));
         return HasValidArtifact(run, artifact);
-    }
-
-    public static void RequireCompletedAttempt(TestRunRecord run)
-    {
-        if (run.IsInProgress) throw new InvalidOperationException("Wait for the run to finish before generating, certifying, or exporting reports.");
     }
 
     public static bool MatchesCurrentRun(TestRunRecord run, RunReportArtifact artifact, Func<string, string>? resolvePath = null)
@@ -213,7 +209,7 @@ public sealed class ReportAttestationService : IReportAttestationService
         bool skipSigning = false,
         CancellationToken cancellationToken = default)
     {
-        RequireReportWritable(run, _runStore.GetRunDirectory(run.RunId));
+        ReportEvidenceWriteGuard.RequireReportWritable(run, _runStore.GetRunDirectory(run.RunId));
         using var operation = await ReportRevisions.LockAsync(_runStore.GetRunDirectory(run.RunId), cancellationToken).ConfigureAwait(false);
         var (candidate, baseline) = await ReportRevisions.CaptureInputsAsync(run, _runStore, cancellationToken).ConfigureAwait(false);
         if (candidate.IsInProgress) return Failure(credential, "Wait for the run to finish before certifying a report.");
@@ -226,7 +222,7 @@ public sealed class ReportAttestationService : IReportAttestationService
         TestRunRecord run, string reportKind, OperatorCredential? credential, string? pin,
         bool skipSigning, RunEvidenceSnapshot? baseline, CancellationToken cancellationToken)
     {
-        RequireReportWritable(run, _runStore.GetRunDirectory(run.RunId));
+        ReportEvidenceWriteGuard.RequireReportWritable(run, _runStore.GetRunDirectory(run.RunId));
         var broker = _broker is SettingsBackedCredentialBroker configured ? configured.Snapshot() : _broker;
         var allowPresence = _settings.AllowPresenceInLieuOfSigning;
         var targetKind = string.Equals(reportKind, PackageKind, StringComparison.OrdinalIgnoreCase)
@@ -387,7 +383,7 @@ public sealed class ReportAttestationService : IReportAttestationService
         string attestationKind, CredentialSignResult? sign, bool embedded, RunEvidenceSnapshot? baseline, CancellationToken cancellationToken)
     {
         var dir = _runStore.GetRunDirectory(run.RunId);
-        RequireReportWritable(run, dir);
+        ReportEvidenceWriteGuard.RequireReportWritable(run, dir);
         cancellationToken.ThrowIfCancellationRequested();
         var document = new ReportAttestation
         {
@@ -498,26 +494,6 @@ public sealed class ReportAttestationService : IReportAttestationService
         return run.Attestations.LastOrDefault(a => a.RevisionId == artifact.RevisionId
             && string.Equals(a.ReportKind, artifact.Kind, StringComparison.OrdinalIgnoreCase)
             && PathEquals(a.SidecarPath, sidecarPath));
-    }
-
-    /// Validates the run and its persisted header before touching report files or stamps.
-    public static void RequireReportWritable(TestRunRecord run, string runDirectory)
-    {
-        if (run.IsSchemaReadOnly)
-        {
-            var storedVersion = Math.Max(run.StoredSchemaVersion, run.SchemaVersion);
-            if (storedVersion > SchemaVersions.TestRunRecord)
-            {
-                throw new SchemaReadOnlyException(DocumentSchemaGate.Evaluate(
-                    SchemaDocumentTypes.TestRunRecord, storedVersion, SchemaVersions.TestRunRecord, run.AppVersion));
-            }
-            throw new InvalidOperationException("This run is read-only; reports cannot be changed.");
-        }
-        DocumentSchemaGate.RequireWritable(SchemaDocumentTypes.TestRunRecord, run.SchemaVersion,
-            SchemaVersions.TestRunRecord, Path.Combine(runDirectory, "run.json"), run.AppVersion);
-        CurrentDocumentFile.ValidateWriteDestinationAsync(Path.Combine(runDirectory, "run.json"),
-                AppJsonContext.Default.TestRunRecord, SchemaDocumentTypes.TestRunRecord, SchemaVersions.TestRunRecord)
-            .GetAwaiter().GetResult();
     }
 
     public static string? ResolveDefaultWorkingPdfPath(TestRunRecord run, string defaultKind)
@@ -693,9 +669,3 @@ public sealed class ReportAttestationService : IReportAttestationService
 }
 
 /// Disk sidecar next to the PDF (signature bytes stay off the run JSON).
-public sealed class ReportAttestationSidecar
-{
-    public ReportAttestation Attestation { get; set; } = new();
-    public string? SignatureBase64 { get; set; }
-    public string? CertificateBase64 { get; set; }
-}

@@ -28,6 +28,11 @@ export type Build = {
     repository: string;
 };
 type SdkAsset = { file: string; sha256: string };
+export const releaseSdkIds = [
+    "HardwareTest.Deployment",
+    "HardwareTest.Reporting.Pdf",
+] as const;
+type SdkId = (typeof releaseSdkIds)[number];
 type InstrumentReceipt = {
     mode: "qualified-artifact-candidate" | "public-release";
     version: string;
@@ -38,7 +43,7 @@ type InstrumentReceipt = {
 };
 type NativeManifest = Build & {
     asset: Asset;
-    sdk?: SdkAsset;
+    sdk?: SdkAsset[];
     instrument?: InstrumentReceipt;
 };
 type DeploymentRecipe = {
@@ -82,29 +87,159 @@ export async function hashFile(file: string): Promise<string> {
     return hash.digest("hex");
 }
 
-function sdkFileName(tag: string): string {
-    return `HardwareTest.Deployment.${tag.slice(1)}.nupkg`;
+function sdkFileName(id: SdkId, tag: string): string {
+    return `${id}.${tag.slice(1)}.nupkg`;
 }
 
-async function validateSdk(path: string, tag: string): Promise<void> {
+async function validateSdk(
+    path: string,
+    expectedId: SdkId,
+    tag: string,
+): Promise<void> {
     await run(["unzip", "-tq", path]);
     const spec = await runCapture([
         "unzip",
         "-p",
         path,
-        "HardwareTest.Deployment.nuspec",
+        `${expectedId}.nuspec`,
     ]);
     const id = spec.stdout.match(/<id>\s*([^<]+?)\s*<\/id>/)?.[1];
     const version = spec.stdout.match(/<version>\s*([^<]+?)\s*<\/version>/)
         ?.[1];
-    if (
-        spec.code !== 0 || id !== "HardwareTest.Deployment" ||
-        version !== tag.slice(1)
-    ) {
+    if (spec.code !== 0 || id !== expectedId || version !== tag.slice(1)) {
         throw new Error(
-            "Deployment SDK package identity differs from the native release.",
+            `${expectedId} package identity differs from the native release.`,
         );
     }
+}
+
+/** Stages only the dependencies that the release build restored for this RID. */
+async function stagePdfDependencyFeed(
+    root: string,
+    feed: string,
+    rid: ReleaseRid,
+): Promise<void> {
+    const assets = await json<{
+        targets: Record<string, Record<string, { type: string }>>;
+        libraries: Record<string, { path: string }>;
+        packageFolders: Record<string, unknown>;
+    }>(join(
+        root,
+        "src",
+        "HardwareTest.Reporting.Pdf",
+        "obj",
+        "project.assets.json",
+    ));
+    const target = assets.targets[`net10.0/${rid}`];
+    if (!target) {
+        throw new Error(
+            `The PDF project has no restored dependency graph for ${rid}.`,
+        );
+    }
+
+    await fs.mkdir(feed);
+    for (const [identity, entry] of Object.entries(target)) {
+        if (entry.type !== "package") continue;
+        const file = identity.toLowerCase().replace("/", ".") + ".nupkg";
+        let copied = false;
+        for (const folder of Object.keys(assets.packageFolders)) {
+            try {
+                await fs.copyFile(
+                    join(folder, assets.libraries[identity].path, file),
+                    join(feed, file),
+                );
+                copied = true;
+                break;
+            } catch (error) {
+                if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+                    throw error;
+                }
+            }
+        }
+        if (!copied) {
+            throw new Error(
+                `Could not stage the restored PDF dependency ${identity}.`,
+            );
+        }
+    }
+}
+
+async function verifyPdfPackage(
+    root: string,
+    feed: string,
+    rid: ReleaseRid,
+    tag: string,
+): Promise<void> {
+    const consumer = join(feed, "pdf-consumer");
+    await fs.cp(
+        join(root, "tools", "ci", "fixtures", "pdf-consumer"),
+        consumer,
+        { recursive: true },
+    );
+    await fs.rename(
+        join(consumer, "PdfConsumer.csproj.in"),
+        join(consumer, "PdfConsumer.csproj"),
+    );
+    await fs.copyFile(join(root, "global.json"), join(consumer, "global.json"));
+    const dependencies = join(consumer, "dependency-feed");
+    await stagePdfDependencyFeed(root, dependencies, rid);
+    const version = `-p:PdfPackageVersion=${tag.slice(1)}`;
+    await run([
+        "dotnet",
+        "restore",
+        "-r",
+        rid,
+        "--packages",
+        join(consumer, "packages"),
+        "--source",
+        feed,
+        "--source",
+        dependencies,
+        "-p:RestoreAdditionalProjectSources=",
+        "-p:RestoreFallbackFolders=",
+        "-p:RestoreAdditionalProjectFallbackFolders=",
+        "-p:DisableImplicitNuGetFallbackFolder=true",
+        "-p:NuGetAudit=false",
+        version,
+    ], { cwd: consumer });
+    const assets = await json<
+        { libraries: Record<string, { sha512: string }> }
+    >(
+        join(consumer, "obj", "project.assets.json"),
+    );
+    const identity = `HardwareTest.Reporting.Pdf/${tag.slice(1)}`;
+    const packageBytes = await fs.readFile(
+        join(feed, sdkFileName("HardwareTest.Reporting.Pdf", tag)),
+    );
+    if (
+        assets.libraries[identity]?.sha512 !==
+            createHash("sha512").update(packageBytes).digest("base64")
+    ) {
+        throw new Error(
+            "The PDF consumer did not restore the package produced by this release.",
+        );
+    }
+    const forbidden = Object.keys(assets.libraries).filter((identity) =>
+        /^(HardwareTest\.(Core|OpenTap)|IviFoundation\.|OpenTap[/.]|Avalonia[/.]|PCSC[/.]|Pkcs11Interop[/.])/i
+            .test(identity)
+    );
+    if (forbidden.length) {
+        throw new Error(
+            `PDF package restores station or UI dependencies: ${
+                forbidden.join(", ")
+            }`,
+        );
+    }
+    await run([
+        "dotnet",
+        "run",
+        "-c",
+        "Release",
+        "-r",
+        rid,
+        "--no-restore",
+        version,
+    ], { cwd: consumer });
 }
 
 export async function stageSample(
@@ -683,23 +818,29 @@ async function bundle(
         );
         await publishNativeDirectory(directory, async (stage) => {
             await fs.copyFile(archive, join(stage, file));
-            let sdk: SdkAsset | undefined;
+            const sdk: SdkAsset[] = [];
             if (rid === "linux-x64") {
-                await run([
-                    "dotnet",
-                    "pack",
-                    "src/HardwareTest.Deployment",
-                    "-c",
-                    "Release",
-                    `-p:PackageVersion=${tag.slice(1)}`,
-                    "-o",
-                    scratch,
-                ], { cwd: root });
-                const sdkName = sdkFileName(tag);
-                const packet = join(scratch, sdkName);
-                await validateSdk(packet, tag);
-                sdk = { file: sdkName, sha256: await hashFile(packet) };
-                await fs.copyFile(packet, join(stage, sdkName));
+                for (const id of releaseSdkIds) {
+                    await run([
+                        "dotnet",
+                        "pack",
+                        `src/${id}`,
+                        "-c",
+                        "Release",
+                        "--no-restore",
+                        "-r",
+                        rid,
+                        `-p:PackageVersion=${tag.slice(1)}`,
+                        "-o",
+                        scratch,
+                    ], { cwd: root });
+                    const file = sdkFileName(id, tag);
+                    const packet = join(scratch, file);
+                    await validateSdk(packet, id, tag);
+                    sdk.push({ file, sha256: await hashFile(packet) });
+                    await fs.copyFile(packet, join(stage, file));
+                }
+                await verifyPdfPackage(root, scratch, rid, tag);
             }
             await writeJson(
                 join(stage, "native-manifest.json"),
@@ -829,24 +970,31 @@ async function collect(
         }
         await writeJson(join(staged, "release.json"), release);
         await writeJson(join(staged, "instrument-provenance.json"), instrument);
-        const sdk = sdkFileName(release.tag);
         const declaredSdk = manifests.find((manifest) =>
             manifest.asset.rid === "linux-x64"
         )?.sdk;
-        if (
-            declaredSdk?.file !== sdk ||
-            !/^[0-9a-f]{64}$/.test(declaredSdk.sha256)
-        ) {
+        if (declaredSdk?.length !== releaseSdkIds.length) {
             throw new Error(
-                "Linux native manifest does not bind the Deployment SDK.",
+                "Linux native manifest must bind each SDK package.",
             );
         }
-        const stagedSdk = join(staged, sdk);
-        await fs.copyFile(join(directory, "release-linux-x64", sdk), stagedSdk);
-        if (await hashFile(stagedSdk) !== declaredSdk.sha256) {
-            throw new Error(`SDK checksum mismatch: ${sdk}`);
+        const sdk = releaseSdkIds.map((id) => sdkFileName(id, release.tag));
+        for (const id of releaseSdkIds) {
+            const file = sdkFileName(id, release.tag);
+            const manifest = declaredSdk.find((asset) => asset.file === file);
+            if (!manifest || !/^[0-9a-f]{64}$/.test(manifest.sha256)) {
+                throw new Error(`Linux native manifest does not bind ${id}.`);
+            }
+            const destination = join(staged, file);
+            await fs.copyFile(
+                join(directory, "release-linux-x64", file),
+                destination,
+            );
+            if (await hashFile(destination) !== manifest.sha256) {
+                throw new Error(`SDK checksum mismatch: ${file}`);
+            }
+            await validateSdk(destination, id, release.tag);
         }
-        await validateSdk(stagedSdk, release.tag);
         await fs.cp(join(root, "starters", "test-set"), starterSource, {
             recursive: true,
         });
@@ -870,7 +1018,7 @@ async function collect(
         await run(["zip", "-q", "-r", starter, "."], { cwd: starterSource });
         const files = [
             ...release.assets.map(({ file }) => file),
-            sdk,
+            ...sdk,
             basename(starter),
             "release.json",
             "instrument-provenance.json",

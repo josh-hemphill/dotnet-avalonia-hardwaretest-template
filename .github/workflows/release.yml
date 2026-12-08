@@ -6,6 +6,9 @@ on:
       - '.github/workflows/release.yml'
       - 'tools/ci/release*.ts'
       - 'src/HardwareTest.Deploy*/**'
+      - 'src/HardwareTest.Reporting*/**'
+      - 'tools/ci/fixtures/pdf-consumer/**'
+      - 'templates/reports/**'
       - 'src/HardwareTest/App/DeploymentSmokeCommand.cs'
       - 'examples/AdvancedProcedure/station-deployment.json'
       - 'starters/test-set/**'
@@ -154,7 +157,7 @@ jobs:
           flags=()
           if [[ "$RELEASE_TAG" == *-* ]]; then flags+=(--prerelease); fi
           cat > "$RUNNER_TEMP/release-notes.md" <<NOTES
-          Matched Authoring and Operator builds for Windows x64 and Linux x64, with a starter test-set repository.
+          Matched Authoring and Operator builds for Windows x64 and Linux x64, a starter test-set repository, and Deployment and PDF Reporting NuGet packages.
 
           Verify downloads with \`SHA256SUMS.txt\`. See the starter README for the path from a sample workspace to a checked program package.
 

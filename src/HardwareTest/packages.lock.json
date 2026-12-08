@@ -552,10 +552,7 @@
           "Serilog.Sinks.File": "[7.0.0, )",
           "Serilog.Sinks.SyslogMessages": "[4.1.0, )",
           "SerilogTracing": "[2.4.0, )",
-          "System.CommandLine": "[2.0.12, )",
-          "System.Security.Cryptography.Pkcs": "[10.0.14, )",
-          "TypstInterop": "[2.1.0, )",
-          "miPDFlib": "[1.5.2, )"
+          "System.CommandLine": "[2.0.12, )"
         }
       },
       "hardwaretest.deployment": {
@@ -607,6 +604,21 @@
           "MessagePack": "[2.5.303, )",
           "OpenTAP": "[9.35.0, )",
           "StreamJsonRpc": "[2.25.29, )"
+        }
+      },
+      "hardwaretest.reporting": {
+        "type": "Project",
+        "dependencies": {
+          "HardwareTest.Core": "[0.1.0, )",
+          "HardwareTest.Reporting.Pdf": "[0.1.0, )"
+        }
+      },
+      "hardwaretest.reporting.pdf": {
+        "type": "Project",
+        "dependencies": {
+          "System.Security.Cryptography.Pkcs": "[10.0.14, )",
+          "TypstInterop": "[2.1.0, )",
+          "miPDFlib": "[1.5.2, )"
         }
       },
       "hardwaretest.shell.abstractions": {

@@ -17,7 +17,9 @@ src/
   HardwareTest.Authoring/            # Engineer workstation WinExe + headless CLI
   HardwareTest.Shell.Abstractions/   # Avalonia-free page catalog, shell-app contracts
   HardwareTest.ShellApps.Notes/      # Bake-time sample shell app (engineer Notes page)
-  HardwareTest.Core/                 # Avalonia-free: logging, settings, VISA, runs, reporting
+  HardwareTest.Core/                 # Avalonia-free: logging, settings, VISA, and run evidence
+  HardwareTest.Reporting/            # Operator integration for report generation and certification
+  HardwareTest.Reporting.Pdf/        # Standalone NuGet package for Typst, waveform PDFs, and PAdES
   HardwareTest.OpenTap.Host/         # OpenTAP session façade (load / run / pause / abort)
   HardwareTest.OpenTap.Plugins.Basic/# Operator/safety/measure steps (Editor pack)
   HardwareTest.OpenTap.Plugins.Mixins/# Presentation + Annotation mixins (Editor pack)
