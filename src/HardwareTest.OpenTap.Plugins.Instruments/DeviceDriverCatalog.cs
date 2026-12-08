@@ -10,11 +10,18 @@ using InstrumentComponents.Workflows;
 
 namespace HardwareTest.OpenTap.Plugins.Instruments;
 
+public sealed record DeviceCommissioningOption(string Value, string Label, string Description, IReadOnlyList<string> Operations);
+
+public sealed record DeviceSweepBindingOptions(int MinimumTimeoutMilliseconds, int MaximumTimeoutMilliseconds,
+    int DefaultTimeoutMilliseconds, IReadOnlyList<string> UngatedZeroSpanOperations);
+
 public sealed record DeviceDriverInfo(string Id, string Manufacturer, string Model, string Package,
     IReadOnlyList<string> Operations, string Commissioning = "")
 {
     public string EndpointScheme { get; init; } = "scpi";
     public string ConfigurationExample { get; init; } = string.Empty;
+    public IReadOnlyList<DeviceCommissioningOption> CommissioningOptions { get; init; } = [];
+    public DeviceSweepBindingOptions? SweepBindingOptions { get; init; }
     public string DisplayName => $"{Manufacturer} {Model}";
     public string Families => string.Join(", ", Operations.Select(name => Enum.Parse<CatalogOperation>(name).Describe().Kind)
         .Where(kind => kind is not ("Device" or "Common")).Distinct().Select(kind => kind switch { "Dmm" => "DMM", "DcPowerSupply" => "DC power supply", "FunctionGenerator" => "Function generator", "SpectrumAnalyzer" => "Spectrum analyzer", "PowerMeter" => "Power meter", "Oscilloscope" => "Oscilloscope", _ => kind }));

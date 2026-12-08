@@ -1,16 +1,18 @@
 using System.ComponentModel;
 using Avalonia.Controls;
 using Avalonia.Threading;
+using HardwareTest.OpenTap.Plugins.Instruments;
 
 namespace HardwareTest.Authoring;
 
 public sealed partial class PlanInitializationWindow
 {
-    private sealed record HardwareChoice(string Label, AuthoringInstrumentAdapter? Adapter = null, InstrumentRef? Resource = null, OpenTap.Plugins.Instruments.DeviceDriverInfo? Driver = null)
+    private sealed record HardwareChoice(string Label, AuthoringInstrumentAdapter? Adapter = null, InstrumentRef? Resource = null, DeviceDriverInfo? Driver = null)
     {
         public override string ToString() => Label;
     }
     private readonly List<HardwareChoice> _hardwareChoices = [];
+    private IReadOnlyList<DeviceCommissioningOption> _commissioningOptions = [];
     private HardwareChoice? SelectedHardware => _hardware.SelectedItem as HardwareChoice;
     private bool _refreshingHardwareChoices;
     private bool _hardwareRefreshQueued;
@@ -55,7 +57,7 @@ public sealed partial class PlanInitializationWindow
         _hardwareChoices.Add(new("No hardware yet"));
         foreach (var adapter in _vm.InstrumentTypeChoices.Where(a => AuthoringInstrumentCatalog.IsLibrary(a.TypeId)))
         {
-            if (adapter.TypeId == global::HardwareTest.OpenTap.Plugins.Instruments.DeviceDriverCatalog.RegisteredTypeId)
+            if (adapter.TypeId == DeviceDriverCatalog.RegisteredTypeId)
                 foreach (var driver in _vm.DeviceDriverChoices) _hardwareChoices.Add(new("Create " + driver.Summary, adapter, Driver: driver));
             else _hardwareChoices.Add(new($"Create {adapter.DisplayName} — Instrument Components", adapter));
         }
@@ -120,7 +122,15 @@ public sealed partial class PlanInitializationWindow
         var library = choice?.Adapter is { } selectedAdapter && AuthoringInstrumentCatalog.IsLibrary(selectedAdapter.TypeId);
         if (library && choice?.Resource is null && _automaticDemoAddress) { _address.Text = ""; _automaticDemoAddress = false; }
         _address.PlaceholderText = library ? "For example TCPIP0::192.0.2.1::inst0::INSTR" : "Instrument resource address";
-        _commissioning.IsVisible = choice?.Driver?.Commissioning.Length > 0;
+        var commissioningOptions = choice?.Driver?.CommissioningOptions ?? [];
+        if (!ReferenceEquals(_commissioningOptions, commissioningOptions))
+        {
+            _commissioningOptions = commissioningOptions;
+            _commissioningMode.ItemsSource = commissioningOptions.Select(option => option.Label).ToArray();
+        }
+        _commissioningMode.IsVisible = commissioningOptions.Count > 0;
+        _commissioningMode.SelectedItem = commissioningOptions.FirstOrDefault(option => option.Value == _commissioning.Text)?.Label;
+        _commissioning.IsVisible = commissioningOptions.Count == 0 && choice?.Driver?.Commissioning.Length > 0;
         var resources = SelectedResources();
         if (choice?.Driver is { } configured)
         {

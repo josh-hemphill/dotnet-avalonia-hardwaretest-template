@@ -99,19 +99,5 @@ public sealed class StationDeviceContext
 internal static class NativeGpibAddress
 {
     internal static bool TryParse(string? address, out uint board, out byte primary, out byte? secondary)
-    {
-        board = 0; primary = 0; secondary = null;
-        var parts = address?.Split("::", StringSplitOptions.None);
-        if (parts is not { Length: 3 or 4 } || parts[^1] != "INSTR" || !parts[0].StartsWith("GPIB", StringComparison.Ordinal)
-            || !uint.TryParse(parts[0].AsSpan(4), NumberStyles.None, CultureInfo.InvariantCulture, out board)
-            || parts[0] != FormattableString.Invariant($"GPIB{board}") || !Device(parts[1], out primary))
-        {
-            return false;
-        }
-
-        if (parts.Length == 4) { if (!Device(parts[2], out var value)) return false; secondary = value; }
-        return true;
-    }
-    private static bool Device(string text, out byte value) => byte.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out value)
-        && value <= 30 && text == value.ToString(CultureInfo.InvariantCulture);
+        => NativeGpibEndpoint.TryParseAddress(address, out board, out primary, out secondary);
 }

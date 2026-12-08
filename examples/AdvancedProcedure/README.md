@@ -20,6 +20,8 @@ The workspace and station evidence are kept under `artifacts/advanced-procedure-
 
 **Install self-test loopback** displays the fixture diagram and a safety instruction. At **Connect the DUT**, watch the simulated voltage change before continuing. When the run completes, open the dBV spectrum in Results to see the envelope and view the three-band summary in the status PDF. [Configuration and authoring guide](../../docs/station-transport-and-acceptance.md)
 
+To maintain the example's three-band envelope in Authoring, select the imported procedure, open **Instruments → Spectrum acceptance envelopes**, and open `fixture-dbv`. This uses the same limits and revision data as Results and the status report. The example deployment remains simulated. Physical stations can commission their native GPIB routes with `nativeGpibEndpoints` in the deployment recipe or from Operator Settings.
+
 ## Deploy from a pinned release
 
 Use `station-deployment.json` to build a portable payload and validate a fresh installation. Copy the matching `hardwaretest-release.json` from the test-set starter and its platform archive into `examples/AdvancedProcedure/release/`. Build the fixture plugin for the same runtime identifier as the archive. For example, from the repository root on Linux x64:

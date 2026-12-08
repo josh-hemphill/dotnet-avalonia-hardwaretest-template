@@ -12,6 +12,48 @@ namespace HardwareTest.ViewModels.Tests;
 public sealed class SettingsViewModelTests
 {
     [Fact]
+    public async Task Native_GPIB_settings_reject_invalid_routes_and_persist_accepted_changes()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var store = new SettingsStore(root.FullName);
+            await store.LoadAsync();
+            var vm = new SettingsViewModel(store, new FakeOpenTapSession());
+            await vm.AddNativeGpibEndpointCommand.ExecuteAsync();
+            var row = Assert.Single(vm.NativeGpibEndpoints);
+            row.Address = "GPIB0::07::INSTR";
+            await vm.SaveCommand.ExecuteAsync();
+            Assert.Contains("canonical", vm.Status);
+            Assert.Empty(store.AppSettings.NativeGpibEndpoints);
+
+            row.Address = "GPIB0::7::2::INSTR";
+            row.MaxMessageBytes = "70000";
+            row.RequireTrailingLineFeed = true;
+            row.DriverId = "keysight.hp3585b";
+            row.Commissioning = "QualifiedNativeTraceNormalModeConfirmed";
+            row.SweepTimeoutMilliseconds = "75000";
+            row.UngatedZeroSpanNormalModeConfirmed = false;
+            await vm.SaveCommand.ExecuteAsync();
+            Assert.Contains("Restart Operator", vm.Status);
+            var reopened = new SettingsStore(root.FullName);
+            await reopened.LoadAsync();
+            Assert.Equal(new NativeGpibEndpoint(row.Address, RequireTrailingLineFeed: true, MaxMessageBytes: 70_000,
+                DriverId: row.DriverId, Commissioning: row.Commissioning, SweepTimeoutMilliseconds: 75_000,
+                UngatedZeroSpanNormalModeConfirmed: false), Assert.Single(reopened.AppSettings.NativeGpibEndpoints));
+
+            await row.RemoveCommand.ExecuteAsync();
+            await vm.SaveCommand.ExecuteAsync();
+            await reopened.LoadAsync();
+            Assert.Empty(reopened.AppSettings.NativeGpibEndpoints);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task Signing_settings_are_saved_and_respect_override_locks()
     {
         var store = new FakeSettingsStore();
