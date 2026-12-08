@@ -220,10 +220,12 @@ public sealed class AlphaOperatorPersonaTests
             Assert.False(instruments.SelectedSlot!.HasLastIdn);
             Assert.Empty(instruments.SelectedSlot.LastIdnSummary);
             Activate(window, window.GetVisualDescendants().OfType<Button>().Where(control => control.IsEffectivelyVisible).Single(button => Equals(button.Content, "Save overrides")));
-            await E2EHarness.WaitUntilAsync(() => instruments.Status.Contains("Saved", StringComparison.OrdinalIgnoreCase));
+            await E2EHarness.WaitUntilAsync(() => !instruments.IsBusy && instruments.Status.StartsWith("Saved ", StringComparison.Ordinal));
             Capture(window, $"operator-instruments-rebound-{width}");
             var slotName = instruments.SelectedSlot.SlotName;
-            Activate(window, window.GetVisualDescendants().OfType<Button>().Single(button => AutomationProperties.GetName(button) == "Refresh plan slots" && button.IsEffectivelyVisible));
+            var refreshSlots = window.GetVisualDescendants().OfType<Button>().Single(button => AutomationProperties.GetName(button) == "Refresh plan slots" && button.IsEffectivelyVisible);
+            await E2EHarness.WaitUntilAsync(() => refreshSlots.IsEnabled);
+            Activate(window, refreshSlots);
             await E2EHarness.PumpUiAsync();
             Assert.Equal("mixed-alpha", instruments.SelectedSlot!.PlanId);
             Assert.Equal(slotName, instruments.SelectedSlot.SlotName);
@@ -234,7 +236,7 @@ public sealed class AlphaOperatorPersonaTests
             // Restore a simulated resource; station edits must not rewrite the plan's driver identity.
             Type(window, edit, "MOCK::keysight.34461a");
             Activate(window, window.GetVisualDescendants().OfType<Button>().Where(control => control.IsEffectivelyVisible).Single(button => Equals(button.Content, "Save overrides")));
-            await E2EHarness.PumpUiAsync();
+            await E2EHarness.WaitUntilAsync(() => !instruments.IsBusy && instruments.Status.StartsWith("Saved ", StringComparison.Ordinal));
             Capture(window, $"operator-instruments-ready-{width}");
             main.NavigateToPageId("RunTest");
             var run = E2EHarness.RunTestVm(main);
