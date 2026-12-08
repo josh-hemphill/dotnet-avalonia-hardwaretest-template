@@ -5,13 +5,21 @@ using HardwareTest.OpenTap.Host;
 
 namespace HardwareTest.Authoring;
 
-public enum AuthoringOperationKind { Bootstrap, Validate, Pack }
+public enum AuthoringOperationKind { Bootstrap, Validate, Pack, ImportWorkspace }
 public sealed record AuthoringOperationProgress(string Stage, string? Message = null);
 public sealed record AuthoringOperationLog(string Stream, string Text);
-public sealed record AuthoringOperationResult(string? Home, PlanContractBatchReport? Validation, AuthoringBuildResult? Build);
+public sealed record AuthoringOperationResult(string? Home, PlanContractBatchReport? Validation, AuthoringBuildResult? Build)
+{
+    [JsonInclude]
+    internal AuthoringImportSnapshot? ImportedWorkspace { get; init; }
+}
 internal sealed record AuthoringChildRequest(int Version, string Id, AuthoringOperationKind Kind, string WorkspaceRoot,
     string OwnedRoot, string? Home, bool Offline, string? OfflinePackageSha256 = null,
-    string PackageRepositoryUrl = AuthoringPackageDownloads.DefaultRepository);
+    string PackageRepositoryUrl = AuthoringPackageDownloads.DefaultRepository, string? ImportHomeOverride = null)
+{
+    public string ResolveSelectedHome() => Path.GetFullPath(string.IsNullOrWhiteSpace(Home)
+        ? Path.Combine(WorkspaceRoot, OpenTapHomeBootstrapper.DefaultHomeRelativePath) : Home);
+}
 internal sealed record AuthoringSnapshot(string Root, string Home, string TuiHome, string DotNetExecutable, bool Offline,
     IReadOnlyList<BuildInputTree> Trees, IReadOnlyList<AuthoringBuildEnvironmentIdentity> Environment)
 {
@@ -62,12 +70,19 @@ public static class AuthoringOperationChild
         BuildInputTree? manifestIdentity = null;
         try
         {
+            if (request.Kind == AuthoringOperationKind.ImportWorkspace)
+            {
+                Stage("Importing workspace and test programs");
+                var draft = AuthoringSourceWorkspaceLoader.LoadForEditing(request.WorkspaceRoot, request.ImportHomeOverride);
+                var imported = new AuthoringOperationResult(request.ResolveSelectedHome(), null, null) { ImportedWorkspace = AuthoringImportSnapshot.Capture(draft) };
+                return WriteResult(new(1, request.Id, request.Kind, request.OwnedRoot, imported, null, null, null, null, [], null));
+            }
+
             manifestIdentity = AuthoringBuildService.CaptureTree(request.WorkspaceRoot, "workspace", false,
                 path => Path.GetFileName(path) == AuthoringWorkspaceLoader.ManifestFileName);
             Stage("Prepare authoring environment");
             var workspace = AuthoringWorkspaceLoader.Load(request.WorkspaceRoot);
-            var selectedRoot = Path.GetFullPath(string.IsNullOrWhiteSpace(request.Home)
-                ? Path.Combine(workspace.Root, OpenTapHomeBootstrapper.DefaultHomeRelativePath) : request.Home);
+            var selectedRoot = request.ResolveSelectedHome();
             var originalHome = AuthoringBuildService.CaptureTree(selectedRoot, "operation-home", true);
             selectedHome = originalHome with { Materialize = false, Files = originalHome.Files.Select(file => file with { Bytes = [] }).ToArray() };
             var isolatedHome = Path.Combine(request.OwnedRoot, "home");
@@ -138,9 +153,14 @@ public static class AuthoringOperationChild
             Console.Error.WriteLine(error);
             response = new(1, request.Id, request.Kind, request.OwnedRoot, null, null, null, null, null, [], error.Message);
         }
-        File.WriteAllBytes(Path.Combine(request.OwnedRoot, "result.json"),
-            JsonSerializer.SerializeToUtf8Bytes(response, AuthoringOperationJsonContext.Default.AuthoringChildResult));
-        return response.Error is null ? 0 : 1;
+        return WriteResult(response);
+
+        int WriteResult(AuthoringChildResult value)
+        {
+            using var resultFile = File.Create(Path.Combine(request.OwnedRoot, "result.json"));
+            JsonSerializer.Serialize(resultFile, value, AuthoringOperationJsonContext.Default.AuthoringChildResult);
+            return value.Error is null ? 0 : 1;
+        }
 
         void Stage(string stage)
         {

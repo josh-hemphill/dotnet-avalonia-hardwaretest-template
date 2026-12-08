@@ -499,6 +499,7 @@ public sealed class AuthoringOperationTests : IDisposable
         var output = Temp();
         using var coordinator = Coordinator();
         var result = await coordinator.RunAsync(AuthoringOperationKind.Pack, root, output).WaitAsync(TimeSpan.FromSeconds(60));
+        Assert.Equal(Path.GetFullPath(Path.Combine(root, OpenTapHomeBootstrapper.DefaultHomeRelativePath)), result.Home);
         Assert.NotNull(result.Build);
         Assert.Contains(result.Build.Receipt.RequiredChecks, finding => finding.Code == "BUILD_COMPATIBILITY_PASS");
         Assert.True(File.Exists(Path.Combine(output, AuthoringBuildService.ReceiptFileName)));

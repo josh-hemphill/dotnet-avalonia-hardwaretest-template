@@ -226,6 +226,23 @@ public sealed class OpenTapRunControlStateTests
     }
 
     [Fact]
+    public void Abort_signals_cancellation_before_opening_the_pause_gate()
+    {
+        using var control = new OpenTapRunControlState();
+        control.BeginRun(CancellationToken.None);
+        control.Pause();
+        bool? gateWasOpen = null;
+        // The newest cancellation callback runs before the control's own callback.
+        using var observer = control.Token.Register(() => { gateWasOpen = control.WaitPauseGate(0); });
+
+        control.Abort();
+
+        Assert.False(gateWasOpen);
+        Assert.True(control.WaitPauseGate(0));
+        _ = Assert.ThrowsAny<OperationCanceledException>(control.WaitIfPaused);
+    }
+
+    [Fact]
     public async Task Interaction_started_after_run_cancellation_returns_cancelled_without_blocking()
     {
         using var control = new OpenTapRunControlState();

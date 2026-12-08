@@ -3,6 +3,16 @@ namespace HardwareTest.Authoring;
 /// Loads saved authoring sources before importing compiled-only programs.
 public static class AuthoringSourceWorkspaceLoader
 {
+    internal static DraftWorkspace LoadForEditing(string root, string? homeOverride, IPlanCompiler? compiler = null)
+    {
+        var files = AuthoringWorkspaceLoader.Load(root);
+        OpenTapHome? home = WorkspacePackPlan.TryResolveHomePath(files, homeOverride, out var path, out _)
+            ? new(path!) : null;
+        compiler ??= new PlanCompiler(libraryHomeProvider: () => home);
+        if (home is not null) _ = AuthoringInstrumentCatalog.Discover(home);
+        return Load(root, compiler);
+    }
+
     public static DraftWorkspace Load(string root, IPlanCompiler? compiler = null)
     {
         compiler ??= new PlanCompiler();

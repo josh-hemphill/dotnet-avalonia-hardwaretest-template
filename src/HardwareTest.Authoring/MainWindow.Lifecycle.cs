@@ -28,6 +28,7 @@ public partial class MainWindow
     private IAuthoringWorkspacePicker _workspacePicker = null!;
     private bool _transitionInFlight;
     private bool _closeApproved;
+    private bool _closeAfterImportCancellation;
 
     private void InitializeLifecycle(IAuthoringLifecycleInteraction? interaction, IAuthoringWorkspacePicker? picker)
     {
@@ -64,8 +65,20 @@ public partial class MainWindow
                 discardUnsavedChanges: decision == UnsavedChangesChoice.Discard, ownerIsCurrent: current);
         }
         catch (Exception ex) { if (current()) _viewModel.ReportError(ex.Message); return false; }
-        finally { _transitionInFlight = false; }
+        finally
+        {
+            _transitionInFlight = false;
+            if (_closeAfterImportCancellation)
+            {
+                _closeAfterImportCancellation = false;
+                if (current() && !_viewModel.OperationCleanupPending)
+                    Dispatcher.UIThread.Post(Close);
+            }
+        }
     }
+
+    private void OnCancelWorkspaceImport(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+        => _viewModel.CancelWorkspaceImport();
 
     public Task<bool> ReopenWorkspaceAsync() => OpenWorkspaceAsync(_viewModel.Workspace?.Root);
 
@@ -90,7 +103,12 @@ public partial class MainWindow
         if (_closeApproved) return;
         if (ReturnToPendingProcedure()) { e.Cancel = true; return; }
         CommitFocusedEditor();
-        if (_transitionInFlight || _destructiveInFlight) { e.Cancel = true; return; }
+        if (_transitionInFlight || _destructiveInFlight)
+        {
+            e.Cancel = true;
+            if (_viewModel.CancelWorkspaceImport()) _closeAfterImportCancellation = true;
+            return;
+        }
         if (!_viewModel.HasUnsavedChanges && !_viewModel.OperationBusy && !_viewModel.OperationCleanupPending) return;
         e.Cancel = true;
         _transitionInFlight = true;
