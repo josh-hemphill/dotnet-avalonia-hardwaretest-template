@@ -106,17 +106,6 @@ public sealed partial class AuthoringWorkspaceViewModel
         }
     }
 
-    private DraftWorkspace LoadWithSources(string root, string? homeOverride)
-    {
-        var files = AuthoringWorkspaceLoader.Load(root);
-        OpenTapHome? candidateHome = WorkspacePackPlan.TryResolveHomePath(files, homeOverride, out var path, out _)
-            ? new(path!) : null;
-        // Snapshot candidate context without mutating the current workspace/home on failed open.
-        var compiler = _usesDefaultCompiler ? new PlanCompiler(libraryHomeProvider: () => candidateHome) : _compiler;
-        if (candidateHome is not null) _ = AuthoringInstrumentCatalog.Discover(candidateHome);
-        return AuthoringSourceWorkspaceLoader.Load(root, compiler);
-    }
-
     private void RefreshSourceReadiness()
     {
         var store = new AuthoringDocumentStore(Workspace!.Root);

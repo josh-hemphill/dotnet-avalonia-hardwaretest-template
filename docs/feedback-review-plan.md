@@ -131,9 +131,9 @@ includes enlarged text and 960×600 layouts, stable save/error geometry, collaps
 width, keyboard navigation, pointer drag with Undo, async load ownership/failure,
 and operator clear guards and history preservation.
 
-OpenTAP imports expose indeterminate progress and do not support safe cancellation
-inside an import. Closing waits for the active load. Cancellable imports would
-require additional worker/process ownership design. Windows/native desktop
+Desktop workspace imports run in an owned process. **Cancel import** stops the
+process and keeps the current workspace and edits. Closing during import cancels
+it first, then follows the ordinary unsaved-changes flow. Windows/native desktop
 interaction remains part of normal CI and human review.
 
 Initial feedback implementation results (before named sections):
@@ -305,11 +305,9 @@ hardware operation or native accessibility behavior.
   from their publisher or team release artifacts. Authenticated feed discovery,
   package search and automatic resolution across user-selected feeds need a
   separate source/credential/trust design; a release link is not that feature.
-- **OpenTAP import cancellation remains limited.** Loading is visible and runs off
-  the UI thread, with stale-result ownership guards. An active import does not
-  expose safe internal cancellation; closing waits for it. Cancellable imports
-  require worker/process ownership and cleanup design rather than only a Cancel
-  button. No percentage progress is invented.
+- **OpenTAP import cancellation.** The desktop stops and reaps the owned importer
+  before resolving cancellation or close. A cancelled or stale result never
+  replaces the current workspace. The import indicator is indeterminate.
 - **Platform and hardware review remains necessary.** Linux headless rendering
   and tests do not validate Windows native screen readers, vendor VISA runtimes,
   actual device addresses or physical instrument execution. Execution-readiness

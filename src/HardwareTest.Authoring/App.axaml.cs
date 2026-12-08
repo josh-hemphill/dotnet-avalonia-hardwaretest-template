@@ -37,6 +37,7 @@ public partial class App : Application
             }
 
             var mainWindow = new MainWindow(vm);
+            mainWindow.EnableOwnedWorkspaceImports();
             desktop.MainWindow = mainWindow;
             var workspace = desktop.Args?.FirstOrDefault(arg => !arg.StartsWith('-'));
             if (!string.IsNullOrWhiteSpace(workspace))
