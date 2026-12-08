@@ -134,7 +134,7 @@ public sealed class AuthoringOperationCoordinator(AuthoringChildProcessRunner ru
             if (!AuthoringBuildService.EnvironmentIdentity(inheritedEnvironment).SequenceEqual(result.Environment))
                 throw new AuthoringWorkspaceException("BUILD_ENVIRONMENT_CHANGED: Child and parent inherited environments differ.");
             var value = result.Result ?? throw new InvalidDataException("Child omitted operation result.");
-            var selectedRoot = request.Home ?? Path.Combine(request.WorkspaceRoot, OpenTapHomeBootstrapper.DefaultHomeRelativePath);
+            var selectedRoot = request.ResolveSelectedHome();
             if (value.Home != selectedRoot) throw new InvalidDataException("Child returned a different selected home.");
             if ((value.ImportedWorkspace is not null) != (kind == AuthoringOperationKind.ImportWorkspace)
                 || (value.ImportedWorkspace is { } imported && imported.Workspace.Root != request.WorkspaceRoot))
@@ -180,9 +180,7 @@ public sealed class AuthoringOperationCoordinator(AuthoringChildProcessRunner ru
             {
                 Report(new("Publishing prepared home"));
                 var selected = result.SelectedHome ?? throw new InvalidDataException("Child omitted home identity.");
-                var expectedHome = Path.GetFullPath(string.IsNullOrWhiteSpace(home)
-                    ? Path.Combine(request.WorkspaceRoot, OpenTapHomeBootstrapper.DefaultHomeRelativePath) : home);
-                if (selected.Root != expectedHome || value.Home != expectedHome || selected.StageRelativePath != "operation-home"
+                if (selected.Root != selectedRoot || selected.StageRelativePath != "operation-home"
                     || selected.Materialize || !selected.Recursive)
                 {
                     throw new InvalidDataException("Child home does not match selected destination.");
@@ -197,7 +195,7 @@ public sealed class AuthoringOperationCoordinator(AuthoringChildProcessRunner ru
                 {
                     CheckCurrent();
                     AuthoringBuildService.Recheck(identity);
-                    AuthoringBuildService.Publish(Path.Combine(owned, "home"), expectedHome, token,
+                    AuthoringBuildService.Publish(Path.Combine(owned, "home"), selectedRoot, token,
                         validate: () => { CheckCurrent(); AuthoringBuildService.Recheck(workspaceIdentity); });
                 }, token).ConfigureAwait(false);
             }

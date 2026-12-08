@@ -15,7 +15,11 @@ public sealed record AuthoringOperationResult(string? Home, PlanContractBatchRep
 }
 internal sealed record AuthoringChildRequest(int Version, string Id, AuthoringOperationKind Kind, string WorkspaceRoot,
     string OwnedRoot, string? Home, bool Offline, string? OfflinePackageSha256 = null,
-    string PackageRepositoryUrl = AuthoringPackageDownloads.DefaultRepository, string? ImportHomeOverride = null);
+    string PackageRepositoryUrl = AuthoringPackageDownloads.DefaultRepository, string? ImportHomeOverride = null)
+{
+    public string ResolveSelectedHome() => Path.GetFullPath(string.IsNullOrWhiteSpace(Home)
+        ? Path.Combine(WorkspaceRoot, OpenTapHomeBootstrapper.DefaultHomeRelativePath) : Home);
+}
 internal sealed record AuthoringSnapshot(string Root, string Home, string TuiHome, string DotNetExecutable, bool Offline,
     IReadOnlyList<BuildInputTree> Trees, IReadOnlyList<AuthoringBuildEnvironmentIdentity> Environment)
 {
@@ -70,8 +74,7 @@ public static class AuthoringOperationChild
             {
                 Stage("Importing workspace and test programs");
                 var draft = AuthoringSourceWorkspaceLoader.LoadForEditing(request.WorkspaceRoot, request.ImportHomeOverride);
-                var homeRoot = Path.Combine(request.WorkspaceRoot, OpenTapHomeBootstrapper.DefaultHomeRelativePath);
-                var imported = new AuthoringOperationResult(homeRoot, null, null) { ImportedWorkspace = AuthoringImportSnapshot.Capture(draft) };
+                var imported = new AuthoringOperationResult(request.ResolveSelectedHome(), null, null) { ImportedWorkspace = AuthoringImportSnapshot.Capture(draft) };
                 return WriteResult(new(1, request.Id, request.Kind, request.OwnedRoot, imported, null, null, null, null, [], null));
             }
 
@@ -79,8 +82,7 @@ public static class AuthoringOperationChild
                 path => Path.GetFileName(path) == AuthoringWorkspaceLoader.ManifestFileName);
             Stage("Prepare authoring environment");
             var workspace = AuthoringWorkspaceLoader.Load(request.WorkspaceRoot);
-            var selectedRoot = Path.GetFullPath(string.IsNullOrWhiteSpace(request.Home)
-                ? Path.Combine(workspace.Root, OpenTapHomeBootstrapper.DefaultHomeRelativePath) : request.Home);
+            var selectedRoot = request.ResolveSelectedHome();
             var originalHome = AuthoringBuildService.CaptureTree(selectedRoot, "operation-home", true);
             selectedHome = originalHome with { Materialize = false, Files = originalHome.Files.Select(file => file with { Bytes = [] }).ToArray() };
             var isolatedHome = Path.Combine(request.OwnedRoot, "home");
