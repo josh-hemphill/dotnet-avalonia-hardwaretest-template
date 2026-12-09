@@ -89,6 +89,61 @@ public sealed class ReportAttestationServiceTests
     }
 
     [Fact]
+    public async Task HasValidAttestation_mock_signature_requires_mock_policy_and_broker()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var run = await SeedCertificationRunAsync(store);
+        var settings = new AppSettings
+        {
+            UseMockOperatorCredential = true,
+            RequireAttestationBeforeExport = true,
+            AllowPresenceInLieuOfSigning = false,
+        };
+        var mockService = new ReportAttestationService(
+            new MockOperatorCredentialBroker(canSign: true),
+            store,
+            settings);
+        Assert.True((await mockService.AttestAsync(run, ReportKinds.Certification)).Succeeded);
+        Assert.True(mockService.HasValidAttestation(run, ReportKinds.Certification));
+
+        using var physicalBroker = new SoftwarePdfBroker();
+        var physicalService = new ReportAttestationService(physicalBroker, store, settings);
+        Assert.False(physicalService.HasValidAttestation(run, ReportKinds.Certification));
+
+        settings.UseMockOperatorCredential = false;
+        Assert.False(mockService.HasValidAttestation(run, ReportKinds.Certification));
+    }
+
+    [Fact]
+    public async Task HasValidAttestation_mock_signature_follows_active_broker_switch()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var run = await SeedCertificationRunAsync(store);
+        var settings = new AppSettings
+        {
+            UseMockOperatorCredential = true,
+            RequireAttestationBeforeExport = true,
+            AllowPresenceInLieuOfSigning = false,
+        };
+        using var physicalBroker = new SoftwarePdfBroker();
+        var broker = new SettingsBackedCredentialBroker(
+            settings,
+            new MockOperatorCredentialBroker(canSign: true),
+            physicalBroker);
+        var service = new ReportAttestationService(broker, store, settings);
+        Assert.True((await service.AttestAsync(run, ReportKinds.Certification)).Succeeded);
+        Assert.True(service.HasValidAttestation(run, ReportKinds.Certification));
+
+        settings.UseMockOperatorCredential = false;
+        Assert.False(service.HasValidAttestation(run, ReportKinds.Certification));
+
+        settings.UseMockOperatorCredential = true;
+        Assert.True(service.HasValidAttestation(run, ReportKinds.Certification));
+    }
+
+    [Fact]
     public async Task Attest_presence_when_signing_unavailable_and_flag_on()
     {
         using var temp = new TempDataDirectory();
