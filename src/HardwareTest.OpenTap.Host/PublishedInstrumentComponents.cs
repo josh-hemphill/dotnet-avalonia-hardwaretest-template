@@ -6,16 +6,16 @@ namespace HardwareTest.OpenTap.Host;
 public static class PublishedInstrumentComponents
 {
     public const string PackageName = "InstrumentComponents.OpenTap";
-    public const string Version = "0.4.0-alpha.2";
+    public const string Version = "0.4.0-alpha.3";
     public const string AssemblyVersion = "0.4.0.0";
-    public const string ArchiveName = "InstrumentComponents.OpenTap.0.4.0-alpha.2.TapPackage";
-    public const string Origin = "https://github.com/josh-hemphill/instrument-components/releases/download/v0.4.0-alpha.2/InstrumentComponents.OpenTap.0.4.0-alpha.2.TapPackage";
-    public const string Sha256 = "61d6f32cf35bb46d949698eaafb96ff56305e8066ba4ab421780cd166a09ab3a";
+    public const string ArchiveName = "InstrumentComponents.OpenTap.0.4.0-alpha.3.TapPackage";
+    public const string Origin = "https://github.com/josh-hemphill/instrument-components/releases/download/v0.4.0-alpha.3/InstrumentComponents.OpenTap.0.4.0-alpha.3.TapPackage";
+    public const string Sha256 = "62d5bc254c16db7a1fa4bf45c8f7ee5803f7e3ac2e2a9349cea9712bcb2d96f8";
 
     public static string BundledSha256 { get; } = typeof(PublishedInstrumentComponents).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
         .SingleOrDefault(attribute => attribute.Key == "ApprovedInstrumentComponentsArchiveSha256")?.Value?.ToLowerInvariant() ?? Sha256;
 
-    /// <summary>Approved candidate identity; the public release pin above remains historical until publication.</summary>
+    /// <summary>The public release version or an explicitly approved bundle version.</summary>
     public static string BundledVersion { get; } = typeof(PublishedInstrumentComponents).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
         .SingleOrDefault(attribute => attribute.Key == "ApprovedInstrumentComponentsBundleVersion")?.Value ?? Version;
 

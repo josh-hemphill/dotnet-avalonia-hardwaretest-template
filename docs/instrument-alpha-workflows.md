@@ -1,6 +1,6 @@
 # Instrument Components alpha workflows
 
-HardwareTest integrates the **Instrument Components 0.4.0-alpha.3** software preview from a verified cohort of SDK and five vendor packages. Catalog construction and validation are passive. Physical bench qualification remains separate from this integration. [Prepare the cohort for local builds](source-deployment.md#use-the-cohort-for-local-builds)
+HardwareTest integrates the public **Instrument Components 0.4.0-alpha.3** SDK and five vendor packages, with IO, Analysis and Workflows at **0.1.0-alpha.1**. Catalog construction and validation are passive. Physical bench qualification remains separate from this integration. [Prepare the cohort for local builds](source-deployment.md#use-the-cohort-for-local-builds)
 
 ## Prepare and author a mixed bench
 
@@ -20,8 +20,8 @@ Specialized factories require host assertions and, where applicable, frozen modu
 | Models | Required configuration |
 | --- | --- |
 | Agilent/HP/Keysight 34401A, 53132A | `GpibScpiConfirmed`. The 34401A accepts `GpibScpiRevision2Confirmed` for the extended firmware-dependent options. |
-| Agilent/Keysight 33210A, 33220A | `NormalModeOutputProgrammingAuthorized` and an exclusive-session transport for guarded source programming. |
-| Agilent/HP 33120A | `ContinuousSine50OhmVppOutputChangesAuthorized` |
+| Agilent/Keysight 33210A, 33220A | `NormalModeOutputProgrammingAuthorized` and an exclusive-session transport for guarded source programming. **Function Generator Set Load** accepts `ohms=9.9e37` for high-impedance voltage scaling. The source output impedance remains 50 Ω. |
+| Agilent/HP 33120A | `ContinuousSine50OhmVppOutputChangesAuthorized`. Its fixed live output requires independent station safety controls. The commissioned subset has no output enable, shutdown or high-impedance operation. |
 | HP 5334A/B | `NativeInternalGatingConfirmed` — native language, internal gating and exclusive REMOTE |
 | HP 3585B | `QualifiedNativeScalarConfirmed`, or `QualifiedNativeTraceNormalModeConfirmed` with verified END/EOI, status-byte and exclusive-session transport. |
 | Tektronix TDS1002 | `QualifiedGpibNormalModeConfirmed;Tds2Cm;X10;X10`, replacing the communication module and both probe factors with the actual configuration. Accepted modules: Tds2Cm/Tds2Cma/Tds2Cmax; probe factors: X1/X10/X100/X1000. |
@@ -72,10 +72,12 @@ The 0.1 API and the alpha graph are incompatible. Preparation rejects an install
 
 For an existing `0.4.0-alpha.1` or `0.4.0-alpha.2` workspace, change the saved requirement to `0.4.0-alpha.3` and prepare a fresh home. Keep the previous home for rollback. Existing capture steps and stored dBm results retain their original schema. Rebuild the deployment package with the new exact dependency after validating its saved plans.
 
+If a workspace was prepared with the alpha.3 candidate, keep the same dependency version and select a fresh OpenTAP home before preparing it with the public build. Preparation can reuse a compatible installed home with the same version, including one created with candidate bytes. Redeploy stations that used the candidate into a fresh installation from the public build.
+
 ## Package and validation provenance
 
-The alpha.3 integration uses the TAP archive and NuGet packages verified together against the [candidate cohort](../tools/instruments/candidate-cohort.json). Release checks retain the selected archive digest and cohort provenance. The genuine TAP plugin bytes remain isolated from NuGet copies of the facade and OpenTAP plugin. The owned standalone archive carries the wrapper, registered-device plugin, SCPI, VISA and five vendor payloads. The selected home supplies the genuine base and OpenTAP runtime.
+The alpha.3 integration uses the official TAP archive and NuGet packages recorded in the [public cohort receipt](../tools/instruments/cohort.json). Release checks retain the selected archive digest and cohort provenance. The genuine TAP plugin bytes remain isolated from NuGet copies of the facade and OpenTAP plugin. The owned standalone archive carries the wrapper, registered-device plugin, SCPI, VISA and five vendor payloads. The selected home supplies the genuine base and OpenTAP runtime.
 
-The alpha.2 public release is recorded in its [consumer cohort manifest](../tools/instruments/cohort.json). Its [upstream handoff](https://github.com/josh-hemphill/instrument-components/blob/2d94891806d73233a0a424e6c44de33b662275cd/INTEGRATION.md) describes device-specific transport, recovery and commissioning prerequisites.
+The [upstream alpha.3 integration guide](https://github.com/josh-hemphill/instrument-components/blob/6b6c8e1cda7976a7926cb0c4155ed999fccbd16c/docs/releases/0.4.0-alpha.3/INTEGRATION.md) links the managed OpenTAP, SDK, helper and vendor release evidence.
 
 Representative tests use strict in-memory transcripts for all five vendors, shared multifunction access, commissioned 34401A behavior, broker execution and the production worker. Avalonia persona checks render production views and drive actual input at authoring 960×600/1280×800 and operator 900×600/1280×800. Software simulation results must be reported separately from physical instrument qualification.

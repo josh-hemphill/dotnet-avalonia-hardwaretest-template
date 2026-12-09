@@ -28,18 +28,15 @@ The build uses a fresh NuGet cache and locked restore against the supplied confi
 
 ## Use the cohort for local builds
 
-Use the `instrument-candidate` artifact from a successful CI run for your checkout, or obtain the equivalent verified files through your approved dependency mirror. Unpack it as a directory so `candidate.json`, `NuGet.Config`, the `nuget/` feed and the TAP archive stay together. Use the values printed by the verifier to set these variables in the terminal where you will build and launch the apps or the Advanced Procedure demo.
+An ordinary build obtains the pinned packages from NuGet and the official TAP archive from GitHub Releases. To build from reviewed local copies, mirror the NuGet packages and use the release asset and SHA-256 from the [public cohort receipt](../tools/instruments/cohort.json). Set these inputs in the terminal used to build and run the apps or the Advanced Procedure demo.
 
 ```sh
-python tools/ci/verify_instrument_cohort.py --manifest /approved/instrument-candidate/candidate.json
-export RestoreConfigFile=/approved/instrument-candidate/NuGet.Config
-export InstrumentComponentsReleaseArchive=/approved/instrument-candidate/InstrumentComponents.OpenTap.0.4.0-alpha.3.TapPackage
-export ApprovedInstrumentComponentsArchiveSha256='<sha256 printed by the verifier>'
-export ApprovedInstrumentComponentsBundleVersion=0.4.0-alpha.3
+export RestoreConfigFile=/approved/NuGet.Config
+export InstrumentComponentsReleaseArchive=/approved/InstrumentComponents.OpenTap.0.4.0-alpha.3.TapPackage
 dotnet build
 ```
 
-In PowerShell, set each variable with `$env:Name = 'value'` and use absolute paths. The shared CI tasks also accept the absolute path to `candidate.json` in `HARDWARETEST_CI_COHORT_MANIFEST` and pass these inputs to the .NET CLI. Keep the package set and digest with the reviewed source revision for repeatable builds.
+In PowerShell, set each variable with `$env:Name = 'value'` and use absolute paths. The build checks the local archive against the same pinned digest as the GitHub download.
 
 ## Build the native kit
 
@@ -49,7 +46,7 @@ From the HardwareTest checkout, replace `<commit>` with the full reviewed Git SH
 node tools/ci/source-deployment.ts build ../hardwaretest-kit --commit <commit> --nuget-config /approved/NuGet.Config --instrument-archive /approved/InstrumentComponents.OpenTap.0.4.0-alpha.3.TapPackage --instrument-version 0.4.0-alpha.3 --instrument-sha256 <approved-sha256> --instrument-source <reviewed-cohort-reference>
 ```
 
-The current preproduction API requires one explicitly approved archive, version, SHA-256 and source/cohort reference. This replaces the former implicit historical alpha.2 pin. Use the shared `instrument-candidate` artifact's `NuGet.Config`, original `nuget/` feed and TAP file together; read the version and digest from its `candidate.json`. Run `python tools/ci/verify_instrument_cohort.py --manifest /approved/candidate.json` before building. The verifier checks the original SDK and five driver archives and the TAP's five exact NuGet assembly payloads.
+For the published cohort, use the archive, version and SHA-256 from the public cohort receipt. Use the release URL for `--instrument-source`. For an approved rebuild, supply its reviewed source reference, digest and matching locked NuGet packages.
 
 The tool builds the pinned application's source in a fresh temporary directory. The instrument library itself comes from the approved packages. Its hash is checked at build and when the library is loaded; its version, assembly identities and broker contract must also match. The supplied version, source/cohort reference and digest travel with the kit in `source-build.json`. Qualification of these software artifacts does not establish physical instrument validation.
 

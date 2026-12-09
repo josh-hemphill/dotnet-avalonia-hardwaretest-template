@@ -3,6 +3,7 @@ using System.Xml.Serialization;
 using HardwareTest.OpenTap.Plugins.Instruments;
 using InstrumentComponents.Drivers;
 using InstrumentComponents.Drivers.Catalog;
+using InstrumentComponents.Drivers.Keysight;
 using InstrumentComponents.OpenTap;
 using InstrumentComponents.Scpi;
 using OpenTap;
@@ -67,6 +68,7 @@ public sealed class InstrumentEvidenceStep : TestStep
         source.Open();
         try
         {
+            _ = source.ExecuteForResult(new FunctionGeneratorSetLoadRequest(Source332xFactory.HighImpedanceLoadOhms));
             var request = new FunctionGeneratorProgramAmplitudeRequest(0.5, AmplitudeUnit.Vrms, 0.01);
             var execution = source.ExecuteForResult(request);
             TypedResults.PublishAmplitude(Results, request.Operation.ToString(), execution.Reply.IntoAmplitude(), source,
@@ -78,13 +80,19 @@ public sealed class InstrumentEvidenceStep : TestStep
 
     private sealed class SourceTranscript : IScpiConnector, IMessageIo
     {
+        private bool _highImpedance;
         public bool Programmed { get; private set; }
         public MessageCapabilities Capabilities { get; } = new(ExclusiveSession: true);
         public IMessageIo Open(DriverOpenContext context) => this;
         public void Dispose() { }
         public void Write(string message)
         {
-            if (Programmed || message != ":VOLT 5.0000000000000000E-01 VRMS")
+            if (!_highImpedance && message == ":OUTP:LOAD INF")
+            {
+                _highImpedance = true;
+                return;
+            }
+            if (!_highImpedance || Programmed || message != ":VOLT 5.0000000000000000E-01 VRMS")
                 throw new InvalidOperationException($"Unexpected simulated source write '{message}'.");
             Programmed = true;
         }
@@ -93,6 +101,7 @@ public sealed class InstrumentEvidenceStep : TestStep
         {
             "*STB?" or ":VOLT:OFFS?" => "0",
             ":FUNC?" => "SIN",
+            ":OUTP:LOAD?" when _highImpedance => "+9.900000E+37",
             ":VOLT:UNIT?" => "VRMS",
             ":VOLT? MIN" => "0.01",
             ":VOLT? MAX" => "2.0",

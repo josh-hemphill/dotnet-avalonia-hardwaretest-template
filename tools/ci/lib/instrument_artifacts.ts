@@ -228,10 +228,14 @@ export async function verifyReleaseProvisioning(
                     ) &&
                     !property.startsWith(
                         "-p:ApprovedInstrumentComponentsArchiveSha256=",
+                    ) &&
+                    !property.startsWith(
+                        "-p:ApprovedInstrumentComponentsBundleVersion=",
                     )
                 ),
                 `-p:InstrumentComponentsReleaseArchive=${variant.file}`,
                 `-p:ApprovedInstrumentComponentsArchiveSha256=${variant.sha256}`,
+                `-p:ApprovedInstrumentComponentsBundleVersion=${selected.version}`,
             ], { cwd: opts.root });
             const diagnostic = `${result.stdout}\n${result.stderr}`;
             if (

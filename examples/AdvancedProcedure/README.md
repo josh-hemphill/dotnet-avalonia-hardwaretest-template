@@ -4,7 +4,7 @@ This optional OpenTAP example tests a simulated signal board. It demonstrates ho
 
 ## Open the demo from source
 
-Set the alpha.3 build inputs in the terminal, then run either command from the repository root with the .NET SDK pinned in `global.json`. Use two configured terminals to keep both apps open. [Prepare the cohort for local builds](../../docs/source-deployment.md#use-the-cohort-for-local-builds)
+Run either command from the repository root with the .NET SDK pinned in `global.json`. Use two terminals to keep both apps open. The source runner builds with the public packages by default. [Build from approved local copies](../../docs/source-deployment.md#use-the-cohort-for-local-builds)
 
 ```sh
 dotnet run --project examples/AdvancedProcedure/Runner -c Release -- demo authoring
