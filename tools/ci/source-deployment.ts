@@ -77,7 +77,7 @@ async function temporaryBeside(
     try {
         await action(stage);
     } finally {
-        await fs.rm(stage, { recursive: true, force: true });
+        await fs.rm(stage, { recursive: true, force: true, maxRetries: 5 });
     }
 }
 
@@ -102,6 +102,8 @@ async function regularFile(
 function restoreOptions(config: string, packages: string) {
     return {
         properties: [
+            // MSBuild nodes can keep restored task DLLs open after the CLI exits on Windows.
+            "--disable-build-servers",
             `-p:RestoreConfigFile=${config}`,
             `-p:RestorePackagesPath=${packages}`,
             "-p:RestoreLockedMode=true",
@@ -410,6 +412,9 @@ async function buildProduct(product: string, checkout: string, options: Inputs):
             await fs.writeFile(pending, JSON.stringify(build, null, 2) + "\n");
             await fs.rename(pending, receipt);
         });
+    } catch (error) {
+        await fs.rm(receipt, { force: true });
+        throw error;
     } finally {
         await fs.rmdir(lock);
     }
