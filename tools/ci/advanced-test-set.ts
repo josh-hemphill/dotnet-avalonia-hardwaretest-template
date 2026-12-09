@@ -15,6 +15,11 @@ type Recipe = {
     };
 };
 
+export function advancedProductAssemblies(product: string) {
+    const plugin = `HardwareTest.Examples.Product${product}`;
+    return { plugin, runner: plugin + ".Runner" };
+}
+
 /** Materialize source beside the fixture, inheriting the reviewed checkout's build inputs. */
 export async function createAdvancedTestSet(
     root: string,
@@ -22,7 +27,7 @@ export async function createAdvancedTestSet(
 ): Promise<string> {
     if (
         !/^[A-Z][A-Za-z0-9]{0,39}$/.test(product) ||
-        /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]|HardwareTest|System|OpenTap|InstrumentComponents|Serilog|MiPdf)$/i.test(product)
+        /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i.test(product)
     ) {
         throw new Error("Use a non-reserved PascalCase product name of up to 40 ASCII letters and digits.");
     }
@@ -36,14 +41,17 @@ export async function createAdvancedTestSet(
 
     // These three template identities cover code, packaging paths and the project
     // key in the committed Runner lock. Never rewrite case or measurement keys.
+    const assemblies = advancedProductAssemblies(product);
     const identities: Record<string, string> = {
+        "HardwareTest.Examples.AdvancedProcedure": assemblies.plugin,
+        "hardwaretest.examples.advancedprocedure": assemblies.plugin.toLowerCase(),
+        "AdvancedProcedure.Runner": assemblies.runner,
         "advanced-procedure": id,
-        "advancedprocedure": id,
         AdvancedProcedure: product,
         "Advanced Fixture": `${product} Fixture`,
     };
     const identity = (value: string) => value.replace(
-        /advanced-procedure|advancedprocedure|AdvancedProcedure|Advanced Fixture/g,
+        /HardwareTest\.Examples\.AdvancedProcedure|hardwaretest\.examples\.advancedprocedure|AdvancedProcedure\.Runner|advanced-procedure|AdvancedProcedure|Advanced Fixture/g,
         token => identities[token],
     );
     const copy = async (from: string, to = identity(from), rewrite = false) => {
@@ -53,6 +61,8 @@ export async function createAdvancedTestSet(
             const text = identity(await fs.readFile(input, "utf8"));
             const contents = from === "Runner/AdvancedProcedure.csproj"
                 ? text.replace(";ADVANCED_FIXTURE", "")
+                    .replace("<OutputType>Exe</OutputType>", `<OutputType>Exe</OutputType>
+    <AssemblyName>${assemblies.runner}</AssemblyName>`)
                 : text;
             await fs.writeFile(join(destination, to), contents, { flag: "wx" });
         } else {

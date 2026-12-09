@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
-import { createAdvancedTestSet } from "./advanced-test-set.ts";
+import { advancedProductAssemblies, createAdvancedTestSet } from "./advanced-test-set.ts";
 import { run, runCapture } from "./lib/run.ts";
 
 type ProductReview = {
@@ -14,7 +14,8 @@ type ProductReview = {
     buildProperties: string[];
 };
 
-const product = "SignalBoardProductProbe";
+// This supported product name also exists in the Runner's dependency graph.
+const product = "MessagePack";
 const id = product.toLowerCase();
 const helper = "reports/lib/fixture/ladder.typ";
 
@@ -32,11 +33,13 @@ export async function verifyAdvancedTestSet({
     const source = await createAdvancedTestSet(root, product);
     const program = join(source, "Program");
     const workspace = join(work, "workspace");
+    const editedWorkspace = join(work, "edited-workspace");
     const lock = join(work, "packages");
     const home = join(work, "home");
     const dist = join(work, "dist");
     const station = join(work, "station");
-    const runner = join(source, "Runner", "bin", "Release", "net10.0", rid, product + ".dll");
+    const assemblies = advancedProductAssemblies(product);
+    const runner = join(source, "Runner", "bin", "Release", "net10.0", rid, assemblies.runner + ".dll");
     const command = (args: string[]) => run(args, { cwd: work });
 
     try {
@@ -49,9 +52,14 @@ export async function verifyAdvancedTestSet({
         const seeded = await fs.readFile(plan);
         const duplicate = await runCapture(["dotnet", runner, "generate-product", program], { cwd: work });
         const full = await runCapture(["dotnet", runner, "generate", program], { cwd: work });
-        if (duplicate.code === 0 || full.code === 0 || !(await fs.readFile(plan)).equals(seeded)) {
+        if (duplicate.code === 0 || full.code !== 2 || !(await fs.readFile(plan)).equals(seeded)) {
             throw new Error("Product generation replaced a plan that already had an owner.");
         }
+        const help = await runCapture(["dotnet", runner, "verify", program, work], { cwd: work });
+        if (help.code !== 2 || help.stderr.includes(" | verify ") || !help.stderr.includes("verify-product")) {
+            throw new Error("Product Runner exposes the full fixture verifier.");
+        }
+        await fs.access(join(dirname(runner), "MessagePack.dll"));
         await command(["dotnet", runner, "inspect", plan]);
         await command(["dotnet", runner, "authoring-workspace", program, workspace]);
         await command([author, "--lock-packages", workspace, "--out", lock, "--package-folder", workspace]);
@@ -83,8 +91,8 @@ export async function verifyAdvancedTestSet({
         const expectedPlan = `app/Programs/${id}/${id}.TapPlan`;
         if (receipt.plan !== expectedPlan || !paths.has(expectedPlan)
             || !paths.has(`app/Programs/${id}/${helper}`)
-            || !paths.has(`seed/plugins/${product}/HardwareTest.Examples.${product}.dll`)
-            || [...paths].some(path => path.endsWith("/" + product + ".dll") || path.endsWith("/" + product + ".exe"))) {
+            || !paths.has(`seed/plugins/${product}/${assemblies.plugin}.dll`)
+            || [...paths].some(path => path.endsWith("/" + assemblies.runner + ".dll") || path.endsWith("/" + assemblies.runner + ".exe"))) {
             throw new Error("Product receipt omitted the intended Program or Plugin or included the Runner.");
         }
         const evidence = join(work, "evidence");
@@ -96,9 +104,9 @@ export async function verifyAdvancedTestSet({
         await command(["dotnet", runner, "verify-product", station, join(evidence, "runs", smoke.runId)]);
         console.info(`Baseline ${rid} station receipt SHA-256 ${createHash("sha256").update(receiptBytes).digest("hex")}, run ${smoke.runId}.`);
 
-        await command(["dotnet", runner, "verify-authoring-edit", workspace, home]);
-        await command([author, "--validate", workspace, "--strict", "--opentap-home", home]);
-        await command([author, "--pack", workspace, "--offline", "--out", dist, "--opentap-home", home]);
+        await command(["dotnet", runner, "prepare-point-failure", program, editedWorkspace, home]);
+        await command([author, "--validate", editedWorkspace, "--strict", "--opentap-home", home]);
+        await command([author, "--pack", editedWorkspace, "--offline", "--out", dist, "--opentap-home", home]);
         const shipped: { files: string[] } = JSON.parse(await fs.readFile(join(dist, "ship-manifest.json"), "utf8"));
         for (const packageName of [`${product} Fixture Programs`, `HardwareTest.${product}.Fixture`]) {
             const files = shipped.files.filter(file => basename(file) === file
@@ -108,7 +116,7 @@ export async function verifyAdvancedTestSet({
         }
         // Promote only the reviewed save and its recipe-declared assets.
         for (const file of [`${id}.TapPlan`, `${id}.program.json`, ...recipe.programAssets]) {
-            await fs.copyFile(join(workspace, "plans", file), join(program, file));
+            await fs.copyFile(join(editedWorkspace, "plans", file), join(program, file));
         }
         await fs.writeFile(join(work, "baseline-station-receipt.json"), receiptBytes);
         // The evidence and receipt outlive the two disposable runtime copies.

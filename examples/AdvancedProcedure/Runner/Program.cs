@@ -67,22 +67,23 @@ if (args is ["verify-product", var installedStation, var smokeRun, .. var option
     return 0;
 }
 
-if (args is ["verify-authoring-edit", var editedWorkspace, var authoringHome])
+if (args is ["prepare-point-failure", var originalProgram, var editedWorkspace, var authoringHome])
 {
+    ProcedureWorkspace.Create(originalProgram, editedWorkspace);
     ProcedureVerification.VerifyAuthoringEdit(editedWorkspace, authoringHome);
     return 0;
 }
 
+#if ADVANCED_FIXTURE
 if (args is ["verify", var applicationDirectory, var dataDirectory])
 {
     await ProcedureVerification.RunAsync(applicationDirectory, dataDirectory);
     return 0;
 }
 
-#if ADVANCED_FIXTURE
-const string fullGenerator = " | generate <program-directory>";
+const string fullCommands = " | generate <program-directory> | verify <app-directory> <data-directory>";
 #else
-const string fullGenerator = "";
+const string fullCommands = "";
 #endif
-Console.Error.WriteLine($"Usage: demo <authoring|operator>{fullGenerator} | generate-product <program-directory> | inspect <TapPlan> | authoring-workspace <program-directory> <empty-workspace> | stage <program-directory> <app-directory> <data-directory> | simulate <app-directory> <data-directory> [response ...] | verify <app-directory> <data-directory> | verify-product <station> <smoke-run-directory> [--edited] | verify-authoring-edit <workspace> <authoring-home>");
+Console.Error.WriteLine($"Usage: demo <authoring|operator>{fullCommands} | generate-product <program-directory> | inspect <TapPlan> | authoring-workspace <program-directory> <empty-workspace> | stage <program-directory> <app-directory> <data-directory> | simulate <app-directory> <data-directory> [response ...] | verify-product <station> <smoke-run-directory> [--edited] | prepare-point-failure <program-directory> <new-workspace> <authoring-home>");
 return 2;

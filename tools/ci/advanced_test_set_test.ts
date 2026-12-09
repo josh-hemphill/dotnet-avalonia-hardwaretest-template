@@ -24,17 +24,23 @@ test("advanced adaptation creates explicit product identities and a complete ass
             assert.ok((await fs.stat(join(product, "Program", file))).isFile());
         }
         assert.match(await fs.readFile(join(product, "Plugin", "SerialDutPort.cs"), "utf8"),
-            /namespace HardwareTest\.Examples\.PulseBoard;/);
+            /namespace HardwareTest\.Examples\.ProductPulseBoard;/);
         assert.match(await fs.readFile(join(product, "Runner", "PulseBoard.csproj"), "utf8"),
-            /\.\.\/Plugin\/HardwareTest\.Examples\.PulseBoard\.csproj/);
+            /\.\.\/Plugin\/HardwareTest\.Examples\.ProductPulseBoard\.csproj/);
         assert.match(await fs.readFile(join(product, "Runner", "packages.lock.json"), "utf8"),
-            /"hardwaretest\.examples\.pulseboard"/);
+            /"hardwaretest\.examples\.productpulseboard"/);
         const overlapping = await createAdvancedTestSet(root, "AdvancedProcedurePro");
         const overlappingRecipe = JSON.parse(await fs.readFile(join(overlapping, "station-deployment.json"), "utf8"));
         assert.equal(overlappingRecipe.programId, "advancedprocedurepro");
         assert.match(await fs.readFile(join(overlapping, "Runner", "ProcedurePlan.cs"), "utf8"),
             /PlanId = "advancedprocedurepro"/);
-        await assert.rejects(createAdvancedTestSet(root, "OpenTap"), /non-reserved/);
+        const pathProduct = await createAdvancedTestSet(root, "Path");
+        assert.match(await fs.readFile(join(pathProduct, "Plugin", "ProcedureTables.cs"), "utf8"),
+            /namespace HardwareTest\.Examples\.ProductPath;/);
+        const messagePack = await createAdvancedTestSet(root, "MessagePack");
+        assert.match(await fs.readFile(join(messagePack, "Runner", "MessagePack.csproj"), "utf8"),
+            /<AssemblyName>HardwareTest\.Examples\.ProductMessagePack\.Runner<\/AssemblyName>/);
+        await assert.rejects(createAdvancedTestSet(root, "AUX"), /non-reserved/);
         await assert.rejects(createAdvancedTestSet(root, "Pulseboard"), /Choose a new product directory/);
         await assert.rejects(createAdvancedTestSet(root, "../Outside"), /PascalCase product name/);
         const template = join(fixture, "Product", "reports", "lib", "fixture", "ladder.typ");

@@ -216,8 +216,10 @@ internal static class ProcedureWorkspace
             ProgramReferenceDeclarations.RequireSupportedJson(raw);
             var sidecar = JsonSerializer.Deserialize(raw, ProgramCatalogJsonContext.Default.ProgramSidecar);
             var paths = sidecar?.ReportTemplates?.Values.ToHashSet(StringComparer.Ordinal) ?? [];
-            return [.. (paths.Contains(JobOrderReport) ? new[] { JobOrderReport } : []),
-                .. (paths.Contains(LadderReport) ? new[] { LadderReport, LadderReportLibrary } : [])];
+            var files = new List<string>();
+            if (paths.Contains(JobOrderReport)) files.Add(JobOrderReport);
+            if (paths.Contains(LadderReport)) files.AddRange([LadderReport, LadderReportLibrary]);
+            return [.. files];
         }
         catch (Exception error) when (error is JsonException or InvalidDataException or ArgumentException)
         { return []; }
