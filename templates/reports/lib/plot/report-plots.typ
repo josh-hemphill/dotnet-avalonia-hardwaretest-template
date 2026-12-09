@@ -42,7 +42,7 @@
       #let label = if plot.unit == none or plot.unit == "" { plot.metric } else { plot.metric + " (" + plot.unit + ")" }
       #let caption = if plot.step == none or plot.step == "" { label } else { label + " · " + plot.step }
       #let capture = project-plot(plot)
-      #figure(if (log and capture.coordinate-unit == "Hz") or spectrum-plot.spectrum-selection(run, plot) != none {
+      #figure(if (log and capture.coordinate-unit == "Hz") or spectrum-plot.has-envelope(run, plot) {
         spectrum-plot.stored-plot(run, capture, log-frequency: log)
       } else { stored-plot(run, capture) }, caption: caption)
       #v(0.5em)

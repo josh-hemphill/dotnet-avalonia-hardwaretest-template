@@ -258,6 +258,19 @@ public sealed class TypstReportLibraryTests
         using var reports = new TypstReportService(new FileRunStore(temp.RunsDirectory), settings);
         foreach (var kind in new[] { ReportKinds.Status, ReportKinds.Certification })
             Assert.Contains("Legacy station plot", ReadText(await reports.CompileReportAsync(run, kind)), StringComparison.Ordinal);
+
+        var envelope = new HardwareTest.Core.Spectra.SpectrumEnvelope("profile", 1, "trace", "dBV", "Author",
+            DateTimeOffset.UnixEpoch, "Initial", [new(10, 0, -1, 1), new(100, 0, -1, 1)],
+            [new("band", 10, 100, 2, 100)]);
+        run.SpectrumEnvelopes = [new("plan", envelope, "digest", DateTimeOffset.UnixEpoch)];
+        for (var index = 0; index < run.Samples.Count; index++)
+        {
+            run.Samples[index].Unit = "dBV";
+            run.Samples[index].CaptureCoordinateUnit = "Hz";
+            run.Samples[index].CaptureCoordinate = (index + 1) * 10;
+        }
+        var missing = ReadText(await reports.CompileTemplateAsync(run));
+        Assert.Contains("Golden nominal unavailable for this capture", missing, StringComparison.Ordinal);
     }
 
     [Fact]

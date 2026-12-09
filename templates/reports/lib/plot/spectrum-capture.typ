@@ -1,6 +1,9 @@
 #import "../scientific-plot.typ": scientific-plot, plot-axis, plot-trace
 #import "axes.typ": numeric
 
+#let has-envelope(run, capture) = capture.coordinate-unit == "Hz" and run.at("spectrumEnvelopes", default: ()).any(use =>
+  use.envelope.metricKey == capture.metric and use.envelope.unit == capture.unit)
+
 // Only the acceptance result identifies which acquisition used this envelope.
 #let spectrum-selection(run, capture) = {
   if capture.coordinate-unit != "Hz" or capture.capture-id == "" or capture.attempt == "" { return none }
@@ -91,8 +94,7 @@
     height: 130pt, traceability: [
       #evidence.join(" · ")
       #if spectrum != none [ #linebreak() Envelope #spectrum.label ]
-      #if spectrum == none and capture.coordinate-unit == "Hz" and run.at("spectrumEnvelopes", default: ()).any(use =>
-        use.envelope.metricKey == capture.metric and use.envelope.unit == capture.unit) [
+      #if spectrum == none and has-envelope(run, capture) [
         #linebreak() Golden nominal unavailable for this capture.
       ]
       #if logarithmic and not use-log [ #linebreak() Linear Hz used because this extent cannot be rendered on the log axis. ]
