@@ -30,6 +30,8 @@ The build uses a fresh NuGet cache and locked restore against the supplied confi
 
 An ordinary build obtains the pinned packages from NuGet and the official TAP archive from GitHub Releases. To build from reviewed local copies, mirror the NuGet packages and use the release asset and SHA-256 from the [public cohort receipt](../tools/instruments/cohort.json). Set these inputs in the terminal used to build and run the apps or the Advanced Procedure demo.
 
+If you previously built with the alpha.3 candidate, start a clean terminal without the candidate's `RestoreConfigFile`, `HARDWARETEST_CI_COHORT_MANIFEST`, `InstrumentComponentsReleaseArchive`, `ApprovedInstrumentComponentsArchiveSha256`, or `ApprovedInstrumentComponentsBundleVersion` settings. Set `NUGET_PACKAGES` to a new empty directory and keep it set for restore and build. The public packages share version numbers with the candidates, so a cached candidate can cause `NU1403` during locked restore. For a controlled build, set the approved mirror and public archive inputs below after clearing the old settings. The native-kit builder creates its own fresh cache.
+
 ```sh
 export RestoreConfigFile=/approved/NuGet.Config
 export InstrumentComponentsReleaseArchive=/approved/InstrumentComponents.OpenTap.0.4.0-alpha.3.TapPackage
