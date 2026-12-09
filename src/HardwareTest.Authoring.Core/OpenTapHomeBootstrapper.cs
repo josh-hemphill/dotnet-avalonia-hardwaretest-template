@@ -34,10 +34,19 @@ public sealed class OpenTapHomeBootstrapper : IOpenTapHomeBootstrapper
             string.IsNullOrWhiteSpace(options.HomeDirectory)
                 ? Path.Combine(workspace.Root, DefaultHomeRelativePath)
                 : options.HomeDirectory);
-        var owned = Path.Combine(Path.GetTempPath(), "ht-bootstrap-" + Guid.NewGuid().ToString("N"));
+        if (options.RequireFreshHome)
+        {
+            homeRoot = Path.TrimEndingDirectorySeparator(homeRoot);
+            if (Path.Exists(homeRoot) || new FileInfo(homeRoot).LinkTarget is not null)
+                throw new AuthoringWorkspaceException($"A package lock requires a new OpenTAP home. Choose an unused --opentap-home path. Existing home preserved: {homeRoot}");
+        }
+        var ownedParent = options.RequireFreshHome ? Path.GetDirectoryName(homeRoot)! : Path.GetTempPath();
+        var owned = Path.Combine(ownedParent, ".ht-bootstrap-" + Guid.NewGuid().ToString("N"));
         try
         {
             var selected = AuthoringBuildService.CaptureTree(homeRoot, "operation-home", true);
+            if (options.RequireFreshHome && (selected.Files.Count != 0 || selected.Links.Count != 0))
+                throw new AuthoringWorkspaceException($"An OpenTAP home appeared during package preparation. Retry with an unused path: {homeRoot}");
             var identity = new AuthoringBuildRequest(workspace.Root, new PackOptions(), [selected], AuthoringBuildService.CaptureEnvironment());
             _ = Directory.CreateDirectory(owned);
             foreach (var file in selected.Files)
@@ -58,7 +67,8 @@ public sealed class OpenTapHomeBootstrapper : IOpenTapHomeBootstrapper
                 TuiPackagePath = options.TuiPackagePath
             }, identity.EnvironmentValues);
             AuthoringBuildService.Recheck(identity);
-            AuthoringBuildService.Publish(owned, homeRoot, CancellationToken.None);
+            if (options.RequireFreshHome) Directory.Move(owned, homeRoot);
+            else AuthoringBuildService.Publish(owned, homeRoot, CancellationToken.None);
             return new OpenTapHome(homeRoot);
         }
         finally { if (Directory.Exists(owned)) Directory.Delete(owned, recursive: true); }

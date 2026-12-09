@@ -9,6 +9,8 @@
     <CreateOpenTapPackage>false</CreateOpenTapPackage>
     <InstallCreatedOpenTapPackage>false</InstallCreatedOpenTapPackage>
     <IsAotCompatible>false</IsAotCompatible>
+    <!-- OpenTAP's package repository client serializes its query DTOs using reflection. -->
+    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
   </PropertyGroup>
 
   <ItemGroup>

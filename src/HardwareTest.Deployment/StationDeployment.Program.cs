@@ -75,16 +75,18 @@ public sealed partial class StationDeployment
 
     private static async Task<string[]> StageWorkspacePackagesAsync(StationRecipe recipe, string input, string scratch, string rid, CancellationToken token)
     {
+        if (recipe.WorkspacePackageLocks.Count != 0)
+        {
+            if (!recipe.WorkspacePackageLocks.TryGetValue(rid, out var packageLock) || string.IsNullOrWhiteSpace(packageLock))
+                throw new InvalidDataException($"workspacePackageLocks is missing a lock for {rid}.");
+            return await StationWorkspacePackages.StageLockedAsync(Resolve(input, packageLock), scratch, rid, token).ConfigureAwait(false);
+        }
+
         var stagedPackages = new List<string>();
         foreach (var package in recipe.WorkspacePackages.Where(package => package.Rid is null || package.Rid == rid))
         {
-            var source = Resolve(input, package.Source);
-            if (!Path.GetExtension(source).Equals(".TapPackage", StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException($"Expected a .TapPackage for workspace dependency: {source}");
             var staged = Path.Combine(scratch, $"dependency-{stagedPackages.Count}.TapPackage");
-            DeploymentFiles.Copy(source, staged);
-            if (!string.Equals(package.Sha256, await DeploymentFiles.HashAsync(staged, token).ConfigureAwait(false), StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException($"Workspace package SHA-256 differs from its pin: {source}");
+            await StationWorkspacePackages.StageAsync(Resolve(input, package.Source), staged, package.Sha256, token).ConfigureAwait(false);
             stagedPackages.Add(staged);
         }
         return [.. stagedPackages];

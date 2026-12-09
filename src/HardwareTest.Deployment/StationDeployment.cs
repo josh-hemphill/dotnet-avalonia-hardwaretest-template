@@ -172,10 +172,12 @@ public sealed partial class StationDeployment(string recipePath)
             throw new InvalidDataException("Supply one workspace or programDirectory.");
         if (recipe.Workspace is not null && recipe.ProgramAssets.Length > 0)
             throw new InvalidDataException("Declare workspace program assets in Authoring.");
-        if (recipe.Workspace is null && (recipe.AuthoringHome is not null || recipe.WorkspacePackages.Length != 0))
-            throw new InvalidDataException("An authoringHome or workspacePackages apply to an Authoring workspace.");
-        if (recipe.AuthoringHome is not null && recipe.WorkspacePackages.Length != 0)
-            throw new InvalidDataException("Choose an authoringHome or explicit workspacePackages for deployment.");
+        var packageInputs = (recipe.AuthoringHome is null ? 0 : 1) + (recipe.WorkspacePackages.Length == 0 ? 0 : 1)
+            + (recipe.WorkspacePackageLocks.Count == 0 ? 0 : 1);
+        if (recipe.Workspace is null && packageInputs != 0)
+            throw new InvalidDataException("Authoring package inputs require a workspace.");
+        if (packageInputs > 1)
+            throw new InvalidDataException("Choose one of authoringHome, workspacePackages, or workspacePackageLocks for deployment.");
         if (recipe.NativeGpibEndpoints is { } endpoints && Core.Settings.NativeGpibAddress.ValidationError(
             endpoints.Select(endpoint => (endpoint?.Address, endpoint?.MaxMessageBytes ?? 0, endpoint?.SweepTimeoutMilliseconds))) is { } error)
         {

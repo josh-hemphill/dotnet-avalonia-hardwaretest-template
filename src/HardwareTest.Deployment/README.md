@@ -36,4 +36,13 @@ Use `verify` to check the staged application and seed inventory, executable perm
 
 ### Approved OpenTAP dependencies
 
-For an Authoring workspace, `workspacePackages` accepts `{ "source": "packages/Device.TapPackage", "sha256": "<64 hex characters>", "rid": "linux-x64" }` entries. Omit `rid` for a package shared by both platforms. List approved transitive packages too. The tool checks the exact archive bytes, imports into a fresh offline Authoring home, and stages the validated payload with the workspace. Use this field or `authoringHome`. `pluginFiles` remains the input for DLLs and their runtime dependencies built for a compiled program.
+Generate a lock with `HardwareTest.Authoring --lock-packages`, then add the path for each platform you build. Keep each lock beside its generated `packages/` directory. Deployment selects the lock for the build host's RID, verifies the package names, versions, and archive checksums, and imports the packages into a fresh offline Authoring home. [Prepare an OpenTAP package lock](../../docs/source-deployment.md#prepare-an-opentap-package-lock)
+
+```json
+"workspacePackageLocks": {
+  "linux-x64": "opentap/linux-x64/opentap-packages.lock.json",
+  "win-x64": "opentap/win-x64/opentap-packages.lock.json"
+}
+```
+
+Existing recipes can continue to use `workspacePackages` entries such as `{ "source": "packages/Device.TapPackage", "sha256": "<64 hex characters>", "rid": "linux-x64" }`. Omit `rid` for a package shared by both platforms and include any transitive packages. Specify one of `workspacePackageLocks`, `workspacePackages`, or `authoringHome` for an Authoring workspace. Use `pluginFiles` for DLLs and runtime dependencies built for a compiled program.

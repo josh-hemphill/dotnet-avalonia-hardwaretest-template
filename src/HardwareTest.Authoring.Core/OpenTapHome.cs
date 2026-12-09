@@ -19,6 +19,8 @@ public sealed class BootstrapOptions
     public string? OfflinePackagePath { get; init; }
 
     internal IReadOnlyList<string> LocalPackages { get; init; } = [];
+
+    internal bool RequireFreshHome { get; init; }
 }
 
 public static class AuthoringBootstrapCodes

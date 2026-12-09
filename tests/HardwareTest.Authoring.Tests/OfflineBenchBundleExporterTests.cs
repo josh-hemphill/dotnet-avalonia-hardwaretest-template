@@ -1,7 +1,9 @@
 using System.IO.Compression;
 using System.Text;
+using System.Text.Json;
 using System.Xml.Linq;
 using HardwareTest.Authoring;
+using HardwareTest.Deployment;
 using HardwareTest.OpenTap.Host;
 using Xunit;
 
@@ -14,6 +16,73 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
     private readonly string _owned = AuthoringBuildSnapshotTests.Temp();
     private readonly string _output = AuthoringBuildSnapshotTests.Temp();
     private static readonly OfflineBenchExportOptions Linux = new("Linux", "x64");
+
+    [Fact]
+    public void Package_lock_resolves_transitive_dependencies_and_bootstraps_offline_from_pinned_bytes()
+    {
+        var root = AuthoringBuildSnapshotTests.Workspace();
+        var manifest = Manifest(("Device", "^1.0.0"));
+        manifest.SchemaVersion = AuthoringSchemaVersions.Manifest;
+        manifest.PlansDirectory = ".";
+        AuthoringWorkspaceLoader.SaveManifest(root, manifest);
+        var os = OfflineBenchBundle.CurrentOS;
+        _ = Archive("Device", "1.0.0", os: os, dependencies: [("OpenTAP", "^9.0.0"), ("Support", "^1.0.0")]);
+        var support = Archive("Support", "1.0.0", os: os);
+        var equivalent = Archive("Support", "1.0.0", os: os, suffix: "repacked");
+        using (var zip = ZipFile.Open(equivalent, ZipArchiveMode.Update))
+            zip.GetEntry("package.xml")!.LastWriteTime = new(1980, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        _ = Archive("Support", "2.0.0", os: os);
+        var output = Path.Combine(_output, "locked");
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+        Assert.True(AuthoringCli.Run(["--lock-packages", root, "--out", output, "--package-folder", _archives], stdout, stderr) == 0, stderr.ToString());
+        var lockPath = Path.Combine(output, StationWorkspacePackages.LockFileName);
+        var pin = JsonSerializer.Deserialize(File.ReadAllText(lockPath), StationDeploymentJson.Default.StationWorkspacePackageLock)!;
+        Assert.Equal(StationDeployment.CurrentRid, pin.Rid);
+        Assert.Equal([("Device", "1.0.0"), ("Support", "1.0.0")], pin.Packages.Select(package => (package.Name, package.Version)));
+        var preferredHash = new[] { support, equivalent }.Select(path => BenchProgramHandoff.Hash(File.ReadAllBytes(path))).Order(StringComparer.Ordinal).First();
+        Assert.Equal(preferredHash, pin.Packages[1].Sha256);
+
+        // The approved output is self-contained after the intake source is gone.
+        Directory.Delete(_archives, recursive: true);
+        var home = Path.Combine(_output, "opentap");
+        Assert.True(AuthoringCli.Run(["--bootstrap", root, "--package-lock", lockPath, "--opentap-home", home + Path.DirectorySeparatorChar], stdout, stderr) == 0, stderr.ToString());
+        Assert.Equal("payload", File.ReadAllText(Path.Combine(home, "Packages", "Support", "payload.txt")));
+
+        File.WriteAllText(lockPath, JsonSerializer.Serialize(pin with { Packages = [] }, StationDeploymentJson.Default.StationWorkspacePackageLock));
+        Assert.Equal(1, AuthoringCli.Run(["--bootstrap", root, "--package-lock", lockPath, "--opentap-home", home], stdout, stderr));
+        Assert.Contains("requires a new OpenTAP home", stderr.ToString());
+        Assert.Equal("payload", File.ReadAllText(Path.Combine(home, "Packages", "Support", "payload.txt")));
+        File.WriteAllText(lockPath, JsonSerializer.Serialize(pin, StationDeploymentJson.Default.StationWorkspacePackageLock));
+
+        File.AppendAllText(Path.Combine(output, pin.Packages[0].Source), "tampered");
+        var rejected = Path.Combine(_output, "rejected");
+        Assert.Equal(1, AuthoringCli.Run(["--bootstrap", root, "--package-lock", lockPath, "--opentap-home", rejected], stdout, stderr));
+        Assert.Contains("SHA-256 differs", stderr.ToString());
+        Assert.False(Directory.Exists(rejected));
+    }
+
+    [Fact]
+    public void Package_lock_failure_preserves_existing_output_and_reports_the_missing_dependency()
+    {
+        var root = AuthoringBuildSnapshotTests.Workspace();
+        var manifest = Manifest(("Device", "^1.0.0"));
+        manifest.SchemaVersion = AuthoringSchemaVersions.Manifest;
+        manifest.PlansDirectory = ".";
+        AuthoringWorkspaceLoader.SaveManifest(root, manifest);
+        _ = Archive("Device", "1.0.0", os: OfflineBenchBundle.CurrentOS, dependencies: [("Support", "^1.0.0")]);
+        var output = Path.Combine(_output, "locked");
+        _ = Directory.CreateDirectory(output);
+        var prior = Path.Combine(output, "keep.txt");
+        File.WriteAllText(prior, "keep");
+        _ = Assert.Throws<AuthoringWorkspaceException>(() => AuthoringPackageLock.Create(root, output, _archives, null, null));
+        Assert.Equal("keep", File.ReadAllText(prior));
+
+        var next = Path.Combine(_output, "next");
+        var error = Assert.Throws<AuthoringWorkspaceException>(() => AuthoringPackageLock.Create(root, next, _archives, null, null));
+        Assert.Contains("Cannot resolve 'Support'", error.Message);
+        Assert.False(Directory.Exists(next));
+    }
 
     [Fact]
     public void Dependency_diamond_backtracks_and_pins_one_compatible_version_per_identity()

@@ -1,5 +1,6 @@
 using System.CommandLine;
 using HardwareTest.Core.Settings;
+using HardwareTest.Deployment;
 using HardwareTest.OpenTap.Host;
 
 namespace HardwareTest.Authoring;
@@ -42,8 +43,12 @@ public static class AuthoringCli
         var packOption = new Option<bool>("--pack");
         var compatOption = new Option<bool>("--compat");
         var evalOption = new Option<bool>("--eval-formulas");
+        var lockOption = new Option<bool>("--lock-packages");
         var offlineOption = new Option<bool>("--offline");
         var localPackagesOption = new Option<string[]>("--local-package") { Arity = ArgumentArity.OneOrMore, AllowMultipleArgumentsPerToken = false };
+        var packageLockOption = new Option<string?>("--package-lock");
+        var packageFolderOption = new Option<string?>("--package-folder");
+        var packageRepositoryOption = new Option<string?>("--package-repository");
         var strictOption = new Option<bool>("--strict");
         var outputOption = new Option<string?>("--out");
         var openTapHomeOption = new Option<string?>("--opentap-home");
@@ -55,8 +60,12 @@ public static class AuthoringCli
         root.Add(packOption);
         root.Add(compatOption);
         root.Add(evalOption);
+        root.Add(lockOption);
         root.Add(offlineOption);
         root.Add(localPackagesOption);
+        root.Add(packageLockOption);
+        root.Add(packageFolderOption);
+        root.Add(packageRepositoryOption);
         root.Add(strictOption);
         root.Add(outputOption);
         root.Add(openTapHomeOption);
@@ -87,6 +96,7 @@ public static class AuthoringCli
             (Option: packOption, Command: AuthoringCliCommand.Pack),
             (Option: compatOption, Command: AuthoringCliCommand.Compat),
             (Option: evalOption, Command: AuthoringCliCommand.EvalFormulas),
+            (Option: lockOption, Command: AuthoringCliCommand.LockPackages),
         };
         var selected = commands.Where(item => parsed.GetValue(item.Option)).ToArray();
         if (selected.Length != 1)
@@ -109,36 +119,82 @@ public static class AuthoringCli
             return UsageExitCode;
         }
 
+        var command = selected[0].Command;
+        var offline = parsed.GetValue(offlineOption);
         var localPackages = parsed.GetValue(localPackagesOption) ?? [];
-        if (localPackages.Length != 0 && (selected[0].Command != AuthoringCliCommand.Bootstrap || !parsed.GetValue(offlineOption)))
+        var packageLock = parsed.GetValue(packageLockOption);
+        var packageFolder = parsed.GetValue(packageFolderOption);
+        var packageRepository = parsed.GetValue(packageRepositoryOption);
+        if (localPackages.Length != 0 && (command != AuthoringCliCommand.Bootstrap || !offline || packageLock is not null))
         {
-            error.WriteLine("Use --local-package with --bootstrap --offline.");
+            error.WriteLine("Use --local-package with --bootstrap --offline and omit --package-lock.");
             return UsageExitCode;
         }
 
-        return selected[0].Command switch
+        if (packageLock is not null && command != AuthoringCliCommand.Bootstrap)
         {
-            AuthoringCliCommand.Bootstrap => RunBootstrap(workspace, ResolveOpenTapHome(parsed.GetValue(openTapHomeOption)), parsed.GetValue(offlineOption), localPackages, output),
+            error.WriteLine("Use --package-lock with --bootstrap.");
+            return UsageExitCode;
+        }
+
+        if ((packageFolder is not null || packageRepository is not null) && command != AuthoringCliCommand.LockPackages)
+        {
+            error.WriteLine("Use --package-folder and --package-repository with --lock-packages.");
+            return UsageExitCode;
+        }
+
+        if (command == AuthoringCliCommand.LockPackages && offline && packageRepository is not null)
+        {
+            error.WriteLine("Omit --package-repository for offline package preparation.");
+            return UsageExitCode;
+        }
+
+        return command switch
+        {
+            AuthoringCliCommand.Bootstrap => RunBootstrap(workspace, ResolveOpenTapHome(parsed.GetValue(openTapHomeOption)), offline, localPackages, packageLock, output),
             AuthoringCliCommand.Validate => RunValidate(workspace, parsed.GetValue(strictOption), format, ResolveOpenTapHome(parsed.GetValue(openTapHomeOption)), output),
             AuthoringCliCommand.Pack => RunPack(workspace, parsed.GetValue(outputOption), ResolveOpenTapHome(parsed.GetValue(openTapHomeOption)), parsed.GetValue(offlineOption), output, error),
             AuthoringCliCommand.Compat => RunCompat(workspace, ResolveOpenTapHome(parsed.GetValue(openTapHomeOption)), parsed.GetValue(offlineOption), output, error),
             AuthoringCliCommand.EvalFormulas => RunEvalFormulas(workspace, output, error),
+            AuthoringCliCommand.LockPackages => RunLockPackages(workspace, parsed.GetValue(outputOption), packageFolder, packageRepository, output, error),
             _ => UsageExitCode,
         };
     }
 
-    private static int RunBootstrap(string workspaceRoot, string? homeDirectory, bool offline, IReadOnlyList<string> localPackages, TextWriter output)
+    private static int RunBootstrap(string workspaceRoot, string? homeDirectory, bool offline, IReadOnlyList<string> localPackages, string? packageLock, TextWriter output)
     {
         var workspace = AuthoringWorkspaceLoader.Load(workspaceRoot);
-        var home = new OpenTapHomeBootstrapper().Bootstrap(
-            workspace,
-            new BootstrapOptions
+        DirectoryInfo? scratch = null;
+        try
+        {
+            if (packageLock is not null)
+            {
+                scratch = Directory.CreateTempSubdirectory("ht-package-lock-import-");
+                localPackages = StationWorkspacePackages.StageLockedAsync(packageLock, scratch.FullName, StationDeployment.CurrentRid).GetAwaiter().GetResult();
+            }
+
+            var home = new OpenTapHomeBootstrapper().Bootstrap(workspace, new BootstrapOptions
             {
                 HomeDirectory = homeDirectory,
-                Offline = offline,
+                Offline = offline || packageLock is not null,
                 LocalPackages = localPackages,
+                RequireFreshHome = packageLock is not null,
             });
-        output.WriteLine(home.Root);
+            output.WriteLine(home.Root);
+            return 0;
+        }
+        finally { scratch?.Delete(recursive: true); }
+    }
+
+    private static int RunLockPackages(string workspaceRoot, string? outputDirectory, string? folder, string? repository, TextWriter output, TextWriter error)
+    {
+        if (string.IsNullOrWhiteSpace(outputDirectory))
+        {
+            error.WriteLine("--lock-packages requires --out <new-directory>.");
+            return UsageExitCode;
+        }
+
+        output.WriteLine(AuthoringPackageLock.Create(workspaceRoot, outputDirectory, folder, repository, error.WriteLine));
         return 0;
     }
 
@@ -282,6 +338,8 @@ public static class AuthoringCli
     {
         output.WriteLine("HardwareTest.Authoring <workspace>");
         output.WriteLine("HardwareTest.Authoring --bootstrap <workspace> [--opentap-home DIR] [--offline] [--local-package FILE ...]");
+        output.WriteLine("HardwareTest.Authoring --bootstrap <workspace> --package-lock FILE [--opentap-home DIR]");
+        output.WriteLine("HardwareTest.Authoring --lock-packages <workspace> --out NEW_DIR [--package-folder DIR] [--package-repository HTTPS_URL]");
         output.WriteLine("HardwareTest.Authoring --validate <workspace> [--strict] [--format text|json|sarif]");
         output.WriteLine("HardwareTest.Authoring --compat <workspace>");
         output.WriteLine("HardwareTest.Authoring --pack <workspace> --out dist/");
@@ -352,5 +410,6 @@ public static class AuthoringCli
         Pack,
         Compat,
         EvalFormulas,
+        LockPackages,
     }
 }
