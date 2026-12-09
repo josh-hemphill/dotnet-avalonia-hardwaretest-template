@@ -23,7 +23,10 @@ else if (args.Length == 0)
         if (child.ExitCode != 0) throw new InvalidOperationException($"Ownership scenario {scenarioName} failed with {child.ExitCode}");
     }
 }
-else throw new ArgumentException("Supply no arguments or one known --scenario value.");
+else
+{
+    throw new ArgumentException("Supply no arguments or one known --scenario value.");
+}
 
 internal static class Scenarios
 {
@@ -64,7 +67,7 @@ internal static class Scenarios
                 {
                     var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                     var release = new TaskCompletionSource<IVisaSession>(TaskCreationOptions.RunContinuationsAsynchronously);
-                    var factory = new Factory { OpenAction = (_, _) => { entered.TrySetResult(); return release.Task; } }; var controller = Controller(factory);
+                    var factory = new Factory { OpenAction = (_, _) => { _ = entered.TrySetResult(); return release.Task; } }; var controller = Controller(factory);
                     var opening = controller.OpenAsync(Address); await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
                     Refused(() => HostBusOwnership.DeclareNativeBoards([Board])); Check(!controller.TryApply(false, out _));
                     release.SetResult(new Session()); var session = await opening;
@@ -75,10 +78,10 @@ internal static class Scenarios
             case "uncertain-open":
                 {
                     var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                    var factory = new Factory { OpenAction = async (_, stop) => { entered.TrySetResult(); await Task.Delay(Timeout.InfiniteTimeSpan, stop); throw new InvalidOperationException("Unreachable"); } }; var controller = Controller(factory);
+                    var factory = new Factory { OpenAction = async (_, stop) => { _ = entered.TrySetResult(); await Task.Delay(Timeout.InfiniteTimeSpan, stop); throw new InvalidOperationException("Unreachable"); } }; var controller = Controller(factory);
                     using var stop = new CancellationTokenSource(); var opening = controller.OpenAsync(Address, stop.Token);
                     await entered.Task.WaitAsync(TimeSpan.FromSeconds(5)); stop.Cancel();
-                    try { await opening; throw new InvalidOperationException("Expected stopped open"); } catch (OperationCanceledException) { }
+                    try { _ = await opening; throw new InvalidOperationException("Expected stopped open"); } catch (OperationCanceledException) { }
                     Refused(() => HostBusOwnership.DeclareNativeBoards([Board])); await RefusedAsync(() => controller.OpenAsync(Address));
                     Check(factory.Opens == 1 && controller.HasOpenSessions && !controller.TryApply(false, out _));
                     HostBusOwnership.DeclareNativeBoards([Board + 1]); // Known independent board may progress.
@@ -111,7 +114,7 @@ internal static class Scenarios
                     catch (ArgumentException) { }
                     HostBusOwnership.RegisterAlias("MY_SCOPE", Address);
                     HostBusOwnership.RegisterAlias("MY_USB", "USB0::Vendor::MixedCaseSerial::INSTR");
-                    var factory = new Factory { OpenAction = (actualAddress, _) => { Check(actualAddress == Address || actualAddress == "USB0::Vendor::MixedCaseSerial::INSTR"); return Task.FromResult<IVisaSession>(new Session()); } }; var controller = Controller(factory);
+                    var factory = new Factory { OpenAction = (actualAddress, _) => { Check(actualAddress is Address or "USB0::Vendor::MixedCaseSerial::INSTR"); return Task.FromResult<IVisaSession>(new Session()); } }; var controller = Controller(factory);
                     var session = await controller.OpenAsync("my_scope");
                     Refused(() => HostBusOwnership.DeclareNativeBoards([Board])); await RefusedAsync(() => controller.OpenAsync("GpIb0081::007::INSTR"));
                     Check(HostBusOwnership.CanonicalEndpoint("MY_SCOPE") == Address && factory.Opens == 1);
@@ -150,7 +153,7 @@ internal static class Scenarios
                     claim.MarkUncertain(); Refused(() => SerialEndpointOwnership.ConfirmPeerBoundary("COM123", claim.Generation, true, Audit()));
                     claim.RecordCloseTerminal(true); Refused(() => SerialEndpointOwnership.Acquire("COM123"));
                     Refused(() => SerialEndpointOwnership.ConfirmPeerBoundary("COM123", Guid.NewGuid(), true, Audit()));
-                    SerialEndpointOwnership.ConfirmPeerBoundary("COM123", claim.Generation, true, Audit());
+                    _ = SerialEndpointOwnership.ConfirmPeerBoundary("COM123", claim.Generation, true, Audit());
                     var replacement = SerialEndpointOwnership.Acquire("COM123"); replacement.RecordCloseTerminal(true);
                     break;
                 }
