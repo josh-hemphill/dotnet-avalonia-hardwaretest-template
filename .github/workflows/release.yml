@@ -12,6 +12,8 @@ on:
       - 'src/HardwareTest/App/DeploymentSmokeCommand.cs'
       - 'examples/AdvancedProcedure/**'
       - 'tools/ci/advanced-test-set.ts'
+      - 'tools/ci/source-deployment.ts'
+      - 'tools/ci/lib/local-source.ts'
       - 'starters/test-set/**'
       - 'licenses/**'
   workflow_dispatch:

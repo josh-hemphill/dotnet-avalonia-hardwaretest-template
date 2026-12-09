@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
-import { advancedProductAssemblies, createAdvancedTestSet } from "./advanced-test-set.ts";
+import { advancedProductAssemblies } from "./advanced-test-set.ts";
+import type { InstrumentSelection } from "./lib/instrument_selection.ts";
 import { run, runCapture } from "./lib/run.ts";
 
 type ProductReview = {
@@ -11,7 +12,7 @@ type ProductReview = {
     author: string;
     deploy: string;
     releaseLock: string;
-    buildProperties: string[];
+    instrument: InstrumentSelection;
 };
 
 // This supported product name also exists in the Runner's dependency graph.
@@ -26,26 +27,42 @@ export async function verifyAdvancedTestSet({
     author,
     deploy,
     releaseLock,
-    buildProperties,
+    instrument,
 }: ProductReview) {
     const work = join(scratch, "product-test-set");
     await fs.mkdir(work);
-    const source = await createAdvancedTestSet(root, product);
+    const source = join(work, "separate product");
+    const starter = join(root, "tools", "ci", "advanced-test-set.ts");
+    const deployment = join(root, "tools", "ci", "source-deployment.ts");
+    await run([process.execPath, starter, product, "--out", source], { cwd: work });
+    await run(["git", "init", source], { cwd: work });
+    await run(["git", "add", "."], { cwd: source });
+    await run(["git", "-c", "user.name=HardwareTest CI", "-c", "user.email=ci@example.invalid", "commit", "-m", "Seed external product"], { cwd: source });
+    const config = instrument.nugetConfig ?? join(work, "NuGet.Config");
+    if (!instrument.nugetConfig) {
+        await fs.writeFile(config, '<configuration><packageSources><clear /><add key="nuget.org" value="https://api.nuget.org/v3/index.json" /></packageSources></configuration>');
+    }
+    const kit = dirname(releaseLock);
+    await fs.cp(dirname(deploy), join(kit, "deploy"), { recursive: true });
+    const instrumentArchive = join(dirname(dirname(dirname(deploy))), "PublishedArtifacts", instrument.name);
     const program = join(source, "Program");
     const workspace = join(work, "workspace");
     const editedWorkspace = join(work, "edited-workspace");
     const lock = join(work, "packages");
     const home = join(work, "home");
     const dist = join(work, "dist");
-    const station = join(work, "station");
+    const baseline = join(work, "baseline");
+    const station = join(baseline, "station");
     const assemblies = advancedProductAssemblies(product);
     const runner = join(source, "Runner", "bin", "Release", "net10.0", rid, assemblies.runner + ".dll");
     const command = (args: string[]) => run(args, { cwd: work });
 
     try {
         await run([
-            "dotnet", "build", join(source, "Runner", product + ".csproj"),
-            "-c", "Release", "-r", rid, "-p:RestoreLockedMode=true", ...buildProperties,
+            process.execPath, deployment, "product", source, "--hardwaretest-source", root,
+            "--nuget-config", config, "--instrument-archive", instrument.archive ?? instrumentArchive,
+            "--instrument-version", instrument.version, "--instrument-sha256", instrument.sha256,
+            "--instrument-source", "Verified native release cohort",
         ], { cwd: root });
         await command(["dotnet", runner, "generate-product", program]);
         const plan = join(program, id + ".TapPlan");
@@ -69,7 +86,7 @@ export async function verifyAdvancedTestSet({
         recipe.releaseLock = resolve(releaseLock);
         recipe.archiveDirectory = dirname(recipe.releaseLock);
         await fs.writeFile(recipeFile, JSON.stringify(recipe, null, 2));
-        const payload = join(work, "payload");
+        const payload = join(work, "missing-helper-payload");
         const helperFile = join(program, helper);
         const helperBackup = helperFile + ".withheld";
         await fs.rename(helperFile, helperBackup);
@@ -82,9 +99,7 @@ export async function verifyAdvancedTestSet({
         } finally {
             await fs.rename(helperBackup, helperFile);
         }
-        await command([deploy, "assemble", recipeFile, payload]);
-        await command([deploy, "install", payload, station]);
-        await command([deploy, "verify", station]);
+        await command([process.execPath, deployment, "station", kit, recipeFile, baseline, "--product-build"]);
         const receiptBytes = await fs.readFile(join(station, "station-receipt.json"));
         const receipt: { plan: string; files: { path: string }[] } = JSON.parse(receiptBytes.toString("utf8"));
         const paths = new Set(receipt.files.map(item => item.path));
@@ -95,8 +110,7 @@ export async function verifyAdvancedTestSet({
             || [...paths].some(path => path.endsWith("/" + assemblies.runner + ".dll") || path.endsWith("/" + assemblies.runner + ".exe"))) {
             throw new Error("Product receipt omitted the intended Program or Plugin or included the Runner.");
         }
-        const evidence = join(work, "evidence");
-        await command([deploy, "smoke", station, evidence]);
+        const evidence = join(baseline, "evidence");
         const smoke: { runId: string; result: string } = JSON.parse(
             await fs.readFile(join(evidence, "smoke-receipt.json"), "utf8"),
         );
@@ -120,16 +134,13 @@ export async function verifyAdvancedTestSet({
         }
         await fs.writeFile(join(work, "baseline-station-receipt.json"), receiptBytes);
         // The evidence and receipt outlive the two disposable runtime copies.
-        await fs.rm(payload, { recursive: true });
+        await fs.rm(join(baseline, "payload"), { recursive: true });
         await fs.rm(station, { recursive: true });
 
-        const editedPayload = join(work, "edited-payload");
-        const editedStation = join(work, "edited-station");
-        const editedEvidence = join(work, "edited-evidence");
-        await command([deploy, "assemble", recipeFile, editedPayload]);
-        await command([deploy, "install", editedPayload, editedStation]);
-        await command([deploy, "verify", editedStation]);
-        const failed = await runCapture([deploy, "smoke", editedStation, editedEvidence], { cwd: work });
+        const edited = join(work, "edited-output");
+        const editedStation = join(edited, "station");
+        const editedEvidence = join(edited, "evidence");
+        const failed = await runCapture([process.execPath, deployment, "station", kit, recipeFile, edited, "--product-build"], { cwd: work });
         if (failed.code !== 1) throw new Error(`Expected the edited point-failure smoke to fail: ${failed.stdout} ${failed.stderr}`);
         const editedRun: { runId: string; result: string } = JSON.parse(
             await fs.readFile(join(editedEvidence, "smoke-receipt.json"), "utf8"),

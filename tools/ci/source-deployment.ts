@@ -1,5 +1,7 @@
 import * as fs from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
+import { productNamePattern, productPinFile, reservedProductName } from "./advanced-test-set.ts";
+import { commitPattern, exportLocalSource, localGitValue } from "./lib/local-source.ts";
 import { parseArgs } from "node:util";
 import { verifyPublishedRelease } from "./lib/instrument_artifacts.ts";
 import { publishDir, repoRoot } from "./lib/paths.ts";
@@ -13,7 +15,6 @@ import {
     readBuildIdentity,
     releaseSdkIds,
     stageSample,
-    tarExecutable,
 } from "./release.ts";
 
 type Inputs = {
@@ -33,8 +34,11 @@ const usage =
     --nuget-config <file> --instrument-archive <file> [--repository <owner/name>]
     --instrument-version <version> --instrument-sha256 <approved digest> --instrument-source <upstream source reference>
   node tools/ci/source-deployment.ts starter <new-test-set>
+  node tools/ci/source-deployment.ts product <product-directory> [--hardwaretest-source <local-checkout>]
+    --nuget-config <file> --instrument-archive <file> --instrument-version <version>
+    --instrument-sha256 <approved digest> --instrument-source <upstream source reference>
   node tools/ci/source-deployment.ts station <kit> <recipe.json> <new-output>
-    [--nuget-config <file> --build-project <project.csproj> ...]
+    [--product-build | --nuget-config <file> --build-project <project.csproj> ...]
 `;
 
 function nativeRid(): "win-x64" | "linux-x64" {
@@ -140,86 +144,51 @@ async function restoredPackages(
     return inventory;
 }
 
-async function gitValue(root: string, args: string[]): Promise<string> {
-    const result = await runCapture(["git", ...args], { cwd: root });
-    if (result.code !== 0) {
-        throw new Error(
-            result.stderr.trim() ||
-                "The pinned commit is missing from this checkout.",
-        );
+const instrumentVersionPattern = /^[0-9]+\.[0-9]+\.[0-9]+-(?:alpha|beta|rc)\.[0-9]+$/;
+const sha256Pattern = /^[a-f0-9]{64}$/;
+
+async function readInstrument(options: Inputs) {
+    const archive = await regularFile(options["instrument-archive"], "--instrument-archive");
+    const version = options["instrument-version"] ?? "";
+    const sha256 = options["instrument-sha256"]?.toLowerCase() ?? "";
+    const source = options["instrument-source"]?.trim() ?? "";
+    if (!instrumentVersionPattern.test(version) || !sha256Pattern.test(sha256) || !source) {
+        throw new Error("Supply an approved instrument archive, version, SHA-256 and source identity.");
     }
-    return result.stdout.trim();
+    return { archive, version, sha256, source };
+}
+
+type InstrumentPin = Omit<Awaited<ReturnType<typeof readInstrument>>, "archive">;
+
+async function stageInstrument(instrument: Awaited<ReturnType<typeof readInstrument>>, stage: string) {
+    const archive = join(stage, "instrument.TapPackage");
+    await fs.copyFile(instrument.archive, archive);
+    if (await hashFile(archive) !== instrument.sha256) {
+        throw new Error("Instrument archive SHA-256 differs from the approved digest.");
+    }
+    return [
+        `-p:InstrumentComponentsReleaseArchive=${archive}`,
+        `-p:ApprovedInstrumentComponentsArchiveSha256=${instrument.sha256}`,
+        `-p:ApprovedInstrumentComponentsBundleVersion=${instrument.version}`,
+    ];
 }
 
 async function build(kit: string, options: Inputs): Promise<void> {
     const rid = nativeRid();
     const checkout = repoRoot();
     const commit = options.commit ?? "";
-    const repository = options.repository ??
-        "josh-hemphill/dotnet-avalonia-hardwaretest-template";
-    if (!/^[a-f0-9]{40}$/.test(commit)) {
-        throw new Error("Supply the full approved Git commit using --commit.");
-    }
-    const sourceDate = await gitValue(checkout, [
-        "show",
-        "-s",
-        "--format=%cI",
-        commit,
-    ]);
+    const repository = options.repository ?? "josh-hemphill/dotnet-avalonia-hardwaretest-template";
+    if (!commitPattern.test(commit)) throw new Error("Supply the full approved Git commit using --commit.");
+    const sourceDate = await localGitValue(checkout, ["show", "-s", "--format=%cI", commit]);
     const config = await regularFile(options["nuget-config"], "--nuget-config");
     const nugetConfigSha256 = await hashFile(config);
-    const instrument = await regularFile(
-        options["instrument-archive"],
-        "--instrument-archive",
-    );
-    const expectedHash = options["instrument-sha256"]?.toLowerCase();
-    const instrumentSource = options["instrument-source"];
-    const instrumentVersion = options["instrument-version"];
-    if (
-        !instrumentVersion ||
-        !/^[0-9]+\.[0-9]+\.[0-9]+-(?:alpha|beta|rc)\.[0-9]+$/.test(
-            instrumentVersion,
-        ) || !expectedHash || !instrumentSource?.trim()
-    ) {
-        throw new Error(
-            "Supply one approved instrument archive, version, SHA-256 and source identity.",
-        );
-    }
-    if (
-        (expectedHash || instrumentSource) &&
-        (!expectedHash || !/^[a-f0-9]{64}$/.test(expectedHash) ||
-            !instrumentSource?.trim())
-    ) {
-        throw new Error(
-            "A rebuilt instrument archive requires both --instrument-sha256 and --instrument-source.",
-        );
-    }
+    const instrument = await readInstrument(options);
     await requireAbsent(kit);
     await temporaryBeside(kit, async (stage) => {
         const candidate = join(stage, "kit");
         await fs.mkdir(candidate);
-        const root = join(stage, "checkout");
-        await fs.mkdir(root);
-        const tree = join(stage, "checkout.tar");
-        await run([
-            "git",
-            "archive",
-            "--format=tar",
-            `--output=${tree}`,
-            commit,
-        ], {
-            cwd: checkout,
-        });
-        await run([tarExecutable(rid), "-xf", tree, "-C", root]);
-        await fs.unlink(tree);
-        const archiveInput = join(stage, "instrument.TapPackage");
-        await fs.copyFile(instrument, archiveInput);
-        const instrumentSha256 = await hashFile(archiveInput);
-        if (expectedHash && instrumentSha256 !== expectedHash) {
-            throw new Error(
-                "Rebuilt instrument archive SHA-256 differs from the approved digest.",
-            );
-        }
+        const root = await exportLocalSource(checkout, commit, stage);
+        const instrumentProperties = await stageInstrument(instrument, stage);
         const packages = join(stage, "packages");
         const { properties, env } = restoreOptions(config, packages);
         const sdk = await runCapture(["dotnet", "--version"], {
@@ -239,18 +208,16 @@ async function build(kit: string, options: Inputs): Promise<void> {
         ];
         await publishApplications(root, rid, "Release", publish, [
             ...sourceProperties,
-            `-p:InstrumentComponentsReleaseArchive=${archiveInput}`,
-            `-p:ApprovedInstrumentComponentsArchiveSha256=${expectedHash}`,
-            `-p:ApprovedInstrumentComponentsBundleVersion=${instrumentVersion}`,
+            ...instrumentProperties,
         ], env);
         await verifyPublishedRelease(
             { root, rid, configuration: "Release" },
             {
                 name:
-                    `InstrumentComponents.OpenTap.${instrumentVersion}.TapPackage`,
-                version: instrumentVersion,
-                sha256: expectedHash,
-                archive: archiveInput,
+                    `InstrumentComponents.OpenTap.${instrument.version}.TapPackage`,
+                version: instrument.version,
+                sha256: instrument.sha256,
+                archive: join(stage, "instrument.TapPackage"),
                 nugetConfig: config,
                 candidate: true,
             },
@@ -289,10 +256,9 @@ async function build(kit: string, options: Inputs): Promise<void> {
             nugetPackages: await restoredPackages(packages),
             sdkPackages: await restoredPackages(join(candidate, "sdk")),
             instrument: {
-                version: instrumentVersion,
-                sha256: instrumentSha256,
-                source: instrumentSource ??
-                    "Pinned InstrumentComponents release",
+                version: instrument.version,
+                sha256: instrument.sha256,
+                source: instrument.source,
             },
         };
         const record = JSON.stringify(provenance, null, 2) + "\n";
@@ -346,18 +312,149 @@ async function starter(destination: string): Promise<void> {
     console.log(`Starter workspace and recipe ready in ${destination}`);
 }
 
+type ProductPin = { schemaVersion: 1; product: string; commit: string };
+type ProductRecipe = { programId: string; pluginFiles: { source: string; destination: string; rid?: string }[] };
+type ProductBuild = ProductPin & {
+    rid: string;
+    sdk: string;
+    instrument: InstrumentPin;
+    nugetConfigSha256: string;
+    nugetPackages: { file: string; sha256: string }[];
+    pluginFiles: { source: string; destination: string; sha256: string }[];
+};
+
+async function readJson<T>(file: string): Promise<T> {
+    return JSON.parse(await fs.readFile(file, "utf8"));
+}
+
+async function readProductPin(product: string): Promise<ProductPin> {
+    const pin = await readJson<ProductPin>(join(product, productPinFile));
+    if (pin?.schemaVersion !== 1 || typeof pin.product !== "string" ||
+        !productNamePattern.test(pin.product) || reservedProductName.test(pin.product) ||
+        typeof pin.commit !== "string" || !commitPattern.test(pin.commit)) {
+        throw new Error(`Invalid product source pin: ${join(product, productPinFile)}`);
+    }
+    return pin;
+}
+
+const productReceipt = (root: string, rid: string) => join(root, "artifacts", `hardwaretest-product-${rid}.json`);
+
+async function productPluginFiles(recipePath: string, pin: ProductPin, rid: string) {
+    const recipe = await readJson<ProductRecipe>(recipePath);
+    if (recipe.programId !== pin.product.toLowerCase() || !Array.isArray(recipe.pluginFiles)) {
+        throw new Error("Product station recipe must describe the pinned product and its Plugin files.");
+    }
+    const files = recipe.pluginFiles.filter(file => !file.rid || file.rid === rid)
+        .sort((a, b) => a.destination.localeCompare(b.destination, "en"));
+    if (files.length === 0) throw new Error(`Product station recipe has no Plugin files for ${rid}.`);
+    return await Promise.all(files.map(async ({ source, destination }) => ({
+        source,
+        destination,
+        sha256: await hashFile(resolve(dirname(recipePath), source)),
+    })));
+}
+
+async function buildProduct(product: string, checkout: string, options: Inputs): Promise<void> {
+    const rid = nativeRid();
+    const pin = await readProductPin(product);
+    const artifacts = join(product, "artifacts");
+    const receipt = productReceipt(product, rid);
+    await fs.mkdir(artifacts, { recursive: true });
+    // Serialize builds and prevent a failed rebuild from authorizing stale output.
+    const lock = join(artifacts, ".hardwaretest-product-build.lock");
+    try {
+        await fs.mkdir(lock);
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+            throw new Error(`A product build owns ${lock}. Remove it only after confirming the build has stopped.`);
+        }
+        throw error;
+    }
+    try {
+        await fs.rm(receipt, { force: true });
+        const config = await regularFile(options["nuget-config"], "--nuget-config");
+        const nugetConfigSha256 = await hashFile(config);
+        const instrument = await readInstrument(options);
+        await temporaryBeside(receipt, async stage => {
+            const source = await exportLocalSource(checkout, pin.commit, stage);
+            const sourceDate = await localGitValue(checkout, ["show", "-s", "--format=%cI", pin.commit]);
+            const approvedTAP = await stageInstrument(instrument, stage);
+            const packages = join(stage, "packages");
+            const { properties, env } = restoreOptions(config, packages);
+            const sdk = await runCapture(["dotnet", "--version"], { cwd: product, env });
+            if (sdk.code !== 0) throw new Error(`Install the product's pinned SDK. ${sdk.stderr.trim()}`);
+            await run([
+                "dotnet", "build", join("Runner", pin.product + ".csproj"), "-c", "Release", "-r", rid,
+                ...properties, ...approvedTAP,
+                `-p:HardwareTestSourceRoot=${source}`,
+                `-p:HardwareTestSourceRevision=${pin.commit.slice(0, 7)}`,
+                `-p:HardwareTestSourceRevisionDate=${sourceDate}`,
+            ], {
+                cwd: product,
+                env: { ...env, GITHUB_SHA: "" },
+            });
+            if (await hashFile(config) !== nugetConfigSha256) {
+                throw new Error("NuGet configuration changed during the build.");
+            }
+            const { version, sha256, source: instrumentSource } = instrument;
+            const build: ProductBuild = {
+                ...pin,
+                rid,
+                sdk: sdk.stdout.trim(),
+                instrument: { version, sha256, source: instrumentSource },
+                nugetConfigSha256,
+                nugetPackages: await restoredPackages(packages),
+                pluginFiles: await productPluginFiles(join(product, "station-deployment.json"), pin, rid),
+            };
+            const pending = join(stage, "product-build.json");
+            await fs.writeFile(pending, JSON.stringify(build, null, 2) + "\n");
+            await fs.rename(pending, receipt);
+        });
+    } finally {
+        await fs.rmdir(lock);
+    }
+    console.log(`Product ready using HardwareTest ${pin.commit}. Build receipt: ${receipt}`);
+}
+
+async function requireMatchingBuild(recipe: string, kitLock: string, rid: string): Promise<ProductBuild> {
+    const root = dirname(recipe);
+    const pin = await readProductPin(root);
+    const lock = join(root, "artifacts", ".hardwaretest-product-build.lock");
+    await requireAbsent(lock);
+    const receipt = await regularFile(productReceipt(root, rid), "successful product build receipt");
+    const built = await readJson<ProductBuild>(receipt);
+    if (built.schemaVersion !== 1 || built.product !== pin.product || built.commit !== pin.commit ||
+        built.rid !== rid || !built.instrument || !instrumentVersionPattern.test(built.instrument.version) ||
+        !sha256Pattern.test(built.instrument.sha256)) {
+        throw new Error("Product build receipt does not match its source pin, RID or approved instrument archive. Rebuild the product.");
+    }
+    const kit = await readJson<{ commit: string; assets: { rid: string }[] }>(kitLock);
+    if (kit.commit !== built.commit || !kit.assets?.some(asset => asset.rid === rid)) {
+        throw new Error(`Native kit must match product HardwareTest commit ${built.commit} and RID ${rid}.`);
+    }
+    const pluginFiles = await productPluginFiles(recipe, pin, rid);
+    if (!Array.isArray(built.pluginFiles) || pluginFiles.length !== built.pluginFiles.length ||
+        pluginFiles.some((file, i) => file.source !== built.pluginFiles[i].source ||
+            file.destination !== built.pluginFiles[i].destination || file.sha256 !== built.pluginFiles[i].sha256)) {
+        throw new Error("Plugin files differ from the approved product build receipt. Rebuild the product.");
+    }
+    return built;
+}
+
 async function station(
     kit: string,
     recipe: string,
     directory: string,
     config: string | undefined,
     projects: string[],
+    productBuild = false,
 ): Promise<void> {
     await requireAbsent(directory);
+    const rid = nativeRid();
     const deploy = join(
         kit,
         "deploy",
-        nativeRid() === "win-x64"
+        rid === "win-x64"
             ? "HardwareTest.Deploy.exe"
             : "HardwareTest.Deploy",
     );
@@ -367,6 +464,14 @@ async function station(
     );
     await regularFile(deploy, "kit tool");
     await regularFile(recipe, "station recipe");
+    const external = await fs.lstat(join(dirname(recipe), productPinFile)).then(() => true, (error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+        return false;
+    });
+    if ((productBuild || external) && (projects.length > 0 || config)) {
+        throw new Error("Build the external product with the product command before using station --product-build.");
+    }
+    const built = productBuild || external ? await requireMatchingBuild(recipe, pin, rid) : undefined;
     const projectPaths = await Promise.all(
         projects.map((project) => regularFile(project, "--build-project")),
     );
@@ -390,16 +495,38 @@ async function station(
                 ], { cwd: dirname(project), env });
             }
         }
-        await newDirectory(directory);
         const payload = join(directory, "payload");
         const installed = join(directory, "station");
         const env = settings ? { NUGET_PACKAGES: packages } : undefined;
-        await run(
-            [deploy, "assemble", recipe, payload, "--release-lock", pin],
-            {
-                env,
-            },
-        );
+        if (built) {
+            const staged = join(stage, "payload");
+            await run([deploy, "assemble", recipe, staged, "--release-lock", pin], { env });
+            const stagedRelease = await readJson<{ commit: string; rid: string }>(join(staged, "app", "release.json"));
+            if (stagedRelease.commit !== built.commit || stagedRelease.rid !== rid) {
+                throw new Error("Staged native kit commit or RID differs from the approved product build.");
+            }
+            const stagedReceipt = await readJson<{ files: { path: string; sha256: string }[] }>(join(staged, "station-receipt.json"));
+            const hashes = new Map(stagedReceipt.files.filter(file => file.path.startsWith("seed/plugins/"))
+                .map(file => [file.path, file.sha256]));
+            if (hashes.size !== built.pluginFiles.length ||
+                built.pluginFiles.some(file => hashes.get("seed/plugins/" + file.destination) !== file.sha256)) {
+                throw new Error("Staged Plugin files differ from the approved product build receipt.");
+            }
+            const name = `InstrumentComponents.OpenTap.${built.instrument.version}.TapPackage`;
+            const bundled = join(staged, "app", "PublishedArtifacts", name);
+            const sha256 = await hashFile(bundled).catch((error: NodeJS.ErrnoException) => {
+                if (error.code !== "ENOENT") throw error;
+                return undefined;
+            });
+            if (sha256 !== built.instrument.sha256) {
+                throw new Error(`Native kit does not carry the product's approved Instrument Components archive: ${name} (SHA-256 ${built.instrument.sha256}).`);
+            }
+            await newDirectory(directory);
+            await fs.rename(staged, payload);
+        } else {
+            await newDirectory(directory);
+            await run([deploy, "assemble", recipe, payload, "--release-lock", pin], { env });
+        }
         await run([deploy, "install", payload, installed]);
         await run([deploy, "verify", installed]);
         const stationRecipe = JSON.parse(await fs.readFile(recipe, "utf8"));
@@ -419,7 +546,7 @@ if (import.meta.main) {
     try {
         const [command, ...args] = process.argv.slice(2);
         const common = { "nuget-config": { type: "string" } } as const;
-        if (command === "build") {
+        if (command === "build" || command === "product") {
             const { positionals, values } = parseArgs({
                 args,
                 allowPositionals: true,
@@ -427,6 +554,7 @@ if (import.meta.main) {
                     ...common,
                     commit: { type: "string" },
                     repository: { type: "string" },
+                    "hardwaretest-source": { type: "string" },
                     "instrument-archive": { type: "string" },
                     "instrument-sha256": { type: "string" },
                     "instrument-source": { type: "string" },
@@ -434,7 +562,13 @@ if (import.meta.main) {
                 },
             });
             if (positionals.length !== 1) throw new Error(usage);
-            await build(resolve(positionals[0]), values);
+            if (command === "product") {
+                if (values.commit || values.repository) throw new Error("The external product records its source commit in hardwaretest-source.json.");
+                await buildProduct(resolve(positionals[0]), resolve(values["hardwaretest-source"] ?? repoRoot()), values);
+            } else {
+                if (values["hardwaretest-source"]) throw new Error("Use the approved HardwareTest checkout to run build.");
+                await build(resolve(positionals[0]), values);
+            }
         } else if (
             command === "starter" && args.length === 1 &&
             !args[0].startsWith("--")
@@ -447,6 +581,7 @@ if (import.meta.main) {
                 options: {
                     ...common,
                     "build-project": { type: "string", multiple: true },
+                    "product-build": { type: "boolean" },
                 },
             });
             if (positionals.length !== 3) throw new Error(usage);
@@ -459,6 +594,7 @@ if (import.meta.main) {
                 directory,
                 values["nuget-config"],
                 values["build-project"] ?? [],
+                values["product-build"],
             );
         } else if (command === "--help" || !command) {
             console.log(usage);

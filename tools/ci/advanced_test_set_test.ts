@@ -9,6 +9,9 @@ import { repoRoot } from "./lib/paths.ts";
 test("advanced adaptation creates explicit product identities and a complete asset inventory", async () => {
     const root = await fs.mkdtemp(join(tmpdir(), "ht-advanced-input-"));
     try {
+        for (const file of ["global.json", "LICENSE"]) {
+            await fs.copyFile(join(repoRoot(), file), join(root, file));
+        }
         const fixture = join(root, "examples", "AdvancedProcedure");
         await fs.cp(join(repoRoot(), "examples", "AdvancedProcedure"), fixture, {
             recursive: true,
@@ -43,6 +46,18 @@ test("advanced adaptation creates explicit product identities and a complete ass
         await assert.rejects(createAdvancedTestSet(root, "AUX"), /non-reserved/);
         await assert.rejects(createAdvancedTestSet(root, "Pulseboard"), /Choose a new product directory/);
         await assert.rejects(createAdvancedTestSet(root, "../Outside"), /PascalCase product name/);
+        const external = join(root, "other top level", "External Product");
+        const pinned = "a".repeat(40);
+        await createAdvancedTestSet(root, "PulseBoard", { directory: external, commit: pinned });
+        assert.deepEqual(JSON.parse(await fs.readFile(join(external, "hardwaretest-source.json"), "utf8")),
+            { schemaVersion: 1, product: "PulseBoard", commit: pinned });
+        assert.match(await fs.readFile(join(external, "Runner", "PulseBoard.csproj"), "utf8"),
+            /\$\(HardwareTestSourceRoot\)\/src\/HardwareTest.OpenTap.Host/);
+        assert.match(await fs.readFile(join(external, "Runner", "PulseBoard.csproj"), "utf8"),
+            /EXTERNAL_PRODUCT/);
+        assert.match(await fs.readFile(join(external, "README.md"), "utf8"),
+            /source-deployment.ts product/);
+        await assert.rejects(createAdvancedTestSet(root, "PulseBoard", { directory: external, commit: pinned }), { code: "EEXIST" });
         const template = join(fixture, "Product", "reports", "lib", "fixture", "ladder.typ");
         await fs.rm(template);
         await assert.rejects(createAdvancedTestSet(root, "MissingInput"), /ENOENT/);

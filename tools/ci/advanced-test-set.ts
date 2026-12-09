@@ -1,5 +1,8 @@
 import * as fs from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { parseArgs } from "node:util";
+import { exportLocalSource, localGitValue } from "./lib/local-source.ts";
 import { repoRoot } from "./lib/paths.ts";
 
 type Recipe = {
@@ -20,22 +23,26 @@ export function advancedProductAssemblies(product: string) {
     return { plugin, runner: plugin + ".Runner" };
 }
 
-/** Materialize source beside the fixture, inheriting the reviewed checkout's build inputs. */
+export const productNamePattern = /^[A-Z][A-Za-z0-9]{0,39}$/;
+export const reservedProductName = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
+export const productPinFile = "hardwaretest-source.json";
+
+/** Materialize the advanced split from the selected template tree. */
 export async function createAdvancedTestSet(
     root: string,
     product: string,
+    external?: { directory: string; commit: string },
 ): Promise<string> {
     if (
-        !/^[A-Z][A-Za-z0-9]{0,39}$/.test(product) ||
-        /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i.test(product)
+        !productNamePattern.test(product) || reservedProductName.test(product)
     ) {
         throw new Error("Use a non-reserved PascalCase product name of up to 40 ASCII letters and digits.");
     }
     const id = product.toLowerCase();
     const examples = join(root, "examples");
     const fixture = join(examples, "AdvancedProcedure");
-    const destination = join(examples, product);
-    if ((await fs.readdir(examples)).some((name) => name.toLowerCase() === id)) {
+    const destination = external?.directory ?? join(examples, product);
+    if (!external && (await fs.readdir(examples)).some((name) => name.toLowerCase() === id)) {
         throw new Error(`Choose a new product directory: ${destination}`);
     }
 
@@ -58,7 +65,16 @@ export async function createAdvancedTestSet(
         await fs.mkdir(dirname(join(destination, to)), { recursive: true });
         const input = join(fixture, from);
         if (rewrite) {
-            const text = identity(await fs.readFile(input, "utf8"));
+            let text = identity(await fs.readFile(input, "utf8"));
+            if (external && from.endsWith(".csproj")) {
+                text = text.replace(
+                    /(<ProjectReference Include=")\.\.\/\.\.\/\.\.\/src\/([^"]+")/g,
+                    '$1$(HardwareTestSourceRoot)/src/$2 AdditionalProperties="SourceRevisionId=$(HardwareTestSourceRevision);SourceRevisionDate=$(HardwareTestSourceRevisionDate)"',
+                );
+                if (from.startsWith("Runner/")) {
+                    text = text.replace("<OutputType>Exe</OutputType>", "<OutputType>Exe</OutputType>\n    <DefineConstants>$(DefineConstants);EXTERNAL_PRODUCT</DefineConstants>");
+                }
+            }
             const contents = from === "Runner/AdvancedProcedure.csproj"
                 ? text.replace(";ADVANCED_FIXTURE", "")
                     .replace("<OutputType>Exe</OutputType>", `<OutputType>Exe</OutputType>
@@ -70,6 +86,7 @@ export async function createAdvancedTestSet(
         }
     };
 
+    if (external) await fs.mkdir(dirname(destination), { recursive: true });
     await fs.mkdir(destination);
     try {
         for (const project of ["Plugin", "Runner"]) {
@@ -80,7 +97,18 @@ export async function createAdvancedTestSet(
             }
         }
         await copy("INSTRUMENT-COMPONENTS-NOTICE.txt");
-        await copy("Product/README.md", "README.md", true);
+        await copy(external ? "Product/External.md" : "Product/README.md", "README.md", true);
+        if (external) {
+            await fs.copyFile(join(root, "global.json"), join(destination, "global.json"), fs.constants.COPYFILE_EXCL);
+            await fs.copyFile(join(root, "LICENSE"), join(destination, "LICENSE"), fs.constants.COPYFILE_EXCL);
+            for (const name of ["Directory.Build.props", "Directory.Packages.props"]) {
+                await copy("Product/External/" + name, name);
+            }
+            await copy("Product/External/gitignore", ".gitignore");
+            await fs.writeFile(join(destination, productPinFile), JSON.stringify({
+                schemaVersion: 1, product, commit: external.commit,
+            }, null, 2) + "\n", { flag: "wx" });
+        }
         await copy("Program/prompts/fixture-handoffs.png");
         for (const table of ["station", "tests"]) {
             await copy(`Program/tables/advanced-procedure/${table}.json`);
@@ -126,9 +154,25 @@ export async function createAdvancedTestSet(
 
 if (import.meta.main) {
     try {
-        const args = process.argv.slice(2);
-        if (args.length !== 1) throw new Error("Usage: node tools/ci/advanced-test-set.ts <ProductName>");
-        console.info(await createAdvancedTestSet(repoRoot(), args[0]));
+        const { positionals, values } = parseArgs({
+            allowPositionals: true,
+            options: { out: { type: "string" } },
+        });
+        if (positionals.length !== 1) throw new Error("Usage: node tools/ci/advanced-test-set.ts <ProductName> [--out <new-product-directory>]");
+        const [product] = positionals;
+        const checkout = repoRoot();
+        if (values.out) {
+            const commit = await localGitValue(checkout, ["rev-parse", "HEAD"]);
+            const stage = await fs.mkdtemp(join(tmpdir(), "ht-product-seed-"));
+            try {
+                const pinned = await exportLocalSource(checkout, commit, stage);
+                console.info(await createAdvancedTestSet(pinned, product, { directory: resolve(values.out), commit }));
+            } finally {
+                await fs.rm(stage, { recursive: true, force: true });
+            }
+        } else {
+            console.info(await createAdvancedTestSet(checkout, product));
+        }
     } catch (error) {
         console.error(error instanceof Error ? error.message : error);
         process.exitCode = 1;
