@@ -7,6 +7,7 @@ using HardwareTest.Core.Settings;
 using InstrumentComponents.Drivers;
 using InstrumentComponents.Scpi;
 using Ivi.Visa;
+using Serilog;
 
 namespace HardwareTest.OpenTap.Host;
 
@@ -16,6 +17,7 @@ internal sealed class NativeGpibSimulation
     private const int MaximumFileBytes = 2_000_000;
     private readonly Dictionary<string, Script> _scripts;
     private Attempt? _active;
+    private readonly ILogger? _logger;
 
     internal BusCoordinator Coordinator => ActiveAttempt.Coordinator;
     private Attempt ActiveAttempt => Volatile.Read(ref _active)
@@ -24,8 +26,9 @@ internal sealed class NativeGpibSimulation
     internal string Scenario { get; }
     internal string Digest { get; }
 
-    internal NativeGpibSimulation(NativeGpibSimulationProfile profile, IReadOnlyList<NativeGpibEndpoint> routes)
+    internal NativeGpibSimulation(NativeGpibSimulationProfile profile, IReadOnlyList<NativeGpibEndpoint> routes, ILogger? logger = null)
     {
+        _logger = logger;
         using var stream = File.OpenRead(profile.Path);
         if (stream.Length is <= 0 or > MaximumFileBytes) throw new InvalidDataException("Invalid native GPIB simulation transcript size.");
         var bytes = new byte[checked((int)stream.Length)];
@@ -74,7 +77,7 @@ internal sealed class NativeGpibSimulation
 
     internal IDisposable BeginAttempt()
     {
-        var attempt = new Attempt(this, _scripts.Values);
+        var attempt = new Attempt(this, _scripts.Values, _logger);
         if (Interlocked.CompareExchange(ref _active, attempt, null) is not null)
             throw new InvalidOperationException("A native GPIB simulation attempt is already active.");
         return attempt;
@@ -98,12 +101,12 @@ internal sealed class NativeGpibSimulation
         }
     }
 
-    private sealed class Attempt(NativeGpibSimulation owner, IReadOnlyCollection<Script> scripts) : IDisposable
+    private sealed class Attempt(NativeGpibSimulation owner, IReadOnlyCollection<Script> scripts, ILogger? logger) : IDisposable
     {
         private readonly CancellationTokenSource _stop = new();
         private readonly object _stopGate = new();
         private bool _disposed;
-        private readonly Dictionary<string, Cursor> _cursors = scripts.ToDictionary(s => s.Address, s => new Cursor(s), StringComparer.Ordinal);
+        private readonly Dictionary<string, Cursor> _cursors = scripts.ToDictionary(s => s.Address, s => new Cursor(s, logger), StringComparer.Ordinal);
 
         internal BusCoordinator Coordinator { get; } = CreateBoards(scripts);
 
@@ -140,7 +143,7 @@ internal sealed class NativeGpibSimulation
         }
     }
 
-    private sealed class Cursor(Script script)
+    private sealed class Cursor(Script script, ILogger? logger)
     {
         private readonly object _gate = new();
         private int _index;
@@ -221,6 +224,8 @@ internal sealed class NativeGpibSimulation
                     {
                         _waitForStop = false;
                         _reply = null;
+                        logger?.Information("Scripted native GPIB transfer awaiting safety stop on {Address} in Worker {WorkerProcessId}",
+                            script.Address, Environment.ProcessId);
                         if (safetyStop.WaitHandle.WaitOne(_timeout))
                             throw new DriverException(DriverErrorKind.Cancelled, "Scripted native transfer interrupted by safety stop.");
                         throw new DriverException(DriverErrorKind.Timeout, "Scripted native transfer timed out waiting for safety stop.");

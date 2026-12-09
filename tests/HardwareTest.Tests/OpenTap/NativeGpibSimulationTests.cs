@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading.Channels;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Settings;
 using HardwareTest.OpenTap.Host;
@@ -9,6 +10,9 @@ using HardwareTest.Tests.Fixtures;
 using InstrumentComponents.Drivers;
 using Ivi.Visa;
 using OpenTap;
+using Serilog;
+using Serilog.Core;
+using Serilog.Events;
 using Xunit;
 
 namespace HardwareTest.Tests.OpenTap;
@@ -60,31 +64,110 @@ public sealed class NativeGpibSimulationTests
         Assert.Contains("digest", error.ToString(), StringComparison.OrdinalIgnoreCase);
     }
 
-    private static string SavePlan(string directory, bool upstream, string operation = "QueryIdentity")
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Production_worker_stops_and_reopens_the_scripted_transfer_in_the_same_process(bool upstream)
+    {
+        using var root = new TempDataDirectory();
+        var profile = WriteScript(root.Path, "*IDN?", waitForSafetyStop: true);
+        var path = SavePlan(root.Path, upstream);
+        var observations = new WorkerStopObservation();
+        using var logger = new LoggerConfiguration().MinimumLevel.Debug().WriteTo.Sink(observations).CreateLogger();
+        using var worker = new OpenTapWorkerClient(Settings(root.Path, profile), logger, killTimeout: TimeSpan.FromSeconds(10));
+        await worker.LoadPlanAsync(path);
+        string? process = null;
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var run = worker.RunAsync();
+            var waiting = await observations.Waiting.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            process ??= waiting;
+            Assert.Equal(process, waiting);
+            worker.Abort(safetyStop: true);
+            var result = await run.WaitAsync(TimeSpan.FromSeconds(6));
+            Assert.True(result.Result == RunResult.Cancelled, $"{result.Result}: {result.ErrorMessage}");
+            Assert.Empty(result.Samples);
+            Assert.Equal(profile.Sha256, result.Simulation?.Digest);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Production_worker_rejects_unapproved_native_addresses_without_disabling_explicit_managed_mock(bool upstream)
+    {
+        using var root = new TempDataDirectory();
+        var profile = WriteScript(root.Path, "*IDN?");
+        using var worker = new OpenTapWorkerClient(Settings(root.Path, profile));
+        await worker.LoadPlanAsync(SavePlan(root.Path, upstream, extraAddress: "GPIB246::6::INSTR"));
+        var refused = await worker.RunAsync().WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.NotEqual(RunResult.Passed, refused.Result);
+        Assert.Equal(profile.Sha256, refused.Simulation?.Digest);
+
+        await worker.LoadPlanAsync(SavePlan(root.Path, upstream, extraAddress: "MOCK::INSTR0"));
+        var mixed = await worker.RunAsync().WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(mixed.Result == RunResult.Passed, mixed.ErrorMessage);
+    }
+
+    [Fact]
+    public async Task Authored_scenario_cannot_run_in_ordinary_mock_mode_without_approved_profile()
+    {
+        using var root = new TempDataDirectory();
+        var path = SavePlan(root.Path, upstream: false, address: "MOCK::INSTR0");
+        using var worker = new OpenTapWorkerClient(new AppSettings { DataDirectory = root.Path, UseMockVisa = true });
+        await worker.LoadPlanAsync(path);
+        var error = await Record.ExceptionAsync(() => worker.RunAsync().WaitAsync(TimeSpan.FromSeconds(30)));
+        Assert.NotNull(error);
+        Assert.Contains("approved transcript", error.Message, StringComparison.Ordinal);
+        File.Delete(Path.ChangeExtension(path, ".program.json"));
+        await worker.LoadPlanAsync(path);
+        Assert.Equal(RunResult.Passed, (await worker.RunAsync().WaitAsync(TimeSpan.FromSeconds(30))).Result);
+    }
+
+    private sealed class WorkerStopObservation : ILogEventSink
+    {
+        internal Channel<string> Waiting { get; } = Channel.CreateUnbounded<string>();
+
+        public void Emit(LogEvent logEvent)
+        {
+            if (logEvent.Properties.TryGetValue("Line", out var value) && value is ScalarValue { Value: string line })
+            {
+                var marker = line.IndexOf("Scripted native GPIB transfer awaiting safety stop", StringComparison.Ordinal);
+                if (marker >= 0) _ = Waiting.Writer.TryWrite(line[marker..]);
+            }
+        }
+    }
+
+    private static string SavePlan(string directory, bool upstream, string operation = "QueryIdentity",
+        string address = Address, string? extraAddress = null)
     {
         var plan = new TestPlan();
-        if (upstream)
-        {
-            var library = PublishedLibraryMetadataFixture.Assembly;
-            var instrument = (Instrument)Activator.CreateInstance(library.GetType("InstrumentComponents.OpenTap.DmmInstrument", throwOnError: true)!)!;
-            Assert.True(InstrumentResourceAccess.TrySetResource(instrument, Address));
-            instrument.GetType().GetProperty("DriverId")!.SetValue(instrument, "keysight.34461a");
-            var identity = (TestStep)Activator.CreateInstance(library.GetType("InstrumentComponents.OpenTap.IdentityQueryStep", throwOnError: true)!)!;
-            identity.GetType().GetProperty("Instrument")!.SetValue(identity, instrument);
-            plan.ChildTestSteps.Add(identity);
-        }
-        else
-        {
-            plan.ChildTestSteps.Add(new DeviceOperationStep
-            {
-                Instrument = new RegisteredInstrument { Name = "sim-meter", DriverId = "keysight.34461a", VisaAddress = Address },
-                Operation = operation,
-            });
-        }
+        plan.ChildTestSteps.Add(CreateIdentity(upstream, address, operation));
+        if (extraAddress is not null) plan.ChildTestSteps.Add(CreateIdentity(upstream, extraAddress, operation));
         var path = Path.Combine(directory, "native.TapPlan");
         plan.Save(path);
         File.WriteAllText(Path.ChangeExtension(path, ".program.json"), """{"nativeGpibSimulationScenario":"native-idn"}""");
         return path;
+    }
+
+    private static TestStep CreateIdentity(bool upstream, string address, string operation)
+    {
+        if (upstream)
+        {
+            var library = PublishedLibraryMetadataFixture.Assembly;
+            var instrument = (Instrument)Activator.CreateInstance(library.GetType("InstrumentComponents.OpenTap.DmmInstrument", throwOnError: true)!)!;
+            instrument.Name = address;
+            Assert.True(InstrumentResourceAccess.TrySetResource(instrument, address));
+            instrument.GetType().GetProperty("DriverId")!.SetValue(instrument, "keysight.34461a");
+            var identity = (TestStep)Activator.CreateInstance(library.GetType("InstrumentComponents.OpenTap.IdentityQueryStep", throwOnError: true)!)!;
+            identity.GetType().GetProperty("Instrument")!.SetValue(identity, instrument);
+            return identity;
+        }
+        return new DeviceOperationStep
+        {
+            Instrument = new RegisteredInstrument { Name = address, DriverId = "keysight.34461a", VisaAddress = address, IoTimeoutMilliseconds = 30_000 },
+            Operation = operation,
+        };
     }
 
     [Fact]

@@ -1,3 +1,4 @@
+using HardwareTest.Core.Credentials;
 using HardwareTest.Core.Reporting;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Settings;
@@ -206,8 +207,13 @@ public sealed class TypstReportLibraryTests
         {
             Sample(index, index == 0 ? 0 : 10), Sample(index, 1000),
         })];
-        var settings = new AppSettings { EmbedPlotsInReport = true, ReportTypedPlotCap = 2,
-            ReportLogFrequency = true, PrioritizeAcceptanceReportPlots = true };
+        var settings = new AppSettings
+        {
+            EmbedPlotsInReport = true,
+            ReportTypedPlotCap = 2,
+            ReportLogFrequency = true,
+            PrioritizeAcceptanceReportPlots = true
+        };
         var store = new FileRunStore(temp.RunsDirectory);
         using var reports = new TypstReportService(store, settings);
         var artifacts = await reports.GenerateReportsAsync(run, [ReportKinds.Status, ReportKinds.Certification]);
@@ -225,10 +231,33 @@ public sealed class TypstReportLibraryTests
 
         StoredSample Sample(int index, double hz) => new()
         {
-            CaptureId = $"capture-{index}", StepRunId = executions[index],
-            Channel = $"test-{index}", Unit = "dBV", CaptureCoordinateUnit = "Hz", IsCapture = true,
-            CaptureCoordinate = hz, CaptureCoordinateBasis = "InstrumentComponents PointSamples", Value = -7
+            CaptureId = $"capture-{index}",
+            StepRunId = executions[index],
+            Channel = $"test-{index}",
+            Unit = "dBV",
+            CaptureCoordinateUnit = "Hz",
+            IsCapture = true,
+            CaptureCoordinate = hz,
+            CaptureCoordinateBasis = "InstrumentComponents PointSamples",
+            Value = -7
         };
+    }
+
+    [Fact]
+    public async Task Built_in_reports_keep_legacy_station_stored_plot_overrides_callable()
+    {
+        using var temp = new TempDataDirectory();
+        _ = Write(temp, "lib/plot/stored-capture.typ", "#let stored-plot(run, capture) = [Legacy station plot]");
+        var settings = new AppSettings { DataDirectory = temp.Path, EmbedPlotsInReport = true };
+        var run = Run();
+        run.Samples =
+        [
+            new() { Channel = "trace", SampleIndex = 0, Value = 1 },
+            new() { Channel = "trace", SampleIndex = 1, Value = 2 },
+        ];
+        using var reports = new TypstReportService(new FileRunStore(temp.RunsDirectory), settings);
+        foreach (var kind in new[] { ReportKinds.Status, ReportKinds.Certification })
+            Assert.Contains("Legacy station plot", ReadText(await reports.CompileReportAsync(run, kind)), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -237,10 +266,25 @@ public sealed class TypstReportLibraryTests
         using var temp = new TempDataDirectory();
         var run = Run();
         run.Simulation = new("native-gpib", "digest", "test scenario");
-        using var reports = new TypstReportService(new FileRunStore(temp.RunsDirectory), new AppSettings());
-        var text = ReadText(await reports.CompileTemplateAsync(run));
+        run.IsInProgress = true;
+        var store = new FileRunStore(temp.RunsDirectory);
+        await store.SaveAsync(run);
+        var saved = (await store.LoadAsync(run.RunId))!;
+        Assert.Equal(run.Simulation, saved.Simulation);
+        saved.IsInProgress = false;
+        saved.Result = RunResult.Cancelled;
+        saved.CompletedAt = DateTimeOffset.UtcNow;
+        await store.SaveAsync(saved);
+        var reopened = (await store.LoadAsync(saved.RunId))!;
+        _ = Write(temp, "test-report.typ", "Custom template with no simulation label.");
+        var settings = new AppSettings { DataDirectory = temp.Path };
+        using var reports = new TypstReportService(store, settings);
+        var text = ReadText(await reports.CompileTemplateAsync(reopened));
         Assert.Contains("SIMULATION", text, StringComparison.Ordinal);
-        await Assert.ThrowsAsync<InvalidDataException>(() => reports.CompileReportAsync(run, ReportKinds.Certification));
+        await Assert.ThrowsAsync<InvalidDataException>(() => reports.CompileReportAsync(reopened, ReportKinds.Certification));
+        var attestation = new ReportAttestationService(new MockOperatorCredentialBroker(), store, settings);
+        Assert.False((await attestation.AttestAsync(reopened, ReportKinds.Certification)).Succeeded);
+        Assert.Empty((await store.LoadAsync(saved.RunId))!.Attestations);
     }
 
     [Fact]

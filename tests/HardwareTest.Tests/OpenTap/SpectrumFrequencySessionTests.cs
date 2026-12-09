@@ -1,0 +1,65 @@
+using System.Text.Json;
+using HardwareTest.Core.Runs;
+using HardwareTest.Core.Settings;
+using HardwareTest.Core.Spectra;
+using HardwareTest.Examples.AdvancedProcedure;
+using HardwareTest.OpenTap.Host;
+using HardwareTest.OpenTap.Plugins.Basic;
+using HardwareTest.Tests.Fixtures;
+using OpenTap;
+using Xunit;
+
+namespace HardwareTest.Tests.OpenTap;
+
+[Collection("OpenTapSerial")]
+public sealed class SpectrumFrequencySessionTests
+{
+    public SpectrumFrequencySessionTests() => _ = PublishedLibraryMetadataFixture.Assembly;
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Host_resolves_frequency_from_a_confirmed_field_or_the_actual_scalar_publication(bool relative)
+    {
+        using var root = new TempDataDirectory();
+        var producer = new PublishBandScalarStep { MetricName = "carrier", Value = 9.5, Unit = "kHz" };
+        var plan = new TestPlan();
+        plan.ChildTestSteps.Add(producer);
+        plan.ChildTestSteps.Add(new InstrumentEvidenceStep());
+        var path = Path.Combine(root.Path, "dynamic-spectrum.TapPlan");
+        plan.Save(path);
+        using var session = new OpenTapSession(new AppSettings { DataDirectory = root.Path });
+        await session.LoadPlanAsync(path);
+        var unscored = await session.RunAsync();
+        Assert.True(unscored.Result == RunResult.Passed, unscored.ErrorMessage);
+        var capture = unscored.Samples.First(row => row.IsCapture && row.CaptureCoordinateUnit == "Hz" && row.Unit == "dBV");
+        var profile = new SpectrumEnvelope("tracking", 1, capture.EffectiveMetricKey, "dBV", "Tests",
+            DateTimeOffset.UnixEpoch, "Verify dynamic carrier",
+            [new(9000, -30, -100, 100), new(10000, -30, -100, 100)],
+            [new("Sweep", 9000, 10000, 100, 10)])
+        {
+            FrequencyBinding = new("carrier", "kHz", 9, 10, 9000, ProducerStepId: relative ? producer.Id : null),
+        };
+        await File.WriteAllTextAsync(Path.ChangeExtension(path, ".program.json"), JsonSerializer.Serialize(new ProgramSidecar
+        {
+            SessionFields = [new ProgramSessionField("carrier", "Carrier (kHz)", ProgramSessionField.Number)],
+            SpectrumEnvelopes = [profile],
+        }, ProgramCatalogJsonContext.Default.ProgramSidecar));
+        await session.LoadPlanAsync(path);
+        using var value = JsonDocument.Parse("9.5");
+        await session.ApplyStationAndDutAsync(new StationProfile(new Dictionary<string, string>()), new DutIdentity("fixture")
+        {
+            SessionFields = new Dictionary<string, JsonElement> { ["carrier"] = value.RootElement },
+        });
+
+        var result = await session.RunAsync();
+        Assert.True(result.Result == RunResult.Passed, result.ErrorMessage);
+        var accepted = Assert.Single(result.SpectrumEnvelopeResults);
+        Assert.Equal("Pass", accepted.Verdict);
+        var geometry = Assert.IsType<SpectrumResolvedFrequency>(accepted.ResolvedFrequency);
+        Assert.Equal(9500, geometry.Knots[0].Hz);
+        Assert.Equal(10_500, geometry.Knots[^1].Hz);
+        Assert.Equal(relative ? Assert.Single(result.Samples, row => row.EffectiveMetricKey == "carrier").StepRunId : null,
+            geometry.SourceStepRunId);
+    }
+}

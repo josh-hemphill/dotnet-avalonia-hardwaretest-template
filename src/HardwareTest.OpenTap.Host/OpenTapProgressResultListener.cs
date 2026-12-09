@@ -546,7 +546,7 @@ internal sealed partial class ProgressResultListener : ResultListener
             return SampleResultSources.Measured;
         }
 
-        return null;
+        return SampleResultSources.Unverified;
     }
 
     private static double? TryReadOptionalDouble(ResultColumn? column, int index)

@@ -354,6 +354,7 @@ public static class SampleResultSources
 {
     public const string Measured = "measured";
     public const string Cached = "cached";
+    public const string Unverified = "unverified";
 }
 
 /// Config / timing mark published on the same elapsed clock as Sample.

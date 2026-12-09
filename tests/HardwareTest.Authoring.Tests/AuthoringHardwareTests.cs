@@ -21,6 +21,34 @@ public sealed class AuthoringHardwareTests : IDisposable
     }
 
     [Fact]
+    public void SpectrumEnvelope_frequency_binding_and_mean_survive_workspace_save_and_reopen()
+    {
+        _vm.BeginSpectrumEnvelope(create: true);
+        var draft = Assert.IsType<SpectrumEnvelopeDraft>(_vm.SpectrumDraft);
+        draft.Id = "tracking";
+        draft.MetricKey = "trace";
+        draft.EditedBy = "Author";
+        draft.ChangeReason = "Bind a measured carrier";
+        draft.Knots = "100,0,-1,1\n120,0,-1,1";
+        draft.Bands = "Carrier,100,120,2,10,3,0.25,0.5";
+        draft.FrequencyKey = "carrier";
+        var producer = Guid.NewGuid();
+        draft.FrequencyProducer = producer.ToString();
+        draft.FrequencyMaximum = "200";
+        draft.FrequencyAnchor = "100";
+
+        _vm.ApplySpectrumEnvelope();
+        Assert.Single(_vm.SpectrumEnvelopes);
+        Assert.True(_vm.SaveAll().Succeeded);
+        _vm.Open(_root);
+        _vm.SelectProgram("one");
+        var reopened = Assert.Single(_vm.SpectrumEnvelopes);
+        Assert.Equal(producer, reopened.FrequencyBinding?.ProducerStepId);
+        Assert.Equal(0.25, Assert.Single(reopened.Bands).MaximumMeanExcursionDb);
+        Assert.Equal(0.5, Assert.Single(reopened.Bands).MaximumPeakExcursionDb);
+    }
+
+    [Fact]
     public void Loading_a_template_or_reopening_workspace_invalidates_loaded_program_binding()
     {
         _vm.LoadHardwareEditor();

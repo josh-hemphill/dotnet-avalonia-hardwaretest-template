@@ -44,7 +44,8 @@ public sealed class OpenTapHostCatalog : IOpenTapHostCatalog
         else if (settings.NativeGpibSimulation is { } profile)
         {
             if (nativeOpen is not null) throw new InvalidDataException("A scripted native profile cannot override a transport fixture.");
-            Simulation = new NativeGpibSimulation(profile, routes);
+            Simulation = new NativeGpibSimulation(profile, routes, _logger);
+            _visaBroker = HostBusOwnership.RestrictToExplicitMock(visaBroker);
             NativeGpib = new NativeGpibTransport(routes, simulation: Simulation);
         }
     }

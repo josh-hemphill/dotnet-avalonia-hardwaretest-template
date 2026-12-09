@@ -142,7 +142,8 @@ public static partial class SpectrumEnvelopeEvaluator
             string verdict, string detail)
         {
             return new(envelope.Id, envelope.Revision, envelope.MetricKey, envelope.Unit,
-            captureId, execution, scores, verdict, detail) { ResolvedFrequency = resolution.Resolved };
+            captureId, execution, scores, verdict, detail)
+            { ResolvedFrequency = resolution.Resolved };
         }
     }
 

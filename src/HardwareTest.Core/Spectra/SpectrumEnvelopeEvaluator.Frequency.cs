@@ -51,6 +51,7 @@ public static partial class SpectrumEnvelopeEvaluator
             var candidates = samples.Where(row => !row.IsCapture && row.ProducerStepId == producer
                 && row.EffectiveMetricKey == binding.Key).Take(2).ToArray();
             if (candidates is not [var candidate] || candidate.StepRunId is null
+                || candidate.DisplayRole is not ("scalar" or "passband")
                 || candidate.Unit != binding.Unit || candidate.ResultSource is not (null or "measured")
                 || candidate.InstrumentStatus is not (null or "Valid") || candidate.RowVerdict is not (null or "Pass"))
             {
@@ -62,8 +63,11 @@ public static partial class SpectrumEnvelopeEvaluator
             {
                 if (row.IsCapture && row.CaptureId == captureId && row.StepRunId == captureExecution)
                 {
-                    if (row.Timestamp != default && candidate.Timestamp != default && candidate.Timestamp > row.Timestamp)
+                    if ((candidate.LoopRunId is not null && candidate.LoopRunId != row.LoopRunId)
+                        || (row.Timestamp != default && candidate.Timestamp != default && candidate.Timestamp > row.Timestamp))
+                    {
                         return Missing();
+                    }
                     break;
                 }
                 if (ReferenceEquals(row, candidate)) earlier = true;

@@ -103,12 +103,26 @@ public sealed class SpectrumEnvelopeTests
         Assert.Equal(130, result.ResolvedFrequency.Knots[^1].Hz);
         Assert.NotNull(SpectrumEnvelopeEvaluator.SessionFrequencyError(envelope, null));
 
-        var producer = new StoredSample { ProducerStepId = Guid.NewGuid(), StepRunId = Guid.NewGuid(),
-            MetricKey = binding.Key, Unit = binding.Unit, Value = 0.11, Timestamp = DateTimeOffset.UnixEpoch };
+        var producer = new StoredSample
+        {
+            ProducerStepId = Guid.NewGuid(),
+            StepRunId = Guid.NewGuid(),
+            MetricKey = binding.Key,
+            DisplayRole = "scalar",
+            Unit = binding.Unit,
+            Value = 0.11,
+            Timestamp = DateTimeOffset.UnixEpoch
+        };
         var relative = envelope with { FrequencyBinding = binding with { ProducerStepId = producer.ProducerStepId } };
         Assert.Equal(producer.StepRunId, SpectrumEnvelopeEvaluator.Evaluate(relative, [producer, .. samples]).ResolvedFrequency!.SourceStepRunId);
         Assert.Equal("Error", SpectrumEnvelopeEvaluator.Evaluate(relative, [.. samples, producer]).Verdict);
         Assert.Equal("Error", SpectrumEnvelopeEvaluator.Evaluate(relative, [producer, producer, .. samples]).Verdict);
+        producer.DisplayRole = "timeseries";
+        Assert.Equal("Error", SpectrumEnvelopeEvaluator.Evaluate(relative, [producer, .. samples]).Verdict);
+        producer.DisplayRole = "scalar";
+        producer.LoopRunId = Guid.NewGuid();
+        Assert.Equal("Error", SpectrumEnvelopeEvaluator.Evaluate(relative, [producer, .. samples]).Verdict);
+        producer.LoopRunId = null;
         producer.ResultSource = "cached";
         Assert.Equal("Error", SpectrumEnvelopeEvaluator.Evaluate(relative, [producer, .. samples]).Verdict);
     }

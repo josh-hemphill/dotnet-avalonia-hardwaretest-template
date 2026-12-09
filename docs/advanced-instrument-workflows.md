@@ -41,7 +41,7 @@ A version 1 transcript has one script per configured address. The operations inc
 }
 ```
 
-Run the procedure through the normal Worker. The transcript starts over for each attempt and checks the exact bytes and operation order. A missing script, mismatched command or unconsumed operation stops acceptance. A scripted query can set `waitForSafetyStop` to exercise a blocked simulated transfer. Scripted runs carry the scenario and digest and produce a labeled diagnostic Status report. Custom hardware plugins still require their own simulation and station isolation. Physical GPIB abort remains subject to vendor capability and bench qualification.
+Run the procedure through the normal Worker. The transcript starts over for each attempt and checks the exact bytes and operation order. A missing script, mismatched command or unconsumed operation stops acceptance. A scripted query can set `waitForSafetyStop` to exercise a blocked simulated transfer. Scripted runs carry the scenario and digest and produce a labeled diagnostic Status report. Use a training evidence directory separate from production and keep it on a simulation-aware Operator version. Custom hardware plugins still require their own simulation and station isolation. Physical GPIB abort remains subject to vendor capability and bench qualification.
 
 ## Stage station endpoints
 
@@ -49,4 +49,4 @@ To configure a native HP 3585B route, enter its actual address in the **HP 3585B
 
 Under **Station serial ports**, use **Discover serial ports** to list OS-reported addresses without opening a port, or enter a canonical address manually. Add a named mapping for an instrument that opts into the station serial contract. Set baud rate and timeout, then save and restart. The Advanced Procedure example's `SerialDutPort` consumes the mapping when `StationSerialSlot` is set and physical operation has been explicitly authorized in the procedure. The plugin retains its own framing, exchanges and decoder.
 
-A station-bound serial connection in the example records its exact ownership before it can open a physical device. An uncertain framing fault or loss of the owning Worker keeps the endpoint fenced across restarts. Contact the station's recovery authority for a qualified peer-boundary procedure. Supervisor clearance in Operator requires an authenticated station authority and qualified release and framing evidence.
+A physical serial connection in the example that runs through the station host records its exact ownership before it can open a physical device. An uncertain framing fault or loss of the owning Worker keeps the same canonical COM or tty endpoint fenced across restarts. Station recovery must account for cable changes, port renumbering and remapping. Contact the station's recovery authority for a qualified peer-boundary procedure. Supervisor clearance in Operator requires an authenticated station authority and qualified release and framing evidence.

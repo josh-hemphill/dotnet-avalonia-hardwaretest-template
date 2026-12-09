@@ -77,6 +77,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         _bench = bench;
         _cancelExecuteWithToken = cancelExecuteWithToken;
         _clock = clock ?? SystemClock.Instance;
+        _serialDataDirectory = _settings.DataDirectory;
         _serialEndpoints = StationSerialEndpoint.Canonicalize(_settings.SerialEndpoints)
             .ToFrozenDictionary(endpoint => endpoint.Slot, StringComparer.OrdinalIgnoreCase);
         _catalog = new OpenTapHostCatalog(_settings, _logger, visaBroker, false, true, nativeOpen);
@@ -220,6 +221,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
     private IReadOnlyList<SpectrumEnvelope> _spectrumEnvelopes = [];
     private string? _simulationScenario;
     private readonly FrozenDictionary<string, StationSerialEndpoint> _serialEndpoints;
+    private readonly string _serialDataDirectory;
 
     internal void RequestNativeGpibSafetyStop()
     {
@@ -230,7 +232,12 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
 
     private IDisposable? BeginNativeSimulation()
     {
-        if (_catalog.Simulation is not { } simulation) return null;
+        if (_catalog.Simulation is not { } simulation)
+        {
+            if (_settings.UseMockVisa && _simulationScenario is not null)
+                throw new InvalidDataException("This program declares a native GPIB scenario. Configure its approved transcript before running in mock mode.");
+            return null;
+        }
         if (!string.Equals(_simulationScenario, simulation.Scenario, StringComparison.Ordinal))
             throw new InvalidDataException("The program must declare the approved native GPIB simulation scenario.");
         return simulation.BeginAttempt();
@@ -583,7 +590,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             var planId = Path.GetFileNameWithoutExtension(LoadedPlanPath) ?? "plan";
             var station = _catalog.NativeGpib?.CreateContext(planId, _stationSlotAddresses)
                 ?? new StationDeviceContext(planId, [], _stationSlotAddresses, HostBusOwnership.SealApprovedAliases());
-            overlay = PlanDeviceOverlay.Apply(plan, station, _serialEndpoints, scriptedNativeGpib: _catalog.Simulation is not null, stationDataDirectory: _settings.DataDirectory);
+            overlay = PlanDeviceOverlay.Apply(plan, station, _serialEndpoints, scriptedNativeGpib: _catalog.Simulation is not null, stationDataDirectory: _serialDataDirectory);
             var deviceIssues = OpenTapStepTree.Flatten(plan).Where(PlanDeviceOverlay.IsEnabled).Select(step => (Step: step.Name, Issue: step switch
             {
                 Plugins.Instruments.IRegisteredDeviceTransportStep operation => operation.ValidationIssue(operation.Instrument?.EffectiveBinding)

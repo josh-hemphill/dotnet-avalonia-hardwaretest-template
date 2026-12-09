@@ -1,5 +1,6 @@
 #import "capture-projection.typ": capture-groups, project-plot
-#import "stored-capture.typ": stored-plot, spectrum-selection
+#import "stored-capture.typ": stored-plot
+#import "spectrum-capture.typ" as spectrum-plot
 
 #let typed(plot) = str(plot.basis).starts-with("InstrumentComponents ")
 
@@ -22,7 +23,7 @@
   let legacy = all.filter(plot => not typed(plot))
   let instruments = all.filter(typed)
   if sys.inputs.at("prioritizeAcceptancePlots", default: "false") == "true" {
-    let accepted(plot) = spectrum-selection(run, plot) != none
+    let accepted(plot) = spectrum-plot.spectrum-selection(run, plot) != none
     instruments = instruments.filter(accepted) + instruments.filter(plot => not accepted(plot))
   }
   let legacy-count = calc.min(4, legacy.len())
@@ -40,7 +41,10 @@
     #for plot in series [
       #let label = if plot.unit == none or plot.unit == "" { plot.metric } else { plot.metric + " (" + plot.unit + ")" }
       #let caption = if plot.step == none or plot.step == "" { label } else { label + " · " + plot.step }
-      #figure(stored-plot(run, project-plot(plot), log-frequency: log), caption: caption)
+      #let capture = project-plot(plot)
+      #figure(if (log and capture.coordinate-unit == "Hz") or spectrum-plot.spectrum-selection(run, plot) != none {
+        spectrum-plot.stored-plot(run, capture, log-frequency: log)
+      } else { stored-plot(run, capture) }, caption: caption)
       #v(0.5em)
     ]
   ]

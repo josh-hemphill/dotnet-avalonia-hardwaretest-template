@@ -32,24 +32,27 @@ public sealed class SerialDutPort : Instrument, IStationSerialResource
         : new(Address, BaudRate, TimeoutMs, EnablePhysicalPort);
     public string? StationSerialSlot { get; set; }
 
-    public IDisposable ApplyStationSerialEndpoint(StationSerialEndpoint endpoint, string stationDataDirectory)
+    public IDisposable ApplyStationSerialEndpoint(StationSerialEndpoint? endpoint, string stationDataDirectory)
     {
-        if (IsConnected || _opened is not null || _stationEndpoint is not null)
+        if (IsConnected || _opened is not null || _stationDataDirectory is not null)
             throw new InvalidOperationException("Close the serial resource before applying a station binding.");
         _stationEndpoint = endpoint;
         _stationDataDirectory = stationDataDirectory;
-        return new StationBinding(this, endpoint);
+        return new StationBinding(this);
     }
 
-    private sealed class StationBinding(SerialDutPort port, StationSerialEndpoint endpoint) : IDisposable
+    private sealed class StationBinding(SerialDutPort port) : IDisposable
     {
+        private bool _disposed;
+
         public void Dispose()
         {
-            if (!ReferenceEquals(port._stationEndpoint, endpoint)) return;
+            if (_disposed) return;
             if (port.IsConnected || port._opened is not null)
                 throw new InvalidOperationException("The station binding cannot be retired before serial close.");
             port._stationEndpoint = null;
             port._stationDataDirectory = null;
+            _disposed = true;
         }
     }
     public string Address { get; set; } = MockAddress;

@@ -8,9 +8,15 @@ namespace HardwareTest.Core.Hardware;
 public sealed class StationSerialClaim
 {
     private readonly string _path;
-    private int _retired;
+    private readonly string _generation;
+    private readonly object _gate = new();
+    private bool _retired;
 
-    private StationSerialClaim(string path) => _path = path;
+    private StationSerialClaim(string path, Guid generation)
+    {
+        _path = path;
+        _generation = generation.ToString("D");
+    }
 
     public static StationSerialClaim Begin(string dataDirectory, string address, Guid generation)
     {
@@ -32,13 +38,25 @@ public sealed class StationSerialClaim
             stream.Write(Encoding.UTF8.GetBytes(evidence));
             stream.Flush(flushToDisk: true);
         }
-        return new(path);
+        return new(path, generation);
     }
 
     /// Called by the live owner after observed resource close and known stable framing.
     public void CloseCleanly()
     {
-        if (Interlocked.Exchange(ref _retired, 1) != 0) return;
-        File.Delete(_path);
+        lock (_gate)
+        {
+            if (_retired) return;
+            using (var stream = File.OpenRead(_path))
+            {
+                if (stream.Length > 1024) throw new InvalidDataException("The serial station claim was changed.");
+                using var reader = new StreamReader(stream);
+                _ = reader.ReadLine();
+                if (reader.ReadLine() != _generation)
+                    throw new InvalidDataException("The serial station claim generation changed.");
+            }
+            File.Delete(_path);
+            _retired = true;
+        }
     }
 }

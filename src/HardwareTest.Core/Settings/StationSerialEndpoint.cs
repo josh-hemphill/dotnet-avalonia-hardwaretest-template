@@ -35,5 +35,5 @@ public interface IStationSerialResource
 {
     /// A null slot keeps the instrument's authored settings.
     string? StationSerialSlot { get; }
-    IDisposable ApplyStationSerialEndpoint(StationSerialEndpoint endpoint, string stationDataDirectory);
+    IDisposable ApplyStationSerialEndpoint(StationSerialEndpoint? endpoint, string stationDataDirectory);
 }

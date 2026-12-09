@@ -18,7 +18,7 @@ internal sealed class PlanDeviceOverlay : IDisposable
         IReadOnlyDictionary<string, StationSerialEndpoint>? serialEndpoints = null, bool scriptedNativeGpib = false, string? stationDataDirectory = null)
     {
         var references = new List<(ITestStep Step, PropertyInfo Property, Instrument Resource, string Slot, DeviceBinding? Binding)>();
-        var serial = new Dictionary<IStationSerialResource, StationSerialEndpoint>(ReferenceEqualityComparer.Instance);
+        var serial = new Dictionary<IStationSerialResource, StationSerialEndpoint?>(ReferenceEqualityComparer.Instance);
         var claimedSerial = new Dictionary<string, IStationSerialResource>(StringComparer.Ordinal);
         var legacy = new Dictionary<Instrument, string>(ReferenceEqualityComparer.Instance);
         var legacyVisa = new Dictionary<string, Instrument>(StringComparer.Ordinal);
@@ -52,6 +52,7 @@ internal sealed class PlanDeviceOverlay : IDisposable
                         serial[serialResource] = endpoint;
                         continue;
                     }
+                    if (stationDataDirectory is not null) serial[serialResource] = null;
                 }
                 if (resource is RegisteredInstrument registered)
                 {
