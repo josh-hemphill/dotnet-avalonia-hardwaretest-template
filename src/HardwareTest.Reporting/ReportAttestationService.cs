@@ -660,7 +660,7 @@ public sealed class ReportAttestationService : IReportAttestationService
             {
                 continue;
             }
-            if (!IsAsciiHexDigit(character))
+            if (!char.IsAsciiHexDigit(character))
             {
                 return null;
             }
@@ -669,9 +669,6 @@ public sealed class ReportAttestationService : IReportAttestationService
 
         return normalized.Length == 40 ? normalized.ToString() : null;
     }
-
-    private static bool IsAsciiHexDigit(char value)
-        => value is >= '0' and <= '9' or >= 'A' and <= 'F' or >= 'a' and <= 'f';
 
     private IOperatorCredentialBroker SnapshotBroker()
         => _broker is SettingsBackedCredentialBroker configured ? configured.Snapshot() : _broker;
