@@ -85,6 +85,10 @@ software correctness; they do not establish calibration, physical safe state,
 hardware compatibility or transition timing. Keep physical execution disabled
 until station commissioning and a separately recorded bench validation are ready.
 
+The upstream Native AOT checks cover the standalone SDK consumers listed in the
+alpha.3 handoff. HardwareTest exercises the managed OpenTAP path through saved
+plans and the Worker. [Alpha.3 integration handoff](https://github.com/josh-hemphill/instrument-components/blob/6b6c8e1cda7976a7926cb0c4155ed999fccbd16c/docs/releases/0.4.0-alpha.3/INTEGRATION.md)
+
 ### Completion, cancellation, and diagnostics
 
 A terminal progress frame follows execution-resource and plan-restoration cleanup. The admitted attempt remains reserved while its progress acknowledgements and accepted controls drain. Use the completed summary as the outcome; an `OpenTapProgressDeliveryException` retains that summary when a direct terminal observer fails, and `OpenTapWorkerRunException` retains the Worker outcome when delivery also failed. A callback failure cannot turn a completed run into an invented cancellation. Cleanup failure prevents an earlier `Passed` terminal frame.

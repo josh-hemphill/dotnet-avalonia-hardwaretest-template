@@ -20,7 +20,7 @@ Specialized factories require host assertions and, where applicable, frozen modu
 | Models | Required configuration |
 | --- | --- |
 | Agilent/HP/Keysight 34401A, 53132A | `GpibScpiConfirmed`. The 34401A accepts `GpibScpiRevision2Confirmed` for the extended firmware-dependent options. |
-| Agilent/Keysight 33210A, 33220A | `NormalModeOutputProgrammingAuthorized` and an exclusive-session transport for guarded source programming. **Function Generator Set Load** accepts `ohms=9.9e37` for high-impedance voltage scaling. The source output impedance remains 50 Ω. |
+| Agilent/Keysight 33210A, 33220A | `NormalModeOutputProgrammingAuthorized` and an exclusive-session transport for guarded source programming. **Function Generator Set Load** accepts `ohms=9.9e37` for high-impedance voltage scaling. Typed C# steps can use `Source332xFactory.HighImpedanceLoadOhms`. The source output impedance remains 50 Ω. [Keysight source and load guidance](https://github.com/josh-hemphill/instrument-components-keysight/blob/driver-v0.4.0-alpha.3/README.md) |
 | Agilent/HP 33120A | `ContinuousSine50OhmVppOutputChangesAuthorized`. Its fixed live output requires independent station safety controls. The commissioned subset has no output enable, shutdown or high-impedance operation. |
 | HP 5334A/B | `NativeInternalGatingConfirmed` — native language, internal gating and exclusive REMOTE |
 | HP 3585B | `QualifiedNativeScalarConfirmed`, or `QualifiedNativeTraceNormalModeConfirmed` with verified END/EOI, status-byte and exclusive-session transport. |

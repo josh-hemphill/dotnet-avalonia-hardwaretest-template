@@ -78,7 +78,7 @@ internal static class Scenarios
             case "uncertain-open":
                 {
                     var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                    var factory = new Factory { OpenAction = async (_, stop) => { _ = entered.TrySetResult(); await Task.Delay(Timeout.InfiniteTimeSpan, stop); throw new InvalidOperationException("Unreachable"); } }; var controller = Controller(factory);
+                    var factory = new Factory { OpenAction = async (address, stop) => { _ = entered.TrySetResult(); await Task.Delay(Timeout.InfiniteTimeSpan, stop); throw new InvalidOperationException("Unreachable"); } }; var controller = Controller(factory);
                     using var stop = new CancellationTokenSource(); var opening = controller.OpenAsync(Address, stop.Token);
                     await entered.Task.WaitAsync(TimeSpan.FromSeconds(5)); stop.Cancel();
                     try { _ = await opening; throw new InvalidOperationException("Expected stopped open"); } catch (OperationCanceledException) { }
