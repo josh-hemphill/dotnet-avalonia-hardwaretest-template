@@ -46,8 +46,14 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
         // The approved output is self-contained after the intake source is gone.
         Directory.Delete(_archives, recursive: true);
         var home = Path.Combine(_output, "opentap");
-        Assert.True(AuthoringCli.Run(["--bootstrap", root, "--package-lock", lockPath, "--opentap-home", home], stdout, stderr) == 0, stderr.ToString());
+        Assert.True(AuthoringCli.Run(["--bootstrap", root, "--package-lock", lockPath, "--opentap-home", home + Path.DirectorySeparatorChar], stdout, stderr) == 0, stderr.ToString());
         Assert.Equal("payload", File.ReadAllText(Path.Combine(home, "Packages", "Support", "payload.txt")));
+
+        File.WriteAllText(lockPath, JsonSerializer.Serialize(pin with { Packages = [] }, StationDeploymentJson.Default.StationWorkspacePackageLock));
+        Assert.Equal(1, AuthoringCli.Run(["--bootstrap", root, "--package-lock", lockPath, "--opentap-home", home], stdout, stderr));
+        Assert.Contains("requires a new OpenTAP home", stderr.ToString());
+        Assert.Equal("payload", File.ReadAllText(Path.Combine(home, "Packages", "Support", "payload.txt")));
+        File.WriteAllText(lockPath, JsonSerializer.Serialize(pin, StationDeploymentJson.Default.StationWorkspacePackageLock));
 
         File.AppendAllText(Path.Combine(output, pin.Packages[0].Source), "tampered");
         var rejected = Path.Combine(_output, "rejected");

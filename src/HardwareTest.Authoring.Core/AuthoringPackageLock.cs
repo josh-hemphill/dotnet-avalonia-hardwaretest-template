@@ -63,7 +63,7 @@ internal static class AuthoringPackageLock
                 var relative = $"packages/{sha256}.TapPackage";
                 var path = Path.Combine(stage, relative);
                 File.Copy(dependency.Archive, path);
-                packages.Add(new(dependency.Name, dependency.Version.ToString(), relative, sha256));
+                packages.Add(new(dependency.Name, dependency.ArchiveVersion, relative, sha256));
                 archives.Add(path);
             }
 

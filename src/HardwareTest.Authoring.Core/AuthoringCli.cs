@@ -178,6 +178,7 @@ public static class AuthoringCli
                 HomeDirectory = homeDirectory,
                 Offline = offline || packageLock is not null,
                 LocalPackages = localPackages,
+                RequireFreshHome = packageLock is not null,
             });
             output.WriteLine(home.Root);
             return 0;

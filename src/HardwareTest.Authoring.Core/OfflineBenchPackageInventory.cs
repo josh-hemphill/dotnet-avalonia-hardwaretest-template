@@ -10,7 +10,10 @@ using OpenTap.Package;
 namespace HardwareTest.Authoring;
 
 internal sealed record OfflineBenchCandidate(string Name, SemanticVersion Version, string OS, string Architecture,
-    string Archive, string ArchiveSha256, string PayloadHash, int Priority, IReadOnlyList<OfflineBenchRequirement> Dependencies);
+    string Archive, string ArchiveSha256, string PayloadHash, int Priority, IReadOnlyList<OfflineBenchRequirement> Dependencies)
+{
+    internal string ArchiveVersion { get; init; } = string.Empty;
+}
 
 /// Captures package bytes without running installers or changing the selected OpenTAP home.
 internal sealed class OfflineBenchPackageInventory(string owned, OfflineBenchExportOptions options, CancellationToken token,
@@ -147,7 +150,8 @@ internal sealed class OfflineBenchPackageInventory(string owned, OfflineBenchExp
         }
         if (!Compatible(identity.OS, identity.Architecture)) return;
         Candidates.Add(new(identity.Name, identity.Version, identity.OS, identity.Architecture, snapshot, _inputs[snapshot].ToLowerInvariant(),
-            BenchProgramHandoff.Hash(Encoding.UTF8.GetBytes(fingerprint.ToString())), priority, Dependencies(xml)));
+            BenchProgramHandoff.Hash(Encoding.UTF8.GetBytes(fingerprint.ToString())), priority, Dependencies(xml))
+        { ArchiveVersion = xml.Attribute("Version")!.Value.Trim() });
     }
 
     internal void AddInstalledHome(string root)

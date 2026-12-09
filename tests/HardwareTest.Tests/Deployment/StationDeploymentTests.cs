@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
 using HardwareTest.Deployment;
@@ -22,6 +23,28 @@ public sealed class StationDeploymentTests
         Assert.Empty(recipe.Smoke!.Slots);
         Assert.Equal(90, recipe.Smoke.TimeoutSeconds);
         Assert.Equal(["status"], recipe.Smoke.Reports);
+    }
+
+    [Theory]
+    [InlineData("Other Device", "1.0.0")]
+    [InlineData("Device", "1.1.0")]
+    public async Task Workspace_lock_rejects_an_archive_with_a_valid_checksum_and_a_different_identity(string name, string version)
+    {
+        using var temp = new TempDataDirectory();
+        const string source = "device.TapPackage";
+        var archivePath = Path.Combine(temp.Path, source);
+        using (var archive = ZipFile.Open(archivePath, ZipArchiveMode.Create))
+        using (var metadata = new StreamWriter(archive.CreateEntry("package.xml").Open()))
+            metadata.Write("<Package Name=\"Device\" Version=\"1.0.0\" />");
+
+        var digest = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(archivePath)));
+        var pin = new StationWorkspacePackageLock(1, StationDeployment.CurrentRid, [new(name, version, source, digest)]);
+        var lockPath = Path.Combine(temp.Path, StationWorkspacePackages.LockFileName);
+        File.WriteAllText(lockPath, JsonSerializer.Serialize(pin, StationDeploymentJson.Default.StationWorkspacePackageLock));
+
+        var failure = await Assert.ThrowsAsync<InvalidDataException>(() => StationWorkspacePackages.StageLockedAsync(
+            lockPath, Path.Combine(temp.Path, "stage"), StationDeployment.CurrentRid));
+        Assert.Contains("identity differs from its pin", failure.Message);
     }
 
     [Fact]

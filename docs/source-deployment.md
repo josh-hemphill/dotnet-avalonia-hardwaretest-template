@@ -85,12 +85,12 @@ For disconnected builds or source-built plugins, omit `--package-repository` and
 
 Review `opentap-packages.lock.json` and keep it under version control with the station recipe. Retain the matching `packages/` directory in your approved artifact store or checkout so builds can use it offline. Paths inside the lock are relative to the lock file. To update versions, generate into a new directory and review the lock diff before switching the recipe to the replacement.
 
-To edit a package-backed workspace, use the same lock to prepare an Authoring home before opening it. Use a fresh home when changing locks. The CLI uses `.authoring/opentap` unless you supply `--opentap-home`.
+To edit a package-backed workspace, use the same lock to prepare an Authoring home before opening it. Each locked bootstrap requires a new home path so every dependency comes from the lock or the matching HardwareTest runtime. Open the workspace with the prepared home for subsequent editing. The CLI uses `.authoring/opentap` unless you supply `--opentap-home`.
 
 ```text
 HardwareTest.Authoring --bootstrap workspace --package-lock opentap/linux-x64/opentap-packages.lock.json
 ```
 
-Add the path to `workspacePackageLocks` in the station recipe. Both Authoring bootstrap and station assembly check the archive bytes against the lock and import them offline. [Station recipe](../src/HardwareTest.Deployment/README.md#approved-opentap-dependencies)
+Add the path to `workspacePackageLocks` in the station recipe. Both Authoring bootstrap and station assembly check each archive's name, version, and checksum against the lock and import the packages offline. [Station recipe](../src/HardwareTest.Deployment/README.md#approved-opentap-dependencies)
 
 Use `HardwareTest.Deploy artifact` with the generated payload to create a native install kit or a system image. Use a fresh output directory for each attempt. After a failure, the last completed stage remains available for diagnosis. Archive the station receipt and smoke evidence with your approved inputs for repeatable deployment. [Artifact adapters](../starters/test-set/README.md#package-delivery-artifacts)

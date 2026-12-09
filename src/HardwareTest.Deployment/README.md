@@ -36,7 +36,7 @@ Use `verify` to check the staged application and seed inventory, executable perm
 
 ### Approved OpenTAP dependencies
 
-Generate a lock with `HardwareTest.Authoring --lock-packages`, then add the path for each platform you build. Keep each lock beside its generated `packages/` directory. Deployment selects the lock for the build host's RID, verifies the archive checksums, and imports the packages into a fresh offline Authoring home. [Prepare an OpenTAP package lock](../../docs/source-deployment.md#prepare-an-opentap-package-lock)
+Generate a lock with `HardwareTest.Authoring --lock-packages`, then add the path for each platform you build. Keep each lock beside its generated `packages/` directory. Deployment selects the lock for the build host's RID, verifies the package names, versions, and archive checksums, and imports the packages into a fresh offline Authoring home. [Prepare an OpenTAP package lock](../../docs/source-deployment.md#prepare-an-opentap-package-lock)
 
 ```json
 "workspacePackageLocks": {
