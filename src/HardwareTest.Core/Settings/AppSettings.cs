@@ -83,6 +83,9 @@ public sealed class AppSettings
     /// When true, exporting or printing a certification PDF requires a badge attestation.
     /// Opening and previewing the unsigned report stay available so the operator can review first.
     public bool RequireAttestationBeforeExport { get; set; }
+    /// Station-managed PIV 9C certificate thumbprints allowed to certify report PDFs.
+    /// Keep this policy outside run directories; an empty list rejects embedded signatures.
+    public List<string> ApprovedReportSignerThumbprints { get; set; } = [];
     /// When true, a presence stamp is accepted only as a site-policy fallback if on-card signing cannot be used.
     public bool AllowPresenceInLieuOfSigning { get; set; } = true;
     /// When true, focusing an empty technician field starts waiting for a chip insert or tap.

@@ -421,6 +421,13 @@ public static class AppSettingsEnvironmentBinder
                 (s, v) => s.RequireAttestationBeforeExport = v,
                 env: ["HARDWARETEST_REQUIRE_ATTESTATION_BEFORE_EXPORT"],
                 cli: ["--require-attestation-before-export"]),
+            SettingBinding.StringList(
+                "ApprovedReportSignerThumbprints",
+                s => s.ApprovedReportSignerThumbprints ?? [],
+                (s, v) => s.ApprovedReportSignerThumbprints = v,
+                env: ["HARDWARETEST_APPROVED_REPORT_SIGNER_THUMBPRINTS"],
+                cli: ["--approved-report-signer-thumbprints"],
+                usePathSeparator: false),
             SettingBinding.Bool(
                 "AllowPresenceInLieuOfSigning",
                 s => s.AllowPresenceInLieuOfSigning,
@@ -649,20 +656,24 @@ public sealed class SettingBinding
         Func<AppSettings, List<string>> get,
         Action<AppSettings, List<string>> set,
         string[] env,
-        string[] cli)
-        => new(
+        string[] cli,
+        bool usePathSeparator = true)
+    {
+        var separator = usePathSeparator ? Path.PathSeparator : ';';
+        return new(
             key,
             env,
             cli,
-            s => string.Join(Path.PathSeparator.ToString(), get(s)),
+            s => string.Join(separator, get(s)),
             (s, raw) =>
             {
                 var parts = raw
-                    .Split([Path.PathSeparator, ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Split([separator, ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                     .ToList();
                 set(s, parts);
-                return (true, string.Join(Path.PathSeparator.ToString(), parts), null);
+                return (true, string.Join(separator, parts), null);
             });
+    }
 
     internal static object? ConvertValue(Type type, string raw)
     {

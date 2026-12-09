@@ -33,6 +33,39 @@ public sealed class ReportActionTests : IDisposable
         Assert.Empty(actions.Saves);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Report_action_stops_when_issued_revision_is_no_longer_approved(bool save)
+    {
+        var store = new FileRunStore(_root);
+        var run = await SeedAsync(store, "policy-changed");
+        var settings = new AppSettings { RequireAttestationBeforeExport = true };
+        var service = new ReportAttestationService(new MockOperatorCredentialBroker(canSign: true), store, settings);
+        var attestation = new NotifyingAttestation(service)
+        {
+            AfterSigning = () => settings.UseMockOperatorCredential = false,
+        };
+        var actions = new Actions(Path.Combine(_root, "copy.pdf"));
+        var vm = new ReportPreviewViewModel(store, new FakeReportService(), attestation: attestation,
+            printer: actions, desktop: actions, settings: settings)
+        {
+            UiScheduler = action => action(),
+            PreviewRenderer = _ => [],
+        };
+        await vm.LoadFromPathAsync(run.Reports[0].PdfPath);
+        if (save) await vm.SaveCopyCommand.ExecuteAsync();
+        else await vm.PrintCommand.ExecuteAsync();
+        await vm.SignAndContinueCommand.ExecuteAsync();
+
+        var persisted = (await store.LoadAsync(run.RunId))!;
+        var issued = Assert.Single(persisted.Reports, report => ReportArtifactRoles.IsIssued(report.Role));
+        Assert.Equal(issued.PdfPath, vm.PdfPath);
+        Assert.Contains("Verification failed", vm.Status, StringComparison.Ordinal);
+        Assert.Empty(actions.Prints);
+        Assert.Empty(actions.Saves);
+    }
+
     [Fact]
     public async Task Signed_save_resumes_the_returned_revision_when_another_issue_is_already_newer()
     {

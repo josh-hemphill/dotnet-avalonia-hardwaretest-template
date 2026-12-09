@@ -560,7 +560,11 @@ public sealed class ReportRevisionTests : IDisposable
         IOperatorCredentialBroker broker = pades ? physical : new MockOperatorCredentialBroker(canSign: false);
         var reports = new RecordingReportService();
         var service = new ReportAttestationService(broker, runs,
-            new AppSettings { AllowPresenceInLieuOfSigning = true }, reports: new Lazy<IReportService>(() => reports));
+            new AppSettings
+            {
+                AllowPresenceInLieuOfSigning = true,
+                ApprovedReportSignerThumbprints = pades ? [physical.Thumbprint] : [],
+            }, reports: new Lazy<IReportService>(() => reports));
         Assert.True((await service.AttestAsync(run, ReportKinds.Certification, pin: pades ? "123456" : null)).Succeeded);
         var issued = ReportRevisions.Latest(run, ReportKinds.Certification)!;
         Assert.Equal(pades, run.Attestations[0].EmbeddedInPdf);
@@ -697,6 +701,7 @@ public sealed class ReportRevisionTests : IDisposable
 file sealed class RevisionPdfBroker : IOperatorCredentialBroker, IEmbeddedPdfSigningBroker, IDisposable
 {
     private readonly SoftwareSigningCertificate _signer = SoftwareSigningCertificate.CreateRsa();
+    public string Thumbprint => _signer.Certificate.Thumbprint;
     private OperatorCredential Credential => new()
     {
         DisplayName = "Revision Signer",

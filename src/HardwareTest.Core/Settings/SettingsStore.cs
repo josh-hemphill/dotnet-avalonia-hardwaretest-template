@@ -299,6 +299,13 @@ public sealed class SettingsStore : ISettingsStore
                 continue;
             }
 
+            if (binding.Key == nameof(AppSettings.ApprovedReportSignerThumbprints))
+            {
+                to.ApprovedReportSignerThumbprints = CloneList(
+                    from.ApprovedReportSignerThumbprints ?? [], static thumbprint => thumbprint);
+                continue;
+            }
+
             // Re-apply formatted value through the binder for a consistent copy.
             _ = binding.TryApply(to, binding.Format(from), out _, out _);
         }
@@ -475,6 +482,8 @@ public sealed class SettingsStore : ISettingsStore
         target.PhysicalSigningBackend = source.PhysicalSigningBackend;
         target.RequireCredentialForOperator = source.RequireCredentialForOperator;
         target.RequireAttestationBeforeExport = source.RequireAttestationBeforeExport;
+        target.ApprovedReportSignerThumbprints = CloneList(
+            source.ApprovedReportSignerThumbprints ?? [], static value => value);
         target.AllowPresenceInLieuOfSigning = source.AllowPresenceInLieuOfSigning;
         target.ProbeBadgeWhenTechnicianFocused = source.ProbeBadgeWhenTechnicianFocused;
     }
