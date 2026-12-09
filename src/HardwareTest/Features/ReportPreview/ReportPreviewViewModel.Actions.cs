@@ -208,8 +208,19 @@ public partial class ReportPreviewViewModel
             var selection = await LoadFromPathCoreAsync(revision.PdfPath, pending.Version).ConfigureAwait(false);
             if (selection is null) return;
             effectVersion = selection.Version;
-            if (pending.Action != ActionKind.Sign)
-                await PerformActionAsync(pending.Action, revision.PdfPath, selection.Token).ConfigureAwait(false);
+            if (pending.Action == ActionKind.Sign) return;
+            var valid = await Task.Run(() => _attestation.HasValidAttestationForPdf(pending.Run, pending.Kind, revision.PdfPath),
+                selection.Token).ConfigureAwait(false);
+            if (!valid)
+            {
+                await RunOnUiAsync(() =>
+                {
+                    if (selection.Version == _selectionVersion && !selection.Token.IsCancellationRequested)
+                        Status = "Verification failed for this issued report. The requested action was cancelled.";
+                }).ConfigureAwait(false);
+                return;
+            }
+            await PerformActionAsync(pending.Action, revision.PdfPath, selection.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)

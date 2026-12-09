@@ -310,14 +310,17 @@ public sealed class ReportAttestationServiceTests
         Assert.Contains("certificateBase64", sidecar, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task Attest_rejects_physical_signer_missing_from_station_policy()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("invalid-thumbprint")]
+    public async Task Attest_rejects_physical_signer_without_valid_station_approval(string? entry)
     {
         using var temp = new TempDataDirectory();
         var store = new FileRunStore(temp.RunsDirectory);
         var run = await SeedCertificationRunAsync(store);
         using var broker = new SoftwarePdfBroker();
-        var service = new ReportAttestationService(broker, store, new AppSettings());
+        var settings = new AppSettings { ApprovedReportSignerThumbprints = entry is null ? [] : [entry] };
+        var service = new ReportAttestationService(broker, store, settings);
 
         var result = await service.AttestAsync(run, ReportKinds.Certification, pin: SoftwarePdfBroker.Pin);
 

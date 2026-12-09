@@ -299,6 +299,13 @@ public sealed class SettingsStore : ISettingsStore
                 continue;
             }
 
+            if (binding.Key == nameof(AppSettings.ApprovedReportSignerThumbprints))
+            {
+                to.ApprovedReportSignerThumbprints = CloneList(
+                    from.ApprovedReportSignerThumbprints ?? [], static thumbprint => thumbprint);
+                continue;
+            }
+
             // Re-apply formatted value through the binder for a consistent copy.
             _ = binding.TryApply(to, binding.Format(from), out _, out _);
         }

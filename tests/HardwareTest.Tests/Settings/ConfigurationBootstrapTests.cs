@@ -541,12 +541,33 @@ public sealed class ConfigurationBootstrapTests
     }
 
     [Fact]
-    public async Task Approved_report_signer_environment_policy_overrides_file_without_persisting()
+    public async Task Saving_settings_preserves_approved_report_signer_list_items()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new SettingsStore(temp.Path);
+        var formattedThumbprint = string.Join(':', Enumerable.Repeat("AB", 20));
+        var malformedEntry = $"{new string('C', 40)};{new string('D', 40)}";
+        store.AppSettings.ApprovedReportSignerThumbprints = [formattedThumbprint, malformedEntry];
+
+        await store.SaveAppSettingsAsync();
+
+        Assert.Equal([formattedThumbprint, malformedEntry], store.AppSettings.ApprovedReportSignerThumbprints);
+        var reloaded = new SettingsStore(temp.Path);
+        await reloaded.LoadAsync();
+        Assert.Equal([formattedThumbprint, malformedEntry], reloaded.AppSettings.ApprovedReportSignerThumbprints);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("DD:DD:DD:DD:DD:DD:DD:DD:DD:DD:DD:DD:DD:DD:DD:DD:DD:DD:DD:DD")]
+    [InlineData("")]
+    [InlineData("invalid-thumbprint")]
+    public async Task Approved_report_signer_overrides_preserve_thumbprint_format_without_persisting(string? commandLine)
     {
         using var temp = new TempDataDirectory();
         var store = new SettingsStore(temp.Path);
         var fileThumbprint = new string('A', 40);
-        var firstEnvironmentThumbprint = new string('B', 40);
+        var firstEnvironmentThumbprint = string.Join(':', Enumerable.Repeat("BB", 20));
         var secondEnvironmentThumbprint = new string('C', 40);
         store.AppSettings.ApprovedReportSignerThumbprints = [fileThumbprint];
         await store.SaveAppSettingsAsync();
@@ -556,12 +577,18 @@ public sealed class ConfigurationBootstrapTests
                 $"{firstEnvironmentThumbprint};{secondEnvironmentThumbprint}",
         };
 
+        var args = commandLine is null ? [] : new[] { "--approved-report-signer-thumbprints", commandLine };
         var result = await ConfigurationBootstrap.ResolveAsync(
-            ConfigurationArgs.Parse([]), env, defaultRoot: temp.Path);
+            ConfigurationArgs.Parse(args), env, defaultRoot: temp.Path);
 
-        Assert.Equal([firstEnvironmentThumbprint, secondEnvironmentThumbprint],
-            result.Store.AppSettings.ApprovedReportSignerThumbprints);
-        Assert.Equal(SettingSource.Environment, result.Store.Provenance.Single(
+        string[] expected = commandLine switch
+        {
+            null => [firstEnvironmentThumbprint, secondEnvironmentThumbprint],
+            "" => [],
+            _ => [commandLine],
+        };
+        Assert.Equal(expected, result.Store.AppSettings.ApprovedReportSignerThumbprints);
+        Assert.Equal(commandLine is null ? SettingSource.Environment : SettingSource.CommandLine, result.Store.Provenance.Single(
             row => row.Key == nameof(AppSettings.ApprovedReportSignerThumbprints)).Source);
         await result.Store.SaveAppSettingsAsync();
         var reloaded = new SettingsStore(temp.Path);
