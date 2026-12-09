@@ -3,8 +3,14 @@ using HardwareTest.Examples.AdvancedProcedure;
 using HardwareTest.OpenTap.Host;
 using OpenTap;
 
+#if !EXTERNAL_PRODUCT
 if (args is ["demo", "authoring" or "operator"])
     return ProcedureDemo.Launch(args[1]);
+
+const string demo = "demo <authoring|operator> | ";
+#else
+const string demo = "";
+#endif
 
 #if ADVANCED_FIXTURE
 if (args is ["generate", var programDirectory])
@@ -81,9 +87,9 @@ if (args is ["verify", var applicationDirectory, var dataDirectory])
     return 0;
 }
 
-const string fullCommands = " | generate <program-directory> | verify <app-directory> <data-directory>";
+const string fullCommands = "generate <program-directory> | verify <app-directory> <data-directory> | ";
 #else
 const string fullCommands = "";
 #endif
-Console.Error.WriteLine($"Usage: demo <authoring|operator>{fullCommands} | generate-product <program-directory> | inspect <TapPlan> | authoring-workspace <program-directory> <empty-workspace> | stage <program-directory> <app-directory> <data-directory> | simulate <app-directory> <data-directory> [response ...] | verify-product <station> <smoke-run-directory> [--edited] | prepare-point-failure <program-directory> <new-workspace> <authoring-home>");
+Console.Error.WriteLine($"Usage: {demo}{fullCommands}generate-product <program-directory> | inspect <TapPlan> | authoring-workspace <program-directory> <empty-workspace> | stage <program-directory> <app-directory> <data-directory> | simulate <app-directory> <data-directory> [response ...] | verify-product <station> <smoke-run-directory> [--edited] | prepare-point-failure <program-directory> <new-workspace> <authoring-home>");
 return 2;

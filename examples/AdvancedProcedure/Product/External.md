@@ -1,0 +1,35 @@
+# AdvancedProcedure test set
+
+This repository owns the Plugin, Runner and Program. Its `hardwaretest-source.json` pins a HardwareTest commit. Provision a local HardwareTest clone or checkout with that commit and its objects through your approved source intake process. Keep it anywhere on the build host. Run the build tool from a reviewed HardwareTest checkout. It exports committed source from the supplied repository into temporary storage. The supplied repository's working files and the relative location of the two repositories do not affect the build. The exported HardwareTest dependencies carry the pin's revision stamp. Product projects use the product repository's revision.
+
+Commit `Plugin/`, `Runner/`, `Program/`, the station recipe, lock files and generated build settings. Review the upstream pin, pinned SDK in `global.json`, and dependency lock changes together when updating. The product's MSBuild files import central settings from the temporary source export. The Runner builds the Plugin. The Runtime Worker and Operator come from the matching native kit. The Runner stays on the engineering host.
+
+## Build and seed
+
+Use the .NET SDK specified by this repo's `global.json`, Node.js 26, Git, and native `tar`. This example shows Linux x64. For a Windows build, run on Windows x64, use `win-x64` in the Runner paths and use the Windows executables from the kit.
+
+From the product repository, supply a reviewed NuGet configuration and the local instrument TAP archive with its approved version, SHA-256 digest and upstream identity:
+
+```text
+node <HardwareTest>/tools/ci/source-deployment.ts product . --hardwaretest-source <HardwareTest> --nuget-config <approved-config> --instrument-archive <archive> --instrument-version <version> --instrument-sha256 <sha256> --instrument-source <reviewed-cohort>
+dotnet Runner/bin/Release/net10.0/linux-x64/AdvancedProcedure.Runner.dll generate-product Program
+dotnet Runner/bin/Release/net10.0/linux-x64/AdvancedProcedure.Runner.dll inspect Program/advanced-procedure.TapPlan
+```
+
+Use a file-only NuGet configuration and your usual network controls for a disconnected build. The product build uses a fresh cache and locked restore. It requires the named Git object and supplied TAP bytes locally. Keep the approved feed available for each rebuild. The build receipt in `artifacts/` records the approved inputs and staged plugin file digests. Rebuild after changing the plugin or its deployment inventory. A rebuild invalidates the prior receipt before using its approved inputs.
+
+Seed the plan once. Authoring or the generator can own its structure. For moving an existing in-tree product, generate an external starter with the same product name, preserve the existing Program plan and assets, then reconcile your Plugin and Runner changes with the external project references, lock files and root build settings. Commit that result to the product repository.
+
+## Install and exercise the station
+
+Build a native source kit using the same pinned commit and approved instrument inputs. See the [HardwareTest source deployment guide](https://github.com/josh-hemphill/dotnet-avalonia-hardwaretest-template/blob/latest/docs/source-deployment.md). Use the matching host kit with this product's compiled recipe:
+
+```text
+node <HardwareTest>/tools/ci/source-deployment.ts station <kit> station-deployment.json <new-output> --product-build
+```
+
+The station command checks the build receipt, source pin, native RID and instrument TAP bytes carried in the kit before publishing the payload. It runs the baseline simulator and writes evidence to the output directory. A missing or mismatched input leaves that destination available for retry. Use the kit's deployment tool to launch the installed station.
+
+The Runner command `authoring-workspace Program <workspace>` makes a workspace with the same Plugin and relative assets. Use the installed Authoring executable to lock the local TAP archive, bootstrap its local home, open the workspace, and validate and pack it offline. To try a point failure, edit `diff-response/referenceDelta` to `[0, 0.003] V` in Authoring, review and apply the draft, save all, and promote the saved plan and declared assets into `Program/`. Assemble a fresh station for the variant. This simulation fails three point limits while its curve score passes. Use Operator's Waveforms comparison for the measured and golden traces, and the program's Ladder report for its vector plot, recorded bounds and run identity. The compiled recipe expects the baseline smoke to pass. The edited smoke saves its failed results and report for inspection.
+
+Keep the station recipe and Runner's workspace asset inventory in sync when adding product-relative assets. Commission any physical station with the approved instruments, calibration and site safety checks.

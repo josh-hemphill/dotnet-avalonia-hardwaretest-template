@@ -693,7 +693,7 @@ async function verifyExtracted(
         author,
         deploy,
         releaseLock: recipe.releaseLock,
-        buildProperties: instrumentProperties(selection),
+        instrument: selection,
     });
 }
 

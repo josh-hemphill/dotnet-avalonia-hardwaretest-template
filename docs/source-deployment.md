@@ -98,3 +98,16 @@ HardwareTest.Authoring --bootstrap workspace --package-lock opentap/linux-x64/op
 Add the path to `workspacePackageLocks` in the station recipe. Both Authoring bootstrap and station assembly check each archive's name, version, and checksum against the lock and import the packages offline. [Station recipe](../src/HardwareTest.Deployment/README.md#approved-opentap-dependencies)
 
 Use `HardwareTest.Deploy artifact` with the generated payload to create a native install kit or a system image. Use a fresh output directory for each attempt. After a failure, the last completed stage remains available for diagnosis. Archive the station receipt and smoke evidence with your approved inputs for repeatable deployment. [Artifact adapters](../starters/test-set/README.md#package-delivery-artifacts)
+
+## Separate advanced product repositories
+
+From a reviewed HardwareTest checkout, export a product starter to a new directory. Use the pinned Node runtime.
+
+```text
+node tools/ci/advanced-test-set.ts SignalBoard --out ../SignalBoard
+git -C ../SignalBoard init
+```
+
+The starter records the checkout's committed HardwareTest revision in `hardwaretest-source.json` and takes its template from that commit. Commit the generated projects, Program assets, build settings and lock files in the new product repository. Follow its README to build the Plugin and Runner with `source-deployment.ts product`, seed the plan, and prepare an Authoring workspace. This command exports the named local Git commit into temporary storage and uses fresh, locked restore against the supplied NuGet configuration. Use the file feed and local instrument archive described above for approved-source builds.
+
+Build the native kit from the same HardwareTest commit with the same instrument archive approval. Use `station --product-build` with the product recipe to verify the Plugin build receipt, kit commit and native RID. It also checks the actual instrument TAP bytes staged from the pinned kit before publishing the station payload. The kit and HardwareTest source checkout can live anywhere on the build host. The Plugin, Program and Runner remain editable in the product repository.
