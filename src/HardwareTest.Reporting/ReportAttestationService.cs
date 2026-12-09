@@ -144,9 +144,10 @@ public sealed class ReportAttestationService : IReportAttestationService
             if (!File.Exists(pdfPath) || !string.Equals(HashFile(pdfPath), stamp.PdfSha256, StringComparison.OrdinalIgnoreCase))
                 return false;
             if (!signed) return true;
+            // This helper checks package/history integrity; HasValidArtifact applies current authorization policy.
             return stamp.EmbeddedInPdf
                 ? EmbeddedSignatureMatches(stamp, pdfPath, stamp.PdfSha256)
-                : SignatureMatches(stamp, stamp.PdfSha256, sidecarPath);
+                : SignatureMatches(stamp, stamp.PdfSha256, sidecarPath, allowMockSignature: true);
         }
 
         if (string.IsNullOrWhiteSpace(artifact.RunSnapshotPath)) return false;
@@ -194,7 +195,7 @@ public sealed class ReportAttestationService : IReportAttestationService
 
         if (string.Equals(attestation.Kind, AttestationKind.Signed, StringComparison.OrdinalIgnoreCase))
         {
-            return SignatureMatches(attestation, pdfHash);
+            return SignatureMatches(attestation, pdfHash, attestation.SidecarPath, AllowsMockAttestation());
         }
 
         return string.Equals(attestation.Kind, AttestationKind.Presence, StringComparison.OrdinalIgnoreCase)
@@ -223,7 +224,7 @@ public sealed class ReportAttestationService : IReportAttestationService
         bool skipSigning, RunEvidenceSnapshot? baseline, CancellationToken cancellationToken)
     {
         ReportEvidenceWriteGuard.RequireReportWritable(run, _runStore.GetRunDirectory(run.RunId));
-        var broker = _broker is SettingsBackedCredentialBroker configured ? configured.Snapshot() : _broker;
+        var broker = SnapshotBroker();
         var allowPresence = _settings.AllowPresenceInLieuOfSigning;
         var targetKind = string.Equals(reportKind, PackageKind, StringComparison.OrdinalIgnoreCase)
             ? ReportKinds.Certification
@@ -608,9 +609,21 @@ public sealed class ReportAttestationService : IReportAttestationService
         }
     }
 
-    private static bool SignatureMatches(ReportAttestation attestation, string pdfHash, string? sidecarPath = null)
+    private IOperatorCredentialBroker SnapshotBroker()
+        => _broker is SettingsBackedCredentialBroker configured ? configured.Snapshot() : _broker;
+
+    private bool AllowsMockAttestation()
     {
-        sidecarPath ??= attestation.SidecarPath;
+        var broker = SnapshotBroker();
+        return _settings.UseMockOperatorCredential && broker.IsMock;
+    }
+
+    private static bool SignatureMatches(
+        ReportAttestation attestation,
+        string pdfHash,
+        string? sidecarPath,
+        bool allowMockSignature)
+    {
         if (string.IsNullOrWhiteSpace(sidecarPath) || !File.Exists(sidecarPath))
         {
             return false;
@@ -639,7 +652,8 @@ public sealed class ReportAttestationService : IReportAttestationService
         var algorithm = attestation.Algorithm;
         if (string.Equals(algorithm, AttestationAlgorithm.MockHmac, StringComparison.Ordinal))
         {
-            return MockOperatorCredentialBroker.VerifyMockSignature(payload, signature);
+            return allowMockSignature
+                && MockOperatorCredentialBroker.VerifyMockSignature(payload, signature);
         }
 
         return false;
