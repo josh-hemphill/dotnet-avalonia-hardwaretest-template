@@ -122,6 +122,18 @@ public sealed class SpectrumEnvelopeTests
         producer.DisplayRole = "scalar";
         producer.LoopRunId = Guid.NewGuid();
         Assert.Equal("Error", SpectrumEnvelopeEvaluator.Evaluate(relative, [producer, .. samples]).Verdict);
+        producer.IterationIndex = 1;
+        foreach (var sample in samples)
+        {
+            sample.LoopRunId = producer.LoopRunId;
+            sample.IterationIndex = 2;
+        }
+        Assert.Equal("Error", SpectrumEnvelopeEvaluator.Evaluate(relative, [producer, .. samples]).Verdict);
+        producer.IterationIndex = 2;
+        var inIteration = SpectrumEnvelopeEvaluator.Evaluate(relative, [producer, .. samples]);
+        Assert.Equal("Pass", inIteration.Verdict);
+        Assert.Equal(2, inIteration.ResolvedFrequency?.SourceIterationIndex);
+        producer.IterationIndex = null;
         producer.LoopRunId = null;
         producer.ResultSource = "cached";
         Assert.Equal("Error", SpectrumEnvelopeEvaluator.Evaluate(relative, [producer, .. samples]).Verdict);

@@ -37,4 +37,5 @@ public sealed record SpectrumFrequencyBinding(string Key, string Unit, double Mi
     double AnchorHz, double Scale = 1, Guid? ProducerStepId = null);
 
 public sealed record SpectrumResolvedFrequency(double InputValue, double ReferenceHz,
-    Guid? SourceStepRunId, Guid? SourceLoopRunId, DateTimeOffset? SourceTimestamp, SpectrumKnot[] Knots, SpectrumBand[] Bands);
+    Guid? SourceStepRunId, Guid? SourceLoopRunId, DateTimeOffset? SourceTimestamp, SpectrumKnot[] Knots, SpectrumBand[] Bands,
+    int? SourceIterationIndex = null);

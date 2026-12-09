@@ -4,7 +4,7 @@
 
 In Authoring, open the program's **Spectrum acceptance envelopes** editor. Define the capture metric and amplitude unit, then enter knots and scoring bands. Each envelope has its own ID and revision. Advance the revision when changing a definition already used at the station.
 
-To move the envelope, open **Frequency input** and enter a numeric program session field ID. To use a measurement, enter the scalar metric key and its producer step ID. Publish one qualifying scalar in the same execution attempt before the spectrum capture. If the producer repeats or publishes several values under the same metric, publish the chosen value once under a unique key. Supply matching units and a permitted input range.
+To move the envelope, open **Frequency input** and enter a numeric program session field ID. To use a measurement, enter the scalar metric key and its producer step ID. Publish one qualifying scalar in the same execution attempt before the spectrum capture. A producer inside a loop must publish in the same loop iteration as the capture. If the producer repeats or publishes several values under the same metric, publish the chosen value once under a unique key. Supply matching units and a permitted input range.
 
 The resolved frequency is the input converted to Hz plus `(authored frequency - anchor Hz) × scale`. The same transform applies to knots and band edges. Maximum sample gap stays in physical Hz. Use **Preview resolved bands** with a representative input before applying the revision. If the value controls the instrument sweep, the procedure must use it to configure acquisition before sending the instrument command. Envelope resolution applies to acceptance after capture.
 

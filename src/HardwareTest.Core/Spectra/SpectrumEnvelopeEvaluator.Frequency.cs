@@ -63,7 +63,7 @@ public static partial class SpectrumEnvelopeEvaluator
             {
                 if (row.IsCapture && row.CaptureId == captureId && row.StepRunId == captureExecution)
                 {
-                    if ((candidate.LoopRunId is not null && candidate.LoopRunId != row.LoopRunId)
+                    if (!SameLoopOccurrence(candidate, row)
                         || (row.Timestamp != default && candidate.Timestamp != default && candidate.Timestamp > row.Timestamp))
                     {
                         return Missing();
@@ -91,6 +91,11 @@ public static partial class SpectrumEnvelopeEvaluator
             => (null, $"Envelope '{envelope.Id}' requires one valid earlier '{binding.Key}' input in {binding.Unit} within its declared range.");
     }
 
+    private static bool SameLoopOccurrence(StoredSample source, StoredSample capture)
+        => source.LoopRunId is null ? source.IterationIndex is null
+            : source.LoopRunId == capture.LoopRunId && source.IterationIndex is > 0
+                && source.IterationIndex == capture.IterationIndex;
+
     private static bool TryGetSessionNumber(IReadOnlyDictionary<string, JsonElement> fields, string key, out double value)
     {
         var matches = fields.Where(field => string.Equals(field.Key, key, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
@@ -111,6 +116,6 @@ public static partial class SpectrumEnvelopeEvaluator
         if (!ValidKnots(knots) || !ValidBands(bands, knots))
             return (null, $"Envelope '{envelope.Id}' resolved to invalid or unordered frequencies.");
 
-        return (new(value, referenceHz, source?.StepRunId, source?.LoopRunId, source?.Timestamp, knots, bands), null);
+        return (new(value, referenceHz, source?.StepRunId, source?.LoopRunId, source?.Timestamp, knots, bands, source?.IterationIndex), null);
     }
 }
