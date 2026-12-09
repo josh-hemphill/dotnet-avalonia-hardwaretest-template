@@ -408,7 +408,7 @@ public sealed class ReportAttestationServiceTests
         Assert.False(service.HasValidAttestation(run, ReportKinds.Certification));
 
         settings.UseMockOperatorCredential = true;
-        Assert.True(service.HasValidAttestation(run, ReportKinds.Certification));
+        Assert.False(service.HasValidAttestation(run, ReportKinds.Certification));
     }
 
     [Fact]
