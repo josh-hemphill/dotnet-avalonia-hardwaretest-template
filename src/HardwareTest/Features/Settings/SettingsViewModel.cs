@@ -69,6 +69,7 @@ public partial class SettingsViewModel : ReactiveObject
         PlotRefreshHz = s.PlotRefreshHz;
         ThemePreference = string.IsNullOrWhiteSpace(s.ThemePreference) ? "System" : s.ThemePreference;
         EmbedPlotsInReport = s.EmbedPlotsInReport;
+        LoadReportPlotSettings(s);
         ExportOpenTapResults = s.ExportOpenTapResults;
         ShowDutHistoryOnRun = s.ShowDutHistoryOnRun;
         IsEngineerDebugMode = s.IsEngineerDebugMode;
@@ -140,6 +141,8 @@ public partial class SettingsViewModel : ReactiveObject
 
         foreach (var endpoint in s.NativeGpibEndpoints)
             AddNativeGpibDraft(endpoint ?? new(string.Empty));
+        foreach (var endpoint in s.SerialEndpoints ?? [])
+            if (endpoint is not null) AddSerialDraft(endpoint);
         SaveCommand = ReactiveCommand.CreateFromTask(() => SaveAsync(saveNativeGpibEndpoints: true));
         RefreshPackagesCommand = ReactiveCommand.Create(RefreshPackages);
         CopyPathCommand = ReactiveCommand.CreateFromTask(CopySelectedPathAsync);
@@ -167,8 +170,12 @@ public partial class SettingsViewModel : ReactiveObject
 
         PropertyChanged += (_, args) =>
         {
-            if (IsOfflineBundleProperty(args.PropertyName) || args.PropertyName == nameof(CanEditNativeGpibEndpoints)) return;
-            if (args.PropertyName == nameof(IsBusy)) this.RaisePropertyChanged(nameof(CanEditNativeGpibEndpoints));
+            if (IsOfflineBundleProperty(args.PropertyName) || args.PropertyName is nameof(CanEditNativeGpibEndpoints) or nameof(CanEditSerialEndpoints)) return;
+            if (args.PropertyName == nameof(IsBusy))
+            {
+                this.RaisePropertyChanged(nameof(CanEditNativeGpibEndpoints));
+                this.RaisePropertyChanged(nameof(CanEditSerialEndpoints));
+            }
             if (args.PropertyName == nameof(SelectedPackage) && SelectedPackage is not null)
             {
                 SelectedPluginDirectory = null;

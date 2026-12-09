@@ -66,6 +66,19 @@ internal static class DeploymentSmokeCommand
             ExportOpenTapResults = true,
             CrashEnabled = false
         };
+        var installedData = Path.GetDirectoryName(installedPlugins)!;
+        var installedSettings = Path.Combine(installedData, "settings.json");
+        var reportSettings = File.Exists(installedSettings)
+            ? JsonSerializer.Deserialize(File.ReadAllText(installedSettings), AppJsonContext.Default.AppSettings)
+                ?? throw new InvalidDataException("The installed settings document is empty.")
+            : new AppSettings();
+        reportSettings.DataDirectory = installedData;
+        if (request.Smoke.UseApprovedNativeGpibSimulation)
+        {
+            settings.NativeGpibSimulation = reportSettings.NativeGpibSimulation
+                ?? throw new InvalidDataException("The station has no approved native GPIB simulation profile.");
+            settings.NativeGpibEndpoints = [.. reportSettings.NativeGpibEndpoints];
+        }
         using var logging = LoggingBootstrap.Initialize(settings, Path.Combine(evidence, "logs"));
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(request.Smoke.TimeoutSeconds));
         var workerPath = Path.Combine(app, OperatingSystem.IsWindows() ? "HardwareTest.OpenTap.Worker.exe" : "HardwareTest.OpenTap.Worker");
@@ -81,13 +94,6 @@ internal static class DeploymentSmokeCommand
         }
 
         var dut = session.ToDutIdentity();
-        var installedData = Path.GetDirectoryName(installedPlugins)!;
-        var installedSettings = Path.Combine(installedData, "settings.json");
-        var reportSettings = File.Exists(installedSettings)
-            ? JsonSerializer.Deserialize(File.ReadAllText(installedSettings), AppJsonContext.Default.AppSettings)
-                ?? throw new InvalidDataException("The installed settings document is empty.")
-            : new AppSettings();
-        reportSettings.DataDirectory = installedData;
         await worker.LoadPlanAsync(plan, token).ConfigureAwait(false);
         await worker.ApplyStationAndDutAsync(new StationProfile(request.Smoke.Slots), dut, token).ConfigureAwait(false);
         var run = await RespondAsync(worker, request.Smoke, token).ConfigureAwait(false);
@@ -174,6 +180,7 @@ internal static class DeploymentSmokeCommand
         AppSettings settings, AppSettings reportSettings, StationSmoke smoke, CancellationToken token)
     {
         var store = new FileRunStore(Path.Combine(settings.DataDirectory, "runs"));
+        var kinds = run.Simulation is not null && smoke.Reports.Length > 0 ? [ReportKinds.Status] : smoke.Reports;
         var record = new TestRunRecord
         {
             RunId = run.RunId,
@@ -181,9 +188,10 @@ internal static class DeploymentSmokeCommand
             PlanName = run.PlanName,
             DutSerial = run.DutSerial,
             SessionFields = new(dut.SessionFields, StringComparer.OrdinalIgnoreCase),
-            RequestedReportKinds = [.. smoke.Reports],
-            DefaultReportKind = program.DefaultReportKind,
-            ReportTemplates = ReportTemplateSnapshot.Capture(store.GetRunDirectory(run.RunId), smoke.Reports,
+            RequestedReportKinds = [.. kinds],
+            DefaultReportKind = run.Simulation is null ? program.DefaultReportKind : ReportKinds.Status,
+            Simulation = run.Simulation,
+            ReportTemplates = ReportTemplateSnapshot.Capture(store.GetRunDirectory(run.RunId), kinds,
                 program.ReportTemplates, program.Path, reportSettings, token),
             OperatorName = "Deployment smoke test",
             StartedAt = run.StartedAt,
@@ -209,7 +217,7 @@ internal static class DeploymentSmokeCommand
             }
         }
         using var reports = new TypstReportService(store, settings);
-        var artifacts = smoke.Reports.Length == 0 ? [] : await reports.GenerateReportsAsync(record, smoke.Reports, cancellationToken: token).ConfigureAwait(false);
+        var artifacts = kinds.Length == 0 ? [] : await reports.GenerateReportsAsync(record, kinds, cancellationToken: token).ConfigureAwait(false);
         var receipt = new StationSmokeReceipt(record.RunId, record.Result.ToString(), record.Samples.Count,
             record.Samples.Count(sample => sample.RowVerdict is not null), [.. artifacts.Select(artifact => Path.GetRelativePath(settings.DataDirectory, artifact.PdfPath))]);
         using var output = File.Open(Path.Combine(settings.DataDirectory, "smoke-receipt.json"), FileMode.CreateNew, FileAccess.Write);

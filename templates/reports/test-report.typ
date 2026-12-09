@@ -1,5 +1,5 @@
-#import "lib/sample-chart.typ": plotted-series, line-chart, evaluated-results, instrument-results
-#import "lib/plot/stored-capture.typ": stored-plot
+#import "lib/sample-chart.typ": evaluated-results, instrument-results
+#import "lib/plot/report-plots.typ": report-plots
 #import "lib/spectrum-acceptance.typ": spectrum-acceptance
 
 = Test Report
@@ -7,6 +7,12 @@
 #text(size: 14pt)[#sys.inputs.title]
 
 #line(length: 100%)
+
+#if sys.inputs.at("simulation", default: "") != "" [
+  *SIMULATION — diagnostic evidence*
+  #linebreak()
+  #sys.inputs.simulation
+]
 
 == Summary
 - *Run ID:* #sys.inputs.runId
@@ -65,22 +71,7 @@
 #instrument-results(json("run.json"))
 #spectrum-acceptance(json("run.json"))
 
-#if sys.inputs.includePlots == "true" [
-  #let run = json("run.json")
-  #let series = plotted-series(run, typed-cap: 4)
-  #if series.len() > 0 [
-    == Plots
-    #for plot in series [
-      #let label = if plot.unit == none or plot.unit == "" { plot.metric } else { plot.metric + " (" + plot.unit + ")" }
-      #let caption = if plot.step == none or plot.step == "" { label } else { label + " · " + plot.step }
-      #figure(
-        if "points" in plot { stored-plot(run, plot) } else { line-chart(plot.values.enumerate(), title: label) },
-        caption: caption,
-      )
-      #v(0.5em)
-    ]
-  ]
-]
+#report-plots(json("run.json"))
 
 #if sys.inputs.attemptSummary != "" [
   == Step attempts

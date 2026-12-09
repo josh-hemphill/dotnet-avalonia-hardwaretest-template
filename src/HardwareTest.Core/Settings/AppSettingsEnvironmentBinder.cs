@@ -363,6 +363,24 @@ public static class AppSettingsEnvironmentBinder
                 (s, v) => s.EmbedPlotsInReport = v,
                 env: ["HARDWARETEST_EMBED_PLOTS_IN_REPORT"],
                 cli: ["--embed-plots"]),
+            SettingBinding.Int(
+                nameof(AppSettings.ReportTypedPlotCap),
+                s => s.ReportTypedPlotCap,
+                (s, value) => s.ReportTypedPlotCap = ReportPlotPolicy.ClampTypedCap(value),
+                env: ["HARDWARETEST_REPORT_TYPED_PLOT_CAP"],
+                cli: ["--report-typed-plot-cap"]),
+            SettingBinding.Bool(
+                nameof(AppSettings.ReportLogFrequency),
+                s => s.ReportLogFrequency,
+                (s, value) => s.ReportLogFrequency = value,
+                env: ["HARDWARETEST_REPORT_LOG_FREQUENCY"],
+                cli: ["--report-log-frequency"]),
+            SettingBinding.Bool(
+                nameof(AppSettings.PrioritizeAcceptanceReportPlots),
+                s => s.PrioritizeAcceptanceReportPlots,
+                (s, value) => s.PrioritizeAcceptanceReportPlots = value,
+                env: ["HARDWARETEST_PRIORITIZE_ACCEPTANCE_REPORT_PLOTS"],
+                cli: ["--prioritize-acceptance-report-plots"]),
             SettingBinding.Bool(
                 "ExportOpenTapResults",
                 s => s.ExportOpenTapResults,

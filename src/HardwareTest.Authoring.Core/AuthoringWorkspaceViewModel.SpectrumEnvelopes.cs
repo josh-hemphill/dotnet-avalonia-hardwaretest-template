@@ -1,4 +1,5 @@
 using HardwareTest.Core.Spectra;
+using HardwareTest.OpenTap.Host;
 
 namespace HardwareTest.Authoring;
 
@@ -47,6 +48,20 @@ public sealed partial class AuthoringWorkspaceViewModel
         SpectrumEnvelopeFeedback = string.Empty;
     }
 
+    public void PreviewSpectrumFrequency()
+    {
+        if (SpectrumDraft is not { IsReadOnly: false } draft) return;
+
+        try
+        {
+            SpectrumEnvelopeFeedback = draft.PreviewFrequency(DateTimeOffset.UtcNow);
+        }
+        catch (Exception error) when (error is AuthoringWorkspaceException or InvalidDataException or FormatException or OverflowException)
+        {
+            SpectrumEnvelopeFeedback = error.Message;
+        }
+    }
+
     public void ApplySpectrumEnvelope()
     {
         if (!CanEditProgramSettings || SpectrumDraft is not { } draft) return;
@@ -56,7 +71,7 @@ public sealed partial class AuthoringWorkspaceViewModel
             SpectrumEnvelope[] entries = draft.IsIdReadOnly
                 ? [.. _spectrumEnvelopes.Select(entry => entry.Id == envelope.Id ? envelope : entry)]
                 : [.. _spectrumEnvelopes, envelope];
-            if (SpectrumEnvelopeEvaluator.DeclarationError(entries) is { } error)
+            if (ProgramSidecar.SpectrumDeclarationError(entries, SelectedProgram?.Sidecar.SessionFields) is { } error)
             {
                 SpectrumEnvelopeFeedback = error;
                 return;

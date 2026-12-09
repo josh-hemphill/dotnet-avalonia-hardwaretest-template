@@ -2,7 +2,6 @@ using System.Text.Json;
 using HardwareTest.Core.BenchReferences;
 using HardwareTest.Core.Reporting;
 using HardwareTest.Core.Runs;
-using HardwareTest.Core.Spectra;
 using HardwareTest.Core.StationHealth;
 
 namespace HardwareTest.OpenTap.Host;
@@ -41,6 +40,7 @@ internal static class PlanContractSidecar
         "stationHealthProfileId",
         "referenceRules",
         "spectrumEnvelopes",
+        "nativeGpibSimulationScenario",
     };
 
     public static ProgramSidecar? Analyze(
@@ -129,7 +129,7 @@ internal static class PlanContractSidecar
         AnalyzeRequiredFields(parsed, planId, findings);
         if (ProgramSessionField.DeclarationError(parsed.SessionFields) is { } sessionError)
             findings.Add(Error(PlanContractValidator.Codes.SidecarRequiredFields, $"Sidecar {planId}.program.json: {sessionError}"));
-        if (SpectrumEnvelopeEvaluator.DeclarationError(parsed.SpectrumEnvelopes) is { } spectrumError)
+        if (ProgramSidecar.SpectrumDeclarationError(parsed.SpectrumEnvelopes, parsed.SessionFields) is { } spectrumError)
         {
             findings.Add(Error(PlanContractValidator.Codes.SidecarInvalid, $"Sidecar {planId}.program.json: {spectrumError}"));
         }

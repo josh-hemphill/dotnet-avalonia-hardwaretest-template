@@ -191,6 +191,59 @@ public sealed class TypstReportLibraryTests
     }
 
     [Fact]
+    public async Task Built_in_plot_policy_prioritizes_exact_acceptance_and_reports_omissions()
+    {
+        using var temp = new TempDataDirectory();
+        var run = Run();
+        var execution = Guid.NewGuid();
+        var profile = new HardwareTest.Core.Spectra.SpectrumEnvelope("profile", 1, "test-4", "dBV", "author",
+            DateTimeOffset.UnixEpoch, "Initial", [new(10, -10, -11, -9), new(1000, -5, -6, -4)],
+            [new("band", 10, 1000, 1, 1000)]);
+        run.SpectrumEnvelopes = [new("plan", profile, "digest", DateTimeOffset.UnixEpoch)];
+        run.SpectrumEnvelopeResults = [new(profile.Id, 1, profile.MetricKey, profile.Unit, "capture-4", execution, [], "Pass", "Qualified capture")];
+        var executions = Enumerable.Range(0, 4).Select(_ => Guid.NewGuid()).Append(execution).ToArray();
+        run.Samples = [.. Enumerable.Range(0, 5).SelectMany(index => new[]
+        {
+            Sample(index, index == 0 ? 0 : 10), Sample(index, 1000),
+        })];
+        var settings = new AppSettings { EmbedPlotsInReport = true, ReportTypedPlotCap = 2,
+            ReportLogFrequency = true, PrioritizeAcceptanceReportPlots = true };
+        var store = new FileRunStore(temp.RunsDirectory);
+        using var reports = new TypstReportService(store, settings);
+        var artifacts = await reports.GenerateReportsAsync(run, [ReportKinds.Status, ReportKinds.Certification]);
+        Assert.All(artifacts, artifact => Assert.Equal(new ReportPlotPolicy(true, 2, true, true), artifact.PlotPolicy));
+        settings.ReportTypedPlotCap = 0;
+        var reopened = (await store.LoadAsync(run.RunId))!;
+        foreach (var kind in new[] { ReportKinds.Status, ReportKinds.Certification })
+        {
+            var text = ReadText(await reports.CompileReportAsync(reopened, kind));
+            Assert.Contains("Rendered 2 of 5 eligible plots.", text, StringComparison.Ordinal);
+            Assert.Contains("capture-3", text, StringComparison.Ordinal);
+            Assert.Contains("Golden nominal", text, StringComparison.Ordinal);
+            Assert.Contains("Linear Hz used", text, StringComparison.Ordinal);
+        }
+
+        StoredSample Sample(int index, double hz) => new()
+        {
+            CaptureId = $"capture-{index}", StepRunId = executions[index],
+            Channel = $"test-{index}", Unit = "dBV", CaptureCoordinateUnit = "Hz", IsCapture = true,
+            CaptureCoordinate = hz, CaptureCoordinateBasis = "InstrumentComponents PointSamples", Value = -7
+        };
+    }
+
+    [Fact]
+    public async Task Simulated_evidence_renders_a_diagnostic_report_and_blocks_certification()
+    {
+        using var temp = new TempDataDirectory();
+        var run = Run();
+        run.Simulation = new("native-gpib", "digest", "test scenario");
+        using var reports = new TypstReportService(new FileRunStore(temp.RunsDirectory), new AppSettings());
+        var text = ReadText(await reports.CompileTemplateAsync(run));
+        Assert.Contains("SIMULATION", text, StringComparison.Ordinal);
+        await Assert.ThrowsAsync<InvalidDataException>(() => reports.CompileReportAsync(run, ReportKinds.Certification));
+    }
+
+    [Fact]
     public async Task Built_in_report_preserves_capture_attempts_and_original_axes()
     {
         using var temp = new TempDataDirectory();

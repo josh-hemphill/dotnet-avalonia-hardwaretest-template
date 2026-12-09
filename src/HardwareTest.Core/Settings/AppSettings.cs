@@ -8,6 +8,8 @@ public sealed class AppSettings
     public string DataDirectory { get; set; } = string.Empty;
     public bool UseMockVisa { get; set; } = true;
     public List<NativeGpibEndpoint> NativeGpibEndpoints { get; set; } = [];
+    public NativeGpibSimulationProfile? NativeGpibSimulation { get; set; }
+    public List<StationSerialEndpoint> SerialEndpoints { get; set; } = [];
     public string LogMinimumLevel { get; set; } = "Information";
     public bool EnableOsEventSink { get; set; } = false;
     public bool EnableSyslogOnUnix { get; set; } = false;
@@ -17,6 +19,9 @@ public sealed class AppSettings
     /// System, Light, or Dark.
     public string ThemePreference { get; set; } = "System";
     public bool EmbedPlotsInReport { get; set; } = true;
+    public int ReportTypedPlotCap { get; set; } = ReportPlotPolicy.DefaultTypedCap;
+    public bool ReportLogFrequency { get; set; }
+    public bool PrioritizeAcceptanceReportPlots { get; set; }
     /// When true, attach a ResultListener that writes OpenTAP tables as CSV under runs/{runId}/opentap-results/.
     public bool ExportOpenTapResults { get; set; }
     /// When true, show DUT history summary on the Run board after Pass/Fail (default off; use Results).

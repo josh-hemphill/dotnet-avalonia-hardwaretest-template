@@ -26,11 +26,36 @@ public sealed class NativeGpibEndpointDraft(NativeGpibEndpoint endpoint, Action<
         Commissioning?.Trim() ?? string.Empty,
         string.IsNullOrWhiteSpace(SweepTimeoutMilliseconds) ? null
             : int.TryParse(SweepTimeoutMilliseconds, NumberStyles.None, CultureInfo.InvariantCulture, out var sweep) ? sweep : 0,
-        UngatedZeroSpanNormalModeConfirmed);
+        UngatedZeroSpanNormalModeConfirmed, endpoint.Preset);
 }
 
 public partial class SettingsViewModel
 {
+    public string NativeGpibPresetAddress { get; set; } = string.Empty;
+
+    public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> StageHp3585PresetCommand
+        => field ??= ReactiveCommand.Create(StageHp3585Preset);
+
+    private void StageHp3585Preset()
+    {
+        if (!CanEditNativeGpibEndpoints) return;
+        var preset = new NativeGpibEndpoint(NativeGpibPresetAddress?.Trim() ?? string.Empty,
+            MaxMessageBytes: 65_536, DriverId: "keysight.hp3585b", Preset: "hp3585b-v1");
+        try
+        {
+            OpenTap.Host.OpenTapHostCatalog.ValidateNativeGpibEndpoints(
+                NativeGpibEndpoints.Select(row => row.ToEndpoint()).Append(preset));
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidDataException)
+        {
+            Status = error.Message;
+            return;
+        }
+
+        AddNativeGpibDraft(preset);
+        Status = $"Staged HP 3585B at {preset.Address}. Review the new row, then save and restart to apply. Commissioning is required before use.";
+    }
+
     public ObservableCollection<NativeGpibEndpointDraft> NativeGpibEndpoints { get; } = [];
 
     public bool CanEditNativeGpibEndpoints => _settingsStore.SettingsSchemaWarning is null

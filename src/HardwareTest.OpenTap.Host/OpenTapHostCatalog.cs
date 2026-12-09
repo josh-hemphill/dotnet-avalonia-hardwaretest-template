@@ -16,6 +16,7 @@ public sealed class OpenTapHostCatalog : IOpenTapHostCatalog
     private readonly bool _enablePhysicalExecution;
     private bool _pluginSearchDone;
     internal NativeGpibTransport? NativeGpib { get; }
+    internal NativeGpibSimulation? Simulation { get; }
     public OpenTapHostCatalog(AppSettings settings, ILogger logger, IVisaBroker? visaBroker = null,
         bool trustConfiguredPluginDirectories = false, bool enablePhysicalExecution = false)
         : this(settings, logger, visaBroker, trustConfiguredPluginDirectories, enablePhysicalExecution, null) { }
@@ -32,9 +33,24 @@ public sealed class OpenTapHostCatalog : IOpenTapHostCatalog
                 throw new InvalidOperationException("A mutable VISA controller must support stable mode before commissioning native routes.");
             stable.FreezeMode(settings.UseMockVisa);
         }
-        NativeGpib = enablePhysicalExecution && visaBroker is not null && !settings.UseMockVisa
-            && routes.Length > 0 ? new NativeGpibTransport(routes, nativeOpen) : null;
+        if (!enablePhysicalExecution || visaBroker is null || routes.Length == 0) return;
+
+        if (!settings.UseMockVisa)
+        {
+            if (settings.NativeGpibSimulation is not null)
+                throw new InvalidDataException("Disable the native GPIB simulation profile before enabling physical VISA.");
+            NativeGpib = new NativeGpibTransport(routes, nativeOpen);
+        }
+        else if (settings.NativeGpibSimulation is { } profile)
+        {
+            if (nativeOpen is not null) throw new InvalidDataException("A scripted native profile cannot override a transport fixture.");
+            Simulation = new NativeGpibSimulation(profile, routes);
+            NativeGpib = new NativeGpibTransport(routes, simulation: Simulation);
+        }
     }
+
+    public static void ValidateNativeGpibEndpoints(IEnumerable<NativeGpibEndpoint> endpoints)
+        => _ = Worker.WorkerStartupConfiguration.CanonicalRoutes(endpoints);
 
     public void EnsurePlugins()
     {

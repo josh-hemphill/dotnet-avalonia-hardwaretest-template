@@ -403,8 +403,12 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
         var runDirectory = _runStore.GetRunDirectory(runId);
         using var activeAttempt = RunAttemptOwnership.TryAcquire(runDirectory)
             ?? throw new IOException("Could not reserve this run's evidence directory.");
-        var reportKinds = program.ReportKinds.ToList();
-        var reportTemplates = ReportTemplateSnapshot.Capture(runDirectory, reportKinds,
+        var scripted = (_visaModeController?.EffectiveUseMockVisa ?? _settings.UseMockVisa)
+            && _settings.NativeGpibSimulation is { };
+        var simulation = scripted ? new RunSimulationEvidence("native-gpib", _settings.NativeGpibSimulation!.Sha256) : null;
+        var reportKinds = scripted ? new List<string> { ReportKinds.Status } : program.ReportKinds.ToList();
+        var defaultReportKind = scripted ? ReportKinds.Status : program.DefaultReportKind;
+        var reportTemplates = scripted ? [] : ReportTemplateSnapshot.Capture(runDirectory, reportKinds,
             program.ReportTemplates, program.Path, _settings, cancellationToken);
         _host.LastRunId = runId;
         var startedAt = _clock.UtcNow;
@@ -425,7 +429,8 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
             SessionId = sessionId,
             SessionFields = new(dut.SessionFields, StringComparer.OrdinalIgnoreCase),
             RequestedReportKinds = reportKinds,
-            DefaultReportKind = program.DefaultReportKind,
+            DefaultReportKind = defaultReportKind,
+            Simulation = simulation,
             ReportTemplates = reportTemplates,
             OperatorName = operatorName,
             StartedAt = startedAt,
@@ -546,7 +551,8 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
             SessionId = sessionId,
             SessionFields = new(dut.SessionFields, StringComparer.OrdinalIgnoreCase),
             RequestedReportKinds = reportKinds,
-            DefaultReportKind = program.DefaultReportKind,
+            DefaultReportKind = defaultReportKind,
+            Simulation = summary.Simulation ?? simulation,
             ReportTemplates = reportTemplates,
             OperatorName = operatorName,
             StartedAt = summary.StartedAt,

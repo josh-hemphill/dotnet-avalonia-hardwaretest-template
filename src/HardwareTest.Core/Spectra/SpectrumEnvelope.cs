@@ -2,19 +2,39 @@ namespace HardwareTest.Core.Spectra;
 
 /// One authored, revisioned spectrum acceptance profile in the capture's published units.
 public sealed record SpectrumEnvelope(string Id, int Revision, string MetricKey, string Unit,
-    string EditedBy, DateTimeOffset EditedAt, string ChangeReason, SpectrumKnot[] Knots, SpectrumBand[] Bands);
+    string EditedBy, DateTimeOffset EditedAt, string ChangeReason, SpectrumKnot[] Knots, SpectrumBand[] Bands)
+{
+    public SpectrumFrequencyBinding? FrequencyBinding { get; init; }
+}
 
 public sealed record SpectrumKnot(double Hz, double Golden, double Lower, double Upper);
 
 public sealed record SpectrumBand(string Name, double StartHz, double EndHz, double MaximumDeviationDb,
-    double MaximumGapHz, int MinimumPoints = 2);
+    double MaximumGapHz, int MinimumPoints = 2)
+{
+    public double? MaximumMeanExcursionDb { get; init; }
+    public double? MaximumPeakExcursionDb { get; init; }
+}
 
 /// The run owns the exact revision that set its limits.
 public sealed record SpectrumEnvelopeUse(string PlanId, SpectrumEnvelope Envelope, string ContentSha256,
     DateTimeOffset FirstAcceptedAt);
 
 public sealed record SpectrumBandScore(string Name, int Points, double? WorstDeviationDb,
-    double? WorstLimitExcursionDb, double? WorstDeviationHz, string Verdict, string Detail);
+    double? WorstLimitExcursionDb, double? WorstDeviationHz, string Verdict, string Detail)
+{
+    public double? MeanLimitExcursionDb { get; init; }
+}
 
 public sealed record SpectrumEnvelopeResult(string EnvelopeId, int Revision, string MetricKey, string Unit,
-    string? CaptureId, Guid? StepRunId, IReadOnlyList<SpectrumBandScore> Bands, string Verdict, string Detail);
+    string? CaptureId, Guid? StepRunId, IReadOnlyList<SpectrumBandScore> Bands, string Verdict, string Detail)
+{
+    public SpectrumResolvedFrequency? ResolvedFrequency { get; init; }
+}
+
+/// A null producer binds a confirmed program session field. Otherwise the key names that step's scalar metric.
+public sealed record SpectrumFrequencyBinding(string Key, string Unit, double Minimum, double Maximum,
+    double AnchorHz, double Scale = 1, Guid? ProducerStepId = null);
+
+public sealed record SpectrumResolvedFrequency(double InputValue, double ReferenceHz,
+    Guid? SourceStepRunId, Guid? SourceLoopRunId, DateTimeOffset? SourceTimestamp, SpectrumKnot[] Knots, SpectrumBand[] Bands);

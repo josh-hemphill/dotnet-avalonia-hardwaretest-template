@@ -15,20 +15,52 @@ public partial class SettingsViewModel
     {
         var started = false;
         List<NativeGpibEndpoint>? nativeEndpoints = null;
+        ReportPlotPolicy? plotPolicy = null;
+        List<StationSerialEndpoint>? serial = null;
         await UiDispatch.RunAsync(() =>
         {
             if (IsBusy) return;
             if (saveNativeGpibEndpoints && CanEditNativeGpibEndpoints)
             {
                 var endpoints = NativeGpibEndpoints.Select(endpoint => endpoint.ToEndpoint()).ToList();
-                if (NativeGpibEndpoint.ValidationError(endpoints) is { } error)
+                try
                 {
-                    Status = error;
+                    OpenTap.Host.OpenTapHostCatalog.ValidateNativeGpibEndpoints(endpoints);
+                }
+                catch (Exception error) when (error is ArgumentException or InvalidDataException)
+                {
+                    Status = error.Message;
                     return;
                 }
 
                 if (!_settingsStore.AppSettings.NativeGpibEndpoints.SequenceEqual(endpoints))
                     nativeEndpoints = endpoints;
+            }
+            if (saveNativeGpibEndpoints && CanEditSerialEndpoints)
+            {
+                try
+                {
+                    var endpoints = StationSerialEndpoint.Canonicalize(SerialEndpoints.Select(row => row.ToEndpoint()));
+                    if (!(_settingsStore.AppSettings.SerialEndpoints ?? []).SequenceEqual(endpoints)) serial = [.. endpoints];
+                }
+                catch (Exception error) when (error is ArgumentException or InvalidDataException)
+                {
+                    Status = error.Message;
+                    return;
+                }
+            }
+            if (saveNativeGpibEndpoints && _settingsStore.SettingsSchemaWarning is null)
+            {
+                var settings = _settingsStore.AppSettings;
+                var plotCap = settings.ReportTypedPlotCap;
+                if (CanEditReportTypedPlotCap && !TryReadTypedPlotCap(out plotCap))
+                {
+                    Status = $"Enter a typed plot limit between 0 and {ReportPlotPolicy.MaximumTypedCap}.";
+                    return;
+                }
+                plotPolicy = new(settings.EmbedPlotsInReport, plotCap,
+                    CanEditReportLogFrequency ? ReportLogFrequency : settings.ReportLogFrequency,
+                    CanEditAcceptancePlotPriority ? PrioritizeAcceptanceReportPlots : settings.PrioritizeAcceptanceReportPlots);
             }
             IsBusy = true;
             started = true;
@@ -36,7 +68,7 @@ public partial class SettingsViewModel
         if (!started) return;
         try
         {
-            await SaveCoreAsync(nativeEndpoints);
+            await SaveCoreAsync(nativeEndpoints, plotPolicy, serial);
         }
         finally
         {
@@ -44,7 +76,7 @@ public partial class SettingsViewModel
         }
     }
 
-    private async Task SaveCoreAsync(List<NativeGpibEndpoint>? nativeEndpoints)
+    private async Task SaveCoreAsync(List<NativeGpibEndpoint>? nativeEndpoints, ReportPlotPolicy? plotPolicy, List<StationSerialEndpoint>? serial)
     {
         var s = _settingsStore.AppSettings;
         string? visaApplyStatus = null;
@@ -197,6 +229,10 @@ public partial class SettingsViewModel
         }, UiScheduler).ConfigureAwait(false);
 
         var previousEndpoints = s.NativeGpibEndpoints;
+        var previousSerial = s.SerialEndpoints;
+        if (serial is not null) s.SerialEndpoints = serial;
+        var previousPlotPolicy = ReportPlotPolicy.FromSettings(s);
+        if (plotPolicy is not null) ApplyReportPlotPolicy(s, plotPolicy);
         if (nativeEndpoints is not null) s.NativeGpibEndpoints = nativeEndpoints;
         var persisted = false;
         try
@@ -207,6 +243,8 @@ public partial class SettingsViewModel
         finally
         {
             if (nativeEndpoints is not null && !persisted) s.NativeGpibEndpoints = previousEndpoints;
+            if (serial is not null && !persisted) s.SerialEndpoints = previousSerial;
+            if (plotPolicy is not null && !persisted) ApplyReportPlotPolicy(s, previousPlotPolicy);
         }
         await UiDispatch.RunAsync(() =>
         {
@@ -224,8 +262,15 @@ public partial class SettingsViewModel
                 : visaApplyStatus is not null
                     ? $"Saved at {FormatSavedAt()}. {visaApplyStatus}"
                     : $"Saved at {FormatSavedAt()}. Restart may be required for logging sink changes.";
-            if (nativeEndpoints is not null) Status += " Restart Operator to apply native GPIB endpoint changes.";
+            if (nativeEndpoints is not null || serial is not null) Status += " Restart Operator to apply station endpoint changes.";
         }, UiScheduler).ConfigureAwait(false);
+    }
+
+    private static void ApplyReportPlotPolicy(AppSettings settings, ReportPlotPolicy policy)
+    {
+        settings.ReportTypedPlotCap = policy.TypedCap;
+        settings.ReportLogFrequency = policy.LogFrequency;
+        settings.PrioritizeAcceptanceReportPlots = policy.PrioritizeAcceptance;
     }
 
     /// Whole seconds only — culture `T` can include fractional seconds and reflow the sticky Save row.

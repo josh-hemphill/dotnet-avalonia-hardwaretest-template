@@ -3,7 +3,7 @@ using HardwareTest.Core.Runs;
 
 namespace HardwareTest.Core.Spectra;
 
-public static class SpectrumEnvelopeEvaluator
+public static partial class SpectrumEnvelopeEvaluator
 {
     public static string? DeclarationError(IReadOnlyList<SpectrumEnvelope>? envelopes)
     {
@@ -20,13 +20,17 @@ public static class SpectrumEnvelopeEvaluator
             {
                 return "Spectrum envelopes need unique IDs and metric/unit pairs, dBm or dBV, a positive revision, and editor, timestamp and reason.";
             }
+            if (envelope.FrequencyBinding is { } binding && !ValidFrequencyBinding(binding))
+            {
+                return $"Spectrum envelope '{envelope.Id}' needs a named frequency input, Hz/kHz/MHz/GHz units, finite ordered bounds, a nonnegative anchor and positive scale.";
+            }
             if (envelope.Knots is not { Length: >= 2 and <= 4096 } knots || !ValidKnots(knots))
             {
                 return $"Spectrum envelope '{envelope.Id}' needs strictly increasing nonnegative frequencies and finite lower ≤ golden ≤ upper values.";
             }
             if (envelope.Bands is not { Length: >= 1 and <= 64 } bands || !ValidBands(bands, knots))
             {
-                return $"Spectrum envelope '{envelope.Id}' needs ordered, nonoverlapping bands within its knots, finite deviation and gap bounds, and at least two points per band.";
+                return $"Spectrum envelope '{envelope.Id}' needs ordered, nonoverlapping bands within its knots, finite deviation and gap bounds, and at least two points per band. A peak excursion cap requires a mean excursion policy.";
             }
         }
         return null;
@@ -62,6 +66,8 @@ public static class SpectrumEnvelopeEvaluator
                 || !double.IsFinite(band.StartHz) || !double.IsFinite(band.EndHz)
                 || band.StartHz < previous || band.EndHz <= band.StartHz || band.EndHz > knots[^1].Hz
                 || !double.IsFinite(band.MaximumDeviationDb) || band.MaximumDeviationDb < 0
+                || !ValidExcursion(band.MaximumMeanExcursionDb) || !ValidExcursion(band.MaximumPeakExcursionDb)
+                || (band.MaximumPeakExcursionDb is not null && band.MaximumMeanExcursionDb is null)
                 || !double.IsFinite(band.MaximumGapHz) || band.MaximumGapHz <= 0 || band.MinimumPoints < 2)
             {
                 return false;
@@ -71,11 +77,18 @@ public static class SpectrumEnvelopeEvaluator
         return true;
     }
 
+    private static bool ValidExcursion(double? value) => value is null || (double.IsFinite(value.Value) && value >= 0);
+
     private static bool ValidAmplitude(double value) => double.IsFinite(value) && Math.Abs(value) <= 10_000;
 
     public static SpectrumEnvelopeResult Evaluate(SpectrumEnvelope envelope, IReadOnlyList<StoredSample> samples)
+        => Evaluate(envelope, samples, null);
+
+    public static SpectrumEnvelopeResult Evaluate(SpectrumEnvelope envelope, IReadOnlyList<StoredSample> samples,
+        IReadOnlyDictionary<string, System.Text.Json.JsonElement>? sessionFields)
     {
         if (DeclarationError([envelope]) is { } error) throw new InvalidDataException(error);
+        (SpectrumResolvedFrequency? Resolved, string? Error) resolution = default;
         var publications = samples.Where(row => row.IsCapture && row.CaptureCoordinateUnit == "Hz"
                 && row.EffectiveMetricKey == envelope.MetricKey && row.Unit == envelope.Unit
                 && row.CaptureId is not null && row.StepRunId is not null)
@@ -86,6 +99,12 @@ public static class SpectrumEnvelopeEvaluator
             return Result(null, null, [], "Error", $"'{envelope.MetricKey}' matched multiple {envelope.Unit} spectra. Give the acceptance capture a unique channel key.");
         var capture = publications[0];
         var points = capture.OrderBy(row => row.CaptureCoordinate).ToArray();
+        resolution = ResolveFrequency(envelope, sessionFields, samples, capture.Key.CaptureId, capture.Key.StepRunId);
+        if (resolution.Error is { } resolutionError)
+            return Result(capture.Key.CaptureId, capture.Key.StepRunId, [], "Error", resolutionError);
+        if (resolution.Resolved is { } geometry)
+            envelope = envelope with { Knots = geometry.Knots, Bands = geometry.Bands };
+
         var previous = -1.0;
         foreach (var point in points)
         {
@@ -104,24 +123,17 @@ public static class SpectrumEnvelopeEvaluator
             var hz = point.CaptureCoordinate!.Value;
             if (hz < envelope.Knots[0].Hz || hz > envelope.Knots[^1].Hz) continue;
             while (knot + 1 < envelope.Knots.Length - 1 && hz > envelope.Knots[knot + 1].Hz) knot++;
-            var lower = envelope.Knots[knot];
-            var upper = envelope.Knots[knot + 1];
-            var fraction = (hz - lower.Hz) / (upper.Hz - lower.Hz);
-            double Interpolate(double left, double right)
-            {
-                if (hz == lower.Hz) return left;
-                if (hz == upper.Hz) return right;
-                return left + (fraction * (right - left));
-            }
-
-            point.LimitLow = Interpolate(lower.Lower, upper.Lower);
-            point.LimitHigh = Interpolate(lower.Upper, upper.Upper);
-            var golden = Interpolate(lower.Golden, upper.Golden);
+            var (lower, golden, upper) = InterpolateEnvelope(envelope.Knots, knot, hz);
+            point.LimitLow = lower;
+            point.LimitHigh = upper;
             var excursion = Math.Max(0, Math.Max(point.LimitLow.Value - point.Value, point.Value - point.LimitHigh.Value));
             evaluated.Add((hz, Math.Abs(point.Value - golden), excursion));
         }
 
-        var bands = envelope.Bands.Select(band => Score(band, evaluated, points[0].CaptureCoordinate!.Value, previous)).ToArray();
+        var bands = envelope.Bands.Select(band =>
+            band.MaximumMeanExcursionDb is not null
+                ? ScoreInterpolated(band, envelope.Knots, points)
+                : Score(band, evaluated, points[0].CaptureCoordinate!.Value, previous)).ToArray();
         var verdict = bands.Any(band => band.Verdict == "Error") ? "Error" : bands.Any(band => band.Verdict == "Fail") ? "Fail" : "Pass";
         return Result(capture.Key.CaptureId, capture.Key.StepRunId, bands, verdict,
             string.Join(" ", bands.Select(band => band.Detail)));
@@ -130,7 +142,7 @@ public static class SpectrumEnvelopeEvaluator
             string verdict, string detail)
         {
             return new(envelope.Id, envelope.Revision, envelope.MetricKey, envelope.Unit,
-            captureId, execution, scores, verdict, detail);
+            captureId, execution, scores, verdict, detail) { ResolvedFrequency = resolution.Resolved };
         }
     }
 

@@ -86,7 +86,7 @@ public sealed class ConfigurationArgs
 
     private static bool LooksBoolBinding(SettingBinding binding)
         => binding.Key is "UseMockVisa" or "EnableOsEventSink" or "EnableSyslogOnUnix"
-            or "EmbedPlotsInReport" or "ExportOpenTapResults" or "ShowDutHistoryOnRun"
+            or nameof(AppSettings.ReportLogFrequency) or nameof(AppSettings.PrioritizeAcceptanceReportPlots) or "EmbedPlotsInReport" or "ExportOpenTapResults" or "ShowDutHistoryOnRun"
             or "IsEngineerDebugMode" or "CrashEnabled" or "RedactIdentifiersInDiagnostics"
             or "RequireDutConfirmEveryRun" or "PreferRemovableExport" or "AllowOsFolderBrowse"
             or "UseMockOperatorCredential" or "RequireCredentialForOperator"

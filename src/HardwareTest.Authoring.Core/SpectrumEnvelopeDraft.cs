@@ -15,7 +15,17 @@ public sealed class SpectrumEnvelopeDraft(SpectrumEnvelope? source, bool writabl
     public string Knots { get; set; } = string.Join(Environment.NewLine,
         (source?.Knots ?? []).Where(row => row is not null).Select(row => FormattableString.Invariant($"{row.Hz:R}\t{row.Golden:R}\t{row.Lower:R}\t{row.Upper:R}")));
     public string Bands { get; set; } = string.Join(Environment.NewLine,
-        (source?.Bands ?? []).Where(row => row is not null).Select(row => FormattableString.Invariant($"{row.Name}\t{row.StartHz:R}\t{row.EndHz:R}\t{row.MaximumDeviationDb:R}\t{row.MaximumGapHz:R}\t{row.MinimumPoints}")));
+        (source?.Bands ?? []).Where(row => row is not null).Select(FormatBand));
+
+    public string FrequencyPreviewValue { get; set; } = string.Empty;
+    public string FrequencyKey { get; set; } = source?.FrequencyBinding?.Key ?? string.Empty;
+    public IReadOnlyList<string> FrequencyUnits { get; } = ["Hz", "kHz", "MHz", "GHz"];
+    public string FrequencyUnit { get; set; } = source?.FrequencyBinding?.Unit ?? "Hz";
+    public string FrequencyProducer { get; set; } = source?.FrequencyBinding?.ProducerStepId?.ToString() ?? string.Empty;
+    public string FrequencyMinimum { get; set; } = FormatNumber(source?.FrequencyBinding?.Minimum ?? 0);
+    public string FrequencyMaximum { get; set; } = FormatNumber(source?.FrequencyBinding?.Maximum);
+    public string FrequencyAnchor { get; set; } = FormatNumber(source?.FrequencyBinding?.AnchorHz ?? 0);
+    public string FrequencyScale { get; set; } = FormatNumber(source?.FrequencyBinding?.Scale ?? 1);
 
     public bool IsReadOnly => !writable;
     public bool IsIdReadOnly => !writable || source is not null;
@@ -36,14 +46,59 @@ public sealed class SpectrumEnvelopeDraft(SpectrumEnvelope? source, bool writabl
         return new(Clean(Id), revision, Clean(MetricKey), Unit, Clean(EditedBy), editedAt, Clean(ChangeReason),
             ParseRows(Knots, "Knot", 4, 4096, row => new SpectrumKnot(Number(row[0]), Number(row[1]), Number(row[2]), Number(row[3]))),
             ParseRows(Bands, "Band", 6, 64, row => new SpectrumBand(row[0], Number(row[1]), Number(row[2]),
-                Number(row[3]), Number(row[4]), int.Parse(row[5], NumberStyles.None, CultureInfo.InvariantCulture))));
+                Number(row[3]), Number(row[4]), int.Parse(row[5], NumberStyles.None, CultureInfo.InvariantCulture))
+            {
+                MaximumMeanExcursionDb = OptionalNumber(row.ElementAtOrDefault(6)),
+                MaximumPeakExcursionDb = OptionalNumber(row.ElementAtOrDefault(7)),
+            }, optionalColumns: 2))
+        {
+            FrequencyBinding = ParseFrequencyBinding(),
+        };
     }
+
+    internal string PreviewFrequency(DateTimeOffset editedAt)
+    {
+        var resolved = SpectrumEnvelopeEvaluator.PreviewFrequency(ToEnvelope(editedAt), Number(FrequencyPreviewValue));
+        return string.Join(Environment.NewLine, resolved.Bands.Select(band =>
+            FormattableString.Invariant($"{band.Name}: {band.StartHz:G9}–{band.EndHz:G9} Hz")));
+    }
+
+    private SpectrumFrequencyBinding? ParseFrequencyBinding()
+    {
+        var key = Clean(FrequencyKey);
+        var producer = Clean(FrequencyProducer);
+        if (key.Length == 0 && producer.Length == 0) return null;
+
+        if (producer.Length != 0 && !Guid.TryParse(producer, out _))
+            throw new AuthoringWorkspaceException("Enter a valid producer step ID or leave it blank for a session field.");
+
+        try
+        {
+            return new(key, FrequencyUnit, Number(FrequencyMinimum), Number(FrequencyMaximum),
+                Number(FrequencyAnchor), Number(FrequencyScale), producer.Length == 0 ? null : Guid.Parse(producer));
+        }
+        catch (FormatException)
+        {
+            throw new AuthoringWorkspaceException("Enter valid frequency bounds, anchor and scale. Use a decimal point for fractional values.");
+        }
+    }
+
+    private static string FormatBand(SpectrumBand band)
+    {
+        var row = FormattableString.Invariant($"{band.Name}\t{band.StartHz:R}\t{band.EndHz:R}\t{band.MaximumDeviationDb:R}\t{band.MaximumGapHz:R}\t{band.MinimumPoints}");
+        if (band.MaximumMeanExcursionDb is null && band.MaximumPeakExcursionDb is null) return row;
+        return row + "\t" + FormatNumber(band.MaximumMeanExcursionDb) + "\t" + FormatNumber(band.MaximumPeakExcursionDb);
+    }
+
+    private static string FormatNumber(double? value) => value?.ToString("R", CultureInfo.InvariantCulture) ?? string.Empty;
+
+    private static double? OptionalNumber(string? value) => string.IsNullOrWhiteSpace(value) ? null : Number(value);
 
     private static string Clean(string? value) => value?.Trim() ?? string.Empty;
 
     private static double Number(string value) => double.Parse(value, NumberStyles.Float, CultureInfo.InvariantCulture);
 
-    private static T[] ParseRows<T>(string? text, string name, int columns, int maximum, Func<string[], T> parse)
+    private static T[] ParseRows<T>(string? text, string name, int columns, int maximum, Func<string[], T> parse, int optionalColumns = 0)
     {
         var result = new List<T>();
         using var reader = new StringReader(text ?? string.Empty);
@@ -53,7 +108,7 @@ public sealed class SpectrumEnvelopeDraft(SpectrumEnvelope? source, bool writabl
             if (result.Count == maximum) throw new AuthoringWorkspaceException($"Use at most {maximum} {name.ToLowerInvariant()} rows.");
             var cells = value.Contains('\t') ? value.Split('\t', StringSplitOptions.TrimEntries)
                 : value.Split(',', StringSplitOptions.TrimEntries);
-            if (cells.Length != columns)
+            if (cells.Length < columns || cells.Length > columns + optionalColumns)
                 throw new AuthoringWorkspaceException($"{name} row {line} needs {columns} tab- or comma-separated columns.");
             try
             {

@@ -81,7 +81,24 @@ public sealed class ProgramSidecar
     public string? StationHealthProfileId { get; set; }
     /// Additional operator acceptance criteria evaluated against explicitly selected bench references.
     public List<BenchReferenceRule>? ReferenceRules { get; set; }
+    public string? NativeGpibSimulationScenario { get; set; }
     public SpectrumEnvelope[]? SpectrumEnvelopes { get; set; }
+
+    public static string? SpectrumDeclarationError(IReadOnlyList<SpectrumEnvelope>? envelopes, IReadOnlyList<ProgramSessionField>? fields)
+    {
+        if (SpectrumEnvelopeEvaluator.DeclarationError(envelopes) is { } geometryError) return geometryError;
+
+        foreach (var envelope in envelopes ?? [])
+        {
+            if (envelope.FrequencyBinding is { ProducerStepId: null } input
+                && !(fields ?? []).Any(field => field is { Kind: ProgramSessionField.Number }
+                    && string.Equals(field.Id, input.Key, StringComparison.OrdinalIgnoreCase)))
+            {
+                return $"Envelope '{envelope.Id}' needs a numeric session field named '{input.Key}'.";
+            }
+        }
+        return null;
+    }
 }
 
 [JsonSourceGenerationOptions(

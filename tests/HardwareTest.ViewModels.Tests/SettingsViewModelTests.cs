@@ -54,6 +54,45 @@ public sealed class SettingsViewModelTests
     }
 
     [Fact]
+    public async Task Hp_preset_and_serial_mappings_are_staged_then_persisted_without_authorizing_hardware()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var store = new SettingsStore(root.FullName);
+            await store.LoadAsync();
+            var vm = new SettingsViewModel(store, new FakeOpenTapSession()) { NativeGpibPresetAddress = "GPIB0::18::INSTR" };
+            await vm.StageHp3585PresetCommand.ExecuteAsync();
+            await vm.StageHp3585PresetCommand.ExecuteAsync();
+            Assert.Single(vm.NativeGpibEndpoints);
+            Assert.Empty(store.AppSettings.NativeGpibEndpoints);
+
+            await vm.AddSerialEndpointCommand.ExecuteAsync();
+            var serial = Assert.Single(vm.SerialEndpoints);
+            serial.Slot = "Fixture serial";
+            serial.Address = "com3";
+            vm.ReportTypedPlotCap = "12";
+            vm.ReportLogFrequency = true;
+            await vm.SaveCommand.ExecuteAsync();
+
+            var reopened = new SettingsStore(root.FullName);
+            await reopened.LoadAsync();
+            var preset = Assert.Single(reopened.AppSettings.NativeGpibEndpoints);
+            Assert.Equal("hp3585b-v1", preset.Preset);
+            Assert.Equal("keysight.hp3585b", preset.DriverId);
+            Assert.Empty(preset.Commissioning);
+            Assert.Null(preset.UngatedZeroSpanNormalModeConfirmed);
+            Assert.Equal(new StationSerialEndpoint("Fixture serial", "COM3"), Assert.Single(reopened.AppSettings.SerialEndpoints));
+            Assert.Equal(12, reopened.AppSettings.ReportTypedPlotCap);
+            Assert.True(reopened.AppSettings.ReportLogFrequency);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task Signing_settings_are_saved_and_respect_override_locks()
     {
         var store = new FakeSettingsStore();

@@ -661,7 +661,10 @@ public static class OpenTapWorkerServer
                             }
                             else if (envelope.Method == WorkerProtocol.Abort)
                             {
-                                controlTarget!.Cancellation.Cancel();
+                                var request = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerAbortRequest);
+                                var cooperativeStop = controlTarget!.Cancellation.CancelAsync();
+                                if (request?.SafetyStop == true) RequireSession().RequestNativeGpibSafetyStop();
+                                cooperativeStop.GetAwaiter().GetResult();
                             }
                             else if (envelope.Method == WorkerProtocol.Pause)
                             {

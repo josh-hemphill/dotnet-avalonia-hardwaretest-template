@@ -5,12 +5,12 @@ namespace HardwareTest.OpenTap.Host;
 
 public sealed partial class OpenTapRunContext
 {
-    private static OpenTapRunSummary ApplySpectrum(OpenTapRunSummary summary, IReadOnlyList<SpectrumEnvelopeUse> uses)
+    private OpenTapRunSummary ApplySpectrum(OpenTapRunSummary summary, IReadOnlyList<SpectrumEnvelopeUse> uses)
     {
         if (uses.Count == 0) return summary;
         if (summary.Result is not (RunResult.Passed or RunResult.Failed))
             return summary with { SpectrumEnvelopes = uses };
-        var outcomes = uses.Select(use => SpectrumEnvelopeEvaluator.Evaluate(use.Envelope, summary.Samples)).ToArray();
+        var outcomes = uses.Select(use => SpectrumEnvelopeEvaluator.Evaluate(use.Envelope, summary.Samples, SessionFields)).ToArray();
         var result = outcomes.Any(outcome => outcome.Verdict == "Error") ? RunResult.Error
             : outcomes.Any(outcome => outcome.Verdict == "Fail") ? RunResult.Failed : summary.Result;
         var findings = outcomes.Where(outcome => outcome.Verdict != "Pass").Select(outcome => outcome.Detail).ToArray();
