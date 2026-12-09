@@ -65,6 +65,10 @@ node tools/ci/source-deployment.ts station ../hardwaretest-kit ../my-test-set/st
 
 The output contains `payload/`, the installed `station/`, and `evidence/` if the recipe has a mock scenario. The command performs strict workspace validation and packing offline, verifies the installed files and runs the matching Worker. Open the workspace in the built Authoring application under `station/app/authoring/`. Use the kit's `deploy/HardwareTest.Deploy launch ../station-output/station` command to open Operator (`HardwareTest.Deploy.exe` on Windows).
 
+### Start an advanced product test set
+
+From an approved HardwareTest checkout, run `node tools/ci/advanced-test-set.ts SignalBoard` to create `examples/SignalBoard`. The generated guide walks through the Plugin, Runner and Program builds, signed-limit editing in Authoring, the measured/golden comparison and the nested Typst report. Use the same checkout-relative layout for locked builds and pass the generated Plugin project to `station --build-project`. Keep the full Advanced Procedure as the scale reference. [Advanced Procedure](../examples/AdvancedProcedure/README.md#start-a-product-test-set)
+
 ### Add source projects and approved packages
 
 - For a DUT plugin with a committed NuGet lock, add `--nuget-config /approved/NuGet.Config --build-project path/to/Device.csproj` to the `station` command. Repeat `--build-project` for additional build roots. List the built DLLs and required platform runtime files under `pluginFiles` in the recipe when running a compiled program. The Advanced Procedure is a runnable example. [Advanced Procedure](../examples/AdvancedProcedure/README.md)

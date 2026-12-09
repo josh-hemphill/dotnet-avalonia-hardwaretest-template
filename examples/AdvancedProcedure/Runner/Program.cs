@@ -6,10 +6,34 @@ using OpenTap;
 if (args is ["demo", "authoring" or "operator"])
     return ProcedureDemo.Launch(args[1]);
 
+#if ADVANCED_FIXTURE
 if (args is ["generate", var programDirectory])
 {
     _ = Directory.CreateDirectory(programDirectory);
     ProcedurePlan.Create().Save(Path.Combine(programDirectory, ProcedurePlan.PlanName));
+    return 0;
+}
+#endif
+
+if (args is ["generate-product", var productProgram])
+{
+    var path = Path.Combine(productProgram, ProcedurePlan.PlanName);
+    // A saved/edited plan is authoritative. Seed the exercise only once.
+    var pending = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+    try
+    {
+        ProcedurePlan.Create(product: true).Save(pending);
+        File.Move(pending, path);
+    }
+    catch (IOException error)
+    {
+        Console.Error.WriteLine($"Could not seed a new product plan at '{path}'. {error.Message}");
+        return 1;
+    }
+    finally
+    {
+        File.Delete(pending);
+    }
     return 0;
 }
 
@@ -36,11 +60,29 @@ if (args is ["stage", var source, var app, var data])
 if (args is ["simulate", var simulationApp, var simulationData, .. var responses])
     return await ProcedureVerification.SimulateAsync(simulationApp, simulationData, responses);
 
+if (args is ["verify-product", var installedStation, var smokeRun, .. var options]
+    && (options is [] or ["--edited"]))
+{
+    await ProcedureVerification.VerifyProductAsync(installedStation, smokeRun, edited: options.Length != 0);
+    return 0;
+}
+
+if (args is ["verify-authoring-edit", var editedWorkspace, var authoringHome])
+{
+    ProcedureVerification.VerifyAuthoringEdit(editedWorkspace, authoringHome);
+    return 0;
+}
+
 if (args is ["verify", var applicationDirectory, var dataDirectory])
 {
     await ProcedureVerification.RunAsync(applicationDirectory, dataDirectory);
     return 0;
 }
 
-Console.Error.WriteLine("Usage: demo <authoring|operator> | generate <program-directory> | inspect <TapPlan> | authoring-workspace <program-directory> <empty-workspace> | stage <program-directory> <app-directory> <data-directory> | simulate <app-directory> <data-directory> [response ...] | verify <app-directory> <data-directory>");
+#if ADVANCED_FIXTURE
+const string fullGenerator = " | generate <program-directory>";
+#else
+const string fullGenerator = "";
+#endif
+Console.Error.WriteLine($"Usage: demo <authoring|operator>{fullGenerator} | generate-product <program-directory> | inspect <TapPlan> | authoring-workspace <program-directory> <empty-workspace> | stage <program-directory> <app-directory> <data-directory> | simulate <app-directory> <data-directory> [response ...] | verify <app-directory> <data-directory> | verify-product <station> <smoke-run-directory> [--edited] | verify-authoring-edit <workspace> <authoring-home>");
 return 2;

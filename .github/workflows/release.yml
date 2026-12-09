@@ -10,7 +10,8 @@ on:
       - 'tools/ci/fixtures/pdf-consumer/**'
       - 'templates/reports/**'
       - 'src/HardwareTest/App/DeploymentSmokeCommand.cs'
-      - 'examples/AdvancedProcedure/station-deployment.json'
+      - 'examples/AdvancedProcedure/**'
+      - 'tools/ci/advanced-test-set.ts'
       - 'starters/test-set/**'
       - 'licenses/**'
   workflow_dispatch:
