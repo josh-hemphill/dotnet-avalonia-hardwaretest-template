@@ -44,7 +44,12 @@ public sealed class WindowsSigningTests
         run.Reports = [new() { Kind = ReportKinds.Certification, PdfPath = working }];
         await store.SaveAsync(run);
         var service = new ReportAttestationService(fixture.Broker, store,
-            new AppSettings { RequireAttestationBeforeExport = true, AllowPresenceInLieuOfSigning = true });
+            new AppSettings
+            {
+                RequireAttestationBeforeExport = true,
+                AllowPresenceInLieuOfSigning = true,
+                ApprovedReportSignerThumbprints = [fixture.Credential.Thumbprint!],
+            });
         var result = await service.AttestAsync(run, ReportKinds.Certification, fixture.Credential);
         Assert.True(result.Succeeded, result.Message);
         Assert.Equal(1, fixture.Native.SignCount);

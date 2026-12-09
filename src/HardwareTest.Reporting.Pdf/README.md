@@ -22,6 +22,6 @@ File.WriteAllBytes("report.pdf", pdf);
 
 `TypstReportAssets.Load` resolves a built-in template and its bundled `lib/` tree. Pass the station data directory to apply its `reports/` overrides. A caller can also provide its own source and virtual files. `WaveformFigure` renders an inspection figure from traces, axes, and bounds.
 
-`PadesSignature.TryVerify` validates the complete PDF against an expected certificate thumbprint. It verifies the HardwareTest certification profile and file integrity. The caller supplies the signer identity it trusts and applies its own certificate trust policy.
+`PadesSignature.TryVerify` validates the complete PDF against an expected certificate thumbprint. It verifies the HardwareTest certification profile and file integrity. The caller supplies the signer identity it trusts and applies its own certificate trust policy. `ReportAttestationService` resolves that identity from the station-managed `ApprovedReportSignerThumbprints` allowlist; the thumbprint persisted beside a run is audit metadata, not its trust anchor.
 
 Build the NuGet package from a source checkout with `dotnet pack src/HardwareTest.Reporting.Pdf -c Release -r <rid> -o <feed>`. The standard Operator build uses this project through the in-repo reporting integration, which connects the renderer to run storage, evidence policy, and smart-card providers. Source-based Operator hosts can register that integration alongside `AddHardwareTestCore` with `AddHardwareTestReporting`.

@@ -129,6 +129,8 @@ public sealed class ReportAttestationService : IReportAttestationService
         }
     }
 
+    /// Checks stored-file consistency for package capture; it does not establish signer approval.
+    /// Certification gates must also call an instance HasValidAttestation method, which applies station policy.
     public static bool HasIntactIssuedFiles(TestRunRecord run, RunReportArtifact artifact, Func<string, string>? resolvePath = null)
     {
         var stamp = FindRecordedAttestation(run, artifact);
@@ -190,7 +192,7 @@ public sealed class ReportAttestationService : IReportAttestationService
         if (string.Equals(attestation.Kind, AttestationKind.Signed, StringComparison.OrdinalIgnoreCase)
             && attestation.EmbeddedInPdf)
         {
-            return EmbeddedSignatureMatches(attestation, pdfPath, pdfHash);
+            return ApprovedEmbeddedSignatureMatches(attestation, pdfPath, pdfHash);
         }
 
         if (string.Equals(attestation.Kind, AttestationKind.Signed, StringComparison.OrdinalIgnoreCase))
@@ -296,6 +298,10 @@ public sealed class ReportAttestationService : IReportAttestationService
             if (!PhysicalResultMatches(sign, captured, out var error))
             {
                 return Failure(captured, error ?? "Embedded PDF signature did not verify.");
+            }
+            if (ApprovedSignerThumbprint(sign.Thumbprint) is null)
+            {
+                return Failure(captured, "The signing badge certificate is not approved by station report signer policy.");
             }
             return await PublishAsync(run, targetKind, sign.Credential!, sign.SignedPdf!, runHash,
                 AttestationKind.Signed, sign, embedded: true, baseline, cancellationToken).ConfigureAwait(false);
@@ -591,6 +597,17 @@ public sealed class ReportAttestationService : IReportAttestationService
     }
 
     private static bool EmbeddedSignatureMatches(ReportAttestation attestation, string pdfPath, string pdfHash)
+        => EmbeddedSignatureMatches(attestation, pdfPath, pdfHash, attestation.Thumbprint);
+
+    private bool ApprovedEmbeddedSignatureMatches(ReportAttestation attestation, string pdfPath, string pdfHash)
+    {
+        var approvedThumbprint = ApprovedSignerThumbprint(attestation.Thumbprint);
+        return approvedThumbprint is not null
+            && EmbeddedSignatureMatches(attestation, pdfPath, pdfHash, approvedThumbprint);
+    }
+
+    private static bool EmbeddedSignatureMatches(
+        ReportAttestation attestation, string pdfPath, string pdfHash, string? expectedSignerThumbprint)
     {
         if (!string.Equals(pdfHash, attestation.PdfSha256, StringComparison.OrdinalIgnoreCase))
         {
@@ -601,13 +618,60 @@ public sealed class ReportAttestationService : IReportAttestationService
         {
             var pdf = File.ReadAllBytes(pdfPath);
             return string.Equals(attestation.SignatureFormat, AttestationSignatureFormat.PadesBasic, StringComparison.Ordinal)
-                && PadesSignature.TryVerify(pdf, attestation.Thumbprint, out _);
+                && PadesSignature.TryVerify(pdf, expectedSignerThumbprint, out _);
         }
         catch (IOException)
         {
             return false;
         }
     }
+
+    private string? ApprovedSignerThumbprint(string? recordedThumbprint)
+    {
+        var normalizedRecorded = NormalizeCertificateThumbprint(recordedThumbprint);
+        if (normalizedRecorded is null)
+        {
+            return null;
+        }
+
+        foreach (var configured in _settings.ApprovedReportSignerThumbprints ?? [])
+        {
+            var approved = NormalizeCertificateThumbprint(configured);
+            if (approved is not null && string.Equals(approved, normalizedRecorded, StringComparison.Ordinal))
+            {
+                return approved;
+            }
+        }
+
+        return null;
+    }
+
+    private static string? NormalizeCertificateThumbprint(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        var normalized = new StringBuilder(40);
+        foreach (var character in value)
+        {
+            if (char.IsWhiteSpace(character) || character is ':' or '-')
+            {
+                continue;
+            }
+            if (!IsAsciiHexDigit(character))
+            {
+                return null;
+            }
+            _ = normalized.Append(char.ToUpperInvariant(character));
+        }
+
+        return normalized.Length == 40 ? normalized.ToString() : null;
+    }
+
+    private static bool IsAsciiHexDigit(char value)
+        => value is >= '0' and <= '9' or >= 'A' and <= 'F' or >= 'a' and <= 'f';
 
     private IOperatorCredentialBroker SnapshotBroker()
         => _broker is SettingsBackedCredentialBroker configured ? configured.Snapshot() : _broker;

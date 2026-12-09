@@ -539,4 +539,33 @@ public sealed class ConfigurationBootstrapTests
         Assert.Equal(SettingSource.Environment, result.Store.Provenance.Single(
             row => row.Key == nameof(AppSettings.OpenTapPluginDirectories)).Source);
     }
+
+    [Fact]
+    public async Task Approved_report_signer_environment_policy_overrides_file_without_persisting()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new SettingsStore(temp.Path);
+        var fileThumbprint = new string('A', 40);
+        var firstEnvironmentThumbprint = new string('B', 40);
+        var secondEnvironmentThumbprint = new string('C', 40);
+        store.AppSettings.ApprovedReportSignerThumbprints = [fileThumbprint];
+        await store.SaveAppSettingsAsync();
+        var env = new Hashtable
+        {
+            ["HARDWARETEST_APPROVED_REPORT_SIGNER_THUMBPRINTS"] =
+                $"{firstEnvironmentThumbprint};{secondEnvironmentThumbprint}",
+        };
+
+        var result = await ConfigurationBootstrap.ResolveAsync(
+            ConfigurationArgs.Parse([]), env, defaultRoot: temp.Path);
+
+        Assert.Equal([firstEnvironmentThumbprint, secondEnvironmentThumbprint],
+            result.Store.AppSettings.ApprovedReportSignerThumbprints);
+        Assert.Equal(SettingSource.Environment, result.Store.Provenance.Single(
+            row => row.Key == nameof(AppSettings.ApprovedReportSignerThumbprints)).Source);
+        await result.Store.SaveAppSettingsAsync();
+        var reloaded = new SettingsStore(temp.Path);
+        await reloaded.LoadAsync();
+        Assert.Equal([fileThumbprint], reloaded.AppSettings.ApprovedReportSignerThumbprints);
+    }
 }

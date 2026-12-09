@@ -421,6 +421,12 @@ public static class AppSettingsEnvironmentBinder
                 (s, v) => s.RequireAttestationBeforeExport = v,
                 env: ["HARDWARETEST_REQUIRE_ATTESTATION_BEFORE_EXPORT"],
                 cli: ["--require-attestation-before-export"]),
+            SettingBinding.StringList(
+                "ApprovedReportSignerThumbprints",
+                s => s.ApprovedReportSignerThumbprints ?? [],
+                (s, v) => s.ApprovedReportSignerThumbprints = v,
+                env: ["HARDWARETEST_APPROVED_REPORT_SIGNER_THUMBPRINTS"],
+                cli: ["--approved-report-signer-thumbprints"]),
             SettingBinding.Bool(
                 "AllowPresenceInLieuOfSigning",
                 s => s.AllowPresenceInLieuOfSigning,
