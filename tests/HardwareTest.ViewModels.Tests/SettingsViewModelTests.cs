@@ -93,6 +93,31 @@ public sealed class SettingsViewModelTests
     }
 
     [Fact]
+    public async Task Failed_settings_write_rolls_back_unapplied_endpoint_and_plot_changes()
+    {
+        var store = new FakeSettingsStore { IsSettingsWritable = false, LastPersistenceError = "fixture write failure" };
+        var vm = new SettingsViewModel(store, new FakeOpenTapSession())
+        {
+            NativeGpibPresetAddress = "GPIB0::18::INSTR",
+            ReportTypedPlotCap = "12",
+        };
+        await vm.StageHp3585PresetCommand.ExecuteAsync();
+        await vm.AddSerialEndpointCommand.ExecuteAsync();
+        var serial = Assert.Single(vm.SerialEndpoints);
+        serial.Slot = "Fixture serial";
+        serial.Address = "COM3";
+
+        await vm.SaveCommand.ExecuteAsync();
+
+        Assert.Contains("fixture write failure", vm.Status, StringComparison.Ordinal);
+        Assert.Empty(store.AppSettings.NativeGpibEndpoints);
+        Assert.Empty(store.AppSettings.SerialEndpoints);
+        Assert.Equal(ReportPlotPolicy.DefaultTypedCap, store.AppSettings.ReportTypedPlotCap);
+        Assert.Single(vm.NativeGpibEndpoints);
+        Assert.Single(vm.SerialEndpoints);
+    }
+
+    [Fact]
     public async Task Signing_settings_are_saved_and_respect_override_locks()
     {
         var store = new FakeSettingsStore();

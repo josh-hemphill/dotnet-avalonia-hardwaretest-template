@@ -159,6 +159,58 @@ public sealed class RunTestViewModelTests
     }
 
     [Fact]
+    public async Task Scripted_run_persists_opening_mode_and_terminal_worker_evidence()
+    {
+        using var store = new FakeRunStore();
+        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        store.BeforeTerminalSave = () =>
+        {
+            _ = reached.TrySetResult();
+            return release.Task;
+        };
+        var digest = new string('a', 64);
+        var evidence = new RunSimulationEvidence("native-gpib", digest, "training-scenario");
+        var tap = new FakeOpenTapSession
+        {
+            RunResponse = id => new OpenTapRunSummary
+            {
+                RunId = id,
+                PlanName = "Training",
+                Result = RunResult.Cancelled,
+                Simulation = evidence,
+            },
+        };
+        var vm = CreateVm(tap, store: store, settings: new AppSettings
+        {
+            UseMockVisa = true,
+            NativeGpibSimulation = new("configured-script", digest),
+        });
+        vm.UiScheduler = action => action();
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm);
+
+        var run = vm.Run.RunCommand.ExecuteAsync();
+        string? runId = null;
+        try
+        {
+            await reached.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            runId = Assert.Single(await store.ListAsync()).RunId;
+            var opening = Assert.IsType<TestRunRecord>(await store.LoadAsync(runId));
+            Assert.True(opening.IsInProgress);
+            Assert.Equal(new RunSimulationEvidence("native-gpib", digest), opening.Simulation);
+            Assert.Equal([ReportKinds.Status], opening.RequestedReportKinds);
+        }
+        finally { _ = release.TrySetResult(); }
+
+        await run.WaitAsync(TimeSpan.FromSeconds(5));
+        var final = Assert.IsType<TestRunRecord>(await store.LoadAsync(runId!));
+        Assert.False(final.IsInProgress);
+        Assert.Equal(RunResult.Cancelled, final.Result);
+        Assert.Equal(evidence, final.Simulation);
+    }
+
+    [Fact]
     public async Task Pause_is_available_during_execution_and_clears_before_terminal_evidence_is_saved()
     {
         using var store = new FakeRunStore();

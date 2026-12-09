@@ -1359,6 +1359,35 @@ public sealed class ResultsViewModelTests
         finally { Directory.Delete(root, recursive: true); }
     }
 
+    [Fact]
+    public async Task Saved_passing_simulation_cannot_enter_production_package_export()
+    {
+        using var store = new FakeRunStore();
+        var run = new TestRunRecord
+        {
+            RunId = "passing-training",
+            PlanId = "sample",
+            CompletedAt = DateTimeOffset.UtcNow,
+            Result = RunResult.Passed,
+            Simulation = new("native-gpib", "digest", "training"),
+        };
+        store.Seed(run);
+        var dir = store.GetRunDirectory(run.RunId);
+        _ = Directory.CreateDirectory(dir);
+        await File.WriteAllTextAsync(Path.Combine(dir, "run.json"),
+            JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord));
+        var export = new CapturingExportTargetService();
+        var vm = new ResultsViewModel(store, new FakeReportService(), exportTargets: export);
+        await vm.RefreshCommand.ExecuteAsync();
+        vm.SelectedRun = vm.Runs[0];
+        await vm.OpenCommand.ExecuteAsync();
+        await vm.ExportPackageCommand.ExecuteAsync();
+
+        Assert.Null(export.LastPackageDir);
+        Assert.False(vm.ShowAttestationPrompt);
+        Assert.Contains("diagnostic reports", vm.Status, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
