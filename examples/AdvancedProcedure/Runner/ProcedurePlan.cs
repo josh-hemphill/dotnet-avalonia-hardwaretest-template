@@ -8,44 +8,59 @@ using OpenTap;
 
 internal static class ProcedurePlan
 {
-    public const string PlanName = "advanced-procedure.TapPlan";
+    public const string PlanId = "advanced-procedure";
+    public const string PlanName = PlanId + ".TapPlan";
 
-    public static TestPlan Create()
+    public static TestPlan Create(bool product = false)
     {
         new OpenTapHostCatalog(new AppSettings { UseMockVisa = true }, Serilog.Log.Logger).EnsurePlugins();
         var meter = new MockDmmInstrument { Name = "Simulated Fixture DMM", ResourceName = "MOCK::INSTR0" };
-        var root = new FixtureProcedureStep
+        var root = Key(new FixtureProcedureStep
         {
             Name = "Advanced Fixture Procedure",
             Serial = new SerialDutPort { Name = "Simulated DUT Serial" },
-        };
-        var setup = Section("Station Bring-Up and Self-Test", gate: true,
-            Suite("Low-Power and Data Rails",
-                Measure<RailBringUpStep>("Enable and verify logic rail", "rail-logic"),
-                Measure<RailBringUpStep>("Enable and verify data rail", "rail-data")),
-            Suite("Analog Supply",
-                Measure<RailBringUpStep>("Enable and verify analog rail", "rail-analog")),
-            Suite("Harness Integrity",
-                Change("Install self-test loopback",
-                    "Simulated supplies are off. Leave the DUT disconnected, install the station loopback on J9 and check the J1 power and data harnesses. Continue when the fixture is in self-test mode."),
-                Measure<HarnessResistanceStep>("Measure power harness continuity", "harness-power"),
-                Measure<HarnessResistanceStep>("Measure data harness continuity", "harness-data"),
-                Measure<HarnessResistanceStep>("Measure shield isolation", "harness-isolation")));
-        var dut = Section("DUT Connection and Basic Checks", gate: true,
-            Suite("DUT Connection",
-                Change("Connect the DUT",
-                    "Simulated supplies are off. Remove the J9 self-test loopback. Connect the DUT power, data, and serial leads at J1–J3. Continue when the DUT is seated.",
-                    enableSupply: true),
-                new IdentityCheckStep
-                {
-                    Name = "Record session DUT identity",
-                    Instrument = meter,
-                    Dut = new HardwareDut { Name = "Signal Board", Family = "demo" },
-                },
-                Measure<DutCommunicationsStep>("Check serial identity, ping and status", "dut-commands")),
-            Suite("Idle Digital Signals", Measure<DutSignalsStep>("Check clock waveform and data levels", "dut-clock")));
+        }, "procedure");
+        var lowPower = Key(Suite("Low-Power and Data Rails",
+            Measure<RailBringUpStep>("Enable and verify logic rail", "rail-logic"),
+            Measure<RailBringUpStep>("Enable and verify data rail", "rail-data")), "low-power");
+        var analogSupply = Key(Suite("Analog Supply",
+            Measure<RailBringUpStep>("Enable and verify analog rail", "rail-analog")), "analog-supply");
+        var loopback = Key(Change("Install self-test loopback",
+            "Simulated supplies are off. Leave the DUT disconnected, install the station loopback on J9 and check the J1 power and data harnesses. Continue when the fixture is in self-test mode."), "loopback-prompt");
+        var harness = Key(Suite("Harness Integrity", loopback,
+            Measure<HarnessResistanceStep>("Measure power harness continuity", "harness-power"),
+            Measure<HarnessResistanceStep>("Measure data harness continuity", "harness-data"),
+            Measure<HarnessResistanceStep>("Measure shield isolation", "harness-isolation")), "harness");
+        var setup = Key(Section("Station Bring-Up and Self-Test", gate: true, lowPower, analogSupply, harness), "station");
+
+        var connect = Key(Change("Connect the DUT",
+            "Simulated supplies are off. Remove the J9 self-test loopback. Connect the DUT power, data, and serial leads at J1–J3. Continue when the DUT is seated.",
+            enableSupply: true), "dut-prompt");
+        var identity = Key(new IdentityCheckStep
+        {
+            Name = "Record session DUT identity",
+            Instrument = meter,
+            Dut = new HardwareDut { Name = "Signal Board", Family = "demo" },
+        }, "session-identity");
+        var link = Key(Suite("DUT Connection", connect, identity,
+            Measure<DutCommunicationsStep>("Check serial identity, ping and status", "dut-commands")), "dut-connection");
+        var signals = Key(Suite("Idle Digital Signals",
+            Measure<DutSignalsStep>("Check clock waveform and data levels", "dut-clock")), "dut-signals");
+        var dut = Key(Section("DUT Connection and Basic Checks", gate: true, link, signals), "dut");
+        var ladder = Measure<DifferentialProfileStep>("Measure settled unloaded and loaded ladder", "diff-response");
+        if (product)
+        {
+            var analysis = Key(Section("Differential and Loaded Analog", false,
+                Key(Suite("Waveform and curve results", ladder), "waveform-results")), "analog");
+            var shutdown = Key(new FixtureShutdownStep { Name = "Safe Shutdown" }, "shutdown");
+            var final = Key(Section("Cleanup", false, Key(Suite("Return Fixture to Idle", shutdown), "idle")), "cleanup");
+            AddChildren(root, [setup, dut, analysis, final]);
+            var exercise = new TestPlan();
+            exercise.ChildTestSteps.Add(root);
+            return exercise;
+        }
         var waveformResults = Suite("Waveform and curve results",
-            Measure<DifferentialProfileStep>("Measure settled unloaded and loaded ladder", "diff-response"),
+            ladder,
             Measure<DifferentialProfileStep>("Score curve against margin reference", "diff-margin"));
         waveformResults.ContinueAfterMeasurementFailure = true;
         var differential = Section("Differential and Loaded Analog",
@@ -77,7 +92,7 @@ internal static class ProcedurePlan
         AddChildren(root, [setup, dut, differential, ac, digital, instruments, configurations, cleanup]);
         var plan = new TestPlan();
         plan.ChildTestSteps.Add(root);
-        AssignIds(root, "advanced-procedure");
+        AssignIds(root, PlanId);
         return plan;
     }
 
@@ -85,7 +100,7 @@ internal static class ProcedurePlan
     {
         var step = new T { Name = name, CaseId = id };
         _ = OpenTapMixinAttach.AttachPresentation(step, id, "timeseries", string.Empty);
-        return step;
+        return Key(step, "case/" + id);
     }
 
     private static FixtureChangeStep Change(string name, string message, bool enableSupply = false)
@@ -120,6 +135,14 @@ internal static class ProcedurePlan
     {
         foreach (var child in children)
             parent.ChildTestSteps.Add(child);
+    }
+
+    // The product exercise owns immutable logical keys. Moving or renaming a step
+    // leaves prerequisites, saved evidence and authored selectors attached to it.
+    private static T Key<T>(T step, string key) where T : ITestStep
+    {
+        step.Id = new Guid(SHA256.HashData(Encoding.UTF8.GetBytes($"{PlanId}/product/{key}")).AsSpan(0, 16));
+        return step;
     }
 
     private static void AssignIds(ITestStep step, string parent)

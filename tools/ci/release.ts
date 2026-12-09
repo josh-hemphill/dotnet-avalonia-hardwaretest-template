@@ -1,3 +1,4 @@
+import { verifyAdvancedTestSet } from "./release-advanced.ts";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import * as fs from "node:fs/promises";
@@ -685,6 +686,15 @@ async function verifyExtracted(
             join(scratch, "verified-kit"),
         ], { cwd: scratch });
     }
+    await verifyAdvancedTestSet({
+        root,
+        scratch,
+        rid,
+        author,
+        deploy,
+        releaseLock: recipe.releaseLock,
+        buildProperties: instrumentProperties(selection),
+    });
 }
 
 export async function readBuildIdentity(

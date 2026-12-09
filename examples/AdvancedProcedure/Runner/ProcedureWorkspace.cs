@@ -10,17 +10,22 @@ namespace HardwareTest.Examples.AdvancedProcedure;
 internal static class ProcedureWorkspace
 {
     private const string JobOrderReport = "reports/job-order.typ";
+    private const string LadderReport = "reports/ladder.typ";
+    private const string LadderReportLibrary = "reports/lib/fixture/ladder.typ";
+    private const string Sidecar = ProcedurePlan.PlanId + ".program.json";
+    private const string TableDirectory = "tables/" + ProcedurePlan.PlanId;
+    private static readonly string[] Tables = [TableDirectory + "/station.json", TableDirectory + "/tests.json"];
     private const string FixtureDiagram = "prompts/fixture-handoffs.png";
 
     internal static string Stage(string source, string app, string data)
     {
         var payload = CapturePluginPayload(AppContext.BaseDirectory);
-        var programFiles = new List<string> { ProcedurePlan.PlanName, "advanced-procedure.program.json",
-            "tables/advanced-procedure/station.json", "tables/advanced-procedure/tests.json" };
+        var programFiles = new List<string> { ProcedurePlan.PlanName, Sidecar };
+        programFiles.AddRange(Tables);
         if (File.Exists(Path.Combine(source, FixtureDiagram))) programFiles.Add(FixtureDiagram);
         var programPayload = CaptureFiles(source, programFiles);
-        if (IncludesJobOrderReport(programPayload.Single(file => file.Name == "advanced-procedure.program.json").Bytes))
-            programPayload = [.. programPayload, .. CaptureFiles(source, [JobOrderReport], programPayload.Sum(file => file.Bytes.LongLength))];
+        var reports = ReportFiles(programPayload.Single(file => file.Name == Sidecar).Bytes);
+        programPayload = [.. programPayload, .. CaptureFiles(source, reports, programPayload.Sum(file => file.Bytes.LongLength))];
         var programs = Path.Combine(Path.GetFullPath(app), "Programs");
         var plugins = Path.Combine(Path.GetFullPath(data), "plugins", "AdvancedProcedure");
         using var publication = new StageLocks(Path.GetFullPath(app), Path.GetDirectoryName(plugins)!);
@@ -44,17 +49,16 @@ internal static class ProcedureWorkspace
             throw new IOException("Choose an empty directory for the example Authoring workspace.");
         var pluginPayload = CapturePluginPayload(AppContext.BaseDirectory);
         const string packName = "HardwareTest Advanced Fixture";
-        const string tableDirectory = "tables/advanced-procedure";
-        const string planId = "advanced-procedure";
-        var assets = new[] { tableDirectory + "/station.json", tableDirectory + "/tests.json", JobOrderReport, FixtureDiagram };
-        var programPayload = CaptureFiles(sourceDirectory, assets.Concat([planId + ".TapPlan", planId + ".program.json"]));
+        var programPayload = CaptureFiles(sourceDirectory, [ProcedurePlan.PlanName, Sidecar, .. Tables, FixtureDiagram]);
+        var reports = ReportFiles(programPayload.Single(file => file.Name == Sidecar).Bytes);
+        string[] assets = [.. Tables, FixtureDiagram, .. reports];
+        programPayload = [.. programPayload, .. CaptureFiles(sourceDirectory, reports, programPayload.Sum(file => file.Bytes.LongLength))];
         var plans = Path.Combine(workspace, "plans");
-        _ = Directory.CreateDirectory(Path.Combine(plans, tableDirectory));
-        _ = Directory.CreateDirectory(Path.Combine(plans, "reports"));
-        _ = Directory.CreateDirectory(Path.Combine(plans, "prompts"));
         foreach (var file in programPayload)
         {
-            using var output = new FileStream(Path.Combine(plans, file.Name), FileMode.CreateNew);
+            var destination = Path.Combine(plans, file.Name);
+            _ = Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            using var output = new FileStream(destination, FileMode.CreateNew);
             output.Write(file.Bytes);
         }
 
@@ -89,7 +93,7 @@ internal static class ProcedureWorkspace
                     SerialProfile("ac5ae705-5e41-454d-9002-a217260085ae", "Simulation spare serial", 57600, 1250)
                 }
             },
-            programAssets = new Dictionary<string, string[]> { [planId] = assets }
+            programAssets = new Dictionary<string, string[]> { [ProcedurePlan.PlanId] = assets }
         };
         File.WriteAllText(Path.Combine(workspace, "authoring.json"), JsonSerializer.Serialize(manifest, new JsonSerializerOptions { WriteIndented = true, TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver() }) + "\n");
         var payload = pluginPayload.Select(file => (file.Bytes, Entry: $"Packages/{packName}/{file.Name}")).ToArray();
@@ -200,7 +204,7 @@ internal static class ProcedureWorkspace
         return CaptureFiles(directory, names);
     }
 
-    private static bool IncludesJobOrderReport(byte[] sidecarBytes)
+    private static string[] ReportFiles(byte[] sidecarBytes)
     {
         // Match catalog fallback semantics without reopening the mutable source
         // files. The captured sidecar is also the exact sidecar we publish.
@@ -211,10 +215,14 @@ internal static class ProcedureWorkspace
             var raw = reader.ReadToEnd();
             ProgramReferenceDeclarations.RequireSupportedJson(raw);
             var sidecar = JsonSerializer.Deserialize(raw, ProgramCatalogJsonContext.Default.ProgramSidecar);
-            return sidecar?.ReportTemplates?.Values.Contains(JobOrderReport, StringComparer.Ordinal) == true;
+            var paths = sidecar?.ReportTemplates?.Values.ToHashSet(StringComparer.Ordinal) ?? [];
+            var files = new List<string>();
+            if (paths.Contains(JobOrderReport)) files.Add(JobOrderReport);
+            if (paths.Contains(LadderReport)) files.AddRange([LadderReport, LadderReportLibrary]);
+            return [.. files];
         }
         catch (Exception error) when (error is JsonException or InvalidDataException or ArgumentException)
-        { return false; }
+        { return []; }
     }
 
     private static PluginPayload[] CaptureFiles(string directory, IEnumerable<string> names, long previousBytes = 0)

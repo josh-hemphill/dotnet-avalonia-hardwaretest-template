@@ -2,6 +2,21 @@
 
 This optional OpenTAP example tests a simulated signal board. It demonstrates how a procedure engineer can organize a long test, share fixture prerequisites, maintain switch mappings and pass criteria alongside the plan, and publish both evaluated rows and multichannel capture evidence.
 
+
+## Start a product test set
+
+Use the **advanced test set** source path when you own a custom DUT plugin, a developer or CI runner, and a larger authored procedure. It derives a runnable product exercise from this fixture with its own namespace, plugin package, program ID and stable step IDs. It keeps the rail and harness checks, the DUT handoff and signal checks, and one differential ladder with an explicit vector report.
+
+From a clean, reviewed checkout with the pinned SDK and Node runtime:
+
+```text
+node tools/ci/advanced-test-set.ts SignalBoard
+cd examples/SignalBoard
+```
+
+Follow the generated `README.md` to build the locked projects, seed the plan once, open a package-backed Authoring workspace, and install a simulated station. The worktree supplies the pinned source and build props. Keep the product's `Plugin/`, `Runner/`, `Program/`, notices and station recipe together in source control. The full fixture below shows additional suites, typed acquisition, operator-selected configurations and depth beyond the product exercise. An existing OpenTAP project can keep its own original plan and plugin source and adopt the same explicit asset, lock and verification steps. [Build and deploy from approved source](../../docs/source-deployment.md)
+
+
 ## Open the demo from source
 
 Run either command from the repository root with the .NET SDK pinned in `global.json`. Use two terminals to keep both apps open. The source runner builds with the public packages by default. [Build from approved local copies](../../docs/source-deployment.md#use-the-cohort-for-local-builds)
