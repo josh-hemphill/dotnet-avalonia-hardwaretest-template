@@ -2,7 +2,7 @@ using System.Text.Json;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Settings;
 using HardwareTest.Core.Spectra;
-using HardwareTest.Examples.AdvancedProcedure;
+using InstrumentEvidenceStep = HardwareTest.Examples.AdvancedProcedure.InstrumentEvidenceStep;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Plugins.Basic;
 using HardwareTest.Tests.Fixtures;
@@ -28,7 +28,7 @@ public sealed class SpectrumFrequencySessionTests
         plan.ChildTestSteps.Add(new InstrumentEvidenceStep());
         var path = Path.Combine(root.Path, "dynamic-spectrum.TapPlan");
         plan.Save(path);
-        using var session = new OpenTapSession(new AppSettings { DataDirectory = root.Path });
+        var session = new OpenTapSession(new AppSettings { DataDirectory = root.Path });
         await session.LoadPlanAsync(path);
         var unscored = await session.RunAsync();
         Assert.True(unscored.Result == RunResult.Passed, unscored.ErrorMessage);
