@@ -19,6 +19,7 @@ method void Resume(HardwareTest.OpenTap.Plugins.Basic.OperatorInteractionRespons
 method void ResumeTransport()
 method System.Threading.Tasks.Task<HardwareTest.OpenTap.Host.OpenTapRunSummary> RunAsync(System.IProgress<HardwareTest.OpenTap.Host.OpenTapProgress> progress, System.Threading.CancellationToken cancellationToken, string runId)
 method System.Threading.Tasks.Task<HardwareTest.OpenTap.Host.OpenTapRunSummary> RunSelectionAsync(string stepPath, System.IProgress<HardwareTest.OpenTap.Host.OpenTapProgress> progress, System.Threading.CancellationToken cancellationToken, string runId, bool includeCleanup)
+method void StopRun(System.Action cancelPreparation)
 method System.Threading.Tasks.Task<bool> SubmitOperatorResponseAsync(HardwareTest.OpenTap.Plugins.Basic.OperatorInteractionResponse response)
 method bool TryBindSlotResource(string slotName, string resource)
 method bool TryGetParameter(string memberKey, out string value)
@@ -34,6 +35,7 @@ prop bool IsExecuting { get; }
 prop string LoadedPlanName { get; }
 prop string LoadedPlanPath { get; }
 prop string OperatorPromptMessage { get; }
+prop bool OwnsSafetyStopCallback { get; }
 prop HardwareTest.OpenTap.Plugins.Basic.OperatorInteractionRequest PendingInteraction { get; }
 prop System.Collections.Generic.IReadOnlyList<HardwareTest.OpenTap.Host.OpenTapStepNode> StepTree { get; }
 event System.ComponentModel.PropertyChangedEventHandler PropertyChanged
