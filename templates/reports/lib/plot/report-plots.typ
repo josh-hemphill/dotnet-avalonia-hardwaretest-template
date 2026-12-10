@@ -35,7 +35,7 @@
   let log = sys.inputs.at("logFrequencyPlots", default: "false") == "true"
   [
     == Plots
-    Rendered #series.len() of #all.len() eligible plots.
+    #if all.len() == 0 [No eligible waveforms to plot.] else [Rendered #series.len() of #all.len() eligible plots.]
     #if unavailable.len() > 0 [
       #unavailable.len() series unavailable because recorded points or coordinates are incomplete.
       #for plot in unavailable [#linebreak() #text(size: 8pt, capture-label(plot))]
