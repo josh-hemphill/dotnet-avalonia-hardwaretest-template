@@ -47,7 +47,7 @@ public sealed class RunControlTests
         control.AttachRun(cts);
         control.Pause();
 
-        control.RequestSafetyStop(() =>
+        control.RequestSafetyStop(_ =>
         {
             Assert.True(control.IsSafetyStopping);
             Assert.True(control.WasSafetyStopRequested);

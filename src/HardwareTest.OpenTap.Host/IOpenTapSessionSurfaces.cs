@@ -55,6 +55,8 @@ public interface IOpenTapRunSession : INotifyPropertyChanged
     }
     /// Owns the station interlock callback through completion of an admitted run stop.
     bool OwnsSafetyStopCallback => false;
+    /// Requests an active transport stop or cancels local preparation before admission.
+    void StopRun(Action cancelPreparation) => Abort(safetyStop: true);
     void Abort(bool safetyStop = false);
 }
 

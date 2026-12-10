@@ -24,7 +24,10 @@ public sealed class TypedDutHelperTests
         plan.Save(path);
         var settings = new AppSettings { OpenTapPluginDirectories = [Path.GetDirectoryName(typeof(SerialDutPort).Assembly.Location)!] };
         var options = new PlanContractOptions { Settings = settings, TrustConfiguredPluginDirectories = true, ValidateStationSerialBindings = true };
-        static bool HasBindingError(PlanContractFinding finding) => finding.Code == PlanContractValidator.Codes.StationSerialBinding;
+        static bool HasBindingError(PlanContractFinding finding)
+        {
+            return finding.Code == PlanContractValidator.Codes.StationSerialBinding;
+        }
         var missing = PlanContractValidator.ValidateFile(path, options);
         Assert.Contains(missing.Findings, HasBindingError);
         settings.SerialEndpoints = [new("Fixture", "COM147")];

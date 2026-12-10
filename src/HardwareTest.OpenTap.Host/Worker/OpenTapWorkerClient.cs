@@ -276,12 +276,23 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         return false;
     }
 
-    public void Abort(bool safetyStop = false)
+    public void StopRun(Action cancelPreparation) => Abort(safetyStop: true, cancelPreparation);
+
+    public void Abort(bool safetyStop = false) => Abort(safetyStop, cancelPreparation: null);
+
+    private void Abort(bool safetyStop, Action? cancelPreparation)
     {
         CancellationTokenSource? startup; long generation; long version; string? attempt;
         TaskCompletionSource? permit = null;
         lock (_killLock)
         {
+            if (_runGate == 0 && cancelPreparation is not null)
+            {
+                // Mark the caller's token cancelled while admission is still excluded.
+                // The Operator uses CancelAsync so preparation callbacks run outside this gate.
+                cancelPreparation();
+                return;
+            }
             _ = _pausedBeforeRun?.TrySetResult(); _pausedBeforeRun = null;
             startup = _runStartup; generation = _runGate == 0 ? Interlocked.Read(ref _currentGeneration) : _runGeneration;
             version = _runVersion; attempt = _runGate == 0 ? string.Empty : _runAttempt;
@@ -533,6 +544,8 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             lock (_killLock)
             {
                 if (_runGate != 0) throw new InvalidOperationException("A run is already in progress.");
+                cancellationToken.ThrowIfCancellationRequested();
+                startup.Token.ThrowIfCancellationRequested();
                 _runGate = 1;
                 _runGeneration = 0;
                 admitted = true;

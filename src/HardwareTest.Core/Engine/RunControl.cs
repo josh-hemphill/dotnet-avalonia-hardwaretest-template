@@ -25,9 +25,9 @@ public interface IRunControl : INotifyPropertyChanged
     void RequestSafetyStop();
 
     /// Submit the explicit transport stop before issuing ordinary run cancellation.
-    void RequestSafetyStop(Action? requestTransportStop)
+    void RequestSafetyStop(Action<Action>? requestTransportStop)
     {
-        try { requestTransportStop?.Invoke(); }
+        try { requestTransportStop?.Invoke(RequestSafetyStop); }
         finally { RequestSafetyStop(); }
     }
 
@@ -143,7 +143,7 @@ public sealed class RunControl(VisaSessionGate gate) : IRunControl
 
     public void RequestSafetyStop() => RequestSafetyStop(null);
 
-    public void RequestSafetyStop(Action? requestTransportStop)
+    public void RequestSafetyStop(Action<Action>? requestTransportStop)
     {
         CancellationTokenSource? cts;
         lock (_sync)
@@ -159,13 +159,29 @@ public sealed class RunControl(VisaSessionGate gate) : IRunControl
         Raise(nameof(IsSafetyStopping));
         Raise(nameof(IsPaused));
 
-        try { requestTransportStop?.Invoke(); }
+        Task? preparationCancellation = null;
+        void CancelPreparation()
+        {
+            try { preparationCancellation = cts?.CancelAsync(); }
+            catch (ObjectDisposedException) { /* The preparation already completed. */ }
+        }
+        try { requestTransportStop?.Invoke(CancelPreparation); }
         finally
         {
             _gate.PreemptWaiters();
-            try { cts?.Cancel(); }
+            try
+            {
+                if (preparationCancellation is null) cts?.Cancel();
+                else _ = ObserveCancellationAsync(preparationCancellation);
+            }
             catch (ObjectDisposedException) { /* The transport already completed this run. */ }
         }
+    }
+
+    private static async Task ObserveCancellationAsync(Task cancellation)
+    {
+        try { await cancellation.ConfigureAwait(false); }
+        catch (Exception error) { Serilog.Log.Warning(error, "Run preparation cancellation callback failed."); }
     }
 
     public void CancelSafetyShutdown()
