@@ -110,8 +110,10 @@ public sealed class ProgramSidecar
     public static string? SpectrumProducerError(IReadOnlyList<SpectrumEnvelope>? envelopes, Func<Guid, bool> containsProducer)
     {
         foreach (var envelope in envelopes ?? [])
+        {
             if (envelope?.FrequencyBinding?.ProducerStepId is { } producer && !containsProducer(producer))
                 return $"Envelope '{envelope.Id}' needs a unique enabled producer step with ID '{producer}'.";
+        }
         return null;
     }
 }

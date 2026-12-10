@@ -661,9 +661,11 @@ public static class OpenTapWorkerServer
                             else if (envelope.Method == WorkerProtocol.Abort)
                             {
                                 var request = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerAbortRequest);
-                                var cooperativeStop = controlTarget!.Cancellation.CancelAsync();
-                                if (request?.SafetyStop == true) RequireSession().RequestNativeGpibSafetyStop();
-                                cooperativeStop.GetAwaiter().GetResult();
+                                // The linked token is the one the engine consults when it classifies device errors.
+                                using var releaseNative = request?.SafetyStop == true
+                                    ? controlTarget!.Control.Token.Register(RequireSession().RequestNativeGpibSafetyStop)
+                                    : default;
+                                controlTarget!.Cancellation.Cancel();
                             }
                             else if (envelope.Method == WorkerProtocol.Pause)
                             {

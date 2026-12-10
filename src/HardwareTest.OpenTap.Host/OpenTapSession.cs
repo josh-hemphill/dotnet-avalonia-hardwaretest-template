@@ -204,7 +204,9 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             simulationScenario = sidecar.NativeGpibSimulationScenario;
             if ((ProgramSidecar.SpectrumDeclarationError(spectrumEnvelopes, sidecar.SessionFields)
                  ?? ProgramSpectrumDeclarations.ProducerError(spectrumEnvelopes, plan)) is { } spectrumError)
+            {
                 throw new InvalidOperationException(spectrumError);
+            }
             var ruleErrors = BenchReferenceEvaluator.ValidateRules(sidecar.ReferenceRules ?? []);
             if (ruleErrors.Count > 0)
                 throw new InvalidOperationException("The program's reference acceptance rules are invalid: " + string.Join(" ", ruleErrors));
@@ -741,6 +743,9 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         RaiseOperatorState();
         try
         {
+            using var releaseNative = safetyStop && context is not null
+                ? context.Control.Token.Register(RequestNativeGpibSafetyStop)
+                : default;
             try { stop?.Source.Cancel(); }
             finally { context?.Abort(); }
         }

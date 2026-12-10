@@ -23,6 +23,7 @@ public sealed class AuthoringHardwareTests : IDisposable
     [Fact]
     public void SpectrumEnvelope_frequency_binding_and_mean_survive_workspace_save_and_reopen()
     {
+        _vm.InsertRecipeAtSectionEnd(AuthoringRecipeIds.Acquire);
         _vm.BeginSpectrumEnvelope(create: true);
         var draft = Assert.IsType<SpectrumEnvelopeDraft>(_vm.SpectrumDraft);
         draft.Id = "tracking";
