@@ -90,6 +90,7 @@
               <Expander Header="Native GPIB endpoints" HorizontalContentAlignment="Stretch" AutomationProperties.Name="Native GPIB endpoints">
                 <StackPanel Spacing="10" Margin="0,8,8,0">
                   <TextBlock Text="Add the station addresses qualified for native GPIB. Use Save all settings, then restart Operator. Physical routes require mock VISA to be off." TextWrapping="Wrap"/>
+                  <TextBlock IsVisible="{Binding HasApprovedNativeGpibSimulation}" Text="An approved simulation profile controls these routes and keeps mock VISA enabled. Update the profile and routes together in the station deployment, then restart Operator." TextWrapping="Wrap"/>
                   <StackPanel Spacing="10" IsEnabled="{Binding CanEditNativeGpibEndpoints}">
                     <StackPanel Spacing="4">
                       <TextBlock Text="HP 3585B preset" FontWeight="SemiBold"/>

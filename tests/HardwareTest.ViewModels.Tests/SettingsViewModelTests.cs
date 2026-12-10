@@ -64,7 +64,7 @@ public sealed class SettingsViewModelTests
             var vm = new SettingsViewModel(store, new FakeOpenTapSession()) { NativeGpibPresetAddress = "GPIB0::18::INSTR" };
             await vm.StageHp3585PresetCommand.ExecuteAsync();
             await vm.StageHp3585PresetCommand.ExecuteAsync();
-            Assert.Single(vm.NativeGpibEndpoints);
+            _ = Assert.Single(vm.NativeGpibEndpoints);
             Assert.Empty(store.AppSettings.NativeGpibEndpoints);
 
             await vm.AddSerialEndpointCommand.ExecuteAsync();
@@ -115,24 +115,29 @@ public sealed class SettingsViewModelTests
         Assert.Empty(store.AppSettings.SerialEndpoints);
         Assert.Equal(ReportPlotPolicy.DefaultTypedCap, store.AppSettings.ReportTypedPlotCap);
         Assert.True(store.AppSettings.EmbedPlotsInReport);
-        Assert.Single(vm.NativeGpibEndpoints);
-        Assert.Single(vm.SerialEndpoints);
+        _ = Assert.Single(vm.NativeGpibEndpoints);
+        _ = Assert.Single(vm.SerialEndpoints);
     }
 
     [Fact]
-    public async Task Approved_profile_locks_mock_mode_and_refuses_removal_of_the_last_route()
+    public async Task Approved_profile_locks_mock_mode_and_preserves_the_exact_route_set()
     {
         var store = new FakeSettingsStore();
         store.AppSettings.NativeGpibSimulation = new("native-gpib-simulation.json", new string('a', 64));
-        store.AppSettings.NativeGpibEndpoints = [new("GPIB0::18::INSTR")];
+        var approved = new NativeGpibEndpoint[] { new("GPIB0::18::INSTR"), new("GPIB0::7::INSTR") };
+        store.AppSettings.NativeGpibEndpoints = [.. approved];
         var vm = new SettingsViewModel(store, new FakeOpenTapSession());
         Assert.True(vm.UseMockVisaReadOnly);
-        await Assert.Single(vm.NativeGpibEndpoints).RemoveCommand.ExecuteAsync();
+        Assert.False(vm.CanEditNativeGpibEndpoints);
+        await vm.NativeGpibEndpoints[0].RemoveCommand.ExecuteAsync();
+        await vm.AddNativeGpibEndpointCommand.ExecuteAsync();
+        Assert.Equal(2, vm.NativeGpibEndpoints.Count);
+        vm.NativeGpibEndpoints[0].Address = "GPIB0::9::INSTR";
         vm.UseMockVisa = false;
         await vm.SaveCommand.ExecuteAsync();
-        Assert.Contains("simulation profile", vm.Status, StringComparison.Ordinal);
+        Assert.Contains("Saved at", vm.Status, StringComparison.Ordinal);
         Assert.True(store.AppSettings.UseMockVisa);
-        Assert.Single(store.AppSettings.NativeGpibEndpoints);
+        Assert.Equal(approved, store.AppSettings.NativeGpibEndpoints);
     }
 
     [Fact]

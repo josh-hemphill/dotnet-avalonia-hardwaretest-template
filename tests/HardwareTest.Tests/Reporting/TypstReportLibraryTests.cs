@@ -2,6 +2,7 @@ using HardwareTest.Core.Credentials;
 using HardwareTest.Core.Reporting;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Settings;
+using HardwareTest.Core.Spectra;
 using HardwareTest.Reporting.Pdf;
 using HardwareTest.Tests.Fixtures;
 using MiPdf;
@@ -197,7 +198,7 @@ public sealed class TypstReportLibraryTests
         using var temp = new TempDataDirectory();
         var run = Run();
         var execution = Guid.NewGuid();
-        var profile = new HardwareTest.Core.Spectra.SpectrumEnvelope("profile", 1, "test-4", "dBV", "author",
+        var profile = new SpectrumEnvelope("profile", 1, "test-4", "dBV", "author",
             DateTimeOffset.UnixEpoch, "Initial", [new(10, -10, -11, -9), new(1000, -5, -6, -4)],
             [new("band", 10, 1000, 1, 1000)])
         {
@@ -260,18 +261,21 @@ public sealed class TypstReportLibraryTests
             Assert.Contains("iteration 3", text, StringComparison.Ordinal);
         }
 
-        StoredSample Sample(int index, double hz) => new()
+        StoredSample Sample(int index, double hz)
         {
-            CaptureId = $"capture-{index}",
-            StepRunId = executions[index],
-            Channel = $"test-{index}",
-            Unit = "dBV",
-            CaptureCoordinateUnit = "Hz",
-            IsCapture = true,
-            CaptureCoordinate = hz,
-            CaptureCoordinateBasis = "InstrumentComponents PointSamples",
-            Value = -7
-        };
+            return new()
+            {
+                CaptureId = $"capture-{index}",
+                StepRunId = executions[index],
+                Channel = $"test-{index}",
+                Unit = "dBV",
+                CaptureCoordinateUnit = "Hz",
+                IsCapture = true,
+                CaptureCoordinate = hz,
+                CaptureCoordinateBasis = "InstrumentComponents PointSamples",
+                Value = -7
+            };
+        }
     }
 
     [Fact]
@@ -290,7 +294,7 @@ public sealed class TypstReportLibraryTests
         foreach (var kind in new[] { ReportKinds.Status, ReportKinds.Certification })
             Assert.Contains("Legacy station plot", ReadText(await reports.CompileReportAsync(run, kind)), StringComparison.Ordinal);
 
-        var envelope = new HardwareTest.Core.Spectra.SpectrumEnvelope("profile", 1, "trace", "dBV", "Author",
+        var envelope = new SpectrumEnvelope("profile", 1, "trace", "dBV", "Author",
             DateTimeOffset.UnixEpoch, "Initial", [new(10, 0, -1, 1), new(100, 0, -1, 1)],
             [new("band", 10, 100, 2, 100)]);
         run.SpectrumEnvelopes = [new("plan", envelope, "digest", DateTimeOffset.UnixEpoch)];
@@ -325,7 +329,7 @@ public sealed class TypstReportLibraryTests
         using var reports = new TypstReportService(store, settings);
         var text = ReadText(await reports.CompileTemplateAsync(reopened));
         Assert.Contains("SIMULATION", text, StringComparison.Ordinal);
-        await Assert.ThrowsAsync<InvalidDataException>(() => reports.CompileReportAsync(reopened, ReportKinds.Certification));
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => reports.CompileReportAsync(reopened, ReportKinds.Certification));
         var attestation = new ReportAttestationService(new MockOperatorCredentialBroker(), store, settings);
         Assert.False((await attestation.AttestAsync(reopened, ReportKinds.Certification)).Succeeded);
         Assert.Empty((await store.LoadAsync(saved.RunId))!.Attestations);

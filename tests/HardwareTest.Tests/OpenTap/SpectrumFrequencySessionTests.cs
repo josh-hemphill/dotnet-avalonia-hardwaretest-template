@@ -17,12 +17,15 @@ public sealed class SpectrumFrequencySessionTests
     public SpectrumFrequencySessionTests() => _ = PublishedLibraryMetadataFixture.Assembly;
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Host_resolves_frequency_from_a_confirmed_field_or_the_actual_scalar_publication(bool relative)
+    [InlineData(false, "carrier", "kHz", true)]
+    [InlineData(true, "carrier", "kHz", true)]
+    [InlineData(true, "carrier", "Hz", false)]
+    [InlineData(true, "different.metric", "kHz", false)]
+    public async Task Host_resolves_frequency_from_a_confirmed_field_or_the_actual_scalar_publication(
+        bool relative, string sourceKey, string sourceUnit, bool acceptedInput)
     {
         using var root = new TempDataDirectory();
-        var producer = new PublishBandScalarStep { MetricName = "carrier", Value = 9.5, Unit = "kHz" };
+        var producer = new PublishBandScalarStep { MetricName = sourceKey, Value = 9.5, Unit = sourceUnit };
         var plan = new TestPlan();
         plan.ChildTestSteps.Add(producer);
         plan.ChildTestSteps.Add(new InstrumentEvidenceStep());
@@ -53,6 +56,15 @@ public sealed class SpectrumFrequencySessionTests
         });
 
         var result = await session.RunAsync();
+        if (!acceptedInput)
+        {
+            var rejected = Assert.Single(result.SpectrumEnvelopeResults);
+            Assert.Equal(RunResult.Error, result.Result);
+            Assert.Equal("Error", rejected.Verdict);
+            Assert.Null(rejected.ResolvedFrequency);
+            Assert.Contains("valid earlier 'carrier' input in kHz", rejected.Detail, StringComparison.Ordinal);
+            return;
+        }
         Assert.True(result.Result == RunResult.Passed, result.ErrorMessage);
         var accepted = Assert.Single(result.SpectrumEnvelopeResults);
         Assert.Equal("Pass", accepted.Verdict);
@@ -61,5 +73,26 @@ public sealed class SpectrumFrequencySessionTests
         Assert.Equal(10_500, geometry.Knots[^1].Hz);
         Assert.Equal(relative ? Assert.Single(result.Samples, row => row.EffectiveMetricKey == "carrier").StepRunId : null,
             geometry.SourceStepRunId);
+    }
+
+    [Theory]
+    [InlineData("\"spectrumenvelopes\": []", "spectrumEnvelopes")]
+    [InlineData("\"nativeGpibSimulationscenario\": \"training\"", "nativeGpibSimulationScenario")]
+    [InlineData("\"spectrumEnvelopes\": [{\"bands\":[{\"maximumPeakExcursionDB\":1}]}]", "maximumPeakExcursionDB")]
+    [InlineData("\"spectrumEnvelopes\": [{\"bands\":[{\"maximumPeakExcursionDb\":1,\"maximumPeakExcursionDb\":2}]}]", "maximumPeakExcursionDb")]
+    public async Task Load_and_plan_validation_refuse_ambiguous_spectrum_or_training_declarations(string declaration, string key)
+    {
+        using var root = new TempDataDirectory();
+        var plan = new TestPlan();
+        plan.ChildTestSteps.Add(new PublishBandScalarStep());
+        var path = Path.Combine(root.Path, "invalid-sidecar.TapPlan");
+        plan.Save(path);
+        await File.WriteAllTextAsync(Path.ChangeExtension(path, ".program.json"), "{" + declaration + "}");
+
+        var session = new OpenTapSession(new AppSettings { DataDirectory = root.Path, UseMockVisa = true });
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => session.LoadPlanAsync(path));
+        Assert.Contains(key, error.Message, StringComparison.Ordinal);
+        Assert.Contains(PlanContractValidator.ValidateFile(path).Findings,
+            finding => finding.Code == PlanContractValidator.Codes.SidecarInvalid && finding.Message.Contains(key, StringComparison.Ordinal));
     }
 }

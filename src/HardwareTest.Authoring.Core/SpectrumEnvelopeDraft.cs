@@ -56,9 +56,9 @@ public sealed class SpectrumEnvelopeDraft(SpectrumEnvelope? source, bool writabl
         };
     }
 
-    internal string PreviewFrequency(DateTimeOffset editedAt)
+    internal string PreviewFrequency(SpectrumEnvelope envelope)
     {
-        var resolved = SpectrumEnvelopeEvaluator.PreviewFrequency(ToEnvelope(editedAt), Number(FrequencyPreviewValue));
+        var resolved = SpectrumEnvelopeEvaluator.PreviewFrequency(envelope, Number(FrequencyPreviewValue));
         return string.Join(Environment.NewLine, resolved.Bands.Select(band =>
             FormattableString.Invariant($"{band.Name}: {band.StartHz:G9}–{band.EndHz:G9} Hz")));
     }

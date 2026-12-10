@@ -64,6 +64,21 @@ public sealed class NativeGpibSimulationTests
         Assert.Contains("digest", error.ToString(), StringComparison.OrdinalIgnoreCase);
     }
 
+    [Fact]
+    public async Task Production_worker_cannot_pass_with_an_unconsumed_transcript_operation()
+    {
+        using var root = new TempDataDirectory();
+        var profile = WriteScript(root.Path, "*IDN?", requireExtraQuery: true);
+        using var worker = new OpenTapWorkerClient(Settings(root.Path, profile));
+        await worker.LoadPlanAsync(SavePlan(root.Path, upstream: false));
+
+        var result = await worker.RunAsync().WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.NotEqual(RunResult.Passed, result.Result);
+        Assert.Equal(profile.Sha256, result.Simulation?.Digest);
+        Assert.Contains("Native GPIB", result.ErrorMessage, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -124,6 +139,22 @@ public sealed class NativeGpibSimulationTests
         Assert.Equal(RunResult.Passed, (await worker.RunAsync().WaitAsync(TimeSpan.FromSeconds(30))).Result);
     }
 
+    [Fact]
+    public async Task Production_worker_rejects_a_scenario_that_does_not_match_the_approved_transcript()
+    {
+        using var root = new TempDataDirectory();
+        var profile = WriteScript(root.Path, "*IDN?");
+        var path = SavePlan(root.Path, upstream: false);
+        await File.WriteAllTextAsync(Path.ChangeExtension(path, ".program.json"), """{"nativeGpibSimulationScenario":"another-scenario"}""");
+        using var worker = new OpenTapWorkerClient(Settings(root.Path, profile));
+        await worker.LoadPlanAsync(path);
+
+        var error = await Record.ExceptionAsync(() => worker.RunAsync().WaitAsync(TimeSpan.FromSeconds(30)));
+
+        Assert.NotNull(error);
+        Assert.Contains("approved native GPIB simulation scenario", error.Message, StringComparison.Ordinal);
+    }
+
     private sealed class WorkerStopObservation : ILogEventSink
     {
         internal Channel<string> Waiting { get; } = Channel.CreateUnbounded<string>();
@@ -181,7 +212,7 @@ public sealed class NativeGpibSimulationTests
         for (var index = 0; index < 2; index++)
         {
             using var attempt = simulation.BeginAttempt();
-            using var port = (IGpibSession)simulation.Open(Address, AccessModes.ExclusiveLock, 10_000);
+            using var port = (IGpibSession)simulation.Open(Address);
             port.TimeoutMilliseconds = 10_000;
             port.RawIO.Write(Encoding.ASCII.GetBytes("*IDN?"));
             var entering = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -198,15 +229,18 @@ public sealed class NativeGpibSimulationTests
         }
     }
 
-    private static NativeGpibSimulationProfile WriteScript(string directory, string request, bool waitForSafetyStop = false)
+    private static NativeGpibSimulationProfile WriteScript(string directory, string request, bool waitForSafetyStop = false,
+        bool requireExtraQuery = false)
     {
         var path = Path.Combine(directory, "native-transcript.json");
         var requestBytes = Convert.ToBase64String(Encoding.ASCII.GetBytes(request));
         var responseBytes = Convert.ToBase64String(Encoding.ASCII.GetBytes("KEYSIGHT TECHNOLOGIES,34461A,MY0000,1.0"));
+        var extraQuery = requireExtraQuery ? $$"""{"kind":"query","request":"{{requestBytes}}","reply":"{{responseBytes}}"},""" : string.Empty;
         File.WriteAllText(path, $$"""
             {"version":1,"scenario":"native-idn","routes":[{"address":"{{Address}}","operations":[
               {"kind":"open"},
               {"kind":"query","request":"{{requestBytes}}","reply":"{{responseBytes}}","waitForSafetyStop":{{(waitForSafetyStop ? "true" : "false")}}},
+              {{extraQuery}}
               {"kind":"close"}
             ]}]}
             """);

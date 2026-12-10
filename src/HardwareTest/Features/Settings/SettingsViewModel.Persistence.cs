@@ -26,8 +26,6 @@ public partial class SettingsViewModel
                 try
                 {
                     OpenTap.Host.OpenTapHostCatalog.ValidateNativeGpibEndpoints(endpoints);
-                    if (endpoints.Count == 0 && _settingsStore.AppSettings.NativeGpibSimulation is not null)
-                        throw new InvalidDataException("Keep a native GPIB endpoint while an approved simulation profile is configured.");
                 }
                 catch (Exception error) when (error is ArgumentException or InvalidDataException)
                 {

@@ -31,14 +31,15 @@ public sealed class AuthoringHardwareTests : IDisposable
         draft.ChangeReason = "Bind a measured carrier";
         draft.Knots = "100,0,-1,1\n120,0,-1,1";
         draft.Bands = "Carrier,100,120,2,10,3,0.25,0.5";
-        draft.FrequencyKey = "carrier";
-        var producer = Guid.NewGuid();
+        var measurement = AuthoringDependencyIndex.Build(_vm.SelectedProgram!).Nodes.First(node => node.ProducedChannel is not null);
+        draft.FrequencyKey = measurement.ProducedChannel!;
+        var producer = measurement.NodeId;
         draft.FrequencyProducer = producer.ToString();
         draft.FrequencyMaximum = "200";
         draft.FrequencyAnchor = "100";
 
         _vm.ApplySpectrumEnvelope();
-        Assert.Single(_vm.SpectrumEnvelopes);
+        _ = Assert.Single(_vm.SpectrumEnvelopes);
         Assert.True(_vm.SaveAll().Succeeded);
         _vm.Open(_root);
         _vm.SelectProgram("one");

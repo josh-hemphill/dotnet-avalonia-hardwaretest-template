@@ -18,7 +18,7 @@ public static partial class SpectrumEnvelopeEvaluator
     {
         if (coordinate == start) return left;
         if (coordinate == end) return right;
-        return left + (((coordinate - start) / (end - start)) * (right - left));
+        return left + ((coordinate - start) / (end - start) * (right - left));
     }
 
     private static SpectrumBandScore ScoreInterpolated(SpectrumBand band, SpectrumKnot[] knots, StoredSample[] points)
@@ -81,7 +81,10 @@ public static partial class SpectrumEnvelopeEvaluator
             MeanLimitExcursionDb = mean
         };
 
-        SpectrumBandScore Error(string detail) => new(band.Name, count, null, null, null, "Error", $"{band.Name}: {detail}");
+        SpectrumBandScore Error(string detail)
+        {
+            return new(band.Name, count, null, null, null, "Error", $"{band.Name}: {detail}");
+        }
 
         (double Deviation, double Below, double Above) EvaluateAt(double hz)
         {
@@ -99,7 +102,7 @@ public static partial class SpectrumEnvelopeEvaluator
     {
         if (left >= 0 && right >= 0) return (left + right) / 2;
         var positive = Math.Max(left, right);
-        return positive <= 0 ? 0 : (positive / (positive - Math.Min(left, right))) * positive / 2;
+        return positive <= 0 ? 0 : positive / (positive - Math.Min(left, right)) * positive / 2;
     }
 
     // Absorb floating-point accumulation error at an inclusive positive threshold.

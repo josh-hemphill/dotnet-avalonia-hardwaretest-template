@@ -197,12 +197,13 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         if (File.Exists(sidecarPath))
         {
             var raw = File.ReadAllText(sidecarPath);
-            ProgramReferenceDeclarations.RequireSupportedJson(raw);
+            ProgramSidecar.RequireSupportedJson(raw);
             var sidecar = JsonSerializer.Deserialize(raw, ProgramCatalogJsonContext.Default.ProgramSidecar)
                 ?? throw new InvalidOperationException("The program's operator settings are empty. Prepare the complete program again.");
             spectrumEnvelopes = sidecar.SpectrumEnvelopes ?? [];
             simulationScenario = sidecar.NativeGpibSimulationScenario;
-            if (ProgramSidecar.SpectrumDeclarationError(spectrumEnvelopes, sidecar.SessionFields) is { } spectrumError)
+            if ((ProgramSidecar.SpectrumDeclarationError(spectrumEnvelopes, sidecar.SessionFields)
+                 ?? ProgramSpectrumDeclarations.ProducerError(spectrumEnvelopes, plan)) is { } spectrumError)
                 throw new InvalidOperationException(spectrumError);
             var ruleErrors = BenchReferenceEvaluator.ValidateRules(sidecar.ReferenceRules ?? []);
             if (ruleErrors.Count > 0)
@@ -224,12 +225,8 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
     private readonly FrozenDictionary<string, StationSerialEndpoint> _serialEndpoints;
     private readonly string _serialDataDirectory;
 
-    internal void RequestNativeGpibSafetyStop()
-    {
-        // The pinned physical connector has synchronous vendor calls and provides
-        // no operation-specific interruption. Scripted I/O supports a scoped stop.
-        _catalog.Simulation?.RequestSafetyStop();
-    }
+    // This stop is scoped to scripted I/O. The physical connector has no operation-specific interruption.
+    internal void RequestNativeGpibSafetyStop() => _catalog.Simulation?.RequestSafetyStop();
 
     private IDisposable? BeginNativeSimulation()
     {

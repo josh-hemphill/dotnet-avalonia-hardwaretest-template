@@ -58,12 +58,20 @@ public partial class SettingsViewModel
 
     public ObservableCollection<NativeGpibEndpointDraft> NativeGpibEndpoints { get; } = [];
 
+    public bool HasApprovedNativeGpibSimulation => _settingsStore.AppSettings.NativeGpibSimulation is not null;
+
     public bool CanEditNativeGpibEndpoints => _settingsStore.SettingsSchemaWarning is null
-        && !_settingsStore.IsOverridden(nameof(AppSettings.NativeGpibEndpoints)) && !IsBusy;
+        && !HasApprovedNativeGpibSimulation && !_settingsStore.IsOverridden(nameof(AppSettings.NativeGpibEndpoints)) && !IsBusy;
 
     public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> AddNativeGpibEndpointCommand
-        => field ??= ReactiveCommand.Create(() => AddNativeGpibDraft(new(string.Empty)));
+        => field ??= ReactiveCommand.Create(() =>
+        {
+            if (CanEditNativeGpibEndpoints) AddNativeGpibDraft(new(string.Empty));
+        });
 
     private void AddNativeGpibDraft(NativeGpibEndpoint endpoint)
-        => NativeGpibEndpoints.Add(new(endpoint, row => _ = NativeGpibEndpoints.Remove(row)));
+        => NativeGpibEndpoints.Add(new(endpoint, row =>
+        {
+            if (CanEditNativeGpibEndpoints) _ = NativeGpibEndpoints.Remove(row);
+        }));
 }

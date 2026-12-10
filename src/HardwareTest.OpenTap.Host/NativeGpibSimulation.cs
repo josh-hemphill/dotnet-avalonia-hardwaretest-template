@@ -71,7 +71,10 @@ internal sealed class NativeGpibSimulation
             "write" => operation.Request is { Length: > 0 } && operation.Reply is null && operation.Value is null,
             "query" => operation.Request is { Length: > 0 } && operation.Reply is { Length: > 0 } && operation.Value is null,
             _ => false
-        }) return;
+        })
+        {
+            return;
+        }
 
         throw new InvalidDataException("Invalid operation in native GPIB simulation transcript.");
     }
@@ -84,7 +87,7 @@ internal sealed class NativeGpibSimulation
         return attempt;
     }
 
-    internal IVisaSession Open(string address, AccessModes access, int timeout) => ActiveAttempt.Open(address);
+    internal IVisaSession Open(string address) => ActiveAttempt.Open(address);
 
     internal string? CompletionError() => Volatile.Read(ref _active)?.CompletionError();
 

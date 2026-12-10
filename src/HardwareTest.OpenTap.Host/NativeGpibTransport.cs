@@ -29,7 +29,7 @@ internal sealed class NativeGpibTransport
         Func<string, AccessModes, int, Ivi.Visa.IVisaSession>? open = null, NativeGpibSimulation? simulation = null)
     {
         _simulation = simulation;
-        _open = simulation is null ? open ?? GlobalResourceManager.Open : simulation.Open;
+        _open = simulation is null ? open ?? GlobalResourceManager.Open : (address, _, _) => simulation.Open(address);
         var settings = endpoints.ToArray();
         if (NativeGpibEndpoint.ValidationError(settings) is { } error) throw new InvalidDataException(error);
         var routes = new Dictionary<string, Route>(StringComparer.Ordinal);

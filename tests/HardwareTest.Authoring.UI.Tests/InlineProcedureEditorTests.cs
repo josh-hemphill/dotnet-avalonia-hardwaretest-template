@@ -18,7 +18,8 @@ public sealed class InlineProcedureEditorTests
     public void Imported_procedure_envelope_is_validated_applied_and_reopened_from_the_sidecar()
     {
         using var fixture = new AuthoringUiFixture(rememberWorkspace: true);
-        InstallFixture(fixture.WorkspaceRoot);
+        var producer = new PublishBandScalarStep { Name = "Carrier measurement", MetricName = "carrier.hz", Value = 150, Unit = "Hz" };
+        InstallFixture(fixture.WorkspaceRoot, producer);
         var window = fixture.Show(960, 640);
         fixture.OpenRememberedWorkspace();
         Assert.True(fixture.ViewModel.HasImportedProcedure, fixture.ViewModel.Error);
@@ -53,8 +54,8 @@ public sealed class InlineProcedureEditorTests
         fixture.Control<Expander>("Spectrum frequency input").IsExpanded = true;
         AuthoringUiFixture.Drain();
         fixture.Control<TextBox>("Frequency input key").Text = "carrier.hz";
-        var producer = Guid.NewGuid();
-        fixture.Control<TextBox>("Frequency producer step ID").Text = producer.ToString();
+        var producerField = fixture.Control<TextBox>("Frequency producer step ID");
+        producerField.Text = Guid.NewGuid().ToString();
         fixture.Control<TextBox>("Minimum frequency input").Text = "100";
         fixture.Control<TextBox>("Maximum frequency input").Text = "200";
         fixture.Control<TextBox>("Frequency anchor Hz").Text = "100";
@@ -63,6 +64,12 @@ public sealed class InlineProcedureEditorTests
         AuthoringUiFixture.Click(fixture.Control<Button>("Preview resolved bands"));
         Assert.Contains("outside its declared range", fixture.ViewModel.SpectrumEnvelopeFeedback);
         fixture.Control<TextBox>("Example frequency input").Text = "150";
+        AuthoringUiFixture.Drain();
+        AuthoringUiFixture.Click(fixture.Control<Button>("Preview resolved bands"));
+        Assert.Contains("unique enabled producer step", fixture.ViewModel.SpectrumEnvelopeFeedback);
+        AuthoringUiFixture.Click(fixture.Control<Button>("Apply envelope"));
+        Assert.Equal(1, Assert.Single(fixture.ViewModel.SpectrumEnvelopes).Revision);
+        producerField.Text = producer.Id.ToString();
         AuthoringUiFixture.Drain();
         AuthoringUiFixture.Click(fixture.Control<Button>("Preview resolved bands"));
         Assert.Contains("Carrier: 150–250 Hz", fixture.ViewModel.SpectrumEnvelopeFeedback);
@@ -77,7 +84,7 @@ public sealed class InlineProcedureEditorTests
         var band = Assert.Single(envelope.Bands);
         Assert.Equal(0.5, band.MaximumDeviationDb);
         Assert.Equal(0.1, band.MaximumMeanExcursionDb);
-        Assert.Equal(producer, envelope.FrequencyBinding?.ProducerStepId);
+        Assert.Equal(producer.Id, envelope.FrequencyBinding?.ProducerStepId);
         Assert.Equal(fixture.ViewModel.SpectrumEnvelopes[0].EditedAt, envelope.EditedAt);
 
         var remove = fixture.Control<Button>("Remove envelope…");
@@ -502,11 +509,11 @@ public sealed class InlineProcedureEditorTests
         Assert.Equal(index, modes.SelectedIndex);
     }
 
-    private static void InstallFixture(string workspace)
+    private static void InstallFixture(string workspace, global::OpenTap.TestStep? measurement = null)
     {
         var plan = new global::OpenTap.TestPlan();
         var root = new InlineProcedureTestStep { Name = "Fixture root" };
-        root.ChildTestSteps.Add(new InlineProcedureTestStep { Name = "Measurement" });
+        root.ChildTestSteps.Add(measurement ?? new InlineProcedureTestStep { Name = "Measurement" });
         plan.ChildTestSteps.Add(root);
         plan.Save(Path.Combine(workspace, "inline-fixture.TapPlan"));
         _ = Directory.CreateDirectory(Path.Combine(workspace, "tables"));

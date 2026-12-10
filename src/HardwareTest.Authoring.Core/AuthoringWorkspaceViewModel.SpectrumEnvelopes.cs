@@ -1,3 +1,4 @@
+using System.Xml.Linq;
 using HardwareTest.Core.Spectra;
 using HardwareTest.OpenTap.Host;
 
@@ -54,7 +55,9 @@ public sealed partial class AuthoringWorkspaceViewModel
 
         try
         {
-            SpectrumEnvelopeFeedback = draft.PreviewFrequency(DateTimeOffset.UtcNow);
+            var envelope = draft.ToEnvelope(DateTimeOffset.UtcNow);
+            var preview = draft.PreviewFrequency(envelope);
+            SpectrumEnvelopeFeedback = ProducerError([envelope]) ?? preview;
         }
         catch (Exception error) when (error is AuthoringWorkspaceException or InvalidDataException or FormatException or OverflowException)
         {
@@ -71,7 +74,8 @@ public sealed partial class AuthoringWorkspaceViewModel
             SpectrumEnvelope[] entries = draft.IsIdReadOnly
                 ? [.. _spectrumEnvelopes.Select(entry => entry.Id == envelope.Id ? envelope : entry)]
                 : [.. _spectrumEnvelopes, envelope];
-            if (ProgramSidecar.SpectrumDeclarationError(entries, SelectedProgram?.Sidecar.SessionFields) is { } error)
+            if ((ProgramSidecar.SpectrumDeclarationError(entries, SelectedProgram?.Sidecar.SessionFields)
+                 ?? ProducerError(entries)) is { } error)
             {
                 SpectrumEnvelopeFeedback = error;
                 return;
@@ -84,6 +88,26 @@ public sealed partial class AuthoringWorkspaceViewModel
         catch (AuthoringWorkspaceException error)
         {
             SpectrumEnvelopeFeedback = error.Message;
+        }
+    }
+
+    private string? ProducerError(SpectrumEnvelope[] entries)
+    {
+        if (SelectedProgram is not { } program || !entries.Any(entry => entry.FrequencyBinding?.ProducerStepId is not null)) return null;
+        var ids = program.ImportedPlanXml is { } xml
+            ? EnabledImportedSteps(XDocument.Parse(xml).Root?.Element("Steps"))
+            : AuthoringDependencyIndex.Build(AuthoringFormulaDeployment.Project(program)).Nodes.Select(node => node.NodeId);
+        var candidates = ids.ToLookup(id => id);
+        return ProgramSidecar.SpectrumProducerError(entries, id => candidates[id].Count() == 1);
+    }
+
+    private static IEnumerable<Guid> EnabledImportedSteps(XElement? container)
+    {
+        foreach (var step in PlanCompiler.ImportedSteps(container))
+        {
+            if (bool.TryParse(step.Element("Enabled")?.Value, out var enabled) && !enabled) continue;
+            if (Guid.TryParse((string?)step.Attribute("Id"), out var id)) yield return id;
+            foreach (var child in EnabledImportedSteps(step.Element("ChildTestSteps"))) yield return child;
         }
     }
 

@@ -106,7 +106,7 @@ internal static class PlanContractSidecar
         ProgramSidecar? parsed;
         try
         {
-            ProgramReferenceDeclarations.RequireSupportedJson(raw);
+            ProgramSidecar.RequireSupportedJson(raw);
             parsed = JsonSerializer.Deserialize(raw, ProgramCatalogJsonContext.Default.ProgramSidecar);
         }
         catch (Exception ex)

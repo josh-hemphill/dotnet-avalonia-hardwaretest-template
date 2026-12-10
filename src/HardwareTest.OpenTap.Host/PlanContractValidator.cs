@@ -428,6 +428,8 @@ public static class PlanContractValidator
         }
 
         AnalyzeReferenceAcceptance(plan, sidecar, findings);
+        if (ProgramSpectrumDeclarations.ProducerError(sidecar?.SpectrumEnvelopes, plan) is { } spectrumError)
+            findings.Add(Error(Codes.SidecarInvalid, spectrumError));
         PlanContractPlanChecks.Analyze(plan, sidecar, findings);
     }
 

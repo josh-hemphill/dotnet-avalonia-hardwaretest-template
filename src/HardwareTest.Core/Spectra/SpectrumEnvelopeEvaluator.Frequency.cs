@@ -88,7 +88,9 @@ public static partial class SpectrumEnvelopeEvaluator
         return Transform(envelope, binding, value, source);
 
         (SpectrumResolvedFrequency?, string) Missing()
-            => (null, $"Envelope '{envelope.Id}' requires one valid earlier '{binding.Key}' input in {binding.Unit} within its declared range.");
+        {
+            return (null, $"Envelope '{envelope.Id}' requires one valid earlier '{binding.Key}' input in {binding.Unit} within its declared range.");
+        }
     }
 
     private static bool SameLoopOccurrence(StoredSample source, StoredSample capture)
@@ -110,7 +112,10 @@ public static partial class SpectrumEnvelopeEvaluator
             return (null, $"The '{binding.Key}' input is outside its declared range in {binding.Unit}.");
 
         var referenceHz = value * UnitScale(binding.Unit);
-        double Resolve(double hz) => referenceHz + ((hz - binding.AnchorHz) * binding.Scale);
+        double Resolve(double hz)
+        {
+            return referenceHz + ((hz - binding.AnchorHz) * binding.Scale);
+        }
         var knots = envelope.Knots.Select(knot => knot with { Hz = Resolve(knot.Hz) }).ToArray();
         var bands = envelope.Bands.Select(band => band with { StartHz = Resolve(band.StartHz), EndHz = Resolve(band.EndHz) }).ToArray();
         if (!ValidKnots(knots) || !ValidBands(bands, knots))

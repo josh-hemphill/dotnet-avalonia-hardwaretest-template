@@ -406,7 +406,7 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
         var scripted = (_visaModeController?.EffectiveUseMockVisa ?? _settings.UseMockVisa)
             && _settings.NativeGpibSimulation is { };
         var simulation = scripted ? new RunSimulationEvidence("native-gpib", _settings.NativeGpibSimulation!.Sha256) : null;
-        var reportKinds = scripted ? new List<string> { ReportKinds.Status } : program.ReportKinds.ToList();
+        List<string> reportKinds = scripted ? [ReportKinds.Status] : [.. program.ReportKinds];
         var defaultReportKind = scripted ? ReportKinds.Status : program.DefaultReportKind;
         var reportTemplates = scripted ? [] : ReportTemplateSnapshot.Capture(runDirectory, reportKinds,
             program.ReportTemplates, program.Path, _settings, cancellationToken);

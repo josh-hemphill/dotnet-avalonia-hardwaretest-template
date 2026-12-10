@@ -27,7 +27,7 @@ public sealed class SpectrumEnvelopeDraftTests
 
         var declaration = draft.ToEnvelope(DateTimeOffset.UnixEpoch);
         Assert.Null(SpectrumEnvelopeEvaluator.DeclarationError([declaration]));
-        Assert.Equal("Band: 130–150 Hz", draft.PreviewFrequency(DateTimeOffset.UnixEpoch));
+        Assert.Equal("Band: 130–150 Hz", draft.PreviewFrequency(draft.ToEnvelope(DateTimeOffset.UnixEpoch)));
         var reopened = new SpectrumEnvelopeDraft(declaration, writable: true) { EditedBy = "Another maintainer", ChangeReason = "Review" };
         var edited = reopened.ToEnvelope(DateTimeOffset.UnixEpoch);
         Assert.Equal(declaration.FrequencyBinding, edited.FrequencyBinding);

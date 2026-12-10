@@ -20,10 +20,10 @@ public sealed class FileRunStoreTests
         Assert.Empty(await legacy.ListAsync());
         Assert.Equal(run.Simulation, Assert.Single(await training.ListAsync()).Simulation);
         Assert.Equal(run.Simulation, (await training.LoadAsync(run.RunId))?.Simulation);
-        await Assert.ThrowsAsync<InvalidDataException>(() => production.SaveAsync(run));
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => production.SaveAsync(run));
         var physical = new TestRunRecord { RunId = "physical" };
         await production.SaveAsync(physical);
-        await Assert.ThrowsAsync<InvalidDataException>(() => training.SaveAsync(physical));
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => training.SaveAsync(physical));
         Assert.Equal(physical.RunId, Assert.Single(await legacy.ListAsync()).RunId);
     }
 

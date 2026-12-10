@@ -39,8 +39,8 @@ public static class BenchReferenceEvaluator
         DateTimeOffset now,
         DateTimeOffset? expiresAt = null)
     {
-        if (source.Simulation is not null) throw new InvalidOperationException("Simulation evidence cannot qualify a production reference.");
         ArgumentNullException.ThrowIfNull(source);
+        if (source.Simulation is not null) throw new InvalidOperationException("Simulation evidence cannot qualify a production reference.");
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         var selected = rules.Select(CloneRule).ToArray();
         RequireValidRules(selected);

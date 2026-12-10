@@ -13,10 +13,15 @@ public static class ProgramReferenceDeclarations
     public static void RequireSupportedJson(string json)
     {
         using var document = JsonDocument.Parse(json);
-        if (document.RootElement.ValueKind != JsonValueKind.Object)
+        RequireSupportedJson(document.RootElement);
+    }
+
+    internal static void RequireSupportedJson(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object)
             throw new InvalidDataException("The program sidecar must be an object.");
         var found = false;
-        foreach (var property in document.RootElement.EnumerateObject())
+        foreach (var property in root.EnumerateObject())
         {
             if (!property.Name.Equals("referenceRules", StringComparison.OrdinalIgnoreCase)) continue;
             if (found || property.Name != "referenceRules")

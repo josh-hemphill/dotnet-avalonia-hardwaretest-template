@@ -92,7 +92,7 @@ public sealed class OperatorSettingsWorkflowTests
         await E2EHarness.PumpUiAsync();
         Press("Save all settings");
         await E2EHarness.WaitUntilAsync(() => settings.Status.Contains("between 0 and 64", StringComparison.Ordinal));
-        Assert.Single(settings.NativeGpibEndpoints);
+        _ = Assert.Single(settings.NativeGpibEndpoints);
 
         cap.Text = "8";
         await E2EHarness.PumpUiAsync();
@@ -106,8 +106,11 @@ public sealed class OperatorSettingsWorkflowTests
             await E2EHarness.PumpUiAsync();
         }
 
-        TextBox Field(string name) => Assert.Single(view.GetVisualDescendants().OfType<TextBox>(),
-            control => Avalonia.Automation.AutomationProperties.GetName(control) == name);
+        TextBox Field(string name)
+        {
+            return Assert.Single(view.GetVisualDescendants().OfType<TextBox>(),
+                control => Avalonia.Automation.AutomationProperties.GetName(control) == name);
+        }
 
         void Press(string label)
         {

@@ -145,15 +145,18 @@ public sealed class SpectrumEnvelopeTests
         var profile = Profile with
         {
             Knots = [new(0, 0, -1, 1), new(100, 0, -1, 1)],
-            Bands = [new SpectrumBand("full", 0, 100, 10, 100) { MaximumMeanExcursionDb = 0.5 }]
+            Bands = [new SpectrumBand("full", 0, 100, 10, 100) { MaximumMeanExcursionDb = 0.25, MaximumPeakExcursionDb = 1 }]
         };
         var execution = Guid.NewGuid();
-        StoredSample[] Make(params double[] locations) => [.. locations.Select(x => new StoredSample
+        StoredSample[] Make(params double[] locations)
         {
-            IsCapture = true, CaptureId = "crossings", StepRunId = execution, CaptureCoordinate = x,
-            CaptureCoordinateUnit = "Hz", CaptureCoordinateBasis = "PointSamples", MetricKey = "trace", Unit = "dBV",
-            Value = 0.04 * x - 2,
-        })];
+            return [.. locations.Select(x => new StoredSample
+            {
+                IsCapture = true, CaptureId = "crossings", StepRunId = execution, CaptureCoordinate = x,
+                CaptureCoordinateUnit = "Hz", CaptureCoordinateBasis = "PointSamples", MetricKey = "trace", Unit = "dBV",
+                Value = (0.04 * x) - 2,
+            })];
+        }
         var measured = Make(0, 100);
         var sparse = SpectrumEnvelopeEvaluator.Evaluate(profile, measured);
         var dense = SpectrumEnvelopeEvaluator.Evaluate(profile, Make(0, 1, 2, 3, 4, 9, 52, 99, 100));
@@ -161,6 +164,8 @@ public sealed class SpectrumEnvelopeTests
         Assert.Equal(sparse.Bands[0].MeanLimitExcursionDb!.Value, dense.Bands[0].MeanLimitExcursionDb!.Value, 12);
         Assert.Equal(1, sparse.Bands[0].WorstLimitExcursionDb);
         Assert.Equal("Pass", sparse.Verdict);
+        var meanExceeded = profile with { Bands = [profile.Bands[0] with { MaximumMeanExcursionDb = 0.249 }] };
+        Assert.Equal("Fail", SpectrumEnvelopeEvaluator.Evaluate(meanExceeded, measured).Verdict);
 
         var capped = profile with { Bands = [profile.Bands[0] with { MaximumPeakExcursionDb = 0.8 }] };
         Assert.Equal("Fail", SpectrumEnvelopeEvaluator.Evaluate(capped, measured).Verdict);

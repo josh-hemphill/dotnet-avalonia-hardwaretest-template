@@ -96,8 +96,10 @@ internal sealed class PlanDeviceOverlay : IDisposable
         try
         {
             foreach (var (resource, endpoint) in serial)
+            {
                 overlay._restore.Add(resource.ApplyStationSerialEndpoint(endpoint, stationDataDirectory
                     ?? throw new InvalidOperationException("A serial station binding requires a station data directory.")).Dispose);
+            }
             foreach (var item in existingOwners) overlay._restore.Add(item.Owner.ComposeExistingRunOwner(item.Binding, overlay.Owner));
             foreach (var (Target, Property, Original, Replacement) in replacements)
             {
