@@ -222,6 +222,7 @@ public sealed class HelperWorkerQualificationTests
 
         Assert.Equal(RunResult.Cancelled, summary.Result);
         Assert.Empty(summary.Samples);
+        Assert.True(File.Exists(Path.Combine(root.Path, "provider-interface-cleared")), summary.ErrorMessage);
         Assert.Equal(process, File.ReadAllText(Path.Combine(root.Path, "provider-interface-cleared")));
         Assert.Equal(process, File.ReadAllText(Path.Combine(root.Path, "provider-released")));
         CheckTerminal(root.Path);

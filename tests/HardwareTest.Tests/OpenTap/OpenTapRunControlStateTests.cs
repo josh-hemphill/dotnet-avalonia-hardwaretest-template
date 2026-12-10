@@ -7,6 +7,37 @@ namespace HardwareTest.Tests.OpenTap;
 public sealed class OpenTapRunControlStateTests
 {
     [Fact]
+    public async Task Safety_stop_survives_an_overlapping_ordinary_cancel_before_the_run_token_is_signalled()
+    {
+        using var source = new CancellationTokenSource();
+        using var control = new OpenTapRunControlState();
+        using var release = new ManualResetEventSlim();
+        control.BeginRun(source.Token);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var blocker = source.Token.Register(() =>
+        {
+            _ = entered.TrySetResult();
+            if (!release.Wait(TimeSpan.FromSeconds(15))) throw new TimeoutException("Cancellation relay did not resume.");
+        });
+        var cancelling = Task.Run(() => source.Cancel());
+        var hardwareCalls = 0;
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            control.LatchSafetyStop(() => _ = Interlocked.Increment(ref hardwareCalls));
+            control.LatchSafetyStop(() => _ = Interlocked.Increment(ref hardwareCalls));
+            source.Cancel();
+            Assert.False(control.IsCancellationRequested);
+            Assert.Equal(0, hardwareCalls);
+        }
+        finally { release.Set(); }
+
+        await cancelling.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.True(control.IsCancellationRequested);
+        Assert.Equal(1, hardwareCalls);
+    }
+
+    [Fact]
     public void Continue_only_refuses_a_prompt_cancel_and_accepts_a_run_abort()
     {
         using var control = new OpenTapRunControlState();

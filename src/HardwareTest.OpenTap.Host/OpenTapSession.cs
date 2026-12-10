@@ -749,9 +749,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         RaiseOperatorState();
         try
         {
-            using var releaseNative = safetyStop && context is not null
-                ? context.Control.Token.Register(RequestNativeGpibSafetyStop)
-                : default;
+            if (safetyStop) context?.Control.LatchSafetyStop(RequestNativeGpibSafetyStop);
             try { stop?.Source.Cancel(); }
             finally { context?.Abort(); }
         }
