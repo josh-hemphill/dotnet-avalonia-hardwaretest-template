@@ -31,23 +31,10 @@ public sealed partial class RunExecutionViewModel
             });
         }
 
-        return new OpenTapRunSummary
+        return summary with
         {
-            RunId = summary.RunId,
-            PlanName = summary.PlanName,
             Result = failed && summary.Result == RunResult.Passed ? RunResult.Failed : summary.Result,
             ErrorMessage = failed ? "Reference acceptance failed: " + string.Join(" ", evaluations.Where(evaluation => !evaluation.Passed).Select(evaluation => evaluation.Message)) : summary.ErrorMessage,
-            DutSerial = summary.DutSerial,
-            DutPartNumber = summary.DutPartNumber,
-            DutRevision = summary.DutRevision,
-            SessionId = summary.SessionId,
-            OperatorName = summary.OperatorName,
-            StartedAt = summary.StartedAt,
-            CompletedAt = summary.CompletedAt,
-            Samples = summary.Samples,
-            SpectrumEnvelopes = summary.SpectrumEnvelopes,
-            SpectrumEnvelopeResults = summary.SpectrumEnvelopeResults,
-            Events = summary.Events,
             Steps = steps,
             Verdict = failed ? "Fail" : summary.Verdict,
         };
@@ -97,7 +84,7 @@ public sealed partial class RunExecutionViewModel
 
     private async Task<DutHistoryReport?> AnalyzeHistoryAsync(TestRunRecord record, RunResult result)
     {
-        if (_dutHistory is null || result is not (RunResult.Passed or RunResult.Failed))
+        if (_dutHistory is null || record.Simulation is not null || result is not (RunResult.Passed or RunResult.Failed))
         {
             return null;
         }
@@ -138,16 +125,17 @@ public sealed partial class RunExecutionViewModel
         RunResult result,
         DutHistoryReport? historyReport)
     {
-        if (result is not (RunResult.Passed or RunResult.Failed))
+        if (record.Simulation is null && result is not (RunResult.Passed or RunResult.Failed))
         {
             return;
         }
 
         try
         {
-            var kinds = program.ReportKinds is { Count: > 0 }
-                ? program.ReportKinds
-                : ProgramCatalog.ResolveReportKinds(program.Id);
+            IReadOnlyList<string> kinds = record.Simulation is not null ? [ReportKinds.Status]
+                : record.RequestedReportKinds.Count > 0
+                    ? record.RequestedReportKinds
+                    : ProgramCatalog.ResolveReportKinds(program.Id);
             _ = await _reportService.GenerateReportsAsync(record, kinds, historyReport).ConfigureAwait(false);
             await _host.RunOnUiAsync(() => _host.Status += " Report(s) generated.").ConfigureAwait(false);
         }
@@ -183,7 +171,7 @@ public sealed partial class RunExecutionViewModel
             var detail = summary.ErrorMessage.Length > 220 ? summary.ErrorMessage[..220] + "…" : summary.ErrorMessage;
             status += " " + detail + " Open Results for the full error and recovery details.";
         }
-        return status;
+        return summary.Simulation is null ? status : "Simulation · " + status;
     }
 
 

@@ -15,12 +15,12 @@ internal static class OpenTapPluginSearch
         IEnumerable<string>? extraDirectories = null,
         IVisaBroker? visaBroker = null,
         bool enablePhysicalExecution = false,
-        NativeGpibTransport? nativeGpib = null, bool bindTransport = true)
+        NativeGpibTransport? nativeGpib = null, bool bindTransport = true, bool loadInstrumentLibrary = false)
     {
         lock (SearchGate)
         {
             var extras = extraDirectories?.ToArray() ?? [];
-            if (enablePhysicalExecution && visaBroker is not null)
+            if (loadInstrumentLibrary || (enablePhysicalExecution && visaBroker is not null))
             {
                 var executionDirectory = ExecutionInstrumentLibrary.EnsureLoaded(extras);
                 AddDirectory(executionDirectory);

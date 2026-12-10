@@ -159,7 +159,7 @@ public static partial class OfflineBenchBundle
         }
 
         RequireUniqueJson(sidecarBytes);
-        ProgramReferenceDeclarations.RequireSupportedJson(Encoding.UTF8.GetString(sidecarBytes));
+        ProgramSidecar.RequireSupportedJson(Encoding.UTF8.GetString(sidecarBytes));
         var sidecar = JsonSerializer.Deserialize(sidecarBytes, ProgramCatalogJsonContext.Default.ProgramSidecar)
             ?? throw new InvalidDataException("Offline program sidecar is empty.");
         var rules = sidecar.ReferenceRules ?? [];

@@ -162,6 +162,7 @@ public sealed record OpenTapRunSummary
     public DateTimeOffset StartedAt { get; init; }
     public DateTimeOffset CompletedAt { get; init; }
     public List<StoredSample> Samples { get; init; } = [];
+    public RunSimulationEvidence? Simulation { get; init; }
     public IReadOnlyList<SpectrumEnvelopeUse> SpectrumEnvelopes { get; init; } = [];
     public IReadOnlyList<SpectrumEnvelopeResult> SpectrumEnvelopeResults { get; init; } = [];
     public List<StoredEvent> Events { get; init; } = [];

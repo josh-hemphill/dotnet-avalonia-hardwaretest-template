@@ -16,6 +16,7 @@ public sealed class OpenTapHostCatalog : IOpenTapHostCatalog
     private readonly bool _enablePhysicalExecution;
     private bool _pluginSearchDone;
     internal NativeGpibTransport? NativeGpib { get; }
+    internal NativeGpibSimulation? Simulation { get; }
     public OpenTapHostCatalog(AppSettings settings, ILogger logger, IVisaBroker? visaBroker = null,
         bool trustConfiguredPluginDirectories = false, bool enablePhysicalExecution = false)
         : this(settings, logger, visaBroker, trustConfiguredPluginDirectories, enablePhysicalExecution, null) { }
@@ -32,11 +33,29 @@ public sealed class OpenTapHostCatalog : IOpenTapHostCatalog
                 throw new InvalidOperationException("A mutable VISA controller must support stable mode before commissioning native routes.");
             stable.FreezeMode(settings.UseMockVisa);
         }
-        NativeGpib = enablePhysicalExecution && visaBroker is not null && !settings.UseMockVisa
-            && routes.Length > 0 ? new NativeGpibTransport(routes, nativeOpen) : null;
+        if (!enablePhysicalExecution || visaBroker is null || routes.Length == 0) return;
+
+        if (!settings.UseMockVisa)
+        {
+            if (settings.NativeGpibSimulation is not null)
+                throw new InvalidDataException("Disable the native GPIB simulation profile before enabling physical VISA.");
+            NativeGpib = new NativeGpibTransport(routes, nativeOpen);
+        }
+        else if (settings.NativeGpibSimulation is { } profile)
+        {
+            if (nativeOpen is not null) throw new InvalidDataException("A scripted native profile cannot override a transport fixture.");
+            Simulation = new NativeGpibSimulation(profile.Resolve(settings.DataDirectory), routes, _logger);
+            _visaBroker = HostBusOwnership.RestrictToExplicitMock(visaBroker);
+            NativeGpib = new NativeGpibTransport(routes, simulation: Simulation);
+        }
     }
 
-    public void EnsurePlugins()
+    public static void ValidateNativeGpibEndpoints(IEnumerable<NativeGpibEndpoint> endpoints)
+        => _ = Worker.WorkerStartupConfiguration.CanonicalRoutes(endpoints);
+
+    public void EnsurePlugins() => EnsurePlugins(loadInstrumentLibrary: false);
+
+    internal void EnsurePlugins(bool loadInstrumentLibrary)
     {
         if (_pluginSearchDone)
         {
@@ -73,7 +92,7 @@ public sealed class OpenTapHostCatalog : IOpenTapHostCatalog
         }
 
         // Directory list mutations + Search share one gate (OpenTapPluginSearch.SearchSerialized).
-        OpenTapPluginSearch.SearchSerialized(extras, _visaBroker, _enablePhysicalExecution, NativeGpib, bindTransport: false);
+        OpenTapPluginSearch.SearchSerialized(extras, _visaBroker, _enablePhysicalExecution, NativeGpib, bindTransport: false, loadInstrumentLibrary: loadInstrumentLibrary);
         _pluginSearchDone = true;
     }
 

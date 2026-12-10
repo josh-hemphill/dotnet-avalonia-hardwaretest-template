@@ -13,6 +13,9 @@ public partial class SpectrumEnvelopesView : UserControl
     private void OnAddEnvelope(object? sender, RoutedEventArgs e)
         => (DataContext as AuthoringWorkspaceViewModel)?.BeginSpectrumEnvelope(create: true);
 
+    private void OnPreviewSpectrumFrequency(object? sender, RoutedEventArgs e)
+        => (DataContext as AuthoringWorkspaceViewModel)?.PreviewSpectrumFrequency();
+
     private void OnApplyEnvelope(object? sender, RoutedEventArgs e)
         => (DataContext as AuthoringWorkspaceViewModel)?.ApplySpectrumEnvelope();
 

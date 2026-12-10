@@ -1,3 +1,4 @@
+using HardwareTest.Core.Reporting;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Settings;
 using HardwareTest.Core.StationHealth;
@@ -17,7 +18,7 @@ public sealed class RunTestViewModelTests
 {
     private static RunTestViewModel CreateVm(
         FakeOpenTapSession? openTap = null,
-        FakeReportService? reports = null,
+        IReportService? reports = null,
         AppSettings? settings = null,
         OperatorSession? session = null,
         FakeRunStore? store = null,
@@ -156,6 +157,108 @@ public sealed class RunTestViewModelTests
         await reopened.Run.RunCommand.ExecuteAsync();
         Assert.True(reopened.IsSelectedProgramReady);
         Assert.Equal(1, tap.RunCount);
+    }
+
+    [Fact]
+    public async Task Scripted_run_persists_opening_mode_and_terminal_worker_evidence()
+    {
+        using var store = new FakeRunStore();
+        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        store.BeforeTerminalSave = () =>
+        {
+            _ = reached.TrySetResult();
+            return release.Task;
+        };
+        var digest = new string('a', 64);
+        var evidence = new RunSimulationEvidence("native-gpib", digest, "training-scenario");
+        var tap = new FakeOpenTapSession
+        {
+            RunResponse = id => new OpenTapRunSummary
+            {
+                RunId = id,
+                PlanName = "Training",
+                Result = RunResult.Cancelled,
+                Simulation = evidence,
+            },
+        };
+        var vm = CreateVm(tap, store: store, settings: new AppSettings
+        {
+            UseMockVisa = true,
+            NativeGpibSimulation = new("configured-script", digest),
+        });
+        vm.UiScheduler = action => action();
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm);
+
+        var run = vm.Run.RunCommand.ExecuteAsync();
+        string? runId = null;
+        try
+        {
+            await reached.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            runId = Assert.Single(await store.ListAsync()).RunId;
+            var opening = Assert.IsType<TestRunRecord>(await store.LoadAsync(runId));
+            Assert.True(opening.IsInProgress);
+            Assert.Equal(new RunSimulationEvidence("native-gpib", digest), opening.Simulation);
+            Assert.Equal([ReportKinds.Status], opening.RequestedReportKinds);
+        }
+        finally { _ = release.TrySetResult(); }
+
+        await run.WaitAsync(TimeSpan.FromSeconds(5));
+        var final = Assert.IsType<TestRunRecord>(await store.LoadAsync(runId!));
+        Assert.False(final.IsInProgress);
+        Assert.Equal(RunResult.Cancelled, final.Result);
+        Assert.Equal(evidence, final.Simulation);
+    }
+
+    [Fact]
+    public async Task Scripted_run_automatically_renders_diagnostics_and_preserves_production_station_health()
+    {
+        using var store = new FakeRunStore();
+        var health = new FakeStationHealthStore();
+        var settings = new AppSettings { UseMockVisa = true, NativeGpibSimulation = new("script.json", new string('c', 64)) };
+        using var reports = new TypstReportService(store, settings);
+        var tap = new FakeOpenTapSession
+        {
+            RunResponse = id => new OpenTapRunSummary
+            {
+                RunId = id,
+                PlanName = "Training bench",
+                Result = RunResult.Passed,
+                Simulation = new("native-gpib", settings.NativeGpibSimulation.Sha256, "training"),
+                Samples =
+                [
+                    new() { MetricKey = StationHealthRecorder.OffsetMetric, Unit = "V", Value = 0.025 },
+                    new() { MetricKey = StationHealthRecorder.AgeMetric, Unit = "h", Value = 1 },
+                ],
+            },
+        };
+        var vm = CreateVm(tap, reports, settings, store: store, stationHealthStore: health);
+        vm.UiScheduler = action => action();
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        var program = new ProgramItemViewModel
+        {
+            Id = "training",
+            DisplayName = "Training bench",
+            Path = SampleProgramFactory.EmbeddedName,
+            LoadKind = ProgramLoadKind.FactorySample,
+            ProgramKind = ProgramKinds.StationHealth,
+            ReportKinds = [ReportKinds.Status, ReportKinds.Certification],
+            DefaultReportKind = ReportKinds.Certification,
+        };
+        vm.ProgramSelection.Programs.Add(program);
+        vm.ProgramSelection.SelectedProgram = program;
+        await ConfirmReadyAsync(vm);
+        await vm.Run.RunCommand.ExecuteAsync();
+
+        var runId = Assert.Single(await store.ListAsync()).RunId;
+        var record = Assert.IsType<TestRunRecord>(await store.LoadAsync(runId));
+        Assert.Equal("training", record.Simulation?.Scenario);
+        Assert.Equal(ReportKinds.Status, record.DefaultReportKind);
+        Assert.Equal(ReportKinds.Status, Assert.Single(record.Reports).Kind);
+        Assert.True(File.Exists(record.Reports[0].PdfPath), vm.Status);
+        Assert.Contains("Simulation", vm.Status, StringComparison.Ordinal);
+        Assert.Empty(health.Written);
     }
 
     [Fact]

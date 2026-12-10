@@ -1,5 +1,6 @@
 using System.Collections.Frozen;
 using System.Reflection;
+using HardwareTest.Core.Settings;
 using HardwareTest.OpenTap.Plugins.Instruments;
 using OpenTap;
 
@@ -13,9 +14,12 @@ internal sealed class PlanDeviceOverlay : IDisposable
     internal Guid Owner { get; } = Guid.NewGuid();
     internal IReadOnlyDictionary<Guid, string> AuthoredSlots { get; }
     private PlanDeviceOverlay(IReadOnlyDictionary<Guid, string> slots) => AuthoredSlots = slots;
-    internal static PlanDeviceOverlay Apply(TestPlan plan, StationDeviceContext context)
+    internal static PlanDeviceOverlay Apply(TestPlan plan, StationDeviceContext context,
+        IReadOnlyDictionary<string, StationSerialEndpoint>? serialEndpoints = null, bool scriptedNativeGpib = false, string? stationDataDirectory = null)
     {
         var references = new List<(ITestStep Step, PropertyInfo Property, Instrument Resource, string Slot, DeviceBinding? Binding)>();
+        var serial = new Dictionary<IStationSerialResource, StationSerialEndpoint?>(ReferenceEqualityComparer.Instance);
+        var claimedSerial = new Dictionary<string, IStationSerialResource>(StringComparer.Ordinal);
         var legacy = new Dictionary<Instrument, string>(ReferenceEqualityComparer.Instance);
         var legacyVisa = new Dictionary<string, Instrument>(StringComparer.Ordinal);
         var logical = new Dictionary<Guid, string>();
@@ -27,6 +31,29 @@ internal sealed class PlanDeviceOverlay : IDisposable
                 if (property.GetValue(step) is not Instrument resource || InstrumentResourceAccess.ResourceProperty(resource) is null) continue;
                 var slot = string.IsNullOrWhiteSpace(resource.Name) ? resource.GetType().Name : resource.Name;
                 if (resource.IsConnected) throw new InvalidOperationException($"Slot '{slot}' is already open outside this run.");
+                if (resource is IStationSerialResource serialResource)
+                {
+                    var raw = InstrumentResourceAccess.GetResource(resource);
+                    var address = context.ResolveIndependentAddress(slot, raw);
+                    if (scriptedNativeGpib && (!address.StartsWith("MOCK::", StringComparison.OrdinalIgnoreCase)
+                        || !string.IsNullOrWhiteSpace(serialResource.StationSerialSlot)))
+                    {
+                        throw new InvalidOperationException($"Serial resource '{slot}' needs an explicit mock address for scripted native GPIB.");
+                    }
+                    if (serialResource.StationSerialSlot is { Length: > 0 } serialSlot)
+                    {
+                        if (serialEndpoints is null || !serialEndpoints.TryGetValue(serialSlot, out var endpoint))
+                            throw new InvalidOperationException($"Configure the serial station slot '{serialSlot}' before running.");
+                        if (address != raw && !string.Equals(address, endpoint.Address, StringComparison.Ordinal))
+                            throw new InvalidOperationException($"Serial slot '{serialSlot}' conflicts with the run's address override.");
+                        if (claimedSerial.TryGetValue(endpoint.Address, out var other) && !ReferenceEquals(other, serialResource))
+                            throw new InvalidOperationException($"Distinct resources cannot share serial station slot '{serialSlot}'.");
+                        claimedSerial[endpoint.Address] = serialResource;
+                        serial[serialResource] = endpoint;
+                        continue;
+                    }
+                    if (stationDataDirectory is not null) serial[serialResource] = null;
+                }
                 if (resource is RegisteredInstrument registered)
                 {
                     references.Add((step, property, resource, slot, context.Resolve(context.PlanId, slot, registered.Binding)));
@@ -68,6 +95,11 @@ internal sealed class PlanDeviceOverlay : IDisposable
         var overlay = new PlanDeviceOverlay(logical.ToFrozenDictionary());
         try
         {
+            foreach (var (resource, endpoint) in serial)
+            {
+                overlay._restore.Add(resource.ApplyStationSerialEndpoint(endpoint, stationDataDirectory
+                    ?? throw new InvalidOperationException("A serial station binding requires a station data directory.")).Dispose);
+            }
             foreach (var item in existingOwners) overlay._restore.Add(item.Owner.ComposeExistingRunOwner(item.Binding, overlay.Owner));
             foreach (var (Target, Property, Original, Replacement) in replacements)
             {

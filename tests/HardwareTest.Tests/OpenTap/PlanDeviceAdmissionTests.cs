@@ -15,7 +15,7 @@ public sealed class PlanDeviceAdmissionTests
 {
     public PlanDeviceAdmissionTests() => _ = PublishedLibraryMetadataFixture.Assembly;
     private static void Bind(OpenTapSession session, TestPlan plan) => typeof(OpenTapSession).GetMethod("BindPlan", BindingFlags.Instance | BindingFlags.NonPublic)!
-        .Invoke(session, [plan, "admission.TapPlan", "admission", null]);
+        .Invoke(session, [plan, "admission.TapPlan", "admission", null, null]);
     private static TestPlan Plan(params ITestStep[] steps) { var plan = new TestPlan(); foreach (var step in steps) plan.ChildTestSteps.Add(step); return plan; }
     [Fact]
     public void Portable_warning_survives_worker_snapshot_and_pure_station_composition_can_resolve_it()

@@ -180,6 +180,7 @@ public sealed class FileReportRevisionStore(IRunStore runs, IClock? clock = null
             throw new ArgumentException("Report kind must be a portable filename.", nameof(kind));
         ReportEvidenceWriteGuard.RequireReportWritable(run, runs.GetRunDirectory(run.RunId));
         ReportEvidenceWriteGuard.RequireCompletedAttempt(run);
+        if (run.Simulation is not null) throw new InvalidOperationException("Simulation reports support diagnostic use only.");
         var candidate = ReportRevisions.Clone(run);
         await ReportRevisions.RefreshHistoryAsync(candidate, runs, cancellationToken).ConfigureAwait(false);
         var snapshot = JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord);
@@ -197,6 +198,8 @@ public sealed class FileReportRevisionStore(IRunStore runs, IClock? clock = null
             Kind = kind,
             Title = ReportKinds.Title(kind),
             Role = ReportArtifactRoles.Issued,
+            PlotPolicy = run.Reports.LastOrDefault(report => ReportArtifactRoles.IsWorking(report.Role)
+                && string.Equals(report.Kind, kind, StringComparison.OrdinalIgnoreCase))?.PlotPolicy,
             RevisionId = id,
             RevisionNumber = candidate.Reports.Where(r => ReportArtifactRoles.IsIssued(r.Role)
                 && string.Equals(r.Kind, kind, StringComparison.OrdinalIgnoreCase)).Select(r => r.RevisionNumber).DefaultIfEmpty().Max() + 1,

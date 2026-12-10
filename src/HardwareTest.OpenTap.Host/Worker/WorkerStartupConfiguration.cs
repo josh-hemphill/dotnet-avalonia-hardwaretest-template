@@ -12,10 +12,20 @@ internal sealed class WorkerStartupConfiguration
     internal JsonElement InitPayload { get; }
     internal string Identity { get; }
     internal bool UseMockVisa { get; }
+    internal string? SimulationDigest { get; }
     private WorkerStartupConfiguration(AppSettings settings)
     {
         var routes = CanonicalRoutes(settings.NativeGpibEndpoints);
-        Identity = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new WorkerNativeConfiguration(settings.UseMockVisa, routes), WorkerJsonContext.Default.WorkerNativeConfiguration)));
+        if (settings.NativeGpibSimulation is { } profile)
+        {
+            if (!settings.UseMockVisa || routes.Length == 0)
+                throw new InvalidDataException("Scripted native GPIB requires mock VISA and explicit native routes.");
+            settings.NativeGpibSimulation = profile.Resolve(settings.DataDirectory);
+        }
+        Identity = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
+            new WorkerNativeConfiguration(settings.UseMockVisa, routes, settings.NativeGpibSimulation, StationSerialEndpoint.Canonicalize(settings.SerialEndpoints)),
+            WorkerJsonContext.Default.WorkerNativeConfiguration)));
+        SimulationDigest = settings.NativeGpibSimulation?.Sha256;
         UseMockVisa = settings.UseMockVisa;
         InitPayload = WorkerProtocol.SerializePayload(new WorkerInitRequest { Settings = settings }, WorkerJsonContext.Default.WorkerInitRequest);
     }
@@ -42,6 +52,8 @@ internal sealed class WorkerStartupConfiguration
         }
         return [.. routes.OrderBy(route => route.Address, StringComparer.Ordinal)];
     }
-    internal static bool SameRoutes(AppSettings left, AppSettings right) => CanonicalRoutes(left.NativeGpibEndpoints).SequenceEqual(CanonicalRoutes(right.NativeGpibEndpoints));
+    internal static bool SameRoutes(AppSettings left, AppSettings right) => left.NativeGpibSimulation == right.NativeGpibSimulation
+        && StationSerialEndpoint.Canonicalize(left.SerialEndpoints).SequenceEqual(StationSerialEndpoint.Canonicalize(right.SerialEndpoints))
+        && CanonicalRoutes(left.NativeGpibEndpoints).SequenceEqual(CanonicalRoutes(right.NativeGpibEndpoints));
 }
-public sealed record WorkerNativeConfiguration(bool UseMockVisa, NativeGpibEndpoint[] Routes);
+public sealed record WorkerNativeConfiguration(bool UseMockVisa, NativeGpibEndpoint[] Routes, NativeGpibSimulationProfile? Simulation = null, StationSerialEndpoint[]? SerialEndpoints = null);

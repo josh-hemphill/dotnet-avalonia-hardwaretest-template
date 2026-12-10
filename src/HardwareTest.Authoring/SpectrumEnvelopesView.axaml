@@ -45,12 +45,38 @@
               <TextBox Text="{Binding EditedBy}" IsReadOnly="{Binding IsReadOnly}" AutomationProperties.Name="Spectrum envelope editor"/>
               <TextBlock Text="Change reason"/>
               <TextBox Text="{Binding ChangeReason}" IsReadOnly="{Binding IsReadOnly}" AutomationProperties.Name="Spectrum envelope change reason"/>
+              <Expander Header="Frequency input (optional)" AutomationProperties.Name="Spectrum frequency input" HorizontalContentAlignment="Stretch">
+                <StackPanel Spacing="6">
+                  <TextBlock Text="Leave the input key blank for fixed Hz. Set a numeric session field ID or enter a scalar metric key and the publishing step ID. The input frequency replaces the anchor and the scale multiplies offsets from it." TextWrapping="Wrap"/>
+                  <TextBlock Text="Input key"/>
+                  <TextBox Text="{Binding FrequencyKey}" IsReadOnly="{Binding IsReadOnly}" AutomationProperties.Name="Frequency input key"/>
+                  <TextBlock Text="Producer step ID (blank for session input)"/>
+                  <TextBox Text="{Binding FrequencyProducer}" IsReadOnly="{Binding IsReadOnly}" AutomationProperties.Name="Frequency producer step ID"/>
+                  <TextBlock Text="Input unit"/>
+                  <ComboBox ItemsSource="{Binding FrequencyUnits}" SelectedItem="{Binding FrequencyUnit, Mode=TwoWay}" IsEnabled="{Binding !IsReadOnly}" AutomationProperties.Name="Frequency input unit"/>
+                  <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto,Auto" ColumnSpacing="8" RowSpacing="4">
+                    <TextBlock Text="Minimum input"/>
+                    <TextBlock Grid.Column="1" Text="Maximum input"/>
+                    <TextBox Grid.Row="1" Text="{Binding FrequencyMinimum}" IsReadOnly="{Binding IsReadOnly}" AutomationProperties.Name="Minimum frequency input"/>
+                    <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding FrequencyMaximum}" IsReadOnly="{Binding IsReadOnly}" AutomationProperties.Name="Maximum frequency input"/>
+                    <TextBlock Grid.Row="2" Text="Anchor (Hz)"/>
+                    <TextBlock Grid.Row="2" Grid.Column="1" Text="Scale"/>
+                    <TextBox Grid.Row="3" Text="{Binding FrequencyAnchor}" IsReadOnly="{Binding IsReadOnly}" AutomationProperties.Name="Frequency anchor Hz"/>
+                    <TextBox Grid.Row="3" Grid.Column="1" Text="{Binding FrequencyScale}" IsReadOnly="{Binding IsReadOnly}" AutomationProperties.Name="Frequency scale"/>
+                  </Grid>
+                  <StackPanel Spacing="4" IsVisible="{Binding !IsReadOnly}">
+                    <TextBlock Text="Example input (in the selected unit)"/>
+                    <TextBox Text="{Binding FrequencyPreviewValue}" AutomationProperties.Name="Example frequency input"/>
+                    <Button Content="Preview resolved bands" AutomationProperties.Name="Preview resolved bands" Click="OnPreviewSpectrumFrequency" HorizontalAlignment="Left"/>
+                  </StackPanel>
+                </StackPanel>
+              </Expander>
               <TextBlock Text="Frequency knots" FontWeight="SemiBold"/>
               <TextBlock Text="Frequency (Hz), golden, lower, upper. Enter or paste one row per line, using tabs or commas and a decimal point." TextWrapping="Wrap"/>
               <TextBox Text="{Binding Knots}" IsReadOnly="{Binding IsReadOnly}" AcceptsReturn="True" FontFamily="monospace"
                        MinHeight="100" MaxHeight="240" Margin="0,0,8,0" AutomationProperties.Name="Spectrum frequency knots"/>
               <TextBlock Text="Scoring bands" FontWeight="SemiBold"/>
-              <TextBlock Text="Band name, start (Hz), end (Hz), max deviation (dB), max gap (Hz), minimum points." TextWrapping="Wrap"/>
+              <TextBlock Text="Band name, start (Hz), end (Hz), max deviation (dB), max gap (Hz), minimum points, optional mean excursion (dB), optional peak excursion cap (dB) with a mean policy. Leave the excursion columns empty for strict limits." TextWrapping="Wrap"/>
               <TextBox Text="{Binding Bands}" IsReadOnly="{Binding IsReadOnly}" AcceptsReturn="True" FontFamily="monospace"
                        MinHeight="80" MaxHeight="180" Margin="0,0,8,0" AutomationProperties.Name="Spectrum scoring bands"/>
               <WrapPanel>

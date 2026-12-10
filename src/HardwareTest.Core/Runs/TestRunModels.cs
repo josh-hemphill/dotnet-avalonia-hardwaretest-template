@@ -6,6 +6,7 @@ using HardwareTest.Core.Credentials;
 using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Reporting;
 using HardwareTest.Core.Serialization;
+using HardwareTest.Core.Settings;
 using HardwareTest.Core.Spectra;
 
 namespace HardwareTest.Core.Runs;
@@ -54,7 +55,8 @@ public sealed class TestRunRecord
     public string? ExecutionScope { get; set; }
     public string? SelectedStepPath { get; set; }
     [JsonIgnore]
-    public string ExecutionScopeText => RunExecutionScopes.Describe(ExecutionScope, SelectedStepPath);
+    public string ExecutionScopeText => Simulation is null ? RunExecutionScopes.Describe(ExecutionScope, SelectedStepPath)
+        : "Simulation · " + RunExecutionScopes.Describe(ExecutionScope, SelectedStepPath);
     public BenchReferenceContext? ReferenceContext { get; set; }
     public List<BenchReferenceRule> ReferenceRules { get; set; } = [];
     public List<BenchReferenceUse> ReferenceUses { get; set; } = [];
@@ -67,6 +69,7 @@ public sealed class TestRunRecord
     public string? DutPartNumber { get; set; }
     public string? DutRevision { get; set; }
     public string? SessionId { get; set; }
+    public RunSimulationEvidence? Simulation { get; set; }
     public Dictionary<string, JsonElement> SessionFields { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public string? OperatorName { get; set; }
     public List<ReportAttestation> Attestations { get; set; } = [];
@@ -112,6 +115,7 @@ public sealed class RunReportArtifact
     public int RevisionNumber { get; set; }
     public string? RunSnapshotPath { get; set; }
     public string? SidecarSha256 { get; set; }
+    public ReportPlotPolicy? PlotPolicy { get; set; }
 }
 
 /// Well-known report artifact roles (string constants, not a runtime enum).
@@ -350,6 +354,7 @@ public static class SampleResultSources
 {
     public const string Measured = "measured";
     public const string Cached = "cached";
+    public const string Unverified = "unverified";
 }
 
 /// Config / timing mark published on the same elapsed clock as Sample.

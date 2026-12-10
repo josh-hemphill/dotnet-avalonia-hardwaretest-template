@@ -88,6 +88,7 @@
       "enum": ["warn", "block"],
       "description": "DUT gate level when requireStationHealth is true. Default warn."
     },
+    "nativeGpibSimulationScenario": { "type": "string", "minLength": 1, "maxLength": 100 },
     "spectrumEnvelopes": {
       "type": "array",
       "items": {
@@ -102,6 +103,19 @@
           "editedBy": { "type": "string", "minLength": 1 },
           "editedAt": { "type": "string", "format": "date-time" },
           "changeReason": { "type": "string", "minLength": 1 },
+          "frequencyBinding": {
+            "type": "object", "additionalProperties": false,
+            "required": ["key", "unit", "minimum", "maximum", "anchorHz"],
+            "properties": {
+              "key": { "type": "string", "minLength": 1 },
+              "unit": { "enum": ["Hz", "kHz", "MHz", "GHz"] },
+              "minimum": { "type": "number", "minimum": 0 },
+              "maximum": { "type": "number", "minimum": 0 },
+              "anchorHz": { "type": "number", "minimum": 0 },
+              "scale": { "type": "number", "exclusiveMinimum": 0, "default": 1 },
+              "producerStepId": { "type": "string", "format": "uuid" }
+            }
+          },
           "knots": {
             "type": "array", "minItems": 2, "maxItems": 4096,
             "items": {
@@ -119,12 +133,15 @@
             "items": {
               "type": "object", "additionalProperties": false,
               "required": ["name", "startHz", "endHz", "maximumDeviationDb", "maximumGapHz"],
+              "dependentRequired": { "maximumPeakExcursionDb": ["maximumMeanExcursionDb"] },
               "properties": {
                 "name": { "type": "string", "minLength": 1 },
                 "startHz": { "type": "number", "minimum": 0 },
                 "endHz": { "type": "number", "minimum": 0 },
                 "maximumDeviationDb": { "type": "number", "minimum": 0 },
                 "maximumGapHz": { "type": "number", "exclusiveMinimum": 0 },
+                "maximumMeanExcursionDb": { "type": "number", "minimum": 0 },
+                "maximumPeakExcursionDb": { "type": "number", "minimum": 0 },
                 "minimumPoints": { "type": "integer", "minimum": 2, "default": 2 }
               }
             }

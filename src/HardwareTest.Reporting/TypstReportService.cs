@@ -88,15 +88,16 @@ public sealed class TypstReportService(
         cancellationToken.ThrowIfCancellationRequested();
         var dir = _runStore.GetRunDirectory(run.RunId);
         ReportEvidenceWriteGuard.RequireReportWritable(run, dir);
-        var compiled = new List<(string Kind, string Title, byte[] Pdf)>();
+        var compiled = new List<(string Kind, string Title, byte[] Pdf, ReportPlotPolicy PlotPolicy)>();
+        var plotPolicy = ReportPlotPolicy.FromSettings(_settings);
         foreach (var kind in kinds)
         {
             var title = KindTitle(kind);
             var pdfBytes = await Task.Run(
-                    () => CompileTemplateCore(run, kind, history, title, cancellationToken, compileIdentity),
+                    () => CompileTemplateCore(run, kind, history, title, cancellationToken, compileIdentity, plotPolicy),
                     cancellationToken)
                 .ConfigureAwait(false);
-            compiled.Add((kind, title, pdfBytes));
+            compiled.Add((kind, title, pdfBytes, plotPolicy));
         }
 
         ReportEvidenceWriteGuard.RequireReportWritable(run, dir);
@@ -106,7 +107,7 @@ public sealed class TypstReportService(
         var saveAttempted = false;
         try
         {
-            foreach (var (Kind, Title, Pdf) in compiled)
+            foreach (var (Kind, Title, Pdf, PlotPolicy) in compiled)
             {
                 var path = Path.Combine(dir, $"{Kind}-working-{generation}.pdf");
                 await AtomicFile.WriteAllBytesAsync(path, Pdf, cancellationToken).ConfigureAwait(false);
@@ -117,6 +118,7 @@ public sealed class TypstReportService(
                     PdfPath = path,
                     GeneratedAt = now,
                     Role = ReportArtifactRoles.Working,
+                    PlotPolicy = PlotPolicy,
                 });
                 _logger.Information("Wrote {Kind} PDF for run {RunId} to {Path}", Kind, run.RunId, path);
             }
@@ -185,6 +187,7 @@ public sealed class TypstReportService(
             PlanName = suiteRun.SuiteName,
             StartedAt = suiteRun.StartedAt,
             CompletedAt = suiteRun.CompletedAt,
+            Simulation = suiteRun.PlanRuns.Select(run => run.Simulation).FirstOrDefault(mode => mode is not null),
             Result = suiteRun.Result,
             ErrorMessage = suiteRun.ErrorMessage,
             Samples = [.. suiteRun.PlanRuns.SelectMany(p => p.Samples)],
@@ -298,10 +301,16 @@ public sealed class TypstReportService(
         DutHistoryReport? history,
         string title,
         CancellationToken cancellationToken,
-        ReportAttestation? compileIdentity = null)
+        ReportAttestation? compileIdentity = null,
+        ReportPlotPolicy? plotPolicy = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var assets = run.ReportTemplates.TryGetValue(kind, out var template)
+        if (run.Simulation is not null && kind != ReportKinds.Status)
+            throw new InvalidDataException("Simulation runs support diagnostic reports only.");
+
+        var assets = run.Simulation is not null
+            ? TypstReportAssets.Load("test-report.typ", dataDirectory: null, cancellationToken)
+            : run.ReportTemplates.TryGetValue(kind, out var template)
             ? ReportTemplateSnapshot.Read(_runStore.GetRunDirectory(run.RunId), kind, template, cancellationToken)
             : kind is ReportKinds.Status or ReportKinds.Certification
                 ? TypstReportAssets.Load(ResolveTemplateName(kind), _settings.DataDirectory, cancellationToken)
@@ -313,11 +322,16 @@ public sealed class TypstReportService(
         _ = snapshot.Attestations.RemoveAll(a =>
             string.Equals(a.ReportKind, kind, StringComparison.OrdinalIgnoreCase));
         var resultJson = JsonSerializer.Serialize(snapshot, AppJsonContext.Default.TestRunRecord);
-        var includePlots = _settings.EmbedPlotsInReport && run.Samples.Count > 0;
+        var working = run.Reports.LastOrDefault(report => ReportArtifactRoles.IsWorking(report.Role)
+            && string.Equals(report.Kind, kind, StringComparison.OrdinalIgnoreCase));
+        plotPolicy ??= working?.PlotPolicy ?? (working is null
+            ? ReportPlotPolicy.FromSettings(_settings)
+            : new ReportPlotPolicy(_settings.EmbedPlotsInReport, ReportPlotPolicy.DefaultTypedCap, false, false));
+        var includePlots = plotPolicy.EmbedPlots && run.Samples.Count > 0;
         var includeHistory = string.Equals(kind, ReportKinds.Status, StringComparison.OrdinalIgnoreCase)
                              && history is not null
                              && !string.IsNullOrWhiteSpace(history.OperatorSummary);
-        return CompileOnce(assets, run, resultJson, includePlots, includeHistory, history, title, kind, compileIdentity, cancellationToken);
+        return CompileOnce(assets, run, resultJson, includePlots, plotPolicy, includeHistory, history, title, kind, compileIdentity, cancellationToken);
     }
 
     private byte[] CompileOnce(
@@ -325,6 +339,7 @@ public sealed class TypstReportService(
         TestRunRecord run,
         string resultJson,
         bool includePlots,
+        ReportPlotPolicy plotPolicy,
         bool includeHistory,
         DutHistoryReport? history,
         string title,
@@ -367,11 +382,18 @@ public sealed class TypstReportService(
                 .Select(step => $"{step.StepPath}: {step.OutcomeDetail}")),
             ["runJson"] = resultJson,
             ["includePlots"] = includePlots ? "true" : "false",
+            ["plotSectionEnabled"] = plotPolicy.EmbedPlots ? "true" : "false",
+            ["typedPlotCap"] = ReportPlotPolicy.ClampTypedCap(plotPolicy.TypedCap).ToString(CultureInfo.InvariantCulture),
+            ["logFrequencyPlots"] = plotPolicy.LogFrequency ? "true" : "false",
+            ["prioritizeAcceptancePlots"] = plotPolicy.PrioritizeAcceptance ? "true" : "false",
             ["includeHistory"] = includeHistory ? "true" : "false",
             ["historySummary"] = historySummary,
             ["historySeverity"] = historySeverity,
             ["historyMetrics"] = historyMetrics,
             ["operatorName"] = operatorName,
+            ["simulation"] = run.Simulation is { } simulation
+                ? $"Simulated run · {simulation.Mode} · {simulation.Scenario ?? "scenario not recorded"} · SHA-256 {simulation.Digest}"
+                : string.Empty,
             ["attestationKind"] = attestationKind,
             ["attestationDetail"] = attestationDetail,
             ["attestationAt"] = attestationAt,

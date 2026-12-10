@@ -81,7 +81,41 @@ public sealed class ProgramSidecar
     public string? StationHealthProfileId { get; set; }
     /// Additional operator acceptance criteria evaluated against explicitly selected bench references.
     public List<BenchReferenceRule>? ReferenceRules { get; set; }
+    public string? NativeGpibSimulationScenario { get; set; }
     public SpectrumEnvelope[]? SpectrumEnvelopes { get; set; }
+
+    public static void RequireSupportedJson(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        ProgramReferenceDeclarations.RequireSupportedJson(document.RootElement);
+        ProgramSpectrumDeclarations.RequireSupportedJson(document.RootElement);
+    }
+
+    public static string? SpectrumDeclarationError(IReadOnlyList<SpectrumEnvelope>? envelopes, IReadOnlyList<ProgramSessionField>? fields)
+    {
+        if (SpectrumEnvelopeEvaluator.DeclarationError(envelopes) is { } geometryError) return geometryError;
+
+        foreach (var envelope in envelopes ?? [])
+        {
+            if (envelope.FrequencyBinding is { ProducerStepId: null } input
+                && !(fields ?? []).Any(field => field is { Kind: ProgramSessionField.Number }
+                    && string.Equals(field.Id, input.Key, StringComparison.OrdinalIgnoreCase)))
+            {
+                return $"Envelope '{envelope.Id}' needs a numeric session field named '{input.Key}'.";
+            }
+        }
+        return null;
+    }
+
+    public static string? SpectrumProducerError(IReadOnlyList<SpectrumEnvelope>? envelopes, Func<Guid, bool> containsProducer)
+    {
+        foreach (var envelope in envelopes ?? [])
+        {
+            if (envelope?.FrequencyBinding?.ProducerStepId is { } producer && !containsProducer(producer))
+                return $"Envelope '{envelope.Id}' needs a unique enabled producer step with ID '{producer}'.";
+        }
+        return null;
+    }
 }
 
 [JsonSourceGenerationOptions(
@@ -430,7 +464,7 @@ public static class ProgramCatalog
             using var stream = new MemoryStream(bytes, writable: false);
             using var reader = new StreamReader(stream, new System.Text.UTF8Encoding(false, true), detectEncodingFromByteOrderMarks: true);
             var raw = reader.ReadToEnd();
-            ProgramReferenceDeclarations.RequireSupportedJson(raw);
+            ProgramSidecar.RequireSupportedJson(raw);
             var sidecar = JsonSerializer.Deserialize(raw, ProgramCatalogJsonContext.Default.ProgramSidecar)
                 ?? throw new InvalidDataException("The program sidecar is empty.");
             var errors = BenchReferenceEvaluator.ValidateRules(sidecar.ReferenceRules ?? []);
@@ -440,7 +474,7 @@ public static class ProgramCatalog
         }
         catch (Exception error) when (error is JsonException or IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
         {
-            declarationError = $"Cannot read this program's reference requirements: {error.Message} Restore its supported compiled sidecar and reload programs.";
+            declarationError = $"Cannot read this program's sidecar: {error.Message} Restore its supported compiled sidecar and reload programs.";
             return null;
         }
     }

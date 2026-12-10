@@ -25,5 +25,8 @@ public sealed class PlanContractOptions
     /// Opt in to owned physical execution library/provider initialization when a broker is supplied.
     public bool EnablePhysicalExecution { get; init; }
 
+    /// Load verified instrument type definitions for passive station package validation.
+    public bool LoadInstrumentLibrary { get; init; }
+
     public PlanContractFormat Format { get; init; } = PlanContractFormat.Text;
 }

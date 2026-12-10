@@ -10,6 +10,36 @@ namespace HardwareTest.Tests.OpenTap;
 public sealed class TypedDutHelperTests
 {
     [Fact]
+    public void Raw_serial_plan_with_station_scope_obeys_an_existing_durable_claim()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        var endpoint = Endpoint();
+        try
+        {
+            var original = StationSerialClaim.Begin(directory.FullName, endpoint, Guid.NewGuid());
+            var opens = 0;
+            var resource = new SerialDutPort((_, _) => { opens++; return new Bytes("PONG\n"); })
+            {
+                Address = endpoint.ToLowerInvariant(),
+                EnablePhysicalPort = true,
+            };
+            using var binding = resource.ApplyStationSerialEndpoint(null, directory.FullName);
+            _ = Assert.Throws<InvalidOperationException>(resource.Open);
+            Assert.Equal(0, opens);
+            original.CloseCleanly();
+            resource.Open();
+            Assert.True(resource.Ping());
+            resource.Close();
+            Assert.Equal(1, opens);
+            Assert.Empty(Directory.GetFiles(Path.Combine(directory.FullName, "serial-claims")));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public void Peer_boundary_evidence_is_readonly_in_reflection_metadata()
     {
         var diagnostic = typeof(SerialDutPort).GetProperty(nameof(SerialDutPort.PeerBoundaryGeneration))!;

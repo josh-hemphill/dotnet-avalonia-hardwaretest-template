@@ -36,9 +36,11 @@ public static class CoreServiceCollectionExtensions
         _ = services.AddSingleton<IRunControl>(sp => new RunControl(sp.GetRequiredService<VisaSessionGate>()));
         _ = services.AddSingleton<ISafetyController, NoOpSafetyController>();
         _ = services.AddSingleton<MeasurementAcquisition>();
-        _ = services.AddSingleton<IRunStore>(_ => new FileRunStore(settingsStore.RunsDirectory));
+        var scriptedRuns = settingsStore.AppSettings.NativeGpibSimulation is not null;
+        var runsDirectory = settingsStore.RunsDirectory;
+        _ = services.AddSingleton<IRunStore>(_ => new FileRunStore(runsDirectory, scriptedRuns));
         _ = services.AddSingleton<ISuiteRunStore>(sp =>
-            new FileSuiteRunStore(sp.GetRequiredService<IRunStore>(), settingsStore.RunsDirectory));
+            new FileSuiteRunStore(sp.GetRequiredService<IRunStore>(), runsDirectory));
         _ = services.AddSingleton<IRunComparisonService>(sp =>
             new RunComparisonService(sp.GetRequiredService<IRunStore>()));
         _ = services.AddSingleton<IDutHistoryService>(sp =>

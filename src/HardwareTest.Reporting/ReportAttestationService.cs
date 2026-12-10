@@ -89,6 +89,8 @@ public sealed class ReportAttestationService : IReportAttestationService
 
     public bool HasValidAttestation(TestRunRecord run, string reportKind, string? revisionId)
     {
+        if (run.Simulation is not null) return false;
+
         var lookupKind = string.Equals(reportKind, PackageKind, StringComparison.OrdinalIgnoreCase)
             ? ReportKinds.Certification
             : reportKind;
@@ -101,6 +103,8 @@ public sealed class ReportAttestationService : IReportAttestationService
 
     public bool HasValidAttestationForPdf(TestRunRecord run, string reportKind, string pdfPath)
     {
+        if (run.Simulation is not null) return false;
+
         var kind = string.Equals(reportKind, PackageKind, StringComparison.OrdinalIgnoreCase)
             ? ReportKinds.Certification : reportKind;
         var artifact = run.Reports.FirstOrDefault(r => ReportArtifactRoles.IsIssued(r.Role)
@@ -226,6 +230,9 @@ public sealed class ReportAttestationService : IReportAttestationService
         bool skipSigning, RunEvidenceSnapshot? baseline, CancellationToken cancellationToken)
     {
         ReportEvidenceWriteGuard.RequireReportWritable(run, _runStore.GetRunDirectory(run.RunId));
+        if (run.Simulation is not null)
+            return Failure(null, "Simulation reports support diagnostic use only.");
+
         var broker = SnapshotBroker();
         var allowPresence = _settings.AllowPresenceInLieuOfSigning;
         var targetKind = string.Equals(reportKind, PackageKind, StringComparison.OrdinalIgnoreCase)

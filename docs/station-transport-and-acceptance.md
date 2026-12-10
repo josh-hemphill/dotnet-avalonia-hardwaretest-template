@@ -1,5 +1,7 @@
 # Native GPIB, spectrum acceptance and operator handoffs
 
+See [Configure advanced instrument workflows](advanced-instrument-workflows.md) for station presets, scripted GPIB, serial discovery, spectrum inputs and report plots.
+
 ## Commission native GPIB on a station
 
 Install the vendor VISA runtime and confirm the instrument's resource address in the vendor utility. In Operator, open **Settings**, enable **Engineer / debug mode**, and expand **Native GPIB endpoints**. Add each address that needs native framing, set its message bound and line endings, and fill in station driver defaults if needed. Turn off **Use mock VISA**, use **Save all settings**, and restart Operator before running.

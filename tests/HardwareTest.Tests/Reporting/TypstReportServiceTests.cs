@@ -81,7 +81,7 @@ public sealed class TypstReportServiceTests
     [Theory]
     [InlineData(ReportKinds.Status)]
     [InlineData(ReportKinds.Certification)]
-    public async Task Reports_plot_only_series_with_waveform_data(string kind)
+    public async Task Reports_plot_only_eligible_waveforms_and_identify_incomplete_series(string kind)
     {
         using var temp = new TempDataDirectory();
         var run = CreateRun();
@@ -93,8 +93,11 @@ public sealed class TypstReportServiceTests
         ];
         using var reports = new TypstReportService(new FileRunStore(temp.RunsDirectory), new AppSettings { EmbedPlotsInReport = true });
 
-        var scalarOnly = await CompileOrSkipAsync(() => reports.CompileReportAsync(run, kind));
-        Assert.DoesNotContain("Plots", ReadText(scalarOnly), StringComparison.Ordinal);
+        var incomplete = ReadText(await CompileOrSkipAsync(() => reports.CompileReportAsync(run, kind)));
+        Assert.Contains("No eligible waveforms to plot.", incomplete, StringComparison.Ordinal);
+        Assert.Contains("1 series unavailable", incomplete, StringComparison.Ordinal);
+        Assert.Contains("ONE-POINT", incomplete, StringComparison.Ordinal);
+        Assert.DoesNotContain("RESISTANCE-SCALAR", incomplete, StringComparison.Ordinal);
 
         run.Samples.AddRange(
         [
@@ -104,11 +107,12 @@ public sealed class TypstReportServiceTests
             new() { Channel = "Shared", MetricKey = "Measured current", StepPath = "Section/Current", Unit = "A", Value = 2 },
         ]);
         var plotted = ReadText(await CompileOrSkipAsync(() => reports.CompileReportAsync(run, kind)));
-        Assert.Contains("Plots", plotted, StringComparison.Ordinal);
+        Assert.Contains("Rendered 2 of 2 eligible plots.", plotted, StringComparison.Ordinal);
+        Assert.Contains("1 series unavailable", plotted, StringComparison.Ordinal);
         Assert.Contains("Measured voltage (V)", plotted, StringComparison.Ordinal);
         Assert.Contains("Measured current (A)", plotted, StringComparison.Ordinal);
         Assert.DoesNotContain("RESISTANCE-SCALAR", plotted, StringComparison.Ordinal);
-        Assert.DoesNotContain("ONE-POINT", plotted, StringComparison.Ordinal);
+        Assert.Contains("ONE-POINT", plotted, StringComparison.Ordinal);
 
         static string ReadText(byte[] bytes)
         {

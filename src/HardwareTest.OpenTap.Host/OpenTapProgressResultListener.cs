@@ -525,16 +525,10 @@ internal sealed partial class ProgressResultListener : ResultListener
     {
         var column = result.Columns.FirstOrDefault(c =>
             string.Equals(c.Name, "ResultSource", StringComparison.OrdinalIgnoreCase));
-        if (column is null || index >= column.Data.Length)
-        {
-            return null;
-        }
+        if (column is null) return null;
+        if (index >= column.Data.Length) return SampleResultSources.Unverified;
 
         var raw = Convert.ToString(column.Data.GetValue(index));
-        if (string.IsNullOrWhiteSpace(raw))
-        {
-            return null;
-        }
 
         if (string.Equals(raw, SampleResultSources.Cached, StringComparison.OrdinalIgnoreCase))
         {
@@ -546,7 +540,7 @@ internal sealed partial class ProgressResultListener : ResultListener
             return SampleResultSources.Measured;
         }
 
-        return null;
+        return SampleResultSources.Unverified;
     }
 
     private static double? TryReadOptionalDouble(ResultColumn? column, int index)

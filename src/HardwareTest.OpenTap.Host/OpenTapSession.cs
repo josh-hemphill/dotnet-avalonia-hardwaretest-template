@@ -77,6 +77,9 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         _bench = bench;
         _cancelExecuteWithToken = cancelExecuteWithToken;
         _clock = clock ?? SystemClock.Instance;
+        _serialDataDirectory = _settings.DataDirectory;
+        _serialEndpoints = StationSerialEndpoint.Canonicalize(_settings.SerialEndpoints)
+            .ToFrozenDictionary(endpoint => endpoint.Slot, StringComparer.OrdinalIgnoreCase);
         _catalog = new OpenTapHostCatalog(_settings, _logger, visaBroker, false, true, nativeOpen);
     }
 
@@ -189,16 +192,21 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         }
         LogicalInstrumentBindings.Canonicalize(plan, tapPlanPath);
         IReadOnlyList<SpectrumEnvelope> spectrumEnvelopes = [];
+        string? simulationScenario = null;
         var sidecarPath = Path.ChangeExtension(tapPlanPath, ".program.json");
         if (File.Exists(sidecarPath))
         {
             var raw = File.ReadAllText(sidecarPath);
-            ProgramReferenceDeclarations.RequireSupportedJson(raw);
+            ProgramSidecar.RequireSupportedJson(raw);
             var sidecar = JsonSerializer.Deserialize(raw, ProgramCatalogJsonContext.Default.ProgramSidecar)
                 ?? throw new InvalidOperationException("The program's operator settings are empty. Prepare the complete program again.");
             spectrumEnvelopes = sidecar.SpectrumEnvelopes ?? [];
-            if (SpectrumEnvelopeEvaluator.DeclarationError(spectrumEnvelopes) is { } spectrumError)
+            simulationScenario = sidecar.NativeGpibSimulationScenario;
+            if ((ProgramSidecar.SpectrumDeclarationError(spectrumEnvelopes, sidecar.SessionFields)
+                 ?? ProgramSpectrumDeclarations.ProducerError(spectrumEnvelopes, plan)) is { } spectrumError)
+            {
                 throw new InvalidOperationException(spectrumError);
+            }
             var ruleErrors = BenchReferenceEvaluator.ValidateRules(sidecar.ReferenceRules ?? []);
             if (ruleErrors.Count > 0)
                 throw new InvalidOperationException("The program's reference acceptance rules are invalid: " + string.Join(" ", ruleErrors));
@@ -209,17 +217,56 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             }
         }
         BindPlan(plan, tapPlanPath, string.IsNullOrWhiteSpace(plan.Name) ? Path.GetFileNameWithoutExtension(tapPlanPath) : plan.Name,
-            spectrumEnvelopes);
+            spectrumEnvelopes, simulationScenario);
         return Task.CompletedTask;
     }
 
     private IReadOnlyList<SpectrumEnvelope> _spectrumEnvelopes = [];
+    private string? _simulationScenario;
+    internal string? NativeGpibSimulationDigest => _catalog.Simulation?.Digest;
+    private readonly FrozenDictionary<string, StationSerialEndpoint> _serialEndpoints;
+    private readonly string _serialDataDirectory;
+
+    // This stop is scoped to scripted I/O. The physical connector has no operation-specific interruption.
+    internal void RequestNativeGpibSafetyStop() => _catalog.Simulation?.RequestSafetyStop();
+
+    private IDisposable? BeginNativeSimulation()
+    {
+        if (_catalog.Simulation is not { } simulation)
+        {
+            if (_settings.UseMockVisa && _simulationScenario is not null)
+                throw new InvalidDataException("This program declares a native GPIB scenario. Configure its approved transcript before running in mock mode.");
+            return null;
+        }
+        if (!string.Equals(_simulationScenario, simulation.Scenario, StringComparison.Ordinal))
+            throw new InvalidDataException("The program must declare the approved native GPIB simulation scenario.");
+        return simulation.BeginAttempt();
+    }
+
+    private OpenTapRunSummary DescribeNativeSimulation(OpenTapRunSummary summary)
+        => _catalog.Simulation is { } simulation
+            ? summary with { Simulation = new("native-gpib", simulation.Digest, simulation.Scenario) }
+            : summary;
+
+    private OpenTapRunSummary CompleteNativeSimulation(OpenTapRunSummary summary)
+    {
+        if (_catalog.Simulation is not { } simulation) return summary;
+        var applied = DescribeNativeSimulation(summary);
+        if (summary.Result == RunResult.Cancelled || simulation.CompletionError() is not { } error) return applied;
+
+        return applied with
+        {
+            Result = RunResult.Error,
+            Verdict = "Error",
+            ErrorMessage = string.IsNullOrWhiteSpace(summary.ErrorMessage) ? error : summary.ErrorMessage + " " + error,
+        };
+    }
 
     private Task<IReadOnlyList<SpectrumEnvelopeUse>> FreezeSpectrumAsync(CancellationToken cancellationToken)
         => SpectrumEnvelopeAudit.FreezeAsync(_settings.DataDirectory, Path.GetFileNameWithoutExtension(LoadedPlanPath) ?? "",
             _spectrumEnvelopes, _clock.UtcNow, cancellationToken);
 
-    private void BindPlan(TestPlan plan, string path, string displayName, IReadOnlyList<SpectrumEnvelope>? spectrumEnvelopes = null)
+    private void BindPlan(TestPlan plan, string path, string displayName, IReadOnlyList<SpectrumEnvelope>? spectrumEnvelopes = null, string? simulationScenario = null)
     {
         lock (_sync)
         {
@@ -235,6 +282,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             _referenceAcceptancePrepared = false; _referenceAcquisition = false;
             _plan = plan; _bindingRestoreFailure = null;
             _stationSlotAddresses = FrozenDictionary<string, string>.Empty;
+            _simulationScenario = simulationScenario;
             _spectrumEnvelopes = spectrumEnvelopes ?? []; _instruments = instruments; _dut = dut;
             LoadedPlanPath = path; LoadedPlanName = displayName; _stepTree = tree; _slots = slots;
         }
@@ -472,6 +520,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             if (failures.Count == 1) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failures[0]).Throw();
             if (failures.Count > 1) throw new AggregateException("Run execution and cleanup failed.", failures);
             if (summary is null) throw new InvalidOperationException("Run completed without an outcome.");
+            summary = DescribeNativeSimulation(summary);
             TerminalProgress.Publish(progress, summary);
             return summary;
         }
@@ -537,10 +586,11 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
+            using var simulation = BeginNativeSimulation();
             var planId = Path.GetFileNameWithoutExtension(LoadedPlanPath) ?? "plan";
             var station = _catalog.NativeGpib?.CreateContext(planId, _stationSlotAddresses)
                 ?? new StationDeviceContext(planId, [], _stationSlotAddresses, HostBusOwnership.SealApprovedAliases());
-            overlay = PlanDeviceOverlay.Apply(plan, station);
+            overlay = PlanDeviceOverlay.Apply(plan, station, _serialEndpoints, scriptedNativeGpib: _catalog.Simulation is not null, stationDataDirectory: _serialDataDirectory);
             var deviceIssues = OpenTapStepTree.Flatten(plan).Where(PlanDeviceOverlay.IsEnabled).Select(step => (Step: step.Name, Issue: step switch
             {
                 Plugins.Instruments.IRegisteredDeviceTransportStep operation => operation.ValidationIssue(operation.Instrument?.EffectiveBinding)
@@ -566,6 +616,11 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             {
                 try
                 {
+                    foreach (var envelope in _spectrumEnvelopes)
+                    {
+                        if (SpectrumEnvelopeEvaluator.SessionFrequencyError(envelope, _dutIdentity?.SessionFields) is { } frequencyError)
+                            throw new InvalidDataException(frequencyError);
+                    }
                     spectrum = await FreezeSpectrumAsync(cancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or FormatException)
@@ -599,6 +654,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
                     spectrum,
                     overlay.AuthoredSlots, overlay.Owner, publishTerminal: false)
                 .ConfigureAwait(false);
+            completedSummary = CompleteNativeSimulation(completedSummary);
             _lastSamples = [.. completedSummary.Samples];
             _lastEvents = [.. completedSummary.Events];
             return completedSummary;
@@ -687,6 +743,9 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         RaiseOperatorState();
         try
         {
+            using var releaseNative = safetyStop && context is not null
+                ? context.Control.Token.Register(RequestNativeGpibSafetyStop)
+                : default;
             try { stop?.Source.Cancel(); }
             finally { context?.Abort(); }
         }

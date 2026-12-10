@@ -21,13 +21,15 @@ internal sealed class NativeGpibTransport
     private readonly StationDeviceContext _bindingContext;
     private readonly IReadOnlyDictionary<string, string> _approvedAliases;
     private readonly Func<string, AccessModes, int, Ivi.Visa.IVisaSession> _open;
+    private readonly NativeGpibSimulation? _simulation;
 
     private sealed record Route(NativeGpibEndpoint Settings, BusKey Bus, BusDeviceAddress Device);
 
     public NativeGpibTransport(IEnumerable<NativeGpibEndpoint> endpoints,
-        Func<string, AccessModes, int, Ivi.Visa.IVisaSession>? open = null)
+        Func<string, AccessModes, int, Ivi.Visa.IVisaSession>? open = null, NativeGpibSimulation? simulation = null)
     {
-        _open = open ?? GlobalResourceManager.Open;
+        _simulation = simulation;
+        _open = simulation is null ? open ?? GlobalResourceManager.Open : (address, _, _) => simulation.Open(address);
         var settings = endpoints.ToArray();
         if (NativeGpibEndpoint.ValidationError(settings) is { } error) throw new InvalidDataException(error);
         var routes = new Dictionary<string, Route>(StringComparer.Ordinal);
@@ -41,6 +43,7 @@ internal sealed class NativeGpibTransport
         _bindingContext = new StationDeviceContext("native-route", _routes.Values.Select(route => route.Settings), approvedAliases: _approvedAliases);
         HostBusOwnership.DeclareNativeBoards(_routes.Values.Select(route => route.Bus.Board));
         if (_routes.Count > 0) NativeGpibAdapters.EnsureConnector();
+        if (simulation is not null) return;
         lock (RegisteredBoards)
         {
             foreach (var route in _routes.Values)
@@ -84,8 +87,9 @@ internal sealed class NativeGpibTransport
         var binding = DeviceBindingSettings.Merge(new(driverId, station.Address, TimeoutMilliseconds: (int)duration.TotalMilliseconds), StationBinding(station));
         var endpoint = new Endpoint(DeviceDriverCatalog.Find(driverId).EndpointScheme, station.Address);
         var provider = new OpenTapGpibDeviceProvider(
-            connector => [DeviceDriverCatalog.CreateFactory(binding, new ClaimingNativeConnector(connector))],
-            (resource, remaining) => OpenVisa(resource, BoundTimeout(remaining)), Coordinator,
+            connector => [DeviceDriverCatalog.CreateFactory(binding,
+                _simulation is null ? new ClaimingNativeConnector(connector) : connector)],
+            (resource, remaining) => OpenVisa(resource, BoundTimeout(remaining)), CoordinatorForOpen,
             [new(new(endpoint, route.Bus, route.Device), new(), station.MaxMessageBytes,
                 WriteTerminator(station), ReadTermination(station))]);
         return provider.Open(station.Address, duration, selection with { DriverId = driverId });
@@ -106,11 +110,16 @@ internal sealed class NativeGpibTransport
         if (context.Ownership != ConnectionOwnership.Owned) throw new ArgumentException("The native host requires owned sessions.");
         var endpoint = context.Candidate.Endpoint with { Address = route.Settings.Address };
         var duration = BoundTimeout(timeout);
-        var connector = new GpibMessageConnector(address => OpenVisa(address, duration), Coordinator,
+        var connector = new GpibMessageConnector(address => OpenVisa(address, duration), CoordinatorForOpen,
             [new(endpoint, route.Bus, route.Device)], duration, route.Settings.MaxMessageBytes,
             WriteTerminator(route.Settings), ReadTermination(route.Settings));
-        return ClaimedNativeMessage.Open(endpoint.Address, () => connector.Open(context with { Candidate = context.Candidate with { Endpoint = endpoint } }));
+        var request = context with { Candidate = context.Candidate with { Endpoint = endpoint } };
+        return _simulation is null
+            ? ClaimedNativeMessage.Open(endpoint.Address, () => connector.Open(request))
+            : connector.Open(request);
     }
+
+    private BusCoordinator CoordinatorForOpen => _simulation?.Coordinator ?? Coordinator;
 
     private IGpibSession OpenVisa(string address, TimeSpan timeout)
     {

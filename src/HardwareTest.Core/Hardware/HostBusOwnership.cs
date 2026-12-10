@@ -67,6 +67,20 @@ public static class HostBusOwnership
     public static IVisaBroker Guard(IVisaBroker broker)
     { ArgumentNullException.ThrowIfNull(broker); return broker is IHostClaimedVisaBroker ? broker : new GuardedVisaBroker(broker); }
 
+    public static IVisaBroker RestrictToExplicitMock(IVisaBroker broker)
+        => new ExplicitMockBroker(Guard(broker));
+
+    private sealed class ExplicitMockBroker(IVisaBroker broker) : IVisaBroker, IHostClaimedVisaBroker
+    {
+        public Task<IVisaSession> OpenAsync(string resourceName, CancellationToken cancellationToken = default)
+        {
+            var address = ResolveOpenAddress(resourceName);
+            if (!address.StartsWith("MOCK::", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"Scripted execution requires an approved native route or an explicit MOCK resource. Unconfigured address '{address}'.");
+            return broker.OpenAsync(address, cancellationToken);
+        }
+    }
+
     public static HostSessionClaim BeginManagedOpen(string address)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(address);

@@ -180,7 +180,7 @@ public static class PlanContractValidator
                 visaBroker: null,
                 trustConfiguredPluginDirectories: options.TrustConfiguredPluginDirectories,
                 enablePhysicalExecution: options.EnablePhysicalExecution);
-            catalog.EnsurePlugins();
+            catalog.EnsurePlugins(options.LoadInstrumentLibrary);
             var plan = TestPlan.Load(tapPlanPath);
             AnalyzePlan(plan, includeCleanup, sidecar, findings, options.StationContext, Path.GetFileNameWithoutExtension(tapPlanPath));
             foreach (var step in plan.ChildTestSteps.OfType<IProcedureAuthoring>())
@@ -428,6 +428,8 @@ public static class PlanContractValidator
         }
 
         AnalyzeReferenceAcceptance(plan, sidecar, findings);
+        if (ProgramSpectrumDeclarations.ProducerError(sidecar?.SpectrumEnvelopes, plan) is { } spectrumError)
+            findings.Add(Error(Codes.SidecarInvalid, spectrumError));
         PlanContractPlanChecks.Analyze(plan, sidecar, findings);
     }
 

@@ -28,6 +28,14 @@
             <ComboBox Grid.Column="1" ItemsSource="{Binding ThemeOptions}" SelectedItem="{Binding ThemePreference}" IsEnabled="{Binding !ThemePreferenceReadOnly}" MinWidth="160" AutomationProperties.LabeledBy="{Binding #ThemeLabel}" AutomationProperties.Name="Theme" MinHeight="40"/>
           </Grid>
           <CheckBox Content="Embed plots in report" IsChecked="{Binding EmbedPlotsInReport}" IsEnabled="{Binding !EmbedPlotsInReportReadOnly}" MinHeight="40"/>
+          <Expander Header="Report plot settings" HorizontalContentAlignment="Stretch">
+            <StackPanel Spacing="6" Margin="8,6">
+              <TextBlock Text="Typed plot limit per report (0–64)" TextWrapping="Wrap"/>
+              <TextBox Text="{Binding ReportTypedPlotCap}" IsEnabled="{Binding CanEditReportTypedPlotCap}" AutomationProperties.Name="Typed report plot limit"/>
+              <CheckBox Content="Use a logarithmic frequency axis when supported" IsChecked="{Binding ReportLogFrequency}" IsEnabled="{Binding CanEditReportLogFrequency}"/>
+              <CheckBox Content="Prioritize spectrum acceptance captures" IsChecked="{Binding PrioritizeAcceptanceReportPlots}" IsEnabled="{Binding CanEditAcceptancePlotPriority}"/>
+            </StackPanel>
+          </Expander>
           <CheckBox Content="DUT history on Run board" IsChecked="{Binding ShowDutHistoryOnRun}" IsEnabled="{Binding !ShowDutHistoryOnRunReadOnly}" ToolTip.Tip="When off (default), history appears only on Results. When on, show a summary banner on Run after Pass/Fail." MinHeight="40"/>
           <CheckBox Content="Prefer removable media for export" IsChecked="{Binding PreferRemovableExport}" IsEnabled="{Binding !PreferRemovableExportReadOnly}" ToolTip.Tip="When on (default), inserted USB/SD volumes are listed first in Results → Export package. When off, Settings → Export directory is listed first." MinHeight="40"/>
         </StackPanel>
@@ -82,7 +90,14 @@
               <Expander Header="Native GPIB endpoints" HorizontalContentAlignment="Stretch" AutomationProperties.Name="Native GPIB endpoints">
                 <StackPanel Spacing="10" Margin="0,8,8,0">
                   <TextBlock Text="Add the station addresses qualified for native GPIB. Use Save all settings, then restart Operator. Physical routes require mock VISA to be off." TextWrapping="Wrap"/>
+                  <TextBlock IsVisible="{Binding HasApprovedNativeGpibSimulation}" Text="An approved simulation profile controls these routes and keeps mock VISA enabled. Update the profile and routes together in the station deployment, then restart Operator." TextWrapping="Wrap"/>
                   <StackPanel Spacing="10" IsEnabled="{Binding CanEditNativeGpibEndpoints}">
+                    <StackPanel Spacing="4">
+                      <TextBlock Text="HP 3585B preset" FontWeight="SemiBold"/>
+                      <TextBlock Text="Stage a new endpoint with the analyzer driver and EOI framing. Review its settings before saving." TextWrapping="Wrap"/>
+                      <TextBox Text="{Binding NativeGpibPresetAddress}" PlaceholderText="GPIB0::18::INSTR" AutomationProperties.Name="Native preset VISA address"/>
+                      <Button Content="Stage HP 3585B preset" Command="{Binding StageHp3585PresetCommand}" HorizontalAlignment="Left"/>
+                    </StackPanel>
                     <ItemsControl ItemsSource="{Binding NativeGpibEndpoints}">
                       <ItemsControl.ItemTemplate>
                         <DataTemplate x:DataType="vm:NativeGpibEndpointDraft">
@@ -119,6 +134,34 @@
                       </ItemsControl.ItemTemplate>
                     </ItemsControl>
                     <Button Content="Add endpoint" Command="{Binding AddNativeGpibEndpointCommand}" HorizontalAlignment="Left" AutomationProperties.Name="Add native GPIB endpoint"/>
+                  </StackPanel>
+                </StackPanel>
+              </Expander>
+              <Expander Header="Station serial ports" HorizontalContentAlignment="Stretch">
+                <StackPanel Spacing="8" Margin="8">
+                  <TextBlock Text="Map a port to a serial instrument's station slot. Discovery leaves ports closed. Save and restart to apply. Contact station support before remapping an unresolved port." TextWrapping="Wrap"/>
+                  <Button Content="Discover serial ports" Command="{Binding DiscoverSerialPortsCommand}" HorizontalAlignment="Left"/>
+                  <StackPanel Spacing="6" IsEnabled="{Binding CanEditSerialEndpoints}">
+                    <ComboBox ItemsSource="{Binding DiscoveredSerialPorts}" SelectedItem="{Binding SelectedDiscoveredSerialPort, Mode=TwoWay}"
+                              PlaceholderText="Optional discovered address" AutomationProperties.Name="Discovered serial addresses"/>
+                    <Button Content="Add serial mapping" Command="{Binding AddSerialEndpointCommand}" HorizontalAlignment="Left"/>
+                    <ItemsControl ItemsSource="{Binding SerialEndpoints}">
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:StationSerialDraft">
+                          <StackPanel Spacing="4" Margin="0,4,8,8">
+                            <TextBlock Text="Station slot"/>
+                            <TextBox Text="{Binding Slot}" AutomationProperties.Name="Serial station slot"/>
+                            <TextBlock Text="Port address"/>
+                            <TextBox Text="{Binding Address}" PlaceholderText="COM3 or /dev/ttyUSB0" AutomationProperties.Name="Serial port address"/>
+                            <TextBlock Text="Baud rate"/>
+                            <TextBox Text="{Binding BaudRate}" AutomationProperties.Name="Serial baud rate"/>
+                            <TextBlock Text="Timeout (ms)"/>
+                            <TextBox Text="{Binding TimeoutMilliseconds}" AutomationProperties.Name="Serial timeout"/>
+                            <Button Content="Remove serial mapping" Command="{Binding RemoveCommand}" HorizontalAlignment="Left"/>
+                          </StackPanel>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
                   </StackPanel>
                 </StackPanel>
               </Expander>

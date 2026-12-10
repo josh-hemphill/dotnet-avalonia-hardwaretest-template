@@ -1,6 +1,8 @@
+using HardwareTest.Core.Credentials;
 using HardwareTest.Core.Reporting;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Settings;
+using HardwareTest.Core.Spectra;
 using HardwareTest.Reporting.Pdf;
 using HardwareTest.Tests.Fixtures;
 using MiPdf;
@@ -188,6 +190,149 @@ public sealed class TypstReportLibraryTests
             """);
         using var reports = Service(temp);
         Assert.Contains("Capture continuity verified", ReadText(await reports.CompileTemplateAsync(Run())), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Built_in_plot_policy_prioritizes_exact_acceptance_and_reports_omissions()
+    {
+        using var temp = new TempDataDirectory();
+        var run = Run();
+        var execution = Guid.NewGuid();
+        var profile = new SpectrumEnvelope("profile", 1, "test-4", "dBV", "author",
+            DateTimeOffset.UnixEpoch, "Initial", [new(10, -10, -11, -9), new(1000, -5, -6, -4)],
+            [new("band", 10, 1000, 1, 1000)])
+        {
+            FrequencyBinding = new("carrier", "Hz", 1, 100, 10),
+        };
+        run.SpectrumEnvelopes = [new("plan", profile, "digest", DateTimeOffset.UnixEpoch)];
+        run.SpectrumEnvelopeResults =
+        [
+            new(profile.Id, 1, profile.MetricKey, profile.Unit, "capture-4", execution, [], "Pass", "Qualified capture")
+            {
+                ResolvedFrequency = new(10, 10, execution, Guid.NewGuid(), DateTimeOffset.UnixEpoch, profile.Knots, profile.Bands, 3),
+            },
+        ];
+        var executions = Enumerable.Range(0, 4).Select(_ => Guid.NewGuid()).Append(execution).ToArray();
+        run.Samples = [.. Enumerable.Range(0, 5).SelectMany(index => new[]
+        {
+            Sample(index, index == 0 ? 0 : 10), Sample(index, 1000),
+        })];
+        var invalid = Guid.NewGuid();
+        run.Samples.Add(new()
+        {
+            CaptureId = "incomplete",
+            StepRunId = invalid,
+            Channel = "gap",
+            CaptureCoordinateUnit = "Hz",
+            CaptureCoordinate = 10,
+            Value = double.NaN
+        });
+        run.Samples.Add(new()
+        {
+            CaptureId = "incomplete",
+            StepRunId = invalid,
+            Channel = "gap",
+            CaptureCoordinateUnit = "Hz",
+            Value = 1
+        });
+        var settings = new AppSettings
+        {
+            EmbedPlotsInReport = true,
+            ReportTypedPlotCap = 2,
+            ReportLogFrequency = true,
+            PrioritizeAcceptanceReportPlots = true
+        };
+        var store = new FileRunStore(temp.RunsDirectory);
+        using var reports = new TypstReportService(store, settings);
+        var artifacts = await reports.GenerateReportsAsync(run, [ReportKinds.Status, ReportKinds.Certification]);
+        Assert.All(artifacts, artifact => Assert.Equal(new ReportPlotPolicy(true, 2, true, true), artifact.PlotPolicy));
+        settings.ReportTypedPlotCap = 0;
+        var reopened = (await store.LoadAsync(run.RunId))!;
+        foreach (var kind in new[] { ReportKinds.Status, ReportKinds.Certification })
+        {
+            var text = ReadText(await reports.CompileReportAsync(reopened, kind));
+            Assert.Contains("Rendered 2 of 5 eligible plots.", text, StringComparison.Ordinal);
+            Assert.Contains("capture-3", text, StringComparison.Ordinal);
+            Assert.Contains("Golden nominal", text, StringComparison.Ordinal);
+            Assert.Contains("Linear Hz used", text, StringComparison.Ordinal);
+            Assert.Contains("series unavailable", text, StringComparison.Ordinal);
+            Assert.Contains("incomplete", text, StringComparison.Ordinal);
+            Assert.Contains("Input carrier", text, StringComparison.Ordinal);
+            Assert.Contains("iteration 3", text, StringComparison.Ordinal);
+        }
+
+        StoredSample Sample(int index, double hz)
+        {
+            return new()
+            {
+                CaptureId = $"capture-{index}",
+                StepRunId = executions[index],
+                Channel = $"test-{index}",
+                Unit = "dBV",
+                CaptureCoordinateUnit = "Hz",
+                IsCapture = true,
+                CaptureCoordinate = hz,
+                CaptureCoordinateBasis = "InstrumentComponents PointSamples",
+                Value = -7
+            };
+        }
+    }
+
+    [Fact]
+    public async Task Built_in_reports_keep_legacy_station_stored_plot_overrides_callable()
+    {
+        using var temp = new TempDataDirectory();
+        _ = Write(temp, "lib/plot/stored-capture.typ", "#let stored-plot(run, capture) = [Legacy station plot]");
+        var settings = new AppSettings { DataDirectory = temp.Path, EmbedPlotsInReport = true };
+        var run = Run();
+        run.Samples =
+        [
+            new() { Channel = "trace", SampleIndex = 0, Value = 1 },
+            new() { Channel = "trace", SampleIndex = 1, Value = 2 },
+        ];
+        using var reports = new TypstReportService(new FileRunStore(temp.RunsDirectory), settings);
+        foreach (var kind in new[] { ReportKinds.Status, ReportKinds.Certification })
+            Assert.Contains("Legacy station plot", ReadText(await reports.CompileReportAsync(run, kind)), StringComparison.Ordinal);
+
+        var envelope = new SpectrumEnvelope("profile", 1, "trace", "dBV", "Author",
+            DateTimeOffset.UnixEpoch, "Initial", [new(10, 0, -1, 1), new(100, 0, -1, 1)],
+            [new("band", 10, 100, 2, 100)]);
+        run.SpectrumEnvelopes = [new("plan", envelope, "digest", DateTimeOffset.UnixEpoch)];
+        for (var index = 0; index < run.Samples.Count; index++)
+        {
+            run.Samples[index].Unit = "dBV";
+            run.Samples[index].CaptureCoordinateUnit = "Hz";
+            run.Samples[index].CaptureCoordinate = (index + 1) * 10;
+        }
+        var missing = ReadText(await reports.CompileTemplateAsync(run));
+        Assert.Contains("Golden nominal unavailable for this capture", missing, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Simulated_evidence_renders_a_diagnostic_report_and_blocks_certification()
+    {
+        using var temp = new TempDataDirectory();
+        var run = Run();
+        run.Simulation = new("native-gpib", "digest", "test scenario");
+        run.IsInProgress = true;
+        var store = new FileRunStore(temp.RunsDirectory);
+        await store.SaveAsync(run);
+        var saved = (await store.LoadAsync(run.RunId))!;
+        Assert.Equal(run.Simulation, saved.Simulation);
+        saved.IsInProgress = false;
+        saved.Result = RunResult.Cancelled;
+        saved.CompletedAt = DateTimeOffset.UtcNow;
+        await store.SaveAsync(saved);
+        var reopened = (await store.LoadAsync(saved.RunId))!;
+        _ = Write(temp, "test-report.typ", "Custom template with no simulation label.");
+        var settings = new AppSettings { DataDirectory = temp.Path };
+        using var reports = new TypstReportService(store, settings);
+        var text = ReadText(await reports.CompileTemplateAsync(reopened));
+        Assert.Contains("SIMULATION", text, StringComparison.Ordinal);
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => reports.CompileReportAsync(reopened, ReportKinds.Certification));
+        var attestation = new ReportAttestationService(new MockOperatorCredentialBroker(), store, settings);
+        Assert.False((await attestation.AttestAsync(reopened, ReportKinds.Certification)).Succeeded);
+        Assert.Empty((await store.LoadAsync(saved.RunId))!.Attestations);
     }
 
     [Fact]

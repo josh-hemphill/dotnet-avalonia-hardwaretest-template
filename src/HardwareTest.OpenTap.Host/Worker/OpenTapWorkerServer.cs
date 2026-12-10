@@ -92,10 +92,9 @@ public static class OpenTapWorkerServer
                         // Publish only after complete construction; the Init admission
                         // state keeps every other nontrivial method out until its reply is ready.
                         setSettings(settings); setVisa(visa); setSession(session);
-                        writeOk(
-                            envelope.Id,
-                            method,
-                            WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
+                        var snapshot = requireSnapshot();
+                        snapshot.EffectiveNativeGpibSimulationDigest = session.NativeGpibSimulationDigest;
+                        writeOk(envelope.Id, method, WorkerProtocol.SerializePayload(snapshot, WorkerJsonContext.Default.WorkerSnapshot));
                         return;
                     }
 
@@ -661,6 +660,11 @@ public static class OpenTapWorkerServer
                             }
                             else if (envelope.Method == WorkerProtocol.Abort)
                             {
+                                var request = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerAbortRequest);
+                                // The linked token is the one the engine consults when it classifies device errors.
+                                using var releaseNative = request?.SafetyStop == true
+                                    ? controlTarget!.Control.Token.Register(RequireSession().RequestNativeGpibSafetyStop)
+                                    : default;
                                 controlTarget!.Cancellation.Cancel();
                             }
                             else if (envelope.Method == WorkerProtocol.Pause)

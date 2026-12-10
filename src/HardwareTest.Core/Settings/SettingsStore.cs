@@ -63,7 +63,7 @@ public sealed class SettingsStore : ISettingsStore
     public AppSettings AppSettings { get; private set; }
     public UiState UiState { get; private set; }
     public string RootDirectory { get; }
-    public string RunsDirectory => Path.Combine(RootDirectory, "runs");
+    public string RunsDirectory => Runs.RunSimulationEvidence.RunsDirectory(RootDirectory, AppSettings.NativeGpibSimulation is not null);
     public string SettingsPath { get; }
     public IReadOnlyList<SettingProvenance> Provenance => _provenance;
     public bool IsSettingsWritable { get; private set; }
@@ -310,6 +310,16 @@ public sealed class SettingsStore : ISettingsStore
             _ = binding.TryApply(to, binding.Format(from), out _, out _);
         }
 
+        if (!IsOverridden(nameof(AppSettings.SerialEndpoints)))
+        {
+            to.SerialEndpoints = CloneList(from.SerialEndpoints ?? [], static endpoint => endpoint);
+        }
+
+        if (!IsOverridden(nameof(AppSettings.NativeGpibSimulation)))
+        {
+            to.NativeGpibSimulation = from.NativeGpibSimulation;
+        }
+
         if (!IsOverridden(nameof(AppSettings.NativeGpibEndpoints)))
         {
             to.NativeGpibEndpoints = CloneList(from.NativeGpibEndpoints, static endpoint => endpoint);
@@ -429,6 +439,8 @@ public sealed class SettingsStore : ISettingsStore
         });
         target.DataDirectory = source.DataDirectory;
         target.UseMockVisa = source.UseMockVisa;
+        target.NativeGpibSimulation = source.NativeGpibSimulation;
+        target.SerialEndpoints = CloneList(source.SerialEndpoints ?? [], static endpoint => endpoint);
         target.NativeGpibEndpoints = CloneList(source.NativeGpibEndpoints ?? [], static endpoint => endpoint);
         target.LogMinimumLevel = source.LogMinimumLevel;
         target.EnableOsEventSink = source.EnableOsEventSink;
@@ -438,6 +450,9 @@ public sealed class SettingsStore : ISettingsStore
         target.PlotRefreshHz = source.PlotRefreshHz;
         target.ThemePreference = source.ThemePreference;
         target.EmbedPlotsInReport = source.EmbedPlotsInReport;
+        target.ReportTypedPlotCap = source.ReportTypedPlotCap;
+        target.ReportLogFrequency = source.ReportLogFrequency;
+        target.PrioritizeAcceptanceReportPlots = source.PrioritizeAcceptanceReportPlots;
         target.ExportOpenTapResults = source.ExportOpenTapResults;
         target.ShowDutHistoryOnRun = source.ShowDutHistoryOnRun;
         target.OperatorSessionIdleMinutes = source.OperatorSessionIdleMinutes;

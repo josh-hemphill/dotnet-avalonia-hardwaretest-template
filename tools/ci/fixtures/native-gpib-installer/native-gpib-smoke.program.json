@@ -1,0 +1,8 @@
+{
+  "displayName": "Native GPIB installer smoke",
+  "requireSerial": false,
+  "selectionIncludesCleanup": false,
+  "nativeGpibSimulationScenario": "installer-voltage",
+  "reportKinds": ["status", "certification"],
+  "defaultReportKind": "certification"
+}

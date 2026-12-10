@@ -16,18 +16,18 @@ internal static class DeploymentSmokeCommand
     public static bool TryRun(string[] args, string app, out int exitCode)
     {
         exitCode = 0;
-        if (args.Length == 0 || args[0] is not ("--deployment-smoke" or "--deployment-validate")) return false;
+        if (args.Length == 0 || args[0] is not ("--deployment-smoke" or "--deployment-validate" or "--deployment-validate-native")) return false;
         try
         {
             if (File.Exists(Path.Combine(app, OfflineBenchStartup.InstallationFileName)))
                 throw new InvalidDataException("Use the offline bench check command for an offline-qualified installation.");
             app = Path.TrimEndingDirectorySeparator(app);
-            if (args is ["--deployment-validate", var plan, .. var plugins])
+            if (args is [var mode, var plan, .. var plugins] && mode is "--deployment-validate" or "--deployment-validate-native")
             {
                 var seed = Path.Combine(Path.GetDirectoryName(app)!, "seed", "plugins");
                 var settings = new AppSettings { UseMockVisa = true, OpenTapPluginDirectories = [.. plugins.Select(path => RequireInside(seed, path))] };
                 exitCode = PlanContractCli.Run([RequireInside(Path.Combine(app, "Programs"), plan)], Console.Out,
-                    new PlanContractOptions { Settings = settings, Strict = true, TrustConfiguredPluginDirectories = true, EnablePhysicalExecution = false });
+                    new PlanContractOptions { Settings = settings, Strict = true, TrustConfiguredPluginDirectories = true, EnablePhysicalExecution = false, LoadInstrumentLibrary = mode == "--deployment-validate-native" });
                 return true;
             }
             if (args is not [_, var requestPath]) throw new ArgumentException("Expected a deployment smoke request path.");
@@ -66,6 +66,19 @@ internal static class DeploymentSmokeCommand
             ExportOpenTapResults = true,
             CrashEnabled = false
         };
+        var installedData = Path.GetDirectoryName(installedPlugins)!;
+        var installedSettings = Path.Combine(installedData, "settings.json");
+        var reportSettings = File.Exists(installedSettings)
+            ? JsonSerializer.Deserialize(File.ReadAllText(installedSettings), AppJsonContext.Default.AppSettings)
+                ?? throw new InvalidDataException("The installed settings document is empty.")
+            : new AppSettings();
+        reportSettings.DataDirectory = installedData;
+        if (request.Smoke.UseApprovedNativeGpibSimulation)
+        {
+            settings.NativeGpibSimulation = reportSettings.NativeGpibSimulation?.Resolve(installedData)
+                ?? throw new InvalidDataException("The station has no approved native GPIB simulation profile.");
+            settings.NativeGpibEndpoints = [.. reportSettings.NativeGpibEndpoints];
+        }
         using var logging = LoggingBootstrap.Initialize(settings, Path.Combine(evidence, "logs"));
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(request.Smoke.TimeoutSeconds));
         var workerPath = Path.Combine(app, OperatingSystem.IsWindows() ? "HardwareTest.OpenTap.Worker.exe" : "HardwareTest.OpenTap.Worker");
@@ -81,13 +94,6 @@ internal static class DeploymentSmokeCommand
         }
 
         var dut = session.ToDutIdentity();
-        var installedData = Path.GetDirectoryName(installedPlugins)!;
-        var installedSettings = Path.Combine(installedData, "settings.json");
-        var reportSettings = File.Exists(installedSettings)
-            ? JsonSerializer.Deserialize(File.ReadAllText(installedSettings), AppJsonContext.Default.AppSettings)
-                ?? throw new InvalidDataException("The installed settings document is empty.")
-            : new AppSettings();
-        reportSettings.DataDirectory = installedData;
         await worker.LoadPlanAsync(plan, token).ConfigureAwait(false);
         await worker.ApplyStationAndDutAsync(new StationProfile(request.Smoke.Slots), dut, token).ConfigureAwait(false);
         var run = await RespondAsync(worker, request.Smoke, token).ConfigureAwait(false);
@@ -173,7 +179,9 @@ internal static class DeploymentSmokeCommand
     private static async Task<StationSmokeReceipt> SaveAsync(ProgramCatalogEntry program, DutIdentity dut, OpenTapRunSummary run,
         AppSettings settings, AppSettings reportSettings, StationSmoke smoke, CancellationToken token)
     {
-        var store = new FileRunStore(Path.Combine(settings.DataDirectory, "runs"));
+        var store = new FileRunStore(RunSimulationEvidence.RunsDirectory(settings.DataDirectory, smoke.UseApprovedNativeGpibSimulation),
+            smoke.UseApprovedNativeGpibSimulation);
+        var kinds = run.Simulation is not null && smoke.Reports.Length > 0 ? [ReportKinds.Status] : smoke.Reports;
         var record = new TestRunRecord
         {
             RunId = run.RunId,
@@ -181,9 +189,10 @@ internal static class DeploymentSmokeCommand
             PlanName = run.PlanName,
             DutSerial = run.DutSerial,
             SessionFields = new(dut.SessionFields, StringComparer.OrdinalIgnoreCase),
-            RequestedReportKinds = [.. smoke.Reports],
-            DefaultReportKind = program.DefaultReportKind,
-            ReportTemplates = ReportTemplateSnapshot.Capture(store.GetRunDirectory(run.RunId), smoke.Reports,
+            RequestedReportKinds = [.. kinds],
+            DefaultReportKind = run.Simulation is null ? program.DefaultReportKind : ReportKinds.Status,
+            Simulation = run.Simulation,
+            ReportTemplates = ReportTemplateSnapshot.Capture(store.GetRunDirectory(run.RunId), kinds,
                 program.ReportTemplates, program.Path, reportSettings, token),
             OperatorName = "Deployment smoke test",
             StartedAt = run.StartedAt,
@@ -209,7 +218,7 @@ internal static class DeploymentSmokeCommand
             }
         }
         using var reports = new TypstReportService(store, settings);
-        var artifacts = smoke.Reports.Length == 0 ? [] : await reports.GenerateReportsAsync(record, smoke.Reports, cancellationToken: token).ConfigureAwait(false);
+        var artifacts = kinds.Length == 0 ? [] : await reports.GenerateReportsAsync(record, kinds, cancellationToken: token).ConfigureAwait(false);
         var receipt = new StationSmokeReceipt(record.RunId, record.Result.ToString(), record.Samples.Count,
             record.Samples.Count(sample => sample.RowVerdict is not null), [.. artifacts.Select(artifact => Path.GetRelativePath(settings.DataDirectory, artifact.PdfPath))]);
         using var output = File.Open(Path.Combine(settings.DataDirectory, "smoke-receipt.json"), FileMode.CreateNew, FileAccess.Write);

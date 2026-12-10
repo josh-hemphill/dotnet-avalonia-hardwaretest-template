@@ -29,6 +29,26 @@ public sealed class SerialOwnershipTests
         => Assert.Throws<ArgumentException>(() => SerialEndpointOwnership.Acquire(input));
 
     [Fact]
+    public void Station_claim_survives_loss_of_the_owner_until_an_actual_clean_close()
+    {
+        using var root = new TempDataDirectory();
+        var address = Endpoint();
+        var generation = Guid.NewGuid();
+        var owner = StationSerialClaim.Begin(root.Path, address, generation);
+        _ = Assert.Throws<InvalidOperationException>(() => StationSerialClaim.Begin(root.Path, address.ToLowerInvariant(), Guid.NewGuid()));
+        var evidence = File.ReadAllText(Assert.Single(Directory.GetFiles(Path.Combine(root.Path, "serial-claims"))));
+        Assert.Contains(generation.ToString("D"), evidence, StringComparison.Ordinal);
+
+        var other = StationSerialClaim.Begin(root.Path, Endpoint(), Guid.NewGuid());
+        other.CloseCleanly();
+        owner.CloseCleanly();
+        var next = StationSerialClaim.Begin(root.Path, address, Guid.NewGuid());
+        owner.CloseCleanly();
+        _ = Assert.Throws<InvalidOperationException>(() => StationSerialClaim.Begin(root.Path, address, Guid.NewGuid()));
+        next.CloseCleanly();
+    }
+
+    [Fact]
     public void Actual_clean_close_releases_only_the_matching_generation()
     {
         var endpoint = Endpoint(); var first = SerialEndpointOwnership.Acquire(endpoint);

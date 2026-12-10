@@ -2,13 +2,14 @@ using System.Diagnostics;
 using System.IO.Ports;
 using System.Text;
 using HardwareTest.Core.Hardware;
+using HardwareTest.Core.Settings;
 using InstrumentComponents.IO;
 using OpenTap;
 
 namespace HardwareTest.Examples.AdvancedProcedure;
 
 [Display("Serial DUT Port", Groups: ["HardwareTest Examples"], Description: "Typed example DUT operations over checked bounded ASCII exchanges.")]
-public sealed class SerialDutPort : Instrument
+public sealed class SerialDutPort : Instrument, IStationSerialResource
 {
     public const string MockAddress = "MOCK::SERIAL";
     private readonly Func<string, int, IBoundedBytePort>? _testPortFactory;
@@ -21,9 +22,39 @@ public sealed class SerialDutPort : Instrument
     private SerialEndpointOwnership.Claim? _claim;
     private Configuration? _opened;
     private SerialPort? _failedOpeningPort;
+    private StationSerialEndpoint? _stationEndpoint;
+    private string? _stationDataDirectory;
+    private StationSerialClaim? _stationClaim;
 
     private sealed record Configuration(string Address, int Baud, int Timeout, bool Physical);
-    private Configuration ConfigurationNow => new(Address, BaudRate, TimeoutMs, EnablePhysicalPort);
+    private Configuration ConfigurationNow => _stationEndpoint is { } endpoint
+        ? new(endpoint.Address, endpoint.BaudRate, endpoint.TimeoutMilliseconds, EnablePhysicalPort)
+        : new(Address, BaudRate, TimeoutMs, EnablePhysicalPort);
+    public string? StationSerialSlot { get; set; }
+
+    public IDisposable ApplyStationSerialEndpoint(StationSerialEndpoint? endpoint, string stationDataDirectory)
+    {
+        if (IsConnected || _opened is not null || _stationDataDirectory is not null)
+            throw new InvalidOperationException("Close the serial resource before applying a station binding.");
+        _stationEndpoint = endpoint;
+        _stationDataDirectory = stationDataDirectory;
+        return new StationBinding(this);
+    }
+
+    private sealed class StationBinding(SerialDutPort port) : IDisposable
+    {
+        private bool _disposed;
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            if (port.IsConnected || port._opened is not null)
+                throw new InvalidOperationException("The station binding cannot be retired before serial close.");
+            port._stationEndpoint = null;
+            port._stationDataDirectory = null;
+            _disposed = true;
+        }
+    }
     public string Address { get; set; } = MockAddress;
     public int BaudRate { get; set; } = 115200;
     public int TimeoutMs { get; set; } = 1000;
@@ -48,7 +79,13 @@ public sealed class SerialDutPort : Instrument
             if (config.Timeout is < 1 or > 60000 || config.Baud <= 0) throw new ArgumentException("Use a positive baud rate and a timeout of 1..60000 ms.");
             bool mock = config.Address.Equals(MockAddress, StringComparison.OrdinalIgnoreCase);
             if (!mock && !config.Physical) throw new InvalidOperationException("EnablePhysicalPort is required before opening a physical resource.");
-            _claim = mock ? null : SerialEndpointOwnership.Acquire(config.Address);
+            var claim = mock ? null : SerialEndpointOwnership.Acquire(config.Address);
+            if (claim is not null && _stationDataDirectory is { } directory)
+            {
+                try { _stationClaim = StationSerialClaim.Begin(directory, config.Address, claim.Generation); }
+                catch { claim.RecordCloseTerminal(released: true); throw; }
+            }
+            _claim = claim;
             _opened = config;
             base.Open();
         }
@@ -127,6 +164,9 @@ public sealed class SerialDutPort : Instrument
             }
             catch { _claim?.RecordCloseTerminal(released: false); throw; }
             _claim?.RecordCloseTerminal(released: true);
+            if (_stationClaim is { } stationClaim && _claim is { } claim && claim.Generation != _lastUncertainGeneration)
+                stationClaim.CloseCleanly();
+            _stationClaim = null;
             _session = null; _claim = null; _opened = null; _openAttemptFailed = false;
             if (IsConnected) base.Close();
         }

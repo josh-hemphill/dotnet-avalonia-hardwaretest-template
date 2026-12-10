@@ -8,6 +8,26 @@ namespace HardwareTest.Tests.Runs;
 public sealed class FileRunStoreTests
 {
     [Fact]
+    public async Task Scripted_evidence_has_a_separate_namespace_and_cannot_enter_the_production_store()
+    {
+        using var temp = new TempDataDirectory();
+        var training = new FileRunStore(RunSimulationEvidence.RunsDirectory(temp.Path, scripted: true), scriptedRuns: true);
+        var legacy = new FileRunStore(temp.RunsDirectory);
+        var production = new FileRunStore(temp.RunsDirectory, scriptedRuns: false);
+        var run = new TestRunRecord { RunId = "scripted", Simulation = new("native-gpib", "digest", "fixture") };
+
+        await training.SaveAsync(run);
+        Assert.Empty(await legacy.ListAsync());
+        Assert.Equal(run.Simulation, Assert.Single(await training.ListAsync()).Simulation);
+        Assert.Equal(run.Simulation, (await training.LoadAsync(run.RunId))?.Simulation);
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => production.SaveAsync(run));
+        var physical = new TestRunRecord { RunId = "physical" };
+        await production.SaveAsync(physical);
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => training.SaveAsync(physical));
+        Assert.Equal(physical.RunId, Assert.Single(await legacy.ListAsync()).RunId);
+    }
+
+    [Fact]
     public async Task Save_load_list_round_trip_orders_by_started_desc()
     {
         using var temp = new TempDataDirectory();

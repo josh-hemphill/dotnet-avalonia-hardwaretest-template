@@ -33,7 +33,8 @@ public sealed class TestRunSummary
     public string PlanId { get; init; } = string.Empty;
     public string? ExecutionScope { get; init; }
     public string? SelectedStepPath { get; init; }
-    public string ExecutionScopeText => RunExecutionScopes.Describe(ExecutionScope, SelectedStepPath);
+    public string ExecutionScopeText => (Simulation is null ? "" : "Simulation · ") + RunExecutionScopes.Describe(ExecutionScope, SelectedStepPath);
+    public RunSimulationEvidence? Simulation { get; init; }
     public required DateTimeOffset StartedAt { get; init; }
     public required RunResult Result { get; init; }
     public string? DutSerial { get; init; }
@@ -47,9 +48,13 @@ public sealed class TestRunSummary
 public sealed class FileRunStore : IRunStore
 {
     private readonly string _runsDirectory;
+    private readonly bool? _scriptedRuns;
 
-    public FileRunStore(string runsDirectory)
+    public FileRunStore(string runsDirectory) : this(runsDirectory, null) { }
+
+    public FileRunStore(string runsDirectory, bool? scriptedRuns)
     {
+        _scriptedRuns = scriptedRuns;
         _runsDirectory = runsDirectory;
         _ = Directory.CreateDirectory(_runsDirectory);
     }
@@ -171,6 +176,7 @@ public sealed class FileRunStore : IRunStore
                 PlanName = run.PlanName,
                 PlanId = run.PlanId,
                 ExecutionScope = run.ExecutionScope,
+                Simulation = run.Simulation,
                 SelectedStepPath = run.SelectedStepPath,
                 StartedAt = run.StartedAt,
                 Result = run.Result,
@@ -194,8 +200,11 @@ public sealed class FileRunStore : IRunStore
         run.IsSchemaReadOnly = status.IsReadOnly;
     }
 
-    private static void RequireReadableReferenceEvidence(TestRunRecord run, string path)
+    private void RequireReadableReferenceEvidence(TestRunRecord run, string path)
     {
+        if (_scriptedRuns is { } scripted && scripted != (run.Simulation is not null))
+            throw new InvalidDataException("This evidence belongs to a different execution mode. Open the station with the matching production or scripted profile.");
+
         if (run.ReferenceRules is null || run.ReferenceUses is null || run.ReferenceEvaluations is null
             || run.ReferenceRules.Any(rule => rule is null)
             || run.ReferenceUses.Any(use => use is null || use.Rule is null || use.ReferenceValue is null || use.Context is null)

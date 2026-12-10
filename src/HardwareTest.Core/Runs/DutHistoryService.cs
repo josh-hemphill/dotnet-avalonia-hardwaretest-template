@@ -83,7 +83,7 @@ public sealed class DutHistoryService(IRunStore runStore, int priorLimit = DutHi
             }
 
             // Summaries expose PlanName; match current PlanId or PlanName.
-            if (!PlanMatches(summary, current))
+            if ((summary.Simulation is null) != (current.Simulation is null) || !PlanMatches(summary, current))
             {
                 continue;
             }
@@ -105,7 +105,7 @@ public sealed class DutHistoryService(IRunStore runStore, int priorLimit = DutHi
         {
             cancellationToken.ThrowIfCancellationRequested();
             var prior = await _runStore.LoadAsync(runId, cancellationToken).ConfigureAwait(false);
-            if (prior is null || prior.Samples.Count == 0)
+            if (prior is null || prior.Samples.Count == 0 || (prior.Simulation is null) != (current.Simulation is null))
             {
                 continue;
             }

@@ -1,0 +1,116 @@
+{
+  "version": 1,
+  "scenario": "installer-voltage",
+  "routes": [
+    {
+      "address": "GPIB247::7::INSTR",
+      "operations": [
+        {
+          "kind": "open"
+        },
+        {
+          "kind": "write",
+          "request": "OkNPTkY6Vk9MVDpEQyAxLjAwMDAwMDAwMDAwRSswMSxERUY="
+        },
+        {
+          "kind": "write",
+          "request": "OlZPTFQ6REM6TlBMQyAyLjAwMDAwMDAwMDAwRS0wMg=="
+        },
+        {
+          "kind": "query",
+          "request": "OkZVTkM/",
+          "reply": "IlZPTFQi"
+        },
+        {
+          "kind": "query",
+          "request": "OlZPTFQ6REM6UkFORzpBVVRPPw==",
+          "reply": "MA=="
+        },
+        {
+          "kind": "query",
+          "request": "OlZPTFQ6REM6TlBMQz8=",
+          "reply": "KzIuMDAwMDAwRS0wMg=="
+        },
+        {
+          "kind": "query",
+          "request": "OlZPTFQ6REM6UkFORz8=",
+          "reply": "KzEuMDAwMDAwRSswMQ=="
+        },
+        {
+          "kind": "query",
+          "request": "OlNZU1Q6RVJSPw==",
+          "reply": "MCwiTm8gZXJyb3Ii"
+        },
+        {
+          "kind": "query",
+          "request": "OkZVTkM/",
+          "reply": "IlZPTFQi"
+        },
+        {
+          "kind": "query",
+          "request": "OlZPTFQ6REM6UkFORzpBVVRPPw==",
+          "reply": "MA=="
+        },
+        {
+          "kind": "query",
+          "request": "OlZPTFQ6REM6TlBMQz8=",
+          "reply": "KzIuMDAwMDAwRS0wMg=="
+        },
+        {
+          "kind": "query",
+          "request": "OlZPTFQ6REM6UkFORz8=",
+          "reply": "KzEuMDAwMDAwRSswMQ=="
+        },
+        {
+          "kind": "query",
+          "request": "OkNBTEM6U1RBVD8=",
+          "reply": "MA=="
+        },
+        {
+          "kind": "write",
+          "request": "OkRBVEE6RkVFRCBSREdfU1RPUkUsIkNBTEMi"
+        },
+        {
+          "kind": "write",
+          "request": "OlNBTVA6Q09VTiAx"
+        },
+        {
+          "kind": "write",
+          "request": "OlRSSUc6U09VUiBJTU0="
+        },
+        {
+          "kind": "write",
+          "request": "OlRSSUc6Q09VTiAx"
+        },
+        {
+          "kind": "query",
+          "request": "OlNBTVA6Q09VTj8=",
+          "reply": "MQ=="
+        },
+        {
+          "kind": "query",
+          "request": "OlRSSUc6U09VUj8=",
+          "reply": "SU1N"
+        },
+        {
+          "kind": "query",
+          "request": "OlRSSUc6Q09VTj8=",
+          "reply": "MQ=="
+        },
+        {
+          "kind": "query",
+          "request": "OlNZU1Q6RVJSPw==",
+          "reply": "MCwiTm8gZXJyb3Ii"
+        },
+        {
+          "kind": "query",
+          "request": "OlJFQUQ/",
+          "reply": "LTEuMDAwMDAwMDBFLTAx"
+        },
+        {
+          "kind": "close"
+        }
+      ]
+    }
+  ]
+}

@@ -85,6 +85,98 @@ public sealed class SpectrumEnvelopeTests
     }
 
     [Fact]
+    public void Frequency_binding_resolves_confirmed_fields_and_uniquely_published_earlier_scalars()
+    {
+        var binding = new SpectrumFrequencyBinding("carrier", "kHz", 0.10, 0.12, 100);
+        var envelope = Profile with { FrequencyBinding = binding };
+        var samples = Capture();
+        for (var i = 0; i < samples.Length; i++)
+        {
+            samples[i].CaptureCoordinate += 10;
+            samples[i].Timestamp = DateTimeOffset.UnixEpoch.AddSeconds(2 + i);
+        }
+        using var json = System.Text.Json.JsonDocument.Parse("0.11");
+        var confirmed = new Dictionary<string, System.Text.Json.JsonElement> { ["carrier"] = json.RootElement };
+        var result = SpectrumEnvelopeEvaluator.Evaluate(envelope, samples, confirmed);
+        Assert.Equal("Pass", result.Verdict);
+        Assert.Equal(110, result.ResolvedFrequency!.Bands[0].StartHz);
+        Assert.Equal(130, result.ResolvedFrequency.Knots[^1].Hz);
+        Assert.NotNull(SpectrumEnvelopeEvaluator.SessionFrequencyError(envelope, null));
+
+        var producer = new StoredSample
+        {
+            ProducerStepId = Guid.NewGuid(),
+            StepRunId = Guid.NewGuid(),
+            MetricKey = binding.Key,
+            DisplayRole = "scalar",
+            Unit = binding.Unit,
+            Value = 0.11,
+            Timestamp = DateTimeOffset.UnixEpoch
+        };
+        var relative = envelope with { FrequencyBinding = binding with { ProducerStepId = producer.ProducerStepId } };
+        Assert.Equal(producer.StepRunId, SpectrumEnvelopeEvaluator.Evaluate(relative, [producer, .. samples]).ResolvedFrequency!.SourceStepRunId);
+        Assert.Equal("Error", SpectrumEnvelopeEvaluator.Evaluate(relative, [.. samples, producer]).Verdict);
+        Assert.Equal("Error", SpectrumEnvelopeEvaluator.Evaluate(relative, [producer, producer, .. samples]).Verdict);
+        producer.DisplayRole = "timeseries";
+        Assert.Equal("Error", SpectrumEnvelopeEvaluator.Evaluate(relative, [producer, .. samples]).Verdict);
+        producer.DisplayRole = "scalar";
+        producer.LoopRunId = Guid.NewGuid();
+        Assert.Equal("Error", SpectrumEnvelopeEvaluator.Evaluate(relative, [producer, .. samples]).Verdict);
+        producer.IterationIndex = 1;
+        foreach (var sample in samples)
+        {
+            sample.LoopRunId = producer.LoopRunId;
+            sample.IterationIndex = 2;
+        }
+        Assert.Equal("Error", SpectrumEnvelopeEvaluator.Evaluate(relative, [producer, .. samples]).Verdict);
+        producer.IterationIndex = 2;
+        var inIteration = SpectrumEnvelopeEvaluator.Evaluate(relative, [producer, .. samples]);
+        Assert.Equal("Pass", inIteration.Verdict);
+        Assert.Equal(2, inIteration.ResolvedFrequency?.SourceIterationIndex);
+        producer.IterationIndex = null;
+        producer.LoopRunId = null;
+        producer.ResultSource = "cached";
+        Assert.Equal("Error", SpectrumEnvelopeEvaluator.Evaluate(relative, [producer, .. samples]).Verdict);
+    }
+
+    [Fact]
+    public void A_mean_excursion_integrates_crossings_and_ignores_point_density()
+    {
+        var profile = Profile with
+        {
+            Knots = [new(0, 0, -1, 1), new(100, 0, -1, 1)],
+            Bands = [new SpectrumBand("full", 0, 100, 10, 100) { MaximumMeanExcursionDb = 0.25, MaximumPeakExcursionDb = 1 }]
+        };
+        var execution = Guid.NewGuid();
+        StoredSample[] Make(params double[] locations)
+        {
+            return [.. locations.Select(x => new StoredSample
+            {
+                IsCapture = true, CaptureId = "crossings", StepRunId = execution, CaptureCoordinate = x,
+                CaptureCoordinateUnit = "Hz", CaptureCoordinateBasis = "PointSamples", MetricKey = "trace", Unit = "dBV",
+                Value = (0.04 * x) - 2,
+            })];
+        }
+        var measured = Make(0, 100);
+        var sparse = SpectrumEnvelopeEvaluator.Evaluate(profile, measured);
+        var dense = SpectrumEnvelopeEvaluator.Evaluate(profile, Make(0, 1, 2, 3, 4, 9, 52, 99, 100));
+        Assert.Equal(0.25, sparse.Bands[0].MeanLimitExcursionDb!.Value, 12);
+        Assert.Equal(sparse.Bands[0].MeanLimitExcursionDb!.Value, dense.Bands[0].MeanLimitExcursionDb!.Value, 12);
+        Assert.Equal(1, sparse.Bands[0].WorstLimitExcursionDb);
+        Assert.Equal("Pass", sparse.Verdict);
+        var meanExceeded = profile with { Bands = [profile.Bands[0] with { MaximumMeanExcursionDb = 0.249 }] };
+        Assert.Equal("Fail", SpectrumEnvelopeEvaluator.Evaluate(meanExceeded, measured).Verdict);
+
+        var capped = profile with { Bands = [profile.Bands[0] with { MaximumPeakExcursionDb = 0.8 }] };
+        Assert.Equal("Fail", SpectrumEnvelopeEvaluator.Evaluate(capped, measured).Verdict);
+        var unknown = Make(0, 100);
+        unknown[1].CaptureCoordinateBasis = null;
+        Assert.Equal("Error", SpectrumEnvelopeEvaluator.Evaluate(profile, unknown).Verdict);
+        unknown[1].CaptureCoordinateBasis = "InstrumentComponents PeakBins";
+        Assert.Equal("Error", SpectrumEnvelopeEvaluator.Evaluate(profile, unknown).Verdict);
+    }
+
+    [Fact]
     public async Task Accepted_revisions_are_idempotent_and_editing_requires_a_new_revision()
     {
         using var station = new TempDataDirectory();

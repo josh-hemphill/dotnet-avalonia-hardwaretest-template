@@ -17,6 +17,7 @@ public sealed record StationRecipe
     public StationPluginFile[] PluginFiles { get; set; } = [];
     public string? StationSettings { get; set; }
     public StationNativeGpibEndpoint[]? NativeGpibEndpoints { get; set; }
+    public StationNativeGpibSimulation? NativeGpibSimulation { get; set; }
     public string[] ReportAssets { get; set; } = [];
     public StationSmoke? Smoke { get; set; }
     public StationArtifact[] Artifacts { get; set; } = [];
@@ -25,7 +26,9 @@ public sealed record StationRecipe
 public sealed record StationNativeGpibEndpoint(string Address, bool AppendLineFeed = false,
     bool RequireTrailingLineFeed = false, int MaxMessageBytes = 65_536,
     string DriverId = "", string Channels = "", string Outputs = "", string Commissioning = "",
-    int? SweepTimeoutMilliseconds = null, bool? UngatedZeroSpanNormalModeConfirmed = null);
+    int? SweepTimeoutMilliseconds = null, bool? UngatedZeroSpanNormalModeConfirmed = null, string? Preset = null);
+
+public sealed record StationNativeGpibSimulation(string Source, string Sha256);
 
 public sealed record StationWorkspacePackage(string Source, string Sha256, string? Rid = null);
 
@@ -38,6 +41,7 @@ public sealed record StationPluginFile(string Source, string Destination, string
 public sealed record StationSmoke
 {
     public bool ConfirmPrompts { get; set; }
+    public bool UseApprovedNativeGpibSimulation { get; set; }
     public int TimeoutSeconds { get; set; } = 90;
     public string DutSerial { get; set; } = "SMOKE";
     public Dictionary<string, string> SessionFields { get; set; } = new(StringComparer.OrdinalIgnoreCase);
