@@ -6,6 +6,7 @@ using HardwareTest.OpenTap.Host;
 using HardwareTest.Tests.Fixtures;
 using InstrumentComponents.IO;
 using Xunit;
+using DutIdentity = HardwareTest.Examples.AdvancedProcedure.DutIdentity;
 
 namespace HardwareTest.Tests.OpenTap;
 

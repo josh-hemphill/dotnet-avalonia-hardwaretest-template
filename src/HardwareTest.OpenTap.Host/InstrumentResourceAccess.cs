@@ -51,7 +51,7 @@ public static class InstrumentResourceAccess
     {
         foreach (var prop in step.GetType().GetProperties(BindingFlags.Instance | BindingFlags.Public))
         {
-            if (!typeof(Instrument).IsAssignableFrom(prop.PropertyType) || !prop.CanRead)
+            if (!typeof(Instrument).IsAssignableFrom(prop.PropertyType) || !prop.CanRead || prop.GetIndexParameters().Length != 0)
             {
                 continue;
             }

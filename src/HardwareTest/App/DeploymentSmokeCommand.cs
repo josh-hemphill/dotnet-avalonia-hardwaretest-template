@@ -34,8 +34,12 @@ internal static class DeploymentSmokeCommand
                 exitCode = PlanContractCli.Run([RequireInside(Path.Combine(app, "Programs"), plan)], Console.Out,
                     new PlanContractOptions
                     {
-                        Settings = settings, Strict = true, TrustConfiguredPluginDirectories = true,
-                        EnablePhysicalExecution = false, LoadInstrumentLibrary = mode == "--deployment-validate-native", ValidateStationSerialBindings = true,
+                        Settings = settings,
+                        Strict = true,
+                        TrustConfiguredPluginDirectories = true,
+                        EnablePhysicalExecution = false,
+                        LoadInstrumentLibrary = mode == "--deployment-validate-native",
+                        ValidateStationSerialBindings = true,
                     });
                 return true;
             }

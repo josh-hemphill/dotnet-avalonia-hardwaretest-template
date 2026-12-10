@@ -558,8 +558,11 @@ public partial class MainWindowViewModel : ReactiveObject
         }
 
         var wasRunning = RunControl.IsRunning;
-        if (wasRunning) RunControl.RequestSafetyStop();
-        try { _openTap.Abort(safetyStop: true); }
+        try
+        {
+            if (wasRunning) RunControl.RequestSafetyStop(() => _openTap.Abort(safetyStop: true));
+            else _openTap.Abort(safetyStop: true);
+        }
         finally
         {
             if (wasRunning && !_openTap.OwnsSafetyStopCallback)

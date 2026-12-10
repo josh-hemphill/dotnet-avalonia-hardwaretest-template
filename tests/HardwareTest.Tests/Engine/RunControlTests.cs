@@ -40,6 +40,25 @@ public sealed class RunControlTests
     }
 
     [Fact]
+    public void Safety_stop_dispatch_observes_set_flags_before_ordinary_token_cancellation()
+    {
+        IRunControl control = new RunControl(new VisaSessionGate());
+        using var cts = new CancellationTokenSource();
+        control.AttachRun(cts);
+        control.Pause();
+
+        control.RequestSafetyStop(() =>
+        {
+            Assert.True(control.IsSafetyStopping);
+            Assert.True(control.WasSafetyStopRequested);
+            Assert.False(control.IsPaused);
+            Assert.False(cts.IsCancellationRequested);
+        });
+
+        Assert.True(cts.IsCancellationRequested);
+    }
+
+    [Fact]
     public async Task WaitIfPausedAsync_unblocks_on_resume()
     {
         var gate = new VisaSessionGate();

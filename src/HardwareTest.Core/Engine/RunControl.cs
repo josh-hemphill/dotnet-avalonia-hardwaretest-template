@@ -24,6 +24,13 @@ public interface IRunControl : INotifyPropertyChanged
     /// Critical path: resume pause, preempt VISA waiters, cancel run, mark safety stop.
     void RequestSafetyStop();
 
+    /// Submit the explicit transport stop before issuing ordinary run cancellation.
+    void RequestSafetyStop(Action? requestTransportStop)
+    {
+        try { requestTransportStop?.Invoke(); }
+        finally { RequestSafetyStop(); }
+    }
+
     /// Second Safety click cancels in-progress safe-shutdown I/O.
     void CancelSafetyShutdown();
 
@@ -134,29 +141,31 @@ public sealed class RunControl(VisaSessionGate gate) : IRunControl
         cts?.Cancel();
     }
 
-    public void RequestSafetyStop()
+    public void RequestSafetyStop() => RequestSafetyStop(null);
+
+    public void RequestSafetyStop(Action? requestTransportStop)
     {
+        CancellationTokenSource? cts;
         lock (_sync)
         {
             WasSafetyStopRequested = true;
             IsSafetyStopping = true;
             IsPaused = false;
             _pauseEvent.Set();
+            cts = _runCts;
         }
 
         Raise(nameof(WasSafetyStopRequested));
         Raise(nameof(IsSafetyStopping));
         Raise(nameof(IsPaused));
 
-        _gate.PreemptWaiters();
-
-        CancellationTokenSource? cts;
-        lock (_sync)
+        try { requestTransportStop?.Invoke(); }
+        finally
         {
-            cts = _runCts;
+            _gate.PreemptWaiters();
+            try { cts?.Cancel(); }
+            catch (ObjectDisposedException) { /* The transport already completed this run. */ }
         }
-
-        cts?.Cancel();
     }
 
     public void CancelSafetyShutdown()

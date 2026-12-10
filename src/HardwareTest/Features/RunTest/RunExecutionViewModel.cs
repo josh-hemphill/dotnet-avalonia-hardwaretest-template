@@ -139,8 +139,11 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
         }
 
         var wasRunning = _runControl.IsRunning;
-        if (wasRunning) _runControl.RequestSafetyStop();
-        try { _runSession.Abort(safetyStop: true); }
+        try
+        {
+            if (wasRunning) _runControl.RequestSafetyStop(() => _runSession.Abort(safetyStop: true));
+            else _runSession.Abort(safetyStop: true);
+        }
         finally
         {
             if (wasRunning && !_runSession.OwnsSafetyStopCallback)

@@ -207,7 +207,7 @@ public static class PlanContractValidator
         var mapped = StationSerialEndpoint.Canonicalize(settings?.SerialEndpoints).ToDictionary(endpoint => endpoint.Slot, StringComparer.OrdinalIgnoreCase);
         var claimed = new HashSet<string>(StringComparer.Ordinal);
         var resources = InstrumentResourceAccess.CollectFromSteps(OpenTapStepTree.Flatten(plan).Where(PlanDeviceOverlay.IsEnabled));
-        foreach (var resource in resources.OfType<IStationSerialResource>())
+        foreach (var resource in resources.Where(instrument => InstrumentResourceAccess.ResourceProperty(instrument) is not null).OfType<IStationSerialResource>())
         {
             if (resource.StationSerialSlot is not { Length: > 0 } slot) continue;
             if (!mapped.TryGetValue(slot, out var endpoint))
