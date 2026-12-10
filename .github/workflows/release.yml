@@ -5,6 +5,12 @@ on:
     paths:
       - '.github/workflows/release.yml'
       - 'tools/ci/release*.ts'
+      - 'tools/ci/fixtures/native-gpib-installer/**'
+      - 'src/HardwareTest.OpenTap.Host/**'
+      - 'src/HardwareTest.Core/Runs/**'
+      - 'src/HardwareTest.Core/Settings/**'
+      - 'src/HardwareTest.Core/Spectra/**'
+      - 'src/HardwareTest/Features/RunTest/**'
       - 'src/HardwareTest.Deploy*/**'
       - 'src/HardwareTest.Reporting*/**'
       - 'tools/ci/fixtures/pdf-consumer/**'

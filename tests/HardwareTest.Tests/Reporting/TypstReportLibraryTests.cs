@@ -199,14 +199,41 @@ public sealed class TypstReportLibraryTests
         var execution = Guid.NewGuid();
         var profile = new HardwareTest.Core.Spectra.SpectrumEnvelope("profile", 1, "test-4", "dBV", "author",
             DateTimeOffset.UnixEpoch, "Initial", [new(10, -10, -11, -9), new(1000, -5, -6, -4)],
-            [new("band", 10, 1000, 1, 1000)]);
+            [new("band", 10, 1000, 1, 1000)])
+        {
+            FrequencyBinding = new("carrier", "Hz", 1, 100, 10),
+        };
         run.SpectrumEnvelopes = [new("plan", profile, "digest", DateTimeOffset.UnixEpoch)];
-        run.SpectrumEnvelopeResults = [new(profile.Id, 1, profile.MetricKey, profile.Unit, "capture-4", execution, [], "Pass", "Qualified capture")];
+        run.SpectrumEnvelopeResults =
+        [
+            new(profile.Id, 1, profile.MetricKey, profile.Unit, "capture-4", execution, [], "Pass", "Qualified capture")
+            {
+                ResolvedFrequency = new(10, 10, execution, Guid.NewGuid(), DateTimeOffset.UnixEpoch, profile.Knots, profile.Bands, 3),
+            },
+        ];
         var executions = Enumerable.Range(0, 4).Select(_ => Guid.NewGuid()).Append(execution).ToArray();
         run.Samples = [.. Enumerable.Range(0, 5).SelectMany(index => new[]
         {
             Sample(index, index == 0 ? 0 : 10), Sample(index, 1000),
         })];
+        var invalid = Guid.NewGuid();
+        run.Samples.Add(new()
+        {
+            CaptureId = "incomplete",
+            StepRunId = invalid,
+            Channel = "gap",
+            CaptureCoordinateUnit = "Hz",
+            CaptureCoordinate = 10,
+            Value = double.NaN
+        });
+        run.Samples.Add(new()
+        {
+            CaptureId = "incomplete",
+            StepRunId = invalid,
+            Channel = "gap",
+            CaptureCoordinateUnit = "Hz",
+            Value = 1
+        });
         var settings = new AppSettings
         {
             EmbedPlotsInReport = true,
@@ -227,6 +254,10 @@ public sealed class TypstReportLibraryTests
             Assert.Contains("capture-3", text, StringComparison.Ordinal);
             Assert.Contains("Golden nominal", text, StringComparison.Ordinal);
             Assert.Contains("Linear Hz used", text, StringComparison.Ordinal);
+            Assert.Contains("series unavailable", text, StringComparison.Ordinal);
+            Assert.Contains("incomplete", text, StringComparison.Ordinal);
+            Assert.Contains("Input carrier", text, StringComparison.Ordinal);
+            Assert.Contains("iteration 3", text, StringComparison.Ordinal);
         }
 
         StoredSample Sample(int index, double hz) => new()

@@ -6,6 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../HardwareTest.Core/Settings/NativeGpibAddress.cs" Link="NativeGpibAddress.cs" />
+    <Compile Include="../HardwareTest.Core/Settings/NativeGpibSimulationContract.cs" Link="NativeGpibSimulationContract.cs" />
     <None Include="README.md" Pack="true" PackagePath="/" />
   </ItemGroup>
 </Project>

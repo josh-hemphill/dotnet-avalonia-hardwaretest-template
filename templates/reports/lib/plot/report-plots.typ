@@ -1,4 +1,4 @@
-#import "capture-projection.typ": capture-groups, project-plot
+#import "capture-projection.typ": capture-groups, drawable, project-plot
 #import "stored-capture.typ": stored-plot
 #import "spectrum-capture.typ" as spectrum-plot
 
@@ -15,8 +15,10 @@
   if not enabled { return [== Plots
     Plot section disabled.] }
 
-  let all = capture-groups(run)
-  if all.len() == 0 { return [== Plots
+  let groups = capture-groups(run, include-incomplete: true)
+  let all = groups.filter(drawable)
+  let unavailable = groups.filter(group => not drawable(group))
+  if groups.len() == 0 { return [== Plots
     The run has no plottable series.] }
 
   let typed-cap = calc.clamp(int(sys.inputs.at("typedPlotCap", default: "4")), 0, 64)
@@ -34,6 +36,10 @@
   [
     == Plots
     Rendered #series.len() of #all.len() eligible plots.
+    #if unavailable.len() > 0 [
+      #unavailable.len() series unavailable because recorded points or coordinates are incomplete.
+      #for plot in unavailable [#linebreak() #text(size: 8pt, capture-label(plot))]
+    ]
     #if omitted.len() > 0 [
       #omitted.len() omitted by the plot cap.
       #for plot in omitted [#linebreak() #text(size: 8pt, capture-label(plot))]

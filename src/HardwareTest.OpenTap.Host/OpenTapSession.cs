@@ -220,6 +220,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
 
     private IReadOnlyList<SpectrumEnvelope> _spectrumEnvelopes = [];
     private string? _simulationScenario;
+    internal string? NativeGpibSimulationDigest => _catalog.Simulation?.Digest;
     private readonly FrozenDictionary<string, StationSerialEndpoint> _serialEndpoints;
     private readonly string _serialDataDirectory;
 

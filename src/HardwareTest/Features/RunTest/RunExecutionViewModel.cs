@@ -480,6 +480,7 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
         _host.ForceUiFlush();
         await _host.WaitForPendingFlushesAsync().ConfigureAwait(false);
 
+        summary = summary with { Simulation = summary.Simulation ?? simulation };
         var backendResult = summary.Result;
         var referenceRecord = new TestRunRecord
         {
@@ -575,7 +576,7 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
                 savedBoard.OfferSavedRunResult(record.RunId);
             }
         }).ConfigureAwait(false);
-        if (_stationHealthStore is not null && references?.IsAcquisition != true && !selectionOnly)
+        if (_stationHealthStore is not null && record.Simulation is null && references?.IsAcquisition != true && !selectionOnly)
         {
             await StationHealthRecorder.TryWriteAsync(
                     _stationHealthStore,

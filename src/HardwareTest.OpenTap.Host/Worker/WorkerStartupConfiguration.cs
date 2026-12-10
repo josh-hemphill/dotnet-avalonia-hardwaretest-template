@@ -12,16 +12,20 @@ internal sealed class WorkerStartupConfiguration
     internal JsonElement InitPayload { get; }
     internal string Identity { get; }
     internal bool UseMockVisa { get; }
+    internal string? SimulationDigest { get; }
     private WorkerStartupConfiguration(AppSettings settings)
     {
         var routes = CanonicalRoutes(settings.NativeGpibEndpoints);
-        Identity = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new WorkerNativeConfiguration(settings.UseMockVisa, routes, settings.NativeGpibSimulation, StationSerialEndpoint.Canonicalize(settings.SerialEndpoints)), WorkerJsonContext.Default.WorkerNativeConfiguration)));
-        if (settings.NativeGpibSimulation is { } profile && (!settings.UseMockVisa || routes.Length == 0
-            || string.IsNullOrWhiteSpace(profile.Path) || !Path.IsPathFullyQualified(profile.Path)
-            || profile.Sha256 is not { Length: 64 } || !profile.Sha256.All(char.IsAsciiHexDigit)))
+        if (settings.NativeGpibSimulation is { } profile)
         {
-            throw new InvalidDataException("Scripted native GPIB requires mock VISA, explicit native routes, an absolute transcript path and an approved SHA-256.");
+            if (!settings.UseMockVisa || routes.Length == 0)
+                throw new InvalidDataException("Scripted native GPIB requires mock VISA and explicit native routes.");
+            settings.NativeGpibSimulation = profile.Resolve(settings.DataDirectory);
         }
+        Identity = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
+            new WorkerNativeConfiguration(settings.UseMockVisa, routes, settings.NativeGpibSimulation, StationSerialEndpoint.Canonicalize(settings.SerialEndpoints)),
+            WorkerJsonContext.Default.WorkerNativeConfiguration)));
+        SimulationDigest = settings.NativeGpibSimulation?.Sha256;
         UseMockVisa = settings.UseMockVisa;
         InitPayload = WorkerProtocol.SerializePayload(new WorkerInitRequest { Settings = settings }, WorkerJsonContext.Default.WorkerInitRequest);
     }

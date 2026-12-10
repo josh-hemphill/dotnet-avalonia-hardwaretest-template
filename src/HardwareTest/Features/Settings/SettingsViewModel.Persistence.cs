@@ -26,6 +26,8 @@ public partial class SettingsViewModel
                 try
                 {
                     OpenTap.Host.OpenTapHostCatalog.ValidateNativeGpibEndpoints(endpoints);
+                    if (endpoints.Count == 0 && _settingsStore.AppSettings.NativeGpibSimulation is not null)
+                        throw new InvalidDataException("Keep a native GPIB endpoint while an approved simulation profile is configured.");
                 }
                 catch (Exception error) when (error is ArgumentException or InvalidDataException)
                 {
@@ -58,7 +60,7 @@ public partial class SettingsViewModel
                     Status = $"Enter a typed plot limit between 0 and {ReportPlotPolicy.MaximumTypedCap}.";
                     return;
                 }
-                plotPolicy = new(settings.EmbedPlotsInReport, plotCap,
+                plotPolicy = new(EmbedPlotsInReportReadOnly ? settings.EmbedPlotsInReport : EmbedPlotsInReport, plotCap,
                     CanEditReportLogFrequency ? ReportLogFrequency : settings.ReportLogFrequency,
                     CanEditAcceptancePlotPriority ? PrioritizeAcceptanceReportPlots : settings.PrioritizeAcceptanceReportPlots);
             }
@@ -143,7 +145,7 @@ public partial class SettingsViewModel
                 s.ThemePreference = ThemePreference;
             }
 
-            if (!EmbedPlotsInReportReadOnly)
+            if (plotPolicy is null && !EmbedPlotsInReportReadOnly)
             {
                 s.EmbedPlotsInReport = EmbedPlotsInReport;
             }
@@ -268,6 +270,7 @@ public partial class SettingsViewModel
 
     private static void ApplyReportPlotPolicy(AppSettings settings, ReportPlotPolicy policy)
     {
+        settings.EmbedPlotsInReport = policy.EmbedPlots;
         settings.ReportTypedPlotCap = policy.TypedCap;
         settings.ReportLogFrequency = policy.LogFrequency;
         settings.PrioritizeAcceptanceReportPlots = policy.PrioritizeAcceptance;

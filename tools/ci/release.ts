@@ -1,3 +1,4 @@
+import { verifyNativeGpibInstaller } from "./release-native-gpib.ts";
 import { verifyAdvancedTestSet } from "./release-advanced.ts";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
@@ -439,7 +440,7 @@ async function verifyExtracted(
     build: Build,
     noticeFiles: string[],
     selection: InstrumentSelection,
-): Promise<void> {
+) {
     const app = publishDir(rid, scratch);
     await fs.mkdir(app, { recursive: true });
     await run([tarExecutable(rid), "-xf", archive, "-C", app]);
@@ -620,24 +621,6 @@ async function verifyExtracted(
     for (const plugin of recipe.pluginFiles) {
         plugin.source = resolve(example, plugin.source);
     }
-    if (rid === "win-x64") {
-        const starter = join(root, "starters", "test-set");
-        const kit = (await json<DeploymentRecipe>(
-            join(starter, "station-deployment.json"),
-        )).artifacts?.find(({ name }) => name === "windows-install-kit");
-        if (!kit) {
-            throw new Error(
-                "The starter is missing its Windows installation adapter.",
-            );
-        }
-        recipe.artifacts = [kit];
-        await fs.mkdir(join(scratch, "deployment"));
-        await fs.cp(
-            join(starter, "deployment", "windows"),
-            join(scratch, "deployment", "windows"),
-            { recursive: true },
-        );
-    }
     await writeJson(recipe.releaseLock, {
         ...build,
         assets: [{
@@ -676,16 +659,7 @@ async function verifyExtracted(
             "The extracted Worker did not produce samples and a PDF.",
         );
     }
-    if (rid === "win-x64") {
-        await run([
-            deploy,
-            "artifact",
-            recipeFile,
-            "windows-install-kit",
-            payload,
-            join(scratch, "verified-kit"),
-        ], { cwd: scratch });
-    }
+    const nativeGpibInstaller = await verifyNativeGpibInstaller(root, scratch, rid, deploy, recipe.releaseLock);
     await verifyAdvancedTestSet({
         root,
         scratch,
@@ -695,6 +669,7 @@ async function verifyExtracted(
         releaseLock: recipe.releaseLock,
         instrument: selection,
     });
+    return nativeGpibInstaller;
 }
 
 export async function readBuildIdentity(
@@ -845,7 +820,7 @@ async function bundle(
             build,
             archive,
         );
-        await verifyExtracted(
+        const nativeGpibInstaller = await verifyExtracted(
             root,
             scratch,
             rid,
@@ -856,6 +831,9 @@ async function bundle(
         );
         await publishNativeDirectory(directory, async (stage) => {
             await fs.copyFile(archive, join(stage, file));
+            await writeJson(join(stage, "native-gpib-installer-proof.json"), {
+                commit: build.commit, releaseSha256: await hashFile(archive), ...nativeGpibInstaller,
+            });
             const sdk: SdkAsset[] = [];
             if (rid === "linux-x64") {
                 for (const id of releaseSdkIds) {

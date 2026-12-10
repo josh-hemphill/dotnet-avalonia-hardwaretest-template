@@ -17,6 +17,7 @@ public sealed record StationRecipe
     public StationPluginFile[] PluginFiles { get; set; } = [];
     public string? StationSettings { get; set; }
     public StationNativeGpibEndpoint[]? NativeGpibEndpoints { get; set; }
+    public StationNativeGpibSimulation? NativeGpibSimulation { get; set; }
     public string[] ReportAssets { get; set; } = [];
     public StationSmoke? Smoke { get; set; }
     public StationArtifact[] Artifacts { get; set; } = [];
@@ -26,6 +27,8 @@ public sealed record StationNativeGpibEndpoint(string Address, bool AppendLineFe
     bool RequireTrailingLineFeed = false, int MaxMessageBytes = 65_536,
     string DriverId = "", string Channels = "", string Outputs = "", string Commissioning = "",
     int? SweepTimeoutMilliseconds = null, bool? UngatedZeroSpanNormalModeConfirmed = null, string? Preset = null);
+
+public sealed record StationNativeGpibSimulation(string Source, string Sha256);
 
 public sealed record StationWorkspacePackage(string Source, string Sha256, string? Rid = null);
 

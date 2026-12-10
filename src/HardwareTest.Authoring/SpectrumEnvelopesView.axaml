@@ -45,7 +45,7 @@
               <TextBox Text="{Binding EditedBy}" IsReadOnly="{Binding IsReadOnly}" AutomationProperties.Name="Spectrum envelope editor"/>
               <TextBlock Text="Change reason"/>
               <TextBox Text="{Binding ChangeReason}" IsReadOnly="{Binding IsReadOnly}" AutomationProperties.Name="Spectrum envelope change reason"/>
-              <Expander Header="Frequency input (optional)" HorizontalContentAlignment="Stretch">
+              <Expander Header="Frequency input (optional)" AutomationProperties.Name="Spectrum frequency input" HorizontalContentAlignment="Stretch">
                 <StackPanel Spacing="6">
                   <TextBlock Text="Leave the input key blank for fixed Hz. Set a numeric session field ID or enter a scalar metric key and the publishing step ID. The input frequency replaces the anchor and the scale multiplies offsets from it." TextWrapping="Wrap"/>
                   <TextBlock Text="Input key"/>
@@ -67,7 +67,7 @@
                   <StackPanel Spacing="4" IsVisible="{Binding !IsReadOnly}">
                     <TextBlock Text="Example input (in the selected unit)"/>
                     <TextBox Text="{Binding FrequencyPreviewValue}" AutomationProperties.Name="Example frequency input"/>
-                    <Button Content="Preview resolved bands" Click="OnPreviewSpectrumFrequency" HorizontalAlignment="Left"/>
+                    <Button Content="Preview resolved bands" AutomationProperties.Name="Preview resolved bands" Click="OnPreviewSpectrumFrequency" HorizontalAlignment="Left"/>
                   </StackPanel>
                 </StackPanel>
               </Expander>

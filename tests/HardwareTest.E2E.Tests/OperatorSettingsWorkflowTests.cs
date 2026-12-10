@@ -60,6 +60,63 @@ public sealed class OperatorSettingsWorkflowTests
         }
     }
 
+    [AvaloniaFact]
+    public async Task Operator_stages_station_settings_invalidates_bad_plot_input_and_saves_the_corrected_draft()
+    {
+        using var shown = E2EHarness.ShowMainWindow();
+        var main = shown.Main;
+        main.NavigateToPageId("Settings");
+        await E2EHarness.PumpUiAsync();
+        var settings = Assert.IsType<SettingsViewModel>(main.CurrentPage);
+        var view = Assert.Single(shown.Window.GetVisualDescendants().OfType<SettingsView>());
+
+        await ExpandAsync("Report plot settings");
+        await ExpandAsync("Engineer settings");
+        var engineerMode = Assert.Single(view.GetVisualDescendants().OfType<CheckBox>(),
+            control => Equals(control.Content, "Engineer / debug mode"));
+        engineerMode.IsChecked = true;
+        await E2EHarness.PumpUiAsync();
+        await ExpandAsync("Native GPIB endpoints");
+        Field("Native preset VISA address").Text = "GPIB0::18::INSTR";
+        await E2EHarness.PumpUiAsync();
+        Press("Stage HP 3585B preset");
+        Assert.Equal("GPIB0::18::INSTR", Assert.Single(settings.NativeGpibEndpoints).Address);
+
+        await ExpandAsync("Station serial ports");
+        Press("Add serial mapping");
+        await E2EHarness.PumpUiAsync();
+        Field("Serial station slot").Text = "Fixture serial";
+        Field("Serial port address").Text = "COM3";
+        var cap = Field("Typed report plot limit");
+        cap.Text = "65";
+        await E2EHarness.PumpUiAsync();
+        Press("Save all settings");
+        await E2EHarness.WaitUntilAsync(() => settings.Status.Contains("between 0 and 64", StringComparison.Ordinal));
+        Assert.Single(settings.NativeGpibEndpoints);
+
+        cap.Text = "8";
+        await E2EHarness.PumpUiAsync();
+        Press("Save all settings");
+        await E2EHarness.WaitUntilAsync(() => settings.Status.Contains("Restart Operator", StringComparison.Ordinal));
+
+        async Task ExpandAsync(string label)
+        {
+            var expander = Assert.Single(view.GetVisualDescendants().OfType<Expander>(), control => Equals(control.Header, label) || Avalonia.Automation.AutomationProperties.GetName(control) == label);
+            expander.IsExpanded = true;
+            await E2EHarness.PumpUiAsync();
+        }
+
+        TextBox Field(string name) => Assert.Single(view.GetVisualDescendants().OfType<TextBox>(),
+            control => Avalonia.Automation.AutomationProperties.GetName(control) == name);
+
+        void Press(string label)
+        {
+            var button = Assert.Single(view.GetVisualDescendants().OfType<Button>(), control => Equals(control.Content, label));
+            Assert.True(button.IsEffectivelyEnabled);
+            button.Command!.Execute(button.CommandParameter);
+        }
+    }
+
     [AvaloniaTheory]
     [InlineData(14)]
     [InlineData(20)]

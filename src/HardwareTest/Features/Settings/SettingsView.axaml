@@ -138,7 +138,7 @@
               </Expander>
               <Expander Header="Station serial ports" HorizontalContentAlignment="Stretch">
                 <StackPanel Spacing="8" Margin="8">
-                  <TextBlock Text="Map a port to a serial instrument's configured station slot. Discovery lists devices without opening them." TextWrapping="Wrap"/>
+                  <TextBlock Text="Map a port to a serial instrument's station slot. Discovery leaves ports closed. Save and restart to apply. Contact station support before remapping an unresolved port." TextWrapping="Wrap"/>
                   <Button Content="Discover serial ports" Command="{Binding DiscoverSerialPortsCommand}" HorizontalAlignment="Left"/>
                   <StackPanel Spacing="6" IsEnabled="{Binding CanEditSerialEndpoints}">
                     <ComboBox ItemsSource="{Binding DiscoveredSerialPorts}" SelectedItem="{Binding SelectedDiscoveredSerialPort, Mode=TwoWay}"

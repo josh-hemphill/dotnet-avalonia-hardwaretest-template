@@ -129,12 +129,12 @@ public sealed partial class StationDeployment
             ?? throw new InvalidDataException($"Staged release does not contain program '{programId}'.");
     }
 
-    private static async Task ValidatePlanAsync(string app, string plan, string[] plugins, CancellationToken token)
+    private static async Task ValidatePlanAsync(string app, string plan, string[] plugins, bool inspectNative, CancellationToken token)
     {
         if (!File.Exists(Path.ChangeExtension(plan, ".program.json"))) throw new InvalidDataException("The program is missing its settings sidecar.");
         var seed = Path.Combine(Path.GetDirectoryName(app)!, "seed");
         var folders = plugins.Select(path => DeploymentFiles.Under(seed, path));
-        _ = await DeploymentProcess.RunAsync(Executable(app, "HardwareTest"), ["--deployment-validate", plan, .. folders],
+        _ = await DeploymentProcess.RunAsync(Executable(app, "HardwareTest"), [inspectNative ? "--deployment-validate-native" : "--deployment-validate", plan, .. folders],
             app, token).ConfigureAwait(false);
     }
 }

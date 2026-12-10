@@ -176,6 +176,15 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
                 var init = await RequestGeneration(generation.Value, WorkerProtocol.Init, startup.InitPayload,
                     WorkerJsonContext.Default.JsonElement, deadline.Token).WaitAsync(deadline.Token).ConfigureAwait(false);
                 if (!init.Ok) throw new InvalidOperationException(init.Error ?? "OpenTAP worker init failed.");
+                if (startup.SimulationDigest is { } digest)
+                {
+                    var snapshot = WorkerProtocol.ReadPayload(init, WorkerJsonContext.Default.WorkerSnapshot);
+                    if (snapshot?.EffectiveUseMockVisa != true
+                        || !string.Equals(snapshot.EffectiveNativeGpibSimulationDigest, digest, StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new InvalidOperationException("The installed Worker did not confirm the approved native GPIB simulation transcript.");
+                    }
+                }
                 lock (_lifecycleSync)
                 {
                     if (Generation != generation.Value || !ReferenceEquals(_process, process) || _rpc is null || !IsAlive)

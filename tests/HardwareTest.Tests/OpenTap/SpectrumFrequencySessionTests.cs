@@ -2,12 +2,12 @@ using System.Text.Json;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Settings;
 using HardwareTest.Core.Spectra;
-using InstrumentEvidenceStep = HardwareTest.Examples.AdvancedProcedure.InstrumentEvidenceStep;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Plugins.Basic;
 using HardwareTest.Tests.Fixtures;
 using OpenTap;
 using Xunit;
+using InstrumentEvidenceStep = HardwareTest.Examples.AdvancedProcedure.InstrumentEvidenceStep;
 
 namespace HardwareTest.Tests.OpenTap;
 

@@ -100,6 +100,7 @@ public sealed class SettingsViewModelTests
         {
             NativeGpibPresetAddress = "GPIB0::18::INSTR",
             ReportTypedPlotCap = "12",
+            EmbedPlotsInReport = false,
         };
         await vm.StageHp3585PresetCommand.ExecuteAsync();
         await vm.AddSerialEndpointCommand.ExecuteAsync();
@@ -113,8 +114,25 @@ public sealed class SettingsViewModelTests
         Assert.Empty(store.AppSettings.NativeGpibEndpoints);
         Assert.Empty(store.AppSettings.SerialEndpoints);
         Assert.Equal(ReportPlotPolicy.DefaultTypedCap, store.AppSettings.ReportTypedPlotCap);
+        Assert.True(store.AppSettings.EmbedPlotsInReport);
         Assert.Single(vm.NativeGpibEndpoints);
         Assert.Single(vm.SerialEndpoints);
+    }
+
+    [Fact]
+    public async Task Approved_profile_locks_mock_mode_and_refuses_removal_of_the_last_route()
+    {
+        var store = new FakeSettingsStore();
+        store.AppSettings.NativeGpibSimulation = new("native-gpib-simulation.json", new string('a', 64));
+        store.AppSettings.NativeGpibEndpoints = [new("GPIB0::18::INSTR")];
+        var vm = new SettingsViewModel(store, new FakeOpenTapSession());
+        Assert.True(vm.UseMockVisaReadOnly);
+        await Assert.Single(vm.NativeGpibEndpoints).RemoveCommand.ExecuteAsync();
+        vm.UseMockVisa = false;
+        await vm.SaveCommand.ExecuteAsync();
+        Assert.Contains("simulation profile", vm.Status, StringComparison.Ordinal);
+        Assert.True(store.AppSettings.UseMockVisa);
+        Assert.Single(store.AppSettings.NativeGpibEndpoints);
     }
 
     [Fact]

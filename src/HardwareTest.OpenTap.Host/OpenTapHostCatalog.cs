@@ -44,7 +44,7 @@ public sealed class OpenTapHostCatalog : IOpenTapHostCatalog
         else if (settings.NativeGpibSimulation is { } profile)
         {
             if (nativeOpen is not null) throw new InvalidDataException("A scripted native profile cannot override a transport fixture.");
-            Simulation = new NativeGpibSimulation(profile, routes, _logger);
+            Simulation = new NativeGpibSimulation(profile.Resolve(settings.DataDirectory), routes, _logger);
             _visaBroker = HostBusOwnership.RestrictToExplicitMock(visaBroker);
             NativeGpib = new NativeGpibTransport(routes, simulation: Simulation);
         }
@@ -53,7 +53,9 @@ public sealed class OpenTapHostCatalog : IOpenTapHostCatalog
     public static void ValidateNativeGpibEndpoints(IEnumerable<NativeGpibEndpoint> endpoints)
         => _ = Worker.WorkerStartupConfiguration.CanonicalRoutes(endpoints);
 
-    public void EnsurePlugins()
+    public void EnsurePlugins() => EnsurePlugins(loadInstrumentLibrary: false);
+
+    internal void EnsurePlugins(bool loadInstrumentLibrary)
     {
         if (_pluginSearchDone)
         {
@@ -90,7 +92,7 @@ public sealed class OpenTapHostCatalog : IOpenTapHostCatalog
         }
 
         // Directory list mutations + Search share one gate (OpenTapPluginSearch.SearchSerialized).
-        OpenTapPluginSearch.SearchSerialized(extras, _visaBroker, _enablePhysicalExecution, NativeGpib, bindTransport: false);
+        OpenTapPluginSearch.SearchSerialized(extras, _visaBroker, _enablePhysicalExecution, NativeGpib, bindTransport: false, loadInstrumentLibrary: loadInstrumentLibrary);
         _pluginSearchDone = true;
     }
 

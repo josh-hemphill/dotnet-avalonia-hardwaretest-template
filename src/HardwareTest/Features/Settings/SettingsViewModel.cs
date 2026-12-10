@@ -108,7 +108,7 @@ public partial class SettingsViewModel : ReactiveObject
             .Select(app => $"{app.Title} {app.Version}")
             .ToArray();
 
-        UseMockVisaReadOnly = settingsStore.IsOverridden(nameof(AppSettings.UseMockVisa));
+        UseMockVisaReadOnly = s.NativeGpibSimulation is not null || settingsStore.IsOverridden(nameof(AppSettings.UseMockVisa));
         LogMinimumLevelReadOnly = settingsStore.IsOverridden(nameof(AppSettings.LogMinimumLevel));
         EnableOsEventSinkReadOnly = settingsStore.IsOverridden(nameof(AppSettings.EnableOsEventSink));
         EnableSyslogOnUnixReadOnly = settingsStore.IsOverridden(nameof(AppSettings.EnableSyslogOnUnix));

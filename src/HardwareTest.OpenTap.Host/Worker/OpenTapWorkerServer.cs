@@ -92,10 +92,9 @@ public static class OpenTapWorkerServer
                         // Publish only after complete construction; the Init admission
                         // state keeps every other nontrivial method out until its reply is ready.
                         setSettings(settings); setVisa(visa); setSession(session);
-                        writeOk(
-                            envelope.Id,
-                            method,
-                            WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
+                        var snapshot = requireSnapshot();
+                        snapshot.EffectiveNativeGpibSimulationDigest = session.NativeGpibSimulationDigest;
+                        writeOk(envelope.Id, method, WorkerProtocol.SerializePayload(snapshot, WorkerJsonContext.Default.WorkerSnapshot));
                         return;
                     }
 

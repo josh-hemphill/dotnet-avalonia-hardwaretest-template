@@ -1,4 +1,3 @@
-using HardwareTest.Core.Settings;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -7,6 +6,7 @@ using HardwareTest.Core.Credentials;
 using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Reporting;
 using HardwareTest.Core.Serialization;
+using HardwareTest.Core.Settings;
 using HardwareTest.Core.Spectra;
 
 namespace HardwareTest.Core.Runs;

@@ -16,18 +16,18 @@ internal static class DeploymentSmokeCommand
     public static bool TryRun(string[] args, string app, out int exitCode)
     {
         exitCode = 0;
-        if (args.Length == 0 || args[0] is not ("--deployment-smoke" or "--deployment-validate")) return false;
+        if (args.Length == 0 || args[0] is not ("--deployment-smoke" or "--deployment-validate" or "--deployment-validate-native")) return false;
         try
         {
             if (File.Exists(Path.Combine(app, OfflineBenchStartup.InstallationFileName)))
                 throw new InvalidDataException("Use the offline bench check command for an offline-qualified installation.");
             app = Path.TrimEndingDirectorySeparator(app);
-            if (args is ["--deployment-validate", var plan, .. var plugins])
+            if (args is [var mode, var plan, .. var plugins] && mode is "--deployment-validate" or "--deployment-validate-native")
             {
                 var seed = Path.Combine(Path.GetDirectoryName(app)!, "seed", "plugins");
                 var settings = new AppSettings { UseMockVisa = true, OpenTapPluginDirectories = [.. plugins.Select(path => RequireInside(seed, path))] };
                 exitCode = PlanContractCli.Run([RequireInside(Path.Combine(app, "Programs"), plan)], Console.Out,
-                    new PlanContractOptions { Settings = settings, Strict = true, TrustConfiguredPluginDirectories = true, EnablePhysicalExecution = false });
+                    new PlanContractOptions { Settings = settings, Strict = true, TrustConfiguredPluginDirectories = true, EnablePhysicalExecution = false, LoadInstrumentLibrary = mode == "--deployment-validate-native" });
                 return true;
             }
             if (args is not [_, var requestPath]) throw new ArgumentException("Expected a deployment smoke request path.");
@@ -75,7 +75,7 @@ internal static class DeploymentSmokeCommand
         reportSettings.DataDirectory = installedData;
         if (request.Smoke.UseApprovedNativeGpibSimulation)
         {
-            settings.NativeGpibSimulation = reportSettings.NativeGpibSimulation
+            settings.NativeGpibSimulation = reportSettings.NativeGpibSimulation?.Resolve(installedData)
                 ?? throw new InvalidDataException("The station has no approved native GPIB simulation profile.");
             settings.NativeGpibEndpoints = [.. reportSettings.NativeGpibEndpoints];
         }
@@ -179,7 +179,8 @@ internal static class DeploymentSmokeCommand
     private static async Task<StationSmokeReceipt> SaveAsync(ProgramCatalogEntry program, DutIdentity dut, OpenTapRunSummary run,
         AppSettings settings, AppSettings reportSettings, StationSmoke smoke, CancellationToken token)
     {
-        var store = new FileRunStore(Path.Combine(settings.DataDirectory, "runs"));
+        var store = new FileRunStore(RunSimulationEvidence.RunsDirectory(settings.DataDirectory, smoke.UseApprovedNativeGpibSimulation),
+            smoke.UseApprovedNativeGpibSimulation);
         var kinds = run.Simulation is not null && smoke.Reports.Length > 0 ? [ReportKinds.Status] : smoke.Reports;
         var record = new TestRunRecord
         {

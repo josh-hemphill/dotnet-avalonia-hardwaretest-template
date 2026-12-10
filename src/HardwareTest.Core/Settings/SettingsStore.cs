@@ -63,7 +63,7 @@ public sealed class SettingsStore : ISettingsStore
     public AppSettings AppSettings { get; private set; }
     public UiState UiState { get; private set; }
     public string RootDirectory { get; }
-    public string RunsDirectory => Path.Combine(RootDirectory, "runs");
+    public string RunsDirectory => Runs.RunSimulationEvidence.RunsDirectory(RootDirectory, AppSettings.NativeGpibSimulation is not null);
     public string SettingsPath { get; }
     public IReadOnlyList<SettingProvenance> Provenance => _provenance;
     public bool IsSettingsWritable { get; private set; }

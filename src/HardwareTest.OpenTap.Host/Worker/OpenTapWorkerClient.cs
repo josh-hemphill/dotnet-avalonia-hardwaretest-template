@@ -637,6 +637,13 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
                     ApplySnapshot(result.Snapshot, expectedGeneration: _runGeneration);
                 }
 
+                if (_settings.NativeGpibSimulation is { } profile && (result.Summary.Simulation is not
+                    { Mode: "native-gpib", Scenario.Length: > 0 } simulation
+                    || !string.Equals(simulation.Digest, profile.Sha256, StringComparison.OrdinalIgnoreCase)))
+                {
+                    throw new InvalidOperationException("The Worker did not return verified native GPIB simulation evidence.");
+                }
+
                 return result.Summary;
             }
         }

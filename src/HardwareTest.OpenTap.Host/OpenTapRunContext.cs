@@ -234,8 +234,7 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
                 else
                 {
                     var exportDir = Path.Combine(
-                        _settings.DataDirectory,
-                        "runs",
+                        RunSimulationEvidence.RunsDirectory(_settings.DataDirectory, _settings.NativeGpibSimulation is not null),
                         SanitizeRunId(runId),
                         "opentap-results");
                     exportListener = new OpenTapFileResultExporter(exportDir, _logger);

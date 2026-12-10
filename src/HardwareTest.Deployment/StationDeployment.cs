@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using HardwareTest.Core.Settings;
 
 namespace HardwareTest.Deployment;
 
@@ -43,8 +44,8 @@ public sealed partial class StationDeployment(string recipePath)
             else StageProgram(recipe, input, app);
             var plugins = StagePlugins(recipe, input, stage, rid);
             var plan = FindProgram(app, recipe.ProgramId);
-            await ValidatePlanAsync(app, plan, plugins, cancellationToken).ConfigureAwait(false);
-            StageSettings(recipe, input, stage);
+            await ValidatePlanAsync(app, plan, plugins, recipe.NativeGpibSimulation is not null, cancellationToken).ConfigureAwait(false);
+            await StageSettingsAsync(recipe, input, stage, cancellationToken).ConfigureAwait(false);
             foreach (var relative in recipe.ReportAssets)
             {
                 DeploymentFiles.Copy(DeploymentFiles.Under(Path.Combine(input, "reports"), relative),
@@ -119,6 +120,17 @@ public sealed partial class StationDeployment(string recipePath)
         var app = Path.Combine(installation, "app");
         var data = Path.Combine(installation, "data");
         if (!Directory.Exists(data)) throw new DirectoryNotFoundException("Install the station payload before smoke testing.");
+        if (smoke.UseApprovedNativeGpibSimulation)
+        {
+            foreach (var name in new[] { "settings.json", NativeGpibSimulationContract.StagedFileName })
+            {
+                var expected = receipt.Files.SingleOrDefault(file => file.Path == "seed/" + name)
+                    ?? throw new InvalidDataException($"The station receipt does not contain the approved smoke input '{name}'.");
+                var installed = DeploymentFiles.Under(data, name);
+                if (await DeploymentFiles.HashAsync(installed, cancellationToken).ConfigureAwait(false) != expected.Sha256)
+                    throw new InvalidDataException($"Installed smoke input '{name}' differs from its approved seed.");
+            }
+        }
         var evidence = Path.GetDirectoryName(evidenceDirectory) ?? throw new IOException("Choose a new evidence directory below a parent directory.");
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(smoke.TimeoutSeconds + 15));
@@ -183,6 +195,8 @@ public sealed partial class StationDeployment(string recipePath)
         {
             throw new InvalidDataException(error);
         }
+        if (recipe.Smoke is { UseApprovedNativeGpibSimulation: true } && recipe.NativeGpibSimulation is null)
+            throw new InvalidDataException("Stage an approved native GPIB transcript before opting into scripted station smoke.");
         if (recipe.Smoke is { TimeoutSeconds: < 1 or > 1800 }) throw new InvalidDataException("Smoke timeout must be between 1 and 1800 seconds.");
     }
 

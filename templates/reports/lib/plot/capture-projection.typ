@@ -20,7 +20,7 @@
 }
 
 // Preserve source coordinates and separate capture attempts, units, and acquisition clocks.
-#let capture-groups(run) = {
+#let capture-groups(run, include-incomplete: false) = {
   let groups = (:)
   let chunks = (:)
   for sample in sample-rows(run) {
@@ -71,7 +71,9 @@
       end: sample-field(sample, "captureCoordinateEnd", "CaptureCoordinateEnd"),
       maximum: sample-field(sample, "captureMaximum", "CaptureMaximum")))
   }
-  groups.values().filter(group => group.rows.len() > 1 and group.rows.any(row => numeric(row.y)))
+  let values = groups.values()
+  if include-incomplete { values }
+  else { values.filter(group => group.rows.len() > 1 and group.rows.any(row => numeric(row.y))) }
 }
 
 #let project-plot(group) = {
@@ -102,4 +104,12 @@
     }).join(),
     lower: limit("low"), upper: limit("high"),
   )
+}
+
+#let drawable(group) = {
+  if group.rows.len() < 2 { return false }
+  let physical = str(group.coordinate-unit).trim() != ""
+  group.rows.any(row => numeric(row.y) and (
+    (numeric(row.start) and numeric(row.end)) or not physical or numeric(row.coordinate)
+  ))
 }

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TestPlan type="OpenTap.TestPlan">
+  <Steps>
+    <TestStep type="HardwareTest.OpenTap.Plugins.Instruments.DeviceOperationStep" Id="37442417-9cc5-45a3-9a52-1e826ee76afb">
+      <Instrument type="HardwareTest.OpenTap.Plugins.Instruments.RegisteredInstrument">
+        <DriverId>keysight.34401a</DriverId>
+        <VisaAddress>GPIB247::7::INSTR</VisaAddress>
+        <Commissioning>GpibScpiRevision2Confirmed</Commissioning>
+        <Name>Scripted meter</Name>
+      </Instrument>
+      <Operation>DmmConfigureVoltageDcIntegration</Operation>
+      <Arguments>range=10
+nplc=0.02</Arguments>
+      <PublicationPolicy>TypedV1</PublicationPolicy>
+      <Channel>installer-voltage</Channel>
+      <Name Metadata="Step Name">Configure the scripted meter</Name>
+      <ChildTestSteps />
+    </TestStep>
+    <TestStep type="HardwareTest.OpenTap.Plugins.Instruments.DeviceOperationStep" Id="4d96da7d-6a3e-4241-9e11-642c2c421c74">
+      <Instrument type="HardwareTest.OpenTap.Plugins.Instruments.RegisteredInstrument">
+        <DriverId>keysight.34401a</DriverId>
+        <VisaAddress>GPIB247::7::INSTR</VisaAddress>
+        <Commissioning>GpibScpiRevision2Confirmed</Commissioning>
+        <Name>Scripted meter</Name>
+      </Instrument>
+      <Operation>DmmRead</Operation>
+      <PublicationPolicy>TypedV1</PublicationPolicy>
+      <Channel>installer-voltage</Channel>
+      <LimitLow>-0.11</LimitLow>
+      <LimitHigh>-0.09</LimitHigh>
+      <Name Metadata="Step Name">Read the scripted voltage</Name>
+      <ChildTestSteps />
+    </TestStep>
+  </Steps>
+</TestPlan>

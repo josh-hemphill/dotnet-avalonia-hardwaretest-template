@@ -14,7 +14,6 @@ namespace HardwareTest.OpenTap.Host;
 /// Implements the upstream connector's VISA surface using station-approved bytes.
 internal sealed class NativeGpibSimulation
 {
-    private const int MaximumFileBytes = 2_000_000;
     private readonly Dictionary<string, Script> _scripts;
     private Attempt? _active;
     private readonly ILogger? _logger;
@@ -29,8 +28,10 @@ internal sealed class NativeGpibSimulation
     internal NativeGpibSimulation(NativeGpibSimulationProfile profile, IReadOnlyList<NativeGpibEndpoint> routes, ILogger? logger = null)
     {
         _logger = logger;
+        if (File.GetAttributes(profile.Path).HasFlag(FileAttributes.ReparsePoint))
+            throw new InvalidDataException("Use a regular native GPIB simulation transcript.");
         using var stream = File.OpenRead(profile.Path);
-        if (stream.Length is <= 0 or > MaximumFileBytes) throw new InvalidDataException("Invalid native GPIB simulation transcript size.");
+        if (stream.Length is <= 0 or > NativeGpibSimulationProfile.MaximumTranscriptBytes) throw new InvalidDataException("Invalid native GPIB simulation transcript size.");
         var bytes = new byte[checked((int)stream.Length)];
         stream.ReadExactly(bytes);
         if (stream.ReadByte() != -1) throw new InvalidDataException("The native GPIB transcript changed while being read.");
