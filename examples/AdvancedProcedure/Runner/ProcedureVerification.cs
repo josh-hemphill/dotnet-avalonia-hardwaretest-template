@@ -21,6 +21,9 @@ internal static partial class ProcedureVerification
             ExportOpenTapResults = true,
             UseMockVisa = true,
             CrashEnabled = false,
+            // The verifier exercises both the conventional captures and every typed representation.
+            ReportTypedPlotCap = 16,
+            PrioritizeAcceptanceReportPlots = true,
         };
         using var worker = new OpenTapWorkerClient(settings, executablePath: workerPath);
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
@@ -300,6 +303,7 @@ internal static partial class ProcedureVerification
         {
             foreach (var artifact in artifacts)
             {
+                Check(artifact.PlotPolicy == ReportPlotPolicy.FromSettings(settings), $"The {artifact.Kind} PDF lost the configured plot policy.");
                 using var pdf = MiPdf.PdfDocument.Open(artifact.PdfPath);
                 var text = MiPdf.Text.PdfTextExtractor.ExtractText(pdf);
                 Check(new[] { "Simulation evidence", "2500 samples", "1250 intervals", "1001 bins", "Acquisition time (µs)", "Frequency (kHz)",

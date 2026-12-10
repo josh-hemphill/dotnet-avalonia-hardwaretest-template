@@ -73,6 +73,8 @@ internal static class DeploymentSmokeCommand
                 ?? throw new InvalidDataException("The installed settings document is empty.")
             : new AppSettings();
         reportSettings.DataDirectory = installedData;
+        // Validate the same installed mapping contract as Worker startup before executing a mock-only smoke run.
+        _ = HardwareTest.Core.Settings.StationSerialEndpoint.Canonicalize(reportSettings.SerialEndpoints);
         if (request.Smoke.UseApprovedNativeGpibSimulation)
         {
             settings.NativeGpibSimulation = reportSettings.NativeGpibSimulation?.Resolve(installedData)

@@ -127,14 +127,21 @@ public sealed class StationSerialClaim
         lock (_gate)
         {
             if (_retired) return;
-            if (clear)
+            try
             {
-                if (Read(_path).Generation != _generation) throw new InvalidDataException("The serial station claim generation changed.");
-                File.Delete(_path);
+                if (clear)
+                {
+                    if (Read(_path).Generation != _generation) throw new InvalidDataException("The serial station claim generation changed.");
+                    File.Delete(_path);
+                }
             }
-            _retired = true;
-            _ = Live.TryRemove(_path, out _);
-            _lease.Dispose();
+            finally
+            {
+                // Both callers have observed actual serial resource close. I/O failure leaves the marker fenced.
+                _retired = true;
+                _ = Live.TryRemove(_path, out _);
+                _lease.Dispose();
+            }
         }
     }
 
@@ -142,7 +149,7 @@ public sealed class StationSerialClaim
     {
         if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
             throw new InvalidDataException("A serial fence must be an ordinary file.");
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         if (stream.Length > 1024) throw new InvalidDataException("The serial fence is oversized.");
         using var reader = new StreamReader(stream, new UTF8Encoding(false, true));
         var endpoint = SerialEndpointAddress.Canonicalize(reader.ReadLine() ?? string.Empty);

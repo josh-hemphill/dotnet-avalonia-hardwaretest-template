@@ -12,6 +12,8 @@ using CoreSession = HardwareTest.Core.Hardware.IVisaSession;
 if (args is ["--serial-crash-fixture", var directory, var endpoint])
 {
     _ = StationSerialClaim.Begin(directory, endpoint, Guid.NewGuid());
+    await File.WriteAllTextAsync(Path.Combine(directory, "serial-owner-ready"), "claimed");
+    _ = await Console.In.ReadLineAsync();
     Environment.Exit(42);
 }
 
@@ -116,6 +118,12 @@ internal sealed class ScriptedStation
                 {
                     case "set_TimeoutMilliseconds": return null;
                     case "SendInterfaceClear":
+                        if (File.Exists(Path.Combine(_directory, "hang-interface-clear.fixture")))
+                        {
+                            Mark("provider-interface-parked");
+                            Thread.Sleep(TimeSpan.FromSeconds(45));
+                            throw Fail("Watchdog did not terminate a parked interface clear.");
+                        }
                         if (!File.Exists(Path.Combine(_directory, "provider-entered")) || !_interfaceCleared.TrySetResult())
                             throw Fail("Interface clear was outside the active read or repeated.");
                         Mark("provider-interface-cleared");

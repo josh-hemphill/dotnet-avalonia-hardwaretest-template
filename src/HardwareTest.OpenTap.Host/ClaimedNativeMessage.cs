@@ -50,7 +50,7 @@ internal sealed class ClaimedNativeMessage(IMessageIo inner, HostBusOwnership.Ho
         }
         if (start is not null)
         {
-            try { inner.Dispose(); releaseStop?.Invoke(); claim.ReleaseAfterSuccessfulClose(); _ = start.TrySetResult(); }
+            try { releaseStop?.Invoke(); inner.Dispose(); claim.ReleaseAfterSuccessfulClose(); _ = start.TrySetResult(); }
             catch (Exception error) { claim.MarkUnresolved(); _ = start.TrySetException(error); }
         }
         terminal.GetAwaiter().GetResult();

@@ -35,7 +35,7 @@ public sealed class SerialFenceRecovery(IOperatorCredentialBroker credentials, I
             if (!captured.Succeeded || captured.Credential is not { } credential)
                 throw new InvalidOperationException(captured.Error ?? "An approved supervisor badge is required.");
             var id = Guid.NewGuid();
-            var payload = FormattableString.Invariant($"HardwareTest serial peer boundary recovery v1\n{id:D}\n{address}\n{generation:D}\n{fence.StartedAt:O}\n{clock.UtcNow:O}\n{explanation}\n");
+            var payload = FormattableString.Invariant($"HardwareTest serial peer boundary recovery authorization v1\n{id:D}\n{address}\n{generation:D}\n{fence.StartedAt:O}\n{clock.UtcNow:O}\n{explanation}\n");
             var message = Encoding.UTF8.GetBytes(payload);
             var signed = await signer.TrySignPayloadAsync(message, credential, pin, cancellationToken).ConfigureAwait(false);
             if (signed.Signature is not { Length: > 0 } signature || signed.CertificateDer is not { Length: > 0 } der)
@@ -54,13 +54,8 @@ public sealed class SerialFenceRecovery(IOperatorCredentialBroker credentials, I
             StationSerialClaim.ClearReleased(directory, fence, () =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var audit = Directory.CreateDirectory(Path.Combine(directory, "serial-recovery-audit")).FullName;
-                if ((File.GetAttributes(audit) & FileAttributes.ReparsePoint) != 0)
-                    throw new InvalidDataException("The serial recovery audit requires an ordinary directory.");
                 var receipt = payload + $"certificate-sha256={sha}\nalgorithm={signed.Algorithm}\ncertificate={Convert.ToBase64String(der)}\nsignature={Convert.ToBase64String(signature)}\n";
-                using var stream = new FileStream(Path.Combine(audit, id.ToString("N") + ".receipt"), FileMode.CreateNew, FileAccess.Write, FileShare.Read);
-                stream.Write(Encoding.UTF8.GetBytes(receipt));
-                stream.Flush(flushToDisk: true);
+                SerialRecoveryReceipt.Publish(directory, id, Encoding.UTF8.GetBytes(receipt));
             });
         }
     }

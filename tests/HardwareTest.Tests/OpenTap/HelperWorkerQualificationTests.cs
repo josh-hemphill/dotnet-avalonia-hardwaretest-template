@@ -122,11 +122,20 @@ public sealed class HelperWorkerQualificationTests
     {
         using var root = new TempDataDirectory();
         const string endpoint = "COM127";
-        var start = new ProcessStartInfo(FixturePath()) { UseShellExecute = false };
+        var start = new ProcessStartInfo(FixturePath()) { UseShellExecute = false, RedirectStandardInput = true };
         start.ArgumentList.Add("--serial-crash-fixture");
         start.ArgumentList.Add(root.Path);
         start.ArgumentList.Add(endpoint);
         using var process = Process.Start(start)!;
+        try
+        {
+            await Marker(root.Path, "serial-owner-ready");
+            var active = Assert.Single(StationSerialClaim.Inspect(root.Path));
+            Assert.Equal(StationSerialFenceState.ActiveOrUnavailable, active.State);
+            _ = Assert.Throws<IOException>(() => StationSerialClaim.ClearReleased(root.Path,
+                active with { State = StationSerialFenceState.Released }, () => throw new Exception("The owner process is still active.")));
+        }
+        finally { process.StandardInput.Close(); }
         await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
 
         Assert.Equal(42, process.ExitCode);
@@ -140,13 +149,65 @@ public sealed class HelperWorkerQualificationTests
     }
 
     [Fact]
-    public async Task Safety_stop_reaches_the_commissioned_interface_while_the_vendor_read_is_parked()
+    public async Task Committed_interface_clear_retains_the_board_until_the_vendor_call_returns()
+    {
+        using var releaseClear = new ManualResetEventSlim();
+        var entered = new TaskCompletionSource<uint>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var attempt = new NativeGpibStopAttempt(board =>
+        {
+            _ = entered.TrySetResult(board);
+            if (!releaseClear.Wait(TimeSpan.FromSeconds(15))) throw new TimeoutException("Fixture did not release interface clear.");
+        }, () => { });
+        var releasedBeforeStop = attempt.Track(246)!;
+        releasedBeforeStop();
+        var close = attempt.Track(247)!;
+        attempt.RequestStop();
+        Assert.Equal(247u, await entered.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+        var closingStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var closing = Task.Run(() => { _ = closingStarted.TrySetResult(); close(); });
+        await closingStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        try
+        {
+            _ = await Assert.ThrowsAsync<TimeoutException>(() => closing.WaitAsync(TimeSpan.FromMilliseconds(300)));
+            Assert.Null(attempt.Track(247));
+        }
+        finally { releaseClear.Set(); }
+        await closing.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
+    public async Task Parked_native_interface_clear_escalates_to_the_worker_watchdog()
     {
         using var root = new TempDataDirectory();
         _ = PrepareScript(root.Path, abort: true, interfaceClear: true);
+        File.WriteAllText(Path.Combine(root.Path, "hang-interface-clear.fixture"), "park");
         var settings = Settings(root.Path);
         settings.NativeGpibEndpoints = [settings.NativeGpibEndpoints[0] with { EnableInterfaceClearOnSafetyStop = true }];
-        using var worker = new OpenTapWorkerClient(settings, executablePath: FixturePath(), killTimeout: TimeSpan.FromSeconds(12));
+        using var worker = new OpenTapWorkerClient(settings, executablePath: FixturePath(), killTimeout: TimeSpan.FromSeconds(4));
+        var path = SavePlan(root.Path, owned: true);
+        await worker.LoadPlanAsync(path);
+        var process = File.ReadAllText(Path.Combine(root.Path, "fixture-ready"));
+        var run = worker.RunAsync();
+        await Marker(root.Path, "provider-entered");
+        worker.Abort(safetyStop: true);
+        await Marker(root.Path, "provider-interface-parked");
+        var summary = await run.WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.Equal(RunResult.Cancelled, summary.Result);
+        Assert.Empty(summary.Samples);
+        Assert.False(File.Exists(Path.Combine(root.Path, "provider-released")));
+        await worker.LoadPlanAsync(path);
+        Assert.NotEqual(process, File.ReadAllText(Path.Combine(root.Path, "fixture-ready")));
+    }
+
+    [Fact]
+    public async Task Safety_stop_reaches_the_commissioned_interface_while_the_vendor_read_is_parked()
+    {
+        using var root = new TempDataDirectory();
+        using var evidence = new WorkerEvidence(root.Path, "scope-interface-clear");
+        _ = PrepareScript(root.Path, abort: true, interfaceClear: true);
+        var settings = Settings(root.Path);
+        settings.NativeGpibEndpoints = [settings.NativeGpibEndpoints[0] with { EnableInterfaceClearOnSafetyStop = true }];
+        using var worker = new OpenTapWorkerClient(settings, executablePath: FixturePath(), killTimeout: TimeSpan.FromSeconds(24));
         var path = SavePlan(root.Path, owned: true);
         await worker.LoadPlanAsync(path);
         var process = File.ReadAllText(Path.Combine(root.Path, "fixture-ready"));
@@ -156,7 +217,8 @@ public sealed class HelperWorkerQualificationTests
 
         operatorStop.Cancel();
         worker.Abort(safetyStop: true);
-        var summary = await run.WaitAsync(TimeSpan.FromSeconds(10));
+        var summary = await run.WaitAsync(TimeSpan.FromSeconds(30));
+        evidence.Record(summary);
 
         Assert.Equal(RunResult.Cancelled, summary.Result);
         Assert.Empty(summary.Samples);
@@ -274,7 +336,7 @@ public sealed class HelperWorkerQualificationTests
         {
             var destination = Environment.GetEnvironmentVariable("HARDWARETEST_HELPER_EVIDENCE"); if (string.IsNullOrWhiteSpace(destination)) return;
             var directory = Path.Combine(Path.GetFullPath(destination), scenario); Assert.False(Directory.Exists(directory), "Evidence attempt must be fresh."); _ = Directory.CreateDirectory(directory);
-            foreach (var name in new[] { "worker-transport-script.json", "wire.log", "provider-terminal.json", "provider-violations.log", "fixture-ready", "provider-opened", "provider-entered", "provider-stop-observed", "provider-returning", "provider-released" })
+            foreach (var name in new[] { "worker-transport-script.json", "wire.log", "provider-terminal.json", "provider-violations.log", "fixture-ready", "provider-opened", "provider-entered", "provider-stop-observed", "provider-returning", "provider-interface-cleared", "provider-released" })
                 if (File.Exists(Path.Combine(root, name))) File.Copy(Path.Combine(root, name), Path.Combine(directory, name));
             File.WriteAllText(Path.Combine(directory, "summary.json"), JsonSerializer.Serialize(_summary));
             File.WriteAllText(Path.Combine(directory, "consumer.json"), JsonSerializer.Serialize(new

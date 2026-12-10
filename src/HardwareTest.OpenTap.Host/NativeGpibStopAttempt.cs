@@ -4,16 +4,23 @@ namespace HardwareTest.OpenTap.Host;
 internal sealed class NativeGpibStopAttempt(Action<uint> clearBoard, Action retire) : IAsyncDisposable
 {
     private readonly object _sync = new();
-    private readonly Dictionary<uint, int> _active = [];
+    private readonly Dictionary<uint, Board> _active = [];
     private Task? _work;
     private bool _retired;
+
+    private sealed class Board
+    {
+        internal int Owners;
+        internal TaskCompletionSource? ClearCompleted;
+    }
 
     internal Action? Track(uint board)
     {
         lock (_sync)
         {
             if (_retired || _work is not null) return null;
-            _active[board] = _active.GetValueOrDefault(board) + 1;
+            if (!_active.TryGetValue(board, out var state)) _active.Add(board, state = new Board());
+            state.Owners++;
         }
         return () => Release(board);
     }
@@ -23,26 +30,35 @@ internal sealed class NativeGpibStopAttempt(Action<uint> clearBoard, Action reti
         lock (_sync)
         {
             if (_retired || _work is not null) return;
-            _work = Task.WhenAll(_active.Keys.Select(board => Task.Run(() => ClearIfOwned(board))));
+            // Provider reads may park the Worker thread pool. Each board needs an independent call.
+            _work = Task.WhenAll(_active.Keys.Select(board => Task.Factory.StartNew(() => ClearIfOwned(board),
+                CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)));
         }
     }
 
     private void ClearIfOwned(uint board)
     {
+        TaskCompletionSource completed;
         lock (_sync)
         {
-            if (_retired || !_active.ContainsKey(board)) return;
+            if (_retired || !_active.TryGetValue(board, out var state)) return;
+            state.ClearCompleted = completed = new(TaskCreationOptions.RunContinuationsAsynchronously);
         }
-        clearBoard(board);
+        try { clearBoard(board); }
+        finally { _ = completed.TrySetResult(); }
     }
 
     private void Release(uint board)
     {
+        Task? clear;
         lock (_sync)
         {
-            if (_active[board] == 1) _ = _active.Remove(board);
-            else _active[board]--;
+            var state = _active[board];
+            clear = state.ClearCompleted?.Task;
+            if (--state.Owners == 0) _ = _active.Remove(board);
         }
+        // Resource close keeps its native claim until a committed clear finishes.
+        clear?.GetAwaiter().GetResult();
     }
 
     public async ValueTask DisposeAsync()

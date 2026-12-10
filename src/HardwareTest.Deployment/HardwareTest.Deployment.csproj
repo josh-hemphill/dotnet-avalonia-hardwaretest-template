@@ -5,6 +5,7 @@
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="HardwareTest.Tests" />
     <Compile Include="../HardwareTest.Core/Settings/NativeGpibAddress.cs" Link="NativeGpibAddress.cs" />
     <Compile Include="../HardwareTest.Core/Settings/NativeGpibSimulationContract.cs" Link="NativeGpibSimulationContract.cs" />
     <Compile Include="../HardwareTest.Core/Hardware/SerialEndpointAddress.cs" Link="SerialEndpointAddress.cs" />

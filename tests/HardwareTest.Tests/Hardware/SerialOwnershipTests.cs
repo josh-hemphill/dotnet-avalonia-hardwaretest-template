@@ -53,6 +53,54 @@ public sealed class SerialOwnershipTests
     }
 
     [Fact]
+    public void Failed_marker_cleanup_after_resource_close_keeps_the_fence_recoverable()
+    {
+        using var root = new TempDataDirectory();
+        var address = Endpoint();
+        var owner = StationSerialClaim.Begin(root.Path, address, Guid.NewGuid());
+        var marker = Assert.Single(Directory.GetFiles(Path.Combine(root.Path, "serial-claims"), "*.claim"));
+        var held = marker + ".held";
+        File.Move(marker, held);
+        _ = Assert.Throws<FileNotFoundException>(owner.CloseCleanly);
+        File.Move(held, marker);
+
+        var fence = Assert.Single(StationSerialClaim.Inspect(root.Path));
+        Assert.Equal(StationSerialFenceState.Released, fence.State);
+        var receipts = 0;
+        StationSerialClaim.ClearReleased(root.Path, fence, () => receipts++);
+        Assert.Equal(1, receipts);
+        StationSerialClaim.Begin(root.Path, address, Guid.NewGuid()).CloseCleanly();
+    }
+
+    [Fact]
+    public void Authorization_publication_is_atomic_and_cannot_overwrite_a_receipt()
+    {
+        using var root = new TempDataDirectory();
+        var id = Guid.NewGuid();
+        SerialRecoveryReceipt.Publish(root.Path, id, [1, 2, 3]);
+        _ = Assert.Throws<IOException>(() => SerialRecoveryReceipt.Publish(root.Path, id, [4, 5, 6]));
+        var path = Assert.Single(Directory.GetFiles(Path.Combine(root.Path, "serial-recovery-audit")));
+        Assert.Equal(new byte[] { 1, 2, 3 }, File.ReadAllBytes(path));
+    }
+
+    [Fact]
+    public void Legacy_fence_remains_visible_and_cannot_supply_owner_release_evidence()
+    {
+        using var root = new TempDataDirectory();
+        var address = Endpoint();
+        var owner = StationSerialClaim.Begin(root.Path, address, Guid.NewGuid());
+        owner.RetainFenceAfterRelease();
+        var marker = Assert.Single(Directory.GetFiles(Path.Combine(root.Path, "serial-claims"), "*.claim"));
+        File.WriteAllLines(marker, File.ReadAllLines(marker).Take(3));
+
+        var fence = Assert.Single(StationSerialClaim.Inspect(root.Path));
+        Assert.Equal(StationSerialFenceState.Legacy, fence.State);
+        _ = Assert.Throws<InvalidOperationException>(() => StationSerialClaim.ClearReleased(root.Path,
+            fence with { State = StationSerialFenceState.Released }, () => throw new Exception("Cannot authorize a legacy marker.")));
+        _ = Assert.Throws<InvalidOperationException>(() => StationSerialClaim.Begin(root.Path, address, Guid.NewGuid()));
+    }
+
+    [Fact]
     public async Task Serial_recovery_requires_owner_release_and_an_approved_signature_for_the_exact_fence()
     {
         using var root = new TempDataDirectory();

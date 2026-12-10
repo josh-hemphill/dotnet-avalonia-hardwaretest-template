@@ -31,6 +31,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
     private readonly BuildInfo? _buildInfo;
     private readonly IClock _clock;
     private readonly TimeSpan _killTimeout;
+    private static readonly TimeSpan SafetyCallbackGrace = TimeSpan.FromSeconds(4);
     private readonly OpenTapWorkerProcess _process;
     private readonly object _killLock = new();
     private List<OpenTapStepNode> _stepTree = [];
@@ -42,7 +43,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
     private CancellationTokenSource? _killCts;
     private Task _killTask = Task.CompletedTask;
     private bool _killEligible;
-    private int _killCallbackThreadId;
+    [ThreadStatic] private static OpenTapWorkerClient? _retirementCallbackOwner;
     private string? _workerConfigurationIdentity;
     private long _currentGeneration;
     private long _runGeneration;
@@ -435,7 +436,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         CancellationTokenSource? startup; lock (_killLock) { startup = _runStartup; _startupStopRequested = true; }
         try { startup?.Cancel(); } catch (ObjectDisposedException) { }
         var killCompletion = CompleteRunKillTimerAsync();
-        if (Volatile.Read(ref _killCallbackThreadId) == Environment.CurrentManagedThreadId)
+        if (ReferenceEquals(_retirementCallbackOwner, this))
         {
             _ = DisposeProcessAfterKillAsync(killCompletion);
             return;
@@ -943,16 +944,8 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
                     }
 
                     _escalationGeneration = generation;
-                    Volatile.Write(ref _killCallbackThreadId, Environment.CurrentManagedThreadId);
                 }
-                try
-                {
-                    KillWorkerAfterTimeout(generation);
-                }
-                finally
-                {
-                    Volatile.Write(ref _killCallbackThreadId, 0);
-                }
+                await RetireUnresponsiveWorkerAsync(generation, timedOut: true).ConfigureAwait(false);
             });
         }
     }
@@ -1010,15 +1003,43 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         }
     }
 
-    private void KillWorkerAfterTimeout(long generation)
+    private async Task RetireUnresponsiveWorkerAsync(long generation, bool timedOut)
     {
-        TrySafeIdle(generation, "ISafetyController.SafeIdle failed before worker kill.");
+        var safety = Task.Factory.StartNew(() => RunRetirementCallback(
+            () => TrySafeIdle(generation, "ISafetyController.SafeIdle failed before Worker retirement.")),
+            CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        try
+        {
+            var graceExpired = await Task.WhenAny(safety, Task.Delay(SafetyCallbackGrace)).ConfigureAwait(false) != safety;
+            RunRetirementCallback(() =>
+            {
+                var stderr = _process.StderrTail;
+                var stopped = _process.StopGeneration(generation);
+                if (graceExpired)
+                {
+                    try { _logger.Warning("Station safety callback exceeded its Worker shutdown grace period."); }
+                    catch { /* Diagnostics cannot interrupt retirement. */ }
+                }
+                if (stopped && timedOut)
+                {
+                    ApplyDeadSnapshot();
+                    WriteWorkerDossier(generation, _process.ExitCode, stderr, new TimeoutException("OpenTAP worker kill timeout."));
+                }
+            });
+        }
+        finally
+        {
+            // Terminate the exact child on time and retain parent bench admission until its adapter finishes.
+            await safety.ConfigureAwait(false);
+        }
+    }
 
-        var stderr = _process.StderrTail;
-        if (!_process.StopGeneration(generation)) return;
-        var exit = _process.ExitCode;
-        ApplyDeadSnapshot();
-        WriteWorkerDossier(generation, exit, stderr, new TimeoutException("OpenTAP worker kill timeout."));
+    private void RunRetirementCallback(Action callback)
+    {
+        var previous = _retirementCallbackOwner;
+        _retirementCallbackOwner = this;
+        try { callback(); }
+        finally { _retirementCallbackOwner = previous; }
     }
 
     private async Task HandleWorkerDeathAsync(Exception ex, string runId)
@@ -1039,14 +1060,8 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             {
                 if (_disposed != 0 || _process.Generation != generation || _escalationGeneration == generation) return;
                 _escalationGeneration = generation;
-                Volatile.Write(ref _killCallbackThreadId, Environment.CurrentManagedThreadId);
             }
-            try
-            {
-                TrySafeIdle(generation, "ISafetyController.SafeIdle failed before disconnected Worker retirement.");
-                _ = _process.StopGeneration(generation);
-            }
-            finally { Volatile.Write(ref _killCallbackThreadId, 0); }
+            await RetireUnresponsiveWorkerAsync(generation, timedOut: false).ConfigureAwait(false);
         }
         else
         {

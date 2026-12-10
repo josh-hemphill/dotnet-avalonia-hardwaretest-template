@@ -21,16 +21,13 @@ public sealed partial class StationDeployment
             && routes.ValueKind == JsonValueKind.Array && routes.GetArrayLength() > 0;
     }
 
-    private static async Task StageSettingsAsync(StationRecipe recipe, string input, string stage, CancellationToken cancellationToken)
+    internal static async Task StageSettingsAsync(StationRecipe recipe, string input, string stage, CancellationToken cancellationToken)
     {
         var destination = StagedSettingsPath(stage);
         var source = recipe.StationSettings is { } seed ? Resolve(input, seed) : null;
-        if (recipe.NativeGpibEndpoints is null && recipe.NativeGpibSimulation is null
-            && recipe.SerialEndpoints is null && recipe.ReportPlotPolicy is null)
-        {
-            if (source is not null) DeploymentFiles.Copy(source, destination);
-            return;
-        }
+        var overrides = recipe.NativeGpibEndpoints is not null || recipe.NativeGpibSimulation is not null
+            || recipe.SerialEndpoints is not null || recipe.ReportPlotPolicy is not null;
+        if (source is null && !overrides) return;
 
         var settings = new JsonObject { ["schemaVersion"] = StationSettingsSchemaVersion };
         if (source is not null)
@@ -39,30 +36,25 @@ public sealed partial class StationDeployment
             using var stream = File.OpenRead(source);
             settings = JsonNode.Parse(stream) as JsonObject
                 ?? throw new InvalidDataException("Station settings must be a JSON object.");
-            if (settings["schemaVersion"] is not JsonValue schema || !schema.TryGetValue<int>(out var version)
-                || version != StationSettingsSchemaVersion)
+            if (overrides && (settings["schemaVersion"] is not JsonValue schema || !schema.TryGetValue<int>(out var version)
+                || version != StationSettingsSchemaVersion))
             {
                 throw new InvalidDataException($"Recipe settings overrides require station settings schema {StationSettingsSchemaVersion}.");
             }
         }
+        var serial = recipe.SerialEndpoints
+            ?? settings["serialEndpoints"]?.Deserialize(StationDeploymentJson.Default.StationSerialEndpointMappingArray);
+        var canonical = serial is null ? null : ValidateSerialMappings(serial);
+        if (!overrides)
+        {
+            DeploymentFiles.Copy(source!, destination);
+            return;
+        }
+
         if (recipe.NativeGpibEndpoints is { } endpoints)
             settings["nativeGpibEndpoints"] = JsonSerializer.SerializeToNode(endpoints, StationDeploymentJson.Default.StationNativeGpibEndpointArray);
-
-        if (recipe.SerialEndpoints is { } serial)
-        {
-            if (serial.Length > SerialEndpointAddress.MaximumMappings) throw new InvalidDataException("A station can define up to 256 serial endpoints.");
-            var slots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var addresses = new HashSet<string>(StringComparer.Ordinal);
-            var canonical = new StationSerialEndpointMapping[serial.Length];
-            for (var index = 0; index < serial.Length; index++)
-            {
-                var endpoint = serial[index] ?? throw new InvalidDataException("A serial endpoint mapping is empty.");
-                var address = SerialEndpointAddress.ValidateMapping(endpoint.Slot, endpoint.Address, endpoint.BaudRate,
-                    endpoint.TimeoutMilliseconds, slots, addresses);
-                canonical[index] = endpoint with { Address = address };
-            }
+        if (recipe.SerialEndpoints is not null)
             settings["serialEndpoints"] = JsonSerializer.SerializeToNode(canonical, StationDeploymentJson.Default.StationSerialEndpointMappingArray);
-        }
 
         if (recipe.ReportPlotPolicy is { } plot)
         {
@@ -105,6 +97,19 @@ public sealed partial class StationDeployment
         using var output = File.Open(destination, FileMode.CreateNew, FileAccess.Write);
         using var writer = new Utf8JsonWriter(output, new JsonWriterOptions { Indented = true });
         settings.WriteTo(writer);
+    }
 
+    private static StationSerialEndpointMapping[] ValidateSerialMappings(StationSerialEndpointMapping[] serial)
+    {
+        if (serial.Length > SerialEndpointAddress.MaximumMappings) throw new InvalidDataException("A station can define up to 256 serial endpoints.");
+        var slots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var addresses = new HashSet<string>(StringComparer.Ordinal);
+        return [.. serial.Select(endpoint =>
+        {
+            if (endpoint is null) throw new InvalidDataException("A serial endpoint mapping is empty.");
+            var address = SerialEndpointAddress.ValidateMapping(endpoint.Slot, endpoint.Address, endpoint.BaudRate,
+                endpoint.TimeoutMilliseconds, slots, addresses);
+            return endpoint with { Address = address };
+        })];
     }
 }

@@ -25,7 +25,7 @@ public sealed class SpectrumFrequencySessionTests
         bool relative, string sourceKey, string sourceUnit, bool acceptedInput)
     {
         using var root = new TempDataDirectory();
-        var producer = new PublishBandScalarStep { MetricName = sourceKey, Value = 9.5, Unit = sourceUnit };
+        var producer = new PublishBandScalarStep { MetricName = sourceKey, Value = 10, Unit = sourceUnit };
         var plan = new TestPlan();
         plan.ChildTestSteps.Add(producer);
         plan.ChildTestSteps.Add(new InstrumentEvidenceStep());
@@ -38,10 +38,13 @@ public sealed class SpectrumFrequencySessionTests
         var capture = unscored.Samples.First(row => row.IsCapture && row.CaptureCoordinateUnit == "Hz" && row.Unit == "dBV");
         var profile = new SpectrumEnvelope("tracking", 1, capture.EffectiveMetricKey, "dBV", "Tests",
             DateTimeOffset.UnixEpoch, "Verify dynamic carrier",
-            [new(9000, -30, -100, 100), new(10000, -30, -100, 100)],
-            [new("Sweep", 9000, 10000, 100, 10)])
+            [new(8000, -30, -100, 100), new(9000, -30, -100, 100)],
+            [new("Sweep", 8000, 9000, 100, 10)])
         {
-            FrequencyBinding = new("carrier", "kHz", 9, 10, 9000, ProducerStepId: relative ? producer.Id : null),
+            FrequencyBinding = new("carrier", "kHz", 9, 10, 8000, ProducerStepId: relative ? producer.Id : null)
+            {
+                ReferenceMultiplier = 0.95,
+            },
         };
         await File.WriteAllTextAsync(Path.ChangeExtension(path, ".program.json"), JsonSerializer.Serialize(new ProgramSidecar
         {
@@ -49,7 +52,7 @@ public sealed class SpectrumFrequencySessionTests
             SpectrumEnvelopes = [profile],
         }, ProgramCatalogJsonContext.Default.ProgramSidecar));
         await session.LoadPlanAsync(path);
-        using var value = JsonDocument.Parse("9.5");
+        using var value = JsonDocument.Parse("10");
         await session.ApplyStationAndDutAsync(new StationProfile(new Dictionary<string, string>()), new DutIdentity("fixture")
         {
             SessionFields = new Dictionary<string, JsonElement> { ["carrier"] = value.RootElement },
@@ -69,6 +72,7 @@ public sealed class SpectrumFrequencySessionTests
         var accepted = Assert.Single(result.SpectrumEnvelopeResults);
         Assert.Equal("Pass", accepted.Verdict);
         var geometry = Assert.IsType<SpectrumResolvedFrequency>(accepted.ResolvedFrequency);
+        Assert.Equal(10_000, geometry.ReferenceHz);
         Assert.Equal(9500, geometry.Knots[0].Hz);
         Assert.Equal(10_500, geometry.Knots[^1].Hz);
         Assert.Equal(relative ? Assert.Single(result.Samples, row => row.EffectiveMetricKey == "carrier").StepRunId : null,
