@@ -53,6 +53,8 @@ public interface IOpenTapRunSession : INotifyPropertyChanged
     {
         if (!IsAwaitingOperator) Resume();
     }
+    /// Owns the station interlock callback through completion of an admitted run stop.
+    bool OwnsSafetyStopCallback => false;
     void Abort(bool safetyStop = false);
 }
 

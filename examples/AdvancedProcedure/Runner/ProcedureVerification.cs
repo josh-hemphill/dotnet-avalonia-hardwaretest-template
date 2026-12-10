@@ -301,15 +301,28 @@ internal static partial class ProcedureVerification
         Check(artifacts.Count == 2 && artifacts.All(report => new FileInfo(report.PdfPath).Length > 0), "Report generation failed.");
         if (instrumentTables.Count > 0)
         {
-            foreach (var artifact in artifacts)
+            var samples = record.Samples;
+            var plotPolicy = ReportPlotPolicy.FromSettings(settings);
+            try
             {
-                Check(artifact.PlotPolicy == ReportPlotPolicy.FromSettings(settings), $"The {artifact.Kind} PDF lost the configured plot policy.");
-                using var pdf = MiPdf.PdfDocument.Open(artifact.PdfPath);
-                var text = MiPdf.Text.PdfTextExtractor.ExtractText(pdf);
-                Check(new[] { "Simulation evidence", "2500 samples", "1250 intervals", "1001 bins", "Acquisition time (µs)", "Frequency (kHz)",
-                    "SpectrumAnalyzerFetchTrace (dBm)", "SpectrumAnalyzerFetchSpectrum (dBV)", "Received" }
-                    .All(label => text.Contains(label, StringComparison.Ordinal)), $"The {artifact.Kind} PDF omitted typed plots or their evidence.");
+                // Exercise every typed representation in a focused preview while the saved reports keep the full run and its shared cap.
+                record.Samples = [.. samples.Where(sample => !sample.IsCapture || sample.CaptureCoordinateBasis?.StartsWith("InstrumentComponents ", StringComparison.Ordinal) == true)];
+                foreach (var artifact in artifacts)
+                {
+                    Check(artifact.PlotPolicy == plotPolicy, $"The {artifact.Kind} PDF lost the configured plot policy.");
+                    using var fullPdf = MiPdf.PdfDocument.Open(artifact.PdfPath);
+                    var fullText = MiPdf.Text.PdfTextExtractor.ExtractText(fullPdf);
+                    Check(fullText.Contains($"Rendered {plotPolicy.TypedCap} of", StringComparison.Ordinal)
+                        && fullText.Contains("omitted by the plot cap", StringComparison.Ordinal), $"The {artifact.Kind} PDF lost shared plot-limit evidence.");
+                    using var typedPdf = MiPdf.PdfDocument.Open(await reports.CompileReportAsync(record, artifact.Kind, cancellationToken));
+                    var typedText = MiPdf.Text.PdfTextExtractor.ExtractText(typedPdf);
+                    var missing = new[] { "Simulation evidence", "2500 samples", "1250 intervals", "1001 bins", "Acquisition time (µs)", "Frequency (kHz)",
+                        "SpectrumAnalyzerFetchTrace (dBm)", "SpectrumAnalyzerFetchSpectrum (dBV)", "Received" }
+                        .Where(label => !typedText.Contains(label, StringComparison.Ordinal)).ToArray();
+                    Check(missing.Length == 0, $"The {artifact.Kind} typed plot preview omitted {string.Join(", ", missing)}.");
+                }
             }
+            finally { record.Samples = samples; }
         }
         Console.WriteLine($"Run evidence and PDFs in {runDirectory}");
     }

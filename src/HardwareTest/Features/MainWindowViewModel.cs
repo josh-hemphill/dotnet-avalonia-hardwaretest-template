@@ -562,7 +562,7 @@ public partial class MainWindowViewModel : ReactiveObject
         try { _openTap.Abort(safetyStop: true); }
         finally
         {
-            if (wasRunning)
+            if (wasRunning && !_openTap.OwnsSafetyStopCallback)
             {
                 try { _safety?.SafeIdle(); }
                 catch { /* The Worker stop was already requested. */ }

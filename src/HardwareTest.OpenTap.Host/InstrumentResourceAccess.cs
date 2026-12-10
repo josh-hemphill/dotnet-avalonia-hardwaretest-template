@@ -30,10 +30,12 @@ public static class InstrumentResourceAccess
     }
     public static bool HasWritableResourceProperty(Instrument instrument) => ResourceProperty(instrument)?.CanWrite == true;
 
-    public static IEnumerable<Instrument> CollectFromPlan(TestPlan plan)
+    public static IEnumerable<Instrument> CollectFromPlan(TestPlan plan) => CollectFromSteps(FlattenSteps(plan));
+
+    internal static IEnumerable<Instrument> CollectFromSteps(IEnumerable<ITestStep> steps)
     {
         var seen = new HashSet<Instrument>(ReferenceEqualityComparer.Instance);
-        foreach (var step in FlattenSteps(plan))
+        foreach (var step in steps)
         {
             foreach (var instrument in CollectFromStep(step))
             {

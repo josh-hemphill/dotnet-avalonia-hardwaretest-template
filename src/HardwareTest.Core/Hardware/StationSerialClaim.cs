@@ -49,11 +49,17 @@ public sealed class StationSerialClaim
         try
         {
             lease = OpenLease(path, FileMode.OpenOrCreate);
+            lease.Flush(flushToDisk: true);
             using (var stream = File.Open(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read))
             {
                 var evidence = FormattableString.Invariant($"{endpoint}\n{generation:D}\n{DateTimeOffset.UtcNow:O}\n{LeaseMarker}\n");
                 stream.Write(Encoding.UTF8.GetBytes(evidence));
                 stream.Flush(flushToDisk: true);
+            }
+            if (OperatingSystem.IsLinux())
+            {
+                SerialRecoveryReceipt.FlushLinuxDirectory(root);
+                SerialRecoveryReceipt.FlushLinuxDirectory(dataDirectory);
             }
             var owner = new StationSerialClaim(path, generation, lease);
             if (!Live.TryAdd(path, owner)) throw new InvalidOperationException("A serial station owner is already registered.");

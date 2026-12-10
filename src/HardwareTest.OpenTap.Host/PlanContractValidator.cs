@@ -84,6 +84,7 @@ public static class PlanContractValidator
         public const string SidecarRequiredFields = "SIDECAR_REQUIRED_FIELDS";
         public const string ReferenceRules = "REFERENCE_RULES";
         public const string ReferenceGuard = "REFERENCE_RUNTIME_GUARD";
+        public const string StationSerialBinding = "STATION_SERIAL_BINDING";
     }
 
     public static PlanContractBatchReport Validate(
@@ -182,6 +183,7 @@ public static class PlanContractValidator
                 enablePhysicalExecution: options.EnablePhysicalExecution);
             catalog.EnsurePlugins(options.LoadInstrumentLibrary);
             var plan = TestPlan.Load(tapPlanPath);
+            if (options.ValidateStationSerialBindings) CheckStationSerialBindings(plan, options.Settings, findings);
             AnalyzePlan(plan, includeCleanup, sidecar, findings, options.StationContext, Path.GetFileNameWithoutExtension(tapPlanPath));
             foreach (var step in plan.ChildTestSteps.OfType<IProcedureAuthoring>())
             {
@@ -198,6 +200,21 @@ public static class PlanContractValidator
         }
 
         return new PlanContractReport { TargetPath = tapPlanPath, Findings = findings };
+    }
+
+    private static void CheckStationSerialBindings(TestPlan plan, AppSettings? settings, List<PlanContractFinding> findings)
+    {
+        var mapped = StationSerialEndpoint.Canonicalize(settings?.SerialEndpoints).ToDictionary(endpoint => endpoint.Slot, StringComparer.OrdinalIgnoreCase);
+        var claimed = new HashSet<string>(StringComparer.Ordinal);
+        var resources = InstrumentResourceAccess.CollectFromSteps(OpenTapStepTree.Flatten(plan).Where(PlanDeviceOverlay.IsEnabled));
+        foreach (var resource in resources.OfType<IStationSerialResource>())
+        {
+            if (resource.StationSerialSlot is not { Length: > 0 } slot) continue;
+            if (!mapped.TryGetValue(slot, out var endpoint))
+                findings.Add(Error(Codes.StationSerialBinding, $"Configure the serial station slot '{slot}' in the station seed."));
+            else if (!claimed.Add(endpoint.Address))
+                findings.Add(Error(Codes.StationSerialBinding, $"Distinct resources cannot share serial station slot '{slot}'."));
+        }
     }
 
     public static string Format(PlanContractBatchReport batch)

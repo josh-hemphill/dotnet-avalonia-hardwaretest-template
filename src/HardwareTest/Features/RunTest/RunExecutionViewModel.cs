@@ -143,7 +143,7 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
         try { _runSession.Abort(safetyStop: true); }
         finally
         {
-            if (wasRunning)
+            if (wasRunning && !_runSession.OwnsSafetyStopCallback)
             {
                 try { _safety?.SafeIdle(); }
                 catch { /* The Worker stop was already requested. */ }

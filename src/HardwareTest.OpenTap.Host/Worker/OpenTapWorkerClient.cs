@@ -49,6 +49,8 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
     private long _runGeneration;
     private bool _startupStopRequested;
     private string? _runAttempt;
+    private Task? _runSafety;
+    private bool _runRetiring;
     private long _escalationGeneration = -1;
     // One generation can own retirement; local references keep an old observation
     // isolated even if an out-of-band safety callback outlives its child.
@@ -102,6 +104,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
     public IReadOnlyList<OpenTapStepNode> StepTree => _stepTree;
     public IReadOnlyList<OpenTapInstrumentSlot> InstrumentSlots => _slots;
     public bool IsExecuting { get; private set; }
+    public bool OwnsSafetyStopCallback => true;
     public bool IsAwaitingOperator { get; private set; }
     public string? OperatorPromptMessage { get; private set; }
     public OperatorInteractionRequest? PendingInteraction => Volatile.Read(ref _pendingInteraction);
@@ -276,12 +279,18 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
     public void Abort(bool safetyStop = false)
     {
         CancellationTokenSource? startup; long generation; long version; string? attempt;
+        TaskCompletionSource? permit = null;
         lock (_killLock)
         {
             _ = _pausedBeforeRun?.TrySetResult(); _pausedBeforeRun = null;
             startup = _runStartup; generation = _runGate == 0 ? Interlocked.Read(ref _currentGeneration) : _runGeneration;
             version = _runVersion; attempt = _runGate == 0 ? string.Empty : _runAttempt;
             if (_runGate != 0) _startupStopRequested = true;
+            if (safetyStop && _runGate != 0 && !_runRetiring && _runSafety is null && _safety is not NoOpSafetyController)
+            {
+                permit = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                _runSafety = StartSafetyCallback(generation, permit.Task);
+            }
         }
         try
         {
@@ -302,8 +311,9 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         }
         finally
         {
-            // Submit the Worker stop before a vendor interlock callback can block this caller.
-            if (safetyStop) TrySafeIdle(generation, "ISafetyController.SafeIdle failed during safety abort.");
+            // The callback is retained before dispatch and starts after the Worker stop is submitted.
+            _ = permit?.TrySetResult();
+            if (safetyStop && attempt == string.Empty) TrySafeIdle(generation, "ISafetyController.SafeIdle failed during safety abort.");
         }
     }
 
@@ -528,6 +538,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
                 admitted = true;
                 _runStartup = startup;
                 _startupStopRequested = false;
+                _runRetiring = false;
                 _runVersion = checked(_runVersion + 1);
                 _runAttempt = _runVersion.ToString(System.Globalization.CultureInfo.InvariantCulture);
             }
@@ -536,12 +547,12 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         }
         catch (OperationCanceledException) when (startup.IsCancellationRequested && admitted)
         {
-            ReleaseRunAdmission();
+            await ReleaseRunAdmissionAsync().ConfigureAwait(false);
             return CancelledSummary(runId, planName, startedAt, "OpenTAP worker startup was cancelled.");
         }
         catch
         {
-            if (admitted) ReleaseRunAdmission();
+            if (admitted) await ReleaseRunAdmissionAsync().ConfigureAwait(false);
             throw;
         }
         finally
@@ -554,16 +565,27 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             if (previousGeneration != Interlocked.Read(ref _currentGeneration)) RaiseSnapshotProperties();
             return await RunAdmittedAsync(method, payload, typeInfo, progress, cancellationToken, runId, startup).ConfigureAwait(false);
         }
-        finally { ReleaseRunAdmission(); }
+        finally { await ReleaseRunAdmissionAsync().ConfigureAwait(false); }
     }
 
-    private void ReleaseRunAdmission()
+    private async Task ReleaseRunAdmissionAsync()
     {
+        Task? safety;
         lock (_killLock)
         {
-            _runStartup = null;
-            _runAttempt = null;
-            _runGate = 0;
+            _runRetiring = true;
+            safety = _runSafety;
+        }
+        try { if (safety is not null) await safety.ConfigureAwait(false); }
+        finally
+        {
+            lock (_killLock)
+            {
+                _runSafety = null;
+                _runStartup = null;
+                _runAttempt = null;
+                _runGate = 0;
+            }
         }
     }
 
@@ -1005,9 +1027,13 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
 
     private async Task RetireUnresponsiveWorkerAsync(long generation, bool timedOut)
     {
-        var safety = Task.Factory.StartNew(() => RunRetirementCallback(
-            () => TrySafeIdle(generation, "ISafetyController.SafeIdle failed before Worker retirement.")),
-            CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        Task safety;
+        lock (_killLock)
+        {
+            safety = _runGate != 0 && _runGeneration == generation
+                ? _runSafety ??= StartSafetyCallback(generation, Task.CompletedTask)
+                : StartSafetyCallback(generation, Task.CompletedTask);
+        }
         try
         {
             var graceExpired = await Task.WhenAny(safety, Task.Delay(SafetyCallbackGrace)).ConfigureAwait(false) != safety;
@@ -1032,6 +1058,16 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             // Terminate the exact child on time and retain parent bench admission until its adapter finishes.
             await safety.ConfigureAwait(false);
         }
+    }
+
+    private Task StartSafetyCallback(long generation, Task permit)
+    {
+        if (_safety is NoOpSafetyController) return Task.CompletedTask;
+        return Task.Factory.StartNew(() =>
+        {
+            permit.GetAwaiter().GetResult();
+            RunRetirementCallback(() => TrySafeIdle(generation, "ISafetyController.SafeIdle failed during Worker stop."));
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
     }
 
     private void RunRetirementCallback(Action callback)

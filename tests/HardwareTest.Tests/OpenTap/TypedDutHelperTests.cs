@@ -1,6 +1,9 @@
 using System.Text;
 using HardwareTest.Core.Hardware;
+using HardwareTest.Core.Settings;
 using HardwareTest.Examples.AdvancedProcedure;
+using HardwareTest.OpenTap.Host;
+using HardwareTest.Tests.Fixtures;
 using InstrumentComponents.IO;
 using Xunit;
 
@@ -9,6 +12,27 @@ namespace HardwareTest.Tests.OpenTap;
 [Collection("OpenTapSerial")]
 public sealed class TypedDutHelperTests
 {
+    [Fact]
+    public void Deployed_serial_plan_resolves_exact_station_slots_during_passive_validation()
+    {
+        using var directory = new TempDataDirectory();
+        var path = Path.Combine(directory.Path, "mapped.TapPlan");
+        var owner = new SerialDutPort { Name = "Serial fixture", StationSerialSlot = "fixture", EnablePhysicalPort = true };
+        var plan = new global::OpenTap.TestPlan();
+        plan.ChildTestSteps.Add(new FixtureProcedureStep { Serial = owner });
+        plan.Save(path);
+        var settings = new AppSettings { OpenTapPluginDirectories = [Path.GetDirectoryName(typeof(SerialDutPort).Assembly.Location)!] };
+        var options = new PlanContractOptions { Settings = settings, TrustConfiguredPluginDirectories = true, ValidateStationSerialBindings = true };
+        static bool HasBindingError(PlanContractFinding finding) => finding.Code == PlanContractValidator.Codes.StationSerialBinding;
+        var missing = PlanContractValidator.ValidateFile(path, options);
+        Assert.Contains(missing.Findings, HasBindingError);
+        settings.SerialEndpoints = [new("Fixture", "COM147")];
+        var mapped = PlanContractValidator.ValidateFile(path, options);
+        Assert.DoesNotContain(mapped.Findings, HasBindingError);
+        Assert.DoesNotContain(mapped.Findings, finding => finding.Code == PlanContractValidator.Codes.PlanLoadFailed);
+        Assert.False(Directory.Exists(Path.Combine(directory.Path, "serial-claims")));
+    }
+
     [Fact]
     public void Raw_serial_plan_with_station_scope_obeys_an_existing_durable_claim()
     {

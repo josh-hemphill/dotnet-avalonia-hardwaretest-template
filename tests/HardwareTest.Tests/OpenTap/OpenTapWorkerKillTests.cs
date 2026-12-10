@@ -80,7 +80,7 @@ public sealed class OpenTapWorkerKillTests
         try
         {
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(25));
-            worker.Abort();
+            worker.Abort(safetyStop: true);
             await safety.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
             await WaitUntilAsync(() => !process.IsAlive, TimeSpan.FromSeconds(12));
             Assert.False(run.IsCompleted);
@@ -91,6 +91,40 @@ public sealed class OpenTapWorkerKillTests
         Assert.Equal(RunResult.Cancelled, (await run.WaitAsync(TimeSpan.FromSeconds(10))).Result);
         Assert.Equal(1, safety.Calls);
         Assert.Null(bench.Current);
+    }
+
+    [Fact]
+    public async Task Cooperative_safety_stop_joins_the_same_interlock_before_reopening_the_bench()
+    {
+        using var temp = new TempDataDirectory();
+        using var safety = new HeldSafety();
+        var bench = new Core.Hardware.BenchOperationCoordinator();
+        using var worker = new OpenTapWorkerClient(new AppSettings { UseMockVisa = true, CrashEnabled = false, DataDirectory = temp.Path },
+            safety: safety, bench: bench, killTimeout: TimeSpan.FromSeconds(15));
+        OpenTapPluginSearch.SearchSerialized();
+        var plan = new global::OpenTap.TestPlan();
+        plan.ChildTestSteps.Add(new HardwareTest.OpenTap.Plugins.Basic.OperatorPromptStep { Message = "Wait for safety stop" });
+        var path = Path.Combine(temp.Path, "stop-while-prompted.TapPlan");
+        plan.Save(path);
+        await worker.LoadPlanAsync(path);
+        var run = worker.RunAsync();
+        try
+        {
+            await WaitUntilAsync(() => worker.IsAwaitingOperator, TimeSpan.FromSeconds(15));
+            await Task.Run(() => worker.Abort(safetyStop: true)).WaitAsync(TimeSpan.FromSeconds(5));
+            await safety.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await WaitUntilAsync(() => !worker.IsExecuting, TimeSpan.FromSeconds(10));
+            worker.Abort(safetyStop: true);
+
+            Assert.False(run.IsCompleted);
+            Assert.Equal(1, safety.Calls);
+            Assert.Equal(Core.Hardware.BenchOperation.Run, bench.Current);
+            Assert.False(bench.TryEnter(Core.Hardware.BenchOperation.SerialRecovery, out _, out _));
+        }
+        finally { safety.Release.Set(); }
+        Assert.Equal(RunResult.Cancelled, (await run.WaitAsync(TimeSpan.FromSeconds(10))).Result);
+        Assert.Null(bench.Current);
+        Assert.Equal(1, safety.Calls);
     }
 
     private sealed class HeldSafety : ISafetyController, IDisposable

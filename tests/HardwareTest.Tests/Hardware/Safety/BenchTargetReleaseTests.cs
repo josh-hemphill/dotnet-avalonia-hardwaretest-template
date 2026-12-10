@@ -426,10 +426,12 @@ public sealed class BenchTargetReleaseTests
             var request = owner.RequestStop(); _ = await request.StopCompletion.WaitAsync(TimeSpan.FromSeconds(5)); participant.MarkRetired();
             var result = await participant.Observation.Release.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(BenchParticipantReleaseKind.DispatchNotEntered, result.Kind); Assert.Same(error, result.DispatchFailure); Assert.Null(result.ActualFailure);
-            Assert.Equal(BenchOwnedHandoffState.NotStarted, participant.Observation.ReleaseWork.Current.Handoff); Assert.Equal(0, calls);
+            Assert.Equal(0, calls);
             _ = await Assert.ThrowsAsync<IOException>(async () => { _ = await participant.Observation.ReleaseWork.Completion; });
             Assert.Same(error, participant.Observation.ReleaseFacts!.Value.RegistrationFailure);
             Assert.Equal(BenchOwnershipSettlement.Unresolved, (await request.SettlementCompletion.WaitAsync(TimeSpan.FromSeconds(5))).Ownership);
+            // The release receipt precedes the scheduling owner's terminal handoff.
+            Assert.Equal(BenchOwnedHandoffState.NotStarted, participant.Observation.ReleaseWork.Current.Handoff);
         }
     }
     [Fact]

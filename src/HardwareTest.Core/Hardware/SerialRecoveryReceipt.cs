@@ -47,7 +47,7 @@ internal static partial class SerialRecoveryReceipt
         }
     }
 
-    private static void FlushLinuxDirectory(string path)
+    internal static void FlushLinuxDirectory(string path)
     {
         const int directory = 0x10000;
         const int closeOnExec = 0x80000;
