@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Settings;
 
 namespace HardwareTest.Deployment;
@@ -7,12 +8,25 @@ namespace HardwareTest.Deployment;
 public sealed partial class StationDeployment
 {
     private const int StationSettingsSchemaVersion = 1;
+    private static string StagedSettingsPath(string stage) => Path.Combine(stage, "seed", "settings.json");
+
+    private static bool HasStagedNativeGpibRoutes(string stage)
+    {
+        var path = StagedSettingsPath(stage);
+        if (!File.Exists(path)) return false;
+        using var stream = File.OpenRead(path);
+        using var document = JsonDocument.Parse(stream);
+        return document.RootElement.ValueKind == JsonValueKind.Object
+            && document.RootElement.TryGetProperty("nativeGpibEndpoints", out var routes)
+            && routes.ValueKind == JsonValueKind.Array && routes.GetArrayLength() > 0;
+    }
 
     private static async Task StageSettingsAsync(StationRecipe recipe, string input, string stage, CancellationToken cancellationToken)
     {
-        var destination = Path.Combine(stage, "seed", "settings.json");
+        var destination = StagedSettingsPath(stage);
         var source = recipe.StationSettings is { } seed ? Resolve(input, seed) : null;
-        if (recipe.NativeGpibEndpoints is null && recipe.NativeGpibSimulation is null)
+        if (recipe.NativeGpibEndpoints is null && recipe.NativeGpibSimulation is null
+            && recipe.SerialEndpoints is null && recipe.ReportPlotPolicy is null)
         {
             if (source is not null) DeploymentFiles.Copy(source, destination);
             return;
@@ -28,19 +42,45 @@ public sealed partial class StationDeployment
             if (settings["schemaVersion"] is not JsonValue schema || !schema.TryGetValue<int>(out var version)
                 || version != StationSettingsSchemaVersion)
             {
-                throw new InvalidDataException($"Native GPIB endpoint staging requires station settings schema {StationSettingsSchemaVersion}.");
+                throw new InvalidDataException($"Recipe settings overrides require station settings schema {StationSettingsSchemaVersion}.");
             }
         }
         if (recipe.NativeGpibEndpoints is { } endpoints)
             settings["nativeGpibEndpoints"] = JsonSerializer.SerializeToNode(endpoints, StationDeploymentJson.Default.StationNativeGpibEndpointArray);
 
+        if (recipe.SerialEndpoints is { } serial)
+        {
+            if (serial.Length > SerialEndpointAddress.MaximumMappings) throw new InvalidDataException("A station can define up to 256 serial endpoints.");
+            var slots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var addresses = new HashSet<string>(StringComparer.Ordinal);
+            var canonical = new StationSerialEndpointMapping[serial.Length];
+            for (var index = 0; index < serial.Length; index++)
+            {
+                var endpoint = serial[index] ?? throw new InvalidDataException("A serial endpoint mapping is empty.");
+                var address = SerialEndpointAddress.ValidateMapping(endpoint.Slot, endpoint.Address, endpoint.BaudRate,
+                    endpoint.TimeoutMilliseconds, slots, addresses);
+                canonical[index] = endpoint with { Address = address };
+            }
+            settings["serialEndpoints"] = JsonSerializer.SerializeToNode(canonical, StationDeploymentJson.Default.StationSerialEndpointMappingArray);
+        }
+
+        if (recipe.ReportPlotPolicy is { } plot)
+        {
+            if (plot.TypedCap is < 0 or > 64) throw new InvalidDataException("The report plot limit must be between 0 and 64.");
+            settings["embedPlotsInReport"] = plot.EmbedPlots;
+            settings["reportTypedPlotCap"] = plot.TypedCap;
+            settings["reportLogFrequency"] = plot.LogFrequency;
+            settings["prioritizeAcceptanceReportPlots"] = plot.PrioritizeAcceptance;
+        }
+
         if (recipe.NativeGpibSimulation is { } simulation)
         {
-            if (recipe.NativeGpibEndpoints is not { Length: > 0 } || settings["nativeGpibSimulation"] is not null
+            if (recipe.NativeGpibEndpoints is not { Length: > 0 } routes || routes.Any(endpoint => endpoint.EnableInterfaceClearOnSafetyStop)
+                || settings["nativeGpibSimulation"] is not null
                 || (settings["useMockVisa"] is { } configuredMode
                     && (configuredMode is not JsonValue mode || !mode.TryGetValue<bool>(out var useMock) || !useMock)))
             {
-                throw new InvalidDataException("A station simulation seed requires mock VISA, declared native routes and one approved profile.");
+                throw new InvalidDataException("A station simulation seed requires mock VISA, declared native routes without physical interface clear, and one approved profile.");
             }
 
             var sourcePath = Resolve(input, simulation.Source);
@@ -65,5 +105,6 @@ public sealed partial class StationDeployment
         using var output = File.Open(destination, FileMode.CreateNew, FileAccess.Write);
         using var writer = new Utf8JsonWriter(output, new JsonWriterOptions { Indented = true });
         settings.WriteTo(writer);
+
     }
 }

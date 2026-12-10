@@ -26,6 +26,7 @@ public sealed class SpectrumEnvelopeDraft(SpectrumEnvelope? source, bool writabl
     public string FrequencyMaximum { get; set; } = FormatNumber(source?.FrequencyBinding?.Maximum);
     public string FrequencyAnchor { get; set; } = FormatNumber(source?.FrequencyBinding?.AnchorHz ?? 0);
     public string FrequencyScale { get; set; } = FormatNumber(source?.FrequencyBinding?.Scale ?? 1);
+    public string FrequencyReferenceMultiplier { get; set; } = FormatNumber(source?.FrequencyBinding?.ReferenceMultiplier);
 
     public bool IsReadOnly => !writable;
     public bool IsIdReadOnly => !writable || source is not null;
@@ -46,7 +47,7 @@ public sealed class SpectrumEnvelopeDraft(SpectrumEnvelope? source, bool writabl
         return new(Clean(Id), revision, Clean(MetricKey), Unit, Clean(EditedBy), editedAt, Clean(ChangeReason),
             ParseRows(Knots, "Knot", 4, 4096, row => new SpectrumKnot(Number(row[0]), Number(row[1]), Number(row[2]), Number(row[3]))),
             ParseRows(Bands, "Band", 6, 64, row => new SpectrumBand(row[0], Number(row[1]), Number(row[2]),
-                Number(row[3]), Number(row[4]), int.Parse(row[5], NumberStyles.None, CultureInfo.InvariantCulture))
+                OptionalNumber(row[3]), Number(row[4]), int.Parse(row[5], NumberStyles.None, CultureInfo.InvariantCulture))
             {
                 MaximumMeanExcursionDb = OptionalNumber(row.ElementAtOrDefault(6)),
                 MaximumPeakExcursionDb = OptionalNumber(row.ElementAtOrDefault(7)),
@@ -75,11 +76,14 @@ public sealed class SpectrumEnvelopeDraft(SpectrumEnvelope? source, bool writabl
         try
         {
             return new(key, FrequencyUnit, Number(FrequencyMinimum), Number(FrequencyMaximum),
-                Number(FrequencyAnchor), Number(FrequencyScale), producer.Length == 0 ? null : Guid.Parse(producer));
+                Number(FrequencyAnchor), Number(FrequencyScale), producer.Length == 0 ? null : Guid.Parse(producer))
+            {
+                ReferenceMultiplier = OptionalNumber(FrequencyReferenceMultiplier),
+            };
         }
         catch (FormatException)
         {
-            throw new AuthoringWorkspaceException("Enter valid frequency bounds, anchor and scale. Use a decimal point for fractional values.");
+            throw new AuthoringWorkspaceException("Enter valid frequency bounds, anchor, scale and reference multiplier. Use a decimal point for fractional values.");
         }
     }
 

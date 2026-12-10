@@ -15,6 +15,10 @@
           #linebreak() Input #binding.key · #report-number(resolved.inputValue) #binding.unit
         ]
         #linebreak() Resolved reference #report-number(resolved.referenceHz) Hz
+        #let multiplier = if binding == none { 1 } else { binding.at("referenceMultiplier", default: 1) }
+        #if multiplier != 1 [
+          #linebreak() Applied reference multiplier #report-number(multiplier) · anchor #report-number(resolved.referenceHz * multiplier) Hz
+        ]
         #let producer = resolved.at("sourceStepRunId", default: none)
         #if producer != none [
           #linebreak() Source execution #producer

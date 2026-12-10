@@ -18,6 +18,7 @@ public static partial class SpectrumEnvelopeEvaluator
         => !string.IsNullOrWhiteSpace(binding.Key) && UnitScale(binding.Unit) > 0
             && double.IsFinite(binding.Minimum) && binding.Minimum >= 0
             && double.IsFinite(binding.Maximum * UnitScale(binding.Unit)) && binding.Maximum >= binding.Minimum
+            && double.IsFinite(binding.Maximum * UnitScale(binding.Unit) * (binding.ReferenceMultiplier ?? 1))
             && double.IsFinite(binding.AnchorHz) && binding.AnchorHz >= 0
             && double.IsFinite(binding.Scale) && binding.Scale > 0 && binding.ProducerStepId != Guid.Empty;
 
@@ -112,9 +113,10 @@ public static partial class SpectrumEnvelopeEvaluator
             return (null, $"The '{binding.Key}' input is outside its declared range in {binding.Unit}.");
 
         var referenceHz = value * UnitScale(binding.Unit);
+        var anchor = referenceHz * (binding.ReferenceMultiplier ?? 1);
         double Resolve(double hz)
         {
-            return referenceHz + ((hz - binding.AnchorHz) * binding.Scale);
+            return anchor + ((hz - binding.AnchorHz) * binding.Scale);
         }
         var knots = envelope.Knots.Select(knot => knot with { Hz = Resolve(knot.Hz) }).ToArray();
         var bands = envelope.Bands.Select(band => band with { StartHz = Resolve(band.StartHz), EndHz = Resolve(band.EndHz) }).ToArray();

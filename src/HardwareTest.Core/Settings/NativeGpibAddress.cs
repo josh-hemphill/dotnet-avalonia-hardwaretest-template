@@ -4,6 +4,19 @@ namespace HardwareTest.Core.Settings;
 
 internal static class NativeGpibAddress
 {
+    internal static string? InterfaceClearPolicyError(IEnumerable<(string Address, bool Enabled)> endpoints)
+    {
+        var boards = new Dictionary<uint, bool>();
+        foreach (var (address, enabled) in endpoints)
+        {
+            if (!TryParse(address, out var board, out _, out _)) continue;
+            if (boards.TryGetValue(board, out var prior) && prior != enabled)
+                return $"All declared endpoints on GPIB board {board} must agree on safety-stop interface clear.";
+            boards[board] = enabled;
+        }
+        return null;
+    }
+
     public static string? ValidationError(IEnumerable<(string? Address, int MaxMessageBytes, int? SweepTimeoutMilliseconds)> endpoints)
     {
         var addresses = new HashSet<string>(StringComparer.Ordinal);

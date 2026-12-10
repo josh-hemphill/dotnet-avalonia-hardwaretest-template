@@ -44,8 +44,8 @@ public sealed partial class StationDeployment(string recipePath)
             else StageProgram(recipe, input, app);
             var plugins = StagePlugins(recipe, input, stage, rid);
             var plan = FindProgram(app, recipe.ProgramId);
-            await ValidatePlanAsync(app, plan, plugins, recipe.NativeGpibSimulation is not null, cancellationToken).ConfigureAwait(false);
             await StageSettingsAsync(recipe, input, stage, cancellationToken).ConfigureAwait(false);
+            await ValidatePlanAsync(app, plan, plugins, HasStagedNativeGpibRoutes(stage), cancellationToken).ConfigureAwait(false);
             foreach (var relative in recipe.ReportAssets)
             {
                 DeploymentFiles.Copy(DeploymentFiles.Under(Path.Combine(input, "reports"), relative),
@@ -194,6 +194,11 @@ public sealed partial class StationDeployment(string recipePath)
             endpoints.Select(endpoint => (endpoint?.Address, endpoint?.MaxMessageBytes ?? 0, endpoint?.SweepTimeoutMilliseconds))) is { } error)
         {
             throw new InvalidDataException(error);
+        }
+        if (recipe.NativeGpibEndpoints is { } routes && Core.Settings.NativeGpibAddress.InterfaceClearPolicyError(
+            routes.Select(endpoint => (endpoint.Address, endpoint.EnableInterfaceClearOnSafetyStop))) is { } policyError)
+        {
+            throw new InvalidDataException(policyError);
         }
         if (recipe.Smoke is { UseApprovedNativeGpibSimulation: true } && recipe.NativeGpibSimulation is null)
             throw new InvalidDataException("Stage an approved native GPIB transcript before opting into scripted station smoke.");

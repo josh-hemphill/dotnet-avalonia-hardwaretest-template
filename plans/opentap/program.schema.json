@@ -113,6 +113,7 @@
               "maximum": { "type": "number", "minimum": 0 },
               "anchorHz": { "type": "number", "minimum": 0 },
               "scale": { "type": "number", "exclusiveMinimum": 0, "default": 1 },
+              "referenceMultiplier": { "type": "number", "default": 1 },
               "producerStepId": { "type": "string", "format": "uuid" }
             }
           },
@@ -132,7 +133,8 @@
             "type": "array", "minItems": 1, "maxItems": 64,
             "items": {
               "type": "object", "additionalProperties": false,
-              "required": ["name", "startHz", "endHz", "maximumDeviationDb", "maximumGapHz"],
+              "required": ["name", "startHz", "endHz", "maximumGapHz"],
+              "anyOf": [{ "required": ["maximumDeviationDb"] }, { "required": ["maximumMeanExcursionDb"] }],
               "dependentRequired": { "maximumPeakExcursionDb": ["maximumMeanExcursionDb"] },
               "properties": {
                 "name": { "type": "string", "minLength": 1 },

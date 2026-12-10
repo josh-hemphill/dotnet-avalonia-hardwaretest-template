@@ -31,7 +31,7 @@ public sealed class TypedDutHelperTests
             Assert.True(resource.Ping());
             resource.Close();
             Assert.Equal(1, opens);
-            Assert.Empty(Directory.GetFiles(Path.Combine(directory.FullName, "serial-claims")));
+            Assert.Empty(Directory.GetFiles(Path.Combine(directory.FullName, "serial-claims"), "*.claim"));
         }
         finally
         {

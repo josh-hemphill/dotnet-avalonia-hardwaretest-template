@@ -87,6 +87,7 @@ public sealed class WorkerSnapshot
 {
     public bool? EffectiveUseMockVisa { get; set; }
     public string? EffectiveNativeGpibSimulationDigest { get; set; }
+    public bool? EffectiveNativeGpibInterfaceClear { get; set; }
     public string? LoadedPlanPath { get; set; }
     public string? LoadedPlanName { get; set; }
     public List<OpenTapStepNode> StepTree { get; set; } = [];

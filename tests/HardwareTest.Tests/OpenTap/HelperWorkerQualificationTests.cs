@@ -1,8 +1,10 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Settings;
 using HardwareTest.OpenTap.Host;
@@ -31,7 +33,7 @@ public sealed class HelperWorkerQualificationTests
             OperatingSystem.IsWindows() ? "HardwareTest.OpenTap.WorkerFixture.exe" : "HardwareTest.OpenTap.WorkerFixture");
         Assert.True(File.Exists(path), "Build the actual Worker fixture: " + path); return path;
     }
-    private static JsonObject PrepareScript(string directory, bool abort)
+    private static JsonObject PrepareScript(string directory, bool abort, bool interfaceClear = false)
     {
         var fixture = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", "opentap", "helper-worker", "tds1002-window-samples.json")))!.AsObject();
         var script = fixture["script"]!.DeepClone().AsArray();
@@ -42,7 +44,8 @@ public sealed class HelperWorkerQualificationTests
             while (script.Count > curve.index + 1) script.RemoveAt(script.Count - 1);
             script.Add(new JsonObject { ["kind"] = "close" });
         }
-        File.WriteAllText(Path.Combine(directory, "worker-transport-script.json"), new JsonObject { ["Address"] = Address, ["Script"] = script }.ToJsonString());
+        File.WriteAllText(Path.Combine(directory, "worker-transport-script.json"), new JsonObject
+        { ["Address"] = Address, ["Script"] = script, ["InterfaceClear"] = interfaceClear }.ToJsonString());
         return fixture;
     }
     private static string SavePlan(string root, bool owned)
@@ -112,6 +115,56 @@ public sealed class HelperWorkerQualificationTests
         Assert.Equal(process, File.ReadAllText(Path.Combine(root.Path, "provider-released")));
         Assert.Equal(process, File.ReadAllText(Path.Combine(root.Path, "fixture-ready")));
         CheckTerminal(root.Path); Assert.Equal(0, progress.DataFrames);
+    }
+
+    [Fact]
+    public async Task Crashed_worker_leaves_a_serial_fence_with_a_released_os_lease()
+    {
+        using var root = new TempDataDirectory();
+        const string endpoint = "COM127";
+        var start = new ProcessStartInfo(FixturePath()) { UseShellExecute = false };
+        start.ArgumentList.Add("--serial-crash-fixture");
+        start.ArgumentList.Add(root.Path);
+        start.ArgumentList.Add(endpoint);
+        using var process = Process.Start(start)!;
+        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
+
+        Assert.Equal(42, process.ExitCode);
+        var fence = Assert.Single(StationSerialClaim.Inspect(root.Path));
+        Assert.Equal(endpoint, fence.Address);
+        Assert.Equal(StationSerialFenceState.Released, fence.State);
+        _ = Assert.Throws<InvalidOperationException>(() => StationSerialClaim.Begin(root.Path, endpoint, Guid.NewGuid()));
+        StationSerialClaim.ClearReleased(root.Path, fence, () => { });
+        StationSerialClaim.Begin(root.Path, endpoint, Guid.NewGuid()).CloseCleanly();
+        Assert.Empty(StationSerialClaim.Inspect(root.Path));
+    }
+
+    [Fact]
+    public async Task Safety_stop_reaches_the_commissioned_interface_while_the_vendor_read_is_parked()
+    {
+        using var root = new TempDataDirectory();
+        _ = PrepareScript(root.Path, abort: true, interfaceClear: true);
+        var settings = Settings(root.Path);
+        settings.NativeGpibEndpoints = [settings.NativeGpibEndpoints[0] with { EnableInterfaceClearOnSafetyStop = true }];
+        using var worker = new OpenTapWorkerClient(settings, executablePath: FixturePath(), killTimeout: TimeSpan.FromSeconds(12));
+        var path = SavePlan(root.Path, owned: true);
+        await worker.LoadPlanAsync(path);
+        var process = File.ReadAllText(Path.Combine(root.Path, "fixture-ready"));
+        using var operatorStop = new CancellationTokenSource();
+        var run = worker.RunAsync(cancellationToken: operatorStop.Token);
+        await Marker(root.Path, "provider-entered");
+
+        operatorStop.Cancel();
+        worker.Abort(safetyStop: true);
+        var summary = await run.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(RunResult.Cancelled, summary.Result);
+        Assert.Empty(summary.Samples);
+        Assert.Equal(process, File.ReadAllText(Path.Combine(root.Path, "provider-interface-cleared")));
+        Assert.Equal(process, File.ReadAllText(Path.Combine(root.Path, "provider-released")));
+        CheckTerminal(root.Path);
+        await worker.LoadPlanAsync(path);
+        Assert.Equal(process, File.ReadAllText(Path.Combine(root.Path, "fixture-ready")));
     }
     [Theory]
     [InlineData("hp3585b-owned-zero-span")]

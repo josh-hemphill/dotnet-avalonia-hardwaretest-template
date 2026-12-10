@@ -1,4 +1,4 @@
-<UserControl xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:vm="using:HardwareTest.Features.Settings" xmlns:conv="using:HardwareTest.Converters" x:Class="HardwareTest.Features.Settings.SettingsView" x:DataType="vm:SettingsViewModel">
+<UserControl xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:vm="using:HardwareTest.Features.Settings" xmlns:conv="using:HardwareTest.Converters" xmlns:hardware="using:HardwareTest.Core.Hardware" x:Class="HardwareTest.Features.Settings.SettingsView" x:DataType="vm:SettingsViewModel">
   <DockPanel>
     <StackPanel DockPanel.Dock="Top" Spacing="6" Margin="0,0,16,12" MaxWidth="920">
       <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
@@ -30,8 +30,8 @@
           <CheckBox Content="Embed plots in report" IsChecked="{Binding EmbedPlotsInReport}" IsEnabled="{Binding !EmbedPlotsInReportReadOnly}" MinHeight="40"/>
           <Expander Header="Report plot settings" HorizontalContentAlignment="Stretch">
             <StackPanel Spacing="6" Margin="8,6">
-              <TextBlock Text="Typed plot limit per report (0–64)" TextWrapping="Wrap"/>
-              <TextBox Text="{Binding ReportTypedPlotCap}" IsEnabled="{Binding CanEditReportTypedPlotCap}" AutomationProperties.Name="Typed report plot limit"/>
+              <TextBlock Text="Plot limit per report (0–64)" TextWrapping="Wrap"/>
+              <TextBox Text="{Binding ReportTypedPlotCap}" IsEnabled="{Binding CanEditReportTypedPlotCap}" AutomationProperties.Name="Report plot limit"/>
               <CheckBox Content="Use a logarithmic frequency axis when supported" IsChecked="{Binding ReportLogFrequency}" IsEnabled="{Binding CanEditReportLogFrequency}"/>
               <CheckBox Content="Prioritize spectrum acceptance captures" IsChecked="{Binding PrioritizeAcceptanceReportPlots}" IsEnabled="{Binding CanEditAcceptancePlotPriority}"/>
             </StackPanel>
@@ -104,11 +104,14 @@
                           <Border Padding="12" Margin="0,0,0,8" Background="{DynamicResource SystemControlBackgroundChromeMediumLowBrush}" CornerRadius="6">
                             <StackPanel Spacing="6">
                               <TextBlock Text="VISA resource address"/>
-                              <TextBox Text="{Binding Address}" PlaceholderText="GPIB0::18::INSTR" AutomationProperties.Name="Native GPIB address"/>
+                              <TextBox Text="{Binding Address}" IsReadOnly="{Binding InterfaceClearCommissioned}"
+                                       PlaceholderText="GPIB0::18::INSTR" AutomationProperties.Name="Native GPIB address"/>
                               <CheckBox Content="Append LF when writing" IsChecked="{Binding AppendLineFeed}"/>
                               <CheckBox Content="Require trailing LF when reading" IsChecked="{Binding RequireTrailingLineFeed}"/>
                               <TextBlock Text="Maximum message bytes"/>
                               <TextBox Text="{Binding MaxMessageBytes}" AutomationProperties.Name="Native GPIB maximum message bytes"/>
+                              <TextBlock Text="Interface clear enabled for bench safety-stop qualification" TextWrapping="Wrap"
+                                         IsVisible="{Binding InterfaceClearCommissioned}"/>
                               <Expander Header="Station driver defaults (optional)" HorizontalContentAlignment="Stretch">
                                 <StackPanel Spacing="6">
                                   <TextBlock Text="Catalog driver ID"/>
@@ -195,6 +198,32 @@
               </Grid>
               <CheckBox Content="Confirm DUT every run" IsChecked="{Binding RequireDutConfirmEveryRun}" IsEnabled="{Binding !RequireDutConfirmEveryRunReadOnly}" ToolTip.Tip="After each terminal run, require Same DUT / Change Session before the next Run." MinHeight="40"/>
             </StackPanel>
+          </StackPanel>
+        </Expander>
+        <Expander Header="Station serial fence recovery" HorizontalContentAlignment="Stretch">
+          <StackPanel Margin="8,4" Spacing="8">
+            <TextBlock Text="Inspect blocked serial ports, including ports no longer mapped to a station slot. Clearing requires a released owner lease and a supervisor badge." TextWrapping="Wrap"/>
+            <StackPanel Spacing="8" IsEnabled="{Binding !IsSerialRecoveryBusy}">
+              <Button Content="Refresh serial fences" Command="{Binding RefreshSerialFencesCommand}" HorizontalAlignment="Left"/>
+              <ListBox ItemsSource="{Binding SerialFences}" SelectedItem="{Binding SelectedSerialFence, Mode=TwoWay}"
+                       MaxHeight="168" Margin="0,0,8,0" AutomationProperties.Name="Serial station fences">
+                <ListBox.ItemTemplate>
+                  <DataTemplate x:DataType="hardware:StationSerialFence">
+                    <TextBlock Text="{Binding Summary}" TextWrapping="Wrap"/>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+              <TextBlock Text="{Binding SerialFenceDetail}" TextWrapping="Wrap"/>
+              <StackPanel Spacing="8" IsEnabled="{Binding CanAuthorizeSerialFenceRecovery}">
+                <CheckBox IsChecked="{Binding SerialPeerBoundaryConfirmed}">
+                  <TextBlock Text="I followed the station recovery procedure and verified the peer framing boundary." TextWrapping="Wrap"/>
+                </CheckBox>
+                <TextBox Text="{Binding SerialRecoveryReason}" MaxLength="500" PlaceholderText="Recovery reason" AutomationProperties.Name="Serial recovery reason"/>
+                <TextBox Text="{Binding SerialRecoveryPin}" PasswordChar="*" PlaceholderText="Supervisor PIN, if required" AutomationProperties.Name="Serial recovery badge PIN"/>
+                <Button Content="Sign recovery and clear fence" Command="{Binding ClearSerialFenceCommand}" IsEnabled="{Binding SerialPeerBoundaryConfirmed}" HorizontalAlignment="Left"/>
+              </StackPanel>
+            </StackPanel>
+            <TextBlock Text="{Binding SerialRecoveryStatus}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
           </StackPanel>
         </Expander>
         <Expander Header="Badge and report signing" HorizontalContentAlignment="Stretch" AutomationProperties.Name="Badge and signing settings">

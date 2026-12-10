@@ -185,6 +185,11 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
                         throw new InvalidOperationException("The installed Worker did not confirm the approved native GPIB simulation transcript.");
                     }
                 }
+                if (startup.InterfaceClearEnabled
+                    && WorkerProtocol.ReadPayload(init, WorkerJsonContext.Default.WorkerSnapshot)?.EffectiveNativeGpibInterfaceClear != true)
+                {
+                    throw new InvalidOperationException("The installed Worker did not confirm the native GPIB interface-clear configuration.");
+                }
                 lock (_lifecycleSync)
                 {
                     if (Generation != generation.Value || !ReferenceEquals(_process, process) || _rpc is null || !IsAlive)

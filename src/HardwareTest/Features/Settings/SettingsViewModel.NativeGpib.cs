@@ -17,16 +17,19 @@ public sealed class NativeGpibEndpointDraft(NativeGpibEndpoint endpoint, Action<
     public string Commissioning { get; set; } = endpoint.Commissioning;
     public string? SweepTimeoutMilliseconds { get; set; } = endpoint.SweepTimeoutMilliseconds?.ToString(CultureInfo.InvariantCulture);
     public bool? UngatedZeroSpanNormalModeConfirmed { get; set; } = endpoint.UngatedZeroSpanNormalModeConfirmed;
+    public bool InterfaceClearCommissioned { get; } = endpoint.EnableInterfaceClearOnSafetyStop;
     public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> RemoveCommand
         => field ??= ReactiveCommand.Create(() => remove(this));
 
-    internal NativeGpibEndpoint ToEndpoint() => new(Address?.Trim() ?? string.Empty, AppendLineFeed, RequireTrailingLineFeed,
+    internal NativeGpibEndpoint ToEndpoint() => new(InterfaceClearCommissioned ? endpoint.Address : Address?.Trim() ?? string.Empty,
+        AppendLineFeed, RequireTrailingLineFeed,
         int.TryParse(MaxMessageBytes, NumberStyles.None, CultureInfo.InvariantCulture, out var bytes) ? bytes : 0,
         DriverId?.Trim() ?? string.Empty, Channels?.Trim() ?? string.Empty, Outputs?.Trim() ?? string.Empty,
         Commissioning?.Trim() ?? string.Empty,
         string.IsNullOrWhiteSpace(SweepTimeoutMilliseconds) ? null
             : int.TryParse(SweepTimeoutMilliseconds, NumberStyles.None, CultureInfo.InvariantCulture, out var sweep) ? sweep : 0,
-        UngatedZeroSpanNormalModeConfirmed, endpoint.Preset);
+        UngatedZeroSpanNormalModeConfirmed, endpoint.Preset)
+    { EnableInterfaceClearOnSafetyStop = InterfaceClearCommissioned };
 }
 
 public partial class SettingsViewModel

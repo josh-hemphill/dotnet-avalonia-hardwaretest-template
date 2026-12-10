@@ -4,24 +4,24 @@ using InstrumentComponents.Scpi;
 
 namespace HardwareTest.OpenTap.Host;
 
-internal sealed class ClaimingNativeConnector(IScpiConnector inner) : IScpiConnector
+internal sealed class ClaimingNativeConnector(IScpiConnector inner, Func<string, Action?>? trackStop = null) : IScpiConnector
 {
     public IMessageIo Open(DriverOpenContext context)
     {
         if (context.Ownership != ConnectionOwnership.Owned) throw new ArgumentException("The native host requires owned sessions.");
-        return ClaimedNativeMessage.Open(context.Candidate.Endpoint.Address, () => inner.Open(context));
+        return ClaimedNativeMessage.Open(context.Candidate.Endpoint.Address, () => inner.Open(context), trackStop);
     }
 }
 
 /// <summary>Claim lifetime follows actual message resource release, including factory/proxy paths.</summary>
-internal sealed class ClaimedNativeMessage(IMessageIo inner, HostBusOwnership.HostSessionClaim claim) : IMessageIo
+internal sealed class ClaimedNativeMessage(IMessageIo inner, HostBusOwnership.HostSessionClaim claim, Action? releaseStop) : IMessageIo
 {
     private readonly object _sync = new();
     private Task? _close;
-    internal static IMessageIo Open(string address, Func<IMessageIo> open)
+    internal static IMessageIo Open(string address, Func<IMessageIo> open, Func<string, Action?>? trackStop = null)
     {
         var claim = HostBusOwnership.BeginNativeOpen(address);
-        try { var message = open(); claim.MarkLive(); return new ClaimedNativeMessage(message, claim); }
+        try { var message = open(); claim.MarkLive(); return new ClaimedNativeMessage(message, claim, trackStop?.Invoke(address)); }
         catch { claim.MarkUnresolved(); throw; }
     }
     public MessageCapabilities Capabilities => inner.Capabilities;
@@ -50,7 +50,7 @@ internal sealed class ClaimedNativeMessage(IMessageIo inner, HostBusOwnership.Ho
         }
         if (start is not null)
         {
-            try { inner.Dispose(); claim.ReleaseAfterSuccessfulClose(); _ = start.TrySetResult(); }
+            try { inner.Dispose(); releaseStop?.Invoke(); claim.ReleaseAfterSuccessfulClose(); _ = start.TrySetResult(); }
             catch (Exception error) { claim.MarkUnresolved(); _ = start.TrySetException(error); }
         }
         terminal.GetAwaiter().GetResult();

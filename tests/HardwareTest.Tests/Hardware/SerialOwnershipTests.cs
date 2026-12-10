@@ -1,4 +1,8 @@
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using HardwareTest.Core.Credentials;
 using HardwareTest.Core.Hardware;
+using HardwareTest.Core.Time;
 using HardwareTest.Tests.Fixtures;
 using Xunit;
 
@@ -36,7 +40,7 @@ public sealed class SerialOwnershipTests
         var generation = Guid.NewGuid();
         var owner = StationSerialClaim.Begin(root.Path, address, generation);
         _ = Assert.Throws<InvalidOperationException>(() => StationSerialClaim.Begin(root.Path, address.ToLowerInvariant(), Guid.NewGuid()));
-        var evidence = File.ReadAllText(Assert.Single(Directory.GetFiles(Path.Combine(root.Path, "serial-claims"))));
+        var evidence = File.ReadAllText(Assert.Single(Directory.GetFiles(Path.Combine(root.Path, "serial-claims"), "*.claim")));
         Assert.Contains(generation.ToString("D"), evidence, StringComparison.Ordinal);
 
         var other = StationSerialClaim.Begin(root.Path, Endpoint(), Guid.NewGuid());
@@ -46,6 +50,65 @@ public sealed class SerialOwnershipTests
         owner.CloseCleanly();
         _ = Assert.Throws<InvalidOperationException>(() => StationSerialClaim.Begin(root.Path, address, Guid.NewGuid()));
         next.CloseCleanly();
+    }
+
+    [Fact]
+    public async Task Serial_recovery_requires_owner_release_and_an_approved_signature_for_the_exact_fence()
+    {
+        using var root = new TempDataDirectory();
+        using var key = RSA.Create(2048);
+        var request = new CertificateRequest("CN=Test supervisor", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+        using var unrelated = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+        var broker = new SupervisorBadge(certificate, key);
+        var bench = new BenchOperationCoordinator();
+        var recovery = new SerialFenceRecovery(broker, [Fingerprint(certificate)], bench, SystemClock.Instance);
+        var address = Endpoint();
+        var owner = StationSerialClaim.Begin(root.Path, address, Guid.NewGuid());
+        try
+        {
+            var active = Assert.Single(StationSerialClaim.Inspect(root.Path));
+            Assert.Equal(StationSerialFenceState.ActiveOrUnavailable, active.State);
+            _ = Assert.Throws<IOException>(() => StationSerialClaim.ClearReleased(root.Path,
+                active with { State = StationSerialFenceState.Released }, () => throw new Exception("Active lease should reject before audit.")));
+        }
+        finally { owner.RetainFenceAfterRelease(); }
+
+        var fence = Assert.Single(StationSerialClaim.Inspect(root.Path));
+        Assert.Equal(StationSerialFenceState.Released, fence.State);
+        var denied = new SerialFenceRecovery(broker, [Fingerprint(unrelated)], bench, SystemClock.Instance);
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => denied.ClearAsync(root.Path, fence, "Station reset", null));
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => recovery.ClearAsync(root.Path,
+            fence with { Generation = Guid.NewGuid() }, "Station reset", null));
+        _ = Assert.Throws<IOException>(() => StationSerialClaim.ClearReleased(root.Path, fence, () => throw new IOException("audit failed")));
+        Assert.Equal(fence, Assert.Single(StationSerialClaim.Inspect(root.Path)));
+
+        await recovery.ClearAsync(root.Path, fence, "Station reset", null);
+
+        Assert.Empty(StationSerialClaim.Inspect(root.Path));
+        var receipt = Assert.Single(Directory.GetFiles(Path.Combine(root.Path, "serial-recovery-audit")));
+        var evidence = File.ReadAllText(receipt);
+        Assert.Contains(fence.Generation!.Value.ToString("D"), evidence, StringComparison.Ordinal);
+        Assert.Contains(Fingerprint(certificate), evidence, StringComparison.Ordinal);
+        StationSerialClaim.Begin(root.Path, address, Guid.NewGuid()).CloseCleanly();
+    }
+
+    private static string Fingerprint(X509Certificate2 certificate) => Convert.ToHexStringLower(SHA256.HashData(certificate.RawData));
+
+    private sealed class SupervisorBadge(X509Certificate2 certificate, RSA key) : IOperatorCredentialBroker
+    {
+        public bool IsMock => false;
+        public bool CanSign => true;
+        public string SigningAlgorithm => AttestationAlgorithm.PivRsaPkcs1Sha256;
+        public string StatusText => "Fixture supervisor badge";
+
+        public Task<CredentialCaptureResult> WaitForPresenceAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
+            => Task.FromResult(new CredentialCaptureResult { Credential = new OperatorCredential { Thumbprint = certificate.Thumbprint } });
+
+        public Task<CredentialSignResult> TrySignPayloadAsync(byte[] payload, OperatorCredential credential,
+            string? pin = null, CancellationToken cancellationToken = default)
+            => Task.FromResult(CredentialSignResult.Signed(key.SignData(payload, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1),
+                SigningAlgorithm, certificate.RawData, certificate.Thumbprint, credential));
     }
 
     [Fact]

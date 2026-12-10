@@ -217,7 +217,7 @@ internal static class DeploymentSmokeCommand
                 }
             }
         }
-        using var reports = new TypstReportService(store, settings);
+        using var reports = new TypstReportService(store, reportSettings);
         var artifacts = kinds.Length == 0 ? [] : await reports.GenerateReportsAsync(record, kinds, cancellationToken: token).ConfigureAwait(false);
         var receipt = new StationSmokeReceipt(record.RunId, record.Result.ToString(), record.Samples.Count,
             record.Samples.Count(sample => sample.RowVerdict is not null), [.. artifacts.Select(artifact => Path.GetRelativePath(settings.DataDirectory, artifact.PdfPath))]);

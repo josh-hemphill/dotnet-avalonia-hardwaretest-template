@@ -4,8 +4,11 @@ using Avalonia.Headless.XUnit;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using HardwareTest.Core.Hardware;
+using HardwareTest.Core.Settings;
 using HardwareTest.Features.Home;
 using HardwareTest.Features.Settings;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace HardwareTest.E2E.Tests;
@@ -87,7 +90,7 @@ public sealed class OperatorSettingsWorkflowTests
         await E2EHarness.PumpUiAsync();
         Field("Serial station slot").Text = "Fixture serial";
         Field("Serial port address").Text = "COM3";
-        var cap = Field("Typed report plot limit");
+        var cap = Field("Report plot limit");
         cap.Text = "65";
         await E2EHarness.PumpUiAsync();
         Press("Save all settings");
@@ -148,5 +151,48 @@ public sealed class OperatorSettingsWorkflowTests
         Assert.Same(main.RunTest, main.CurrentPage);
         Assert.Same(selected, main.RunTest.ProgramSelection.SelectedProgram);
         Assert.False(main.RunTest.IsRunning);
+    }
+
+    [AvaloniaFact]
+    public async Task Settings_inspects_an_unmapped_serial_fence_and_requires_an_approved_supervisor()
+    {
+        using var shown = E2EHarness.ShowMainWindow();
+        var directory = E2EHarness.RequireApp().Services.GetRequiredService<ISettingsStore>().AppSettings.DataDirectory;
+        var owner = StationSerialClaim.Begin(directory, "COM127", Guid.NewGuid());
+        StationSerialFence? released = null;
+        try
+        {
+            shown.Main.NavigateToPageId("Settings");
+            await E2EHarness.PumpUiAsync();
+            var view = Assert.Single(shown.Window.GetVisualDescendants().OfType<SettingsView>());
+            var recovery = Assert.Single(view.GetVisualDescendants().OfType<Expander>(),
+                control => Equals(control.Header, "Station serial fence recovery"));
+            recovery.IsExpanded = true;
+            await E2EHarness.PumpUiAsync();
+            var refresh = Assert.Single(recovery.GetVisualDescendants().OfType<Button>(),
+                control => Equals(control.Content, "Refresh serial fences"));
+            var list = Assert.Single(recovery.GetVisualDescendants().OfType<ListBox>());
+            var clear = Assert.Single(recovery.GetVisualDescendants().OfType<Button>(),
+                control => Equals(control.Content, "Sign recovery and clear fence"));
+            refresh.Command!.Execute(refresh.CommandParameter);
+            var live = Assert.Single(list.Items.OfType<StationSerialFence>(), fence => fence.Address == "COM127");
+            Assert.Equal(StationSerialFenceState.ActiveOrUnavailable, live.State);
+
+            owner.RetainFenceAfterRelease();
+            refresh.Command.Execute(refresh.CommandParameter);
+            released = Assert.Single(list.Items.OfType<StationSerialFence>(), fence => fence.Address == "COM127");
+            Assert.Equal(StationSerialFenceState.Released, released.State);
+            list.SelectedItem = released;
+            await E2EHarness.PumpUiAsync();
+            var settings = Assert.IsType<SettingsViewModel>(shown.Main.CurrentPage);
+            Assert.Contains(released.Generation!.Value.ToString("D"), settings.SerialFenceDetail);
+            Assert.False(clear.IsEffectivelyEnabled);
+            Assert.Contains("approved physical supervisor", settings.SerialRecoveryStatus);
+        }
+        finally
+        {
+            if (released is not null) StationSerialClaim.ClearReleased(directory, released, () => { });
+            else owner.CloseCleanly();
+        }
     }
 }

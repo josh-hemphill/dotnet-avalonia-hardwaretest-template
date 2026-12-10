@@ -138,20 +138,17 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
             return;
         }
 
-        if (_runControl.IsRunning)
+        var wasRunning = _runControl.IsRunning;
+        if (wasRunning) _runControl.RequestSafetyStop();
+        try { _runSession.Abort(safetyStop: true); }
+        finally
         {
-            _runControl.RequestSafetyStop();
-            try
+            if (wasRunning)
             {
-                _safety?.SafeIdle();
-            }
-            catch
-            {
-                // continue abort even if the adapter throws
+                try { _safety?.SafeIdle(); }
+                catch { /* The Worker stop was already requested. */ }
             }
         }
-
-        _runSession.Abort(safetyStop: true);
     }
 
     private async Task ExecuteRunAsync(bool selectionOnly)

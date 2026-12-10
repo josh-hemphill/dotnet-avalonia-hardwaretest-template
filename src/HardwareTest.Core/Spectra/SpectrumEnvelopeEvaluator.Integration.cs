@@ -73,7 +73,10 @@ public static partial class SpectrumEnvelopeEvaluator
             $"Mean limit {band.MaximumMeanExcursionDb:G6} dB");
         if (band.MaximumPeakExcursionDb is { } cap)
             threshold += string.Create(CultureInfo.InvariantCulture, $", peak limit {cap:G6} dB");
-        var verdict = passesExcursion && WithinLimit(maximumDeviation, band.MaximumDeviationDb) ? "Pass" : "Fail";
+        if (band.MaximumDeviationDb is { } deviation)
+            threshold += string.Create(CultureInfo.InvariantCulture, $", deviation limit {deviation:G6} dB");
+        var passesDeviation = band.MaximumDeviationDb is not { } limit || WithinLimit(maximumDeviation, limit);
+        var verdict = passesExcursion && passesDeviation ? "Pass" : "Fail";
         return new(band.Name, count, maximumDeviation, maximumExcursion, worstHz, verdict,
             string.Create(CultureInfo.InvariantCulture,
                 $"{band.Name}: {verdict}, {maximumDeviation:G6} dB deviation at {worstHz:G9} Hz, {mean:G6} dB mean and {maximumExcursion:G6} dB peak excursion. {threshold}."))

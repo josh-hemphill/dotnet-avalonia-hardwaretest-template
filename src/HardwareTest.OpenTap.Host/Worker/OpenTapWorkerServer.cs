@@ -94,6 +94,7 @@ public static class OpenTapWorkerServer
                         setSettings(settings); setVisa(visa); setSession(session);
                         var snapshot = requireSnapshot();
                         snapshot.EffectiveNativeGpibSimulationDigest = session.NativeGpibSimulationDigest;
+                        snapshot.EffectiveNativeGpibInterfaceClear = session.NativeGpibInterfaceClearEnabled;
                         writeOk(envelope.Id, method, WorkerProtocol.SerializePayload(snapshot, WorkerJsonContext.Default.WorkerSnapshot));
                         return;
                     }

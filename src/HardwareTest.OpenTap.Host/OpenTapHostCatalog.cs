@@ -39,7 +39,7 @@ public sealed class OpenTapHostCatalog : IOpenTapHostCatalog
         {
             if (settings.NativeGpibSimulation is not null)
                 throw new InvalidDataException("Disable the native GPIB simulation profile before enabling physical VISA.");
-            NativeGpib = new NativeGpibTransport(routes, nativeOpen);
+            NativeGpib = new NativeGpibTransport(routes, nativeOpen, logger: _logger);
         }
         else if (settings.NativeGpibSimulation is { } profile)
         {

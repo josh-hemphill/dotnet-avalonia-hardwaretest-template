@@ -22,12 +22,15 @@ internal sealed class NativeGpibTransport
     private readonly IReadOnlyDictionary<string, string> _approvedAliases;
     private readonly Func<string, AccessModes, int, Ivi.Visa.IVisaSession> _open;
     private readonly NativeGpibSimulation? _simulation;
+    private readonly Serilog.ILogger _log;
+    private NativeGpibStopAttempt? _stopAttempt;
 
     private sealed record Route(NativeGpibEndpoint Settings, BusKey Bus, BusDeviceAddress Device);
 
     public NativeGpibTransport(IEnumerable<NativeGpibEndpoint> endpoints,
-        Func<string, AccessModes, int, Ivi.Visa.IVisaSession>? open = null, NativeGpibSimulation? simulation = null)
+        Func<string, AccessModes, int, Ivi.Visa.IVisaSession>? open = null, NativeGpibSimulation? simulation = null, Serilog.ILogger? logger = null)
     {
+        _log = logger ?? Serilog.Log.Logger;
         _simulation = simulation;
         _open = simulation is null ? open ?? GlobalResourceManager.Open : (address, _, _) => simulation.Open(address);
         var settings = endpoints.ToArray();
@@ -39,6 +42,7 @@ internal sealed class NativeGpibTransport
             routes.Add(setting.Address, new(setting, new("HardwareTest.Visa", board), new(primary, secondary)));
         }
         _routes = routes.ToFrozenDictionary(StringComparer.Ordinal);
+        InterfaceClearEnabled = simulation is null && settings.Any(endpoint => endpoint.EnableInterfaceClearOnSafetyStop);
         _approvedAliases = HostBusOwnership.SealApprovedAliases();
         _bindingContext = new StationDeviceContext("native-route", _routes.Values.Select(route => route.Settings), approvedAliases: _approvedAliases);
         HostBusOwnership.DeclareNativeBoards(_routes.Values.Select(route => route.Bus.Board));
@@ -49,6 +53,46 @@ internal sealed class NativeGpibTransport
             foreach (var route in _routes.Values)
                 if (RegisteredBoards.Add(route.Bus)) Coordinator.RegisterBus(route.Bus);
         }
+    }
+
+    internal bool InterfaceClearEnabled { get; }
+
+    internal NativeGpibStopAttempt? BeginStopAttempt()
+    {
+        if (!InterfaceClearEnabled) return null;
+        var attempt = new NativeGpibStopAttempt(ClearInterface, () => Volatile.Write(ref _stopAttempt, null));
+        if (Interlocked.CompareExchange(ref _stopAttempt, attempt, null) is not null)
+            throw new InvalidOperationException("The previous native GPIB stop attempt still owns the interface.");
+        return attempt;
+    }
+
+    internal void RequestSafetyStop() => Volatile.Read(ref _stopAttempt)?.RequestStop();
+
+    private Action? TrackStop(string address)
+        => _routes.TryGetValue(address, out var route) && route.Settings.EnableInterfaceClearOnSafetyStop
+            ? Volatile.Read(ref _stopAttempt)?.Track(route.Bus.Board) : null;
+
+    private void ClearInterface(uint board)
+    {
+        try { _log.Warning("Sending commissioned native GPIB interface clear on board {Board} for safety-stop qualification.", board); }
+        catch { /* Diagnostics cannot suppress the stop request. */ }
+        try
+        {
+            var address = FormattableString.Invariant($"GPIB{board}::INTFC");
+            using var resource = _open(address, AccessModes.None, 1000);
+            if (resource is not IGpibInterfaceSession controller)
+                throw new InvalidOperationException("Vendor VISA did not open a GPIB interface session.");
+            controller.TimeoutMilliseconds = 1000;
+            controller.SendInterfaceClear();
+        }
+        catch (Exception error)
+        {
+            try { _log.Warning(error, "Native GPIB interface clear failed on board {Board}.", board); }
+            catch { /* Preserve normal plan retirement if diagnostics fail. */ }
+            return;
+        }
+        try { _log.Information("Native GPIB interface clear returned for board {Board}. Physical safe state remains unverified.", board); }
+        catch { /* Preserve normal plan retirement if diagnostics fail. */ }
     }
 
     internal StationDeviceContext CreateContext(string planId, IReadOnlyDictionary<string, string> slotAddresses)
@@ -88,7 +132,7 @@ internal sealed class NativeGpibTransport
         var endpoint = new Endpoint(DeviceDriverCatalog.Find(driverId).EndpointScheme, station.Address);
         var provider = new OpenTapGpibDeviceProvider(
             connector => [DeviceDriverCatalog.CreateFactory(binding,
-                _simulation is null ? new ClaimingNativeConnector(connector) : connector)],
+                _simulation is null ? new ClaimingNativeConnector(connector, TrackStop) : connector)],
             (resource, remaining) => OpenVisa(resource, BoundTimeout(remaining)), CoordinatorForOpen,
             [new(new(endpoint, route.Bus, route.Device), new(), station.MaxMessageBytes,
                 WriteTerminator(station), ReadTermination(station))]);
@@ -115,7 +159,7 @@ internal sealed class NativeGpibTransport
             WriteTerminator(route.Settings), ReadTermination(route.Settings));
         var request = context with { Candidate = context.Candidate with { Endpoint = endpoint } };
         return _simulation is null
-            ? ClaimedNativeMessage.Open(endpoint.Address, () => connector.Open(request))
+            ? ClaimedNativeMessage.Open(endpoint.Address, () => connector.Open(request), TrackStop)
             : connector.Open(request);
     }
 

@@ -557,19 +557,16 @@ public partial class MainWindowViewModel : ReactiveObject
             return;
         }
 
-        if (RunControl.IsRunning)
+        var wasRunning = RunControl.IsRunning;
+        if (wasRunning) RunControl.RequestSafetyStop();
+        try { _openTap.Abort(safetyStop: true); }
+        finally
         {
-            RunControl.RequestSafetyStop();
-            try
+            if (wasRunning)
             {
-                _safety?.SafeIdle();
-            }
-            catch
-            {
-                // safety outranks diagnostics; continue abort even if the adapter throws
+                try { _safety?.SafeIdle(); }
+                catch { /* The Worker stop was already requested. */ }
             }
         }
-
-        _openTap.Abort(safetyStop: true);
     }
 }

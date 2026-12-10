@@ -282,22 +282,28 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             version = _runVersion; attempt = _runGate == 0 ? string.Empty : _runAttempt;
             if (_runGate != 0) _startupStopRequested = true;
         }
-        // Capture authority before invoking an externally supplied callback.
-        if (safetyStop) TrySafeIdle(generation, "ISafetyController.SafeIdle failed during safety abort.");
-        if (startup is not null)
-        {
-            try { startup.Cancel(); } catch (ObjectDisposedException) { }
-            return;
-        }
-        if (generation == 0) return;
         try
         {
-            _ = ObserveAbortAsync(_process.RequestGeneration(generation, WorkerProtocol.Abort,
-                new WorkerAbortRequest { SafetyStop = safetyStop }, WorkerJsonContext.Default.WorkerAbortRequest,
-                CancellationToken.None, runAttempt: attempt));
+            if (startup is not null)
+            {
+                try { startup.Cancel(); } catch (ObjectDisposedException) { }
+                return;
+            }
+            if (generation == 0) return;
+            try
+            {
+                _ = ObserveAbortAsync(_process.RequestGeneration(generation, WorkerProtocol.Abort,
+                    new WorkerAbortRequest { SafetyStop = safetyStop }, WorkerJsonContext.Default.WorkerAbortRequest,
+                    CancellationToken.None, runAttempt: attempt));
+            }
+            catch (Exception error) { _logger.Warning(error, "OpenTAP worker cooperative abort failed."); }
+            if (attempt != string.Empty) ArmKillTimer(version, generation);
         }
-        catch (Exception error) { _logger.Warning(error, "OpenTAP worker cooperative abort failed."); }
-        if (attempt != string.Empty) ArmKillTimer(version, generation);
+        finally
+        {
+            // Submit the Worker stop before a vendor interlock callback can block this caller.
+            if (safetyStop) TrySafeIdle(generation, "ISafetyController.SafeIdle failed during safety abort.");
+        }
     }
 
     private async Task ObserveAbortAsync(Task<WorkerEnvelope> request)

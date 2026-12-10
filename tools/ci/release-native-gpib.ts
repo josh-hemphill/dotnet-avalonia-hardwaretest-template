@@ -42,6 +42,8 @@ export async function verifyNativeGpibInstaller(
             commissioning: "GpibScpiRevision2Confirmed",
         }],
         nativeGpibSimulation: { source: join(source, "transcript.json"), sha256: fixtureHashes["transcript.json"] },
+        serialEndpoints: [{ slot: "Installer fixture serial", address: "com61", baudRate: 19200, timeoutMilliseconds: 500 }],
+        reportPlotPolicy: { embedPlots: true, typedCap: 6, logFrequency: true, prioritizeAcceptance: true },
         smoke: { useApprovedNativeGpibSimulation: true, reports: ["certification", "status"] },
         artifacts: [] as unknown[],
     };
@@ -63,6 +65,13 @@ export async function verifyNativeGpibInstaller(
     await fs.rename(source, join(work, "withheld-source"));
     const seed = await fs.readFile(join(payload, "seed", "native-gpib-simulation.json"));
     if (digest(seed) !== fixtureHashes["transcript.json"]) throw new Error("The payload omitted the approved transcript.");
+    const settings = JSON.parse(await fs.readFile(join(payload, "seed", "settings.json"), "utf8"));
+    const serial = settings.serialEndpoints?.[0];
+    if (settings.serialEndpoints?.length !== 1 || serial?.slot !== "Installer fixture serial" || serial?.address !== "COM61"
+        || serial?.baudRate !== 19200 || serial?.timeoutMilliseconds !== 500 || settings.embedPlotsInReport !== true
+        || settings.reportTypedPlotCap !== 6 || settings.reportLogFrequency !== true || settings.prioritizeAcceptanceReportPlots !== true) {
+        throw new Error("The station payload omitted or changed the serial mapping and report policy.");
+    }
 
     const installation = join(work, "station");
     const kit = join(work, "kit");
@@ -83,6 +92,7 @@ export async function verifyNativeGpibInstaller(
     const runDir = join(evidence, "training-runs", runId);
     const record = JSON.parse(await fs.readFile(join(runDir, "run.json"), "utf8"));
     const report = record.reports?.[0];
+    const policy = report?.plotPolicy;
     const sample = record.samples?.[0];
     if (record.simulation?.scenario !== scenario || record.simulation?.mode !== "native-gpib"
         || record.simulation?.digest !== fixtureHashes["transcript.json"]
@@ -91,6 +101,9 @@ export async function verifyNativeGpibInstaller(
         || record.attestations?.length !== 0 || record.reports?.length !== 1 || report?.kind !== "status"
         || record.defaultReportKind !== "status" || record.requestedReportKinds?.join(",") !== "status") {
         throw new Error(`Installed smoke evidence differs from the approved native measurement: ${JSON.stringify({ sample, simulation: record.simulation })}`);
+    }
+    if (policy?.embedPlots !== true || policy?.typedCap !== 6 || policy?.logFrequency !== true || policy?.prioritizeAcceptance !== true) {
+        throw new Error("The installed Operator report did not capture the deployed plot policy.");
     }
     const pdfPath = resolve(evidence, smoke.reports[0]);
     if (dirname(pdfPath) !== runDir || relative(evidence, pdfPath) !== relative(evidence, report.pdfPath)) {

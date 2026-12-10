@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace HardwareTest.Core.Spectra;
 
 /// One authored, revisioned spectrum acceptance profile in the capture's published units.
@@ -9,9 +11,14 @@ public sealed record SpectrumEnvelope(string Id, int Revision, string MetricKey,
 
 public sealed record SpectrumKnot(double Hz, double Golden, double Lower, double Upper);
 
-public sealed record SpectrumBand(string Name, double StartHz, double EndHz, double MaximumDeviationDb,
+[method: JsonConstructor]
+public sealed record SpectrumBand(string Name, double StartHz, double EndHz, double? MaximumDeviationDb,
     double MaximumGapHz, int MinimumPoints = 2)
 {
+    public SpectrumBand(string Name, double StartHz, double EndHz, double MaximumDeviationDb,
+        double MaximumGapHz, int MinimumPoints = 2)
+        : this(Name, StartHz, EndHz, (double?)MaximumDeviationDb, MaximumGapHz, MinimumPoints) { }
+
     public double? MaximumMeanExcursionDb { get; init; }
     public double? MaximumPeakExcursionDb { get; init; }
 }
@@ -34,7 +41,11 @@ public sealed record SpectrumEnvelopeResult(string EnvelopeId, int Revision, str
 
 /// A null producer binds a confirmed program session field. Otherwise the key names that step's scalar metric.
 public sealed record SpectrumFrequencyBinding(string Key, string Unit, double Minimum, double Maximum,
-    double AnchorHz, double Scale = 1, Guid? ProducerStepId = null);
+    double AnchorHz, double Scale = 1, Guid? ProducerStepId = null)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? ReferenceMultiplier { get; init; }
+}
 
 public sealed record SpectrumResolvedFrequency(double InputValue, double ReferenceHz,
     Guid? SourceStepRunId, Guid? SourceLoopRunId, DateTimeOffset? SourceTimestamp, SpectrumKnot[] Knots, SpectrumBand[] Bands,

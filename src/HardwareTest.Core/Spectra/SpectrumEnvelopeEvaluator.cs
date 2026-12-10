@@ -22,7 +22,7 @@ public static partial class SpectrumEnvelopeEvaluator
             }
             if (envelope.FrequencyBinding is { } binding && !ValidFrequencyBinding(binding))
             {
-                return $"Spectrum envelope '{envelope.Id}' needs a named frequency input, Hz/kHz/MHz/GHz units, finite ordered bounds, a nonnegative anchor and positive scale.";
+                return $"Spectrum envelope '{envelope.Id}' needs a named frequency input, Hz/kHz/MHz/GHz units, finite ordered bounds and reference multiplier, a nonnegative anchor and positive scale.";
             }
             if (envelope.Knots is not { Length: >= 2 and <= 4096 } knots || !ValidKnots(knots))
             {
@@ -30,7 +30,7 @@ public static partial class SpectrumEnvelopeEvaluator
             }
             if (envelope.Bands is not { Length: >= 1 and <= 64 } bands || !ValidBands(bands, knots))
             {
-                return $"Spectrum envelope '{envelope.Id}' needs ordered, nonoverlapping bands within its knots, finite deviation and gap bounds, and at least two points per band. A peak excursion cap requires a mean excursion policy.";
+                return $"Spectrum envelope '{envelope.Id}' needs ordered, nonoverlapping bands within its knots, a finite gap bound and at least two points per band. Set a deviation or mean excursion limit. A peak excursion cap requires a mean excursion policy.";
             }
         }
         return null;
@@ -65,7 +65,7 @@ public static partial class SpectrumEnvelopeEvaluator
             if (band is null || string.IsNullOrWhiteSpace(band.Name) || !names.Add(band.Name)
                 || !double.IsFinite(band.StartHz) || !double.IsFinite(band.EndHz)
                 || band.StartHz < previous || band.EndHz <= band.StartHz || band.EndHz > knots[^1].Hz
-                || !double.IsFinite(band.MaximumDeviationDb) || band.MaximumDeviationDb < 0
+                || !ValidExcursion(band.MaximumDeviationDb) || (band.MaximumDeviationDb is null && band.MaximumMeanExcursionDb is null)
                 || !ValidExcursion(band.MaximumMeanExcursionDb) || !ValidExcursion(band.MaximumPeakExcursionDb)
                 || (band.MaximumPeakExcursionDb is not null && band.MaximumMeanExcursionDb is null)
                 || !double.IsFinite(band.MaximumGapHz) || band.MaximumGapHz <= 0 || band.MinimumPoints < 2)
@@ -167,7 +167,7 @@ public static partial class SpectrumEnvelopeEvaluator
         }
         var worst = inside.MaxBy(point => point.AbsoluteDeviation);
         var excursion = inside.Max(point => point.Excursion);
-        var passed = excursion == 0 && worst.AbsoluteDeviation <= band.MaximumDeviationDb;
+        var passed = excursion == 0 && band.MaximumDeviationDb is { } limit && worst.AbsoluteDeviation <= limit;
         var verdict = passed ? "Pass" : "Fail";
         return new(band.Name, inside.Length, worst.AbsoluteDeviation, excursion, worst.Hz, verdict,
             string.Create(CultureInfo.InvariantCulture,
