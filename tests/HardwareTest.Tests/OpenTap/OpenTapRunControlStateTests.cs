@@ -19,7 +19,7 @@ public sealed class OpenTapRunControlStateTests
             _ = entered.TrySetResult();
             if (!release.Wait(TimeSpan.FromSeconds(15))) throw new TimeoutException("Cancellation relay did not resume.");
         });
-        var cancelling = Task.Run(() => source.Cancel());
+        var cancelling = Task.Run(source.Cancel);
         var hardwareCalls = 0;
         try
         {
