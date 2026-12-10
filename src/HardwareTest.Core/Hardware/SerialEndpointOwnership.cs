@@ -1,5 +1,3 @@
-using System.Globalization;
-
 namespace HardwareTest.Core.Hardware;
 
 /// <summary>Process-local serial ownership. An OS close does not establish a new peer framing boundary.</summary>
@@ -18,25 +16,7 @@ public static class SerialEndpointOwnership
     /// <summary>Bounded volatile audit history. The host should persist returned confirmation receipts in its station audit log.</summary>
     public static IReadOnlyList<SerialPeerBoundaryConfirmation> PeerBoundaryConfirmations
     { get { lock (Sync) return Array.AsReadOnly(Confirmations.ToArray()); } }
-    public static string CanonicalEndpoint(string address)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(address);
-        if (address.Length > 256) throw new ArgumentException("Serial endpoint exceeds 256 characters.", nameof(address));
-        if (address.StartsWith("COM", StringComparison.OrdinalIgnoreCase)
-            && uint.TryParse(address.AsSpan(3), NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n > 0
-            && address[3..] == n.ToString(CultureInfo.InvariantCulture))
-        {
-            return "COM" + n.ToString(CultureInfo.InvariantCulture);
-        }
-
-        if (address.StartsWith("/dev/tty", StringComparison.Ordinal) && address.Length > 8
-            && address[8..].All(char.IsAsciiLetterOrDigit))
-        {
-            return address;
-        }
-
-        throw new ArgumentException("Use an explicit COM<n> or /dev/tty endpoint; unresolved physical aliases are not accepted.", nameof(address));
-    }
+    public static string CanonicalEndpoint(string address) => SerialEndpointAddress.Canonicalize(address);
     public static Claim Acquire(string address)
     {
         var canonical = CanonicalEndpoint(address);

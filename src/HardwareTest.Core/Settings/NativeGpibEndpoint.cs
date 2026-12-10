@@ -6,8 +6,14 @@ public sealed record NativeGpibEndpoint(string Address, bool AppendLineFeed = fa
     string DriverId = "", string Channels = "", string Outputs = "", string Commissioning = "",
     int? SweepTimeoutMilliseconds = null, bool? UngatedZeroSpanNormalModeConfirmed = null, string? Preset = null)
 {
+    public bool EnableInterfaceClearOnSafetyStop { get; init; }
+
     public static string? ValidationError(IEnumerable<NativeGpibEndpoint> endpoints)
-        => NativeGpibAddress.ValidationError(endpoints.Select(endpoint => (endpoint?.Address, endpoint?.MaxMessageBytes ?? 0, endpoint?.SweepTimeoutMilliseconds)));
+    {
+        var routes = endpoints.Take(257).ToArray();
+        return NativeGpibAddress.ValidationError(routes.Select(endpoint => (endpoint?.Address, endpoint?.MaxMessageBytes ?? 0, endpoint?.SweepTimeoutMilliseconds)))
+            ?? NativeGpibAddress.InterfaceClearPolicyError(routes.Select(endpoint => (endpoint.Address, endpoint.EnableInterfaceClearOnSafetyStop)));
+    }
 
     public static bool TryParseAddress(string? address, out uint board, out byte primary, out byte? secondary)
         => NativeGpibAddress.TryParse(address, out board, out primary, out secondary);

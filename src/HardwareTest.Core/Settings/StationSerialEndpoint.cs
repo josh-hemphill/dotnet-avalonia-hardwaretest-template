@@ -9,20 +9,13 @@ public sealed record StationSerialEndpoint(string Slot, string Address, int Baud
     {
         var slots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var addresses = new HashSet<string>(StringComparer.Ordinal);
-        var endpoints = (source ?? []).Take(257).ToArray();
-        if (endpoints.Length > 256) throw new InvalidDataException("A station can define up to 256 serial endpoints.");
+        var endpoints = (source ?? []).Take(SerialEndpointAddress.MaximumMappings + 1).ToArray();
+        if (endpoints.Length > SerialEndpointAddress.MaximumMappings) throw new InvalidDataException("A station can define up to 256 serial endpoints.");
         for (var index = 0; index < endpoints.Length; index++)
         {
-            if (endpoints[index] is not { Slot.Length: > 0 and <= 120 } endpoint
-                || endpoint.Slot != endpoint.Slot.Trim() || endpoint.Slot.Any(char.IsControl)
-                || !slots.Add(endpoint.Slot) || endpoint.BaudRate is < 1 or > 4_000_000
-                || endpoint.TimeoutMilliseconds is < 1 or > 60_000)
-            {
-                throw new InvalidDataException("Serial mappings need unique slot names, valid baud rates and timeouts of 1–60000 ms.");
-            }
-
-            var address = SerialEndpointOwnership.CanonicalEndpoint(endpoint.Address);
-            if (!addresses.Add(address)) throw new InvalidDataException($"Serial endpoint '{address}' is assigned to multiple slots.");
+            var endpoint = endpoints[index] ?? throw new InvalidDataException("A serial endpoint mapping is empty.");
+            var address = SerialEndpointAddress.ValidateMapping(endpoint.Slot, endpoint.Address, endpoint.BaudRate,
+                endpoint.TimeoutMilliseconds, slots, addresses);
             endpoints[index] = endpoint with { Address = address };
         }
         return [.. endpoints.OrderBy(endpoint => endpoint.Slot, StringComparer.OrdinalIgnoreCase)];

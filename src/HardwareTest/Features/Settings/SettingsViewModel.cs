@@ -50,13 +50,15 @@ public partial class SettingsViewModel : ReactiveObject
         ISafetyController? safety = null,
         IStationHealthStore? stationHealthStore = null,
         IClock? clock = null,
-        IEnumerable<IShellApplication>? shellApplications = null)
+        IEnumerable<IShellApplication>? shellApplications = null,
+        SerialFenceRecovery? serialRecovery = null)
     {
         _settingsStore = settingsStore;
         _hostCatalog = hostCatalog;
         _operatorSession = operatorSession;
         _visaModeController = visaModeController;
         _safety = safety;
+        _serialRecovery = serialRecovery;
         _buildInfo = buildInfo ?? BuildInfo.FromAssembly(typeof(SettingsViewModel).Assembly);
         var s = settingsStore.AppSettings;
         // Prefer the live factory mode so the checkbox never claims a mode the DI façade is not using.

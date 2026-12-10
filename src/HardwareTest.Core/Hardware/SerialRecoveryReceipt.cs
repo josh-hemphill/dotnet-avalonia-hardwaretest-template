@@ -1,0 +1,72 @@
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
+namespace HardwareTest.Core.Hardware;
+
+internal static partial class SerialRecoveryReceipt
+{
+    internal static void Publish(string station, Guid id, byte[] content)
+    {
+        var audit = Directory.CreateDirectory(Path.Combine(station, "serial-recovery-audit")).FullName;
+        if ((File.GetAttributes(audit) & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidDataException("The serial recovery audit requires an ordinary directory.");
+
+        var destination = Path.Combine(audit, id.ToString("N") + ".receipt");
+        var pending = destination + ".pending-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            using (var stream = File.Open(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                stream.Write(content);
+                stream.Flush(flushToDisk: true);
+            }
+
+            if (OperatingSystem.IsWindows())
+            {
+                // Publish a new name without replacing any earlier authorization.
+                const uint writeThrough = 8;
+                if (!MoveFileEx(pending, destination, writeThrough)) throw IoFailure("publish");
+            }
+            else if (OperatingSystem.IsLinux())
+            {
+                File.Move(pending, destination);
+                FlushLinuxDirectory(audit);
+                FlushLinuxDirectory(station);
+            }
+            else
+            {
+                throw new PlatformNotSupportedException("Serial fence recovery supports Windows and Linux.");
+            }
+        }
+        finally
+        {
+            try { File.Delete(pending); }
+            catch (IOException) { /* The pending file is never a clearance authorization. */ }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    internal static void FlushLinuxDirectory(string path)
+    {
+        const int directory = 0x10000;
+        const int closeOnExec = 0x80000;
+        var descriptor = OpenDirectory(path, directory | closeOnExec);
+        if (descriptor < 0) throw IoFailure("open the directory for");
+        using var handle = new SafeFileHandle(descriptor, ownsHandle: true);
+        if (Fsync(handle) != 0) throw IoFailure("flush the directory for");
+    }
+
+    private static IOException IoFailure(string operation)
+        => new($"Could not {operation} the serial recovery authorization.", new Win32Exception(Marshal.GetLastPInvokeError()));
+
+    [LibraryImport("libc", EntryPoint = "open", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
+    private static partial int OpenDirectory(string path, int flags);
+
+    [LibraryImport("libc", EntryPoint = "fsync", SetLastError = true)]
+    private static partial int Fsync(SafeFileHandle directory);
+
+    [LibraryImport("kernel32.dll", EntryPoint = "MoveFileExW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool MoveFileEx(string source, string destination, uint flags);
+}

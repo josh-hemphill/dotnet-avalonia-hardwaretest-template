@@ -50,7 +50,7 @@ public sealed class InlineProcedureEditorTests
         Assert.Equal("2", fixture.Control<TextBox>("Spectrum envelope revision").Text);
         fixture.Control<TextBox>("Spectrum envelope editor").Text = "Test engineer";
         fixture.Control<TextBox>("Spectrum envelope change reason").Text = "Adjust tolerance";
-        fixture.Control<TextBox>("Spectrum scoring bands").Text = "Carrier,100,200,0.5,50,2,0.1";
+        fixture.Control<TextBox>("Spectrum scoring bands").Text = "Carrier,100,200,,50,2,0.1";
         fixture.Control<Expander>("Spectrum frequency input").IsExpanded = true;
         AuthoringUiFixture.Drain();
         fixture.Control<TextBox>("Frequency input key").Text = "carrier.hz";
@@ -59,6 +59,7 @@ public sealed class InlineProcedureEditorTests
         fixture.Control<TextBox>("Minimum frequency input").Text = "100";
         fixture.Control<TextBox>("Maximum frequency input").Text = "200";
         fixture.Control<TextBox>("Frequency anchor Hz").Text = "100";
+        fixture.Control<TextBox>("Frequency reference multiplier").Text = "0.8";
         fixture.Control<TextBox>("Example frequency input").Text = "250";
         AuthoringUiFixture.Drain();
         AuthoringUiFixture.Click(fixture.Control<Button>("Preview resolved bands"));
@@ -72,7 +73,7 @@ public sealed class InlineProcedureEditorTests
         producerField.Text = producer.Id.ToString();
         AuthoringUiFixture.Drain();
         AuthoringUiFixture.Click(fixture.Control<Button>("Preview resolved bands"));
-        Assert.Contains("Carrier: 150–250 Hz", fixture.ViewModel.SpectrumEnvelopeFeedback);
+        Assert.Contains("Carrier: 120–220 Hz", fixture.ViewModel.SpectrumEnvelopeFeedback);
         AuthoringUiFixture.Click(fixture.Control<Button>("Apply envelope"));
         AuthoringUiFixture.Click(fixture.Control<Button>("Save all"));
 
@@ -82,9 +83,10 @@ public sealed class InlineProcedureEditorTests
         Assert.Equal(2, envelope.Revision);
         Assert.Equal("Adjust tolerance", envelope.ChangeReason);
         var band = Assert.Single(envelope.Bands);
-        Assert.Equal(0.5, band.MaximumDeviationDb);
+        Assert.Null(band.MaximumDeviationDb);
         Assert.Equal(0.1, band.MaximumMeanExcursionDb);
         Assert.Equal(producer.Id, envelope.FrequencyBinding?.ProducerStepId);
+        Assert.Equal(0.8, envelope.FrequencyBinding?.ReferenceMultiplier);
         Assert.Equal(fixture.ViewModel.SpectrumEnvelopes[0].EditedAt, envelope.EditedAt);
 
         var remove = fixture.Control<Button>("Remove envelope…");

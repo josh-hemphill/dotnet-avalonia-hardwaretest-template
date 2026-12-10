@@ -55,7 +55,7 @@ public partial class SettingsViewModel
                 var plotCap = settings.ReportTypedPlotCap;
                 if (CanEditReportTypedPlotCap && !TryReadTypedPlotCap(out plotCap))
                 {
-                    Status = $"Enter a typed plot limit between 0 and {ReportPlotPolicy.MaximumTypedCap}.";
+                    Status = $"Enter a report plot limit between 0 and {ReportPlotPolicy.MaximumTypedCap}.";
                     return;
                 }
                 plotPolicy = new(EmbedPlotsInReportReadOnly ? settings.EmbedPlotsInReport : EmbedPlotsInReport, plotCap,

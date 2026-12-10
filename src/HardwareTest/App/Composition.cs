@@ -87,6 +87,10 @@ public static class Composition
                 new WindowsPdfViewerBackend(), new StaPrintWorker()) : null));
         _ = services.AddSingleton<ReportPreviewViewModel>();
         _ = services.AddSingleton<InstrumentsViewModel>();
+        _ = services.AddSingleton(sp => new SerialFenceRecovery(sp.GetRequiredService<IOperatorCredentialBroker>(),
+            (Environment.GetEnvironmentVariable("HARDWARETEST_SERIAL_RECOVERY_CERT_SHA256") ?? "")
+                .Split([',', ';'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries),
+            sp.GetRequiredService<IBenchOperationCoordinator>(), sp.GetRequiredService<IClock>()));
         _ = services.AddSingleton<SettingsViewModel>();
         _ = services.AddSingleton(sp =>
             new MainWindowViewModel(

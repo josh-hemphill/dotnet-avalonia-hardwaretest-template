@@ -94,6 +94,7 @@ public static class OpenTapWorkerServer
                         setSettings(settings); setVisa(visa); setSession(session);
                         var snapshot = requireSnapshot();
                         snapshot.EffectiveNativeGpibSimulationDigest = session.NativeGpibSimulationDigest;
+                        snapshot.EffectiveNativeGpibInterfaceClear = session.NativeGpibInterfaceClearEnabled;
                         writeOk(envelope.Id, method, WorkerProtocol.SerializePayload(snapshot, WorkerJsonContext.Default.WorkerSnapshot));
                         return;
                     }
@@ -662,9 +663,8 @@ public static class OpenTapWorkerServer
                             {
                                 var request = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerAbortRequest);
                                 // The linked token is the one the engine consults when it classifies device errors.
-                                using var releaseNative = request?.SafetyStop == true
-                                    ? controlTarget!.Control.Token.Register(RequireSession().RequestNativeGpibSafetyStop)
-                                    : default;
+                                if (request?.SafetyStop == true)
+                                    controlTarget!.Control.LatchSafetyStop(RequireSession().RequestNativeGpibSafetyStop);
                                 controlTarget!.Cancellation.Cancel();
                             }
                             else if (envelope.Method == WorkerProtocol.Pause)

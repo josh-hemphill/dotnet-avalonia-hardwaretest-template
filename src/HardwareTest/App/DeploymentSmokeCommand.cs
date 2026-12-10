@@ -24,10 +24,23 @@ internal static class DeploymentSmokeCommand
             app = Path.TrimEndingDirectorySeparator(app);
             if (args is [var mode, var plan, .. var plugins] && mode is "--deployment-validate" or "--deployment-validate-native")
             {
-                var seed = Path.Combine(Path.GetDirectoryName(app)!, "seed", "plugins");
-                var settings = new AppSettings { UseMockVisa = true, OpenTapPluginDirectories = [.. plugins.Select(path => RequireInside(seed, path))] };
+                var seed = Path.Combine(Path.GetDirectoryName(app)!, "seed");
+                var settings = new AppSettings
+                {
+                    UseMockVisa = true,
+                    OpenTapPluginDirectories = [.. plugins.Select(path => RequireInside(Path.Combine(seed, "plugins"), path))],
+                    SerialEndpoints = ReadSettings(Path.Combine(seed, "settings.json")).SerialEndpoints,
+                };
                 exitCode = PlanContractCli.Run([RequireInside(Path.Combine(app, "Programs"), plan)], Console.Out,
-                    new PlanContractOptions { Settings = settings, Strict = true, TrustConfiguredPluginDirectories = true, EnablePhysicalExecution = false, LoadInstrumentLibrary = mode == "--deployment-validate-native" });
+                    new PlanContractOptions
+                    {
+                        Settings = settings,
+                        Strict = true,
+                        TrustConfiguredPluginDirectories = true,
+                        EnablePhysicalExecution = false,
+                        LoadInstrumentLibrary = mode == "--deployment-validate-native",
+                        ValidateStationSerialBindings = true,
+                    });
                 return true;
             }
             if (args is not [_, var requestPath]) throw new ArgumentException("Expected a deployment smoke request path.");
@@ -67,12 +80,10 @@ internal static class DeploymentSmokeCommand
             CrashEnabled = false
         };
         var installedData = Path.GetDirectoryName(installedPlugins)!;
-        var installedSettings = Path.Combine(installedData, "settings.json");
-        var reportSettings = File.Exists(installedSettings)
-            ? JsonSerializer.Deserialize(File.ReadAllText(installedSettings), AppJsonContext.Default.AppSettings)
-                ?? throw new InvalidDataException("The installed settings document is empty.")
-            : new AppSettings();
+        var reportSettings = ReadSettings(Path.Combine(installedData, "settings.json"));
         reportSettings.DataDirectory = installedData;
+        // Validate the same installed mapping contract as Worker startup before executing a mock-only smoke run.
+        _ = HardwareTest.Core.Settings.StationSerialEndpoint.Canonicalize(reportSettings.SerialEndpoints);
         if (request.Smoke.UseApprovedNativeGpibSimulation)
         {
             settings.NativeGpibSimulation = reportSettings.NativeGpibSimulation?.Resolve(installedData)
@@ -101,6 +112,11 @@ internal static class DeploymentSmokeCommand
         Console.WriteLine($"Smoke run {receipt.RunId}: {receipt.Result}. {run.ErrorMessage}");
         return run.Result == RunResult.Passed ? 0 : 1;
     }
+
+    private static AppSettings ReadSettings(string path) => File.Exists(path)
+        ? JsonSerializer.Deserialize(File.ReadAllText(path), AppJsonContext.Default.AppSettings)
+            ?? throw new InvalidDataException("The station settings document is empty.")
+        : new AppSettings();
 
     private static List<string> CopySmokePlugins(string[] directories, string installed, string evidence)
     {
@@ -217,7 +233,7 @@ internal static class DeploymentSmokeCommand
                 }
             }
         }
-        using var reports = new TypstReportService(store, settings);
+        using var reports = new TypstReportService(store, reportSettings);
         var artifacts = kinds.Length == 0 ? [] : await reports.GenerateReportsAsync(record, kinds, cancellationToken: token).ConfigureAwait(false);
         var receipt = new StationSmokeReceipt(record.RunId, record.Result.ToString(), record.Samples.Count,
             record.Samples.Count(sample => sample.RowVerdict is not null), [.. artifacts.Select(artifact => Path.GetRelativePath(settings.DataDirectory, artifact.PdfPath))]);

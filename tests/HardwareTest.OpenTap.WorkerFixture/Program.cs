@@ -9,6 +9,14 @@ using HardwareTest.OpenTap.Host.Worker;
 using Ivi.Visa;
 using CoreSession = HardwareTest.Core.Hardware.IVisaSession;
 
+if (args is ["--serial-crash-fixture", var directory, var endpoint])
+{
+    _ = StationSerialClaim.Begin(directory, endpoint, Guid.NewGuid());
+    await File.WriteAllTextAsync(Path.Combine(directory, "serial-owner-ready"), "claimed");
+    _ = await Console.In.ReadLineAsync();
+    Environment.Exit(42);
+}
+
 // Exact-process lifetime oracle. This path never creates an instrument provider
 // or starts the Worker RPC server. A descendant deliberately retains stderr so
 // parent kernel exit can be tested independently of redirected-stream EOF.
@@ -56,6 +64,8 @@ internal sealed class ScriptedStation
     private byte[]? _pending;
     private int _offset;
     private bool _block;
+    private readonly bool _expectInterfaceClear;
+    private readonly TaskCompletionSource _interfaceCleared = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly object _sync = new();
     internal WorkerTransportComposition Composition => new((_, _, _) => (new RejectManaged(Fail), new EmptyDiscovery()), Open);
     internal ScriptedStation(AppSettings settings)
@@ -66,6 +76,7 @@ internal sealed class ScriptedStation
         if (new FileInfo(path).Length > 2000000) throw Fail("Fixture script exceeds its bound.");
         using var document = JsonDocument.Parse(File.ReadAllBytes(path));
         var root = document.RootElement; _address = root.GetProperty("Address").GetString()!;
+        _expectInterfaceClear = root.TryGetProperty("InterfaceClear", out var clear) && clear.GetBoolean();
         if (!settings.NativeGpibEndpoints.Any(route => route.Address == _address)) throw Fail("Fixture address must be explicitly commissioned.");
         _commands = [.. root.GetProperty("Script").EnumerateArray().Select(command => command.Clone())];
         if (_commands.Length > 10000) throw Fail("Fixture command count exceeds its bound.");
@@ -79,7 +90,11 @@ internal sealed class ScriptedStation
     private Func<MethodInfo, object?[], object?> Guard(Func<MethodInfo, object?[], object?> callback) => (method, arguments) =>
     {
         try { return callback(method, arguments); }
-        catch (Exception error) { _ = Fail(method.Name + ": " + error.Message); throw; }
+        catch (Exception error) when (error is not OperationCanceledException || !_expectInterfaceClear || !BrokerDeviceConnector.RunCancellation.IsCancellationRequested)
+        {
+            _ = Fail(method.Name + ": " + error.Message);
+            throw;
+        }
     };
     private void Mark(string name) => File.WriteAllText(Path.Combine(_directory, name), Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
     private JsonElement Next(string kind, string? message = null)
@@ -94,6 +109,31 @@ internal sealed class ScriptedStation
     }
     private Ivi.Visa.IVisaSession Open(string address, AccessModes access, int timeout)
     {
+        if (_expectInterfaceClear && address == _address.Split("::")[0] + "::INTFC" && access == AccessModes.None)
+        {
+            var controller = DispatchProxy.Create<IGpibInterfaceSession, MethodProxy>();
+            ((MethodProxy)(object)controller).Handle = Guard((method, _) =>
+            {
+                switch (method.Name)
+                {
+                    case "set_TimeoutMilliseconds": return null;
+                    case "SendInterfaceClear":
+                        if (File.Exists(Path.Combine(_directory, "hang-interface-clear.fixture")))
+                        {
+                            Mark("provider-interface-parked");
+                            Thread.Sleep(TimeSpan.FromSeconds(45));
+                            throw Fail("Watchdog did not terminate a parked interface clear.");
+                        }
+                        if (!File.Exists(Path.Combine(_directory, "provider-entered")) || !_interfaceCleared.TrySetResult())
+                            throw Fail("Interface clear was outside the active read or repeated.");
+                        Mark("provider-interface-cleared");
+                        return null;
+                    case "Dispose": return null;
+                    default: throw Fail("Unexpected interface method: " + method.Name);
+                }
+            });
+            return controller;
+        }
         if (address != _address || access != AccessModes.ExclusiveLock || timeout is < 1 or > 600000 || Interlocked.Increment(ref _opens) != 1)
             throw Fail("Fixture rejects unmatched or repeated native open.");
         Mark("provider-opened");
@@ -124,6 +164,13 @@ internal sealed class ScriptedStation
             if (_block)
             {
                 Mark("provider-entered");
+                if (_expectInterfaceClear)
+                {
+                    if (!_interfaceCleared.Task.Wait(TimeSpan.FromSeconds(30))) throw new TimeoutException("No interface clear reached the blocked vendor read.");
+                    lock (_sync) _pending = null;
+                    BrokerDeviceConnector.RunCancellation.ThrowIfCancellationRequested();
+                    throw Fail("Interface clear reached the provider before run cancellation.");
+                }
                 if (!BrokerDeviceConnector.RunCancellation.WaitHandle.WaitOne(TimeSpan.FromSeconds(30))) throw new TimeoutException("No actual Worker stop reached the provider.");
                 Mark("provider-stop-observed");
                 var until = System.Diagnostics.Stopwatch.StartNew();

@@ -31,6 +31,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
     private readonly BuildInfo? _buildInfo;
     private readonly IClock _clock;
     private readonly TimeSpan _killTimeout;
+    private static readonly TimeSpan SafetyCallbackGrace = TimeSpan.FromSeconds(4);
     private readonly OpenTapWorkerProcess _process;
     private readonly object _killLock = new();
     private List<OpenTapStepNode> _stepTree = [];
@@ -42,12 +43,14 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
     private CancellationTokenSource? _killCts;
     private Task _killTask = Task.CompletedTask;
     private bool _killEligible;
-    private int _killCallbackThreadId;
+    [ThreadStatic] private static OpenTapWorkerClient? _retirementCallbackOwner;
     private string? _workerConfigurationIdentity;
     private long _currentGeneration;
     private long _runGeneration;
     private bool _startupStopRequested;
     private string? _runAttempt;
+    private Task? _runSafety;
+    private bool _runRetiring;
     private long _escalationGeneration = -1;
     // One generation can own retirement; local references keep an old observation
     // isolated even if an out-of-band safety callback outlives its child.
@@ -101,6 +104,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
     public IReadOnlyList<OpenTapStepNode> StepTree => _stepTree;
     public IReadOnlyList<OpenTapInstrumentSlot> InstrumentSlots => _slots;
     public bool IsExecuting { get; private set; }
+    public bool OwnsSafetyStopCallback => true;
     public bool IsAwaitingOperator { get; private set; }
     public string? OperatorPromptMessage { get; private set; }
     public OperatorInteractionRequest? PendingInteraction => Volatile.Read(ref _pendingInteraction);
@@ -272,32 +276,56 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         return false;
     }
 
-    public void Abort(bool safetyStop = false)
+    public void StopRun(Action cancelPreparation) => Abort(safetyStop: true, cancelPreparation);
+
+    public void Abort(bool safetyStop = false) => Abort(safetyStop, cancelPreparation: null);
+
+    private void Abort(bool safetyStop, Action? cancelPreparation)
     {
         CancellationTokenSource? startup; long generation; long version; string? attempt;
+        TaskCompletionSource? permit = null;
         lock (_killLock)
         {
+            if (_runGate == 0 && cancelPreparation is not null)
+            {
+                // Mark the caller's token cancelled while admission is still excluded.
+                // The Operator uses CancelAsync so preparation callbacks run outside this gate.
+                cancelPreparation();
+                return;
+            }
             _ = _pausedBeforeRun?.TrySetResult(); _pausedBeforeRun = null;
             startup = _runStartup; generation = _runGate == 0 ? Interlocked.Read(ref _currentGeneration) : _runGeneration;
             version = _runVersion; attempt = _runGate == 0 ? string.Empty : _runAttempt;
             if (_runGate != 0) _startupStopRequested = true;
+            if (safetyStop && _runGate != 0 && !_runRetiring && _runSafety is null && _safety is not NoOpSafetyController)
+            {
+                permit = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                _runSafety = StartSafetyCallback(generation, permit.Task);
+            }
         }
-        // Capture authority before invoking an externally supplied callback.
-        if (safetyStop) TrySafeIdle(generation, "ISafetyController.SafeIdle failed during safety abort.");
-        if (startup is not null)
-        {
-            try { startup.Cancel(); } catch (ObjectDisposedException) { }
-            return;
-        }
-        if (generation == 0) return;
         try
         {
-            _ = ObserveAbortAsync(_process.RequestGeneration(generation, WorkerProtocol.Abort,
-                new WorkerAbortRequest { SafetyStop = safetyStop }, WorkerJsonContext.Default.WorkerAbortRequest,
-                CancellationToken.None, runAttempt: attempt));
+            if (startup is not null)
+            {
+                try { startup.Cancel(); } catch (ObjectDisposedException) { }
+                return;
+            }
+            if (generation == 0) return;
+            try
+            {
+                _ = ObserveAbortAsync(_process.RequestGeneration(generation, WorkerProtocol.Abort,
+                    new WorkerAbortRequest { SafetyStop = safetyStop }, WorkerJsonContext.Default.WorkerAbortRequest,
+                    CancellationToken.None, runAttempt: attempt));
+            }
+            catch (Exception error) { _logger.Warning(error, "OpenTAP worker cooperative abort failed."); }
+            if (attempt != string.Empty) ArmKillTimer(version, generation);
         }
-        catch (Exception error) { _logger.Warning(error, "OpenTAP worker cooperative abort failed."); }
-        if (attempt != string.Empty) ArmKillTimer(version, generation);
+        finally
+        {
+            // The callback is retained before dispatch and starts after the Worker stop is submitted.
+            _ = permit?.TrySetResult();
+            if (safetyStop && attempt == string.Empty) TrySafeIdle(generation, "ISafetyController.SafeIdle failed during safety abort.");
+        }
     }
 
     private async Task ObserveAbortAsync(Task<WorkerEnvelope> request)
@@ -429,7 +457,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         CancellationTokenSource? startup; lock (_killLock) { startup = _runStartup; _startupStopRequested = true; }
         try { startup?.Cancel(); } catch (ObjectDisposedException) { }
         var killCompletion = CompleteRunKillTimerAsync();
-        if (Volatile.Read(ref _killCallbackThreadId) == Environment.CurrentManagedThreadId)
+        if (ReferenceEquals(_retirementCallbackOwner, this))
         {
             _ = DisposeProcessAfterKillAsync(killCompletion);
             return;
@@ -516,11 +544,14 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             lock (_killLock)
             {
                 if (_runGate != 0) throw new InvalidOperationException("A run is already in progress.");
+                cancellationToken.ThrowIfCancellationRequested();
+                startup.Token.ThrowIfCancellationRequested();
                 _runGate = 1;
                 _runGeneration = 0;
                 admitted = true;
                 _runStartup = startup;
                 _startupStopRequested = false;
+                _runRetiring = false;
                 _runVersion = checked(_runVersion + 1);
                 _runAttempt = _runVersion.ToString(System.Globalization.CultureInfo.InvariantCulture);
             }
@@ -529,12 +560,12 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         }
         catch (OperationCanceledException) when (startup.IsCancellationRequested && admitted)
         {
-            ReleaseRunAdmission();
+            await ReleaseRunAdmissionAsync().ConfigureAwait(false);
             return CancelledSummary(runId, planName, startedAt, "OpenTAP worker startup was cancelled.");
         }
         catch
         {
-            if (admitted) ReleaseRunAdmission();
+            if (admitted) await ReleaseRunAdmissionAsync().ConfigureAwait(false);
             throw;
         }
         finally
@@ -547,16 +578,27 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             if (previousGeneration != Interlocked.Read(ref _currentGeneration)) RaiseSnapshotProperties();
             return await RunAdmittedAsync(method, payload, typeInfo, progress, cancellationToken, runId, startup).ConfigureAwait(false);
         }
-        finally { ReleaseRunAdmission(); }
+        finally { await ReleaseRunAdmissionAsync().ConfigureAwait(false); }
     }
 
-    private void ReleaseRunAdmission()
+    private async Task ReleaseRunAdmissionAsync()
     {
+        Task? safety;
         lock (_killLock)
         {
-            _runStartup = null;
-            _runAttempt = null;
-            _runGate = 0;
+            _runRetiring = true;
+            safety = _runSafety;
+        }
+        try { if (safety is not null) await safety.ConfigureAwait(false); }
+        finally
+        {
+            lock (_killLock)
+            {
+                _runSafety = null;
+                _runStartup = null;
+                _runAttempt = null;
+                _runGate = 0;
+            }
         }
     }
 
@@ -937,16 +979,8 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
                     }
 
                     _escalationGeneration = generation;
-                    Volatile.Write(ref _killCallbackThreadId, Environment.CurrentManagedThreadId);
                 }
-                try
-                {
-                    KillWorkerAfterTimeout(generation);
-                }
-                finally
-                {
-                    Volatile.Write(ref _killCallbackThreadId, 0);
-                }
+                await RetireUnresponsiveWorkerAsync(generation, timedOut: true).ConfigureAwait(false);
             });
         }
     }
@@ -1004,15 +1038,57 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         }
     }
 
-    private void KillWorkerAfterTimeout(long generation)
+    private async Task RetireUnresponsiveWorkerAsync(long generation, bool timedOut)
     {
-        TrySafeIdle(generation, "ISafetyController.SafeIdle failed before worker kill.");
+        Task safety;
+        lock (_killLock)
+        {
+            safety = _runGate != 0 && _runGeneration == generation
+                ? _runSafety ??= StartSafetyCallback(generation, Task.CompletedTask)
+                : StartSafetyCallback(generation, Task.CompletedTask);
+        }
+        try
+        {
+            var graceExpired = await Task.WhenAny(safety, Task.Delay(SafetyCallbackGrace)).ConfigureAwait(false) != safety;
+            RunRetirementCallback(() =>
+            {
+                var stderr = _process.StderrTail;
+                var stopped = _process.StopGeneration(generation);
+                if (graceExpired)
+                {
+                    try { _logger.Warning("Station safety callback exceeded its Worker shutdown grace period."); }
+                    catch { /* Diagnostics cannot interrupt retirement. */ }
+                }
+                if (stopped && timedOut)
+                {
+                    ApplyDeadSnapshot();
+                    WriteWorkerDossier(generation, _process.ExitCode, stderr, new TimeoutException("OpenTAP worker kill timeout."));
+                }
+            });
+        }
+        finally
+        {
+            // Terminate the exact child on time and retain parent bench admission until its adapter finishes.
+            await safety.ConfigureAwait(false);
+        }
+    }
 
-        var stderr = _process.StderrTail;
-        if (!_process.StopGeneration(generation)) return;
-        var exit = _process.ExitCode;
-        ApplyDeadSnapshot();
-        WriteWorkerDossier(generation, exit, stderr, new TimeoutException("OpenTAP worker kill timeout."));
+    private Task StartSafetyCallback(long generation, Task permit)
+    {
+        if (_safety is NoOpSafetyController) return Task.CompletedTask;
+        return Task.Factory.StartNew(() =>
+        {
+            permit.GetAwaiter().GetResult();
+            RunRetirementCallback(() => TrySafeIdle(generation, "ISafetyController.SafeIdle failed during Worker stop."));
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+    }
+
+    private void RunRetirementCallback(Action callback)
+    {
+        var previous = _retirementCallbackOwner;
+        _retirementCallbackOwner = this;
+        try { callback(); }
+        finally { _retirementCallbackOwner = previous; }
     }
 
     private async Task HandleWorkerDeathAsync(Exception ex, string runId)
@@ -1033,14 +1109,8 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             {
                 if (_disposed != 0 || _process.Generation != generation || _escalationGeneration == generation) return;
                 _escalationGeneration = generation;
-                Volatile.Write(ref _killCallbackThreadId, Environment.CurrentManagedThreadId);
             }
-            try
-            {
-                TrySafeIdle(generation, "ISafetyController.SafeIdle failed before disconnected Worker retirement.");
-                _ = _process.StopGeneration(generation);
-            }
-            finally { Volatile.Write(ref _killCallbackThreadId, 0); }
+            await RetireUnresponsiveWorkerAsync(generation, timedOut: false).ConfigureAwait(false);
         }
         else
         {

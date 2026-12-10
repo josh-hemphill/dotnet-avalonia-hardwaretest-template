@@ -7,6 +7,7 @@ public enum BenchOperation
     Run,
     IdQuery,
     DeviceTransfer,
+    SerialRecovery,
 }
 
 /// Fail-closed lock. TryEnter returns immediately when another operation holds the bench.
@@ -67,6 +68,7 @@ public sealed class BenchOperationCoordinator : IBenchOperationCoordinator
             BenchOperation.Run => "a run",
             BenchOperation.IdQuery => "an Instruments query",
             BenchOperation.DeviceTransfer => "a device transfer",
+            BenchOperation.SerialRecovery => "serial fence recovery",
             _ => "another bench operation",
         };
 
@@ -80,6 +82,8 @@ public sealed class BenchOperationCoordinator : IBenchOperationCoordinator
                 $"Cannot query *IDN? while {heldText} is in progress.",
             BenchOperation.DeviceTransfer =>
                 $"Cannot start a device transfer while {heldText} is in progress.",
+            BenchOperation.SerialRecovery =>
+                $"Cannot clear a serial fence while {heldText} is in progress.",
             _ => $"Bench is busy ({heldText}).",
         };
     }

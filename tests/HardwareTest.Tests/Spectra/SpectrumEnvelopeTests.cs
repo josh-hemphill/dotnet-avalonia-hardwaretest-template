@@ -169,11 +169,30 @@ public sealed class SpectrumEnvelopeTests
 
         var capped = profile with { Bands = [profile.Bands[0] with { MaximumPeakExcursionDb = 0.8 }] };
         Assert.Equal("Fail", SpectrumEnvelopeEvaluator.Evaluate(capped, measured).Verdict);
+        var meanOnly = profile with { Bands = [profile.Bands[0] with { MaximumDeviationDb = null }] };
+        Assert.Equal("Pass", SpectrumEnvelopeEvaluator.Evaluate(meanOnly, measured).Verdict);
+        var combined = meanOnly with { Bands = [meanOnly.Bands[0] with { MaximumDeviationDb = 1 }] };
+        Assert.Equal("Fail", SpectrumEnvelopeEvaluator.Evaluate(combined, measured).Verdict);
+        var noLimit = meanOnly with { Bands = [meanOnly.Bands[0] with { MaximumMeanExcursionDb = null }] };
+        Assert.NotNull(SpectrumEnvelopeEvaluator.DeclarationError([noLimit]));
         var unknown = Make(0, 100);
         unknown[1].CaptureCoordinateBasis = null;
         Assert.Equal("Error", SpectrumEnvelopeEvaluator.Evaluate(profile, unknown).Verdict);
         unknown[1].CaptureCoordinateBasis = "InstrumentComponents PeakBins";
         Assert.Equal("Error", SpectrumEnvelopeEvaluator.Evaluate(profile, unknown).Verdict);
+    }
+
+    [Fact]
+    public void Reference_multiplier_resolves_a_band_below_the_input_without_scaling_its_gap_limit()
+    {
+        var original = Profile with { FrequencyBinding = new("carrier", "kHz", 0.1, 0.2, 100) };
+        Assert.Equal(200, SpectrumEnvelopeEvaluator.PreviewFrequency(original, 0.2).Bands[0].StartHz);
+        var derived = original with { FrequencyBinding = original.FrequencyBinding! with { ReferenceMultiplier = 0.8 } };
+        var resolved = SpectrumEnvelopeEvaluator.PreviewFrequency(derived, 0.2);
+        Assert.Equal(200, resolved.ReferenceHz);
+        Assert.Equal(160, resolved.Knots[0].Hz);
+        Assert.Equal(180, resolved.Bands[0].EndHz);
+        Assert.Equal(original.Bands[0].MaximumGapHz, resolved.Bands[0].MaximumGapHz);
     }
 
     [Fact]

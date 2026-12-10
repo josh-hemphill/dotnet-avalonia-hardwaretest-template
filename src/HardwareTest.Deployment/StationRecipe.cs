@@ -18,6 +18,8 @@ public sealed record StationRecipe
     public string? StationSettings { get; set; }
     public StationNativeGpibEndpoint[]? NativeGpibEndpoints { get; set; }
     public StationNativeGpibSimulation? NativeGpibSimulation { get; set; }
+    public StationSerialEndpointMapping[]? SerialEndpoints { get; set; }
+    public StationReportPlotPolicy? ReportPlotPolicy { get; set; }
     public string[] ReportAssets { get; set; } = [];
     public StationSmoke? Smoke { get; set; }
     public StationArtifact[] Artifacts { get; set; } = [];
@@ -26,7 +28,15 @@ public sealed record StationRecipe
 public sealed record StationNativeGpibEndpoint(string Address, bool AppendLineFeed = false,
     bool RequireTrailingLineFeed = false, int MaxMessageBytes = 65_536,
     string DriverId = "", string Channels = "", string Outputs = "", string Commissioning = "",
-    int? SweepTimeoutMilliseconds = null, bool? UngatedZeroSpanNormalModeConfirmed = null, string? Preset = null);
+    int? SweepTimeoutMilliseconds = null, bool? UngatedZeroSpanNormalModeConfirmed = null, string? Preset = null)
+{
+    public bool EnableInterfaceClearOnSafetyStop { get; init; }
+}
+
+public sealed record StationSerialEndpointMapping(string Slot, string Address, int BaudRate = 115200, int TimeoutMilliseconds = 1000);
+
+public sealed record StationReportPlotPolicy(bool EmbedPlots = true, int TypedCap = 4,
+    bool LogFrequency = false, bool PrioritizeAcceptance = false);
 
 public sealed record StationNativeGpibSimulation(string Source, string Sha256);
 
@@ -75,6 +85,7 @@ internal sealed record PackedWorkspace(string[] Files);
 [JsonSerializable(typeof(StationRecipe))]
 [JsonSerializable(typeof(StationWorkspacePackageLock))]
 [JsonSerializable(typeof(StationNativeGpibEndpoint[]))]
+[JsonSerializable(typeof(StationSerialEndpointMapping[]))]
 [JsonSerializable(typeof(StationReceipt))]
 [JsonSerializable(typeof(StationArtifactReceipt))]
 [JsonSerializable(typeof(StationSmokeRequest))]

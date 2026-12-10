@@ -227,8 +227,13 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
     private readonly FrozenDictionary<string, StationSerialEndpoint> _serialEndpoints;
     private readonly string _serialDataDirectory;
 
-    // This stop is scoped to scripted I/O. The physical connector has no operation-specific interruption.
-    internal void RequestNativeGpibSafetyStop() => _catalog.Simulation?.RequestSafetyStop();
+    internal bool NativeGpibInterfaceClearEnabled => _catalog.NativeGpib?.InterfaceClearEnabled == true;
+
+    internal void RequestNativeGpibSafetyStop()
+    {
+        _catalog.Simulation?.RequestSafetyStop();
+        _catalog.NativeGpib?.RequestSafetyStop();
+    }
 
     private IDisposable? BeginNativeSimulation()
     {
@@ -587,6 +592,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         {
             cancellationToken.ThrowIfCancellationRequested();
             using var simulation = BeginNativeSimulation();
+            await using var nativeStop = _catalog.NativeGpib?.BeginStopAttempt();
             var planId = Path.GetFileNameWithoutExtension(LoadedPlanPath) ?? "plan";
             var station = _catalog.NativeGpib?.CreateContext(planId, _stationSlotAddresses)
                 ?? new StationDeviceContext(planId, [], _stationSlotAddresses, HostBusOwnership.SealApprovedAliases());
@@ -743,9 +749,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         RaiseOperatorState();
         try
         {
-            using var releaseNative = safetyStop && context is not null
-                ? context.Control.Token.Register(RequestNativeGpibSafetyStop)
-                : default;
+            if (safetyStop) context?.Control.LatchSafetyStop(RequestNativeGpibSafetyStop);
             try { stop?.Source.Cancel(); }
             finally { context?.Abort(); }
         }

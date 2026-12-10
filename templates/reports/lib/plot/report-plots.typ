@@ -2,8 +2,6 @@
 #import "stored-capture.typ": stored-plot
 #import "spectrum-capture.typ" as spectrum-plot
 
-#let typed(plot) = str(plot.basis).starts-with("InstrumentComponents ")
-
 #let capture-label(plot) = {
   let execution = if plot.attempt == "" { "segment " + str(plot.chunk + 1) } else { "execution " + plot.attempt }
   let identity = if plot.capture-id == "" { execution } else { "capture " + plot.capture-id + ", " + execution }
@@ -21,17 +19,14 @@
   if groups.len() == 0 { return [== Plots
     The run has no plottable series.] }
 
-  let typed-cap = calc.clamp(int(sys.inputs.at("typedPlotCap", default: "4")), 0, 64)
-  let legacy = all.filter(plot => not typed(plot))
-  let instruments = all.filter(typed)
+  let cap = calc.clamp(int(sys.inputs.at("typedPlotCap", default: "4")), 0, 64)
   if sys.inputs.at("prioritizeAcceptancePlots", default: "false") == "true" {
     let accepted(plot) = spectrum-plot.spectrum-selection(run, plot) != none
-    instruments = instruments.filter(accepted) + instruments.filter(plot => not accepted(plot))
+    all = all.filter(accepted) + all.filter(plot => not accepted(plot))
   }
-  let legacy-count = calc.min(4, legacy.len())
-  let typed-count = calc.min(typed-cap, instruments.len())
-  let series = legacy.slice(0, legacy-count) + instruments.slice(0, typed-count)
-  let omitted = legacy.slice(legacy-count) + instruments.slice(typed-count)
+  let count = calc.min(cap, all.len())
+  let series = all.slice(0, count)
+  let omitted = all.slice(count)
   let log = sys.inputs.at("logFrequencyPlots", default: "false") == "true"
   [
     == Plots

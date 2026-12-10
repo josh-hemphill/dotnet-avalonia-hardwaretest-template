@@ -202,14 +202,14 @@ public sealed class TypstReportLibraryTests
             DateTimeOffset.UnixEpoch, "Initial", [new(10, -10, -11, -9), new(1000, -5, -6, -4)],
             [new("band", 10, 1000, 1, 1000)])
         {
-            FrequencyBinding = new("carrier", "Hz", 1, 100, 10),
+            FrequencyBinding = new("carrier", "Hz", 1, 100, 10) { ReferenceMultiplier = 0.5 },
         };
         run.SpectrumEnvelopes = [new("plan", profile, "digest", DateTimeOffset.UnixEpoch)];
         run.SpectrumEnvelopeResults =
         [
             new(profile.Id, 1, profile.MetricKey, profile.Unit, "capture-4", execution, [], "Pass", "Qualified capture")
             {
-                ResolvedFrequency = new(10, 10, execution, Guid.NewGuid(), DateTimeOffset.UnixEpoch, profile.Knots, profile.Bands, 3),
+                ResolvedFrequency = new(20, 20, execution, Guid.NewGuid(), DateTimeOffset.UnixEpoch, profile.Knots, profile.Bands, 3),
             },
         ];
         var executions = Enumerable.Range(0, 4).Select(_ => Guid.NewGuid()).Append(execution).ToArray();
@@ -258,6 +258,7 @@ public sealed class TypstReportLibraryTests
             Assert.Contains("series unavailable", text, StringComparison.Ordinal);
             Assert.Contains("incomplete", text, StringComparison.Ordinal);
             Assert.Contains("Input carrier", text, StringComparison.Ordinal);
+            Assert.Contains("Applied reference multiplier 0.5", text, StringComparison.Ordinal);
             Assert.Contains("iteration 3", text, StringComparison.Ordinal);
         }
 
@@ -272,7 +273,7 @@ public sealed class TypstReportLibraryTests
                 CaptureCoordinateUnit = "Hz",
                 IsCapture = true,
                 CaptureCoordinate = hz,
-                CaptureCoordinateBasis = "InstrumentComponents PointSamples",
+                CaptureCoordinateBasis = index == 4 ? "PointSamples" : "InstrumentComponents PointSamples",
                 Value = -7
             };
         }

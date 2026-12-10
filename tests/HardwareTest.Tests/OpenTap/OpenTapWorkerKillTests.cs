@@ -64,6 +64,102 @@ public sealed class OpenTapWorkerKillTests
         Assert.Equal(RunResult.Cancelled, result.Result); Assert.Equal(mode, result.RunId); Assert.Null(bench.Current); Assert.Equal(1, safety.Calls);
     }
 
+    [Fact]
+    public async Task Watchdog_retires_the_child_while_a_stalled_interlock_retains_parent_bench_ownership()
+    {
+        using var temp = new TempDataDirectory();
+        using var safety = new HeldSafety();
+        var bench = new Core.Hardware.BenchOperationCoordinator();
+        using var worker = new OpenTapWorkerClient(new AppSettings { UseMockVisa = true, CrashEnabled = false, DataDirectory = temp.Path },
+            safety: safety, bench: bench, killTimeout: TimeSpan.FromMilliseconds(400));
+        await worker.LoadPlanShapeAsync(PlanShapeFixtures.HangForeverName);
+        var process = (OpenTapWorkerProcess)typeof(OpenTapWorkerClient).GetField("_process",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(worker)!;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var run = worker.RunAsync(new HangEnteredProgress(entered));
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(25));
+            worker.Abort(safetyStop: true);
+            await safety.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await WaitUntilAsync(() => !process.IsAlive, TimeSpan.FromSeconds(12));
+            Assert.False(run.IsCompleted);
+            Assert.Equal(Core.Hardware.BenchOperation.Run, bench.Current);
+            Assert.False(safety.Left.Task.IsCompleted);
+        }
+        finally { safety.Release.Set(); }
+        Assert.Equal(RunResult.Cancelled, (await run.WaitAsync(TimeSpan.FromSeconds(10))).Result);
+        Assert.Equal(1, safety.Calls);
+        Assert.Null(bench.Current);
+    }
+
+    [Fact]
+    public async Task Operator_stop_before_worker_admission_cancels_preparation_without_an_idle_interlock_call()
+    {
+        using var temp = new TempDataDirectory();
+        using var safety = new HeldSafety();
+        using var cancellation = new CancellationTokenSource();
+        var bench = new Core.Hardware.BenchOperationCoordinator();
+        IRunControl control = new RunControl(new Core.Hardware.VisaSessionGate());
+        using var worker = new OpenTapWorkerClient(new AppSettings { UseMockVisa = true, CrashEnabled = false, DataDirectory = temp.Path },
+            safety: safety, bench: bench);
+        await worker.LoadPlanShapeAsync(PlanShapeFixtures.HangForeverName);
+        var idleGate = (SemaphoreSlim)typeof(OpenTapWorkerClient).GetField("_idleRequestGate",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(worker)!;
+        await idleGate.WaitAsync();
+        control.AttachRun(cancellation);
+        var run = worker.RunAsync(cancellationToken: cancellation.Token);
+        try
+        {
+            Assert.Equal(Core.Hardware.BenchOperation.Run, bench.Current);
+            await Task.Run(() => control.RequestSafetyStop(worker.StopRun)).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(cancellation.IsCancellationRequested);
+            Assert.Equal(0, safety.Calls);
+        }
+        finally
+        {
+            _ = idleGate.Release();
+            safety.Release.Set();
+        }
+        _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.False(worker.IsExecuting);
+        Assert.Null(bench.Current);
+    }
+
+    [Fact]
+    public async Task Cooperative_safety_stop_joins_the_same_interlock_before_reopening_the_bench()
+    {
+        using var temp = new TempDataDirectory();
+        using var safety = new HeldSafety();
+        var bench = new Core.Hardware.BenchOperationCoordinator();
+        using var worker = new OpenTapWorkerClient(new AppSettings { UseMockVisa = true, CrashEnabled = false, DataDirectory = temp.Path },
+            safety: safety, bench: bench, killTimeout: TimeSpan.FromSeconds(15));
+        OpenTapPluginSearch.SearchSerialized();
+        var plan = new global::OpenTap.TestPlan();
+        plan.ChildTestSteps.Add(new HardwareTest.OpenTap.Plugins.Basic.OperatorPromptStep { Message = "Wait for safety stop" });
+        var path = Path.Combine(temp.Path, "stop-while-prompted.TapPlan");
+        plan.Save(path);
+        await worker.LoadPlanAsync(path);
+        var run = worker.RunAsync();
+        try
+        {
+            await WaitUntilAsync(() => worker.IsAwaitingOperator, TimeSpan.FromSeconds(15));
+            await Task.Run(() => worker.Abort(safetyStop: true)).WaitAsync(TimeSpan.FromSeconds(5));
+            await safety.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await WaitUntilAsync(() => !worker.IsExecuting, TimeSpan.FromSeconds(10));
+            worker.Abort(safetyStop: true);
+
+            Assert.False(run.IsCompleted);
+            Assert.Equal(1, safety.Calls);
+            Assert.Equal(Core.Hardware.BenchOperation.Run, bench.Current);
+            Assert.False(bench.TryEnter(Core.Hardware.BenchOperation.SerialRecovery, out _, out _));
+        }
+        finally { safety.Release.Set(); }
+        Assert.Equal(RunResult.Cancelled, (await run.WaitAsync(TimeSpan.FromSeconds(10))).Result);
+        Assert.Null(bench.Current);
+        Assert.Equal(1, safety.Calls);
+    }
+
     private sealed class HeldSafety : ISafetyController, IDisposable
     {
         private int _calls;

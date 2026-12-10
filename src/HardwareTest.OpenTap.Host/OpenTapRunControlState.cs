@@ -9,6 +9,7 @@ public sealed class OpenTapRunControlState : IDisposable
     private readonly object _sync = new();
     private readonly Dictionary<string, TaskCompletionSource<OperatorInteractionResponse>> _interactions = new(StringComparer.Ordinal);
     private CancellationTokenSource? _cts;
+    private bool _safetyStopLatched;
     private readonly Dictionary<CancellationTokenSource, int> _cancelLeases = [];
     private readonly HashSet<CancellationTokenSource> _retired = [];
     private readonly ManualResetEventSlim _pauseGate = new(true);
@@ -73,6 +74,7 @@ public sealed class OpenTapRunControlState : IDisposable
             }
 
             _cts = CancellationTokenSource.CreateLinkedTokenSource(externalToken);
+            _safetyStopLatched = false;
             IsAwaitingOperator = false;
             OperatorPromptMessage = null;
             PendingInteraction = null;
@@ -83,6 +85,21 @@ public sealed class OpenTapRunControlState : IDisposable
         }
 
         RaiseOperatorState();
+    }
+
+    internal void LatchSafetyStop(Action requestTransportStop)
+    {
+        CancellationToken token;
+        lock (_sync)
+        {
+            if (_cts is null || _safetyStopLatched) return;
+            _safetyStopLatched = true;
+            token = _cts.Token;
+        }
+
+        // Cancellation may already be in progress on a different RPC. The callback belongs to
+        // this source for the whole attempt, including a stop that returns before the link fires.
+        _ = token.UnsafeRegister(static callback => ((Action)callback!).Invoke(), requestTransportStop);
     }
 
     public void Pause()

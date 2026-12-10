@@ -25,6 +25,40 @@ public sealed class StationDeploymentTests
         Assert.Equal(["status"], recipe.Smoke.Reports);
     }
 
+    [Fact]
+    public async Task Effective_serial_seed_is_validated_and_recipe_can_replace_or_clear_it()
+    {
+        using var temp = new TempDataDirectory();
+        var seed = Path.Combine(temp.Path, "settings.json");
+        var recipe = new StationRecipe { SchemaVersion = 1, ReleaseLock = "pin.json", ProgramId = "bench", StationSettings = "settings.json" };
+        const string original = """
+            {"schemaVersion":1,"useMockVisa":false,"serialEndpoints":[{"slot":"DUT","address":"COM3"}]}
+            """;
+        await File.WriteAllTextAsync(seed, original);
+        var inherited = Path.Combine(temp.Path, "inherited");
+        await StationDeployment.StageSettingsAsync(recipe, temp.Path, inherited, CancellationToken.None);
+        Assert.Equal(original, await File.ReadAllTextAsync(Path.Combine(inherited, "seed", "settings.json")));
+
+        var overridden = Path.Combine(temp.Path, "overridden");
+        await StationDeployment.StageSettingsAsync(recipe with { SerialEndpoints = [new("Fixture", "com7", 9600, 500)] },
+            temp.Path, overridden, CancellationToken.None);
+        using var configured = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(overridden, "seed", "settings.json")));
+        Assert.False(configured.RootElement.GetProperty("useMockVisa").GetBoolean());
+        var endpoint = Assert.Single(configured.RootElement.GetProperty("serialEndpoints").EnumerateArray());
+        Assert.Equal("COM7", endpoint.GetProperty("address").GetString());
+
+        var cleared = Path.Combine(temp.Path, "cleared");
+        await StationDeployment.StageSettingsAsync(recipe with { SerialEndpoints = [] }, temp.Path, cleared, CancellationToken.None);
+        using var clearedSeed = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(cleared, "seed", "settings.json")));
+        Assert.Equal(0, clearedSeed.RootElement.GetProperty("serialEndpoints").GetArrayLength());
+
+        await File.WriteAllTextAsync(seed, original.Replace("\"DUT\"", "\" \"", StringComparison.Ordinal));
+        var invalid = Path.Combine(temp.Path, "invalid");
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => StationDeployment.StageSettingsAsync(recipe with { ReportPlotPolicy = new() },
+            temp.Path, invalid, CancellationToken.None));
+        Assert.False(Directory.Exists(invalid));
+    }
+
     [Theory]
     [InlineData("Other Device", "1.0.0")]
     [InlineData("Device", "1.1.0")]

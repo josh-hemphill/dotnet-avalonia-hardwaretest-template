@@ -1,11 +1,19 @@
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using HardwareTest.Core.Credentials;
+using HardwareTest.Core.Hardware;
+using HardwareTest.Core.Settings;
+using HardwareTest.Core.Time;
 using HardwareTest.Features.Home;
 using HardwareTest.Features.Settings;
+using HardwareTest.OpenTap.Host;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace HardwareTest.E2E.Tests;
@@ -87,7 +95,7 @@ public sealed class OperatorSettingsWorkflowTests
         await E2EHarness.PumpUiAsync();
         Field("Serial station slot").Text = "Fixture serial";
         Field("Serial port address").Text = "COM3";
-        var cap = Field("Typed report plot limit");
+        var cap = Field("Report plot limit");
         cap.Text = "65";
         await E2EHarness.PumpUiAsync();
         Press("Save all settings");
@@ -148,5 +156,98 @@ public sealed class OperatorSettingsWorkflowTests
         Assert.Same(main.RunTest, main.CurrentPage);
         Assert.Same(selected, main.RunTest.ProgramSelection.SelectedProgram);
         Assert.False(main.RunTest.IsRunning);
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Settings_inspects_an_unmapped_serial_fence_and_requires_an_approved_supervisor(bool approved)
+    {
+        using var shown = E2EHarness.ShowMainWindow();
+        using var key = RSA.Create(2048);
+        var request = new CertificateRequest("CN=Fixture supervisor", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+        var services = E2EHarness.RequireApp().Services;
+        var store = services.GetRequiredService<ISettingsStore>();
+        var directory = store.AppSettings.DataDirectory;
+        var owner = StationSerialClaim.Begin(directory, "COM127", Guid.NewGuid());
+        StationSerialFence? released = null;
+        try
+        {
+            shown.Main.NavigateToPageId("Settings");
+            await E2EHarness.PumpUiAsync();
+            var view = Assert.Single(shown.Window.GetVisualDescendants().OfType<SettingsView>());
+            if (approved)
+            {
+                var controller = new SerialFenceRecovery(new SupervisorBadge(certificate, key),
+                    [Convert.ToHexStringLower(SHA256.HashData(certificate.RawData))],
+                    services.GetRequiredService<IBenchOperationCoordinator>(), SystemClock.Instance);
+                view.DataContext = new SettingsViewModel(store, services.GetRequiredService<IOpenTapHostCatalog>(), serialRecovery: controller);
+            }
+            var recovery = Assert.Single(view.GetVisualDescendants().OfType<Expander>(),
+                control => Equals(control.Header, "Station serial fence recovery"));
+            recovery.IsExpanded = true;
+            await E2EHarness.PumpUiAsync();
+            var refresh = Assert.Single(recovery.GetVisualDescendants().OfType<Button>(),
+                control => Equals(control.Content, "Refresh serial fences"));
+            var list = Assert.Single(recovery.GetVisualDescendants().OfType<ListBox>());
+            var clear = Assert.Single(recovery.GetVisualDescendants().OfType<Button>(),
+                control => Equals(control.Content, "Sign recovery and clear fence"));
+            refresh.Command!.Execute(refresh.CommandParameter);
+            var live = Assert.Single(list.Items.OfType<StationSerialFence>(), fence => fence.Address == "COM127");
+            Assert.Equal(StationSerialFenceState.ActiveOrUnavailable, live.State);
+
+            owner.RetainFenceAfterRelease();
+            refresh.Command.Execute(refresh.CommandParameter);
+            released = Assert.Single(list.Items.OfType<StationSerialFence>(), fence => fence.Address == "COM127");
+            Assert.Equal(StationSerialFenceState.Released, released.State);
+            list.SelectedItem = released;
+            await E2EHarness.PumpUiAsync();
+            var settings = Assert.IsType<SettingsViewModel>(view.DataContext);
+            Assert.Contains(released.Generation!.Value.ToString("D"), settings.SerialFenceDetail);
+            Assert.False(clear.IsEffectivelyEnabled);
+            if (!approved)
+            {
+                Assert.Contains("approved physical supervisor", settings.SerialRecoveryStatus);
+                return;
+            }
+
+            Assert.Single(recovery.GetVisualDescendants().OfType<CheckBox>()).IsChecked = true;
+            var fields = recovery.GetVisualDescendants().OfType<TextBox>().ToArray();
+            Assert.Single(fields, field => Avalonia.Automation.AutomationProperties.GetName(field) == "Serial recovery reason").Text = "Reconnected and verified fixture";
+            Assert.Single(fields, field => Avalonia.Automation.AutomationProperties.GetName(field) == "Serial recovery badge PIN").Text = "4291";
+            await E2EHarness.PumpUiAsync();
+            Assert.True(clear.IsEffectivelyEnabled);
+            clear.Command!.Execute(clear.CommandParameter);
+            await E2EHarness.WaitUntilAsync(() => settings.SerialRecoveryStatus.Contains("Cleared COM127", StringComparison.Ordinal));
+            Assert.Empty(StationSerialClaim.Inspect(directory));
+            Assert.Empty(settings.SerialRecoveryPin);
+            var receipt = Assert.Single(Directory.GetFiles(Path.Combine(directory, "serial-recovery-audit"), "*.receipt"));
+            Assert.Contains(released.Generation!.Value.ToString("D"), await File.ReadAllTextAsync(receipt), StringComparison.Ordinal);
+            released = null;
+        }
+        finally
+        {
+            if (released is not null) StationSerialClaim.ClearReleased(directory, released, () => { });
+            else owner.CloseCleanly();
+        }
+    }
+
+    private sealed class SupervisorBadge(X509Certificate2 certificate, RSA key) : IOperatorCredentialBroker
+    {
+        public bool IsMock => false;
+        public bool CanSign => true;
+        public string SigningAlgorithm => AttestationAlgorithm.PivRsaPkcs1Sha256;
+        public string StatusText => "Fixture supervisor badge";
+
+        public Task<CredentialCaptureResult> WaitForPresenceAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
+            => Task.FromResult(new CredentialCaptureResult { Credential = new OperatorCredential { Thumbprint = certificate.Thumbprint } });
+
+        public Task<CredentialSignResult> TrySignPayloadAsync(byte[] payload, OperatorCredential credential,
+            string? pin = null, CancellationToken cancellationToken = default)
+            => Task.FromResult(pin == "4291"
+                ? CredentialSignResult.Signed(key.SignData(payload, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1),
+                    SigningAlgorithm, certificate.RawData, certificate.Thumbprint, credential)
+                : CredentialSignResult.Failed("Unexpected fixture PIN."));
     }
 }

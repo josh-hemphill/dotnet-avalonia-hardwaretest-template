@@ -28,5 +28,8 @@ public sealed class PlanContractOptions
     /// Load verified instrument type definitions for passive station package validation.
     public bool LoadInstrumentLibrary { get; init; }
 
+    /// Require named serial slots to resolve uniquely in the selected station's settings.
+    public bool ValidateStationSerialBindings { get; init; }
+
     public PlanContractFormat Format { get; init; } = PlanContractFormat.Text;
 }
