@@ -4,6 +4,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { advancedProductAssemblies } from "./advanced-test-set.ts";
 import type { InstrumentSelection } from "./lib/instrument_selection.ts";
 import { run, runCapture } from "./lib/run.ts";
+import { approvedNativeGpibFixture, nativeGpibInstallerProgram, nativeGpibInstallerScenario } from "./release-native-gpib.ts";
 
 type ProductReview = {
     root: string;
@@ -152,6 +153,45 @@ export async function verifyAdvancedTestSet({
         await command(["dotnet", runner, "verify-product", editedStation, join(editedEvidence, "runs", editedRun.runId), "--edited"]);
         const editedReceipt = await fs.readFile(join(editedStation, "station-receipt.json"));
         console.info(`Edited ${rid} station receipt SHA-256 ${createHash("sha256").update(editedReceipt).digest("hex")}, run ${editedRun.runId}.`);
+        await fs.rm(join(edited, "payload"), { recursive: true });
+        await fs.rm(editedStation, { recursive: true });
+
+        // Use the same two transport checks in one deployed procedure. The authored
+        // serial value is a placeholder, so success requires the installed mapping.
+        const nativePlan = (await approvedNativeGpibFixture(root, `${nativeGpibInstallerProgram}.TapPlan`)).toString("utf8");
+        const voltageSteps = nativePlan.match(/<Steps>([\s\S]+)<\/Steps>/)?.[1];
+        const authoredSerial = "<Address>MOCK::SERIAL</Address>";
+        const originalPlan = seeded.toString("utf8");
+        if (!voltageSteps || originalPlan.split(authoredSerial).length !== 2 || originalPlan.split("</Steps>").length !== 2)
+            throw new Error("The mixed transport smoke inputs no longer have the expected plan structure.");
+        for (const file of [`${id}.program.json`, ...recipe.programAssets]) {
+            await fs.copyFile(join(workspace, "plans", file), join(program, file));
+        }
+        await fs.writeFile(plan, originalPlan.replace(authoredSerial, "<Address>COM147</Address><StationSerialSlot>Installed DUT serial</StationSerialSlot>")
+            .replace("</Steps>", voltageSteps + "</Steps>"));
+        const sidecarFile = join(program, id + ".program.json");
+        const sidecar = JSON.parse(await fs.readFile(sidecarFile, "utf8"));
+        sidecar.nativeGpibSimulationScenario = nativeGpibInstallerScenario;
+        await fs.writeFile(sidecarFile, JSON.stringify(sidecar));
+        const transcript = await approvedNativeGpibFixture(root, "transcript.json");
+        await fs.writeFile(join(source, "transcript.json"), transcript);
+        const sha256 = createHash("sha256").update(transcript).digest("hex");
+        recipe.nativeGpibEndpoints = [{ address: "GPIB247::7::INSTR", driverId: "keysight.34401a", commissioning: "GpibScpiRevision2Confirmed" }];
+        recipe.nativeGpibSimulation = { source: "transcript.json", sha256 };
+        recipe.serialEndpoints = [{ slot: "Installed DUT serial", address: "MOCK::SERIAL" }];
+        recipe.smoke.useApprovedNativeGpibSimulation = true;
+        await fs.writeFile(recipeFile, JSON.stringify(recipe));
+        const mixed = join(work, "mixed-installed");
+        await command([process.execPath, deployment, "station", kit, recipeFile, mixed, "--product-build"]);
+        const mixedEvidence = join(mixed, "evidence");
+        const mixedSmoke = JSON.parse(await fs.readFile(join(mixedEvidence, "smoke-receipt.json"), "utf8"));
+        const record = JSON.parse(await fs.readFile(join(mixedEvidence, "training-runs", mixedSmoke.runId, "run.json"), "utf8"));
+        if (mixedSmoke.result !== "Passed" || record.simulation?.scenario !== nativeGpibInstallerScenario || record.simulation?.digest !== sha256
+            || !record.samples.some((sample: { metricKey: string; value: number }) => sample.metricKey === "dut-commands.status" && sample.value === 1)
+            || !record.samples.some((sample: { unit: string; value: number }) => sample.unit === "V" && sample.value === -0.1)) {
+            throw new Error("The deployed mixed smoke did not retain the two approved transport results.");
+        }
+        console.info(`Installed ${rid} scripted GPIB and station serial run ${mixedSmoke.runId}.`);
         console.info(`Product split, Authoring edit and pack, installation and reports verified for ${rid}.`);
     } finally {
         await fs.rm(source, { recursive: true, force: true });
