@@ -1,18 +1,23 @@
 #import "../scientific-plot.typ": scientific-plot, plot-axis, plot-trace
 #import "axes.typ": numeric
+#import "capture-projection.typ": capture-basis, frequency-axis
 
-#let has-envelope(run, capture) = capture.coordinate-unit == "Hz" and run.at("spectrumEnvelopes", default: ()).any(use =>
-  use.envelope.metricKey == capture.metric and use.envelope.unit == capture.unit)
+#let has-envelope(run, capture) = (
+  capture.coordinate-unit == "Hz" and frequency-axis(capture.coordinate-unit, basis: capture.basis)
+  and run.at("spectrumEnvelopes", default: ()).any(use =>
+    use.envelope.metricKey == capture.metric and use.envelope.unit == capture.unit)
+)
 
 // Only the acceptance result identifies which acquisition used this envelope.
 #let spectrum-selection(run, capture) = {
-  if capture.coordinate-unit != "Hz" or capture.capture-id == "" or capture.attempt == "" { return none }
+  if (capture.coordinate-unit != "Hz" or not frequency-axis(capture.coordinate-unit, basis: capture.basis)
+    or capture.capture-id == "" or capture.attempt == "" or not capture.at("coherent", default: true)) { return none }
   let results = run.at("spectrumEnvelopeResults", default: ()).filter(result =>
     result.at("captureId", default: none) == capture.capture-id
     and result.at("stepRunId", default: none) == capture.attempt
     and result.at("metricKey", default: none) == capture.metric
     and result.at("unit", default: none) == capture.unit)
-  if results.len() != 1 { return none }
+  if results.len() != 1 or results.first().at("verdict", default: "") == "Error" { return none }
   let result = results.first()
   let uses = run.at("spectrumEnvelopes", default: ()).filter(use =>
     use.envelope.id == result.envelopeId and use.envelope.revision == result.revision
@@ -50,7 +55,8 @@
 // Draw an individual capture from sample-chart.typ in the standard run reports.
 #let stored-plot(run, capture, log-frequency: false) = {
   let spectrum = spectrum-selection(run, capture)
-  let logarithmic = log-frequency and capture.mode == "numeric" and capture.coordinate-unit == "Hz"
+  let frequency = frequency-axis(capture.coordinate-unit, basis: capture.basis)
+  let logarithmic = log-frequency and capture.mode == "numeric" and frequency
   let valid-log = (logarithmic and capture.points.filter(point => point != none and numeric(point.first())).all(point => point.first() > 0)
     and (spectrum == none or spectrum.knots.all(knot => knot.hz > 0)))
   let subdivisions = if spectrum == none { () }
@@ -65,8 +71,9 @@
   let x = if capture.mode == "elapsed" { plot-axis(label: "Elapsed time", unit: "s") }
     else if capture.mode == "index" { plot-axis(label: "Sample index", prefix: none) }
     else if capture.mode == "numeric" {
-      let label = if capture.basis in ("InstrumentComponents Samples", "InstrumentComponents MinMaxEnvelope") { "Acquisition time" }
-        else if capture.basis in ("InstrumentComponents PointSamples", "InstrumentComponents PeakBins") { "Frequency" }
+      let label = if frequency { "Frequency" }
+        else if capture.coordinate-unit == "s" and capture.basis in ("Samples", "InstrumentComponents Samples", "MinMaxEnvelope", "InstrumentComponents MinMaxEnvelope") { "Acquisition time" }
+        else if capture.coordinate-unit == "s" and capture.basis == "InstrumentComponents NominalSweepPositions PeakBins" { "Nominal sweep position" }
         else { "Coordinate" }
       plot-axis(label: label, unit: capture.coordinate-unit, scale: if use-log { "log" } else { "linear" })
     }
@@ -77,15 +84,22 @@
   let attempt = if capture.attempt != "" { "Execution " + capture.attempt }
     else if capture.mode != "order" { "Recorded segment " + str(capture.chunk + 1) + " (execution ID unavailable)" }
     else { "Execution ID unavailable" }
-  let row-kind = if capture.basis == "InstrumentComponents MinMaxEnvelope" { " intervals" }
-    else if capture.basis == "InstrumentComponents PeakBins" { " bins" }
+  let kind = capture-basis(capture.basis)
+  let row-kind = if kind == "nominal-peaks" { " nominal peaks" }
+    else if kind == "minmax" { " intervals" }
+    else if kind in ("bins", "nominal-time-bins") { " bins" }
     else { " samples" }
   let evidence = ("Run " + run-id, attempt, str(capture.rows.len()) + row-kind) + basis
   if capture.capture-id != "" { evidence.push("Capture " + capture.capture-id) }
   if trace-id != "" { evidence.push("Trace " + trace-id) }
   let stamps = capture.rows.map(row => row.stamp).filter(stamp => stamp != "")
   let stamp-kind = if capture.rows.any(row => row.at("received", default: false)) { "Received" } else { "Recorded" }
-  let traces = (plot-trace(capture.points, name: capture.metric),)
+  // The scored point curve is linear in Hz. On a log axis, draw its measured sites
+  // without suggesting that transformed-space lines are used for acceptance.
+  let measured = if use-log and spectrum != none and kind == "points" {
+    capture.points.map(point => (point, none)).join()
+  } else { capture.points }
+  let traces = (plot-trace(measured, name: capture.metric),)
   if spectrum != none { traces.push(plot-trace(curve(spectrum.knots, "golden", subdivisions), name: "Golden nominal", pattern: "dash")) }
   let lower = if spectrum == none { capture.lower } else { curve(spectrum.knots, "lower", subdivisions) }
   let upper = if spectrum == none { capture.upper } else { curve(spectrum.knots, "upper", subdivisions) }
@@ -97,7 +111,7 @@
       #if spectrum == none and has-envelope(run, capture) [
         #linebreak() Golden nominal unavailable for this capture.
       ]
-      #if logarithmic and not use-log [ #linebreak() Linear Hz used because this extent cannot be rendered on the log axis. ]
+      #if logarithmic and not use-log [ #linebreak() Linear #capture.coordinate-unit used because this extent cannot be rendered on the log axis. ]
       #if stamps.len() > 0 [ #linebreak() #stamp-kind #stamps.first() – #stamps.last() ]
     ],
   )

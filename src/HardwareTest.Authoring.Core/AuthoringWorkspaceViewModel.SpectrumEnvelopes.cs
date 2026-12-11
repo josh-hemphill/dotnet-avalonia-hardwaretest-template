@@ -93,7 +93,11 @@ public sealed partial class AuthoringWorkspaceViewModel
 
     private string? ProducerError(SpectrumEnvelope[] entries)
     {
-        if (SelectedProgram is not { } program || !entries.Any(entry => entry.FrequencyBinding?.ProducerStepId is not null)) return null;
+        if (SelectedProgram is not { } program || !entries.Any(entry =>
+            entry.CaptureProducerStepId is not null || entry.FrequencyBinding?.ProducerStepId is not null))
+        {
+            return null;
+        }
         var ids = program.ImportedPlanXml is { } xml
             ? EnabledImportedSteps(XDocument.Parse(xml).Root?.Element("Steps"))
             : AuthoringDependencyIndex.Build(AuthoringFormulaDeployment.Project(program)).Nodes.Select(node => node.NodeId);

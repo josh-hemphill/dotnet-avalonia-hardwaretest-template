@@ -163,15 +163,21 @@ public sealed class SerialDutPort : Instrument, IStationSerialResource
                 _session?.JoinClose(); _failedOpeningPort?.Dispose(); _failedOpeningPort = null;
             }
             catch { _claim?.RecordCloseTerminal(released: false); throw; }
-            _claim?.RecordCloseTerminal(released: true);
-            if (_stationClaim is { } stationClaim && _claim is { } claim)
+            try
             {
-                if (claim.Generation == _lastUncertainGeneration) stationClaim.RetainFenceAfterRelease();
-                else stationClaim.CloseCleanly();
+                if (_stationClaim is { } stationClaim && _claim is { } claim)
+                {
+                    if (claim.Generation == _lastUncertainGeneration) stationClaim.RetainFenceAfterRelease();
+                    else stationClaim.CloseCleanly();
+                }
             }
-            _stationClaim = null;
-            _session = null; _claim = null; _opened = null; _openAttemptFailed = false;
-            if (IsConnected) base.Close();
+            finally
+            {
+                _claim?.RecordCloseTerminal(released: true);
+                _stationClaim = null;
+                _session = null; _claim = null; _opened = null; _openAttemptFailed = false;
+                if (IsConnected) base.Close();
+            }
         }
         finally { Leave(); }
     }

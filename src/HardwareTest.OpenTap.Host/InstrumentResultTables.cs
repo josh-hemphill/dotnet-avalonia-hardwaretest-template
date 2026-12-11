@@ -333,7 +333,9 @@ internal static class InstrumentResultTables
         var duration = representation == "MinMaxEnvelope" ? Column<double>(table, "DurationSeconds") : null;
         var maximum = representation == "MinMaxEnvelope" ? Column<double>(table, "MaxVoltageVolts") : null;
         if (duration is { } bins && (table.Rows > 500000 || bins.Any(value => value != bins[0]))) throw Invalid(table);
-        var width = representation == "PeakBins" ? binWidth ?? Positive(Parameter(table, "BinWidthHz"), table) : 0;
+        // Frequency publications contain nominal positions, including the reported stop.
+        // Keep the reported width in provenance without inventing a physical endpoint.
+        var width = representation == "PeakBins" && xUnit != "Hz" ? binWidth ?? Positive(Parameter(table, "BinWidthHz"), table) : 0;
         var rows = new StoredSample[table.Rows];
         for (var row = 0; row < rows.Length; row++)
         {

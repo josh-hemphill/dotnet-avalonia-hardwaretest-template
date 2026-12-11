@@ -195,6 +195,137 @@ public sealed class SpectrumEnvelopeTests
         Assert.Equal(original.Bands[0].MaximumGapHz, resolved.Bands[0].MaximumGapHz);
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-0.5)]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    public void Invalid_reference_multipliers_are_rejected_before_resolving_an_input(double multiplier)
+    {
+        var profile = Profile with
+        {
+            FrequencyBinding = new("carrier", "Hz", 0, 0, 100) { ReferenceMultiplier = multiplier }
+        };
+
+        Assert.Contains("positive finite reference multiplier", SpectrumEnvelopeEvaluator.DeclarationError([profile]));
+        _ = Assert.Throws<InvalidDataException>(() => SpectrumEnvelopeEvaluator.PreviewFrequency(profile, 0));
+    }
+
+    [Theory]
+    [InlineData("InstrumentComponents PeakBins", false)]
+    [InlineData("InstrumentComponents PeakBins", true)]
+    [InlineData("PeakBins", true)]
+    public void Published_peak_mean_weights_only_actual_in_band_observations(string basis, bool includeEnds)
+    {
+        var profile = Profile with
+        {
+            ScoringBasis = SpectrumEnvelope.PublishedPeakBins,
+            Knots = [new(0, 0, -1, 1), new(10, 0, -1, 1)],
+            Bands = [new SpectrumBand("peaks", 0, 10, null, 9) { MaximumMeanExcursionDb = 5 }]
+        };
+        var samples = Capture();
+        double[] xs = [0, 1, 10];
+        for (var i = 0; i < samples.Length; i++)
+        {
+            samples[i].CaptureCoordinate = xs[i];
+            samples[i].CaptureCoordinateBasis = basis;
+            samples[i].Value = i == 1 ? 11 : 0;
+            if (includeEnds) samples[i].CaptureCoordinateEnd = xs[i] + 1;
+        }
+        var band = Assert.Single(SpectrumEnvelopeEvaluator.Evaluate(profile, samples).Bands);
+        Assert.Equal(5, band.MeanLimitExcursionDb);
+        Assert.Equal(10, band.WorstLimitExcursionDb);
+        Assert.Equal(1, band.WorstDeviationHz);
+        Assert.Equal("Pass", band.Verdict);
+        Assert.Contains("Published peak statistic", band.Detail, StringComparison.Ordinal);
+        Assert.Equal("Error", SpectrumEnvelopeEvaluator.Evaluate(profile with { ScoringBasis = null }, samples).Verdict);
+        Assert.Equal("Error", SpectrumEnvelopeEvaluator.Evaluate(profile with
+        {
+            Bands = [profile.Bands[0] with { MaximumGapHz = 8 }]
+        }, samples).Verdict);
+        Assert.Equal("Fail", SpectrumEnvelopeEvaluator.Evaluate(profile with
+        {
+            Bands = [profile.Bands[0] with { MaximumMeanExcursionDb = 4.9 }]
+        }, samples).Verdict);
+
+        samples[1].Unit = "dBm";
+        Assert.Equal("Error", SpectrumEnvelopeEvaluator.Evaluate(profile, samples).Verdict);
+    }
+
+    [Fact]
+    public void Published_peak_mean_retains_half_weight_between_adjacent_representable_frequencies()
+    {
+        var end = Math.BitIncrement(1.0);
+        var profile = Profile with
+        {
+            ScoringBasis = SpectrumEnvelope.PublishedPeakBins,
+            Knots = [new(1, 0, -1, 1), new(end, 0, -1, 1)],
+            Bands = [new SpectrumBand("narrow", 1, end, null, end - 1) { MaximumMeanExcursionDb = 0 }]
+        };
+        var samples = Capture()[..2];
+        samples[0].CaptureCoordinate = 1;
+        samples[1].CaptureCoordinate = end;
+        samples[0].Value = 2;
+        samples[1].Value = 0;
+        foreach (var sample in samples) sample.CaptureCoordinateBasis = "PeakBins";
+
+        var band = Assert.Single(SpectrumEnvelopeEvaluator.Evaluate(profile, samples).Bands);
+        Assert.Equal("Fail", band.Verdict);
+        Assert.Equal(0.5, band.MeanLimitExcursionDb);
+    }
+
+    [Fact]
+    public void Typed_peak_provenance_cannot_be_scored_as_point_samples()
+    {
+        var profile = Profile with { Bands = [Profile.Bands[0] with { MaximumMeanExcursionDb = 1 }] };
+        var samples = Capture();
+        foreach (var sample in samples) sample.CaptureCoordinateBasis = "PointSamples";
+        Assert.Equal("Pass", SpectrumEnvelopeEvaluator.Evaluate(profile, samples).Verdict);
+        Assert.Equal("Error", SpectrumEnvelopeEvaluator.Evaluate(profile, [.. samples.Reverse()]).Verdict);
+        samples[0].InstrumentResult = new("InstrumentComponents.Spectrum.v2", samples[0].CaptureId!,
+            new() { ["Representation"] = "PeakBins", ["AmplitudeUnit"] = "dBV", ["StartFrequencyHz"] = "100", ["StopFrequencyHz"] = "120" });
+        Assert.Equal("Error", SpectrumEnvelopeEvaluator.Evaluate(profile, samples).Verdict);
+        samples[0].InstrumentResult = new("InstrumentComponents.Quantity.v1", samples[0].CaptureId!, []);
+        Assert.Equal("Error", SpectrumEnvelopeEvaluator.Evaluate(profile, samples).Verdict);
+        samples[0].InstrumentResult = new("InstrumentComponents.Spectrum.v2", samples[0].CaptureId!,
+            new() { ["Representation"] = "PointSamples", ["AmplitudeUnit"] = "dBV", ["StartFrequencyHz"] = "100", ["StopFrequencyHz"] = "110" });
+        Assert.Equal("Error", SpectrumEnvelopeEvaluator.Evaluate(profile, samples).Verdict);
+    }
+
+    [Fact]
+    public void Peak_caps_are_strict_and_a_weighted_contribution_can_survive_a_subnormal_cell_width()
+    {
+        var profile = Profile with
+        {
+            ScoringBasis = SpectrumEnvelope.PublishedPeakBins,
+            Knots = [new(0, 0, -2, 2), new(1, 0, -2, 2)],
+            Bands = [new("narrow", 0, 1, 1, 1)]
+        };
+        var samples = Capture();
+        double[] xs = [0, double.Epsilon, 1];
+        for (var i = 0; i < samples.Length; i++)
+        {
+            samples[i].CaptureCoordinate = xs[i];
+            samples[i].Value = 0;
+            samples[i].CaptureCoordinateBasis = "PeakBins";
+        }
+        samples[0].Value = Math.BitIncrement(1);
+        Assert.Equal("Fail", SpectrumEnvelopeEvaluator.Evaluate(profile, samples).Verdict);
+        samples[0].Value = Math.BitIncrement(3);
+        Assert.Equal("Fail", SpectrumEnvelopeEvaluator.Evaluate(profile with
+        {
+            Bands = [profile.Bands[0] with { MaximumDeviationDb = null, MaximumMeanExcursionDb = 2, MaximumPeakExcursionDb = 1 }]
+        }, samples).Verdict);
+
+        samples[0].Value = 1002;
+        var band = Assert.Single(SpectrumEnvelopeEvaluator.Evaluate(profile with
+        {
+            Bands = [profile.Bands[0] with { MaximumDeviationDb = null, MaximumMeanExcursionDb = double.Epsilon }]
+        }, samples).Bands);
+        Assert.Equal("Fail", band.Verdict);
+        Assert.Equal(double.Epsilon * 500, band.MeanLimitExcursionDb);
+    }
+
     [Fact]
     public async Task Accepted_revisions_are_idempotent_and_editing_requires_a_new_revision()
     {

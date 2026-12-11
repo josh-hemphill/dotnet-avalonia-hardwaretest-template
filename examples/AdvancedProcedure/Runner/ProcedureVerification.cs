@@ -316,7 +316,7 @@ internal static partial class ProcedureVerification
                         && fullText.Contains("omitted by the plot cap", StringComparison.Ordinal), $"The {artifact.Kind} PDF lost shared plot-limit evidence.");
                     using var typedPdf = MiPdf.PdfDocument.Open(await reports.CompileReportAsync(record, artifact.Kind, cancellationToken));
                     var typedText = MiPdf.Text.PdfTextExtractor.ExtractText(typedPdf);
-                    var missing = new[] { "Simulation evidence", "2500 samples", "1250 intervals", "1001 bins", "Acquisition time (µs)", "Frequency (kHz)",
+                    var missing = new[] { "Simulation evidence", "2500 samples", "1250 intervals", "1001 nominal peaks", "Acquisition time (µs)", "Frequency (kHz)",
                         "SpectrumAnalyzerFetchTrace (dBm)", "SpectrumAnalyzerFetchSpectrum (dBV)", "Received" }
                         .Where(label => !typedText.Contains(label, StringComparison.Ordinal)).ToArray();
                     Check(missing.Length == 0, $"The {artifact.Kind} typed plot preview omitted {string.Join(", ", missing)}.");

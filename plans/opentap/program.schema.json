@@ -100,6 +100,8 @@
           "revision": { "type": "integer", "minimum": 1 },
           "metricKey": { "type": "string", "minLength": 1 },
           "unit": { "enum": ["dBm", "dBV"] },
+          "scoringBasis": { "enum": ["publishedPeakBins"], "description": "Score the published peak statistic at nominal frequencies." },
+          "captureProducerStepId": { "type": "string", "format": "uuid", "description": "Step expected to publish this spectrum, including in selected runs." },
           "editedBy": { "type": "string", "minLength": 1 },
           "editedAt": { "type": "string", "format": "date-time" },
           "changeReason": { "type": "string", "minLength": 1 },
@@ -113,7 +115,7 @@
               "maximum": { "type": "number", "minimum": 0 },
               "anchorHz": { "type": "number", "minimum": 0 },
               "scale": { "type": "number", "exclusiveMinimum": 0, "default": 1 },
-              "referenceMultiplier": { "type": "number", "default": 1 },
+              "referenceMultiplier": { "type": "number", "exclusiveMinimum": 0, "default": 1 },
               "producerStepId": { "type": "string", "format": "uuid" }
             }
           },

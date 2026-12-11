@@ -41,7 +41,7 @@ Each `spectrumEnvelopes` entry declares a stable `id`, a positive integer `revis
 - Each band passes when every measured point is inside its limits and the largest absolute deviation from the golden curve is within the band threshold. Missing, ambiguous or insufficiently sampled captures produce an Error. A measured limit or deviation breach produces a Fail.
 - Increment the revision and update the editor, timestamp and reason whenever you change a published envelope. The station saves each accepted revision in its data directory under `spectrum-envelopes/` and rejects changes to a revision it already recorded. Review and retain that directory with other station evidence.
 
-Full production runs save the accepted envelope, its SHA-256 digest and the per-band scores in `run.json` as `spectrumEnvelopes` and `spectrumEnvelopeResults`. Results and the built-in Typst reports use the saved lower and upper limits for their spectrum overlays. Custom Typst templates can read the same fields or use `lib/spectrum-acceptance.typ`.
+Full production runs and applicable selected runs save the accepted envelope, its SHA-256 digest and the per-band scores in `run.json` as `spectrumEnvelopes` and `spectrumEnvelopeResults`. Use [advanced spectrum workflows](advanced-instrument-workflows.md#frequency-dependent-spectrum-acceptance) to configure selected-run capture producers, derived frequencies and HP 3585B peak scoring. Built-in Typst reports use the saved envelope for the exact accepted capture. Custom Typst templates can read the same fields or use `lib/spectrum-acceptance.typ`.
 
 ## Add a diagram or live reading to a handoff
 

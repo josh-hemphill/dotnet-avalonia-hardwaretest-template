@@ -27,8 +27,12 @@ public sealed class SpectrumFrequencySessionTests
         using var root = new TempDataDirectory();
         var producer = new PublishBandScalarStep { MetricName = sourceKey, Value = 10, Unit = sourceUnit };
         var plan = new TestPlan();
-        plan.ChildTestSteps.Add(producer);
-        plan.ChildTestSteps.Add(new InstrumentEvidenceStep());
+        var suite = new TestGroupStep { Name = "Spectrum suite" };
+        var captureStep = new InstrumentEvidenceStep { Name = "Acquire spectrum" };
+        suite.ChildTestSteps.Add(producer);
+        suite.ChildTestSteps.Add(captureStep);
+        plan.ChildTestSteps.Add(suite);
+        plan.ChildTestSteps.Add(new TimeCaptureWithSpectrumMetricStep { Name = "Unrelated suite" });
         var path = Path.Combine(root.Path, "dynamic-spectrum.TapPlan");
         plan.Save(path);
         var session = new OpenTapSession(new AppSettings { DataDirectory = root.Path });
@@ -41,6 +45,8 @@ public sealed class SpectrumFrequencySessionTests
             [new(8000, -30, -100, 100), new(9000, -30, -100, 100)],
             [new("Sweep", 8000, 9000, 100, 10)])
         {
+            CaptureProducerStepId = captureStep.Id,
+            ScoringBasis = SpectrumEnvelope.PublishedPeakBins,
             FrequencyBinding = new("carrier", "kHz", 9, 10, 8000, ProducerStepId: relative ? producer.Id : null)
             {
                 ReferenceMultiplier = 0.95,
@@ -77,6 +83,172 @@ public sealed class SpectrumFrequencySessionTests
         Assert.Equal(10_500, geometry.Knots[^1].Hz);
         Assert.Equal(relative ? Assert.Single(result.Samples, row => row.EffectiveMetricKey == "carrier").StepRunId : null,
             geometry.SourceStepRunId);
+
+        var selected = await session.RunSelectionAsync(Assert.Single(session.StepTree, step => step.Name == suite.Name).Path);
+        Assert.True(selected.Result == RunResult.Passed, selected.ErrorMessage);
+        var selectedAcceptance = Assert.Single(selected.SpectrumEnvelopeResults);
+        Assert.NotEqual(accepted.StepRunId, selectedAcceptance.StepRunId);
+        Assert.Equal(geometry.Knots, selectedAcceptance.ResolvedFrequency!.Knots);
+        _ = Assert.Single(selected.SpectrumEnvelopes);
+
+        var unrelated = await session.RunSelectionAsync(Assert.Single(session.StepTree, step => step.Name == "Unrelated suite").Path);
+        Assert.True(unrelated.Result == RunResult.Passed, unrelated.ErrorMessage);
+        Assert.Empty(unrelated.SpectrumEnvelopes);
+        Assert.Empty(unrelated.SpectrumEnvelopeResults);
+        if (relative)
+        {
+            var isolated = await session.RunSelectionAsync(Assert.Single(session.StepTree.SelectMany(step => step.Children),
+                step => step.Name == captureStep.Name).Path);
+            Assert.Equal(RunResult.Error, isolated.Result);
+            Assert.Contains("earlier frequency producer", isolated.ErrorMessage, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, true)]
+    public async Task Selected_runs_score_fresh_evidence_and_fail_for_missing_or_conflicting_spectra(bool bound, bool conflicting, bool mixed)
+    {
+        using var root = new TempDataDirectory();
+        var capture = new InstrumentEvidenceStep { Name = "Evidence" };
+        var unrelated = new TimeCaptureWithSpectrumMetricStep { Name = "Time capture", MixedUnits = mixed };
+        if (conflicting) unrelated.Basis = "PointSamples";
+        var plan = new TestPlan();
+        plan.ChildTestSteps.Add(capture);
+        plan.ChildTestSteps.Add(unrelated);
+        var alternateProducer = new VerdictNeutralStep();
+        if (mixed) plan.ChildTestSteps.Add(alternateProducer);
+        var path = Path.Combine(root.Path, "selection.TapPlan");
+        plan.Save(path);
+        var profile = new SpectrumEnvelope("selected", 1, "SpectrumAnalyzerFetchSpectrum", "dBV", "Test",
+            DateTimeOffset.UnixEpoch, "Scope coverage", [new(9500, -30, -100, 0), new(10500, -30, -100, 0)],
+            [new("Band", 9500, 10500, 100, 1)])
+        {
+            CaptureProducerStepId = bound ? unrelated.Id : null,
+            ScoringBasis = SpectrumEnvelope.PublishedPeakBins,
+        };
+        await File.WriteAllTextAsync(Path.ChangeExtension(path, ".program.json"), JsonSerializer.Serialize(new ProgramSidecar
+        {
+            SpectrumEnvelopes = mixed
+                ? [profile, profile with { Id = "other-unit", Unit = "dBm", CaptureProducerStepId = alternateProducer.Id }]
+                : [profile],
+        }, ProgramCatalogJsonContext.Default.ProgramSidecar));
+        var session = new OpenTapSession(new AppSettings { DataDirectory = root.Path });
+        await session.LoadPlanAsync(path);
+        var first = await session.RunSelectionAsync(Assert.Single(session.StepTree, step => step.Name == capture.Name).Path);
+        Assert.True(first.Result == RunResult.Passed, first.ErrorMessage);
+        if (bound) Assert.Empty(first.SpectrumEnvelopeResults);
+        else Assert.Equal("Pass", Assert.Single(first.SpectrumEnvelopeResults).Verdict);
+
+        var second = await session.RunSelectionAsync(Assert.Single(session.StepTree, step => step.Name == unrelated.Name).Path);
+        Assert.DoesNotContain(second.Samples, sample => sample.IsCapture && sample.CaptureCoordinateUnit == "Hz" && sample.Unit == "dBV");
+        Assert.NotEmpty(second.Samples);
+        if (bound || conflicting || mixed)
+        {
+            Assert.Equal(RunResult.Error, second.Result);
+            Assert.Equal("Error", Assert.Single(second.SpectrumEnvelopeResults).Verdict);
+            Assert.Contains(bound ? "Expected a dBV spectrum" : "incompatible spectrum rows", second.ErrorMessage, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.True(second.Result == RunResult.Passed, second.ErrorMessage);
+            Assert.Empty(second.SpectrumEnvelopeResults);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Missing_bound_spectrum_fails_even_when_the_producer_returns_without_a_verdict(bool selected)
+    {
+        using var root = new TempDataDirectory();
+        var producer = new VerdictNeutralStep();
+        var plan = new TestPlan();
+        plan.ChildTestSteps.Add(producer);
+        var path = Path.Combine(root.Path, "required.TapPlan");
+        plan.Save(path);
+        var profile = new SpectrumEnvelope("required", 1, "trace", "dBV", "Tests", DateTimeOffset.UnixEpoch,
+            "Expected capture", [new(0, -5, -10, 0), new(1, -5, -10, 0)], [new("Sweep", 0, 1, 1, 1)])
+        {
+            CaptureProducerStepId = producer.Id,
+        };
+        await File.WriteAllTextAsync(Path.ChangeExtension(path, ".program.json"),
+            JsonSerializer.Serialize(new ProgramSidecar { SpectrumEnvelopes = [profile] }, ProgramCatalogJsonContext.Default.ProgramSidecar));
+        var session = new OpenTapSession(new AppSettings { DataDirectory = root.Path });
+        await session.LoadPlanAsync(path);
+        var run = selected ? await session.RunSelectionAsync(Assert.Single(session.StepTree).Path) : await session.RunAsync();
+        Assert.Equal(RunResult.Error, run.Result);
+        Assert.Contains("Expected a dBV spectrum", Assert.Single(run.SpectrumEnvelopeResults).Detail, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Custom_capture_interval_columns_reach_spectrum_acceptance(bool overlapping)
+    {
+        using var root = new TempDataDirectory();
+        var plan = new TestPlan();
+        var producer = new TimeCaptureWithSpectrumMetricStep
+        {
+            Basis = "PeakBins",
+            CoordinateUnit = "Hz",
+            FirstEnd = overlapping ? 1.5 : 1,
+        };
+        plan.ChildTestSteps.Add(producer);
+        var path = Path.Combine(root.Path, "custom-peaks.TapPlan");
+        plan.Save(path);
+        var profile = new SpectrumEnvelope("custom", 1, "SpectrumAnalyzerFetchSpectrum", "dBV", "Tests",
+            DateTimeOffset.UnixEpoch, "Custom peak intervals", [new(0, -5, -10, 0), new(1, -5, -10, 0)],
+            [new SpectrumBand("Sweep", 0, 1, null, 1) { MaximumMeanExcursionDb = 0 }])
+        {
+            CaptureProducerStepId = producer.Id,
+            ScoringBasis = SpectrumEnvelope.PublishedPeakBins,
+        };
+        await File.WriteAllTextAsync(Path.ChangeExtension(path, ".program.json"),
+            JsonSerializer.Serialize(new ProgramSidecar { SpectrumEnvelopes = [profile] }, ProgramCatalogJsonContext.Default.ProgramSidecar));
+        var session = new OpenTapSession(new AppSettings { DataDirectory = root.Path });
+        await session.LoadPlanAsync(path);
+        var result = await session.RunSelectionAsync(Assert.Single(session.StepTree).Path);
+        Assert.Equal(overlapping ? RunResult.Error : RunResult.Passed, result.Result);
+        Assert.Equal(overlapping ? "Error" : "Pass", Assert.Single(result.SpectrumEnvelopeResults).Verdict);
+        Assert.Equal(new double?[] { 0, 1 }, result.Samples.Select(row => row.CaptureIntervalStart));
+        Assert.Equal(new double?[] { producer.FirstEnd, 2 }, result.Samples.Select(row => row.CaptureCoordinateEnd));
+    }
+
+    [Fact]
+    public async Task Retaining_cleanup_does_not_enable_ordinary_children_of_an_authored_disabled_group()
+    {
+        using var root = new TempDataDirectory();
+        var plan = new TestPlan();
+        var suite = new TestGroupStep { Name = "Selected suite" };
+        var disabled = new TestGroupStep { Name = "Disabled branch", Enabled = false };
+        var ordinary = new PublishBandScalarStep { MetricName = "disabled.metric", Value = 1, Unit = "V" };
+        var cleanup = new FixtureCleanupStep();
+        disabled.ChildTestSteps.Add(ordinary);
+        disabled.ChildTestSteps.Add(cleanup);
+        suite.ChildTestSteps.Add(disabled);
+        plan.ChildTestSteps.Add(suite);
+        var path = Path.Combine(root.Path, "disabled-cleanup.TapPlan");
+        plan.Save(path);
+        var session = new OpenTapSession(new AppSettings { DataDirectory = root.Path });
+        await session.LoadPlanAsync(path);
+        var result = await session.RunSelectionAsync(Assert.Single(session.StepTree).Path);
+        Assert.True(result.Result == RunResult.Passed, result.ErrorMessage);
+        Assert.Contains(result.Steps, step => step.StepId == cleanup.Id.ToString() && step.Passed);
+        Assert.DoesNotContain(result.Samples, sample => sample.EffectiveMetricKey == "disabled.metric");
+        Assert.False(Assert.Single(Assert.Single(session.StepTree).Children).Enabled);
+    }
+
+    public sealed class FixtureCleanupStep : TestStep, ISafeShutdownStep
+    {
+        public override void Run() => UpgradeVerdict(Verdict.Pass);
+    }
+
+    public sealed class VerdictNeutralStep : TestStep
+    {
+        public override void Run() { }
     }
 
     [Theory]
@@ -98,5 +270,32 @@ public sealed class SpectrumFrequencySessionTests
         Assert.Contains(key, error.Message, StringComparison.Ordinal);
         Assert.Contains(PlanContractValidator.ValidateFile(path).Findings,
             finding => finding.Code == PlanContractValidator.Codes.SidecarInvalid && finding.Message.Contains(key, StringComparison.Ordinal));
+    }
+
+    public sealed class TimeCaptureWithSpectrumMetricStep : TestStep
+    {
+        public string Basis { get; set; } = "InstrumentComponents NominalSweepPositions PeakBins";
+        public string CoordinateUnit { get; set; } = "s";
+        public double FirstEnd { get; set; }
+        public bool MixedUnits { get; set; }
+
+        public override void Run()
+        {
+            var id = Guid.NewGuid().ToString("D");
+            List<string> columns = ["Channel", "Value", "Unit", "CaptureId", "Coordinate", "CoordinateUnit", "CoordinateBasis"];
+            Array[] data =
+            [
+                new[] { "SpectrumAnalyzerFetchSpectrum", "SpectrumAnalyzerFetchSpectrum" },
+                new[] { -5.0, -6.0 }, new[] { "dBV", MixedUnits ? "dBm" : "dBV" }, new[] { id, id }, new[] { 0d, 1d },
+                new[] { CoordinateUnit, MixedUnits ? "Hz" : CoordinateUnit }, new[] { Basis, Basis },
+            ];
+            if (FirstEnd > 0)
+            {
+                columns.AddRange(["IntervalStart", "CoordinateEnd"]);
+                data = [.. data, new[] { 0d, 1d }, new[] { FirstEnd, 2d }];
+            }
+            Results.PublishTable("Capture", columns, data);
+            UpgradeVerdict(Verdict.Pass);
+        }
     }
 }

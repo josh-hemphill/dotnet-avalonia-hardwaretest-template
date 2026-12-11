@@ -24,22 +24,13 @@ public static partial class SpectrumEnvelopeEvaluator
     private static SpectrumBandScore ScoreInterpolated(SpectrumBand band, SpectrumKnot[] knots, StoredSample[] points)
     {
         var count = points.Count(row => row.CaptureCoordinate >= band.StartHz && row.CaptureCoordinate <= band.EndHz);
-        if (points.Any(row => row.CaptureIntervalStart is not null || row.CaptureCoordinateEnd is not null
-            || row.CaptureCoordinateBasis is not ("PointSamples" or "InstrumentComponents PointSamples")
-            || row.InstrumentStatus is not (null or "Valid")))
+        if (points.Any(row => !CaptureCoordinateContract.IsPointSamples(row.CaptureCoordinateBasis)))
         {
-            return Error("normalized excursion needs valid point samples.");
+            return Error("interpolated excursion needs PointSamples. Use published peak bin scoring for a PeakBins statistic.");
         }
-        if (count < band.MinimumPoints || points[0].CaptureCoordinate > band.StartHz || points[^1].CaptureCoordinate < band.EndHz)
+        if (!HasBandSpacing(band, points, count))
         {
-            return Error("the capture does not meet band coverage requirements.");
-        }
-        for (var i = 1; i < points.Length; i++)
-        {
-            var start = points[i - 1].CaptureCoordinate!.Value;
-            var end = points[i].CaptureCoordinate!.Value;
-            if (end > band.StartHz && start < band.EndHz && end - start > band.MaximumGapHz)
-                return Error("the capture does not meet band spacing requirements.");
+            return Error("the capture does not meet band coverage and spacing requirements.");
         }
 
         var coordinates = points.Select(row => row.CaptureCoordinate!.Value).Concat(knots.Select(knot => knot.Hz))
@@ -67,7 +58,7 @@ public static partial class SpectrumEnvelopeEvaluator
             prior = current;
         }
 
-        var passesExcursion = WithinLimit(mean, band.MaximumMeanExcursionDb!.Value)
+        var passesExcursion = (band.MaximumMeanExcursionDb == 0 ? maximumExcursion == 0 : WithinLimit(mean, band.MaximumMeanExcursionDb!.Value))
             && (band.MaximumPeakExcursionDb is not { } peak || WithinLimit(maximumExcursion, peak));
         var threshold = string.Create(CultureInfo.InvariantCulture,
             $"Mean limit {band.MaximumMeanExcursionDb:G6} dB");
@@ -98,6 +89,73 @@ public static partial class SpectrumEnvelopeEvaluator
             var (lower, golden, upper) = InterpolateEnvelope(knots, knotIndex, hz);
             return (Math.Abs(measured - golden), lower - measured, measured - upper);
         }
+    }
+
+    private static bool HasBandSpacing(SpectrumBand band, StoredSample[] rows, int count)
+    {
+        if (count < band.MinimumPoints || rows[0].CaptureCoordinate > band.StartHz || rows[^1].CaptureCoordinate < band.EndHz)
+            return false;
+        for (var i = 1; i < rows.Length; i++)
+        {
+            var start = rows[i - 1].CaptureCoordinate!.Value;
+            var end = rows[i].CaptureCoordinate!.Value;
+            if (end > band.StartHz && start < band.EndHz && end - start > band.MaximumGapHz) return false;
+        }
+        return true;
+    }
+
+    private static SpectrumBandScore ScorePublishedPeakBins(SpectrumBand band,
+        List<(double Hz, double AbsoluteDeviation, double Excursion)> points, StoredSample[] capture)
+    {
+        var inside = points.Where(point => point.Hz >= band.StartHz && point.Hz <= band.EndHz).ToArray();
+        if (!HasBandSpacing(band, capture, inside.Length))
+        {
+            return new(band.Name, inside.Length, null, null, null, "Error",
+                $"{band.Name}: published peaks do not bracket the band at the required nominal spacing and count.");
+        }
+        var (worstHz, worstDeviation, _) = inside.MaxBy(row => row.AbsoluteDeviation);
+        var maximum = inside.Max(row => row.Excursion);
+        var passesDeviation = band.MaximumDeviationDb is not { } deviation || worstDeviation <= deviation;
+        double? mean = null;
+        var passesExcursion = maximum == 0;
+        if (band.MaximumMeanExcursionDb is { } meanLimit)
+        {
+            const int meanShift = 512;
+            var width = band.EndHz - band.StartHz;
+            var widthExponent = Math.ILogB(width);
+            var widthMantissa = Math.ScaleB(width, -widthExponent);
+            var weighted = 0d;
+            for (var i = 0; i < inside.Length; i++)
+            {
+                var hz = inside[i].Hz;
+                var excursion = Math.ScaleB(inside[i].Excursion, meanShift);
+                weighted += i == 0 ? Contribution(hz - band.StartHz, excursion, half: 0)
+                    : Contribution(hz - inside[i - 1].Hz, excursion, half: 1);
+                weighted += i + 1 == inside.Length ? Contribution(band.EndHz - hz, excursion, half: 0)
+                    : Contribution(inside[i + 1].Hz - hz, excursion, half: 1);
+            }
+            mean = Math.ScaleB(weighted, -meanShift);
+            passesExcursion = (meanLimit == 0 ? maximum == 0 : WithinLimit(weighted, Math.ScaleB(meanLimit, meanShift)))
+                && (band.MaximumPeakExcursionDb is not { } peakLimit || maximum <= peakLimit);
+
+            double Contribution(double span, double excursion, int half)
+            {
+                if (span == 0 || excursion == 0) return 0;
+                // Use relative distances and delay underflow until the weighted sum is complete.
+                var exponent = Math.ILogB(span);
+                var mantissa = Math.ScaleB(span, -exponent);
+                return Math.ScaleB(mantissa / widthMantissa * excursion, exponent - widthExponent - half);
+            }
+        }
+        var verdict = passesDeviation && passesExcursion ? "Pass" : "Fail";
+        var meanDetail = mean is { } score
+            ? string.Create(CultureInfo.InvariantCulture, $", {score:G6} dB weighted mean excursion") : string.Empty;
+        return new(band.Name, inside.Length, worstDeviation, maximum, worstHz, verdict,
+            string.Create(CultureInfo.InvariantCulture,
+                $"{band.Name}: {verdict}, {worstDeviation:G6} dB deviation at nominal {worstHz:G9} Hz, {maximum:G6} dB peak excursion{meanDetail}. Published peak statistic at nominal frequencies."))
+        {
+            MeanLimitExcursionDb = mean
+        };
     }
 
     // Mean height above zero for one line segment, including the exact zero crossing.

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using HardwareTest.Core.Credentials;
@@ -50,6 +51,52 @@ public sealed class SerialOwnershipTests
         owner.CloseCleanly();
         _ = Assert.Throws<InvalidOperationException>(() => StationSerialClaim.Begin(root.Path, address, Guid.NewGuid()));
         next.CloseCleanly();
+    }
+
+    [Fact]
+    public void Windows_lease_allows_compatible_readers_but_excludes_another_owner_or_recovery_probe()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows file-sharing semantics.");
+        using var root = new TempDataDirectory();
+        var address = Endpoint();
+        var owner = StationSerialClaim.Begin(root.Path, address, Guid.NewGuid());
+        var lease = Assert.Single(Directory.GetFiles(Path.Combine(root.Path, "serial-claims"), "*.lease"));
+        using var reader = File.Open(lease, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        try
+        {
+            var active = Assert.Single(StationSerialClaim.Inspect(root.Path));
+            Assert.Equal(StationSerialFenceState.ActiveOrUnavailable, active.State);
+            _ = Assert.Throws<InvalidOperationException>(() => StationSerialClaim.Begin(root.Path, address, Guid.NewGuid()));
+            _ = Assert.Throws<IOException>(() => StationSerialClaim.ClearReleased(root.Path,
+                active with { State = StationSerialFenceState.Released }, () => throw new InvalidOperationException("Active custody.")));
+        }
+        finally { owner.RetainFenceAfterRelease(); }
+
+        var released = Assert.Single(StationSerialClaim.Inspect(root.Path));
+        Assert.Equal(StationSerialFenceState.Released, released.State);
+        StationSerialClaim.ClearReleased(root.Path, released, () => { });
+        StationSerialClaim.Begin(root.Path, address, Guid.NewGuid()).CloseCleanly();
+        Assert.Empty(StationSerialClaim.Inspect(root.Path));
+    }
+
+    [Fact]
+    public void Windows_markerless_handoff_waits_for_a_competing_handle_and_can_reopen_after_release()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Requires Windows file-sharing semantics.");
+        using var root = new TempDataDirectory();
+        var address = Endpoint();
+        StationSerialClaim.Begin(root.Path, address, Guid.NewGuid()).CloseCleanly();
+        var lease = Assert.Single(Directory.GetFiles(Path.Combine(root.Path, "serial-claims"), "*.lease"));
+        using (File.Open(lease, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            var elapsed = Stopwatch.StartNew();
+            var blocked = Assert.Throws<InvalidOperationException>(() => StationSerialClaim.Begin(root.Path, address, Guid.NewGuid()));
+            Assert.Contains("busy station owner lease", blocked.Message, StringComparison.Ordinal);
+            Assert.True(elapsed.Elapsed >= TimeSpan.FromMilliseconds(200));
+            Assert.Empty(StationSerialClaim.Inspect(root.Path));
+        }
+        StationSerialClaim.Begin(root.Path, address, Guid.NewGuid()).CloseCleanly();
+        Assert.Empty(StationSerialClaim.Inspect(root.Path));
     }
 
     [Fact]

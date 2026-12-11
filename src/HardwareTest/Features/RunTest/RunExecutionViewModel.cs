@@ -562,7 +562,7 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
             ErrorMessage = summary.ErrorMessage,
             Samples = summary.Samples,
             Events = summary.Events,
-            Steps = BuildRolledUpSteps(),
+            Steps = selectionOnly ? summary.Steps : BuildRolledUpSteps(),
             StepAttempts = [.. _attemptLedger.Values.OrderBy(a => a.StepPath)],
             AppVersion = _buildInfo.InformationalVersion,
             AppCommitSha = _buildInfo.CommitSha,

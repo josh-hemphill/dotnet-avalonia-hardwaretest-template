@@ -41,6 +41,12 @@
               </Grid>
               <TextBlock Text="Capture metric key"/>
               <TextBox Text="{Binding MetricKey}" IsReadOnly="{Binding IsReadOnly}" AutomationProperties.Name="Spectrum capture metric key"/>
+              <TextBlock Text="Capture producer step ID (optional)"/>
+              <TextBox Text="{Binding CaptureProducer}" IsReadOnly="{Binding IsReadOnly}" AutomationProperties.Name="Spectrum capture producer step ID"/>
+              <TextBlock Text="Set the producer to require its capture when running a selected suite." TextWrapping="Wrap"/>
+              <CheckBox Content="Score published peak bins" IsChecked="{Binding ScorePublishedPeaks, Mode=TwoWay}"
+                        IsEnabled="{Binding !IsReadOnly}" AutomationProperties.Name="Score published peak bins"/>
+              <TextBlock Text="Peak bin limits apply to the reported peaks at their nominal frequencies." TextWrapping="Wrap"/>
               <TextBlock Text="Editor"/>
               <TextBox Text="{Binding EditedBy}" IsReadOnly="{Binding IsReadOnly}" AutomationProperties.Name="Spectrum envelope editor"/>
               <TextBlock Text="Change reason"/>

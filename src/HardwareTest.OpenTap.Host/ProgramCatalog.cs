@@ -111,8 +111,10 @@ public sealed class ProgramSidecar
     {
         foreach (var envelope in envelopes ?? [])
         {
+            if (envelope?.CaptureProducerStepId is { } capture && !containsProducer(capture))
+                return $"Envelope '{envelope.Id}' needs a unique enabled capture producer step with ID '{capture}'.";
             if (envelope?.FrequencyBinding?.ProducerStepId is { } producer && !containsProducer(producer))
-                return $"Envelope '{envelope.Id}' needs a unique enabled producer step with ID '{producer}'.";
+                return $"Envelope '{envelope.Id}' needs a unique enabled frequency producer step with ID '{producer}'.";
         }
         return null;
     }

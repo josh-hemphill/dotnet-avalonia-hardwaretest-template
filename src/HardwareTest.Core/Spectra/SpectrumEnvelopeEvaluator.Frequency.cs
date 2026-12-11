@@ -18,6 +18,8 @@ public static partial class SpectrumEnvelopeEvaluator
         => !string.IsNullOrWhiteSpace(binding.Key) && UnitScale(binding.Unit) > 0
             && double.IsFinite(binding.Minimum) && binding.Minimum >= 0
             && double.IsFinite(binding.Maximum * UnitScale(binding.Unit)) && binding.Maximum >= binding.Minimum
+            && (binding.ReferenceMultiplier is null
+                || (double.IsFinite(binding.ReferenceMultiplier.Value) && binding.ReferenceMultiplier.Value > 0))
             && double.IsFinite(binding.Maximum * UnitScale(binding.Unit) * (binding.ReferenceMultiplier ?? 1))
             && double.IsFinite(binding.AnchorHz) && binding.AnchorHz >= 0
             && double.IsFinite(binding.Scale) && binding.Scale > 0 && binding.ProducerStepId != Guid.Empty;

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -48,7 +49,7 @@ public sealed class StationSerialClaim
         FileStream? lease = null;
         try
         {
-            lease = OpenLease(path, FileMode.OpenOrCreate);
+            lease = OpenOwnerLease(path);
             lease.Flush(flushToDisk: true);
             using (var stream = File.Open(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read))
             {
@@ -69,6 +70,10 @@ public sealed class StationSerialClaim
         catch (IOException error) when (File.Exists(path))
         {
             throw new InvalidOperationException($"Serial port '{endpoint}' has an active or unresolved station claim. Open Settings to inspect the fence.", error);
+        }
+        catch (IOException error) when (IsWindowsLeaseContention(error))
+        {
+            throw new InvalidOperationException($"Serial port '{endpoint}' has a busy station owner lease. Wait for the current owner to release it and retry.", error);
         }
         finally { lease?.Dispose(); }
     }
@@ -190,6 +195,27 @@ public sealed class StationSerialClaim
         var leasePath = Path.ChangeExtension(path, ".lease");
         if (File.Exists(leasePath) && (File.GetAttributes(leasePath) & FileAttributes.ReparsePoint) != 0)
             throw new InvalidDataException("A serial owner lease must be an ordinary file.");
-        return File.Open(leasePath, mode, FileAccess.ReadWrite, FileShare.None);
+        // Windows requires reciprocal sharing. Compatible read-only observers can
+        // coexist, while every owner or recovery probe requests exclusive write access.
+        // On Unix, FileShare.None is required for the .NET exclusive flock.
+        return File.Open(leasePath, mode, FileAccess.ReadWrite, OperatingSystem.IsWindows() ? FileShare.Read : FileShare.None);
     }
+
+    private static FileStream OpenOwnerLease(string path)
+    {
+        var started = Stopwatch.GetTimestamp();
+        while (true)
+        {
+            try { return OpenLease(path, FileMode.OpenOrCreate); }
+            catch (IOException error) when (IsWindowsLeaseContention(error) && !File.Exists(path)
+                && Stopwatch.GetElapsedTime(started) < TimeSpan.FromMilliseconds(250))
+            {
+                // A clean owner can remove the marker just before closing its handle.
+                Thread.Sleep(10);
+            }
+        }
+    }
+
+    private static bool IsWindowsLeaseContention(IOException error)
+        => OperatingSystem.IsWindows() && (error.HResult & 0xffff) is 32 or 33;
 }

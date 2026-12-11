@@ -1,3 +1,4 @@
+using HardwareTest.Core.Runs;
 using HardwareTest.Features.Presentation;
 using HardwareTest.Widgets.MeasurementPlot;
 using ReactiveUI;
@@ -51,11 +52,13 @@ public sealed class LiveSeriesBuffer(LiveSeriesKey key)
     public double? LimitLow { get; private set; }
     public double? LimitHigh { get; private set; }
     public double LatestValue { get; private set; }
+    internal double? LatestCoordinate { get; private set; }
     public DateTimeOffset? LatestTimestamp { get; private set; }
     public int Count { get; private set; }
     public long SamplesReceived { get; private set; }
     public PlotAxis Axis => Key.IsCapture
-        ? CaptureTrace.Axis(_hasCoordinates, _hasCaptureTime, _hasCaptureIndices, Key.CoordinateUnit)
+        ? CaptureTrace.Axis(_hasCoordinates || _hasIntervals || CaptureCoordinateContract.RequiresIncreasingFrequency(Key.CoordinateUnit, Key.CoordinateBasis),
+            _hasCaptureTime, _hasCaptureIndices, Key.CoordinateUnit, Key.CoordinateBasis)
         : new(PlotAxisKind.Elapsed);
     public bool UsesTimeAxis => Axis.IsElapsed;
 
@@ -77,6 +80,7 @@ public sealed class LiveSeriesBuffer(LiveSeriesKey key)
         _t0 ??= timestamp;
         elapsedMs = CaptureTrace.Finite(elapsedMs);
         coordinate = CaptureTrace.Finite(coordinate);
+        LatestCoordinate = coordinate ?? LatestCoordinate;
         var elapsed = elapsedMs is { } ms
             ? ms / 1000.0
             : Math.Max(0, (timestamp - _t0.Value).TotalSeconds);
@@ -125,7 +129,8 @@ public sealed class LiveSeriesBuffer(LiveSeriesKey key)
         if (axis.IsElapsed && includeOrdinal is { } ordinal && ordinal >= firstOrdinal && ordinal < SamplesReceived)
             minElapsed = Math.Min(minElapsed, _elapsed[(start + (int)(ordinal - firstOrdinal)) % Capacity]);
 
-        var size = _hasIntervals ? Count * 6 : Count;
+        var isolated = CaptureTrace.DrawIsolated(Key.CoordinateBasis);
+        var size = _hasIntervals ? Count * 6 : isolated ? Count * 2 : Count;
         var xs = new double[size];
         var ys = new double[size];
         var ordinals = new long[size];
@@ -156,7 +161,8 @@ public sealed class LiveSeriesBuffer(LiveSeriesKey key)
                     PlotAxisKind.Numeric => _coordinates[idx],
                     _ => firstOrdinal + i + 1,
                 };
-                AddPoint(x, _values[idx], idx, firstOrdinal + i);
+                AddPoint(x, CaptureCoordinateContract.RequiresInterval(Key.CoordinateBasis) ? double.NaN : _values[idx], idx, firstOrdinal + i);
+                if (isolated) AddPoint(x, double.NaN, idx, firstOrdinal + i);
             }
         }
 

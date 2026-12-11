@@ -88,12 +88,20 @@ public static class PresentationRoleMap
     {
         var groups = new Dictionary<SampleStream, List<StoredSample>>();
         var sequences = new Dictionary<SampleStream, CaptureTraceProgress>();
+        var identities = new Dictionary<(Guid Run, string Capture), SampleStream>();
+        var conflicts = new HashSet<(Guid Run, string Capture)>();
         foreach (var sample in samples)
         {
             var capture = sample.IsCapture || CaptureTrace.HasCaptureCoordinates(sample.SampleIndex, sample.CaptureId, sample.CaptureCoordinateBasis,
                 sample.CaptureCoordinate, sample.CaptureCoordinateUnit);
             var key = new SampleStream(capture, capture ? sample.StepRunId : null, sample.Unit,
-                sample.CaptureCoordinateBasis, sample.CaptureId, sample.CaptureCoordinateUnit);
+                CaptureCoordinateContract.GroupingBasis(sample.CaptureCoordinateBasis), sample.CaptureId, sample.CaptureCoordinateUnit);
+            if (capture && sample.StepRunId is { } execution && !string.IsNullOrWhiteSpace(sample.CaptureId))
+            {
+                var identity = (execution, sample.CaptureId);
+                if ((!identities.TryAdd(identity, key) && identities[identity] != key) || !CaptureCoordinateContract.MatchesPublication(sample))
+                    _ = conflicts.Add(identity);
+            }
             if (capture && string.IsNullOrWhiteSpace(key.CaptureId))
             {
                 _ = sequences.TryGetValue(key, out var sequence);
@@ -118,11 +126,17 @@ public static class PresentationRoleMap
             rows.Add(sample);
         }
 
-        return groups.Select(group => (group.Key, group.Value));
+        return groups.Where(group => group.Key.Execution is not { } run || group.Key.CaptureId is not { } id || !conflicts.Contains((run, id)))
+            .Select(group => (group.Key, group.Value));
     }
 
     private static PresentationTileViewModel? BuildTile(SampleStream key, List<StoredSample> rows)
     {
+        if (key.Capture && (!CaptureCoordinateContract.MatchesDomain(key.CoordinateUnit, key.Basis)
+            || !CaptureCoordinateContract.MatchesFrequencyExtent(rows)))
+        {
+            return null;
+        }
         var ordered = key.Capture ? rows.ToArray() : [.. rows
             .OrderBy(sample => sample.IterationIndex ?? int.MaxValue)
             .ThenBy(sample => sample.Timestamp)];
@@ -145,25 +159,37 @@ public static class PresentationRoleMap
         if (kind == PresentationTileKind.Timeseries)
         {
             var elapsed = ordered.All(sample => CaptureTrace.Finite(sample.ElapsedMs).HasValue);
+            var increasing = key.Capture && CaptureCoordinateContract.RequiresIncreasingFrequency(key.CoordinateUnit, key.Basis);
+            var physical = increasing || ordered.Any(sample => CaptureTrace.Finite(sample.CaptureCoordinate).HasValue
+                || CaptureCoordinateContract.TryGetDisplayInterval(key.Basis, sample.CaptureCoordinate, sample.CaptureIntervalStart,
+                    sample.CaptureCoordinateEnd, sample.Value, sample.CaptureMaximum, out _));
             axis = key.Capture
-                ? CaptureTrace.Axis(ordered.Any(sample => CaptureTrace.Finite(sample.CaptureCoordinate).HasValue), elapsed,
-                    ordered.All(sample => sample.SampleIndex.HasValue), key.CoordinateUnit)
+                ? CaptureTrace.Axis(physical, elapsed, ordered.All(sample => sample.SampleIndex.HasValue), key.CoordinateUnit, key.Basis)
                 : new PlotAxis(elapsed ? PlotAxisKind.Elapsed : PlotAxisKind.Index);
             points = new(ordered.Length);
+            var lastFrequency = double.NegativeInfinity;
             for (var i = 0; i < ordered.Length; i++)
             {
                 var sample = ordered[i];
-                if (sample.CaptureIntervalStart is { } start && sample.CaptureCoordinateEnd is { } end)
+                if (increasing && CaptureTrace.Finite(sample.CaptureCoordinate) is { } frequency)
                 {
-                    points.AddRange(CaptureTrace.Interval(start, end, sample.Value, sample.CaptureMaximum)
+                    if (frequency <= lastFrequency) return null;
+                    lastFrequency = frequency;
+                }
+                if (CaptureCoordinateContract.TryGetDisplayInterval(key.Basis, sample.CaptureCoordinate,
+                    sample.CaptureIntervalStart, sample.CaptureCoordinateEnd, sample.Value, sample.CaptureMaximum, out var interval))
+                {
+                    points.AddRange(CaptureTrace.Interval(interval.Start, interval.End, sample.Value, interval.Maximum)
                         .Select(point => (point.X, point.Y, sample)));
                 }
                 else
                 {
-                    points.Add((CaptureTrace.X(axis, sample.CaptureCoordinate, sample.ElapsedMs,
-                        key.Capture ? sample.SampleIndex : i, i + 1), sample.Value, sample));
+                    var x = CaptureTrace.X(axis, sample.CaptureCoordinate, sample.ElapsedMs, key.Capture ? sample.SampleIndex : i, i + 1);
+                    points.Add((x, CaptureCoordinateContract.RequiresInterval(key.Basis) ? double.NaN : sample.Value, sample));
+                    if (CaptureTrace.DrawIsolated(key.Basis)) points.Add((x, double.NaN, sample));
                 }
             }
+            if (!points.Any(point => double.IsFinite(point.X) && double.IsFinite(point.Y))) return null;
         }
 
         var limitRows = points?.Select(point => point.Sample) ?? ordered;
@@ -173,7 +199,7 @@ public static class PresentationRoleMap
             CaptureRunId = key.Execution,
             CaptureId = key.CaptureId,
             CaptureSegment = key.Segment,
-            CaptureCoordinateBasis = key.Basis,
+            CaptureCoordinateBasis = ordered[0].CaptureCoordinateBasis,
             TimestampIsHostReceipt = last.TimestampIsHostReceipt,
             PointLimits = key.Capture && ordered.Any(sample => sample.LimitLow.HasValue || sample.LimitHigh.HasValue)
                 ? new PlotPointLimits(

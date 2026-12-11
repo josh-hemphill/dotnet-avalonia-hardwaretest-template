@@ -1,3 +1,4 @@
+using HardwareTest.Core.Runs;
 using HardwareTest.Widgets.MeasurementPlot;
 
 namespace HardwareTest.Features.Presentation;
@@ -18,12 +19,31 @@ internal static class CaptureTrace
         return segment > 0 ? $" · Acquisition {segment + 1}" : string.Empty;
     }
 
-    public static PlotAxis Axis(bool hasCoordinate, bool hasElapsed, bool hasIndices, string? coordinateUnit)
+    public static PlotAxis Axis(bool hasCoordinate, bool hasElapsed, bool hasIndices, string? coordinateUnit, string? basis)
     {
-        if (hasCoordinate && !string.IsNullOrWhiteSpace(coordinateUnit)) return new(PlotAxisKind.Numeric, coordinateUnit);
+        if (hasCoordinate && !string.IsNullOrWhiteSpace(coordinateUnit))
+        {
+            var label = CaptureCoordinateContract.IsFrequencyUnit(coordinateUnit) && !CaptureCoordinateContract.IsFrequencyAxis(coordinateUnit, basis)
+                ? "Coordinate" : null;
+            if (coordinateUnit == "s")
+            {
+                if (CaptureCoordinateContract.IsNominalSweepTime(basis))
+                {
+                    label = "Nominal sweep position";
+                }
+                else if (CaptureCoordinateContract.IsWaveformSamples(basis) || CaptureCoordinateContract.RequiresInterval(basis))
+                {
+                    label = "Acquisition time";
+                }
+            }
+            return new(PlotAxisKind.Numeric, coordinateUnit) { CoordinateLabel = label };
+        }
         if (hasElapsed) return new(PlotAxisKind.Elapsed);
         return new(hasIndices ? PlotAxisKind.Index : PlotAxisKind.Order);
     }
+
+    public static bool DrawIsolated(string? basis)
+        => CaptureCoordinateContract.IsPeakBins(basis) || CaptureCoordinateContract.IsNominalSweepTime(basis);
 
     // Each envelope rectangle or peak bin is a separate path. The gap prevents
     // interpolation of extrema or conversion of bins into a point-sampled trace.

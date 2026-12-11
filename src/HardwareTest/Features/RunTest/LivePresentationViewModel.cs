@@ -107,6 +107,8 @@ public partial class LivePresentationViewModel : ReactiveObject
         _gaugeTiles.Clear();
         _series.Clear();
         _captureSequences.Clear();
+        _captureShapes.Clear();
+        _outOfOrderCaptures.Clear();
         _seriesOrder.Clear();
         _announcedOutOfBand.Clear();
         ClearTimingChrome();

@@ -167,14 +167,15 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
         IReadOnlyList<StoredEvent>? preservedEvents,
         IReadOnlyList<string>? sampleScopePaths,
         IReadOnlyList<SpectrumEnvelopeUse>? spectrum = null,
-        IReadOnlyDictionary<Guid, string>? authoredSlots = null, Guid? compositionOwner = null, bool publishTerminal = true)
+        IReadOnlyDictionary<Guid, string>? authoredSlots = null, Guid? compositionOwner = null, bool publishTerminal = true,
+        Func<IReadOnlyList<StoredSample>, Task<IReadOnlyList<SpectrumEnvelopeUse>>>? observedSpectrum = null)
     {
         OpenTapRunSummary summary;
         try
         {
             summary = await ExecuteCoreAsync(plan, planDisplayName, dutIdentity, dut, progress,
                 cancellationToken, runId, updateNode, resolvePath, preservedSamples, preservedEvents,
-                sampleScopePaths, spectrum, authoredSlots, compositionOwner).ConfigureAwait(false);
+                sampleScopePaths, spectrum, authoredSlots, compositionOwner, observedSpectrum).ConfigureAwait(false);
         }
         finally
         {
@@ -199,7 +200,8 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
         IReadOnlyList<StoredEvent>? preservedEvents,
         IReadOnlyList<string>? sampleScopePaths,
         IReadOnlyList<SpectrumEnvelopeUse>? spectrum = null,
-        IReadOnlyDictionary<Guid, string>? authoredSlots = null, Guid? compositionOwner = null)
+        IReadOnlyDictionary<Guid, string>? authoredSlots = null, Guid? compositionOwner = null,
+        Func<IReadOnlyList<StoredSample>, Task<IReadOnlyList<SpectrumEnvelopeUse>>>? observedSpectrum = null)
     {
         SessionFields = dutIdentity?.SessionFields ?? FrozenDictionary<string, JsonElement>.Empty;
         progress = HardwareObserverContext.Wrap(progress);
@@ -319,8 +321,6 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
                 }).ConfigureAwait(false);
 
             var guidance = _events.LastOrDefault(mark => string.Equals(mark.Name, "OperatorGuidance", StringComparison.OrdinalIgnoreCase))?.Label;
-            MergePreservedSamples(preservedSamples, sampleScopePaths);
-            MergePreservedEvents(preservedEvents, sampleScopePaths);
 
             var verdict = planRun.Verdict;
             if (!deviceFailures.IsEmpty) verdict = Verdict.Error;
@@ -338,8 +338,10 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
                     : (!deviceFailures.IsEmpty ? DeviceFailureText()
                         : verdict == Verdict.Fail ? "One or more steps failed" : verdict == Verdict.Error ? guidance : null));
 
-            summary = ApplySpectrum(summary, spectrum ?? []);
-            return summary;
+            summary = await ApplySpectrumAsync(summary, spectrum ?? [], observedSpectrum).ConfigureAwait(false);
+            MergePreservedSamples(preservedSamples, sampleScopePaths);
+            MergePreservedEvents(preservedEvents, sampleScopePaths);
+            return sampleScopePaths is null ? summary : summary with { Samples = [.. _samples], Events = [.. _events] };
         }
         catch (Exception ex) when (Control.IsCancellationRequested && (ex is OperationCanceledException || ex.GetType().Name.Contains("Abort", StringComparison.Ordinal)))
         {
@@ -355,8 +357,7 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
                 started,
                 stoppedResult == RunResult.Cancelled ? "Aborted" : "Error",
                 deviceFailures.IsEmpty ? "Safety stop" : DeviceFailureText());
-            summary = ApplySpectrum(summary, spectrum ?? []);
-            return summary;
+            return summary with { SpectrumEnvelopes = spectrum ?? [] };
         }
         finally
         {

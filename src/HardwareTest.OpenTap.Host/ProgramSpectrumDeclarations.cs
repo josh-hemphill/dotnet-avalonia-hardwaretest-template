@@ -61,7 +61,11 @@ internal static class ProgramSpectrumDeclarations
 
     internal static string? ProducerError(IReadOnlyList<SpectrumEnvelope>? envelopes, TestPlan plan)
     {
-        if (envelopes is null || !envelopes.Any(envelope => envelope?.FrequencyBinding?.ProducerStepId is not null)) return null;
+        if (envelopes is null || !envelopes.Any(envelope =>
+            envelope?.CaptureProducerStepId is not null || envelope?.FrequencyBinding?.ProducerStepId is not null))
+        {
+            return null;
+        }
         var steps = OpenTapStepTree.Flatten(plan).Where(PlanDeviceOverlay.IsEnabled).ToLookup(step => step.Id);
         return ProgramSidecar.SpectrumProducerError(envelopes, id => steps[id].Count() == 1);
     }

@@ -157,7 +157,7 @@ public sealed partial class RunExecutionViewModel
             _ = _attemptLedger.TryGetValue(selectionPath, out var ledger);
             var attemptNo = ledger?.AttemptCount ?? 1;
             var badge = ledger?.Display ?? $"{attemptNo}";
-            status = $"Attempt #{attemptNo} for {selectionName ?? selectionPath} ({badge}). Snapshot also saved to Results.";
+            status = $"Attempt #{attemptNo} for {selectionName ?? selectionPath}: {summary.Result} ({badge}). Snapshot also saved to Results.";
         }
 
         else

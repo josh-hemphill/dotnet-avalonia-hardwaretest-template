@@ -1,3 +1,4 @@
+using HardwareTest.Core.Runs;
 using HardwareTest.Widgets.MeasurementPlot;
 using ReactiveUI;
 using ReactiveUI.SourceGenerators;
@@ -34,7 +35,9 @@ public sealed record WaveformLayerSource(
                ? string.IsNullOrWhiteSpace(primary.CoordinateBasis)
                    && string.Equals(StepPath, primary.StepPath, StringComparison.OrdinalIgnoreCase)
                    && string.Equals(MetricKey, primary.MetricKey, StringComparison.OrdinalIgnoreCase)
-               : string.Equals(CoordinateBasis, primary.CoordinateBasis, StringComparison.Ordinal));
+               : string.Equals(CoordinateBasis, primary.CoordinateBasis, StringComparison.Ordinal)
+                   || (CaptureCoordinateContract.IsPointSamples(CoordinateBasis)
+                       && CaptureCoordinateContract.IsPointSamples(primary.CoordinateBasis)));
 }
 
 public sealed record WaveformReferenceRun(string RunId, string Label, bool IsGoldenSource);

@@ -1,3 +1,4 @@
+using HardwareTest.Core.Runs;
 using HardwareTest.Features.Presentation;
 using HardwareTest.OpenTap.Host;
 
@@ -12,6 +13,8 @@ public partial class LivePresentationViewModel
     private readonly Dictionary<LiveSeriesKey, LiveSeriesBuffer> _series = [];
     private readonly List<LiveSeriesKey> _seriesOrder = [];
     private readonly Dictionary<LiveSeriesKey, CaptureTraceProgress> _captureSequences = [];
+    private readonly Dictionary<(string Step, string Metric, Guid Execution, string Capture), LiveSeriesKey?> _captureShapes = [];
+    private readonly HashSet<LiveSeriesKey> _outOfOrderCaptures = [];
 
     /// Routes one sample to the plot buffer or gauge tiles. Returns true when it buffered a plot sample.
     public bool ApplySample(
@@ -55,8 +58,31 @@ public partial class LivePresentationViewModel
         var capture = sample.IsCapture || CaptureTrace.HasCaptureCoordinates(sample.SampleIndex, sample.CaptureId, sample.CaptureCoordinateBasis,
             sample.CaptureCoordinate, sample.CaptureCoordinateUnit);
         var key = new LiveSeriesKey(stepPath ?? string.Empty, sample.EffectiveMetricKey, capture,
-            capture ? sample.StepRunId : null, capture ? sample.Unit : null, capture ? sample.CaptureCoordinateBasis : null,
+            capture ? sample.StepRunId : null, capture ? sample.Unit : null, capture ? CaptureCoordinateContract.GroupingBasis(sample.CaptureCoordinateBasis) : null,
             capture ? sample.CaptureId : null, capture ? sample.CaptureCoordinateUnit : null, TimestampIsHostReceipt: sample.TimestampIsHostReceipt);
+        var compatible = CaptureCoordinateContract.MatchesDomain(key.CoordinateUnit, key.CoordinateBasis);
+        if (capture && key.CaptureRunId is { } execution && !string.IsNullOrWhiteSpace(key.CaptureId))
+        {
+            var identity = (key.StepPath, key.MetricKey, execution, key.CaptureId);
+            if (_captureShapes.TryGetValue(identity, out var earlier))
+            {
+                if (earlier is not { } shape) return false;
+                if (shape.TraceUnit != key.TraceUnit || shape.CoordinateBasis != key.CoordinateBasis
+                    || shape.CoordinateUnit != key.CoordinateUnit || !compatible)
+                {
+                    // A later chunk can expose an incoherent publication. Withdraw its prior points.
+                    _captureShapes[identity] = null;
+                    _ = _series.Remove(shape);
+                    return _seriesOrder.Remove(shape);
+                }
+                key = shape;
+            }
+            else
+            {
+                _captureShapes.Add(identity, compatible ? key : null);
+            }
+        }
+        if (!compatible) return false;
         if (capture && string.IsNullOrWhiteSpace(key.CaptureId))
         {
             _ = _captureSequences.TryGetValue(key, out var sequence);
@@ -73,9 +99,20 @@ public partial class LivePresentationViewModel
             }
         }
 
+        if (_outOfOrderCaptures.Contains(key)) return false;
+        if (CaptureCoordinateContract.RequiresIncreasingFrequency(key.CoordinateUnit, key.CoordinateBasis)
+            && CaptureTrace.Finite(sample.CaptureCoordinate) is { } hz
+            && _series.TryGetValue(key, out var previous) && previous.LatestCoordinate is { } last && hz <= last)
+        {
+            _ = _outOfOrderCaptures.Add(key);
+            _ = _series.Remove(key);
+            return _seriesOrder.Remove(key);
+        }
+
         var buffer = GetOrCreateSeries(key);
-        (double Start, double End, double? Maximum)? interval = sample.CaptureIntervalStart is { } start && sample.CaptureCoordinateEnd is { } end
-            ? (start, end, sample.CaptureMaximum) : null;
+        (double Start, double End, double? Maximum)? interval = CaptureCoordinateContract.TryGetDisplayInterval(key.CoordinateBasis,
+            sample.CaptureCoordinate, sample.CaptureIntervalStart, sample.CaptureCoordinateEnd, sample.Value, sample.CaptureMaximum, out var bounds)
+            ? bounds : null;
         buffer.Append(sample.Value, sample.Timestamp, sample.LimitLow, sample.LimitHigh, sample.Unit,
             sample.ElapsedMs, sample.SampleIndex, sample.CaptureCoordinate, interval);
         return true;
