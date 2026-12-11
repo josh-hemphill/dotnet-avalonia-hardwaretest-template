@@ -345,7 +345,7 @@ public partial class InstrumentsViewModel : ReactiveObject
             var existing = saved.FirstOrDefault(o =>
                 string.Equals(o.PlanId, planId, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(o.SlotName, slot.Name, StringComparison.OrdinalIgnoreCase));
-            var identity = _idnStore?.Find(planId, slot.Name);
+            var identity = string.IsNullOrEmpty(slot.StationSerialSlot) ? _idnStore?.Find(planId, slot.Name) : null;
             var resource = string.IsNullOrWhiteSpace(existing?.Resource) ? slot.ResourceName : existing.Resource.Trim();
             var item = new SlotOverrideItemViewModel(
                 planId,

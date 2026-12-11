@@ -188,7 +188,8 @@ export async function verifyAdvancedTestSet({
         const record = JSON.parse(await fs.readFile(join(mixedEvidence, "training-runs", mixedSmoke.runId, "run.json"), "utf8"));
         if (mixedSmoke.result !== "Passed" || record.simulation?.scenario !== nativeGpibInstallerScenario || record.simulation?.digest !== sha256
             || !record.samples.some((sample: { metricKey: string; value: number }) => sample.metricKey === "dut-commands.status" && sample.value === 1)
-            || !record.samples.some((sample: { unit: string; value: number }) => sample.unit === "V" && sample.value === -0.1)) {
+            || !record.samples.some((sample: { unit: string; value: number; instrumentResult?: { parameters?: Record<string, string> } }) =>
+                sample.unit === "V" && sample.value === -0.1 && sample.instrumentResult?.parameters?.Operation === "DmmRead")) {
             throw new Error("The deployed mixed smoke did not retain the two approved transport results.");
         }
         console.info(`Installed ${rid} scripted GPIB and station serial run ${mixedSmoke.runId}.`);

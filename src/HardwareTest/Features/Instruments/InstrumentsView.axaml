@@ -69,7 +69,7 @@
                   <TextBlock Text="{Binding SelectedSlot.Summary}" TextWrapping="Wrap"/>
                   <TextBlock Text="{Binding SelectedSlot.PlanId, StringFormat='Plan ID: {0}'}" TextWrapping="Wrap"/>
                   <TextBlock Text="{Binding SelectedSlot.TypeName, StringFormat='Adapter type: {0}'}" TextWrapping="Wrap"/>
-                  <TextBlock Text="{Binding SelectedSlot.PlanDefaultResource, StringFormat='Plan address: {0}'}" TextWrapping="Wrap"/>
+                  <TextBlock Text="{Binding SelectedSlot.PlanDefaultResource, StringFormat='Default address: {0}'}" TextWrapping="Wrap"/>
                   <TextBlock x:Name="ManualAddressLabel" Text="Station override address" TextWrapping="Wrap"/>
                   <TextBox Text="{Binding SelectedSlot.OverrideResource}" IsReadOnly="{Binding !CanEditSelectedOverride}" MinHeight="40" AutomationProperties.Name="Station override address" AutomationProperties.LabeledBy="{Binding #ManualAddressLabel}" AutomationProperties.HelpText="{Binding BindingOwnershipHint}"/>
                   <Button Content="Clear override" Command="{Binding ClearOverrideCommand}" IsEnabled="{Binding CanEditBindings}" HorizontalAlignment="Left" Classes="operator" AutomationProperties.Name="Clear selected instrument override"/>
