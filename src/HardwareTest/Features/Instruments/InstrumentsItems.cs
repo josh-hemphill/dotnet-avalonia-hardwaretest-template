@@ -133,7 +133,7 @@ public partial class SlotOverrideItemViewModel : ReactiveObject
     public string ConfigurationIssue => IsStationSerial && IsOverridden
         && !string.Equals(PlanDefaultResource, OverrideResource.Trim(), PlanDefaultResource.StartsWith("/dev/", StringComparison.Ordinal)
             ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase)
-        ? "Clear the saved plan override to use the station serial mapping."
+        ? "Clear the saved plan override and save changes to use the station serial mapping."
         : _configurationIssue;
     public string ConfigurationWarning { get; }
     public bool? SupportsIdentityQuery { get; }
