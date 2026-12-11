@@ -44,7 +44,9 @@ public sealed partial class StationDeployment
         }
         var serial = recipe.SerialEndpoints
             ?? settings["serialEndpoints"]?.Deserialize(StationDeploymentJson.Default.StationSerialEndpointMappingArray);
-        var canonical = serial is null ? null : ValidateSerialMappings(serial);
+        var allowMock = recipe.NativeGpibSimulation is not null || (settings["nativeGpibSimulation"] is not null
+            && settings["useMockVisa"] is JsonValue mockMode && mockMode.TryGetValue<bool>(out var mock) && mock);
+        var canonical = serial is null ? null : ValidateSerialMappings(serial, allowMock);
         if (!overrides)
         {
             DeploymentFiles.Copy(source!, destination);
@@ -99,7 +101,7 @@ public sealed partial class StationDeployment
         settings.WriteTo(writer);
     }
 
-    private static StationSerialEndpointMapping[] ValidateSerialMappings(StationSerialEndpointMapping[] serial)
+    private static StationSerialEndpointMapping[] ValidateSerialMappings(StationSerialEndpointMapping[] serial, bool allowMock)
     {
         if (serial.Length > SerialEndpointAddress.MaximumMappings) throw new InvalidDataException("A station can define up to 256 serial endpoints.");
         var slots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -108,7 +110,7 @@ public sealed partial class StationDeployment
         {
             if (endpoint is null) throw new InvalidDataException("A serial endpoint mapping is empty.");
             var address = SerialEndpointAddress.ValidateMapping(endpoint.Slot, endpoint.Address, endpoint.BaudRate,
-                endpoint.TimeoutMilliseconds, slots, addresses);
+                endpoint.TimeoutMilliseconds, slots, addresses, allowMock);
             return endpoint with { Address = address };
         })];
     }

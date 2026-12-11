@@ -4,6 +4,12 @@ using System.Xml.Linq;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Plugins.Basic;
 using OpenTap;
+#if EXTERNAL_PRODUCT
+using HardwareTest.Deployment;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
+using System.Runtime.InteropServices;
+#endif
 
 namespace HardwareTest.Examples.AdvancedProcedure;
 
@@ -19,7 +25,7 @@ internal static class ProcedureWorkspace
 
     internal static string Stage(string source, string app, string data)
     {
-        var payload = CapturePluginPayload(AppContext.BaseDirectory);
+        var payload = CaptureWorkspacePlugin(source);
         var programFiles = new List<string> { ProcedurePlan.PlanName, Sidecar };
         programFiles.AddRange(Tables);
         if (File.Exists(Path.Combine(source, FixtureDiagram))) programFiles.Add(FixtureDiagram);
@@ -47,7 +53,7 @@ internal static class ProcedureWorkspace
     {
         if (Directory.Exists(workspace) && Directory.EnumerateFileSystemEntries(workspace).Any())
             throw new IOException("Choose an empty directory for the example Authoring workspace.");
-        var pluginPayload = CapturePluginPayload(AppContext.BaseDirectory);
+        var pluginPayload = CaptureWorkspacePlugin(sourceDirectory);
         const string packName = "HardwareTest Advanced Fixture";
         var programPayload = CaptureFiles(sourceDirectory, [ProcedurePlan.PlanName, Sidecar, .. Tables, FixtureDiagram]);
         var reports = ReportFiles(programPayload.Single(file => file.Name == Sidecar).Bytes);
@@ -159,7 +165,12 @@ internal static class ProcedureWorkspace
         try
         {
             _ = Directory.CreateDirectory(temporary);
-            foreach (var file in payload) File.WriteAllBytes(Path.Combine(temporary, file.Name), file.Bytes);
+            foreach (var file in payload)
+            {
+                var path = Path.Combine(temporary, file.Name);
+                _ = Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.WriteAllBytes(path, file.Bytes);
+            }
             if (Directory.Exists(destination)) { io.Move(destination, previous); movedPrevious = true; }
             io.Move(temporary, destination); committed = true;
         }
@@ -190,6 +201,84 @@ internal static class ProcedureWorkspace
                 throw new IOException("New plugin payload IS installed. Previous payload cleanup failed; backup retained at " + previous, cleanup);
             }
         }
+    }
+
+    private static PluginPayload[] CaptureWorkspacePlugin(string programDirectory)
+    {
+#if EXTERNAL_PRODUCT
+        var root = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(programDirectory)))!;
+        var recipePath = Path.Combine(root, "station-deployment.json");
+        using var recipeStream = File.OpenRead(recipePath);
+        var recipe = JsonSerializer.Deserialize(recipeStream, StationDeploymentJson.Default.StationRecipe)
+            ?? throw new InvalidDataException("The product station recipe is empty.");
+        if (recipe.ProgramId != ProcedurePlan.PlanId)
+            throw new InvalidDataException("Use the station recipe that belongs to this product.");
+
+        var rid = RuntimeInformation.RuntimeIdentifier;
+        var destinations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var identities = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var plugin = typeof(FixtureProcedureStep).Assembly.GetName().Name;
+        var payload = new List<PluginPayload>();
+        long bytes = 0;
+        foreach (var file in recipe.PluginFiles.Where(file => file.Rid is null || file.Rid == rid))
+        {
+            const string productPrefix = "AdvancedProcedure/";
+            if (!file.Destination.StartsWith(productPrefix, StringComparison.Ordinal))
+                throw new InvalidDataException("Product plugin destinations must be inside the product plugin directory.");
+            var name = file.Destination[productPrefix.Length..];
+            if (!destinations.Add(name) || name.Split('/').Any(segment =>
+                    segment is "" or "." or ".." || segment != segment.Trim() || segment.EndsWith('.')
+                    || segment.Any(character => !char.IsAsciiLetterOrDigit(character) && character is not ('.' or '-' or '_' or ' '))))
+            {
+                throw new InvalidDataException("Product plugin destinations must be unique portable relative paths.");
+            }
+            var source = Path.GetFullPath(file.Source, root);
+            var relative = Path.GetRelativePath(root, source);
+            if (Path.IsPathRooted(relative) || relative == ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+                throw new InvalidDataException("Product plugin files must come from inside the product repository.");
+            for (string? path = source; path is not null && path != root; path = Path.GetDirectoryName(path))
+            {
+                if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidDataException("Product plugin files cannot cross a symbolic link.");
+            }
+            using var input = File.OpenRead(source);
+            if (input.Length > 16000000 || input.Length > 32000000 - bytes)
+                throw new InvalidDataException("The product plugin payload exceeds the supported bound.");
+            var content = new byte[checked((int)input.Length)];
+            input.ReadExactly(content);
+            if (input.ReadByte() != -1) throw new IOException("A product plugin file grew during capture.");
+            if (name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+            {
+                var basename = Path.GetFileNameWithoutExtension(name);
+                using var pe = new PEReader(new MemoryStream(content, writable: false));
+                var metadata = pe.HasMetadata ? pe.GetMetadataReader() : null;
+                var identity = metadata is { IsAssembly: true } ? metadata.GetString(metadata.GetAssemblyDefinition().Name) : null;
+                if (IsHostAssembly(basename) || (identity is not null && (IsHostAssembly(identity) || !identities.Add(identity))))
+                    throw new InvalidDataException($"Product plugin file '{name}' conflicts with an application assembly.");
+            }
+            bytes += content.LongLength;
+            payload.Add(new(name, content));
+        }
+        if (plugin is null || !identities.Contains(plugin))
+            throw new InvalidDataException($"The station recipe does not include the product Plugin for {rid}.");
+        return [.. payload];
+
+        bool IsHostAssembly(string name)
+        {
+            if (name.Equals(plugin, StringComparison.OrdinalIgnoreCase)
+                || name.Equals("InstrumentComponents.IO", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("InstrumentComponents.Analysis", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+            return name.StartsWith("OpenTap", StringComparison.OrdinalIgnoreCase)
+                || name.StartsWith("HardwareTest", StringComparison.OrdinalIgnoreCase)
+                || name.StartsWith("InstrumentComponents", StringComparison.OrdinalIgnoreCase);
+        }
+#else
+        _ = programDirectory;
+        return CapturePluginPayload(AppContext.BaseDirectory);
+#endif
     }
 
     internal static PluginPayload[] CapturePluginPayload(string directory)

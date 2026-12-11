@@ -76,7 +76,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         _cancelExecuteWithToken = cancelExecuteWithToken;
         _clock = clock ?? SystemClock.Instance;
         _serialDataDirectory = _settings.DataDirectory;
-        _serialEndpoints = StationSerialEndpoint.Canonicalize(_settings.SerialEndpoints)
+        _serialEndpoints = StationSerialEndpoint.Canonicalize(_settings.SerialEndpoints, allowMock: _settings.UseMockVisa && _settings.NativeGpibSimulation is not null)
             .ToFrozenDictionary(endpoint => endpoint.Slot, StringComparer.OrdinalIgnoreCase);
         _catalog = new OpenTapHostCatalog(_settings, _logger, visaBroker, false, true, nativeOpen);
     }

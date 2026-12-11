@@ -1,0 +1,21 @@
+using Xunit;
+
+namespace HardwareTest.Examples.AdvancedProcedure.Tests;
+
+public sealed class DutProtocolTests
+{
+    [Fact]
+    public void Parses_protocol_identity_and_current()
+    {
+        Assert.Equal(new DutIdentity("Example Instruments", "Signal Board", "SIM-001", "1.0"),
+            DutProtocol.Identity("Example Instruments,Signal Board,SIM-001,1.0"));
+        Assert.Equal(0.496, DutProtocol.Current("4.96e-1"));
+    }
+
+    [Theory]
+    [InlineData("NaN")]
+    [InlineData("0,496")]
+    [InlineData("0.496 A")]
+    public void Rejects_invalid_current_replies(string reply)
+        => Assert.Throws<DutParseException>(() => DutProtocol.Current(reply));
+}

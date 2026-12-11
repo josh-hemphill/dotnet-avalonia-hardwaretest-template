@@ -32,6 +32,15 @@ public sealed class SerialDutPort : Instrument, IStationSerialResource
         : new(Address, BaudRate, TimeoutMs, EnablePhysicalPort);
     public string? StationSerialSlot { get; set; }
 
+    public bool SupportsMockSerialEndpoint(string address) => address.Equals(MockAddress, StringComparison.OrdinalIgnoreCase);
+
+    internal bool HasSimulationConfiguration()
+    {
+        var config = ConfigurationNow;
+        return !config.Physical && SupportsMockSerialEndpoint(config.Address)
+            && config.Baud > 0 && config.Timeout is >= 1 and <= 60000;
+    }
+
     public IDisposable ApplyStationSerialEndpoint(StationSerialEndpoint? endpoint, string stationDataDirectory)
     {
         if (IsConnected || _opened is not null || _stationDataDirectory is not null)
@@ -77,7 +86,7 @@ public sealed class SerialDutPort : Instrument, IStationSerialResource
             if (_opened is not null) throw new InvalidOperationException("The previous serial release is unresolved.");
             var config = ConfigurationNow;
             if (config.Timeout is < 1 or > 60000 || config.Baud <= 0) throw new ArgumentException("Use a positive baud rate and a timeout of 1..60000 ms.");
-            bool mock = config.Address.Equals(MockAddress, StringComparison.OrdinalIgnoreCase);
+            bool mock = SupportsMockSerialEndpoint(config.Address);
             if (!mock && !config.Physical) throw new InvalidOperationException("EnablePhysicalPort is required before opening a physical resource.");
             var claim = mock ? null : SerialEndpointOwnership.Acquire(config.Address);
             if (claim is not null && _stationDataDirectory is { } directory)
@@ -107,7 +116,7 @@ public sealed class SerialDutPort : Instrument, IStationSerialResource
             try { port = _testPortFactory(config.Address, config.Baud) ?? throw new InvalidOperationException("Missing test port."); }
             catch { _openAttemptFailed = true; _testOpenUnresolved = true; MarkUncertain(); throw; }
         }
-        else if (config.Address.Equals(MockAddress, StringComparison.OrdinalIgnoreCase))
+        else if (SupportsMockSerialEndpoint(config.Address))
         {
             port = new MockPort();
         }
