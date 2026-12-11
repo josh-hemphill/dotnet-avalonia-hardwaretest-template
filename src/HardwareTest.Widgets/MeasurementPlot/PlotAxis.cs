@@ -1,3 +1,5 @@
+using HardwareTest.Core.Runs;
+
 namespace HardwareTest.Widgets.MeasurementPlot;
 
 public enum PlotAxisKind
@@ -10,6 +12,8 @@ public enum PlotAxisKind
 
 public readonly record struct PlotAxis(PlotAxisKind Kind, string? Unit = null)
 {
+    public string? CoordinateLabel { get; init; }
+    public string NumericLabel => CoordinateLabel ?? (CaptureCoordinateContract.IsFrequencyUnit(Unit) ? "Frequency" : "Coordinate");
     public bool IsElapsed => Kind == PlotAxisKind.Elapsed;
     public bool IsComparable => Kind != PlotAxisKind.Order;
 

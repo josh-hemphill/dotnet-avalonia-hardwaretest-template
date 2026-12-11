@@ -244,6 +244,9 @@ internal sealed partial class ProgressResultListener : ResultListener
         var captureIdCol = capture ? result.Columns.FirstOrDefault(c => c.Name == "CaptureId") : null;
         var coordinateCol = capture ? result.Columns.FirstOrDefault(c => c.Name == "Coordinate") : null;
         var coordinateUnitCol = capture ? result.Columns.FirstOrDefault(c => c.Name == "CoordinateUnit") : null;
+        var intervalStartCol = capture ? result.Columns.FirstOrDefault(c => c.Name == "IntervalStart") : null;
+        var coordinateEndCol = capture ? result.Columns.FirstOrDefault(c => c.Name == "CoordinateEnd") : null;
+        var maximumCol = capture ? result.Columns.FirstOrDefault(c => c.Name == "Maximum") : null;
         if (valueCol is null)
         {
             return;
@@ -282,6 +285,9 @@ internal sealed partial class ProgressResultListener : ResultListener
                 CaptureCoordinateBasis = ReadCaptureText(basisCol, i),
                 CaptureCoordinate = TryReadOptionalDouble(coordinateCol, i),
                 CaptureCoordinateUnit = ReadCaptureText(coordinateUnitCol, i),
+                CaptureIntervalStart = ReadCaptureExtent(intervalStartCol, i),
+                CaptureCoordinateEnd = ReadCaptureExtent(coordinateEndCol, i),
+                CaptureMaximum = ReadCaptureExtent(maximumCol, i),
                 Value = value,
                 StepPath = stepPath,
                 IterationIndex = iterationIndex,
@@ -565,6 +571,14 @@ internal sealed partial class ProgressResultListener : ResultListener
         {
             return null;
         }
+    }
+
+    private static double? ReadCaptureExtent(ResultColumn? column, int index)
+    {
+        if (column is null) return null;
+        if (index < column.Data.Length && column.Data.GetValue(index) is null or DBNull) return null;
+        return TryReadOptionalDouble(column, index)
+            ?? throw new InvalidDataException($"Capture column '{column.Name}' requires a finite number or a blank cell.");
     }
 
     private static string FormatSampleKey(StoredSample sample)

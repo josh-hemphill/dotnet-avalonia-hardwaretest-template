@@ -54,6 +54,8 @@ public sealed partial class MeasurementPlotView
     private void DrawTrace(double[] xs, double[] ys, Color color, LinePattern pattern, float width, string? label = null)
     {
         var displayXs = _logX ? [.. xs.Select(DisplayX)] : xs;
+        var markerXs = new List<double>();
+        var markerYs = new List<double>();
         for (var i = 0; i < ys.Length;)
         {
             if (!double.IsFinite(displayXs[i]) || !double.IsFinite(ys[i]))
@@ -63,14 +65,32 @@ public sealed partial class MeasurementPlotView
             }
             var start = i++;
             while (i < ys.Length && double.IsFinite(displayXs[i]) && double.IsFinite(ys[i])) i++;
+            if (i - start == 1)
+            {
+                markerXs.Add(displayXs[start]);
+                markerYs.Add(ys[start]);
+                continue;
+            }
             var whole = start == 0 && i == ys.Length;
             var scatter = _plot.Plot.Add.Scatter(whole ? displayXs : displayXs[start..i], whole ? ys : ys[start..i]);
-            if (label is not null) scatter.LegendText = label;
+            if (label is not null)
+            {
+                scatter.LegendText = label;
+                label = null;
+            }
             scatter.Color = color;
             scatter.LinePattern = pattern;
             scatter.LineWidth = width;
-            scatter.MarkerSize = i - start == 1 ? 6 : 0;
+            scatter.MarkerSize = 0;
         }
+        if (markerXs.Count == 0) return;
+        double[] isolatedXs = [.. markerXs];
+        double[] isolatedYs = [.. markerYs];
+        var markers = _plot.Plot.Add.Scatter(isolatedXs, isolatedYs);
+        if (label is not null) markers.LegendText = label;
+        markers.Color = color;
+        markers.LineWidth = 0;
+        markers.MarkerSize = 6;
     }
 
     private void DrawLimitMask()

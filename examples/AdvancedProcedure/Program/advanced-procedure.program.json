@@ -13,12 +13,14 @@
   "spectrumEnvelopes": [
     {
       "id": "fixture-dbv",
-      "revision": 1,
+      "revision": 2,
       "metricKey": "SpectrumAnalyzerFetchSpectrum",
       "unit": "dBV",
+      "scoringBasis": "publishedPeakBins",
+      "captureProducerStepId": "a6f7118d-e62c-27c5-f546-edfb28766232",
       "editedBy": "Advanced Procedure example",
-      "editedAt": "2026-12-05T09:15:00Z",
-      "changeReason": "Initial simulated fixture envelope",
+      "editedAt": "2026-12-11T00:00:00Z",
+      "changeReason": "Score published nominal peaks in both full and selected runs",
       "knots": [
         { "hz": 9500, "golden": -54.989735, "lower": -57.489735, "upper": -52.489735 },
         { "hz": 9750, "golden": -51.979539, "lower": -54.479539, "upper": -49.479539 },

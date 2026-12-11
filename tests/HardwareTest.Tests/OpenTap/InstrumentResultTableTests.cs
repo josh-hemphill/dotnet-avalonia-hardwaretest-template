@@ -64,13 +64,14 @@ public sealed class InstrumentResultTableTests
             Assert.True(sample.TimestampIsHostReceipt);
         });
         Assert.Equal(-19.0, samples[0].Value);
-        Assert.Equal(100.0, samples[0].CaptureIntervalStart);
-        Assert.Equal(102.0, samples[0].CaptureCoordinateEnd);
+        Assert.Equal(100.0, samples[0].CaptureCoordinate);
+        Assert.All(samples, sample => Assert.Null(sample.CaptureCoordinateEnd));
         var metadata = samples[0].InstrumentResult!;
         Assert.Equal(samples[1].CaptureId, metadata.PublicationId);
         Assert.Equal("2", metadata.Parameters["SchemaVersion"]);
         Assert.Equal(unit, metadata.Parameters["AmplitudeUnit"]);
         Assert.Equal("-10", metadata.Parameters["ReferenceLevel"]);
+        Assert.Equal("2", metadata.Parameters["BinWidthHz"]);
         Assert.Equal("2.5", metadata.Parameters["ReportedSweepTimeSeconds"]);
     }
 

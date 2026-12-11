@@ -67,10 +67,18 @@ public sealed class InlineProcedureEditorTests
         fixture.Control<TextBox>("Example frequency input").Text = "150";
         AuthoringUiFixture.Drain();
         AuthoringUiFixture.Click(fixture.Control<Button>("Preview resolved bands"));
-        Assert.Contains("unique enabled producer step", fixture.ViewModel.SpectrumEnvelopeFeedback);
+        Assert.Contains("unique enabled frequency producer step", fixture.ViewModel.SpectrumEnvelopeFeedback);
         AuthoringUiFixture.Click(fixture.Control<Button>("Apply envelope"));
         Assert.Equal(1, Assert.Single(fixture.ViewModel.SpectrumEnvelopes).Revision);
         producerField.Text = producer.Id.ToString();
+        fixture.Control<CheckBox>("Score published peak bins").IsChecked = true;
+        var multiplier = fixture.Control<TextBox>("Frequency reference multiplier");
+        multiplier.Text = "0";
+        AuthoringUiFixture.Drain();
+        AuthoringUiFixture.Click(fixture.Control<Button>("Apply envelope"));
+        Assert.Contains("positive finite reference multiplier", fixture.ViewModel.SpectrumEnvelopeFeedback);
+        Assert.Equal(1, Assert.Single(fixture.ViewModel.SpectrumEnvelopes).Revision);
+        multiplier.Text = "0.8";
         AuthoringUiFixture.Drain();
         AuthoringUiFixture.Click(fixture.Control<Button>("Preview resolved bands"));
         Assert.Contains("Carrier: 120–220 Hz", fixture.ViewModel.SpectrumEnvelopeFeedback);
@@ -82,6 +90,7 @@ public sealed class InlineProcedureEditorTests
         var envelope = Assert.Single(reopened.Sidecar.SpectrumEnvelopes!);
         Assert.Equal(2, envelope.Revision);
         Assert.Equal("Adjust tolerance", envelope.ChangeReason);
+        Assert.Equal("publishedPeakBins", envelope.ScoringBasis);
         var band = Assert.Single(envelope.Bands);
         Assert.Null(band.MaximumDeviationDb);
         Assert.Equal(0.1, band.MaximumMeanExcursionDb);

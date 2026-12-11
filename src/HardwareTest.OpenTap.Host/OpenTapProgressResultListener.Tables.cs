@@ -109,7 +109,12 @@ internal sealed partial class ProgressResultListener
         }
         catch
         {
-            if (InstrumentResultTables.IsTyped(result.Name) || WorkflowObservationTables.HasWorkflowFields(result)) RejectInstrumentPublication(result.Name);
+            if (InstrumentResultTables.IsTyped(result.Name) || WorkflowObservationTables.HasWorkflowFields(result)
+                || (string.Equals(result.Name, "Capture", StringComparison.OrdinalIgnoreCase)
+                    && result.Columns.Any(column => column.Name is "IntervalStart" or "CoordinateEnd" or "Maximum")))
+            {
+                RejectInstrumentPublication(result.Name);
+            }
             // Legacy unreserved malformed rows retain their established handling.
         }
     }

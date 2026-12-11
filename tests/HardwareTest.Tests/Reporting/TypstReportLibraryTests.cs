@@ -186,6 +186,41 @@ public sealed class TypstReportLibraryTests
             #assert(numeric.mode == "numeric" and numeric.capture-id == "A" and numeric.coordinate-unit == "Hz")
             #assert(numeric.points == ((100, 2), (none, none), (10, 4)))
             #assert(numeric.lower == ((100, 1), none, (10, 1)))
+            #let peaks = (950, 1050).map(x => (
+              channel: "peaks", captureId: "peaks", captureCoordinate: x, captureCoordinateUnit: "Hz",
+              captureCoordinateBasis: "InstrumentComponents PeakBins", captureIntervalStart: x,
+              captureCoordinateEnd: x + 100, value: -6,
+            ))
+            #let peak = plotted-series((samples: peaks)).first()
+            #assert(peak.points == ((950, -6), none, (1050, -6), none))
+            #let intervals = peaks.map(row => row + (captureCoordinateBasis: "PeakBins", captureIntervalStart: none))
+            #assert(plotted-series((samples: intervals)).first().points ==
+              ((950, -6), (1050, -6), none, (1050, -6), (1150, -6), none))
+            #let samples = peaks.enumerate().map(((i, row)) => row + (stepRunId: "attempt", captureCoordinateBasis:
+              ("PointSamples", "InstrumentComponents PointSamples").at(i)))
+            #assert(plotted-series((samples: samples)).first().points == ((950, -6), (1050, -6)))
+            #assert(plotted-series((samples: (samples.first(),))).first().points == ((950, -6),))
+            #assert(plotted-series((samples: samples.map(row => row + (captureCoordinate: none,)))) == ())
+            #assert(plotted-series((samples: samples.rev())) == ())
+            #let wrong-domain = samples.map(row => row + (captureCoordinateBasis: "InstrumentComponents Samples"))
+            #assert(plotted-series((samples: wrong-domain)) == ())
+            #let conflicting = (samples.first(), samples.last() + (captureCoordinateBasis: "PeakBins"))
+            #assert(plotted-series((samples: conflicting)) == ())
+            #let wrong-publication = (samples.first() + (instrumentResult: (
+              table: "InstrumentComponents.Spectrum.v2", publicationId: "peaks",
+              parameters: (Representation: "PeakBins", AmplitudeUnit: "dBV", StartFrequencyHz: "950", StopFrequencyHz: "1050"),
+            )), samples.last())
+            #assert(plotted-series((samples: wrong-publication)) == ())
+            #let interval = (channel: "range", isCapture: true, captureCoordinateUnit: "s",
+              captureIntervalStart: 0.1, captureCoordinateEnd: 0.2, captureMaximum: 2, value: 1)
+            #for basis in ("MinMaxEnvelope", "Legacy calibrated envelope") {
+              let plot = plotted-series((samples: (interval + (captureCoordinateBasis: basis),))).first()
+              assert(plot.mode == "numeric")
+              assert(plot.points == ((0.1, 1), (0.2, 1), (0.2, 2), (0.1, 2), (0.1, 1), none))
+            }
+            #let time-peak = interval + (captureCoordinate: 0.1, captureIntervalStart: none,
+              captureMaximum: none, captureCoordinateBasis: "InstrumentComponents NominalSweepPositions PeakBins")
+            #assert(plotted-series((samples: (time-peak,))).first().points == ((0.1, 1), none))
             Capture continuity verified
             """);
         using var reports = Service(temp);
@@ -254,6 +289,7 @@ public sealed class TypstReportLibraryTests
             Assert.Contains("Rendered 2 of 5 eligible plots.", text, StringComparison.Ordinal);
             Assert.Contains("capture-3", text, StringComparison.Ordinal);
             Assert.Contains("Golden nominal", text, StringComparison.Ordinal);
+            Assert.Contains("Frequency (Hz)", text, StringComparison.Ordinal);
             Assert.Contains("Linear Hz used", text, StringComparison.Ordinal);
             Assert.Contains("series unavailable", text, StringComparison.Ordinal);
             Assert.Contains("incomplete", text, StringComparison.Ordinal);

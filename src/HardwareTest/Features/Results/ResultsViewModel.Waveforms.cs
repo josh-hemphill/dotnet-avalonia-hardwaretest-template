@@ -181,7 +181,7 @@ public partial class ResultsViewModel
             PlotAxisKind.Elapsed => "Elapsed time",
             PlotAxisKind.Index => "Sample index",
             PlotAxisKind.Order => "Acquisition row",
-            _ => "Coordinate",
+            _ => primary.Axis.NumericLabel,
         };
         var figure = new WaveformFigure(primary.ChartSourceLabel, xLabel, primary.Axis.IsElapsed ? "s" : primary.Axis.Unit,
             primary.Unit, primary.CaptureCoordinateBasis, logX, shade, [.. traces], Bounds(true), Bounds(false));

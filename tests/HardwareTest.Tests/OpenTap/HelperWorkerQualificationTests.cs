@@ -7,8 +7,10 @@ using System.Text.Json.Nodes;
 using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Settings;
+using HardwareTest.Core.Spectra;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Host.Worker;
+using HardwareTest.OpenTap.Plugins.Basic;
 using HardwareTest.OpenTap.Plugins.Instruments;
 using HardwareTest.Tests.Fixtures;
 using OpenTap;
@@ -139,7 +141,13 @@ public sealed class HelperWorkerQualificationTests
         await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
 
         Assert.Equal(42, process.ExitCode);
+        var deadline = Stopwatch.StartNew();
         var fence = Assert.Single(StationSerialClaim.Inspect(root.Path));
+        while (fence.State == StationSerialFenceState.ActiveOrUnavailable && deadline.Elapsed < TimeSpan.FromSeconds(2))
+        {
+            await Task.Delay(10);
+            fence = Assert.Single(StationSerialClaim.Inspect(root.Path));
+        }
         Assert.Equal(endpoint, fence.Address);
         Assert.Equal(StationSerialFenceState.Released, fence.State);
         _ = Assert.Throws<InvalidOperationException>(() => StationSerialClaim.Begin(root.Path, endpoint, Guid.NewGuid()));
@@ -230,13 +238,14 @@ public sealed class HelperWorkerQualificationTests
         Assert.Equal(process, File.ReadAllText(Path.Combine(root.Path, "fixture-ready")));
     }
     [Theory]
-    [InlineData("hp3585b-owned-zero-span")]
-    [InlineData("hp3585b-legacy-single-wait-fresh-spectrum")]
-    [InlineData("34401a-fixed-dc-owned")]
-    [InlineData("34401a-fixed-dc-legacy")]
-    public async Task Actual_worker_executes_HP_retained_or_legacy_sweeps_and_qualified_DC_polling(string scenario)
+    [InlineData("hp3585b-owned-zero-span", false)]
+    [InlineData("hp3585b-legacy-single-wait-fresh-spectrum", false)]
+    [InlineData("hp3585b-legacy-single-wait-fresh-spectrum", true)]
+    [InlineData("34401a-fixed-dc-owned", false)]
+    [InlineData("34401a-fixed-dc-legacy", false)]
+    public async Task Actual_worker_executes_HP_retained_or_legacy_sweeps_and_qualified_DC_polling(string scenario, bool selected)
     {
-        using var root = new TempDataDirectory(); using var evidence = new WorkerEvidence(root.Path, scenario); var dc = scenario.StartsWith("34401a", StringComparison.Ordinal); var owned = scenario.EndsWith("owned", StringComparison.Ordinal) || scenario == "hp3585b-owned-zero-span";
+        using var root = new TempDataDirectory(); using var evidence = new WorkerEvidence(root.Path, selected ? scenario + "-selected" : scenario); var dc = scenario.StartsWith("34401a", StringComparison.Ordinal); var owned = scenario.EndsWith("owned", StringComparison.Ordinal) || scenario == "hp3585b-owned-zero-span";
         var file = dc ? "34401a-fixed-dc" : scenario;
         var fixture = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", "opentap", "helper-worker", file + ".json")))!.AsObject();
         File.WriteAllText(Path.Combine(root.Path, "worker-transport-script.json"), new JsonObject { ["Address"] = Address, ["Script"] = fixture["script"]!.DeepClone() }.ToJsonString());
@@ -251,9 +260,12 @@ public sealed class HelperWorkerQualificationTests
             UngatedZeroSpanNormalModeConfirmed = dc ? null : true
         };
         var plan = new TestPlan();
+        var suite = new TestGroupStep { Name = "Frequency sweep" };
+        if (!dc && !owned) plan.ChildTestSteps.Add(suite);
+        var steps = dc || owned ? plan.ChildTestSteps : suite.ChildTestSteps;
         void Operation(string operation, string arguments = "", string channel = "setup")
         {
-            plan.ChildTestSteps.Add(new DeviceOperationStep { Name = operation, Instrument = resource, Operation = operation, Arguments = arguments, Channel = channel });
+            steps.Add(new DeviceOperationStep { Name = operation, Instrument = resource, Operation = operation, Arguments = arguments, Channel = channel });
         }
 
         if (dc)
@@ -292,6 +304,19 @@ public sealed class HelperWorkerQualificationTests
             Operation("SpectrumAnalyzerSetInputImpedance", "ohms=1000000"); Operation("SpectrumAnalyzerSingleSweep"); Operation("SpectrumAnalyzerWaitOpc"); Operation("SpectrumAnalyzerFetchSpectrum", channel: "spectrum");
         }
         var path = Path.Combine(root.Path, "device.TapPlan"); plan.Save(path);
+        if (!dc && !owned)
+        {
+            var profile = new SpectrumEnvelope("hp-peaks", 1, "spectrum", "dBV", "Fixture",
+                DateTimeOffset.UnixEpoch, "Verify the pinned HP peak result",
+                [new(950000, -42, -100, 20), new(1050000, -42, -100, 20)],
+                [new SpectrumBand("Sweep", 950000, 1050000, null, 100) { MaximumMeanExcursionDb = 0 }])
+            {
+                ScoringBasis = SpectrumEnvelope.PublishedPeakBins,
+                CaptureProducerStepId = suite.ChildTestSteps[^1].Id
+            };
+            await File.WriteAllTextAsync(Path.ChangeExtension(path, ".program.json"),
+                JsonSerializer.Serialize(new ProgramSidecar { SpectrumEnvelopes = [profile] }, ProgramCatalogJsonContext.Default.ProgramSidecar));
+        }
         var settings = new AppSettings
         {
             UseMockVisa = false,
@@ -300,7 +325,8 @@ public sealed class HelperWorkerQualificationTests
             NativeGpibEndpoints = [new(Address, MaxMessageBytes: 1000000, DriverId: driver, Commissioning: commissioning, UngatedZeroSpanNormalModeConfirmed: dc ? null : true)]
         };
         using var worker = new OpenTapWorkerClient(settings, executablePath: FixturePath()); await worker.LoadPlanAsync(path);
-        var run = await worker.RunAsync().WaitAsync(TimeSpan.FromSeconds(45)); evidence.Record(run); Assert.True(run.Result == RunResult.Passed, run.ErrorMessage); CheckTerminal(root.Path);
+        var execution = selected ? worker.RunSelectionAsync(Assert.Single(worker.StepTree).Path) : worker.RunAsync();
+        var run = await execution.WaitAsync(TimeSpan.FromSeconds(45)); evidence.Record(run); Assert.True(run.Result == RunResult.Passed, run.ErrorMessage); CheckTerminal(root.Path);
         if (dc)
         {
             var series = run.Samples.Where(sample => sample.Channel == "dc-series").ToArray(); Assert.Equal(2, series.Length);
@@ -313,6 +339,15 @@ public sealed class HelperWorkerQualificationTests
             var samples = run.Samples.Where(sample => sample.IsCapture).ToArray(); Assert.Equal(1001, samples.Length);
             Assert.All(samples, sample => { Assert.Equal("dBV", sample.Unit); Assert.Equal("logical-device", sample.AuthoredLogicalSlot); });
             Assert.Equal(owned ? "s" : "Hz", samples[0].CaptureCoordinateUnit);
+            if (!owned)
+            {
+                var result = Assert.Single(run.SpectrumEnvelopeResults);
+                Assert.Equal("Pass", result.Verdict);
+                Assert.Equal(1001, Assert.Single(result.Bands).Points);
+                Assert.Equal(samples[0].CaptureId, result.CaptureId);
+                Assert.Equal(samples[0].StepRunId, result.StepRunId);
+                Assert.All(samples, sample => Assert.Null(sample.CaptureCoordinateEnd));
+            }
             var expected = fixture["expected"]!;
             for (int index = 0; index < samples.Length; index++)
             {

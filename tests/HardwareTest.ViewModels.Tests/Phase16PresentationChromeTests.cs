@@ -481,6 +481,106 @@ public sealed class Phase16PresentationChromeTests
     }
 
     [Fact]
+    public void Live_and_saved_spectrum_use_nominal_markers_for_older_typed_peak_rows()
+    {
+        var samples = new[] { 950.0, 1050.0 }.Select(hz => new StoredSample
+        {
+            StepPath = "Suite/Sweep",
+            Channel = "Peaks",
+            Unit = "dBV",
+            Value = -12,
+            DisplayRole = "timeseries",
+            IsCapture = true,
+            CaptureId = "sweep",
+            CaptureCoordinateBasis = "InstrumentComponents PeakBins",
+            CaptureCoordinateUnit = "Hz",
+            CaptureCoordinate = hz,
+            CaptureIntervalStart = hz,
+            CaptureCoordinateEnd = hz + 100,
+        }).ToArray();
+        var live = new LivePresentationViewModel();
+        _ = live.ApplyCaptureSamples(samples.Select(MeasurementSampleEvent.FromStored).ToArray(), null);
+        var saved = Assert.Single(PresentationRoleMap.BuildFromStoredSamples(samples));
+
+        Assert.Equal("Frequency", saved.Axis.NumericLabel);
+        Assert.Equal(new[] { 950.0, 950.0, 1050.0, 1050.0 }, saved.Xs);
+        Assert.Equal(new[] { -12, double.NaN, -12, double.NaN }, saved.Ys);
+        Assert.Equal(saved.Xs, live.PlotXs[..live.PlotYsLength]);
+        Assert.Equal(saved.Ys, live.PlotYs[..live.PlotYsLength]);
+    }
+
+    [Fact]
+    public void Live_and_saved_capture_aliases_share_one_trace_but_conflicting_support_is_excluded()
+    {
+        var execution = Guid.NewGuid();
+        var samples = new[] { 100.0, 200.0 }.Select(hz => new StoredSample
+        {
+            StepPath = "Suite/Sweep",
+            Channel = "Spectrum",
+            Unit = "dBV",
+            Value = -12,
+            IsCapture = true,
+            CaptureId = "sweep",
+            StepRunId = execution,
+            CaptureCoordinateUnit = "Hz",
+            CaptureCoordinate = hz,
+            CaptureCoordinateBasis = "PointSamples",
+        }).ToArray();
+        samples[1].CaptureCoordinateBasis = "InstrumentComponents PointSamples";
+        var live = new LivePresentationViewModel();
+        _ = live.ApplyCaptureSamples(samples.Select(MeasurementSampleEvent.FromStored).ToArray(), null);
+        Assert.Equal(2, live.PlotYsLength);
+        Assert.Equal(new[] { 100.0, 200.0 }, Assert.Single(PresentationRoleMap.BuildFromStoredSamples(samples)).Xs);
+        var reversed = new LivePresentationViewModel();
+        _ = reversed.ApplyCaptureSamples(samples.Reverse().Select(MeasurementSampleEvent.FromStored).ToArray(), null);
+        Assert.Equal(0, reversed.PlotYsLength);
+        Assert.Empty(PresentationRoleMap.BuildFromStoredSamples(samples.Reverse()));
+        samples[1].CaptureCoordinateBasis = "PeakBins";
+        _ = live.ApplyCaptureSamples([MeasurementSampleEvent.FromStored(samples[1])], null);
+        Assert.Equal(0, live.PlotYsLength);
+        Assert.Empty(PresentationRoleMap.BuildFromStoredSamples(samples));
+        foreach (var sample in samples)
+        {
+            sample.CaptureId = null;
+            sample.CaptureCoordinateBasis = "PointSamples";
+        }
+        var inferred = new LivePresentationViewModel();
+        _ = inferred.ApplyCaptureSamples(samples.Reverse().Select(MeasurementSampleEvent.FromStored).ToArray(), null);
+        Assert.Equal(0, inferred.PlotYsLength);
+        Assert.Empty(PresentationRoleMap.BuildFromStoredSamples(samples.Reverse()));
+    }
+
+    [Theory]
+    [InlineData("MinMaxEnvelope")]
+    [InlineData("Legacy calibrated envelope")]
+    public void Live_and_saved_render_interval_only_geometry_on_its_declared_axis(string basis)
+    {
+        var row = new StoredSample
+        {
+            Channel = "Envelope",
+            DisplayRole = "timeseries",
+            IsCapture = true,
+            CaptureCoordinateBasis = basis,
+            CaptureCoordinateUnit = "s",
+            CaptureIntervalStart = 0.1,
+            CaptureCoordinateEnd = 0.2,
+            CaptureMaximum = 2,
+            SampleIndex = 0,
+            Value = 1,
+        };
+        var live = new LivePresentationViewModel();
+        _ = live.ApplyCaptureSamples([MeasurementSampleEvent.FromStored(row)], null);
+        var saved = Assert.Single(PresentationRoleMap.BuildFromStoredSamples([row]));
+        Assert.Equal(PlotAxisKind.Numeric, saved.Axis.Kind);
+        Assert.Equal("s", saved.Axis.Unit);
+        Assert.Equal(0.1, saved.Xs[0]);
+        Assert.Equal(0.2, saved.Xs[1]);
+        Assert.Contains(2, saved.Ys);
+        Assert.Equal(saved.Xs, live.PlotXs[..live.PlotYsLength]);
+        Assert.Equal(saved.Ys, live.PlotYs[..live.PlotYsLength]);
+    }
+
+    [Fact]
     public void Time_window_snapshot_excludes_older_samples()
     {
         var key = new LiveSeriesKey("Suite/Acquire", "VDC");

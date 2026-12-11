@@ -19,14 +19,16 @@ internal static partial class ProcedureVerification
                 sample.CaptureMaximum >= sample.Value && sample.CaptureCoordinate == sample.CaptureIntervalStart
                 && sample.CaptureCoordinateEnd > sample.CaptureIntervalStart && sample.CaptureCoordinateUnit == "s")
             && captures.Where(sample => sample.CaptureCoordinateBasis == "InstrumentComponents PeakBins").All(sample =>
-                sample.CaptureCoordinate == sample.CaptureIntervalStart && sample.CaptureCoordinateEnd > sample.CaptureCoordinate
-                && sample.CaptureCoordinateUnit == "Hz"), "Typed interval or spectrum coordinates were lost.");
+                sample.CaptureCoordinate is >= 9500 and <= 10500 && sample.CaptureIntervalStart is null
+                && sample.CaptureCoordinateEnd is null && sample.CaptureCoordinateUnit == "Hz"),
+            "Typed intervals or nominal spectrum coordinates changed.");
         Check(liveCapture.Where(sample => sample.CaptureCoordinateBasis?.StartsWith("InstrumentComponents ", StringComparison.Ordinal) == true)
             .Select(sample => (sample.CaptureId, sample.Unit, sample.CaptureCoordinate, sample.CaptureIntervalStart, sample.CaptureCoordinateEnd, sample.CaptureMaximum))
             .SequenceEqual(captures.Select(sample => (sample.CaptureId, sample.Unit, sample.CaptureCoordinate, sample.CaptureIntervalStart,
                 sample.CaptureCoordinateEnd, sample.CaptureMaximum))), "Live result projection changed interval geometry or provenance.");
         var spectrum = publications["InstrumentComponents.Spectrum.v2"];
         Check(spectrum.Unit == "dBV" && spectrum.InstrumentResult!.Parameters["AmplitudeUnit"] == "dBV"
+            && spectrum.InstrumentResult.Parameters["BinWidthHz"] == "1"
             && spectrum.InstrumentResult.Parameters["ReportedSweepTimeSeconds"] == "2"
             && spectrum.InstrumentResult.Parameters["ReferenceLevel"] == "-20",
             "The unit-aware spectrum lost its reported unit, sweep time or reference level.");

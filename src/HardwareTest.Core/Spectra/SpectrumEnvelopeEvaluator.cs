@@ -20,9 +20,13 @@ public static partial class SpectrumEnvelopeEvaluator
             {
                 return "Spectrum envelopes need unique IDs and metric/unit pairs, dBm or dBV, a positive revision, and editor, timestamp and reason.";
             }
+            if (envelope.ScoringBasis is not (null or SpectrumEnvelope.PublishedPeakBins) || envelope.CaptureProducerStepId == Guid.Empty)
+            {
+                return $"Spectrum envelope '{envelope.Id}' needs a supported scoring basis and a nonempty capture producer step ID when specified.";
+            }
             if (envelope.FrequencyBinding is { } binding && !ValidFrequencyBinding(binding))
             {
-                return $"Spectrum envelope '{envelope.Id}' needs a named frequency input, Hz/kHz/MHz/GHz units, finite ordered bounds and reference multiplier, a nonnegative anchor and positive scale.";
+                return $"Spectrum envelope '{envelope.Id}' needs a named frequency input, Hz/kHz/MHz/GHz units, finite ordered bounds, a positive finite reference multiplier, a nonnegative anchor and positive scale.";
             }
             if (envelope.Knots is not { Length: >= 2 and <= 4096 } knots || !ValidKnots(knots))
             {
@@ -84,21 +88,41 @@ public static partial class SpectrumEnvelopeEvaluator
     public static SpectrumEnvelopeResult Evaluate(SpectrumEnvelope envelope, IReadOnlyList<StoredSample> samples)
         => Evaluate(envelope, samples, null);
 
+    internal static IEnumerable<IGrouping<(string MetricKey, string? CaptureId, Guid? StepRunId), StoredSample>> FrequencyPublications(
+        IEnumerable<StoredSample> samples)
+        => samples.GroupBy(row => (row.EffectiveMetricKey, row.CaptureId, row.StepRunId))
+            .Where(group => group.Any(CaptureCoordinateContract.IsFrequencyEvidence));
+
     public static SpectrumEnvelopeResult Evaluate(SpectrumEnvelope envelope, IReadOnlyList<StoredSample> samples,
         IReadOnlyDictionary<string, System.Text.Json.JsonElement>? sessionFields)
     {
         if (DeclarationError([envelope]) is { } error) throw new InvalidDataException(error);
         (SpectrumResolvedFrequency? Resolved, string? Error) resolution = default;
-        var publications = samples.Where(row => row.IsCapture && row.CaptureCoordinateUnit == "Hz"
-                && row.EffectiveMetricKey == envelope.MetricKey && row.Unit == envelope.Unit
-                && row.CaptureId is not null && row.StepRunId is not null)
-            .GroupBy(row => (row.CaptureId, row.StepRunId)).ToArray();
+        var candidates = samples.Where(row => row.EffectiveMetricKey == envelope.MetricKey).ToArray();
+        bool Expected(StoredSample row)
+        {
+            return row.IsCapture && row.Unit == envelope.Unit
+                && (envelope.CaptureProducerStepId is null || row.ProducerStepId == envelope.CaptureProducerStepId);
+        }
+        if (candidates.Any(row => Expected(row) && CaptureCoordinateContract.IsFrequencyEvidence(row)
+            && (string.IsNullOrWhiteSpace(row.CaptureId) || row.StepRunId is null)))
+        {
+            return Result(null, null, [], "Error", $"'{envelope.MetricKey}' contains spectrum rows without acquisition and execution identity.");
+        }
+        var publications = FrequencyPublications(candidates)
+            .Where(group => !string.IsNullOrWhiteSpace(group.Key.CaptureId) && group.Key.StepRunId is not null && group.Any(Expected))
+            .ToArray();
         if (publications.Length == 0)
             return Result(null, null, [], "Error", $"Expected a {envelope.Unit} spectrum for '{envelope.MetricKey}'.");
         if (publications.Length != 1)
             return Result(null, null, [], "Error", $"'{envelope.MetricKey}' matched multiple {envelope.Unit} spectra. Give the acceptance capture a unique channel key.");
         var capture = publications[0];
-        var points = capture.OrderBy(row => row.CaptureCoordinate).ToArray();
+        var points = capture.ToArray();
+        if (!CaptureCoordinateContract.MatchesFrequencyExtent(points))
+        {
+            return Result(capture.Key.CaptureId, capture.Key.StepRunId, [], "Error",
+                $"'{envelope.MetricKey}' does not match the published sweep start and stop.");
+        }
         resolution = ResolveFrequency(envelope, sessionFields, samples, capture.Key.CaptureId, capture.Key.StepRunId);
         if (resolution.Error is { } resolutionError)
             return Result(capture.Key.CaptureId, capture.Key.StepRunId, [], "Error", resolutionError);
@@ -106,12 +130,21 @@ public static partial class SpectrumEnvelopeEvaluator
             envelope = envelope with { Knots = geometry.Knots, Bands = geometry.Bands };
 
         var previous = -1.0;
+        var previousIntervalEnd = double.NegativeInfinity;
+        var peak = CaptureCoordinateContract.IsPeakBins(points[0].CaptureCoordinateBasis);
+        var nominal = CaptureCoordinateContract.IsNominalFrequencyPeak(points[0].CaptureCoordinateBasis);
         foreach (var point in points)
         {
-            if (point.CaptureCoordinate is not { } hz || !double.IsFinite(hz) || hz < 0 || hz <= previous || !ValidAmplitude(point.Value))
+            if (!point.IsCapture || point.Unit != envelope.Unit || point.CaptureCoordinateUnit != "Hz"
+                || point.ProducerStepId != points[0].ProducerStepId
+                || point.DisplayRole is not (null or "" or "timeseries")
+                || point.InstrumentStatus is not (null or "Valid")
+                || !CaptureCoordinateContract.MatchesPublication(point)
+                || point.CaptureCoordinate is not { } hz || !double.IsFinite(hz) || hz < 0 || hz <= previous || !ValidAmplitude(point.Value)
+                || !ValidRowSupport(point, hz, peak, nominal, ref previousIntervalEnd))
             {
                 return Result(capture.Key.CaptureId, capture.Key.StepRunId, [], "Error",
-                    $"'{envelope.MetricKey}' contains duplicate or invalid spectrum points.");
+                    $"'{envelope.MetricKey}' contains duplicate or incompatible spectrum rows. Check producer, units, status and coordinate support.");
             }
             previous = hz;
         }
@@ -130,10 +163,15 @@ public static partial class SpectrumEnvelopeEvaluator
             evaluated.Add((hz, Math.Abs(point.Value - golden), excursion));
         }
 
+        if (!peak && envelope.ScoringBasis == SpectrumEnvelope.PublishedPeakBins)
+            return Result(capture.Key.CaptureId, capture.Key.StepRunId, [], "Error", "Published peak bin scoring needs a PeakBins capture.");
         var bands = envelope.Bands.Select(band =>
-            band.MaximumMeanExcursionDb is not null
-                ? ScoreInterpolated(band, envelope.Knots, points)
-                : Score(band, evaluated, points[0].CaptureCoordinate!.Value, previous)).ToArray();
+        {
+            if (peak && envelope.ScoringBasis == SpectrumEnvelope.PublishedPeakBins)
+                return ScorePublishedPeakBins(band, evaluated, points);
+            if (band.MaximumMeanExcursionDb is not null) return ScoreInterpolated(band, envelope.Knots, points);
+            return Score(band, evaluated, points, peak);
+        }).ToArray();
         var verdict = bands.Any(band => band.Verdict == "Error") ? "Error" : bands.Any(band => band.Verdict == "Fail") ? "Fail" : "Pass";
         return Result(capture.Key.CaptureId, capture.Key.StepRunId, bands, verdict,
             string.Join(" ", bands.Select(band => band.Detail)));
@@ -147,30 +185,45 @@ public static partial class SpectrumEnvelopeEvaluator
         }
     }
 
+    private static bool ValidRowSupport(StoredSample row, double hz, bool peak, bool nominal, ref double previousIntervalEnd)
+    {
+        var basis = row.CaptureCoordinateBasis;
+        if (CaptureCoordinateContract.IsPeakBins(basis) != peak
+            || CaptureCoordinateContract.IsNominalFrequencyPeak(basis) != nominal || row.CaptureMaximum is not null)
+        {
+            return false;
+        }
+        if (!peak)
+        {
+            return (string.IsNullOrEmpty(basis) || CaptureCoordinateContract.IsPointSamples(basis))
+                && row.CaptureIntervalStart is null && row.CaptureCoordinateEnd is null;
+        }
+        if (row.CaptureCoordinateEnd is not { } end) return row.CaptureIntervalStart is null;
+        var start = row.CaptureIntervalStart ?? hz;
+        if (!double.IsFinite(start) || !double.IsFinite(end) || start < 0 || start >= end || hz < start || hz > end)
+            return false;
+        if (nominal) return start == hz;
+        if (start < previousIntervalEnd) return false;
+        previousIntervalEnd = end;
+        return true;
+    }
+
     private static SpectrumBandScore Score(SpectrumBand band,
         List<(double Hz, double AbsoluteDeviation, double Excursion)> points,
-        double firstCaptureHz, double lastCaptureHz)
+        StoredSample[] capture, bool peak)
     {
         var inside = points.Where(point => point.Hz >= band.StartHz && point.Hz <= band.EndHz).ToArray();
-        var last = band.StartHz;
-        var gap = 0.0;
-        foreach (var (Hz, AbsoluteDeviation, Excursion) in inside)
-        {
-            gap = Math.Max(gap, Hz - last);
-            last = Hz;
-        }
-        gap = Math.Max(gap, band.EndHz - last);
-        if (firstCaptureHz > band.StartHz || lastCaptureHz < band.EndHz || inside.Length < band.MinimumPoints || gap > band.MaximumGapHz)
+        if (!HasBandSpacing(band, capture, inside.Length))
         {
             return new(band.Name, inside.Length, null, null, null, "Error",
                 $"{band.Name}: the capture does not meet band coverage and spacing requirements.");
         }
-        var worst = inside.MaxBy(point => point.AbsoluteDeviation);
+        var (worstHz, worstDeviation, _) = inside.MaxBy(point => point.AbsoluteDeviation);
         var excursion = inside.Max(point => point.Excursion);
-        var passed = excursion == 0 && band.MaximumDeviationDb is { } limit && worst.AbsoluteDeviation <= limit;
+        var passed = excursion == 0 && band.MaximumDeviationDb is { } limit && worstDeviation <= limit;
         var verdict = passed ? "Pass" : "Fail";
-        return new(band.Name, inside.Length, worst.AbsoluteDeviation, excursion, worst.Hz, verdict,
+        return new(band.Name, inside.Length, worstDeviation, excursion, worstHz, verdict,
             string.Create(CultureInfo.InvariantCulture,
-                $"{band.Name}: {verdict}, {worst.AbsoluteDeviation:G6} dB deviation at {worst.Hz:G9} Hz, {excursion:G6} dB outside envelope."));
+                $"{band.Name}: {verdict}, {worstDeviation:G6} dB deviation at {worstHz:G9} Hz, {excursion:G6} dB outside envelope.{(peak ? " Published peaks at nominal frequencies." : "")}"));
     }
 }

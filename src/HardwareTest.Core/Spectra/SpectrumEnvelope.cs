@@ -6,6 +6,14 @@ namespace HardwareTest.Core.Spectra;
 public sealed record SpectrumEnvelope(string Id, int Revision, string MetricKey, string Unit,
     string EditedBy, DateTimeOffset EditedAt, string ChangeReason, SpectrumKnot[] Knots, SpectrumBand[] Bands)
 {
+    public const string PublishedPeakBins = "publishedPeakBins";
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ScoringBasis { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? CaptureProducerStepId { get; init; }
+
     public SpectrumFrequencyBinding? FrequencyBinding { get; init; }
 }
 

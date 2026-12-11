@@ -8,6 +8,8 @@ public sealed class SpectrumEnvelopeDraft(SpectrumEnvelope? source, bool writabl
     public string Id { get; set; } = source?.Id ?? string.Empty;
     public string Revision { get; set; } = (source is null ? 1L : (long)source.Revision + (writable ? 1 : 0)).ToString(CultureInfo.InvariantCulture);
     public string MetricKey { get; set; } = source?.MetricKey ?? string.Empty;
+    public string CaptureProducer { get; set; } = source?.CaptureProducerStepId?.ToString() ?? string.Empty;
+    public bool ScorePublishedPeaks { get; set; } = source?.ScoringBasis == SpectrumEnvelope.PublishedPeakBins;
     public IReadOnlyList<string> Units { get; } = ["dBV", "dBm"];
     public string Unit { get; set; } = source?.Unit ?? "dBV";
     public string EditedBy { get; set; } = writable ? string.Empty : source?.EditedBy ?? string.Empty;
@@ -44,6 +46,10 @@ public sealed class SpectrumEnvelopeDraft(SpectrumEnvelope? source, bool writabl
                 : $"Enter a revision higher than {source.Revision}.");
         }
 
+        var captureProducer = Clean(CaptureProducer);
+        if (captureProducer.Length != 0 && !Guid.TryParse(captureProducer, out _))
+            throw new AuthoringWorkspaceException("Enter a valid capture producer step ID or leave it blank.");
+
         return new(Clean(Id), revision, Clean(MetricKey), Unit, Clean(EditedBy), editedAt, Clean(ChangeReason),
             ParseRows(Knots, "Knot", 4, 4096, row => new SpectrumKnot(Number(row[0]), Number(row[1]), Number(row[2]), Number(row[3]))),
             ParseRows(Bands, "Band", 6, 64, row => new SpectrumBand(row[0], Number(row[1]), Number(row[2]),
@@ -53,6 +59,8 @@ public sealed class SpectrumEnvelopeDraft(SpectrumEnvelope? source, bool writabl
                 MaximumPeakExcursionDb = OptionalNumber(row.ElementAtOrDefault(7)),
             }, optionalColumns: 2))
         {
+            CaptureProducerStepId = captureProducer.Length == 0 ? null : Guid.Parse(captureProducer),
+            ScoringBasis = ScorePublishedPeaks ? SpectrumEnvelope.PublishedPeakBins : null,
             FrequencyBinding = ParseFrequencyBinding(),
         };
     }

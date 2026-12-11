@@ -33,8 +33,6 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
     private DutIdentity? _dutIdentity;
     private List<OpenTapStepNode> _stepTree = [];
     private List<OpenTapInstrumentSlot> _slots = [];
-    private List<StoredSample> _lastSamples = [];
-    private List<StoredEvent> _lastEvents = [];
     private readonly IBenchOperationCoordinator? _bench;
     private readonly bool _cancelExecuteWithToken;
     private readonly IClock _clock;
@@ -267,9 +265,23 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         };
     }
 
-    private Task<IReadOnlyList<SpectrumEnvelopeUse>> FreezeSpectrumAsync(CancellationToken cancellationToken)
+    private Task<IReadOnlyList<SpectrumEnvelopeUse>> FreezeSpectrumAsync(IReadOnlyList<SpectrumEnvelope> envelopes, CancellationToken cancellationToken)
         => SpectrumEnvelopeAudit.FreezeAsync(_settings.DataDirectory, Path.GetFileNameWithoutExtension(LoadedPlanPath) ?? "",
-            _spectrumEnvelopes, _clock.UtcNow, cancellationToken);
+            envelopes, _clock.UtcNow, cancellationToken);
+
+    private Task<IReadOnlyList<SpectrumEnvelopeUse>> FreezeObservedSpectrumAsync(IReadOnlyList<StoredSample> samples, CancellationToken cancellationToken)
+    {
+        var captures = SpectrumEnvelopeEvaluator.FrequencyPublications(samples).ToLookup(group => group.Key.MetricKey);
+        bool IsDeclaredSource(StoredSample row)
+        {
+            return _spectrumEnvelopes.Any(envelope => envelope.MetricKey == row.EffectiveMetricKey && envelope.Unit == row.Unit
+                && (envelope.CaptureProducerStepId is null || envelope.CaptureProducerStepId == row.ProducerStepId));
+        }
+        var observed = _spectrumEnvelopes.Where(envelope => envelope.CaptureProducerStepId is null
+            && captures[envelope.MetricKey].Any(capture => capture.Any(row => row.IsCapture
+                && (row.Unit == envelope.Unit || !IsDeclaredSource(row))))).ToArray();
+        return FreezeSpectrumAsync(observed, cancellationToken);
+    }
 
     private void BindPlan(TestPlan plan, string path, string displayName, IReadOnlyList<SpectrumEnvelope>? spectrumEnvelopes = null, string? simulationScenario = null)
     {
@@ -355,34 +367,16 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         }
 
         var selected = FindStepByPath(stepPath);
-        if (selected is null)
+        if (selected is null || !PlanDeviceOverlay.IsEnabled(selected))
         {
             ClearReferencePreparation();
-            throw new InvalidOperationException($"Step not found: {stepPath}");
+            throw new InvalidOperationException($"Enabled step not found: {stepPath}");
         }
-        var mask = OpenTapStepTree.Flatten(_plan).Select(step => (Step: step, step.Enabled)).ToArray();
+        var mask = OpenTapStepTree.Flatten(_plan).Select(step => (Step: step, step.Enabled, Effective: PlanDeviceOverlay.IsEnabled(step))).ToArray();
 
         // Reset only steps that will execute (subtree + optional SafeShutdown). Ancestors stay enabled for
         // OpenTAP structure but keep prior live status; rollup refreshes them afterward.
         var resetStepIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var sampleScopePaths = new List<string>();
-        foreach (var step in OpenTapStepTree.Flatten(_plan))
-        {
-            var isCleanup = includeCleanup && OpenTapStepKinds.IsSafeShutdown(step);
-            if (!OpenTapStepTree.IsInSubtree(step, selected) && !isCleanup
-                && step is not RequireOperatorReferenceAcceptanceStep)
-            {
-                continue;
-            }
-
-            _ = resetStepIds.Add(step.Id.ToString());
-            var node = OpenTapStepTree.FindNode(_stepTree, step.Id.ToString());
-            if (node is not null && !string.IsNullOrWhiteSpace(node.Path))
-            {
-                sampleScopePaths.Add(node.Path);
-            }
-        }
-
         OpenTapRunSummary? selectedOutcome = null; Exception? selectionFailure = null;
         try
         {
@@ -390,30 +384,20 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
                 ? OpenTapStepTree.Flatten(_plan).Where(OpenTapStepKinds.IsSafeShutdown).ToList()
                 : [];
             var referenceGuards = OpenTapStepTree.Flatten(_plan).OfType<RequireOperatorReferenceAcceptanceStep>().ToArray();
-            foreach (var step in OpenTapStepTree.Flatten(_plan))
+            foreach (var (step, _, effective) in mask)
             {
-                var keep = OpenTapStepTree.IsInSubtree(step, selected)
-                           || OpenTapStepTree.IsAncestorOf(step, selected)
-                           || cleanupSteps.Any(c =>
-                               ReferenceEquals(step, c) || OpenTapStepTree.IsAncestorOf(step, c))
-                           || referenceGuards.Any(guard => ReferenceEquals(step, guard) || OpenTapStepTree.IsAncestorOf(step, guard));
-                step.Enabled = keep;
-            }
-
-            // Also reset ancestors of cleanup so live status is refreshed.
-            foreach (var cleanup in cleanupSteps)
-            {
-                foreach (var step in OpenTapStepTree.Flatten(_plan))
+                var inSelection = effective && OpenTapStepTree.IsInSubtree(step, selected);
+                var cleanupSupport = cleanupSteps.Any(c => ReferenceEquals(step, c) || OpenTapStepTree.IsAncestorOf(step, c));
+                var referenceSupport = referenceGuards.Any(guard => ReferenceEquals(step, guard) || OpenTapStepTree.IsAncestorOf(step, guard));
+                step.Enabled = inSelection || (effective && OpenTapStepTree.IsAncestorOf(step, selected)) || cleanupSupport || referenceSupport;
+                if (inSelection || cleanupSupport || step is RequireOperatorReferenceAcceptanceStep)
                 {
-                    if (ReferenceEquals(step, cleanup) || OpenTapStepTree.IsAncestorOf(step, cleanup))
-                    {
-                        _ = resetStepIds.Add(step.Id.ToString());
-                    }
+                    _ = resetStepIds.Add(step.Id.ToString());
                 }
             }
 
             RefreshTreeEnabled();
-            selectedOutcome = await RunAsyncCoreUnderGate(progress, cancellationToken, resetStepIds, sampleScopePaths, runId, workerControl).ConfigureAwait(false);
+            selectedOutcome = await RunAsyncCoreUnderGate(progress, cancellationToken, resetStepIds, runId, workerControl).ConfigureAwait(false);
             return selectedOutcome;
         }
         catch (Exception error) { selectionFailure = error; throw; }
@@ -435,23 +419,21 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
 
     public Task<OpenTapRunSummary> RunSelectionAsync(string stepPath, IProgress<OpenTapProgress>? progress = null,
         CancellationToken cancellationToken = default, string? runId = null, bool includeCleanup = true)
-        => RunAsyncCore(progress, cancellationToken, null, null, runId, stepPath, includeCleanup);
+        => RunAsyncCore(progress, cancellationToken, runId, stepPath, includeCleanup);
 
     public Task<OpenTapRunSummary> RunAsync(
         IProgress<OpenTapProgress>? progress = null,
         CancellationToken cancellationToken = default,
         string? runId = null)
-        => RunAsyncCore(progress, cancellationToken, resetStepIds: null, sampleScopePaths: null, runId);
+        => RunAsyncCore(progress, cancellationToken, runId);
 
     internal Task<OpenTapRunSummary> RunWorkerAsync(IProgress<OpenTapProgress> progress, OpenTapRunControlState control,
         string? runId, string? selectionPath = null, bool includeCleanup = true)
-        => RunAsyncCore(progress, control.Token, null, null, runId, selectionPath, includeCleanup, control);
+        => RunAsyncCore(progress, control.Token, runId, selectionPath, includeCleanup, control);
 
     private async Task<OpenTapRunSummary> RunAsyncCore(
         IProgress<OpenTapProgress>? progress,
         CancellationToken cancellationToken,
-        HashSet<string>? resetStepIds,
-        IReadOnlyList<string>? sampleScopePaths,
         string? runId = null, string? selectionPath = null, bool includeCleanup = true, OpenTapRunControlState? workerControl = null)
     {
         IDisposable? benchLease = null;
@@ -497,8 +479,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
                 }
                 else
                 {
-                    summary = await RunAsyncCoreUnderGate(progress, acceptedStop.Token, resetStepIds,
-                        sampleScopePaths, runId, workerControl).ConfigureAwait(false);
+                    summary = await RunAsyncCoreUnderGate(progress, acceptedStop.Token, resetStepIds: null, runId, workerControl).ConfigureAwait(false);
                 }
             }
             catch (Exception error)
@@ -540,12 +521,9 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         IProgress<OpenTapProgress>? progress,
         CancellationToken cancellationToken,
         HashSet<string>? resetStepIds,
-        IReadOnlyList<string>? sampleScopePaths,
         string? runId, OpenTapRunControlState? workerControl = null)
     {
         TestPlan plan;
-        List<StoredSample>? preservedSamples = null;
-        List<StoredEvent>? preservedEvents = null;
         OpenTapRunContext context;
         lock (_sync)
         {
@@ -558,12 +536,6 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
                 && !referencePrepared)
             {
                 throw new InvalidOperationException(RequireOperatorReferenceAcceptanceStep.RequiredMessage);
-            }
-
-            if (sampleScopePaths is not null)
-            {
-                preservedSamples = [.. _lastSamples];
-                preservedEvents = [.. _lastEvents];
             }
 
             OpenTapStepTree.ResetLiveState(_stepTree, resetStepIds);
@@ -605,7 +577,6 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             })).Where(item => item.Issue is not null).ToArray();
             if (deviceIssues.Length > 0)
             {
-                _lastSamples = []; _lastEvents = [];
                 return completedSummary = new OpenTapRunSummary
                 {
                     RunId = runId ?? string.Empty,
@@ -618,20 +589,31 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
                 };
             }
             IReadOnlyList<SpectrumEnvelopeUse> spectrum = [];
-            if (sampleScopePaths is null && !context.IsReferenceAcquisition)
+            Func<IReadOnlyList<StoredSample>, Task<IReadOnlyList<SpectrumEnvelopeUse>>>? observedSpectrum = null;
+            if (!context.IsReferenceAcquisition && _spectrumEnvelopes.Count > 0)
             {
                 try
                 {
-                    foreach (var envelope in _spectrumEnvelopes)
+                    var selected = resetStepIds is not null;
+                    var enabled = OpenTapStepTree.Flatten(plan).Where(PlanDeviceOverlay.IsEnabled).Select(step => step.Id).ToHashSet();
+                    var expected = selected
+                        ? _spectrumEnvelopes.Where(envelope => envelope.CaptureProducerStepId is { } producer && enabled.Contains(producer)).ToArray()
+                        : _spectrumEnvelopes;
+                    foreach (var envelope in expected)
                     {
                         if (SpectrumEnvelopeEvaluator.SessionFrequencyError(envelope, _dutIdentity?.SessionFields) is { } frequencyError)
                             throw new InvalidDataException(frequencyError);
+                        if (selected && envelope.FrequencyBinding?.ProducerStepId is { } input && !enabled.Contains(input))
+                            throw new InvalidDataException($"Envelope '{envelope.Id}' needs its earlier frequency producer in this selection. Run the enclosing suite.");
                     }
-                    spectrum = await FreezeSpectrumAsync(cancellationToken).ConfigureAwait(false);
+                    spectrum = await FreezeSpectrumAsync(expected, cancellationToken).ConfigureAwait(false);
+                    if (selected && _spectrumEnvelopes.Any(envelope => envelope.CaptureProducerStepId is null))
+                    {
+                        observedSpectrum = samples => FreezeObservedSpectrumAsync(samples, cancellationToken);
+                    }
                 }
                 catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or FormatException)
                 {
-                    _lastSamples = []; _lastEvents = [];
                     return completedSummary = new OpenTapRunSummary
                     {
                         RunId = runId ?? string.Empty,
@@ -654,21 +636,17 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
                     runId ?? string.Empty,
                     UpdateNodeLive,
                     ResolveStepPath,
-                    preservedSamples,
-                    preservedEvents,
-                    sampleScopePaths,
+                    preservedSamples: null,
+                    preservedEvents: null,
+                    sampleScopePaths: null,
                     spectrum,
-                    overlay.AuthoredSlots, overlay.Owner, publishTerminal: false)
+                    overlay.AuthoredSlots, overlay.Owner, publishTerminal: false, observedSpectrum: observedSpectrum)
                 .ConfigureAwait(false);
             completedSummary = CompleteNativeSimulation(completedSummary);
-            _lastSamples = [.. completedSummary.Samples];
-            _lastEvents = [.. completedSummary.Events];
             return completedSummary;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            _lastSamples = [];
-            _lastEvents = [];
             return completedSummary = new OpenTapRunSummary
             {
                 RunId = runId ?? string.Empty,

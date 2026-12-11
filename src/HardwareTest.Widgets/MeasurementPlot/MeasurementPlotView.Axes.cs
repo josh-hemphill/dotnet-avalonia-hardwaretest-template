@@ -32,8 +32,8 @@ public sealed partial class MeasurementPlotView
         {
             PlotAxisKind.Elapsed => $"Time ({_engineeringScale.Unit})",
             PlotAxisKind.Order => "Acquisition row",
-            PlotAxisKind.Numeric when _logX => $"Coordinate ({axis.Unit}, log)",
-            PlotAxisKind.Numeric => $"Coordinate ({_engineeringScale.Unit})",
+            PlotAxisKind.Numeric when _logX => $"{axis.NumericLabel} ({axis.Unit}, log)",
+            PlotAxisKind.Numeric => $"{axis.NumericLabel} ({_engineeringScale.Unit})",
             _ => "Sample index",
         };
     }
