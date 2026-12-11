@@ -14,9 +14,12 @@ public static class InstrumentSlotCollector
     {
         ArgumentNullException.ThrowIfNull(plan);
         if (stationContext is not null) ArgumentException.ThrowIfNullOrWhiteSpace(planId);
+        var enabledSerial = serialEndpoints is null ? null : InstrumentResourceAccess.CollectFromSteps(
+            OpenTapStepTree.Flatten(plan).Where(PlanDeviceOverlay.IsEnabled)).OfType<IStationSerialResource>().ToHashSet(ReferenceEqualityComparer.Instance);
         var resources = new List<Instrument>(); var named = new Dictionary<string, Plugins.Instruments.RegisteredInstrument>(StringComparer.OrdinalIgnoreCase);
         foreach (var resource in InstrumentResourceAccess.CollectFromPlan(plan))
         {
+            if (enabledSerial is not null && resource is IStationSerialResource serial && !enabledSerial.Contains(serial)) continue;
             if (resource is Plugins.Instruments.RegisteredInstrument registered)
             {
                 if (named.TryGetValue(resource.Name, out var previous))
@@ -91,7 +94,8 @@ public static class InstrumentSlotCollector
             ResourceName = address,
             ConfigurationIssue = issue,
             ConfigurationWarning = warning,
-            SupportsIdentityQuery = identity
+            SupportsIdentityQuery = resource is IStationSerialResource ? false : identity,
+            StationSerialSlot = (resource as IStationSerialResource)?.StationSerialSlot
         };
     }
 

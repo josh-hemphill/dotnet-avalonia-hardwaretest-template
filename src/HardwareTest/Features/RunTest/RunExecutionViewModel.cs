@@ -354,7 +354,7 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
             }
         }
 
-        var snapshots = _station.InstrumentSlots.Select(s =>
+        var snapshots = _station.InstrumentSlots.Where(s => !selectionOnly || string.IsNullOrEmpty(s.StationSerialSlot)).Select(s =>
         {
             var resource = s.ResourceName?.Trim() ?? string.Empty;
             if (station.SlotToResource.TryGetValue(s.Name, out var byName)

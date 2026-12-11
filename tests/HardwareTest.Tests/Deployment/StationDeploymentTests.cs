@@ -47,6 +47,8 @@ public sealed class StationDeploymentTests
         var alias = recipe with { PluginFiles = [.. recipe.PluginFiles, new("alias.dll", "Device/helper.dll")] };
         Assert.Contains("assembly identity", Assert.Throws<InvalidDataException>(() =>
             StationProductPluginFiles.Capture(temp.Path, alias, identity, StationDeployment.CurrentRid)).Message);
+        Assert.Contains("owned by the application", Assert.Throws<InvalidDataException>(() =>
+            StationProductPluginFiles.Capture(temp.Path, recipe, identity with { Assembly = "HardwareTest.Core" }, StationDeployment.CurrentRid)).Message);
         var reserved = recipe with { PluginFiles = [.. recipe.PluginFiles, new("calibration.json", "Device/package.XML")] };
         Assert.Contains("portable product plugin destination", Assert.Throws<InvalidDataException>(() =>
             StationProductPluginFiles.Capture(temp.Path, reserved, identity, StationDeployment.CurrentRid)).Message);

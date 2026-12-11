@@ -378,7 +378,8 @@ async function productPluginFiles(recipePath: string, pin: ProductPin, rid: stri
         destinations.add(key);
         const path = resolve(folder, source);
         const fromRoot = relative(folder, path);
-        if (isAbsolute(source) || !fromRoot || fromRoot === ".." || fromRoot.startsWith(".." + sep) || isAbsolute(fromRoot)
+        if (isAbsolute(source) || /[\\:\r\n]/.test(source) || source.split("/").some(segment => !segment || /[. ]$/.test(segment))
+            || !fromRoot || fromRoot === ".." || fromRoot.startsWith(".." + sep) || isAbsolute(fromRoot)
             || relative(path, await fs.realpath(path)) !== "") {
             throw new Error(`Product plugin sources must be regular files inside the product: ${source}`);
         }

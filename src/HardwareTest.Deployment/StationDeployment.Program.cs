@@ -22,8 +22,8 @@ public sealed partial class StationDeployment
                 var relative = "plugins/" + file.Destination;
                 var destination = DeploymentFiles.Under(Path.Combine(stage, "seed"), relative);
                 _ = Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-                using var output = new FileStream(destination, FileMode.CreateNew);
-                output.Write(file.Bytes);
+                using (var output = new FileStream(destination, FileMode.CreateNew)) output.Write(file.Bytes);
+                if (!OperatingSystem.IsWindows() && file.Mode is { } mode) File.SetUnixFileMode(destination, mode);
                 _ = directories.Add(relative[..relative.LastIndexOf('/')]);
             }
             return [.. directories.Order(StringComparer.Ordinal)];

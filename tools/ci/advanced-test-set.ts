@@ -28,7 +28,7 @@ export const productNamePattern = /^[A-Z][A-Za-z0-9]{0,39}$/;
 export const reservedProductName = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
 export const productPinFile = "hardwaretest-source.json";
 const keywords = new Set("abstract as base bool break byte case catch char checked class const continue decimal default delegate do double else enum event explicit extern false finally fixed float for foreach goto if implicit in int interface internal is lock long namespace new null object operator out override params private protected public readonly ref return sbyte sealed short sizeof stackalloc static string struct switch this throw true try typeof uint ulong unchecked unsafe ushort using virtual void volatile while".split(" "));
-const reservedAssemblies = /^(?:HardwareTest(?:\.(?:Authoring(?:\.Core)?|Core|Deploy(?:ment)?|OpenTap(?:\..*)?|Reporting(?:\.Pdf)?|Shell\..*|Widgets))?|InstrumentComponents(?:\..*)?|OpenTap(?:\..*)?)$/i;
+const reservedAssemblies = /^(?:(?:InstrumentComponents|OpenTap)(?:\..*)?|HardwareTest(?:\.(?!Examples\.).*)?)$/i;
 
 export function validProductNamespace(value: string) {
     return value.length <= 160 && !reservedAssemblies.test(value) && value.split(".").every(segment =>

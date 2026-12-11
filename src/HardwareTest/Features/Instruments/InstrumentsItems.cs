@@ -100,6 +100,7 @@ public partial class SlotOverrideItemViewModel : ReactiveObject
         SupportsIdentityQuery = slot.SupportsIdentityQuery;
         RoleHint = slot.RoleHint;
         PlanDefaultResource = slot.ResourceName;
+        StationSerialSlot = slot.StationSerialSlot;
         UseMockVisa = useMockVisa;
         LastIdnSummary = lastIdnSummary ?? string.Empty;
         OverrideResource = overrideResource ?? string.Empty;
@@ -131,6 +132,9 @@ public partial class SlotOverrideItemViewModel : ReactiveObject
     public bool? SupportsIdentityQuery { get; }
     public string RoleHint { get; }
     public string PlanDefaultResource { get; }
+    public string? StationSerialSlot { get; }
+    public bool IsStationSerial => !string.IsNullOrEmpty(StationSerialSlot);
+    public string StationSerialHint => $"Manage the serial slot '{StationSerialSlot}' in Station Settings.";
     public bool UseMockVisa { get; }
 
     [Reactive] private string _overrideResource = string.Empty;
@@ -139,7 +143,7 @@ public partial class SlotOverrideItemViewModel : ReactiveObject
     public bool IsOverridden => !string.IsNullOrWhiteSpace(OverrideResource);
 
     public string EffectiveResource =>
-        string.IsNullOrWhiteSpace(OverrideResource) ? PlanDefaultResource : OverrideResource.Trim();
+        IsStationSerial || string.IsNullOrWhiteSpace(OverrideResource) ? PlanDefaultResource : OverrideResource.Trim();
 
     public StationSlotReadiness Readiness => StationReadinessEvaluator.EvaluateSlot(
         new StationSlotSnapshot

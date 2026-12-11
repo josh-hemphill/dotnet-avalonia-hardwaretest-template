@@ -39,7 +39,8 @@ public sealed class NativeGpibSimulationTests
         var path = SavePlan(root.Path, upstream: false, serial: new SerialDutPort { Name = "DUT link", Address = "", StationSerialSlot = "dut-link" });
         using var worker = new OpenTapWorkerClient(settings);
         await worker.LoadPlanAsync(path);
-        Assert.Contains(worker.InstrumentSlots, slot => slot.Name == "DUT link" && slot.ResourceName == SerialDutPort.MockAddress && slot.ConfigurationIssue.Length == 0);
+        Assert.Contains(worker.InstrumentSlots, slot => slot.Name == "DUT link" && slot.ResourceName == SerialDutPort.MockAddress
+            && slot.ConfigurationIssue.Length == 0 && slot.StationSerialSlot == "dut-link");
 
         for (var attempt = 0; attempt < 2; attempt++)
         {
