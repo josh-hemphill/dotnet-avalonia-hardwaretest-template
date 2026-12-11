@@ -407,6 +407,11 @@ public partial class InstrumentsViewModel : ReactiveObject
         var supports = queriedVisa?.SupportsMessageQuery ?? queriedOpenTap?.SupportsMessageQuery ?? false;
         if (string.IsNullOrWhiteSpace(address) && SelectedSlot is not null)
         {
+            if (SelectedSlot.IsStationSerial)
+            {
+                Status = SelectedSlot.StationSerialHint;
+                return;
+            }
             address = SelectedSlot.EffectiveResource;
             supports = VisaResourceParser.Parse(address).SupportsMessageQuery;
         }
