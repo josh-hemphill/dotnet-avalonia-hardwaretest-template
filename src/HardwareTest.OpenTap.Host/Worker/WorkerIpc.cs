@@ -137,6 +137,7 @@ public sealed class WorkerSnapshot
             ConfigurationIssue = slot.ConfigurationIssue,
             ConfigurationWarning = slot.ConfigurationWarning,
             SupportsIdentityQuery = slot.SupportsIdentityQuery,
+            StationSerialSlot = slot.StationSerialSlot,
         };
 }
 

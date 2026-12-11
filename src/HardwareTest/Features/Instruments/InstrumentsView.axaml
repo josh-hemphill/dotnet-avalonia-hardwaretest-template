@@ -17,7 +17,7 @@
         <TextBlock Grid.Column="2" Text="{Binding SelectedSlot.PlanDisplayName}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding SelectedSlot.Summary}" AutomationProperties.Name="Selected binding target" AutomationProperties.HelpText="{Binding SelectedSlot.Summary}"/>
       </Grid>
       <WrapPanel>
-      <Button Content="Apply selected resource" Command="{Binding ApplySelectedResourceCommand}" IsEnabled="{Binding CanEditBindings}"
+      <Button Content="Apply selected resource" Command="{Binding ApplySelectedResourceCommand}" IsEnabled="{Binding CanEditSelectedOverride}"
               Classes="operator primary" AutomationProperties.Name="Apply selected resource" Margin="0,0,8,4"/>
       <Button Content="Save overrides" Command="{Binding SaveCommand}" IsEnabled="{Binding CanEditBindings}"
               Classes="operator" AutomationProperties.Name="Save instrument overrides" Margin="0,0,8,4"/>
@@ -62,6 +62,7 @@
               <TextBlock Text="{Binding SelectedSlot.ConfigurationWarning}" IsVisible="{Binding SelectedSlot.ConfigurationWarning, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" TextWrapping="Wrap" AutomationProperties.Name="Selected instrument commissioning warning" AutomationProperties.LiveSetting="Polite"/>
               <TextBlock Text="{Binding SelectedSlot.StatusText}" FontWeight="SemiBold" TextWrapping="Wrap" AutomationProperties.Name="Selected instrument slot status"/>
               <TextBlock Text="{Binding SelectedSlot.EffectiveResource}" TextWrapping="Wrap" AutomationProperties.Name="Selected instrument address"/>
+              <TextBlock Text="{Binding SelectedSlot.StationSerialHint}" IsVisible="{Binding SelectedSlot.IsStationSerial}" TextWrapping="Wrap"/>
               <TextBlock Text="{Binding SelectedSlot.LastIdnSummary, StringFormat='Recorded identity: {0}'}" IsVisible="{Binding SelectedSlot.HasLastIdn}" TextWrapping="Wrap"/>
               <Expander Header="Slot details and manual address" HorizontalContentAlignment="Stretch" IsVisible="{Binding SelectedSlot, Converter={x:Static ObjectConverters.IsNotNull}}" AutomationProperties.Name="Selected instrument slot details">
                 <StackPanel Spacing="8">
@@ -70,7 +71,7 @@
                   <TextBlock Text="{Binding SelectedSlot.TypeName, StringFormat='Adapter type: {0}'}" TextWrapping="Wrap"/>
                   <TextBlock Text="{Binding SelectedSlot.PlanDefaultResource, StringFormat='Plan address: {0}'}" TextWrapping="Wrap"/>
                   <TextBlock x:Name="ManualAddressLabel" Text="Station override address" TextWrapping="Wrap"/>
-                  <TextBox Text="{Binding SelectedSlot.OverrideResource}" IsReadOnly="{Binding !CanEditBindings}" MinHeight="40" AutomationProperties.Name="Station override address" AutomationProperties.LabeledBy="{Binding #ManualAddressLabel}" AutomationProperties.HelpText="{Binding BindingOwnershipHint}"/>
+                  <TextBox Text="{Binding SelectedSlot.OverrideResource}" IsReadOnly="{Binding !CanEditSelectedOverride}" MinHeight="40" AutomationProperties.Name="Station override address" AutomationProperties.LabeledBy="{Binding #ManualAddressLabel}" AutomationProperties.HelpText="{Binding BindingOwnershipHint}"/>
                   <Button Content="Clear override" Command="{Binding ClearOverrideCommand}" IsEnabled="{Binding CanEditBindings}" HorizontalAlignment="Left" Classes="operator" AutomationProperties.Name="Clear selected instrument override"/>
                 </StackPanel>
               </Expander>

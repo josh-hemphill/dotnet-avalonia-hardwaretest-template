@@ -184,6 +184,7 @@ async function formatCheck(opts: Options): Promise<void> {
             "--no-restore",
             "--include",
             dirname(project),
+            join(opts.root, "tests", "Shared"),
         ], { cwd: opts.root, env: { Configuration: opts.configuration, RuntimeIdentifier: opts.rid } });
     }
 }
