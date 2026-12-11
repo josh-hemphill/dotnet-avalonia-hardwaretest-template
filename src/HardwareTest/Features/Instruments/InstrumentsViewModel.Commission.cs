@@ -154,7 +154,8 @@ public partial class InstrumentsViewModel
         if (configuration is not null)
         {
             CommissionStepIndex = 1; CommissionTitle = "Review device configuration";
-            CommissionHint = configuration.SlotName + ": " + configuration.ConfigurationIssue + " Correct the saved binding in Authoring, then refresh plan slots.";
+            CommissionHint = configuration.SlotName + ": " + configuration.ConfigurationIssue
+                + (configuration.IsStationSerial ? string.Empty : " Correct the saved binding in Authoring, then refresh plan slots.");
             ShowCommissionStrip = true; return;
         }
         var pending = VisibleSlots.FirstOrDefault(slot => slot.Readiness.Kind == StationSlotReadinessKind.PendingStationConfiguration);
