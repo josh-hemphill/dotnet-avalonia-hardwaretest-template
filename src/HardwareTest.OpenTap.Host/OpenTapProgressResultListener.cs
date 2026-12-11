@@ -254,7 +254,8 @@ internal sealed partial class ProgressResultListener : ResultListener
 
         var step = ExecutionStep(stepRunId);
         var hints = OpenTapPresentation.TryReadMixin(step);
-        var markerSeries = step is Plugins.Instruments.DeviceScalarSeriesStep { Operation: "SpectrumAnalyzerMarkerY" };
+        var workflow = WorkflowObservationTables.HasWorkflowFields(result);
+        var markerSeries = workflow && step is Plugins.Instruments.IRegisteredDeviceTransportStep { RequiredOperations: ["SpectrumAnalyzerMarkerY"] };
         var captureBatch = capture && _progress is not null ? new List<MeasurementSampleEvent>(captureBatchSize) : null;
         for (var i = 0; i < valueCol.Data.Length; i++)
         {
@@ -303,7 +304,7 @@ internal sealed partial class ProgressResultListener : ResultListener
                 TryReadOptionalDouble(limitHighCol, i),
                 TryReadOptionalDouble(elapsedCol, i));
             stored.Unit = ReadText(unitCol, i) ?? stored.Unit;
-            if (WorkflowObservationTables.HasWorkflowFields(result))
+            if (workflow)
             {
                 var recipe = ReadText(result.Columns.FirstOrDefault(column => column.Name == "RecipeId"), i);
                 var binding = ReadText(result.Columns.FirstOrDefault(column => column.Name == "BindingId"), i);
@@ -404,7 +405,7 @@ internal sealed partial class ProgressResultListener : ResultListener
 
         var step = ExecutionStep(stepRunId);
         var hints = OpenTapPresentation.TryReadMixin(step);
-        var markerY = step is Plugins.Instruments.DeviceOperationStep { Operation: "SpectrumAnalyzerMarkerY" };
+        var markerY = step is Plugins.Instruments.IRegisteredDeviceOperationStep { Operation: "SpectrumAnalyzerMarkerY" };
         var markerPair = step?.GetType().FullName == "InstrumentComponents.OpenTap.SpectrumAnalyzerMarkerPeakStep";
         var stepPath = _resolvePath(producer.Id ?? string.Empty, producer.Name) ?? string.Empty;
         for (var i = 0; i < valueCol.Data.Length; i++)

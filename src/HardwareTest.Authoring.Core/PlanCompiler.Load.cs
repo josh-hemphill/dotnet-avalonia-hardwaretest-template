@@ -304,10 +304,11 @@ public sealed partial class PlanCompiler
         var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var type = step.GetType();
         IEnumerable<string> names = SettingPropertyNames;
-        if (step is OpenTap.Plugins.Instruments.IRegisteredDeviceOperationStep)
+        // The registered operation interface is safe to inspect before an execution library is loaded.
+        if (step is OpenTap.Plugins.Instruments.IRegisteredDeviceOperationStep operation)
         {
             names = names.Append("PublicationPolicy");
-            if (step is OpenTap.Plugins.Instruments.DeviceOperationStep { Operation: "SpectrumAnalyzerMarkerY" })
+            if (operation.Operation == "SpectrumAnalyzerMarkerY")
                 names = names.Append("MarkerLimitUnit");
         }
         else if (step is OpenTap.Plugins.Instruments.IRegisteredDeviceValidationStep
