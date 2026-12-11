@@ -3,10 +3,10 @@ import {
     type InstrumentSelection,
     instrumentSelection,
 } from "./lib/instrument_selection.ts";
-import { makeTempDir, readTextFile, writeTextFile } from "./lib/fs.ts";
+import { makeTempDir, readTextFile } from "./lib/fs.ts";
 import * as fs from "node:fs/promises";
-import { join } from "node:path";
-import { formatSolution } from "./lib/format.ts";
+import { dirname, join } from "node:path";
+import { formatProjects } from "./lib/format.ts";
 import {
     AUTHORING_FAST_FILTER,
     AUTHORING_UI_WINDOWS_FILTER,
@@ -156,7 +156,6 @@ async function projectPaths(opts: Options): Promise<string[]> {
 }
 
 async function formatCheck(opts: Options): Promise<void> {
-    const workspace = join(opts.root, ".ci-format.slnx");
     const auxiliaryProjects = await Array.fromAsync(fs.glob(
         ["examples/**/*.csproj", "tools/**/*.csproj", "validation/**/*.csproj"],
         {
@@ -164,35 +163,28 @@ async function formatCheck(opts: Options): Promise<void> {
             exclude: ["**/bin/**", "**/obj/**", "**/node_modules/**"],
         },
     ));
-    try {
-        await writeTextFile(
-            workspace,
-            formatSolution(opts.root, [
-                ...await projectPaths(opts),
-                ...auxiliaryProjects.map((project) => join(opts.root, project)),
-            ]),
-        );
+    const projects = formatProjects(opts.root, [...await projectPaths(opts), ...auxiliaryProjects]);
+    const restoreInputs = ["dirs.proj", ...auxiliaryProjects];
+    for (const project of restoreInputs) {
         await run([
             "dotnet",
             "restore",
-            workspace,
+            project,
             "--locked-mode",
             "-p:Configuration=" + opts.configuration,
             "-p:RuntimeIdentifier=" + opts.rid,
         ], { cwd: opts.root });
+    }
+    for (const project of projects) {
         await run([
             "dotnet",
             "format",
-            workspace,
+            project,
             "--verify-no-changes",
             "--no-restore",
-        ], { cwd: opts.root });
-    } finally {
-        try {
-            await fs.rm(workspace);
-        } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-        }
+            "--include",
+            dirname(project),
+        ], { cwd: opts.root, env: { Configuration: opts.configuration, RuntimeIdentifier: opts.rid } });
     }
 }
 

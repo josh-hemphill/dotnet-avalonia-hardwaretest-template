@@ -56,6 +56,7 @@ public sealed class StationDeviceContext
         return values.ToDictionary(pair => pair.Key, pair => pair.Value, comparer).ToFrozenDictionary(comparer);
     }
     internal string ResolveIndependentAddress(string slotName, string rawAddress) => _slots.GetValueOrDefault(slotName, rawAddress);
+    internal string? IndependentAddressOverride(string slotName) => _slots.GetValueOrDefault(slotName);
     public DeviceBinding? ResolvePortable(string planId, string slotName, DeviceBinding raw)
     {
         if (!StringComparer.Ordinal.Equals(PlanId, planId)) throw new ArgumentException("Station context belongs to another plan.", nameof(planId));

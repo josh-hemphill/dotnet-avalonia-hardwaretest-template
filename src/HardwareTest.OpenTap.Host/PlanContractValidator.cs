@@ -183,7 +183,7 @@ public static class PlanContractValidator
                 enablePhysicalExecution: options.EnablePhysicalExecution);
             catalog.EnsurePlugins(options.LoadInstrumentLibrary);
             var plan = TestPlan.Load(tapPlanPath);
-            if (options.ValidateStationSerialBindings) CheckStationSerialBindings(plan, options.Settings, findings);
+            if (options.ValidateStationSerialBindings) CheckStationSerialBindings(plan, options.Settings, options.StationContext, findings);
             AnalyzePlan(plan, includeCleanup, sidecar, findings, options.StationContext, Path.GetFileNameWithoutExtension(tapPlanPath));
             foreach (var step in plan.ChildTestSteps.OfType<IProcedureAuthoring>())
             {
@@ -202,16 +202,22 @@ public static class PlanContractValidator
         return new PlanContractReport { TargetPath = tapPlanPath, Findings = findings };
     }
 
-    private static void CheckStationSerialBindings(TestPlan plan, AppSettings? settings, List<PlanContractFinding> findings)
+    private static void CheckStationSerialBindings(TestPlan plan, AppSettings? settings, StationDeviceContext? station, List<PlanContractFinding> findings)
     {
-        var mapped = StationSerialEndpoint.Canonicalize(settings?.SerialEndpoints).ToDictionary(endpoint => endpoint.Slot, StringComparer.OrdinalIgnoreCase);
+        var scriptedNativeGpib = settings?.NativeGpibSimulation is not null;
+        var mapped = StationSerialEndpoint.Canonicalize(settings?.SerialEndpoints, allowMock: scriptedNativeGpib && settings?.UseMockVisa == true)
+            .ToDictionary(endpoint => endpoint.Slot, StringComparer.OrdinalIgnoreCase);
         var claimed = new HashSet<string>(StringComparer.Ordinal);
         var resources = InstrumentResourceAccess.CollectFromSteps(OpenTapStepTree.Flatten(plan).Where(PlanDeviceOverlay.IsEnabled));
-        foreach (var resource in resources.Where(instrument => InstrumentResourceAccess.ResourceProperty(instrument) is not null).OfType<IStationSerialResource>())
+        foreach (var resource in resources.OfType<IStationSerialResource>())
         {
+            var instrument = (Instrument)resource;
+            var name = string.IsNullOrWhiteSpace(instrument.Name) ? instrument.GetType().Name : instrument.Name;
             if (resource.StationSerialSlot is not { Length: > 0 } slot) continue;
             if (!mapped.TryGetValue(slot, out var endpoint))
                 findings.Add(Error(Codes.StationSerialBinding, $"Configure the serial station slot '{slot}' in the station seed."));
+            else if (PlanDeviceOverlay.SerialMappingIssue(resource, endpoint, scriptedNativeGpib, station?.IndependentAddressOverride(name)) is { } issue)
+                findings.Add(Error(Codes.StationSerialBinding, issue));
             else if (!claimed.Add(endpoint.Address))
                 findings.Add(Error(Codes.StationSerialBinding, $"Distinct resources cannot share serial station slot '{slot}'."));
         }

@@ -18,25 +18,37 @@ type Recipe = {
     };
 };
 
-export function advancedProductAssemblies(product: string) {
-    const plugin = `HardwareTest.Examples.Product${product}`;
-    return { plugin, runner: plugin + ".Runner" };
+export function advancedProductAssemblies(product: string, productNamespace?: string) {
+    const plugin = productNamespace ?? `HardwareTest.Examples.Product${product}`;
+    return { plugin, runner: plugin + ".Runner", tests: plugin + ".Tests" };
 }
 
 export const productNamePattern = /^[A-Z][A-Za-z0-9]{0,39}$/;
 export const reservedProductName = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
 export const productPinFile = "hardwaretest-source.json";
+const keywords = new Set("abstract as base bool break byte case catch char checked class const continue decimal default delegate do double else enum event explicit extern false finally fixed float for foreach goto if implicit in int interface internal is lock long namespace new null object operator out override params private protected public readonly ref return sbyte sealed short sizeof stackalloc static string struct switch this throw true try typeof uint ulong unchecked unsafe ushort using virtual void volatile while".split(" "));
+const reservedAssemblies = /^(?:HardwareTest(?:\.(?:Authoring(?:\.Core)?|Core|Deploy(?:ment)?|OpenTap(?:\..*)?|Reporting(?:\.Pdf)?|Shell\..*|Widgets))?|InstrumentComponents(?:\..*)?|OpenTap(?:\..*)?)$/i;
+
+export function validProductNamespace(value: string) {
+    return value.length <= 160 && !reservedAssemblies.test(value) && value.split(".").every(segment =>
+        /^[A-Za-z_][A-Za-z0-9_]*$/.test(segment) && !keywords.has(segment) && !reservedProductName.test(segment)
+    );
+}
 
 /** Materialize the advanced split from the selected template tree. */
 export async function createAdvancedTestSet(
     root: string,
     product: string,
     external?: { directory: string; commit: string },
+    productNamespace?: string,
 ): Promise<string> {
     if (
         !productNamePattern.test(product) || reservedProductName.test(product)
     ) {
         throw new Error("Use a non-reserved PascalCase product name of up to 40 ASCII letters and digits.");
+    }
+    if (productNamespace !== undefined && !validProductNamespace(productNamespace)) {
+        throw new Error("Use a product namespace made of dotted C# identifiers, such as Acme.Devices.SignalBoard.");
     }
     const id = product.toLowerCase();
     const examples = join(root, "examples");
@@ -48,7 +60,7 @@ export async function createAdvancedTestSet(
 
     // These three template identities cover code, packaging paths and the project
     // key in the committed Runner lock. Never rewrite case or measurement keys.
-    const assemblies = advancedProductAssemblies(product);
+    const assemblies = advancedProductAssemblies(product, productNamespace);
     const identities: Record<string, string> = {
         "HardwareTest.Examples.AdvancedProcedure": assemblies.plugin,
         "hardwaretest.examples.advancedprocedure": assemblies.plugin.toLowerCase(),
@@ -73,6 +85,9 @@ export async function createAdvancedTestSet(
                 );
                 if (from.startsWith("Runner/")) {
                     text = text.replace("<OutputType>Exe</OutputType>", "<OutputType>Exe</OutputType>\n    <DefineConstants>$(DefineConstants);EXTERNAL_PRODUCT</DefineConstants>");
+                }
+                if (from.startsWith("Plugin/")) {
+                    text = text.replace("</Project>", `  <ItemGroup><InternalsVisibleTo Include="${assemblies.tests}" /></ItemGroup>\n</Project>`);
                 }
             }
             const contents = from === "Runner/AdvancedProcedure.csproj"
@@ -104,10 +119,14 @@ export async function createAdvancedTestSet(
             for (const name of ["Directory.Build.props", "Directory.Packages.props"]) {
                 await copy("Product/External/" + name, name);
             }
+            await copy("Product/External/dirs.proj.template", "dirs.proj", true);
+            await copy("Product/External/Tests.csproj.template", `Tests/${product}.Tests.csproj`, true);
+            await copy("Product/External/DutProtocolTests.cs.template", "Tests/DutProtocolTests.cs", true);
             await copy("Product/External/gitignore", ".gitignore");
-            await fs.writeFile(join(destination, productPinFile), JSON.stringify({
-                schemaVersion: 1, product, commit: external.commit,
-            }, null, 2) + "\n", { flag: "wx" });
+            const pin = productNamespace === undefined
+                ? { schemaVersion: 1, product, commit: external.commit }
+                : { schemaVersion: 2, product, commit: external.commit, namespace: productNamespace };
+            await fs.writeFile(join(destination, productPinFile), JSON.stringify(pin, null, 2) + "\n", { flag: "wx" });
         }
         await copy("Program/prompts/fixture-handoffs.png");
         for (const table of ["station", "tests"]) {
@@ -152,26 +171,30 @@ export async function createAdvancedTestSet(
     }
 }
 
+export async function scaffoldPinnedProduct(checkout: string, product: string, directory: string, productNamespace?: string) {
+    const commit = await localGitValue(checkout, ["rev-parse", "HEAD"]);
+    const stage = await fs.mkdtemp(join(tmpdir(), "ht-product-seed-"));
+    try {
+        const pinned = await exportLocalSource(checkout, commit, stage);
+        return await createAdvancedTestSet(pinned, product, { directory, commit }, productNamespace);
+    } finally {
+        await fs.rm(stage, { recursive: true, force: true });
+    }
+}
+
 if (import.meta.main) {
     try {
         const { positionals, values } = parseArgs({
             allowPositionals: true,
-            options: { out: { type: "string" } },
+            options: { out: { type: "string" }, namespace: { type: "string" } },
         });
-        if (positionals.length !== 1) throw new Error("Usage: node tools/ci/advanced-test-set.ts <ProductName> [--out <new-product-directory>]");
+        if (positionals.length !== 1) throw new Error("Usage: node tools/ci/advanced-test-set.ts <ProductName> [--out <new-product-directory>] [--namespace <Company.Product>]");
         const [product] = positionals;
         const checkout = repoRoot();
         if (values.out) {
-            const commit = await localGitValue(checkout, ["rev-parse", "HEAD"]);
-            const stage = await fs.mkdtemp(join(tmpdir(), "ht-product-seed-"));
-            try {
-                const pinned = await exportLocalSource(checkout, commit, stage);
-                console.info(await createAdvancedTestSet(pinned, product, { directory: resolve(values.out), commit }));
-            } finally {
-                await fs.rm(stage, { recursive: true, force: true });
-            }
+            console.info(await scaffoldPinnedProduct(checkout, product, resolve(values.out), values.namespace));
         } else {
-            console.info(await createAdvancedTestSet(checkout, product));
+            console.info(await createAdvancedTestSet(checkout, product, undefined, values.namespace));
         }
     } catch (error) {
         console.error(error instanceof Error ? error.message : error);

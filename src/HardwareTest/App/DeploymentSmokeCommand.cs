@@ -83,12 +83,14 @@ internal static class DeploymentSmokeCommand
         var reportSettings = ReadSettings(Path.Combine(installedData, "settings.json"));
         reportSettings.DataDirectory = installedData;
         // Validate the same installed mapping contract as Worker startup before executing a mock-only smoke run.
-        _ = HardwareTest.Core.Settings.StationSerialEndpoint.Canonicalize(reportSettings.SerialEndpoints);
+        var serial = StationSerialEndpoint.Canonicalize(reportSettings.SerialEndpoints,
+            allowMock: reportSettings.UseMockVisa && reportSettings.NativeGpibSimulation is not null);
         if (request.Smoke.UseApprovedNativeGpibSimulation)
         {
             settings.NativeGpibSimulation = reportSettings.NativeGpibSimulation?.Resolve(installedData)
                 ?? throw new InvalidDataException("The station has no approved native GPIB simulation profile.");
             settings.NativeGpibEndpoints = [.. reportSettings.NativeGpibEndpoints];
+            settings.SerialEndpoints = [.. serial.Where(endpoint => StationSerialEndpoint.IsMockAddress(endpoint.Address))];
         }
         using var logging = LoggingBootstrap.Initialize(settings, Path.Combine(evidence, "logs"));
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(request.Smoke.TimeoutSeconds));

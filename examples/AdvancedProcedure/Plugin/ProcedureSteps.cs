@@ -78,8 +78,7 @@ public sealed partial class FixtureProcedureStep : RuntimeAwareTestStep, IProced
 
     private void ValidateSerial()
     {
-        if (Serial is null || Serial.EnablePhysicalPort || !string.Equals(Serial.Address, SerialDutPort.MockAddress, StringComparison.OrdinalIgnoreCase)
-            || string.IsNullOrWhiteSpace(Serial.Name) || Serial.BaudRate <= 0 || Serial.TimeoutMs is < 1 or > 60000)
+        if (Serial is null || string.IsNullOrWhiteSpace(Serial.Name) || !Serial.HasSimulationConfiguration())
         {
             throw new InvalidOperationException("Use the simulation-only serial resource with a positive baud rate and reply timeout.");
         }

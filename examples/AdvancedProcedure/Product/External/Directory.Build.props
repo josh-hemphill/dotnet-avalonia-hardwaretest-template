@@ -1,5 +1,9 @@
 <Project InitialTargets="RequireHardwareTestSource">
   <Import Project="$(HardwareTestSourceRoot)/Directory.Build.props" Condition="'$(HardwareTestSourceRoot)' != ''" />
+  <PropertyGroup Condition="'$(HardwareTestRefreshProductLocks)' == 'true'">
+    <RestoreLockedMode>false</RestoreLockedMode>
+    <RestoreForceEvaluate>true</RestoreForceEvaluate>
+  </PropertyGroup>
   <Target Name="RequireHardwareTestSource">
     <Error Condition="'$(HardwareTestSourceRoot)' == ''" Text="Use HardwareTest tools/ci/source-deployment.ts product to build against the pinned local source." />
   </Target>

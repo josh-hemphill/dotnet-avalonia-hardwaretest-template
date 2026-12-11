@@ -28,30 +28,30 @@ internal sealed class PlanDeviceOverlay : IDisposable
             foreach (var property in step.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance)
                 .Where(property => typeof(Instrument).IsAssignableFrom(property.PropertyType) && property.CanRead && property.GetIndexParameters().Length == 0))
             {
-                if (property.GetValue(step) is not Instrument resource || InstrumentResourceAccess.ResourceProperty(resource) is null) continue;
+                if (property.GetValue(step) is not Instrument resource) continue;
+                var addressProperty = InstrumentResourceAccess.ResourceProperty(resource);
+                if (addressProperty is null && resource is not IStationSerialResource) continue;
                 var slot = string.IsNullOrWhiteSpace(resource.Name) ? resource.GetType().Name : resource.Name;
                 if (resource.IsConnected) throw new InvalidOperationException($"Slot '{slot}' is already open outside this run.");
                 if (resource is IStationSerialResource serialResource)
                 {
                     var raw = InstrumentResourceAccess.GetResource(resource);
                     var address = context.ResolveIndependentAddress(slot, raw);
-                    if (scriptedNativeGpib && (!address.StartsWith("MOCK::", StringComparison.OrdinalIgnoreCase)
-                        || !string.IsNullOrWhiteSpace(serialResource.StationSerialSlot)))
-                    {
-                        throw new InvalidOperationException($"Serial resource '{slot}' needs an explicit mock address for scripted native GPIB.");
-                    }
                     if (serialResource.StationSerialSlot is { Length: > 0 } serialSlot)
                     {
                         if (serialEndpoints is null || !serialEndpoints.TryGetValue(serialSlot, out var endpoint))
                             throw new InvalidOperationException($"Configure the serial station slot '{serialSlot}' before running.");
-                        if (address != raw && !string.Equals(address, endpoint.Address, StringComparison.Ordinal))
-                            throw new InvalidOperationException($"Serial slot '{serialSlot}' conflicts with the run's address override.");
-                        if (claimedSerial.TryGetValue(endpoint.Address, out var other) && !ReferenceEquals(other, serialResource))
-                            throw new InvalidOperationException($"Distinct resources cannot share serial station slot '{serialSlot}'.");
-                        claimedSerial[endpoint.Address] = serialResource;
+                        if (SerialMappingIssue(serialResource, endpoint, scriptedNativeGpib, context.IndependentAddressOverride(slot)) is { } issue)
+                            throw new InvalidOperationException(issue);
+                        ClaimSerial(endpoint.Address, serialResource);
                         serial[serialResource] = endpoint;
                         continue;
                     }
+                    if (scriptedNativeGpib && !address.StartsWith("MOCK::", StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException($"Serial resource '{slot}' needs an explicit mock address for scripted native GPIB.");
+                    if (addressProperty is null) continue;
+                    if (scriptedNativeGpib && StationSerialEndpoint.IsMockAddress(address))
+                        ClaimSerial(address.ToUpperInvariant(), serialResource);
                     if (stationDataDirectory is not null) serial[serialResource] = null;
                 }
                 if (resource is RegisteredInstrument registered)
@@ -76,6 +76,13 @@ internal sealed class PlanDeviceOverlay : IDisposable
                     }
                 }
             }
+        }
+
+        void ClaimSerial(string address, IStationSerialResource resource)
+        {
+            if (claimedSerial.TryGetValue(address, out var other) && !ReferenceEquals(other, resource))
+                throw new InvalidOperationException($"Distinct serial resources cannot share endpoint '{address}'.");
+            claimedSerial[address] = resource;
         }
 
         var replacements = new List<(object Target, PropertyInfo Property, Instrument Original, Instrument Replacement)>();
@@ -128,6 +135,17 @@ internal sealed class PlanDeviceOverlay : IDisposable
         for (var parent = step.Parent; parent is ITestStep ancestor; parent = ancestor.Parent)
             if (!ancestor.Enabled) return false;
         return true;
+    }
+
+    internal static string? SerialMappingIssue(IStationSerialResource resource, StationSerialEndpoint endpoint, bool scriptedNativeGpib, string? addressOverride)
+    {
+        var comparison = endpoint.Address.StartsWith("/dev/", StringComparison.Ordinal) ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        if (addressOverride is not null && !string.Equals(addressOverride, endpoint.Address, comparison))
+            return $"Serial slot '{endpoint.Slot}' conflicts with the run's address override.";
+        if (!StationSerialEndpoint.IsMockAddress(endpoint.Address))
+            return scriptedNativeGpib ? $"Serial station slot '{endpoint.Slot}' needs a mock mapping for scripted native GPIB." : null;
+        return resource.SupportsMockSerialEndpoint(endpoint.Address) ? null
+            : $"The serial resource assigned to '{endpoint.Slot}' has no mock provider for '{endpoint.Address}'.";
     }
     public void Dispose()
     {

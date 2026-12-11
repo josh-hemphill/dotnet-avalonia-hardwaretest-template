@@ -104,10 +104,12 @@ Use `HardwareTest.Deploy artifact` with the generated payload to create a native
 From a reviewed HardwareTest checkout, export a product starter to a new directory. Use the pinned Node runtime.
 
 ```text
-node tools/ci/advanced-test-set.ts SignalBoard --out ../SignalBoard
+node tools/ci/source-deployment.ts product init SignalBoard ../SignalBoard --namespace Acme.Devices.SignalBoard
 git -C ../SignalBoard init
 ```
 
-The starter records the checkout's committed HardwareTest revision in `hardwaretest-source.json` and takes its template from that commit. Commit the generated projects, Program assets, build settings and lock files in the new product repository. Follow its README to build the Plugin and Runner with `source-deployment.ts product`, seed the plan, and prepare an Authoring workspace. This command exports the named local Git commit into temporary storage and uses fresh, locked restore against the supplied NuGet configuration. Use the file feed and local instrument archive described above for approved-source builds.
+The starter records the checkout's committed HardwareTest revision and product namespace in `hardwaretest-source.json`. It takes its template from that commit. The generated `dirs.proj` coordinates Plugin, Runner and xUnit Tests projects with the installed MSBuild. Commit the generated graph, Program assets, build settings and locks. Follow its README to use `source-deployment.ts product` for restore, build, tests and deployment preparation. The tool exports the selected local Git commit and uses the approved feed and local instrument archive.
+
+Use the product command's `--action refresh-locks` to initialize the test lock or update product-only dependencies. Review and commit the refreshed locks, then run `--action test` with the same approved inputs. The build action uses locked restore and emits a deployment receipt from the production graph.
 
 Build the native kit from the same HardwareTest commit with the same instrument archive approval. Use `station --product-build` with the product recipe to verify the Plugin build receipt, kit commit and native RID. It also checks the actual instrument TAP bytes staged from the pinned kit before publishing the station payload. The kit and HardwareTest source checkout can live anywhere on the build host. The Plugin, Program and Runner remain editable in the product repository.
