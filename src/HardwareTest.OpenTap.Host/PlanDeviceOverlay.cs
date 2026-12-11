@@ -144,6 +144,7 @@ internal sealed class PlanDeviceOverlay : IDisposable
             return $"Serial slot '{endpoint.Slot}' conflicts with the run's address override.";
         if (!StationSerialEndpoint.IsMockAddress(endpoint.Address))
             return scriptedNativeGpib ? $"Serial station slot '{endpoint.Slot}' needs a mock mapping for scripted native GPIB." : null;
+        if (!scriptedNativeGpib) return $"Serial station slot '{endpoint.Slot}' needs an approved native GPIB simulation for mock mapping.";
         return resource.SupportsMockSerialEndpoint(endpoint.Address) ? null
             : $"The serial resource assigned to '{endpoint.Slot}' has no mock provider for '{endpoint.Address}'.";
     }

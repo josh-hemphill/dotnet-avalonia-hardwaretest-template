@@ -213,13 +213,23 @@ public static class PlanContractValidator
         {
             var instrument = (Instrument)resource;
             var name = string.IsNullOrWhiteSpace(instrument.Name) ? instrument.GetType().Name : instrument.Name;
-            if (resource.StationSerialSlot is not { Length: > 0 } slot) continue;
+            if (resource.StationSerialSlot is not { Length: > 0 } slot)
+            {
+                if (!scriptedNativeGpib) continue;
+                var raw = InstrumentResourceAccess.GetResource(instrument);
+                var address = station?.ResolveIndependentAddress(name, raw) ?? raw;
+                if (!address.StartsWith("MOCK::", StringComparison.OrdinalIgnoreCase))
+                    findings.Add(Error(Codes.StationSerialBinding, $"Serial resource '{name}' needs an explicit mock address for scripted native GPIB."));
+                else if (StationSerialEndpoint.IsMockAddress(address) && !claimed.Add(address.ToUpperInvariant()))
+                    findings.Add(Error(Codes.StationSerialBinding, $"Distinct serial resources cannot share endpoint '{address}'."));
+                continue;
+            }
             if (!mapped.TryGetValue(slot, out var endpoint))
                 findings.Add(Error(Codes.StationSerialBinding, $"Configure the serial station slot '{slot}' in the station seed."));
             else if (PlanDeviceOverlay.SerialMappingIssue(resource, endpoint, scriptedNativeGpib, station?.IndependentAddressOverride(name)) is { } issue)
                 findings.Add(Error(Codes.StationSerialBinding, issue));
             else if (!claimed.Add(endpoint.Address))
-                findings.Add(Error(Codes.StationSerialBinding, $"Distinct resources cannot share serial station slot '{slot}'."));
+                findings.Add(Error(Codes.StationSerialBinding, $"Distinct serial resources cannot share endpoint '{endpoint.Address}'."));
         }
     }
 

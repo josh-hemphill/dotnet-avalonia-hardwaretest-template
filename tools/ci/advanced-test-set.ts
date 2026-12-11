@@ -9,6 +9,7 @@ type Recipe = {
     programId: string;
     programAssets: string[];
     pluginFiles: { source: string; destination: string; rid?: string }[];
+    productPlugin?: { directory: string; assembly: string };
     smoke: {
         confirmPrompts: boolean;
         timeoutSeconds: number;
@@ -78,10 +79,14 @@ export async function createAdvancedTestSet(
         const input = join(fixture, from);
         if (rewrite) {
             let text = identity(await fs.readFile(input, "utf8"));
+            if (external && productNamespace && from === "Runner/ProcedureWorkspace.cs") {
+                text = text.replace(`"HardwareTest ${product} Fixture"`, `"${productNamespace}.Plugin"`)
+                    .replace(`"${product} Fixture Programs"`, `"${productNamespace}.Programs"`);
+            }
             if (external && from.endsWith(".csproj")) {
                 text = text.replace(
                     /(<ProjectReference Include=")\.\.\/\.\.\/\.\.\/src\/([^"]+")/g,
-                    '$1$(HardwareTestSourceRoot)/src/$2 AdditionalProperties="SourceRevisionId=$(HardwareTestSourceRevision);SourceRevisionDate=$(HardwareTestSourceRevisionDate)"',
+                    '$1$(HardwareTestSourceRoot)/src/$2',
                 );
                 if (from.startsWith("Runner/")) {
                     text = text.replace("<OutputType>Exe</OutputType>", "<OutputType>Exe</OutputType>\n    <DefineConstants>$(DefineConstants);EXTERNAL_PRODUCT</DefineConstants>");
@@ -89,6 +94,10 @@ export async function createAdvancedTestSet(
                 if (from.startsWith("Plugin/")) {
                     text = text.replace("</Project>", `  <ItemGroup><InternalsVisibleTo Include="${assemblies.tests}" /></ItemGroup>\n</Project>`);
                 }
+            }
+            if (external && productNamespace && (from === "Runner/AdvancedProcedure.csproj" || from.endsWith("Tests.csproj.template"))) {
+                const rootNamespace = from.startsWith("Runner/") ? assemblies.runner : assemblies.tests;
+                text = text.replace("<PropertyGroup>", `<PropertyGroup>\n    <RootNamespace>${rootNamespace}</RootNamespace>`);
             }
             const contents = from === "Runner/AdvancedProcedure.csproj"
                 ? text.replace(";ADVANCED_FIXTURE", "")
@@ -138,6 +147,7 @@ export async function createAdvancedTestSet(
         const recipe = JSON.parse(
             identity(await fs.readFile(join(fixture, "station-deployment.json"), "utf8")),
         ) as Recipe;
+        if (external) recipe.productPlugin = { directory: product, assembly: assemblies.plugin };
         recipe.programAssets = [
             `tables/${id}/station.json`,
             `tables/${id}/tests.json`,

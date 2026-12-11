@@ -17,6 +17,7 @@ type ProductReview = {
 
 // This supported product name also exists in the Runner's dependency graph.
 const product = "MessagePack";
+const productNamespace = "Contoso.Stations.Measurement";
 const id = product.toLowerCase();
 const helper = "reports/lib/fixture/ladder.typ";
 
@@ -32,9 +33,8 @@ export async function verifyAdvancedTestSet({
     const work = join(scratch, "product-test-set");
     await fs.mkdir(work);
     const source = join(work, "separate product");
-    const starter = join(root, "tools", "ci", "advanced-test-set.ts");
     const deployment = join(root, "tools", "ci", "source-deployment.ts");
-    await run([process.execPath, starter, product, "--out", source], { cwd: work });
+    await run([process.execPath, deployment, "product", "init", product, source, "--namespace", productNamespace], { cwd: work });
     await run(["git", "init", source], { cwd: work });
     await run(["git", "add", "."], { cwd: source });
     await run(["git", "-c", "user.name=HardwareTest CI", "-c", "user.email=ci@example.invalid", "commit", "-m", "Seed external product"], { cwd: source });
@@ -53,17 +53,20 @@ export async function verifyAdvancedTestSet({
     const dist = join(work, "dist");
     const baseline = join(work, "baseline");
     const station = join(baseline, "station");
-    const assemblies = advancedProductAssemblies(product);
+    const assemblies = advancedProductAssemblies(product, productNamespace);
     const runner = join(source, "Runner", "bin", "Release", "net10.0", rid, assemblies.runner + ".dll");
     const command = (args: string[]) => run(args, { cwd: work });
 
     try {
-        await run([
+        const build = [
             process.execPath, deployment, "product", source, "--hardwaretest-source", root,
             "--nuget-config", config, "--instrument-archive", instrument.archive ?? instrumentArchive,
             "--instrument-version", instrument.version, "--instrument-sha256", instrument.sha256,
             "--instrument-source", "Verified native release cohort",
-        ], { cwd: root });
+        ];
+        await run([...build, "--action", "refresh-locks"], { cwd: root });
+        await run([...build, "--action", "test"], { cwd: root });
+        await run(build, { cwd: root });
         await command(["dotnet", runner, "generate-product", program]);
         const plan = join(program, id + ".TapPlan");
         const seeded = await fs.readFile(plan);
@@ -122,7 +125,7 @@ export async function verifyAdvancedTestSet({
         await command([author, "--validate", editedWorkspace, "--strict", "--opentap-home", home]);
         await command([author, "--pack", editedWorkspace, "--offline", "--out", dist, "--opentap-home", home]);
         const shipped: { files: string[] } = JSON.parse(await fs.readFile(join(dist, "ship-manifest.json"), "utf8"));
-        for (const packageName of [`${product} Fixture Programs`, `HardwareTest.${product}.Fixture`]) {
+        for (const packageName of [`${productNamespace}.Programs`, `${productNamespace}.Plugin`]) {
             const files = shipped.files.filter(file => basename(file) === file
                 && file.startsWith(packageName + ".") && file.endsWith(".TapPackage"));
             if (files.length !== 1) throw new Error(`Product pack omitted ${packageName}.`);

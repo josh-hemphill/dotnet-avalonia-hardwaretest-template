@@ -3,6 +3,7 @@ using System.Text;
 using System.Threading.Channels;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Settings;
+using HardwareTest.Examples.AdvancedProcedure;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Host.Worker;
 using HardwareTest.OpenTap.Plugins.Instruments;
@@ -23,6 +24,31 @@ public sealed class NativeGpibSimulationTests
     public NativeGpibSimulationTests() => _ = PublishedLibraryMetadataFixture.Assembly;
 
     private const string Address = "GPIB247::6::INSTR";
+
+    [Fact]
+    public async Task Production_worker_replays_native_gpib_and_a_named_mock_serial_slot()
+    {
+        using var root = new TempDataDirectory();
+        var profile = WriteScript(root.Path, "*IDN?");
+        var settings = Settings(root.Path, profile);
+        settings.SerialEndpoints = [new("dut-link", SerialDutPort.MockAddress)];
+        var plugins = Directory.CreateDirectory(Path.Combine(root.Path, "plugins", "mixed-serial")).FullName;
+        foreach (var assembly in new[] { typeof(MappedSerialProbeStep).Assembly, typeof(SerialDutPort).Assembly, typeof(InstrumentComponents.IO.LineSession).Assembly })
+            File.Copy(assembly.Location, Path.Combine(plugins, Path.GetFileName(assembly.Location)));
+        settings.OpenTapPluginDirectories = [plugins];
+        var path = SavePlan(root.Path, upstream: false, serial: new SerialDutPort { Name = "DUT link", Address = "", StationSerialSlot = "dut-link" });
+        using var worker = new OpenTapWorkerClient(settings);
+        await worker.LoadPlanAsync(path);
+        Assert.Contains(worker.InstrumentSlots, slot => slot.Name == "DUT link" && slot.ResourceName == SerialDutPort.MockAddress && slot.ConfigurationIssue.Length == 0);
+
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var result = await worker.RunAsync().WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.True(result.Result == RunResult.Passed, result.ErrorMessage);
+            Assert.Equal(new RunSimulationEvidence("native-gpib", profile.Sha256, "native-idn"), result.Simulation);
+        }
+        Assert.False(Directory.Exists(Path.Combine(root.Path, "serial-claims")));
+    }
 
     [Theory]
     [InlineData(false)]
@@ -170,11 +196,12 @@ public sealed class NativeGpibSimulationTests
     }
 
     private static string SavePlan(string directory, bool upstream, string operation = "QueryIdentity",
-        string address = Address, string? extraAddress = null)
+        string address = Address, string? extraAddress = null, SerialDutPort? serial = null)
     {
         var plan = new TestPlan();
         plan.ChildTestSteps.Add(CreateIdentity(upstream, address, operation));
         if (extraAddress is not null) plan.ChildTestSteps.Add(CreateIdentity(upstream, extraAddress, operation));
+        if (serial is not null) plan.ChildTestSteps.Add(new MappedSerialProbeStep { Port = serial });
         var path = Path.Combine(directory, "native.TapPlan");
         plan.Save(path);
         File.WriteAllText(Path.ChangeExtension(path, ".program.json"), """{"nativeGpibSimulationScenario":"native-idn"}""");
@@ -255,4 +282,11 @@ public sealed class NativeGpibSimulationTests
         NativeGpibSimulation = profile,
         NativeGpibEndpoints = [new(Address, DriverId: "keysight.34461a")]
     };
+}
+
+public sealed class MappedSerialProbeStep : TestStep
+{
+    public SerialDutPort Port { get; set; } = null!;
+
+    public override void Run() => UpgradeVerdict(Port.ReadIdentity().Serial == "SIM-001" ? Verdict.Pass : Verdict.Fail);
 }
