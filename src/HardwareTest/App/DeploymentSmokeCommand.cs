@@ -34,6 +34,7 @@ internal static class DeploymentSmokeCommand
                     SerialEndpoints = staged.SerialEndpoints,
                     NativeGpibEndpoints = native ? staged.NativeGpibEndpoints : [],
                     PlanSlotOverrides = native ? staged.PlanSlotOverrides : [],
+                    NativeGpibSimulation = staged.UseMockVisa ? staged.NativeGpibSimulation : null,
                 };
                 exitCode = PlanContractCli.Run([ResolveInstalledProgram(app, plan).Path], Console.Out,
                     new PlanContractOptions

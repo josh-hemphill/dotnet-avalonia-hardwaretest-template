@@ -28,7 +28,7 @@ public sealed class SerialDutPort : Instrument, IStationSerialResource
 
     private sealed record Configuration(string Address, int Baud, int Timeout, bool Physical);
     private Configuration ConfigurationNow => _stationEndpoint is { } endpoint
-        ? new(endpoint.Address, endpoint.BaudRate, endpoint.TimeoutMilliseconds, EnablePhysicalPort)
+        ? new(endpoint.Address, endpoint.BaudRate, endpoint.TimeoutMilliseconds, EnablePhysicalPort && !SupportsMockSerialEndpoint(endpoint.Address))
         : new(Address, BaudRate, TimeoutMs, EnablePhysicalPort);
     public string? StationSerialSlot { get; set; }
 

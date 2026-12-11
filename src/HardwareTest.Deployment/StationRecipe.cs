@@ -15,6 +15,7 @@ public sealed record StationRecipe
     public string? ProgramDirectory { get; set; }
     public string[] ProgramAssets { get; set; } = [];
     public StationPluginFile[] PluginFiles { get; set; } = [];
+    public StationProductPlugin? ProductPlugin { get; set; }
     public string? StationSettings { get; set; }
     public StationNativeGpibEndpoint[]? NativeGpibEndpoints { get; set; }
     public StationNativeGpibSimulation? NativeGpibSimulation { get; set; }
@@ -47,6 +48,7 @@ public sealed record StationWorkspacePackageLock(int SchemaVersion, string Rid, 
 public sealed record StationLockedWorkspacePackage(string Name, string Version, string Source, string Sha256);
 
 public sealed record StationPluginFile(string Source, string Destination, string? Rid = null);
+public sealed record StationProductPlugin(string Directory, string Assembly);
 
 public sealed record StationSmoke
 {

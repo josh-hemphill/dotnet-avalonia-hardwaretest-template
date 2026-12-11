@@ -60,7 +60,7 @@ public sealed partial class FixtureProcedureStep : IProcedureAuthoring
 
     void IProcedureAuthoring.ValidateAuthoring()
     {
-        ValidateSerial();
+        ValidateSerial(allowStationSlot: true);
         _ = ValidateConfiguration();
     }
 

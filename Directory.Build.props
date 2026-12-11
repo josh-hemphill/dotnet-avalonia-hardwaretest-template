@@ -31,6 +31,11 @@
     <RuntimeIdentifiers Condition="'$(RuntimeIdentifiers)' == ''">win-x64;linux-x64;osx-arm64</RuntimeIdentifiers>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(HardwareTestSourceRoot)' != '' And $([System.String]::Copy('$(MSBuildProjectDirectory)').StartsWith($([MSBuild]::EnsureTrailingSlash('$(HardwareTestSourceRoot)'))))">
+    <SourceRevisionId Condition="'$(SourceRevisionId)' == ''">$(HardwareTestSourceRevision)</SourceRevisionId>
+    <SourceRevisionDate Condition="'$(SourceRevisionDate)' == ''">$(HardwareTestSourceRevisionDate)</SourceRevisionDate>
+  </PropertyGroup>
+
   <!-- SourceRevisionId: GITHUB_SHA → git short HEAD → local (never fail the build).
        Commit date is git committer time, never wall-clock UtcNow. -->
   <Target Name="ResolveHardwareTestSourceRevision"

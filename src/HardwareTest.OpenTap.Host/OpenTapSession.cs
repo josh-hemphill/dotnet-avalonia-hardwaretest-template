@@ -295,7 +295,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             var instruments = InstrumentResourceAccess.CollectFromPlan(plan).ToList();
             var dut = OpenTapStepTree.FindDut(plan);
             var tree = OpenTapStepTree.Build(plan);
-            var slots = InstrumentSlotCollector.FromPlan(plan).ToList();
+            var slots = InstrumentSlotCollector.FromPlan(plan, null, null, _serialEndpoints, _catalog.Simulation is not null).ToList();
             _referenceAcceptancePrepared = false; _referenceAcquisition = false;
             _plan = plan; _bindingRestoreFailure = null;
             _stationSlotAddresses = FrozenDictionary<string, string>.Empty;
@@ -350,7 +350,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         var planId = Path.GetFileNameWithoutExtension(LoadedPlanPath) ?? "plan";
         var context = _catalog.NativeGpib?.CreateContext(planId, addresses)
             ?? new StationDeviceContext(planId, [], addresses, HostBusOwnership.SnapshotApprovedAliases());
-        return _plan is null ? [] : [.. InstrumentSlotCollector.FromPlan(_plan, context, planId)];
+        return _plan is null ? [] : [.. InstrumentSlotCollector.FromPlan(_plan, context, planId, _serialEndpoints, _catalog.Simulation is not null)];
     }
 
     private async Task<OpenTapRunSummary> RunSelectionUnderGateAsync(

@@ -319,7 +319,11 @@ async function starter(destination: string): Promise<void> {
 
 type ProductPin = { schemaVersion: 1 | 2; product: string; commit: string; namespace?: string };
 type ProductAction = "build" | "test" | "refresh-locks";
-type ProductRecipe = { programId: string; pluginFiles: { source: string; destination: string; rid?: string }[] };
+type ProductRecipe = {
+    programId: string;
+    productPlugin?: { directory: string; assembly: string };
+    pluginFiles: { source: string; destination: string; rid?: string }[];
+};
 type ProductBuild = ProductPin & {
     rid: string;
     sdk: string;
@@ -357,13 +361,18 @@ async function productPluginFiles(recipePath: string, pin: ProductPin, rid: stri
     if (files.length === 0) throw new Error(`Product station recipe has no Plugin files for ${rid}.`);
     const folder = await fs.realpath(dirname(recipePath));
     const assembly = advancedProductAssemblies(pin.product, pin.namespace).plugin;
+    if ((pin.schemaVersion === 2 || recipe.productPlugin) &&
+        (recipe.productPlugin?.directory !== pin.product || recipe.productPlugin.assembly !== assembly)) {
+        throw new Error("Product station recipe does not declare its pinned Plugin directory and assembly.");
+    }
     const destinations = new Set<string>();
     const checked = [];
     for (const { source, destination } of files) {
         const segments = destination.split("/");
         const key = destination.toLowerCase();
-        if (segments.length < 2 || segments[0] !== pin.product || destinations.has(key)
-            || segments.some(segment => !/^[A-Za-z0-9._ -]+$/.test(segment) || segment !== segment.trim() || segment.endsWith("."))) {
+        if (segments.length < 2 || segments[0] !== pin.product || destinations.has(key) || key === `${pin.product.toLowerCase()}/package.xml`
+            || segments.some(segment => !/^[A-Za-z0-9._ -]+$/.test(segment) || segment !== segment.trim() || segment.endsWith(".")
+                || reservedProductName.test(segment.split(".")[0]))) {
             throw new Error(`Expected a unique portable product plugin destination: ${destination}`);
         }
         destinations.add(key);
