@@ -87,8 +87,8 @@ test("combines only a complete pair for the exact tag, inventory, and commit", (
 test("candidate cohorts must match across native platforms and cannot imply publication eligibility", () => {
     const instrument = {
         mode: "qualified-artifact-candidate" as const,
-        version: "0.4.0-alpha.3",
-        name: "InstrumentComponents.OpenTap.0.4.0-alpha.3.TapPackage",
+        version: "0.4.0-alpha.4",
+        name: "InstrumentComponents.OpenTap.0.4.0-alpha.4.TapPackage",
         sha256: "d".repeat(64),
         cohortSha256: "e".repeat(64),
         hardwareValidated: false as const,
@@ -202,9 +202,9 @@ test("collect publishes a complete release in one step and preserves an existing
                 asset: { rid, file, sha256: checksum(payload) },
                 instrument: {
                     mode: "qualified-artifact-candidate",
-                    version: "0.4.0-alpha.3",
+                    version: "0.4.0-alpha.4",
                     name:
-                        "InstrumentComponents.OpenTap.0.4.0-alpha.3.TapPackage",
+                        "InstrumentComponents.OpenTap.0.4.0-alpha.4.TapPackage",
                     sha256: "d".repeat(64),
                     cohortSha256: "e".repeat(64),
                     hardwareValidated: false,

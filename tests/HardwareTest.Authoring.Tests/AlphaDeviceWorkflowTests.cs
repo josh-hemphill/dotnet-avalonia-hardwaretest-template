@@ -90,12 +90,12 @@ public sealed class AlphaDeviceWorkflowTests : IDisposable
     [Fact]
     public void Published_alpha_catalog_includes_every_vendor_and_shared_multifunction_capabilities_without_IO()
     {
-        Assert.Equal("0.4.0-alpha.3", PublishedInstrumentComponents.Version);
+        Assert.Equal("0.4.0-alpha.4", PublishedInstrumentComponents.Version);
         var home = Home();
         var adapters = AuthoringInstrumentCatalog.Discover(home);
         Assert.True(adapters.Count > 0, AuthoringInstrumentCatalog.LibraryReadiness(home).Reason);
         Assert.Contains(adapters, adapter => adapter.TypeId == DeviceDriverCatalog.RegisteredTypeId);
-        Assert.Equal(57, DeviceDriverCatalog.All.Count);
+        Assert.Equal(59, DeviceDriverCatalog.All.Count);
         Assert.Equal(5, DeviceDriverCatalog.All.Select(info => info.Package).Distinct().Count());
         foreach (var info in DeviceDriverCatalog.All)
         {
@@ -126,6 +126,37 @@ public sealed class AlphaDeviceWorkflowTests : IDisposable
         Assert.Contains("voltage scaling", DeviceDriverCatalog.ArgumentHelp(binding, operation), StringComparison.Ordinal);
         _ = Assert.Throws<ArgumentException>(() =>
             DeviceDriverCatalog.ValidateRequest(binding, new FunctionGeneratorSetLoadRequest(10001)));
+    }
+
+    [Fact]
+    public void Alpha4_authoring_round_trips_afg_channel_and_marker_limit_unit()
+    {
+        const string marker = "Device.SpectrumAnalyzerMarkerY";
+        var home = Home();
+        var sourceCommissioning = DeviceDriverCatalog.Find("tektronix.afg31022").CommissioningOptions.Single(option => option.Label.EndsWith("CH2", StringComparison.Ordinal));
+        var source = new InstrumentRef("Source", DeviceDriverCatalog.RegisteredTypeId, "GPIB0::6::INSTR")
+        {
+            Settings = new Dictionary<string, string> { ["DriverId"] = "tektronix.afg31022", ["Commissioning"] = sourceCommissioning.Value }
+        };
+        var analyzer = new InstrumentRef("Analyzer", DeviceDriverCatalog.RegisteredTypeId, "GPIB0::7::INSTR")
+        {
+            Settings = new Dictionary<string, string> { ["DriverId"] = "keysight.hp3585b", ["Commissioning"] = "QualifiedNativeTraceNormalModeConfirmed" }
+        };
+        var initial = new AuthoringPlanInitializer().Construct(new("alpha4") { Home = home, Instruments = [source, analyzer], IncludeSafeShutdown = false });
+        var draft = AuthoringRecipeCatalog.Apply(initial.Draft, "device:FunctionGeneratorSetLoad", source.SlotName);
+        var sourceMetric = Assert.Single(AuthoringRecipeCatalog.EnumerateMetrics(draft.Measure));
+        Assert.Equal("ohms=50", Assert.IsType<MeasureSource>(sourceMetric.Source).Settings["Arguments"]);
+        var markerMetric = new MetricDraft("Marker", "marker", "scalar", "", new LimitSpec(-50, -20, null), null,
+            new MeasureSource(analyzer.SlotName, marker, new Dictionary<string, string> { ["MarkerLimitUnit"] = "dBV" }));
+        var compiler = new PlanCompiler(selectedHome: home);
+        var path = Path.Combine(_root, "alpha4.TapPlan");
+        compiler.Save(draft with { Measure = [.. draft.Measure, new MetricNode(markerMetric)] }, path);
+        var loaded = compiler.Load(path);
+        Assert.Equal(sourceCommissioning.Value, loaded.Instruments.Single(slot => slot.SlotName == source.SlotName).Settings["Commissioning"]);
+        var readMarker = AuthoringRecipeCatalog.EnumerateMetrics(loaded.Measure).Single(metric => metric.ChannelKey == "marker");
+        Assert.Equal("dBV", Assert.IsType<MeasureSource>(readMarker.Source).Settings["MarkerLimitUnit"]);
+        Assert.Equal(markerMetric.Limits, readMarker.Limits);
+        Assert.Equal(new[] { "", "dBm", "dBV" }, AuthoringMetricSettingCatalog.Resolve(marker, "MarkerLimitUnit").StaticChoices);
     }
 
     [Fact]

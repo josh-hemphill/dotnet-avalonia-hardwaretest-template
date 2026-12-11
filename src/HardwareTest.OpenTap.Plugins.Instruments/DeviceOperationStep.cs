@@ -26,6 +26,9 @@ public sealed partial class DeviceOperationStep : TestStep, IFormatName, IRegist
     [MetaData(Name = "HardwareTestLimitHigh", Group = "HardwareTest")]
     [Display("Limit high", Group: "Criteria")]
     public double? LimitHigh { get; set; }
+    [MetaData(Name = "HardwareTestMarkerLimitUnit", Group = "HardwareTest")]
+    [Display("Marker limit unit", Group: "Criteria", Description: "For Marker Y, use dBm or dBV. Empty retains dBm for saved limits.")]
+    public string MarkerLimitUnit { get; set; } = string.Empty;
 
     [Browsable(false), XmlIgnore, MetaData(Group = "HardwareTest")]
     public string HardwareTestDriverId => Instrument?.EffectiveBinding.DriverId ?? string.Empty;
@@ -48,7 +51,14 @@ public sealed partial class DeviceOperationStep : TestStep, IFormatName, IRegist
             if ((LimitLow is { } low && !double.IsFinite(low)) || (LimitHigh is { } high && !double.IsFinite(high)) || LimitLow > LimitHigh)
                 return "Limits must be finite and low must not exceed high.";
             var request = DeviceOperationRequests.Create(Operation, Arguments);
+            if (!string.IsNullOrEmpty(MarkerLimitUnit) && (request is not SpectrumAnalyzerMarkerYRequest || MarkerLimitUnit is not ("dBm" or "dBV")))
+                return "Marker limit unit must be dBm or dBV and is only available for Marker Y.";
             var binding = Instrument?.IsConnected == true ? Instrument.EffectiveBinding : configuredBinding ?? Instrument?.Binding;
+            if (request is SpectrumAnalyzerMarkerYRequest && MarkerLimitUnit == "dBV" && (LimitLow.HasValue || LimitHigh.HasValue)
+                && DeviceDriverCatalog.IsHp3585ScalarCommissioning(binding?.DriverId, binding?.Commissioning))
+            {
+                return "HP 3585B scalar commissioning reports Marker Y in dBm. Use dBm bounds or confirm normal-mode trace commissioning.";
+            }
             if (request is SpectrumAnalyzerFetchSpectrumRequest or SpectrumAnalyzerFetchTraceRequest or SpectrumAnalyzerCaptureTimeTraceRequest or SpectrumAnalyzerFetchCompletedTimeTraceRequest or OscilloscopeCaptureWaveformRequest or OscilloscopeCaptureVoltageTraceRequest && (LimitLow.HasValue || LimitHigh.HasValue))
                 return "Use a separate analysis with limits in the reported dBm or dBV unit for unit-aware spectrum points.";
             if (Instrument?.EffectiveExecutionPolicy == DeviceExecutionPolicy.OwnedWorkflows
@@ -103,10 +113,19 @@ public sealed partial class DeviceOperationStep : TestStep, IFormatName, IRegist
         stop.Token.ThrowIfCancellationRequested();
         var publication = InstrumentComponents.OpenTap.CatalogResultPublisher.Publish(Results, execution, PublicationPolicy);
         var reply = publication.Reply;
+        var isMarkerY = request is SpectrumAnalyzerMarkerYRequest;
+        var hasLimits = LimitLow.HasValue || LimitHigh.HasValue;
+        var expectedMarkerUnit = string.IsNullOrEmpty(MarkerLimitUnit) ? "dBm" : MarkerLimitUnit;
+        var markerUnitMismatch = isMarkerY && hasLimits
+            && reply is CatalogReply.Numeric { Value.Status: InstrumentComponents.Drivers.MeasurementStatus.Valid } marker
+            && Symbol(marker.Value.Unit) != expectedMarkerUnit;
+        var failed = markerUnitMismatch || IsOutsideLimits(ScalarValue(reply));
+        if (markerUnitMismatch)
+            Log.Warning("Marker Y unit does not match the {0} limits. The reading was retained without applying those bounds.", expectedMarkerUnit);
         if (publication.Disposition != InstrumentComponents.OpenTap.CatalogPublicationDisposition.LegacyProjectionRequired)
         {
             UpgradeVerdict(reply is CatalogReply.Numeric { Value.Status: not InstrumentComponents.Drivers.MeasurementStatus.Valid }
-                || IsOutsideLimits(ScalarValue(reply)) ? Verdict.Fail : Verdict.Pass);
+                || failed ? Verdict.Fail : Verdict.Pass);
             return;
         }
         switch (reply)
@@ -117,7 +136,16 @@ public sealed partial class DeviceOperationStep : TestStep, IFormatName, IRegist
                 UpgradeVerdict(Verdict.Fail);
                 return;
             case CatalogReply.Numeric numeric:
-                Results.Publish("Scalar", ["Name", "Value", "Unit", "LimitLow", "LimitHigh"], Channel, numeric.Value.Value, Symbol(numeric.Value.Unit), LimitLow, LimitHigh);
+                if (isMarkerY)
+                {
+                    Results.Publish("Scalar", ["Name", "Value", "Unit", "LimitLow", "LimitHigh", "Verdict"],
+                        Channel, numeric.Value.Value, Symbol(numeric.Value.Unit), markerUnitMismatch ? null : LimitLow, markerUnitMismatch ? null : LimitHigh,
+                        hasLimits ? (failed ? "Fail" : "Pass") : "");
+                }
+                else
+                {
+                    Results.Publish("Scalar", ["Name", "Value", "Unit", "LimitLow", "LimitHigh"], Channel, numeric.Value.Value, Symbol(numeric.Value.Unit), LimitLow, LimitHigh);
+                }
                 break;
             case CatalogReply.State state:
                 Results.Publish("Scalar", ["Name", "Value", "Unit", "LimitLow", "LimitHigh"], Channel, state.Value ? 1.0 : 0.0, "", LimitLow, LimitHigh);
@@ -136,7 +164,7 @@ public sealed partial class DeviceOperationStep : TestStep, IFormatName, IRegist
                 }
                 break;
         }
-        UpgradeVerdict(IsOutsideLimits(ScalarValue(reply)) ? Verdict.Fail : Verdict.Pass);
+        UpgradeVerdict(failed ? Verdict.Fail : Verdict.Pass);
     }
 
     private bool IsOutsideLimits(double? scalar) => scalar is { } value && (value < LimitLow || value > LimitHigh);
@@ -159,6 +187,8 @@ public sealed partial class DeviceOperationStep : TestStep, IFormatName, IRegist
         Unit.Second => "s",
         Unit.Watt => "W",
         Unit.Dbm => "dBm",
+        Unit.Dbv => "dBV",
+        Unit.Percent => "%",
         Unit.Celsius => "°C",
         Unit.Kelvin => "K",
         Unit.Count => "count",

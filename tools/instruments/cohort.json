@@ -1,102 +1,102 @@
 {
-  "version": "0.4.0-alpha.3",
-  "cohort": "https://github.com/josh-hemphill/instrument-components/releases/tag/v0.4.0-alpha.3",
+  "version": "0.4.0-alpha.4",
+  "cohort": "https://github.com/josh-hemphill/instrument-components/releases/tag/v0.4.0-alpha.4",
   "tapPackage": {
-    "name": "InstrumentComponents.OpenTap.0.4.0-alpha.3.TapPackage",
-    "url": "https://github.com/josh-hemphill/instrument-components/releases/download/v0.4.0-alpha.3/InstrumentComponents.OpenTap.0.4.0-alpha.3.TapPackage",
-    "sha256": "62d5bc254c16db7a1fa4bf45c8f7ee5803f7e3ac2e2a9349cea9712bcb2d96f8",
-    "sourceCommit": "7d2d6e78b0935955bd066e9608f051cba1997f6d"
+    "name": "InstrumentComponents.OpenTap.0.4.0-alpha.4.TapPackage",
+    "url": "https://github.com/josh-hemphill/instrument-components/releases/download/v0.4.0-alpha.4/InstrumentComponents.OpenTap.0.4.0-alpha.4.TapPackage",
+    "sha256": "8ecd52c28b84e285b5afc7a241990b63350680138a951777624b77503db7181d",
+    "sourceCommit": "bab635813b40b88782fee1d9217f53ca39aa3398"
   },
   "nuget": [
     {
       "package": "InstrumentComponents",
-      "version": "0.4.0-alpha.3",
-      "sourceCommit": "7d2d6e78b0935955bd066e9608f051cba1997f6d",
-      "archiveSha256": "7fdeeef2d5c13182c50efe6611f90de9b93af2fc5bdcf1d5d71fa6238f575430"
+      "version": "0.4.0-alpha.4",
+      "sourceCommit": "bab635813b40b88782fee1d9217f53ca39aa3398",
+      "archiveSha256": "d709707efa39fb132855b35898a95707de1c4afbe80c8d1785322050e26e78b8"
     },
     {
       "package": "InstrumentComponents.Abstractions",
-      "version": "0.4.0-alpha.3",
-      "sourceCommit": "7d2d6e78b0935955bd066e9608f051cba1997f6d",
-      "archiveSha256": "e4be2c83fc0ad240e4d518a3ee82e5fa71c2e6dcb125ee517216820c11f7c868"
+      "version": "0.4.0-alpha.4",
+      "sourceCommit": "bab635813b40b88782fee1d9217f53ca39aa3398",
+      "archiveSha256": "c29869e3658e70552aec679d7eb5ed5f6c675a69b9b01a511d7e55f7c6fe58e9"
     },
     {
       "package": "InstrumentComponents.Analysis",
-      "version": "0.1.0-alpha.1",
-      "sourceCommit": "7d2d6e78b0935955bd066e9608f051cba1997f6d",
-      "archiveSha256": "99751ffb6e18736ddf564642c8943a171cc93b004d6a7f0577eaf484447f2312"
+      "version": "0.1.0-alpha.2",
+      "sourceCommit": "bab635813b40b88782fee1d9217f53ca39aa3398",
+      "archiveSha256": "1569948cbb5fa001328acea69c183f6dd3bf7a37f3286f012e69116c72ec8dda"
     },
     {
       "package": "InstrumentComponents.Drivers.Keithley",
-      "version": "0.4.0-alpha.3",
-      "sourceCommit": "9ae980add6ac8e86c86498dadabfaa28dea82446",
-      "archiveSha256": "9af7c3150ea5bdbd87f266112db9c88fc6a0ad0147bf6b6f013567f4a94f8e29"
+      "version": "0.4.0-alpha.4",
+      "sourceCommit": "2352e4792e9102f1a8d71697f6491259c53afedc",
+      "archiveSha256": "4365c81bb86475caa725fc612980c771e7eaf5d38e6f6b89c848d3561f5aa351"
     },
     {
       "package": "InstrumentComponents.Drivers.Keysight",
-      "version": "0.4.0-alpha.3",
-      "sourceCommit": "61750366c61c2ccc1fcbde929ec149db39cd31e4",
-      "archiveSha256": "b8de0cbbbb34c0274ae5dbebf0345e83dd1d3adab3a11d2644024791fa2364fe"
+      "version": "0.4.0-alpha.4",
+      "sourceCommit": "06974c5c1955b7978484fe05ee77f6d55d16888d",
+      "archiveSha256": "7491bbe6ec61e6bb1d6bddb9d75e56340340f8e7a4b0df68456898f09429aca2"
     },
     {
       "package": "InstrumentComponents.Drivers.Rigol",
-      "version": "0.4.0-alpha.3",
-      "sourceCommit": "374e17a64f466dd56f375e5b994008e7147e8311",
-      "archiveSha256": "5ece3d0aa634587ae34dd123dd2bfa5ca89dd1596bbc2173c5397b3ac16da9c0"
+      "version": "0.4.0-alpha.4",
+      "sourceCommit": "f3821bd6e26a4e2416efa0f355b433332d133d7b",
+      "archiveSha256": "46c24efb179803a7267a1ee39deff2d49e5bb0d64f718818c75f0549e9cbb76d"
     },
     {
       "package": "InstrumentComponents.Drivers.Siglent",
-      "version": "0.4.0-alpha.3",
-      "sourceCommit": "f99b714d6b91ff782e558e1dfd3d75510ba51fe9",
-      "archiveSha256": "86cfa0343cf9f25fe3fab54f61be5ea788b9dcbfb4e9d6555aabb8ad40c7d247"
+      "version": "0.4.0-alpha.4",
+      "sourceCommit": "3faf659851a4587b2150f536d6f06da3256375e7",
+      "archiveSha256": "f5f5cd809644cf14bc315f0286d8d5dc43350fb6fc8a78ca9f79711befb84a77"
     },
     {
       "package": "InstrumentComponents.Drivers.Tektronix",
-      "version": "0.4.0-alpha.3",
-      "sourceCommit": "4821d8d45e47d31c928dc1ca82e56a96c021412a",
-      "archiveSha256": "6f7f95f0eecd67beb7d185643614c736d026f4f558bb995d73601af31b5d3675"
+      "version": "0.4.0-alpha.4",
+      "sourceCommit": "7146090746f42bf41a36344ed377e1e87e242843",
+      "archiveSha256": "3d66377d5114e4f23fed2df5e8d6de72216bd3773275acda7bce5a02481276e3"
     },
     {
       "package": "InstrumentComponents.IO",
-      "version": "0.1.0-alpha.1",
-      "sourceCommit": "7d2d6e78b0935955bd066e9608f051cba1997f6d",
-      "archiveSha256": "7dedaa7deda33abcad9286b614126b8567e80b672653a1769900c2b7a92bc7c7"
+      "version": "0.1.0-alpha.2",
+      "sourceCommit": "bab635813b40b88782fee1d9217f53ca39aa3398",
+      "archiveSha256": "3921b851b822376f51942f7318d9142aabe406cd823a77cbdc37c099c81b0027"
     },
     {
       "package": "InstrumentComponents.OpenTap",
-      "version": "0.4.0-alpha.3",
-      "sourceCommit": "7d2d6e78b0935955bd066e9608f051cba1997f6d",
-      "archiveSha256": "83013820cc5a02a063ab3caa2d35c8ea5fb3231e9abc3209e47d8732496a1796"
+      "version": "0.4.0-alpha.4",
+      "sourceCommit": "bab635813b40b88782fee1d9217f53ca39aa3398",
+      "archiveSha256": "cce3343df4c4810fb4b78af9db80614cb47546799c1e1db4433e9bf8b48bdeab"
     },
     {
       "package": "InstrumentComponents.OpenTap.Visa",
-      "version": "0.4.0-alpha.3",
-      "sourceCommit": "7d2d6e78b0935955bd066e9608f051cba1997f6d",
-      "archiveSha256": "d99da97aa533ec71fca5b34599909acce7b116d39665ab906b0b66bfab2e51cb"
+      "version": "0.4.0-alpha.4",
+      "sourceCommit": "bab635813b40b88782fee1d9217f53ca39aa3398",
+      "archiveSha256": "2d00a1ee66161058ba71cf3cb2cfca6f9e00896dd2cff36f0f952204d22ecc19"
     },
     {
       "package": "InstrumentComponents.Runtime",
-      "version": "0.4.0-alpha.3",
-      "sourceCommit": "7d2d6e78b0935955bd066e9608f051cba1997f6d",
-      "archiveSha256": "39e1a7118a8fa14b5a9c6a7f738f454fbf6c411464c76dbd93d41b7a5fceb4c2"
+      "version": "0.4.0-alpha.4",
+      "sourceCommit": "bab635813b40b88782fee1d9217f53ca39aa3398",
+      "archiveSha256": "30ab64b22aa45e27c9ebfbce8b079445c59d42dc12885b45e982d53bfc9e1f12"
     },
     {
       "package": "InstrumentComponents.Scpi",
-      "version": "0.4.0-alpha.3",
-      "sourceCommit": "7d2d6e78b0935955bd066e9608f051cba1997f6d",
-      "archiveSha256": "395b833f785c8ed5b549ee20b84510bedc00dafdf686cf08d973487d95b91d55"
+      "version": "0.4.0-alpha.4",
+      "sourceCommit": "bab635813b40b88782fee1d9217f53ca39aa3398",
+      "archiveSha256": "61603f12d09dcabae804d86eb7d031d6e2fd0322f097c5247a28fc7228504d40"
     },
     {
       "package": "InstrumentComponents.Visa",
-      "version": "0.4.0-alpha.3",
-      "sourceCommit": "7d2d6e78b0935955bd066e9608f051cba1997f6d",
-      "archiveSha256": "091867d063c9df949f942df4e7b4b3695d5fa2bca441f772fa8c841742a41bfc"
+      "version": "0.4.0-alpha.4",
+      "sourceCommit": "bab635813b40b88782fee1d9217f53ca39aa3398",
+      "archiveSha256": "e2da6b451ba7f027907f3c19175bed1a0c467dd5654de218c4263d1e334e2737"
     },
     {
       "package": "InstrumentComponents.Workflows",
-      "version": "0.1.0-alpha.1",
-      "sourceCommit": "7d2d6e78b0935955bd066e9608f051cba1997f6d",
-      "archiveSha256": "8fae0881114dfcb131b276481884146761c956035bfab6060c70913e0bca256e"
+      "version": "0.1.0-alpha.2",
+      "sourceCommit": "bab635813b40b88782fee1d9217f53ca39aa3398",
+      "archiveSha256": "5fa62e9355256c1622f56b19474c3a70a8d7aae5af67d3057305560b7779112d"
     }
   ]
 }

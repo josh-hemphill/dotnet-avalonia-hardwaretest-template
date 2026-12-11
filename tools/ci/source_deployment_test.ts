@@ -51,7 +51,7 @@ test("external product fails locally for unavailable source and unapproved instr
   const instrument = join(root, "instrument.TapPackage");
   const options = [
     "--hardwaretest-source", local, "--nuget-config", feed,
-    "--instrument-archive", instrument, "--instrument-version", "0.4.0-alpha.3",
+    "--instrument-archive", instrument, "--instrument-version", "0.4.0-alpha.4",
     "--instrument-sha256", "9".repeat(64), "--instrument-source", "Test cohort",
   ];
   const receiptDir = join(product, "artifacts");
@@ -117,7 +117,7 @@ test("external station rejects a different kit identity without assembling", { s
     await fs.writeFile(recipe, "{}");
     await fs.writeFile(join(product, "hardwaretest-source.json"), JSON.stringify(pin));
     await fs.writeFile(join(product, "artifacts", `hardwaretest-product-${rid}.json`), JSON.stringify({
-      ...pin, rid, instrument: { version: "0.4.0-alpha.3", sha256: "b".repeat(64), source: "Test cohort" },
+      ...pin, rid, instrument: { version: "0.4.0-alpha.4", sha256: "b".repeat(64), source: "Test cohort" },
     }));
     await fs.writeFile(join(kit, "deploy", rid === "win-x64" ? "HardwareTest.Deploy.exe" : "HardwareTest.Deploy"), "");
     const kitLock = join(kit, "hardwaretest-release.json");

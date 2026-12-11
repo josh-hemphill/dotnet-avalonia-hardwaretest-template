@@ -84,6 +84,28 @@ public sealed class Phase16PresentationChromeTests
     }
 
     [Fact]
+    public void Repeated_marker_timeseries_keep_dbm_and_dbv_values_and_bounds_separate()
+    {
+        var live = new LivePresentationViewModel { SelectedTimeWindow = ChartTimeWindow.All };
+        var step = Leaf();
+        var time = DateTimeOffset.UtcNow;
+        var dbm = Timeseries("MarkerY", -32, time, low: -55, high: -20) with { Unit = "dBm" };
+        _ = live.ApplySample(dbm, step.Path, null, step);
+        _ = live.ApplySample(dbm with { Unit = "dBV", Value = -46, LimitLow = -60, LimitHigh = -22, Timestamp = time.AddSeconds(1) }, step.Path, null, step);
+        _ = live.ApplySample(dbm with { Value = -31, Timestamp = time.AddSeconds(2) }, step.Path, null, step);
+
+        Assert.Equal(2, live.AvailableSeries.Count);
+        live.SelectedSeries = Assert.Single(live.AvailableSeries, series => series.Unit == "dBV");
+        Assert.Equal("dBV", live.PlotYLabel);
+        Assert.Equal(-60, live.PlotLimitLow);
+        Assert.Equal(-46, Assert.Single(live.PlotYs.Take(live.PlotYsLength)));
+        live.SelectedSeries = Assert.Single(live.AvailableSeries, series => series.Unit == "dBm");
+        Assert.Equal("dBm", live.PlotYLabel);
+        Assert.Equal(-55, live.PlotLimitLow);
+        Assert.Equal(new[] { -32.0, -31.0 }, live.PlotYs.Take(live.PlotYsLength));
+    }
+
+    [Fact]
     public void Distinct_metrics_do_not_share_a_buffer()
     {
         var live = new LivePresentationViewModel();

@@ -1,10 +1,27 @@
 import assert from "node:assert/strict";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
 import test from "node:test";
 import {
     instrumentProperties,
     instrumentSelection,
     selectInstrumentArguments,
 } from "./lib/instrument_selection.ts";
+
+test("a historical candidate stops before any restore uses the public lock graph", async () => {
+    const temp = await fs.mkdtemp(path.join(os.tmpdir(), "historical-cohort-"));
+    try {
+        const manifest = path.join(temp, "candidate.json");
+        await fs.writeFile(manifest, JSON.stringify({ version: "0.4.0-alpha.3" }));
+        await assert.rejects(
+            selectInstrumentArguments(["dotnet", "restore"], manifest),
+            /Qualified candidate 0\.4\.0-alpha\.3 requires matching source and NuGet locks\. This revision targets 0\.4\.0-alpha\.4/,
+        );
+    } finally {
+        await fs.rm(temp, { recursive: true, force: true });
+    }
+});
 
 test("explicit MSBuild aliases and combined properties keep their approved input authority", async () => {
     for (

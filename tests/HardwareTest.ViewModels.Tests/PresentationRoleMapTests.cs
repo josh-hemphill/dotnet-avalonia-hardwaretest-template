@@ -72,6 +72,21 @@ public sealed class PresentationRoleMapTests
     }
 
     [Fact]
+    public void UpsertRunGauge_keeps_marker_units_distinct_and_reuses_unitless_tiles()
+    {
+        var tiles = new List<PresentationTileViewModel>();
+        var sample = new MeasurementSampleEvent("MarkerY", 0, -40, DateTimeOffset.UtcNow, DisplayRole: "scalar");
+        var unitless = PresentationRoleMap.UpsertRunGauge(tiles, sample, "Marker");
+        Assert.Same(unitless, PresentationRoleMap.UpsertRunGauge(tiles, sample with { Value = -39 }, "Marker"));
+        var dbm = PresentationRoleMap.UpsertRunGauge(tiles, sample with { Unit = "dBm" }, "Marker");
+        var dbv = PresentationRoleMap.UpsertRunGauge(tiles, sample with { Unit = "dBV", Value = -55 }, "Marker");
+        Assert.Equal(3, tiles.Count);
+        Assert.Equal("dBm", dbm?.Unit);
+        Assert.Equal("dBV", dbv?.Unit);
+        Assert.Contains("dBV", dbv?.ValueText, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void BuildFromStoredSamples_creates_chart_and_gauge()
     {
         var tiles = PresentationRoleMap.BuildFromStoredSamples(

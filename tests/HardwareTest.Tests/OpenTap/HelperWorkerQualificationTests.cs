@@ -13,6 +13,7 @@ using HardwareTest.OpenTap.Host.Worker;
 using HardwareTest.OpenTap.Plugins.Basic;
 using HardwareTest.OpenTap.Plugins.Instruments;
 using HardwareTest.Tests.Fixtures;
+using InstrumentComponents.OpenTap;
 using OpenTap;
 using Xunit;
 
@@ -237,6 +238,227 @@ public sealed class HelperWorkerQualificationTests
         await worker.LoadPlanAsync(path);
         Assert.Equal(process, File.ReadAllText(Path.Combine(root.Path, "fixture-ready")));
     }
+    [Theory]
+    [InlineData("tektronix.afg3022b", "AFG3022B", 1)]
+    [InlineData("tektronix.afg31022", "AFG31022", 2)]
+    public async Task Published_worker_uses_the_exact_commissioned_afg_channel(string driverId, string model, int channel)
+    {
+        using var root = new TempDataDirectory();
+        var transcript = new JsonArray();
+        var identity = $"TEKTRONIX,{model},A0001,1.0";
+        var source = $":SOUR{channel}";
+        var output = $":OUTP{channel}";
+        void Identity()
+        {
+            transcript.Add(Query("*IDN?", identity));
+            if (channel == 2) transcript.Add(Query(":SEQC:STAT?", "0"));
+        }
+        void Continuous()
+        {
+            if (channel == 2)
+            {
+                transcript.Add(Query(":SOUR2:RMOD?", "CONT"));
+                return;
+            }
+            transcript.Add(Query($"{source}:FREQ:MODE?", "CW"));
+            foreach (var mode in new[] { "BURS", "AM", "FM", "PM", "FSK", "PWM" })
+                transcript.Add(Query($"{source}:{mode}:STAT?", "0"));
+        }
+        void Set(string command, string read, string reply)
+        {
+            transcript.Add(new JsonObject { ["kind"] = "write", ["message"] = command });
+            transcript.Add(Query("*OPC?", "1"));
+            transcript.Add(Query(read, reply));
+        }
+        void Envelope(bool readAmplitude)
+        {
+            transcript.Add(Query($"{source}:VOLT:UNIT?", "VPP"));
+            transcript.Add(Query($"{output}:IMP?", "50"));
+            if (readAmplitude) transcript.Add(Query($"{source}:VOLT:AMPL?", "1"));
+            transcript.Add(Query($"{source}:VOLT:OFFS?", "0"));
+            transcript.Add(Query($"{source}:VOLT:LIM:LOW?", "-5"));
+            transcript.Add(Query($"{source}:VOLT:LIM:HIGH?", "5"));
+        }
+
+        Identity(); Continuous();
+        transcript.Add(Query($"{source}:FREQ:FIX?", "1000"));
+        Identity(); Continuous();
+        transcript.Add(Query($"{output}:STAT?", "0"));
+        foreach (var index in new[] { 1, 2 })
+        {
+            foreach (var parameter in new[] { "FREQ", "VOLT" })
+                transcript.Add(Query($":SOUR{index}:{parameter}:CONC:STAT?", "0"));
+        }
+        transcript.Add(Query($"{source}:FUNC:SHAP?", "SIN"));
+        Envelope(readAmplitude: false);
+        Set($"{source}:VOLT:AMPL 1.00000000000E+00", $"{source}:VOLT:AMPL?", "1");
+        Identity(); Continuous();
+        transcript.Add(Query($"{source}:FUNC:SHAP?", "SIN"));
+        transcript.Add(Query($"{source}:FREQ:FIX?", "1000"));
+        transcript.Add(Query($"{source}:COMB:FEED?", "\"\""));
+        Envelope(readAmplitude: true);
+        Set($"{output}:STAT ON", $"{output}:STAT?", "1");
+        Identity();
+        Set($"{output}:STAT OFF", $"{output}:STAT?", "0");
+
+        var instrument = new RegisteredInstrument { Name = "Source", DriverId = driverId, VisaAddress = Address, ExecutionPolicy = DeviceExecutionPolicy.OwnedWorkflows };
+        var plan = new TestPlan();
+        plan.ChildTestSteps.Add(new DeviceOperationStep { Instrument = instrument, Operation = "FunctionGeneratorReadFrequency", PublicationPolicy = CatalogPublicationPolicy.TypedV1 });
+        plan.ChildTestSteps.Add(new DeviceOperationStep { Instrument = instrument, Operation = "FunctionGeneratorProgramAmplitude", Arguments = "value=1; amplitude_unit=Vpp; maximum_error=0.01" });
+        plan.ChildTestSteps.Add(new DeviceOperationStep { Instrument = instrument, Operation = "FunctionGeneratorOutputEnable", Arguments = "enabled=true" });
+        plan.ChildTestSteps.Add(new DeviceOperationStep { Instrument = instrument, Operation = "FunctionGeneratorOutputEnable", Arguments = "enabled=false" });
+        var run = await RunPublishedDevice(root.Path, plan, driverId, $"BasicContinuousOutputProgrammingAuthorized;Ch{channel}", transcript);
+        Assert.True(run.Result == RunResult.Passed, run.ErrorMessage);
+        var frequency = Assert.Single(run.Samples, row => row.Unit == "Hz");
+        Assert.Equal(1000, frequency.Value);
+        Assert.Equal("Hz", frequency.Unit);
+        Assert.Equal("Source", frequency.AuthoredLogicalSlot);
+        var amplitude = Assert.Single(run.Samples, row => row.Unit == "Vpp");
+        Assert.Equal(1, amplitude.Value);
+        Assert.Equal("False", amplitude.InstrumentResult!.Parameters["MeasuredElectricalAccuracyClaim"]);
+    }
+
+    [Theory]
+    [InlineData(false, "dBV", "dBV", RunResult.Passed, false)]
+    [InlineData(false, "dBV", "", RunResult.Failed, false)]
+    [InlineData(true, "dBV", "dBV", RunResult.Passed, false)]
+    [InlineData(true, "dBV", "dBm", RunResult.Failed, false)]
+    [InlineData(true, "dBm", "", RunResult.Passed, false)]
+    [InlineData(true, "dBV", "dBV", RunResult.Error, false)]
+    [InlineData(false, "dBV", "", RunResult.Passed, true)]
+    public async Task Published_worker_retains_marker_amplitude_and_only_applies_matching_bounds(
+        bool typed, string unit, string limitUnit, RunResult result, bool series)
+    {
+        using var root = new TempDataDirectory();
+        var instrument = new RegisteredInstrument
+        {
+            Name = "Analyzer",
+            DriverId = "keysight.hp3585b",
+            VisaAddress = Address,
+            ExecutionPolicy = series ? DeviceExecutionPolicy.OwnedWorkflows : DeviceExecutionPolicy.LegacySeparateCalls
+        };
+        var plan = new TestPlan();
+        var transcript = new JsonArray();
+        void Impedance(string command, int ohms)
+        {
+            transcript.Add(new JsonObject { ["kind"] = "status", ["value"] = 0 });
+            transcript.Add(new JsonObject { ["kind"] = "write", ["message"] = command });
+            transcript.Add(new JsonObject { ["kind"] = "status", ["value"] = 0 });
+            plan.ChildTestSteps.Add(new DeviceOperationStep { Instrument = instrument, Operation = "SpectrumAnalyzerSetInputImpedance", Arguments = $"ohms={ohms}" });
+        }
+
+        // HP 3585B retained I3 calibration and uncalibrated I1 dBV cases from the public Keysight release.
+        var dbm = unit == "dBm";
+        if (dbm) Impedance("I3", 75);
+        Impedance("I1", 1000000);
+        var screen = $"REF -10.0 {unit} \r\nMARKER 1 000 000.0 Hz    \r\n5 dB/DIV \r\nRANGE {(dbm ? "28.2" : "17.0")} {unit} \r\n{(dbm ? "-31.50" : "-42.75")} {unit}    \r\nSTART 950 000.0 Hz    \r\nSTOP 1 050 000.0 Hz \r\nRBW 1 KHz  \r\nVBW 300 Hz \r\nST 1.0 SEC  \r\n";
+        JsonObject Status()
+        {
+            return new() { ["kind"] = "status", ["value"] = 0 };
+        }
+        JsonObject Screen(string response)
+        {
+            return new() { ["kind"] = "raw", ["message"] = "D7,T4", ["response"] = response, ["maxBytes"] = 173 };
+        }
+        void NormalizeDisplay()
+        {
+            foreach (var command in new[] { "DG", "OF0", "NL0", "CN0", "CL" })
+                transcript.Add(new JsonObject { ["kind"] = "write", ["message"] = command });
+        }
+        if (dbm)
+        {
+            transcript.Add(Status());
+            NormalizeDisplay();
+            transcript.Add(Screen(screen));
+            transcript.Add(Query("D2,T6", "+  1000000.0,-  31.50E-0"));
+            transcript.Add(Status());
+            plan.ChildTestSteps.Add(new DeviceOperationStep { Instrument = instrument, Operation = "SpectrumAnalyzerMarkerX", Channel = "marker-x" });
+        }
+        transcript.Add(Status());
+        transcript.Add(Screen(screen));
+        NormalizeDisplay();
+        transcript.Add(Screen(result == RunResult.Error ? screen.Replace("-42.75 dBV", "-42.75 dBm", StringComparison.Ordinal) : screen));
+        if (result != RunResult.Error)
+        {
+            transcript.Add(Query("D2,T6", dbm ? "+  1000000.0,-  31.50E-0" : "+  1000000.0,-  42.75E-0"));
+            transcript.Add(Status());
+        }
+        plan.ChildTestSteps.Add(series ? new DeviceScalarSeriesStep
+        {
+            Instrument = instrument,
+            Operation = "SpectrumAnalyzerMarkerY",
+            Unit = InstrumentComponents.Drivers.Catalog.Unit.Dbv,
+            Channel = "marker-y",
+            Count = 1
+        } : new DeviceOperationStep
+        {
+            Instrument = instrument,
+            Operation = "SpectrumAnalyzerMarkerY",
+            Channel = "marker-y",
+            PublicationPolicy = typed ? CatalogPublicationPolicy.TypedV1 : CatalogPublicationPolicy.LegacyCompatibleV1,
+            LimitLow = -50,
+            LimitHigh = -20,
+            MarkerLimitUnit = limitUnit
+        });
+        var run = await RunPublishedDevice(root.Path, plan, instrument.DriverId, "QualifiedNativeTraceNormalModeConfirmed", transcript);
+        Assert.Equal(result, run.Result);
+        if (result == RunResult.Error)
+        {
+            Assert.Empty(run.Samples);
+            return;
+        }
+        if (dbm)
+        {
+            var frequency = Assert.Single(run.Samples, row => row.Channel == "marker-x");
+            Assert.Equal(1000000, frequency.Value);
+            Assert.Equal("Hz", frequency.Unit);
+        }
+        var marker = Assert.Single(run.Samples, row => row.Channel == "marker-y");
+        Assert.Equal(dbm ? -31.5 : -42.75, marker.Value);
+        Assert.Equal(unit, marker.Unit);
+        Assert.False(marker.HistoryEnabled);
+        if (series)
+        {
+            Assert.NotNull(marker.WorkflowObservation);
+            Assert.Null(marker.LimitLow);
+            return;
+        }
+        Assert.Equal(result == RunResult.Passed ? "Pass" : "Fail", marker.RowVerdict);
+        Assert.Equal(result == RunResult.Passed ? -50.0 : null, marker.LimitLow);
+        Assert.Equal(result == RunResult.Passed ? -20.0 : null, marker.LimitHigh);
+        if (typed)
+            Assert.Equal(dbm ? "Dbm" : "Dbv", marker.InstrumentUnit);
+    }
+
+    private static JsonObject Query(string message, string response) => new()
+    {
+        ["kind"] = "query",
+        ["message"] = message,
+        ["response"] = response
+    };
+
+    private static async Task<OpenTapRunSummary> RunPublishedDevice(string root, TestPlan plan, string driver, string commissioning, JsonArray transcript)
+    {
+        transcript.Add(new JsonObject { ["kind"] = "close" });
+        var script = new JsonObject { ["Address"] = Address, ["Script"] = transcript };
+        await File.WriteAllTextAsync(Path.Combine(root, "worker-transport-script.json"), script.ToJsonString());
+        var path = Path.Combine(root, "device.TapPlan");
+        plan.Save(path);
+        var settings = new AppSettings
+        {
+            UseMockVisa = false,
+            DataDirectory = root,
+            ExportOpenTapResults = true,
+            NativeGpibEndpoints = [new(Address, MaxMessageBytes: 1000000, DriverId: driver, Commissioning: commissioning)]
+        };
+        using var worker = new OpenTapWorkerClient(settings, executablePath: FixturePath());
+        await worker.LoadPlanAsync(path);
+        var run = await worker.RunAsync().WaitAsync(TimeSpan.FromSeconds(45));
+        Assert.True(File.Exists(Path.Combine(root, "provider-released")), run.ErrorMessage);
+        CheckTerminal(root);
+        return run;
+    }
+
     [Theory]
     [InlineData("hp3585b-owned-zero-span", false)]
     [InlineData("hp3585b-legacy-single-wait-fresh-spectrum", false)]

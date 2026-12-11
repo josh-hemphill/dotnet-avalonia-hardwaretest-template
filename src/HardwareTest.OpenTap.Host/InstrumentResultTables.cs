@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using HardwareTest.Core.Runs;
+using HardwareTest.OpenTap.Plugins.Instruments;
 using InstrumentComponents.Drivers.Catalog;
 using OpenTap;
 
@@ -76,7 +77,7 @@ internal static class InstrumentResultTables
     private static readonly string[] HostParameters =
     [
         "HardwareTestChannel", "HardwareTestDriverId", "HardwareTestHostCommissioning",
-        "HardwareTestLimitLow", "HardwareTestLimitHigh", "HardwareTestSimulation"
+        "HardwareTestLimitLow", "HardwareTestLimitHigh", "HardwareTestMarkerLimitUnit", "HardwareTestSimulation"
     ];
 
     private static InstrumentResultProvenance Provenance(ResultTable table, TestStepRun? stepRun)
@@ -130,6 +131,12 @@ internal static class InstrumentResultTables
             SpectrumTime => ReadSpectrumTime(table),
             _ => [ReadScalar(table)]
         };
+        if (parsedOperation == CatalogOperation.SpectrumAnalyzerMarkerY && samples[0].Unit == "dBV"
+            && DeviceDriverCatalog.IsHp3585ScalarCommissioning(metadata.Parameters.GetValueOrDefault("HardwareTestDriverId"),
+                metadata.Parameters.GetValueOrDefault("HardwareTestHostCommissioning")))
+        {
+            throw Invalid(table);
+        }
         var channel = Parameter(table, "RequestedChannel");
         if (table.Name is Waveform or Envelope && (!uint.TryParse(channel, NumberStyles.None, CultureInfo.InvariantCulture, out var channelNumber)
             || channelNumber == 0 || channel != channelNumber.ToString(CultureInfo.InvariantCulture)))
@@ -166,10 +173,20 @@ internal static class InstrumentResultTables
         if (!samples[0].IsCapture && samples[0].InstrumentStatus != "Overload" && (low.HasValue || high.HasValue))
         {
             var scalar = samples[0];
-            scalar.DisplayRole = "passband";
-            scalar.LimitLow = low;
-            scalar.LimitHigh = high;
-            scalar.RowVerdict = scalar.Value < low || scalar.Value > high ? "Fail" : "Pass";
+            var markerLimitUnit = metadata.Parameters.GetValueOrDefault("HardwareTestMarkerLimitUnit");
+            if (parsedOperation == CatalogOperation.SpectrumAnalyzerMarkerY && markerLimitUnit is not (null or "" or "dBm" or "dBV"))
+                throw Invalid(table);
+            if (parsedOperation == CatalogOperation.SpectrumAnalyzerMarkerY && scalar.Unit != (string.IsNullOrEmpty(markerLimitUnit) ? "dBm" : markerLimitUnit))
+            {
+                scalar.RowVerdict = "Fail";
+            }
+            else
+            {
+                scalar.DisplayRole = "passband";
+                scalar.LimitLow = low;
+                scalar.LimitHigh = high;
+                scalar.RowVerdict = scalar.Value < low || scalar.Value > high ? "Fail" : "Pass";
+            }
         }
         samples[0].InstrumentResult = metadata;
         return samples;

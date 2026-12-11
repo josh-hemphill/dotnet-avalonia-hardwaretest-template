@@ -316,6 +316,44 @@ public sealed class TypstReportLibraryTests
     }
 
     [Fact]
+    public async Task Built_in_reports_keep_native_marker_units_and_bounds_visible()
+    {
+        using var temp = new TempDataDirectory();
+        var run = Run();
+        run.Samples =
+        [
+            Marker("dBm", "Dbm", -31.5, null, "Fail"),
+            Marker("dBV", "Dbv", -42.75, -50, "Pass")
+        ];
+        using var reports = new TypstReportService(new FileRunStore(temp.RunsDirectory), new AppSettings { DataDirectory = temp.Path });
+        foreach (var kind in new[] { ReportKinds.Status, ReportKinds.Certification })
+        {
+            var text = ReadText(await reports.CompileReportAsync(run, kind)).Replace('−', '-');
+            Assert.Contains("Marker amplitude", text, StringComparison.Ordinal);
+            Assert.Matches(@"-31\.5\s*dBm", text);
+            Assert.Matches(@"-42\.75\s*dBV", text);
+            Assert.Contains("2026-12-10", text, StringComparison.Ordinal);
+        }
+
+        static StoredSample Marker(string symbol, string unit, double value, double? low, string verdict)
+        {
+            return new()
+            {
+                Channel = "Marker amplitude",
+                Unit = symbol,
+                InstrumentUnit = unit,
+                Value = value,
+                LimitLow = low,
+                Timestamp = new DateTimeOffset(2026, 12, 10, 10, 20, 30, TimeSpan.Zero),
+                InstrumentStatus = "Valid",
+                RowVerdict = verdict,
+                InstrumentResult = new("InstrumentComponents.Quantity.v1", Guid.NewGuid().ToString("D"),
+                    new() { ["Operation"] = "SpectrumAnalyzerMarkerY" })
+            };
+        }
+    }
+
+    [Fact]
     public async Task Built_in_reports_keep_legacy_station_stored_plot_overrides_callable()
     {
         using var temp = new TempDataDirectory();

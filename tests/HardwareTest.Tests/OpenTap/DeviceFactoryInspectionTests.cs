@@ -9,6 +9,30 @@ namespace HardwareTest.Tests.OpenTap;
 public sealed class DeviceFactoryInspectionTests
 {
     public DeviceFactoryInspectionTests() => _ = PublishedLibraryMetadataFixture.Assembly;
+
+    [Theory]
+    [InlineData("tektronix.afg3022b", "Ch1", 1u)]
+    [InlineData("tektronix.afg31022", "Ch2", 2u)]
+    public void Commissioned_afg_requires_an_exclusive_bounded_transport_and_one_channel(string driverId, string channel, uint channelNumber)
+    {
+        var binding = new DeviceBinding(driverId, "GPIB234::6::INSTR");
+        Assert.Null(DeviceDriverCatalog.InspectConfiguredOperations(binding));
+        binding = binding with { Commissioning = $"BasicContinuousOutputProgrammingAuthorized;{channel}" };
+        var operations = DeviceDriverCatalog.AvailableOperations(binding);
+        Assert.Equal(15, operations.Count);
+        Assert.DoesNotContain("Shutdown", operations);
+        Assert.Equal(channelNumber, Assert.Single(DeviceDriverCatalog.ConfirmedChannelInventory(binding)!));
+        Assert.Empty(DeviceDriverCatalog.ManagedTextOperations(binding)!);
+        Assert.Empty(DeviceDriverCatalog.TransportOperations(binding, new(255, BoundedQueries: true, ExclusiveSession: true))!);
+        Assert.Equal(operations, DeviceDriverCatalog.TransportOperations(binding, new(256, BoundedQueries: true, ExclusiveSession: true)));
+        var connector = new CountedConnector(new(256, BoundedQueries: true, ExclusiveSession: true));
+        _ = Assert.Throws<ArgumentException>(() => DeviceDriverCatalog.CreateFactory(binding with { Commissioning = "BasicContinuousOutputProgrammingAuthorized;Ch3" }, connector));
+        _ = Assert.Throws<ArgumentException>(() => DeviceDriverCatalog.CreateFactory(binding with { Channels = "1,2" }, connector));
+        Assert.Equal(0, connector.Opens);
+        _ = Assert.Throws<ArgumentException>(() => DeviceDriverCatalog.ValidateRequest(binding, new FunctionGeneratorSetLoadRequest(75)));
+        _ = Assert.Throws<ArgumentException>(() => DeviceDriverCatalog.ValidateRequest(binding, new FunctionGeneratorSetWaveformRequest(Waveform.Pulse)));
+        DeviceDriverCatalog.ValidateRequest(binding, new FunctionGeneratorSetLoadRequest(9.9e37));
+    }
     [Theory]
     [InlineData(false, 12013, false)]
     [InlineData(true, 12012, false)]
@@ -26,6 +50,13 @@ public sealed class DeviceFactoryInspectionTests
         Assert.Equal(0, connector.Opens); Assert.Equal(0, connector.Wire);
         using (var actual = factory.Open(context)) Assert.True(candidate.SetEquals(actual.Operations));
         Assert.Equal(1, connector.Opens); Assert.Equal(1, connector.Closes); Assert.Equal(0, connector.Wire);
+    }
+    [Fact]
+    public void Hp_scalar_commissioning_disallows_dbv_marker_bounds_even_in_a_legacy_numeric_declaration()
+    {
+        var instrument = new RegisteredInstrument { DriverId = "keysight.hp3585b", VisaAddress = "GPIB234::7::INSTR", Commissioning = "1" };
+        var step = new DeviceOperationStep { Instrument = instrument, Operation = "SpectrumAnalyzerMarkerY", MarkerLimitUnit = "dBV", LimitHigh = 0 };
+        Assert.Contains("scalar commissioning reports Marker Y in dBm", step.ValidationIssue(), StringComparison.Ordinal);
     }
     [Fact]
     public void Unknown_transport_is_not_an_explicit_managed_declaration()

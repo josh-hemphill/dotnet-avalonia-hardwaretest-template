@@ -307,6 +307,8 @@ public sealed partial class PlanCompiler
         if (step is OpenTap.Plugins.Instruments.IRegisteredDeviceOperationStep)
         {
             names = names.Append("PublicationPolicy");
+            if (step is OpenTap.Plugins.Instruments.DeviceOperationStep { Operation: "SpectrumAnalyzerMarkerY" })
+                names = names.Append("MarkerLimitUnit");
         }
         else if (step is OpenTap.Plugins.Instruments.IRegisteredDeviceValidationStep
             && AuthoringFunctionCatalog.TryGetByStep(step, out var function) && function.Id.StartsWith("Workflow.", StringComparison.Ordinal))

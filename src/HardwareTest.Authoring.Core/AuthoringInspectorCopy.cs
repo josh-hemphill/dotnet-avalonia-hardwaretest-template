@@ -103,6 +103,7 @@ public static class AuthoringInspectorCopy
     private static readonly Dictionary<string, SettingPresentation> SettingCopy = new(StringComparer.OrdinalIgnoreCase)
     {
         ["Arguments"] = new("Arguments", "Operation arguments", "Use name=value pairs separated by semicolons. Leave optional values absent for device defaults. Unknown and duplicate names are rejected.", "channel=1; volts=0"),
+        ["MarkerLimitUnit"] = new("MarkerLimitUnit", "Marker limit unit", "Choose the expected physical unit for Marker Y bounds. Empty uses dBm for compatibility."),
         ["SeriesCompliance"] = new(
             "SeriesCompliance",
             "Series compliance",

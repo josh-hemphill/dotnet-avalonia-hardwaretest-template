@@ -51,7 +51,8 @@ public static class PresentationRoleMap
         var path = stepPath ?? string.Empty;
         var existing = tiles.FirstOrDefault(t =>
             string.Equals(t.MetricKey, key, StringComparison.OrdinalIgnoreCase)
-            && string.Equals(t.StepPath, path, StringComparison.OrdinalIgnoreCase));
+            && string.Equals(t.StepPath, path, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(t.Unit ?? string.Empty, sample.Unit ?? string.Empty, StringComparison.Ordinal));
         if (existing is null)
         {
             existing = new PresentationTileViewModel(key, kind, sample.DisplayRole, sample.Unit, path);

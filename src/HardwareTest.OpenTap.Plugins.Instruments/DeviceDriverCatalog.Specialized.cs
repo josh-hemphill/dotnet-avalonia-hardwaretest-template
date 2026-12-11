@@ -3,12 +3,20 @@ using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 using InstrumentComponents.Drivers;
 using InstrumentComponents.Drivers.Keysight;
+using InstrumentComponents.Drivers.Tektronix;
 using InstrumentComponents.Scpi;
 
 namespace HardwareTest.OpenTap.Plugins.Instruments;
 
 public static partial class DeviceDriverCatalog
 {
+    private const string AfgCommissioningAssertion = nameof(AfgCommissioning.BasicContinuousOutputProgrammingAuthorized);
+    private static string AfgCommissioningFor(AfgChannel channel) => $"{AfgCommissioningAssertion};{channel}";
+
+    internal static bool IsHp3585ScalarCommissioning(string? driverId, string? commissioning)
+        => driverId == "keysight.hp3585b" && Enum.TryParse<Hp3585Commissioning>(commissioning, out var mode)
+           && mode == Hp3585Commissioning.QualifiedNativeScalarConfirmed;
+
     private static IEnumerable<DeviceDriverInfo> SpecializedCatalog()
     {
         var connector = new PassiveConnector();
@@ -18,6 +26,22 @@ public static partial class DeviceDriverCatalog
             yield return Info(new Source332xFactory(model, [new(CatalogEndpoint, Source332xCommissioning.NormalModeOutputProgrammingAuthorized)], connector).Descriptor)
                 with
             { Commissioning = nameof(Source332xCommissioning.NormalModeOutputProgrammingAuthorized) };
+        }
+        foreach (var model in Enum.GetValues<AfgModel>())
+        {
+            var info = Info(new AfgFactory(model, [new(CatalogEndpoint, AfgChannel.Ch1, AfgCommissioning.BasicContinuousOutputProgrammingAuthorized)], connector).Descriptor);
+            yield return info with
+            {
+                Commissioning = AfgCommissioningAssertion,
+                ConfigurationExample = AfgCommissioningFor(AfgChannel.Ch1),
+                CommissioningOptions =
+                [
+                    new(AfgCommissioningFor(AfgChannel.Ch1), "Continuous output on CH1",
+                        "Confirm basic continuous output programming on CH1 and an exclusive, bounded SCPI session.", info.Operations),
+                    new(AfgCommissioningFor(AfgChannel.Ch2), "Continuous output on CH2",
+                        "Confirm basic continuous output programming on CH2 and an exclusive, bounded SCPI session.", info.Operations)
+                ]
+            };
         }
         foreach (var model in Enum.GetValues<Hp5334Model>())
         {
@@ -72,6 +96,18 @@ public static partial class DeviceDriverCatalog
         var endpoint = new Endpoint(Find(binding.DriverId).EndpointScheme, binding.Address);
         switch (binding.DriverId)
         {
+            case "tektronix.afg3022b":
+            case "tektronix.afg31022":
+                if (!string.IsNullOrWhiteSpace(binding.Channels) || !string.IsNullOrWhiteSpace(binding.Outputs))
+                    throw new ArgumentException("Select the single AFG output channel in Commissioning and leave the generic channel and output inventories blank.");
+                var channel = binding.Commissioning switch
+                {
+                    AfgCommissioningAssertion + ";Ch1" => AfgChannel.Ch1,
+                    AfgCommissioningAssertion + ";Ch2" => AfgChannel.Ch2,
+                    _ => throw new ArgumentException("Confirm basic continuous output programming for CH1 or CH2 (BasicContinuousOutputProgrammingAuthorized;Ch1 or ;Ch2).")
+                };
+                var afg = binding.DriverId == "tektronix.afg3022b" ? AfgModel.Afg3022B : AfgModel.Afg31022;
+                return new AfgFactory(afg, [new(endpoint, channel, AfgCommissioning.BasicContinuousOutputProgrammingAuthorized)], connector);
             case "keysight.33210a":
             case "keysight.33220a":
                 if (binding.Commissioning != nameof(Source332xCommissioning.NormalModeOutputProgrammingAuthorized))

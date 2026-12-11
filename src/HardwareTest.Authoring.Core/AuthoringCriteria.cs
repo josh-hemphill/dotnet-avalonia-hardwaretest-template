@@ -59,6 +59,8 @@ public static class AuthoringCriteria
         }
 
         if (limits is null) return;
+        if (metric.Source is MeasureSource { FunctionId: "Device.SpectrumAnalyzerMarkerY" } && limits.Threshold.HasValue)
+            throw new AuthoringWorkspaceException($"{AuthoringCompileCodes.MissingLimits}: Use low or high limits for '{metric.ChannelKey}' Marker Y.");
         if (CollectsScalarSeries(metric) && (limits.Low.HasValue || limits.High.HasValue || limits.Threshold.HasValue))
         {
             throw new AuthoringWorkspaceException($"{AuthoringCompileCodes.CollectionLimits}: Clear the criteria on '{metric.ChannelKey}'. This step collects observations; use a separate analysis to choose and evaluate a series statistic or compliance rule.");

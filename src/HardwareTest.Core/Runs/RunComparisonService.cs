@@ -84,7 +84,6 @@ public sealed class RunComparisonService(IRunStore runStore) : IRunComparisonSer
 
         var currentMeans = ChannelMeans(current.Samples);
         var previousMeans = ChannelMeans(previous.Samples);
-        var units = UnitsByKey(current.Samples);
         var keys = currentMeans.Keys
             .Union(previousMeans.Keys, StringComparer.OrdinalIgnoreCase)
             .OrderBy(k => k, StringComparer.OrdinalIgnoreCase)
@@ -92,18 +91,16 @@ public sealed class RunComparisonService(IRunStore runStore) : IRunComparisonSer
         var metrics = new List<RunComparisonMetric>(keys.Count);
         foreach (var key in keys)
         {
-            _ = currentMeans.TryGetValue(key, out var cur);
-            _ = previousMeans.TryGetValue(key, out var prev);
-            var hasCurrent = currentMeans.ContainsKey(key);
-            var hasPrevious = previousMeans.ContainsKey(key);
+            var hasCurrent = currentMeans.TryGetValue(key, out var cur);
+            var hasPrevious = previousMeans.TryGetValue(key, out var prev);
             if (!hasCurrent || !hasPrevious)
             {
                 metrics.Add(new RunComparisonMetric
                 {
                     MetricKey = key,
-                    CurrentMean = hasCurrent ? cur : null,
-                    PreviousMean = hasPrevious ? prev : null,
-                    Unit = units.GetValueOrDefault(key),
+                    CurrentMean = cur.Mean,
+                    PreviousMean = prev.Mean,
+                    Unit = hasCurrent ? cur.Unit : prev.Unit,
                     Unavailable = true,
                     UnavailableReason = hasCurrent
                         ? "Not in previous run"
@@ -112,19 +109,31 @@ public sealed class RunComparisonService(IRunStore runStore) : IRunComparisonSer
                 continue;
             }
 
-            double? percent = null;
-            if (Math.Abs(prev) > 1e-12)
+            if (cur.Mean is not { } currentMean || prev.Mean is not { } previousMean
+                || !string.Equals(cur.Unit, prev.Unit, StringComparison.Ordinal))
             {
-                percent = (cur - prev) / Math.Abs(prev) * 100.0;
+                metrics.Add(new RunComparisonMetric
+                {
+                    MetricKey = key,
+                    Unavailable = true,
+                    UnavailableReason = "Measurement units differ",
+                });
+                continue;
+            }
+
+            double? percent = null;
+            if (Math.Abs(previousMean) > 1e-12)
+            {
+                percent = (currentMean - previousMean) / Math.Abs(previousMean) * 100.0;
             }
 
             metrics.Add(new RunComparisonMetric
             {
                 MetricKey = key,
-                CurrentMean = cur,
-                PreviousMean = prev,
+                CurrentMean = currentMean,
+                PreviousMean = previousMean,
                 PercentDelta = percent,
-                Unit = units.GetValueOrDefault(key),
+                Unit = cur.Unit,
             });
         }
 
@@ -162,23 +171,16 @@ public sealed class RunComparisonService(IRunStore runStore) : IRunComparisonSer
                && (string.Equals(summary.PlanId, current.PlanId, StringComparison.OrdinalIgnoreCase)
                    || string.Equals(summary.PlanId, current.PlanName, StringComparison.OrdinalIgnoreCase)));
 
-    private static Dictionary<string, double> ChannelMeans(IEnumerable<StoredSample> samples)
+    private static Dictionary<string, (double? Mean, string? Unit)> ChannelMeans(IEnumerable<StoredSample> samples)
         => samples
             .Where(s => double.IsFinite(s.Value) && !string.IsNullOrWhiteSpace(s.EffectiveMetricKey))
             .GroupBy(s => s.EffectiveMetricKey, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => g.Average(s => s.Value), StringComparer.OrdinalIgnoreCase);
-
-    private static Dictionary<string, string> UnitsByKey(IEnumerable<StoredSample> samples)
-    {
-        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var sample in samples.Where(s =>
-                     !string.IsNullOrWhiteSpace(s.EffectiveMetricKey) && !string.IsNullOrWhiteSpace(s.Unit)))
-        {
-            map[sample.EffectiveMetricKey] = sample.Unit!;
-        }
-
-        return map;
-    }
+            .ToDictionary(g => g.Key, g =>
+            {
+                var units = g.Select(s => string.IsNullOrWhiteSpace(s.Unit) ? null : s.Unit)
+                    .Distinct(StringComparer.Ordinal).Take(2).ToArray();
+                return units.Length == 1 ? ((double? Mean, string? Unit))(g.Average(s => s.Value), units[0]) : (null, null);
+            }, StringComparer.OrdinalIgnoreCase);
 
     private static RunComparisonReport Empty(string currentRunId, string summary)
         => new()
