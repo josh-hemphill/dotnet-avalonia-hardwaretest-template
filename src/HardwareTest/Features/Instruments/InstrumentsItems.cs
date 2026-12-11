@@ -83,6 +83,8 @@ public partial class OpenTapDiscoveredResourceItem : ReactiveObject
 
 public partial class SlotOverrideItemViewModel : ReactiveObject
 {
+    private readonly string _configurationIssue;
+
     public SlotOverrideItemViewModel(
         string planId,
         string planDisplayName,
@@ -95,7 +97,7 @@ public partial class SlotOverrideItemViewModel : ReactiveObject
         PlanDisplayName = planDisplayName;
         SlotName = slot.Name;
         TypeName = slot.TypeName;
-        ConfigurationIssue = slot.ConfigurationIssue;
+        _configurationIssue = slot.ConfigurationIssue;
         ConfigurationWarning = slot.ConfigurationWarning;
         SupportsIdentityQuery = slot.SupportsIdentityQuery;
         RoleHint = slot.RoleHint;
@@ -110,6 +112,7 @@ public partial class SlotOverrideItemViewModel : ReactiveObject
             {
                 LastIdnSummary = string.Empty;
                 this.RaisePropertyChanged(nameof(EffectiveResource));
+                this.RaisePropertyChanged(nameof(ConfigurationIssue));
                 this.RaisePropertyChanged(nameof(StatusText));
                 this.RaisePropertyChanged(nameof(Summary));
                 this.RaisePropertyChanged(nameof(IsOverridden));
@@ -127,7 +130,11 @@ public partial class SlotOverrideItemViewModel : ReactiveObject
     public string PlanDisplayName { get; }
     public string SlotName { get; }
     public string TypeName { get; }
-    public string ConfigurationIssue { get; }
+    public string ConfigurationIssue => IsStationSerial && IsOverridden
+        && !string.Equals(PlanDefaultResource, OverrideResource.Trim(), PlanDefaultResource.StartsWith("/dev/", StringComparison.Ordinal)
+            ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase)
+        ? "Clear the saved plan override to use the station serial mapping."
+        : _configurationIssue;
     public string ConfigurationWarning { get; }
     public bool? SupportsIdentityQuery { get; }
     public string RoleHint { get; }
@@ -164,7 +171,7 @@ public partial class SlotOverrideItemViewModel : ReactiveObject
         StationSlotReadinessKind.DemoOnly => "Demo only",
         StationSlotReadinessKind.ConfigurationError => "Review device configuration",
         StationSlotReadinessKind.PendingStationConfiguration => "Station commissioning pending",
-        _ => IsOverridden ? "Overridden" : "Ready",
+        _ => IsStationSerial ? "Station mapped" : IsOverridden ? "Overridden" : "Ready",
     };
 
     public bool HasLastIdn => !string.IsNullOrWhiteSpace(LastIdnSummary);
