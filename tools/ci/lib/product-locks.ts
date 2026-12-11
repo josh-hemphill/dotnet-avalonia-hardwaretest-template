@@ -1,6 +1,7 @@
 import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 const buildDirectories = new Set([".git", "artifacts", "bin", "obj", "node_modules"]);
 
@@ -21,7 +22,12 @@ function sameLocks(left: Map<string, Buffer>, right: Map<string, Buffer>): boole
     return left.size === right.size && [...left].every(([name, bytes]) => right.get(name)?.equals(bytes));
 }
 
-export async function refreshProductLocks(product: string, source: string, restore: (stagedProduct: string) => Promise<void>) {
+export async function refreshProductLocks(
+    product: string,
+    source: string,
+    restore: (stagedProduct: string) => Promise<void>,
+    verify: (stagedProduct: string) => Promise<void>,
+) {
     const original = await snapshotProductLocks(product);
     const upstream = await snapshotProductLocks(source);
     const scratch = await fs.mkdtemp(join(tmpdir(), "hardwaretest-product-locks-"));
@@ -32,10 +38,28 @@ export async function refreshProductLocks(product: string, source: string, resto
             filter: path => !relative(product, path).split(/[\\/]/).some(part => buildDirectories.has(part)),
         });
         await restore(staged);
-        if (!sameLocks(upstream, await snapshotProductLocks(source))) {
-            throw new Error("Restore changed the pinned HardwareTest lock graph.");
+        const restored = await snapshotProductLocks(source);
+        if (upstream.size !== restored.size || [...upstream.keys()].some(file => !restored.has(file))) {
+            throw new Error("Restore added or removed files in the pinned HardwareTest lock graph.");
         }
+        const rewritten = [...upstream].filter(([file, bytes]) => !restored.get(file)!.equals(bytes));
+        const decode = new TextDecoder();
+        for (const [file, bytes] of rewritten) {
+            if (!isDeepStrictEqual(JSON.parse(decode.decode(bytes)), JSON.parse(decode.decode(restored.get(file)!)))) {
+                throw new Error(`Restore changed the pinned HardwareTest lock graph: ${file}.`);
+            }
+        }
+        // NuGet can reserialize referenced locks on another platform. Restore the
+        // committed bytes before checking the refreshed product against those pins.
+        for (const [file, bytes] of rewritten) await fs.writeFile(join(source, file), bytes);
         const updated = await snapshotProductLocks(staged);
+        await verify(staged);
+        if (!sameLocks(upstream, await snapshotProductLocks(source))) {
+            throw new Error("Locked restore changed the pinned HardwareTest lock files.");
+        }
+        if (!sameLocks(updated, await snapshotProductLocks(staged))) {
+            throw new Error("Locked restore changed the refreshed product lock files.");
+        }
         if (!updated.size || [...original.keys()].some(file => !updated.has(file))) {
             throw new Error("Restore did not retain the existing product lock graph.");
         }

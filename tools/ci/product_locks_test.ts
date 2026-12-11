@@ -15,7 +15,8 @@ test("refresh publishes only product lockfiles after the scratch restore succeed
         const lock = join(product, "packages.lock.json");
         const upstream = join(source, "packages.lock.json");
         await fs.writeFile(lock, "old-product");
-        await fs.writeFile(upstream, "upstream");
+        const committed = '{\n  "version": 1,\n  "dependencies": {}\n}\n';
+        await fs.writeFile(upstream, committed);
         const restore = async (staged: string) => {
             assert.notEqual(staged, product);
             await fs.writeFile(join(staged, "packages.lock.json"), "new-product");
@@ -24,16 +25,26 @@ test("refresh publishes only product lockfiles after the scratch restore succeed
         await assert.rejects(refreshProductLocks(product, source, async staged => {
             await restore(staged);
             throw new Error("restore rejected");
-        }), /restore rejected/);
+        }, async () => assert.fail("verification ran after a failed refresh")), /restore rejected/);
         assert.equal(await fs.readFile(lock, "utf8"), "old-product");
         await assert.rejects(fs.stat(join(product, "Tests", "packages.lock.json")), { code: "ENOENT" });
-        assert.deepEqual(await refreshProductLocks(product, source, restore), ["Tests/packages.lock.json", "packages.lock.json"]);
+        assert.deepEqual(await refreshProductLocks(product, source, async staged => {
+            await restore(staged);
+            await fs.writeFile(upstream, '{\r\n  "dependencies": {},\r\n  "version": 1\r\n}\r\n');
+        }, async staged => {
+            assert.equal(await fs.readFile(upstream, "utf8"), committed);
+            assert.equal(await fs.readFile(join(staged, "packages.lock.json"), "utf8"), "new-product");
+        }), ["Tests/packages.lock.json", "packages.lock.json"]);
         assert.equal(await fs.readFile(lock, "utf8"), "new-product");
-        assert.equal(await fs.readFile(upstream, "utf8"), "upstream");
+        assert.equal(await fs.readFile(upstream, "utf8"), committed);
+        await assert.rejects(refreshProductLocks(product, source, restore, async staged => {
+            await fs.writeFile(join(staged, "packages.lock.json"), "rewritten-during-verification");
+        }), /Locked restore changed the refreshed product lock files/);
+        assert.equal(await fs.readFile(lock, "utf8"), "new-product");
         await assert.rejects(refreshProductLocks(product, source, async staged => {
             await fs.writeFile(join(staged, "packages.lock.json"), "unexpected");
-            await fs.writeFile(upstream, "changed");
-        }), /pinned HardwareTest lock graph/);
+            await fs.writeFile(upstream, '{"version": 2, "dependencies": {}}');
+        }, async () => assert.fail("verification ran against changed pins")), /pinned HardwareTest lock graph: packages.lock.json/);
         assert.equal(await fs.readFile(lock, "utf8"), "new-product");
     } finally {
         await fs.rm(root, { recursive: true, force: true });

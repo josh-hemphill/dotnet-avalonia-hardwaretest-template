@@ -447,10 +447,12 @@ async function buildProduct(product: string, checkout: string, options: Inputs, 
                         ...sourceProperties, "-p:HardwareTestRefreshProductLocks=true",
                     ], { cwd: staged, env: { ...env, GITHUB_SHA: "", RestoreLockedMode: "true" } });
                     if (await hashFile(config) !== nugetConfigSha256) throw new Error("NuGet configuration changed during restore.");
+                }, async staged => {
                     await run([
-                        "dotnet", "restore", project, "-p:Configuration=Release", `-p:RuntimeIdentifier=${rid}`,
-                        ...properties, ...sourceProperties,
+                        "dotnet", "restore", project, "--force", "-p:Configuration=Release", `-p:RuntimeIdentifier=${rid}`,
+                        ...properties, ...sourceProperties, "-p:RestoreForceEvaluate=false",
                     ], { cwd: staged, env: { ...env, GITHUB_SHA: "" } });
+                    if (await hashFile(config) !== nugetConfigSha256) throw new Error("NuGet configuration changed during locked restore.");
                 });
                 console.log(refreshed.length ? `Refreshed product locks: ${refreshed.join(", ")}` : "Product locks already match the approved graph.");
                 return;
