@@ -4,6 +4,10 @@ using System.Xml.Linq;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Plugins.Basic;
 using OpenTap;
+#if EXTERNAL_PRODUCT
+using HardwareTest.Deployment;
+using System.Runtime.InteropServices;
+#endif
 
 namespace HardwareTest.Examples.AdvancedProcedure;
 
@@ -19,7 +23,7 @@ internal static class ProcedureWorkspace
 
     internal static string Stage(string source, string app, string data)
     {
-        var payload = CapturePluginPayload(AppContext.BaseDirectory);
+        var payload = CaptureWorkspacePlugin(source);
         var programFiles = new List<string> { ProcedurePlan.PlanName, Sidecar };
         programFiles.AddRange(Tables);
         if (File.Exists(Path.Combine(source, FixtureDiagram))) programFiles.Add(FixtureDiagram);
@@ -47,7 +51,7 @@ internal static class ProcedureWorkspace
     {
         if (Directory.Exists(workspace) && Directory.EnumerateFileSystemEntries(workspace).Any())
             throw new IOException("Choose an empty directory for the example Authoring workspace.");
-        var pluginPayload = CapturePluginPayload(AppContext.BaseDirectory);
+        var pluginPayload = CaptureWorkspacePlugin(sourceDirectory);
         const string packName = "HardwareTest Advanced Fixture";
         var programPayload = CaptureFiles(sourceDirectory, [ProcedurePlan.PlanName, Sidecar, .. Tables, FixtureDiagram]);
         var reports = ReportFiles(programPayload.Single(file => file.Name == Sidecar).Bytes);
@@ -72,7 +76,7 @@ internal static class ProcedureWorkspace
         {
             new { package = "OpenTAP", version = Version(typeof(TestPlan)) },
             new { package = "HardwareTest Basic", version = Version(typeof(MockDmmInstrument)) },
-            new { package = "HardwareTest Mixins", version = Version(typeof(OpenTap.Plugins.Mixins.PresentationMixinBuilder)) },
+            new { package = "HardwareTest Mixins", version = Version(typeof(global::HardwareTest.OpenTap.Plugins.Mixins.PresentationMixinBuilder)) },
             new { package = PublishedInstrumentComponents.PackageName, version = PublishedInstrumentComponents.BundledVersion },
             new { package = packName, version }
         };
@@ -159,7 +163,12 @@ internal static class ProcedureWorkspace
         try
         {
             _ = Directory.CreateDirectory(temporary);
-            foreach (var file in payload) File.WriteAllBytes(Path.Combine(temporary, file.Name), file.Bytes);
+            foreach (var file in payload)
+            {
+                var path = Path.Combine(temporary, file.Name);
+                _ = Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.WriteAllBytes(path, file.Bytes);
+            }
             if (Directory.Exists(destination)) { io.Move(destination, previous); movedPrevious = true; }
             io.Move(temporary, destination); committed = true;
         }
@@ -190,6 +199,28 @@ internal static class ProcedureWorkspace
                 throw new IOException("New plugin payload IS installed. Previous payload cleanup failed; backup retained at " + previous, cleanup);
             }
         }
+    }
+
+    private static PluginPayload[] CaptureWorkspacePlugin(string programDirectory)
+    {
+#if EXTERNAL_PRODUCT
+        var root = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(programDirectory)))!;
+        var recipePath = Path.Combine(root, "station-deployment.json");
+        using var recipeStream = File.OpenRead(recipePath);
+        var recipe = JsonSerializer.Deserialize(recipeStream, StationDeploymentJson.Default.StationRecipe)
+            ?? throw new InvalidDataException("The product station recipe is empty.");
+        if (recipe.ProgramId != ProcedurePlan.PlanId)
+            throw new InvalidDataException("Use the station recipe that belongs to this product.");
+
+        var plugin = new StationProductPlugin("AdvancedProcedure", typeof(FixtureProcedureStep).Assembly.GetName().Name!);
+        if (recipe.ProductPlugin != plugin)
+            throw new InvalidDataException("The station recipe must declare the generated product plugin identity.");
+        return [.. StationProductPluginFiles.Capture(root, recipe, plugin, RuntimeInformation.RuntimeIdentifier)
+            .Select(file => new PluginPayload(file.Destination[(plugin.Directory.Length + 1)..], file.Bytes))];
+#else
+        _ = programDirectory;
+        return CapturePluginPayload(AppContext.BaseDirectory);
+#endif
     }
 
     internal static PluginPayload[] CapturePluginPayload(string directory)

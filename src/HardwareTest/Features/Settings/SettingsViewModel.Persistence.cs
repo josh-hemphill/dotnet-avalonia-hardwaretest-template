@@ -40,7 +40,8 @@ public partial class SettingsViewModel
             {
                 try
                 {
-                    var endpoints = StationSerialEndpoint.Canonicalize(SerialEndpoints.Select(row => row.ToEndpoint()));
+                    var endpoints = StationSerialEndpoint.Canonicalize(SerialEndpoints.Select(row => row.ToEndpoint()),
+                        allowMock: UseMockVisa && HasApprovedNativeGpibSimulation);
                     if (!(_settingsStore.AppSettings.SerialEndpoints ?? []).SequenceEqual(endpoints)) serial = [.. endpoints];
                 }
                 catch (Exception error) when (error is ArgumentException or InvalidDataException)

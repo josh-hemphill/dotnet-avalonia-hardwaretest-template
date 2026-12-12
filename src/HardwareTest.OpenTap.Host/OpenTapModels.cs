@@ -32,6 +32,7 @@ public sealed class OpenTapInstrumentSlot
     public string ConfigurationIssue { get; init; } = string.Empty;
     public string ConfigurationWarning { get; init; } = string.Empty;
     public bool? SupportsIdentityQuery { get; init; }
+    public string? StationSerialSlot { get; init; }
 }
 
 public sealed class OpenTapProgress

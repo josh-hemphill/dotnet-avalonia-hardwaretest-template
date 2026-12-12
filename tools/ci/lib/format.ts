@@ -1,26 +1,13 @@
 import * as path from "node:path";
 
-/** One workspace, deduplicated evaluated traversal inputs; generated in the root
- * so SDK selection and Directory.Build/Packages lookup match the regular build. */
-export function formatSolution(
+/** Enumerate the actual C# projects. dotnet format does not inspect traversal projects. */
+export function formatProjects(
   root: string,
   projects: readonly string[],
-): string {
-  const unique = [
-    ...new Set(projects.map((project) => path.relative(root, project))),
-  ].sort();
+): string[] {
+  const unique = [...new Set(projects.map(project => path.resolve(root, project)))].sort();
   if (unique.length === 0) {
     throw new Error("Cannot format an empty project graph");
   }
-  const escape = (value: string) =>
-    value.replaceAll("&", "&amp;")
-      .replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(
-        ">",
-        "&gt;",
-      );
-  return `<Solution>\n${
-    unique.map((project) => `  <Project Path="${escape(project)}" />`).join(
-      "\n",
-    )
-  }\n</Solution>\n`;
+  return unique;
 }

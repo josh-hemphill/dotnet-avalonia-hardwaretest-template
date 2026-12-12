@@ -14,6 +14,51 @@ namespace HardwareTest.Tests.OpenTap;
 public sealed class TypedDutHelperTests
 {
     [Fact]
+    public void Scripted_native_runs_apply_and_retire_the_named_mock_serial_binding()
+    {
+        using var directory = new TempDataDirectory();
+        var serial = new SerialDutPort { Name = "Serial fixture", Address = "COM147", StationSerialSlot = "fixture" };
+        var plan = new global::OpenTap.TestPlan();
+        plan.ChildTestSteps.Add(new FixtureProcedureStep { Serial = serial });
+        var context = new StationDeviceContext("fixture", []);
+        var mappings = StationSerialEndpoint.Canonicalize([new("Fixture", "mock::serial", 9600, 500)], allowMock: true)
+            .ToDictionary(endpoint => endpoint.Slot, StringComparer.OrdinalIgnoreCase);
+
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            using var overlay = PlanDeviceOverlay.Apply(plan, context, mappings, scriptedNativeGpib: true, stationDataDirectory: directory.Path);
+            serial.Open();
+            Assert.Equal("SIM-001", serial.ReadIdentity().Serial);
+            serial.Close();
+        }
+
+        Assert.Equal("COM147", serial.Address);
+        _ = Assert.Throws<InvalidOperationException>(serial.Open);
+        Assert.False(Directory.Exists(Path.Combine(directory.Path, "serial-claims")));
+    }
+
+    [Theory]
+    [InlineData("COM147", null, "needs a mock mapping")]
+    [InlineData("MOCK::UNKNOWN", null, "no mock provider")]
+    [InlineData("MOCK::SERIAL", "COM147", "conflicts with the run's address override")]
+    public void Scripted_serial_admission_refuses_unqualified_mappings_before_apply(string mapped, string? addressOverride, string reason)
+    {
+        var serial = new SerialDutPort { Name = "Serial fixture", Address = "COM147", StationSerialSlot = "fixture" };
+        var plan = new global::OpenTap.TestPlan();
+        plan.ChildTestSteps.Add(new FixtureProcedureStep { Serial = serial });
+        var addresses = addressOverride is null ? null : new Dictionary<string, string> { [serial.Name] = addressOverride };
+        var context = new StationDeviceContext("fixture", [], addresses);
+        var mappings = new Dictionary<string, StationSerialEndpoint> { ["fixture"] = new("fixture", mapped) };
+
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            PlanDeviceOverlay.Apply(plan, context, mappings, scriptedNativeGpib: true, stationDataDirectory: "unused"));
+        Assert.Contains(reason, error.Message, StringComparison.Ordinal);
+        Assert.Equal("COM147", serial.Address);
+        Assert.False(serial.IsConnected);
+        _ = Assert.Throws<InvalidOperationException>(serial.Open);
+    }
+
+    [Fact]
     public void Deployed_serial_plan_resolves_exact_station_slots_during_passive_validation()
     {
         using var directory = new TempDataDirectory();

@@ -57,6 +57,22 @@ test("advanced adaptation creates explicit product identities and a complete ass
             /EXTERNAL_PRODUCT/);
         assert.match(await fs.readFile(join(external, "README.md"), "utf8"),
             /source-deployment.ts product/);
+        assert.match(await fs.readFile(join(external, "dirs.proj"), "utf8"),
+            /Include="Tests\/PulseBoard.Tests.csproj" Test="true"/);
+        const named = join(root, "other top level", "Named Product");
+        await createAdvancedTestSet(root, "PulseBoard", { directory: named, commit: pinned }, "Acme.Devices.PulseBoard");
+        assert.deepEqual(JSON.parse(await fs.readFile(join(named, "hardwaretest-source.json"), "utf8")),
+            { schemaVersion: 2, product: "PulseBoard", commit: pinned, namespace: "Acme.Devices.PulseBoard" });
+        assert.match(await fs.readFile(join(named, "Plugin", "SerialDutPort.cs"), "utf8"),
+            /namespace Acme\.Devices\.PulseBoard;/);
+        assert.match(await fs.readFile(join(named, "Tests", "PulseBoard.Tests.csproj"), "utf8"),
+            /Acme\.Devices\.PulseBoard\.Tests/);
+        assert.match(await fs.readFile(join(named, "Runner", "packages.lock.json"), "utf8"),
+            /"acme\.devices\.pulseboard"/);
+        assert.match(await fs.readFile(join(named, "station-deployment.json"), "utf8"),
+            /PulseBoard\/Acme\.Devices\.PulseBoard\.dll/);
+        await assert.rejects(createAdvancedTestSet(root, "Device", undefined, "Acme.class"), /product namespace/);
+        await assert.rejects(createAdvancedTestSet(root, "Device", undefined, "HardwareTest.Core"), /product namespace/);
         await assert.rejects(createAdvancedTestSet(root, "PulseBoard", { directory: external, commit: pinned }), { code: "EEXIST" });
         const template = join(fixture, "Product", "reports", "lib", "fixture", "ladder.typ");
         await fs.rm(template);

@@ -7,7 +7,7 @@ internal static class SerialEndpointAddress
     internal const int MaximumMappings = 256;
 
     internal static string ValidateMapping(string? slot, string? address, int baud, int timeout,
-        HashSet<string> slots, HashSet<string> addresses)
+        HashSet<string> slots, HashSet<string> addresses, bool allowMock)
     {
         if (slot is not { Length: > 0 and <= 120 } || slot != slot.Trim() || slot.Any(char.IsControl)
             || !slots.Add(slot) || baud is < 1 or > 4_000_000 || timeout is < 1 or > 60_000)
@@ -15,9 +15,24 @@ internal static class SerialEndpointAddress
             throw new InvalidDataException("Serial mappings need unique slot names, valid baud rates and timeouts of 1–60000 ms.");
         }
 
-        var canonical = Canonicalize(address ?? string.Empty);
+        var canonical = CanonicalizeMapping(address ?? string.Empty, allowMock);
         if (!addresses.Add(canonical)) throw new InvalidDataException($"Serial endpoint '{canonical}' is assigned to multiple slots.");
         return canonical;
+    }
+
+    internal static bool IsMock(string? address)
+        => address is { Length: > 6 and <= 134 }
+           && address.StartsWith("MOCK::", StringComparison.OrdinalIgnoreCase)
+           && address.AsSpan(6).IndexOfAnyExcept("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.") < 0;
+
+    private static string CanonicalizeMapping(string address, bool allowMock)
+    {
+        if (IsMock(address))
+        {
+            if (!allowMock) throw new InvalidDataException("Mock serial mappings require an approved native GPIB simulation.");
+            return address.ToUpperInvariant();
+        }
+        return Canonicalize(address);
     }
 
     internal static string Canonicalize(string address)

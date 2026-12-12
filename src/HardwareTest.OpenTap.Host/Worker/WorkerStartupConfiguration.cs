@@ -24,7 +24,8 @@ internal sealed class WorkerStartupConfiguration
             settings.NativeGpibSimulation = profile.Resolve(settings.DataDirectory);
         }
         Identity = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
-            new WorkerNativeConfiguration(settings.UseMockVisa, routes, settings.NativeGpibSimulation, StationSerialEndpoint.Canonicalize(settings.SerialEndpoints)),
+            new WorkerNativeConfiguration(settings.UseMockVisa, routes, settings.NativeGpibSimulation,
+                CanonicalSerialMappings(settings)),
             WorkerJsonContext.Default.WorkerNativeConfiguration)));
         SimulationDigest = settings.NativeGpibSimulation?.Sha256;
         UseMockVisa = settings.UseMockVisa;
@@ -52,7 +53,10 @@ internal sealed class WorkerStartupConfiguration
         return [.. routes.OrderBy(route => route.Address, StringComparer.Ordinal)];
     }
     internal static bool SameRoutes(AppSettings left, AppSettings right) => left.NativeGpibSimulation == right.NativeGpibSimulation
-        && StationSerialEndpoint.Canonicalize(left.SerialEndpoints).SequenceEqual(StationSerialEndpoint.Canonicalize(right.SerialEndpoints))
+        && CanonicalSerialMappings(left).SequenceEqual(CanonicalSerialMappings(right))
         && CanonicalRoutes(left.NativeGpibEndpoints).SequenceEqual(CanonicalRoutes(right.NativeGpibEndpoints));
+
+    private static StationSerialEndpoint[] CanonicalSerialMappings(AppSettings settings)
+        => StationSerialEndpoint.Canonicalize(settings.SerialEndpoints, allowMock: settings.UseMockVisa && settings.NativeGpibSimulation is not null);
 }
 public sealed record WorkerNativeConfiguration(bool UseMockVisa, NativeGpibEndpoint[] Routes, NativeGpibSimulationProfile? Simulation = null, StationSerialEndpoint[]? SerialEndpoints = null);

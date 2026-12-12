@@ -2,7 +2,7 @@
 
 This repository owns the Plugin, Runner and Program. Its `hardwaretest-source.json` pins a HardwareTest commit. Provision a local HardwareTest clone or checkout with that commit and its objects through your approved source intake process. Keep it anywhere on the build host. Run the build tool from a reviewed HardwareTest checkout. It exports committed source from the supplied repository into temporary storage. The supplied repository's working files and the relative location of the two repositories do not affect the build. The exported HardwareTest dependencies carry the pin's revision stamp. Product projects use the product repository's revision.
 
-Commit `Plugin/`, `Runner/`, `Program/`, the station recipe, lock files and generated build settings. Review the upstream pin, pinned SDK in `global.json`, and dependency lock changes together when updating. The product's MSBuild files import central settings from the temporary source export. The Runner builds the Plugin. The Runtime Worker and Operator come from the matching native kit. The Runner stays on the engineering host.
+Commit `dirs.proj`, `Plugin/`, `Runner/`, `Tests/`, `Program/`, the station recipe, lock files and generated build settings. The traversal project uses the installed MSBuild to coordinate restore, build, and tests. Review the upstream pin, pinned SDK in `global.json`, and dependency lock changes together when updating. The Runtime Worker and Operator come from the matching native kit. The Runner and tests stay on the engineering host.
 
 ## Build and seed
 
@@ -18,7 +18,17 @@ dotnet Runner/bin/Release/net10.0/linux-x64/AdvancedProcedure.Runner.dll inspect
 
 Use a file-only NuGet configuration and your usual network controls for a disconnected build. The product build uses a fresh cache and locked restore. It requires the named Git object and supplied TAP bytes locally. Keep the approved feed available for each rebuild. The build receipt in `artifacts/` records the approved inputs and staged plugin file digests. Rebuild after changing the plugin or its deployment inventory. A rebuild invalidates the prior receipt before using its approved inputs.
 
+## Develop and test
+
+The starter contains xUnit tests for valid and malformed DUT replies. Use the same approved inputs as the build command and pass `--action refresh-locks` once to create the Tests lockfile, then pass `--action test` to run the tests with locked restore. The deployment build skips the Tests project and its dependencies. To add a project, add a `ProjectReference` to `dirs.proj`. Set `Test="true"` on test projects and use the existing release condition for development-only projects.
+
+Declare a product-only version in this repository's `Directory.Packages.props` and add a `PackageReference` to the project that uses it. Place the approved package and its dependencies in your local feed. Run `--action refresh-locks` and review and commit the product lock diffs. Refresh uses a scratch graph, checks the pinned HardwareTest locks, and repeats the restore with locked mode before publishing the product locks.
+
+If the Plugin needs an additional dependency on the station, add the required files to `pluginFiles` in `station-deployment.json`. Use product-relative build-output paths and destinations inside the product plugin directory, with `/` as the separator. Use separate entries for platform-specific files. The Runner reads that same inventory for its Authoring package, so include the runtime closure there. Leave build, test and Runner dependencies in those projects.
+
 Seed the plan once. Authoring or the generator can own its structure. For moving an existing in-tree product, generate an external starter with the same product name, preserve the existing Program plan and assets, then reconcile your Plugin and Runner changes with the external project references, lock files and root build settings. Commit that result to the product repository.
+
+For a new product, pass `--namespace Company.Devices.ProductName` to `product init` to choose its code, assemblies and OpenTAP package names. The product name determines the program ID. An older generated product can build with its existing pin and identities. To adopt the new graph, scaffold the same product name without `--namespace` and reconcile its `dirs.proj`, `Tests/`, central build settings and Plugin project with your files. Include the generated `InternalsVisibleTo` item in the Plugin project so the tests can exercise the internal codec. To adopt the shared plugin inventory, also reconcile `ProcedureWorkspace.cs` and the recipe's `productPlugin` entry. Use the new scaffold's HardwareTest source pin when adopting these changes. Preserve saved TapPlans and program IDs. Changing an existing namespace requires a type migration or regeneration of generator-owned plans, followed by reopening and validating them before deployment.
 
 ## Install and exercise the station
 

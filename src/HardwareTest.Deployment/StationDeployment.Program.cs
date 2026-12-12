@@ -15,6 +15,19 @@ public sealed partial class StationDeployment
     private static string[] StagePlugins(StationRecipe recipe, string input, string stage, string rid)
     {
         var directories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (recipe.ProductPlugin is { } plugin)
+        {
+            foreach (var file in StationProductPluginFiles.Capture(input, recipe, plugin, rid))
+            {
+                var relative = "plugins/" + file.Destination;
+                var destination = DeploymentFiles.Under(Path.Combine(stage, "seed"), relative);
+                _ = Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                using (var output = new FileStream(destination, FileMode.CreateNew)) output.Write(file.Bytes);
+                if (!OperatingSystem.IsWindows() && file.Mode is { } mode) File.SetUnixFileMode(destination, mode);
+                _ = directories.Add(relative[..relative.LastIndexOf('/')]);
+            }
+            return [.. directories.Order(StringComparer.Ordinal)];
+        }
         foreach (var file in recipe.PluginFiles.Where(file => file.Rid is null || file.Rid == rid))
         {
             var relative = "plugins/" + file.Destination;

@@ -25,11 +25,13 @@ internal static class DeploymentSmokeCommand
             if (args is [var mode, var plan, .. var plugins] && mode is "--deployment-validate" or "--deployment-validate-native")
             {
                 var seed = Path.Combine(Path.GetDirectoryName(app)!, "seed");
+                var staged = ReadSettings(Path.Combine(seed, "settings.json"));
                 var settings = new AppSettings
                 {
                     UseMockVisa = true,
                     OpenTapPluginDirectories = [.. plugins.Select(path => RequireInside(Path.Combine(seed, "plugins"), path))],
-                    SerialEndpoints = ReadSettings(Path.Combine(seed, "settings.json")).SerialEndpoints,
+                    SerialEndpoints = staged.SerialEndpoints,
+                    NativeGpibSimulation = staged.UseMockVisa ? staged.NativeGpibSimulation : null,
                 };
                 exitCode = PlanContractCli.Run([RequireInside(Path.Combine(app, "Programs"), plan)], Console.Out,
                     new PlanContractOptions
@@ -83,12 +85,14 @@ internal static class DeploymentSmokeCommand
         var reportSettings = ReadSettings(Path.Combine(installedData, "settings.json"));
         reportSettings.DataDirectory = installedData;
         // Validate the same installed mapping contract as Worker startup before executing a mock-only smoke run.
-        _ = HardwareTest.Core.Settings.StationSerialEndpoint.Canonicalize(reportSettings.SerialEndpoints);
+        var serial = StationSerialEndpoint.Canonicalize(reportSettings.SerialEndpoints,
+            allowMock: reportSettings.UseMockVisa && reportSettings.NativeGpibSimulation is not null);
         if (request.Smoke.UseApprovedNativeGpibSimulation)
         {
             settings.NativeGpibSimulation = reportSettings.NativeGpibSimulation?.Resolve(installedData)
                 ?? throw new InvalidDataException("The station has no approved native GPIB simulation profile.");
             settings.NativeGpibEndpoints = [.. reportSettings.NativeGpibEndpoints];
+            settings.SerialEndpoints = [.. serial.Where(endpoint => StationSerialEndpoint.IsMockAddress(endpoint.Address))];
         }
         using var logging = LoggingBootstrap.Initialize(settings, Path.Combine(evidence, "logs"));
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(request.Smoke.TimeoutSeconds));

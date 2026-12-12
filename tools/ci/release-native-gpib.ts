@@ -4,14 +4,22 @@ import { dirname, join, relative, resolve } from "node:path";
 import { run, runCapture } from "./lib/run.ts";
 import type { ReleaseRid } from "./release.ts";
 
-const programId = "native-gpib-smoke";
-const scenario = "installer-voltage";
+export const nativeGpibInstallerProgram = "native-gpib-smoke";
+export const nativeGpibInstallerScenario = "installer-voltage";
+const programId = nativeGpibInstallerProgram;
+const scenario = nativeGpibInstallerScenario;
 const fixtureHashes = {
     [programId + ".TapPlan"]: "2fc1a13279de5d32a5fb8f9dbfe4e258b599f95e3f6f91a164e1c3be37d0a286",
     [programId + ".program.json"]: "f09cca6949e2bda0e40ea4275a7676e4027f1be4f623860d782aa46a24ab4897",
     "transcript.json": "0547290ead44af02fad77e2ff967423eb650a9547f753140fab2ebcaf5f8ab06",
 };
 const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+
+export async function approvedNativeGpibFixture(root: string, name: keyof typeof fixtureHashes) {
+    const bytes = await fs.readFile(join(root, "tools", "ci", "fixtures", "native-gpib-installer", name));
+    if (digest(bytes) !== fixtureHashes[name]) throw new Error(`Unapproved native smoke fixture: ${name}.`);
+    return bytes;
+}
 
 export async function verifyNativeGpibInstaller(
     root: string,
@@ -23,11 +31,8 @@ export async function verifyNativeGpibInstaller(
     const work = join(scratch, "native-gpib-installation");
     const source = join(work, "approved-inputs");
     await fs.mkdir(source, { recursive: true });
-    const fixture = join(root, "tools", "ci", "fixtures", "native-gpib-installer");
-    for (const [name, expected] of Object.entries(fixtureHashes)) {
-        const bytes = await fs.readFile(join(fixture, name));
-        if (digest(bytes) !== expected) throw new Error(`Unapproved native smoke fixture: ${name}.`);
-        await fs.writeFile(join(source, name), bytes);
+    for (const name of Object.keys(fixtureHashes) as (keyof typeof fixtureHashes)[]) {
+        await fs.writeFile(join(source, name), await approvedNativeGpibFixture(root, name));
     }
     const recipePath = join(work, "station-deployment.json");
     const recipe = {
@@ -42,7 +47,10 @@ export async function verifyNativeGpibInstaller(
             commissioning: "GpibScpiRevision2Confirmed",
         }],
         nativeGpibSimulation: { source: join(source, "transcript.json"), sha256: fixtureHashes["transcript.json"] },
-        serialEndpoints: [{ slot: "Installer fixture serial", address: "com61", baudRate: 19200, timeoutMilliseconds: 500 }],
+        serialEndpoints: [
+            { slot: "Installer fixture serial", address: "com61", baudRate: 19200, timeoutMilliseconds: 500 },
+            { slot: "Installer mock serial", address: "mock::serial", baudRate: 115200, timeoutMilliseconds: 1000 },
+        ],
         reportPlotPolicy: { embedPlots: true, typedCap: 6, logFrequency: true, prioritizeAcceptance: true },
         smoke: { useApprovedNativeGpibSimulation: true, reports: ["certification", "status"] },
         artifacts: [] as unknown[],
@@ -67,8 +75,10 @@ export async function verifyNativeGpibInstaller(
     if (digest(seed) !== fixtureHashes["transcript.json"]) throw new Error("The payload omitted the approved transcript.");
     const settings = JSON.parse(await fs.readFile(join(payload, "seed", "settings.json"), "utf8"));
     const serial = settings.serialEndpoints?.[0];
-    if (settings.serialEndpoints?.length !== 1 || serial?.slot !== "Installer fixture serial" || serial?.address !== "COM61"
+    const mockSerial = settings.serialEndpoints?.[1];
+    if (settings.serialEndpoints?.length !== 2 || serial?.slot !== "Installer fixture serial" || serial?.address !== "COM61"
         || serial?.baudRate !== 19200 || serial?.timeoutMilliseconds !== 500 || settings.embedPlotsInReport !== true
+        || mockSerial?.slot !== "Installer mock serial" || mockSerial?.address !== "MOCK::SERIAL"
         || settings.reportTypedPlotCap !== 6 || settings.reportLogFrequency !== true || settings.prioritizeAcceptanceReportPlots !== true) {
         throw new Error("The station payload omitted or changed the serial mapping and report policy.");
     }
