@@ -1,6 +1,7 @@
 using System.Globalization;
 using InstrumentComponents.Drivers.Catalog;
 using InstrumentComponents.Drivers.Keysight;
+using InstrumentComponents.Drivers.Tektronix;
 using InstrumentComponents.Scpi;
 
 namespace HardwareTest.OpenTap.Plugins.Instruments;
@@ -84,6 +85,20 @@ public static partial class DeviceDriverCatalog
 
     private static void ValidateCommissionedRequest(string driverId, CatalogRequest request)
     {
+        if (driverId is "tektronix.afg3022b" or "tektronix.afg31022")
+        {
+            switch (request)
+            {
+                case FunctionGeneratorSetWaveformRequest { Waveform: not (Waveform.Sine or Waveform.Square or Waveform.Ramp) }:
+                    throw new ArgumentException("Choose Sine, Square or Ramp for the commissioned AFG output.");
+                case FunctionGeneratorSetAmplitudeUnitRequest { AmplitudeUnit: not AmplitudeUnit.Vpp }
+                    or FunctionGeneratorProgramAmplitudeRequest { AmplitudeUnit: not AmplitudeUnit.Vpp }:
+                    throw new ArgumentException("Choose Vpp for commissioned AFG amplitude programming.");
+                case FunctionGeneratorSetLoadRequest { Ohms: not (50 or AfgFactory.HighImpedanceLoadOhms) }:
+                    throw new ArgumentException("Choose 50 Ω or 9.9e37 for high-impedance voltage scaling.");
+            }
+        }
+
         if (driverId is "keysight.33210a" or "keysight.33220a"
             && request is FunctionGeneratorSetLoadRequest { Ohms: var ohms }
             && (ohms is < 1 or > 10000) && ohms != Source332xFactory.HighImpedanceLoadOhms)
@@ -109,6 +124,8 @@ public static partial class DeviceDriverCatalog
 
     public static string ArgumentTemplate(DeviceBinding binding, string operation)
     {
+        if (operation == nameof(CatalogOperation.FunctionGeneratorSetLoad) && binding.DriverId is "tektronix.afg3022b" or "tektronix.afg31022")
+            return "ohms=50";
         var template = DeviceOperationRequests.Template(operation);
         if (GenericProfile(binding) is not { } profile) return template;
         var plan = profile.OperationPlans.FirstOrDefault(plan => plan.Operation.ToString() == operation);
@@ -148,9 +165,17 @@ public static partial class DeviceDriverCatalog
         {
             nameof(CatalogOperation.FunctionGeneratorSetLoad) when binding.DriverId is "keysight.33210a" or "keysight.33220a"
                 => "Enter 1 to 10000 Ω or ohms=9.9e37 to select high-impedance voltage scaling. The output impedance remains 50 Ω.",
+            nameof(CatalogOperation.FunctionGeneratorSetLoad) when binding.DriverId is "tektronix.afg3022b" or "tektronix.afg31022"
+                => "Use ohms=50 or ohms=9.9e37 for high-impedance voltage scaling. Disable the commissioned output before changing load scaling.",
+            nameof(CatalogOperation.FunctionGeneratorSetWaveform) when binding.DriverId is "tektronix.afg3022b" or "tektronix.afg31022"
+                => "Select Sine, Square or Ramp. Both outputs must be off before waveform or frequency changes.",
+            nameof(CatalogOperation.FunctionGeneratorProgramAmplitude) or nameof(CatalogOperation.FunctionGeneratorSetAmplitudeUnit)
+                when binding.DriverId is "tektronix.afg3022b" or "tektronix.afg31022"
+                => "Use Vpp for programming and disable the commissioned output before changes.",
             nameof(CatalogOperation.CounterSetTimeIntervalStopDelay) => "HP 53132A ignores stop events for 1 ms to 10 s after the start event. Use 10 µs steps below 100 ms and 1 ms steps from 100 ms. Omit seconds to restore immediate stop arming. This setting is independent of gate time and the transfer timeout.",
             nameof(CatalogOperation.SpectrumAnalyzerSetReferenceLevel) => "Use Dbm or Dbv for amplitude_unit. The HP 3585B accepts only values representable in its native remote format and range.",
             nameof(CatalogOperation.SpectrumAnalyzerFetchSpectrum) => "The capture reports dBm or dBV with its native peak bins and reported sweep time, when available. Use a separate analysis for limits in the reported unit.",
+            nameof(CatalogOperation.SpectrumAnalyzerMarkerY) => "Reads absolute dBm or dBV. For limits, choose the expected unit. Saved limits without a unit remain dBm.",
             _ => string.Empty
         };
         return string.Join("  ", new[] { arguments, guidance, transport }.Where(text => text.Length > 0));

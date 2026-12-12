@@ -6,7 +6,7 @@ using ReactiveUI.SourceGenerators;
 
 namespace HardwareTest.Features.RunTest;
 
-/// Identifies one live timeseries by step path and metric key.
+/// Identifies a live series by step path, metric key, physical unit and acquisition.
 public readonly record struct LiveSeriesKey(string StepPath, string MetricKey, bool IsCapture = false, Guid? CaptureRunId = null,
     string? TraceUnit = null, string? CoordinateBasis = null, string? CaptureId = null, string? CoordinateUnit = null,
     int Segment = 0, bool TimestampIsHostReceipt = false)

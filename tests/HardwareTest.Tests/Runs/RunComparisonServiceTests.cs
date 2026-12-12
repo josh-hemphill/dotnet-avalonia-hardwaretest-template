@@ -5,6 +5,28 @@ namespace HardwareTest.Tests.Runs;
 
 public sealed class RunComparisonServiceTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Compare_marks_marker_units_unavailable_when_they_differ(bool mixedCurrent)
+    {
+        using var directory = new Fixtures.TempDataDirectory();
+        var store = new FileRunStore(directory.Path);
+        var previous = SampleRun("previous", DateTimeOffset.UnixEpoch, "SN-1", "sample", ("marker", -30));
+        previous.Samples[0].Unit = "dBm";
+        var current = SampleRun("current", DateTimeOffset.UnixEpoch.AddHours(1), "SN-1", "sample", ("marker", -49));
+        current.Samples[0].Unit = "dBV";
+        if (mixedCurrent) current.Samples.Add(new StoredSample { Channel = "marker", Value = -31, Unit = "dBm" });
+        await store.SaveAsync(previous);
+        await store.SaveAsync(current);
+
+        var report = await new RunComparisonService(store).CompareAsync("current", "previous");
+        var row = Assert.Single(report.Metrics);
+        Assert.True(row.Unavailable);
+        Assert.Equal("Measurement units differ", row.UnavailableReason);
+        Assert.Null(row.PercentDelta);
+    }
+
     [Fact]
     public async Task CompareToPrevious_uses_latest_earlier_same_dut_and_plan()
     {

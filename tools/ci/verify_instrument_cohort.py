@@ -97,12 +97,14 @@ def metadata_join(metadata, repository, source, source_tree, run_id, attempt, ce
         raise ValueError('Intake artifact repository differs')
 
 
-def verify(manifest):
+def verify(manifest, expected_version=None):
     if manifest.is_symlink() or not manifest.is_file():
         raise ValueError('Candidate manifest must be a regular file')
     root = manifest.resolve().parent
     record = load(manifest)
     cohort = load(ROOT / 'tools/instruments/candidate-cohort.json')
+    if expected_version is not None and cohort['version'] != expected_version:
+        raise ValueError(f"Qualified candidate {cohort['version']} requires matching source and NuGet locks. This revision targets {expected_version}.")
     tools = load(ROOT / 'tools/instruments/candidate-toolchain.json')
     if record['schemaVersion'] != 1 or record['mode'] != 'qualified-artifact-candidate' or record['version'] != cohort['version'] or record['hardwareValidated'] is not False or record['toolchain'] != tools:
         raise ValueError('Candidate selection differs from this app revision')
@@ -226,8 +228,9 @@ def verify(manifest):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--manifest', type=Path, required=True)
+    parser.add_argument('--expected-version')
     args = parser.parse_args()
-    print(json.dumps(verify(args.manifest)))
+    print(json.dumps(verify(args.manifest, args.expected_version)))
 
 
 if __name__ == '__main__':

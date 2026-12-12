@@ -252,7 +252,10 @@ internal sealed partial class ProgressResultListener : ResultListener
             return;
         }
 
-        var hints = ExecutionPresentationHints(stepRunId);
+        var step = ExecutionStep(stepRunId);
+        var hints = OpenTapPresentation.TryReadMixin(step);
+        var workflow = WorkflowObservationTables.HasWorkflowFields(result);
+        var markerSeries = workflow && step is Plugins.Instruments.IRegisteredDeviceTransportStep { RequiredOperations: ["SpectrumAnalyzerMarkerY"] };
         var captureBatch = capture && _progress is not null ? new List<MeasurementSampleEvent>(captureBatchSize) : null;
         for (var i = 0; i < valueCol.Data.Length; i++)
         {
@@ -301,7 +304,7 @@ internal sealed partial class ProgressResultListener : ResultListener
                 TryReadOptionalDouble(limitHighCol, i),
                 TryReadOptionalDouble(elapsedCol, i));
             stored.Unit = ReadText(unitCol, i) ?? stored.Unit;
-            if (WorkflowObservationTables.HasWorkflowFields(result))
+            if (workflow)
             {
                 var recipe = ReadText(result.Columns.FirstOrDefault(column => column.Name == "RecipeId"), i);
                 var binding = ReadText(result.Columns.FirstOrDefault(column => column.Name == "BindingId"), i);
@@ -317,6 +320,7 @@ internal sealed partial class ProgressResultListener : ResultListener
 
                 stored.WorkflowObservation = new(recipeId, bindingId, start.Value, end.Value, basis);
                 stored.TimestampIsHostReceipt = true;
+                if (markerSeries) stored.HistoryEnabled = false;
             }
             if (capture)
             {
@@ -392,14 +396,17 @@ internal sealed partial class ProgressResultListener : ResultListener
         var limitLowCol = result.Columns.FirstOrDefault(c => c.Name == "LimitLow");
         var limitHighCol = result.Columns.FirstOrDefault(c => c.Name == "LimitHigh");
         var timestampCol = evaluated ? result.Columns.FirstOrDefault(c => c.Name == "TimestampUtc") : null;
-        var verdictCol = evaluated ? result.Columns.FirstOrDefault(c => c.Name == "Verdict") : null;
+        var verdictCol = result.Columns.FirstOrDefault(c => c.Name == "Verdict");
         var displayNameCol = evaluated ? result.Columns.FirstOrDefault(c => c.Name == "DisplayName") : null;
         if (valueCol is null)
         {
             return;
         }
 
-        var hints = ExecutionPresentationHints(stepRunId);
+        var step = ExecutionStep(stepRunId);
+        var hints = OpenTapPresentation.TryReadMixin(step);
+        var markerY = step is Plugins.Instruments.IRegisteredDeviceOperationStep { Operation: "SpectrumAnalyzerMarkerY" };
+        var markerPair = step?.GetType().FullName == "InstrumentComponents.OpenTap.SpectrumAnalyzerMarkerPeakStep";
         var stepPath = _resolvePath(producer.Id ?? string.Empty, producer.Name) ?? string.Empty;
         for (var i = 0; i < valueCol.Data.Length; i++)
         {
@@ -420,6 +427,19 @@ internal sealed partial class ProgressResultListener : ResultListener
                 ResultSource = TryReadResultSource(result, i),
             };
             OpenTapPresentation.ApplyScalar(stored, name, unit, hints, limitLow, limitHigh);
+            if (markerY)
+            {
+                stored.HistoryEnabled = false;
+                var markerVerdict = ReadText(verdictCol, i);
+                if (markerVerdict is "Pass" or "Fail")
+                    stored.RowVerdict = markerVerdict;
+            }
+            else if (markerPair && name is "MarkerX" or "MarkerY")
+            {
+                // The upstream composite step publishes marker X and Y in separate legacy rows.
+                stored.MetricKey = string.IsNullOrWhiteSpace(hints?.ChannelKey) ? name : $"{hints.ChannelKey} · {name}";
+                stored.HistoryEnabled = false;
+            }
             if (evaluated)
             {
                 stored.MetricKey = name;

@@ -36,6 +36,8 @@ export async function instrumentSelection(
         verifier,
         "--manifest",
         manifest,
+        "--expected-version",
+        published.version,
     ], { maxBuffer: 1024 * 1024 });
     return JSON.parse(stdout) as InstrumentSelection;
 }

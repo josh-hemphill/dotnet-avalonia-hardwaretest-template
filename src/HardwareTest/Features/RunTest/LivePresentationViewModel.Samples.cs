@@ -57,8 +57,9 @@ public partial class LivePresentationViewModel
 
         var capture = sample.IsCapture || CaptureTrace.HasCaptureCoordinates(sample.SampleIndex, sample.CaptureId, sample.CaptureCoordinateBasis,
             sample.CaptureCoordinate, sample.CaptureCoordinateUnit);
+        var unit = !capture && string.IsNullOrEmpty(sample.Unit) ? null : sample.Unit;
         var key = new LiveSeriesKey(stepPath ?? string.Empty, sample.EffectiveMetricKey, capture,
-            capture ? sample.StepRunId : null, capture ? sample.Unit : null, capture ? CaptureCoordinateContract.GroupingBasis(sample.CaptureCoordinateBasis) : null,
+            capture ? sample.StepRunId : null, unit, capture ? CaptureCoordinateContract.GroupingBasis(sample.CaptureCoordinateBasis) : null,
             capture ? sample.CaptureId : null, capture ? sample.CaptureCoordinateUnit : null, TimestampIsHostReceipt: sample.TimestampIsHostReceipt);
         var compatible = CaptureCoordinateContract.MatchesDomain(key.CoordinateUnit, key.CoordinateBasis);
         if (capture && key.CaptureRunId is { } execution && !string.IsNullOrWhiteSpace(key.CaptureId))

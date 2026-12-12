@@ -114,6 +114,9 @@ public sealed class InstrumentResultTableTests
     [InlineData("Ampere", "A", "DmmMeasureVoltageDc")]
     [InlineData("Volt", "V", "NoSuchCatalogOperation")]
     [InlineData("Volt", "V", "Identify")]
+    [InlineData("Dbv", "dBm", "SpectrumAnalyzerMarkerY")]
+    [InlineData("Volt", "V", "SpectrumAnalyzerMarkerY")]
+    [InlineData("SpectrumLogAmplitude", "dBV", "SpectrumAnalyzerMarkerY")]
     public void Reserved_quantity_refuses_unknown_operation_wrong_kind_unit_and_symbol(string unit, string symbol, string operation)
     {
         var table = new ResultTable(InstrumentResultTables.Quantity,
@@ -121,6 +124,19 @@ public sealed class InstrumentResultTableTests
             [new ResultParameter("SchemaVersion", 1), new ResultParameter("PublicationId", Guid.NewGuid().ToString("D")), new ResultParameter("Operation", operation)]);
         _ = Assert.Throws<InvalidDataException>(() => InstrumentResultTables.Read(table, DateTimeOffset.UtcNow));
     }
+    [Theory]
+    [InlineData("QualifiedNativeScalarConfirmed")]
+    [InlineData("1")]
+    public void Marker_y_rejects_dbv_for_hp3585b_scalar_only_commissioning(string commissioning)
+    {
+        var table = new ResultTable(InstrumentResultTables.Quantity,
+            [new("Value", new[] { -42.75 }), new("Unit", new[] { "Dbv" }), new("UnitSymbol", new[] { "dBV" }), new("Status", new[] { "Valid" })],
+            [new ResultParameter("SchemaVersion", 1), new ResultParameter("PublicationId", Guid.NewGuid().ToString("D")),
+                new ResultParameter("Operation", "SpectrumAnalyzerMarkerY"), new ResultParameter("HardwareTestDriverId", "keysight.hp3585b"),
+                new ResultParameter("HardwareTestHostCommissioning", commissioning)]);
+        _ = Assert.Throws<InvalidDataException>(() => InstrumentResultTables.Read(table, DateTimeOffset.UtcNow));
+    }
+
     [Fact]
     public void Reserved_snapshot_owns_arrays_and_refuses_unknown_or_duplicate_fields()
     {

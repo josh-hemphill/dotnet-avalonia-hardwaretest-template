@@ -37,7 +37,7 @@ public sealed record DeviceBinding(string DriverId, string Address, string Chann
 /// Explicit public-package composition. Catalog inspection never opens a connector.
 public static partial class DeviceDriverCatalog
 {
-    public const string Version = "0.4.0-alpha.3";
+    public const string Version = "0.4.0-alpha.4";
     public const string RegisteredTypeId = "HardwareTest.OpenTap.Plugins.Instruments.RegisteredInstrument";
     private static readonly Endpoint CatalogEndpoint = new("scpi", "catalog-only");
     public static IReadOnlyList<DeviceDriverInfo> All { get; } = BuildCatalog();

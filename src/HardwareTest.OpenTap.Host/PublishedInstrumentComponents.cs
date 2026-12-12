@@ -6,11 +6,11 @@ namespace HardwareTest.OpenTap.Host;
 public static class PublishedInstrumentComponents
 {
     public const string PackageName = "InstrumentComponents.OpenTap";
-    public const string Version = "0.4.0-alpha.3";
+    public const string Version = "0.4.0-alpha.4";
     public const string AssemblyVersion = "0.4.0.0";
-    public const string ArchiveName = "InstrumentComponents.OpenTap.0.4.0-alpha.3.TapPackage";
-    public const string Origin = "https://github.com/josh-hemphill/instrument-components/releases/download/v0.4.0-alpha.3/InstrumentComponents.OpenTap.0.4.0-alpha.3.TapPackage";
-    public const string Sha256 = "62d5bc254c16db7a1fa4bf45c8f7ee5803f7e3ac2e2a9349cea9712bcb2d96f8";
+    public const string ArchiveName = "InstrumentComponents.OpenTap.0.4.0-alpha.4.TapPackage";
+    public const string Origin = "https://github.com/josh-hemphill/instrument-components/releases/download/v0.4.0-alpha.4/InstrumentComponents.OpenTap.0.4.0-alpha.4.TapPackage";
+    public const string Sha256 = "8ecd52c28b84e285b5afc7a241990b63350680138a951777624b77503db7181d";
 
     public static string BundledSha256 { get; } = typeof(PublishedInstrumentComponents).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
         .SingleOrDefault(attribute => attribute.Key == "ApprovedInstrumentComponentsArchiveSha256")?.Value?.ToLowerInvariant() ?? Sha256;

@@ -24,9 +24,9 @@ internal sealed partial class ProgressResultListener
             loop is null ? null : _resolvePath(loop.StepId.ToString(), null), loop?.Index > 0 ? loop.Index : null, loop?.RunId);
     }
 
-    private OpenTapPresentation.MixinHints? ExecutionPresentationHints(Guid stepRunId)
+    private ITestStep? ExecutionStep(Guid stepRunId)
         => _executions.TryGetValue(stepRunId, out var execution)
-            ? OpenTapPresentation.TryReadMixin(OpenTapLoopProgress.FindStepById(_plan, execution.Producer))
+            ? OpenTapLoopProgress.FindStepById(_plan, execution.Producer)
             : null;
 
     private void ExportLogicalSlot(Guid stepRunId)

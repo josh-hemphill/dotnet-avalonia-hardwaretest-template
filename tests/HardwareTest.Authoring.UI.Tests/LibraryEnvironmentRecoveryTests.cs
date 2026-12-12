@@ -67,7 +67,12 @@ public sealed class LibraryEnvironmentRecoveryTests
         AuthoringUiFixture.Click(fixture.Control<Button>("Next", dialog));
         Assert.Equal("MOCK::INSTR0", fixture.Control<TextBox>("Instrument address", dialog).Text);
         var hardware = fixture.Control<ComboBox>("Hardware choice", dialog);
-        Assert.Equal(57, hardware.Items.Count(item => item!.ToString()!.StartsWith("Create ", StringComparison.Ordinal) && !item.ToString()!.Contains("Mock DMM", StringComparison.Ordinal)));
+        var models = hardware.Items.Select(item => item?.ToString()).OfType<string>()
+            .Where(label => label.StartsWith("Create ", StringComparison.Ordinal) && !label.Contains("Mock DMM", StringComparison.Ordinal))
+            .ToArray();
+        Assert.Equal(global::HardwareTest.OpenTap.Plugins.Instruments.DeviceDriverCatalog.All.Count, models.Length);
+        Assert.Contains(models, label => label.Contains("AFG3022B", StringComparison.Ordinal));
+        Assert.Contains(models, label => label.Contains("AFG31022", StringComparison.Ordinal));
         hardware.SelectedItem = hardware.Items.Single(item => item!.ToString()!.StartsWith("Create Rigol Technologies DP832", StringComparison.Ordinal));
         Assert.Equal("", fixture.Control<TextBox>("Instrument address", dialog).Text);
         fixture.Control<TextBox>("Instrument slot", dialog).Text = "Rail";

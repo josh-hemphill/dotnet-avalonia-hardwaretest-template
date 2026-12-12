@@ -1,15 +1,15 @@
 <Project>
   <Import Project="ValidateInstrumentArchive.targets" />
   <PropertyGroup>
-    <_InstrumentComponentsReleaseName>InstrumentComponents.OpenTap.0.4.0-alpha.3.TapPackage</_InstrumentComponentsReleaseName>
-    <_InstrumentComponentsReleaseUrl>https://github.com/josh-hemphill/instrument-components/releases/download/v0.4.0-alpha.3/$(_InstrumentComponentsReleaseName)</_InstrumentComponentsReleaseUrl>
-    <_InstrumentComponentsReleaseSha256>62D5BC254C16DB7A1FA4BF45C8F7EE5803F7E3AC2E2A9349CEA9712BCB2D96F8</_InstrumentComponentsReleaseSha256>
+    <_InstrumentComponentsReleaseName>InstrumentComponents.OpenTap.0.4.0-alpha.4.TapPackage</_InstrumentComponentsReleaseName>
+    <_InstrumentComponentsReleaseUrl>https://github.com/josh-hemphill/instrument-components/releases/download/v0.4.0-alpha.4/$(_InstrumentComponentsReleaseName)</_InstrumentComponentsReleaseUrl>
+    <_InstrumentComponentsReleaseSha256>8ECD52C28B84E285B5AFC7A241990B63350680138A951777624B77503DB7181D</_InstrumentComponentsReleaseSha256>
     <_InstrumentComponentsExpectedSha256>$(_InstrumentComponentsReleaseSha256)</_InstrumentComponentsExpectedSha256>
     <_InstrumentComponentsExpectedSha256 Condition="'$(ApprovedInstrumentComponentsArchiveSha256)' != ''">$(ApprovedInstrumentComponentsArchiveSha256)</_InstrumentComponentsExpectedSha256>
-    <_InstrumentComponentsActiveVersion>0.4.0-alpha.3</_InstrumentComponentsActiveVersion>
+    <_InstrumentComponentsActiveVersion>0.4.0-alpha.4</_InstrumentComponentsActiveVersion>
     <_InstrumentComponentsActiveVersion Condition="'$(ApprovedInstrumentComponentsBundleVersion)' != ''">$(ApprovedInstrumentComponentsBundleVersion)</_InstrumentComponentsActiveVersion>
     <_InstrumentComponentsActiveArchiveName>InstrumentComponents.OpenTap.$(_InstrumentComponentsActiveVersion).TapPackage</_InstrumentComponentsActiveArchiveName>
-    <_InstrumentComponentsCache>$(MSBuildProjectDirectory)/obj/published-instrument-components/0.4.0-alpha.3</_InstrumentComponentsCache>
+    <_InstrumentComponentsCache>$(MSBuildProjectDirectory)/obj/published-instrument-components/0.4.0-alpha.4</_InstrumentComponentsCache>
     <!-- An offline build can supply the genuine release archive. It is still verified. -->
     <_InstrumentComponentsArchiveDefaulted Condition="'$(InstrumentComponentsReleaseArchive)' == ''">true</_InstrumentComponentsArchiveDefaulted>
     <InstrumentComponentsReleaseArchive Condition="'$(InstrumentComponentsReleaseArchive)' == ''">$(_InstrumentComponentsCache)/$(_InstrumentComponentsReleaseName)</InstrumentComponentsReleaseArchive>

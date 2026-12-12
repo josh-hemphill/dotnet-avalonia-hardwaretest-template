@@ -60,6 +60,8 @@ public static class AuthoringMetricSettingCatalog
 
     public static AuthoringMetricSettingSpec Resolve(string? functionId, string key)
     {
+        if (functionId == "Device.SpectrumAnalyzerMarkerY" && key == "MarkerLimitUnit")
+            return new(AuthoringSettingKind.Choice, AuthoringSettingChoiceSource.Static, ["", "dBm", "dBV"]);
         if (functionId?.StartsWith("Workflow.", StringComparison.Ordinal) == true)
         {
             if (key is "Count" or "TimeoutMilliseconds" or "CleanupTimeoutMilliseconds" or "MaximumTotalVoltageValues" or "MaximumReadinessQueries")
@@ -68,7 +70,13 @@ public static class AuthoringMetricSettingCatalog
             if (key is "CarrierHz" or "InputOhms" or "ReferenceLevel" or "SweepSeconds" or "SweepTimeToleranceSeconds" or "HostDeclaredDbmCalibrationImpedanceOhms")
                 return new(AuthoringSettingKind.Double);
             if (key is "ExclusiveControlConfirmed" or "ZeroTriggerDelayAuthorized" or "UngatedNormalModeConfirmed") return new(AuthoringSettingKind.Boolean);
-            if (key == "Unit") return new(AuthoringSettingKind.Choice, AuthoringSettingChoiceSource.Static, Enum.GetNames<InstrumentComponents.Drivers.Catalog.Unit>());
+            if (key == "Unit")
+            {
+                return new(AuthoringSettingKind.Choice, AuthoringSettingChoiceSource.Static,
+                    [.. Enum.GetValues<InstrumentComponents.Drivers.Catalog.Unit>()
+                        .Where(unit => unit != InstrumentComponents.Drivers.Catalog.Unit.SpectrumLogAmplitude)
+                        .Select(unit => unit.ToString())]);
+            }
             if (key == "AmplitudeUnit") return new(AuthoringSettingKind.Choice, AuthoringSettingChoiceSource.Static, Enum.GetNames<InstrumentComponents.Drivers.Catalog.SpectrumAmplitudeUnit>());
             if (key is "RequiredRepresentation" or "HostDeclaredRepresentation")
                 return new(AuthoringSettingKind.Choice, AuthoringSettingChoiceSource.Static, ["", .. Enum.GetNames<InstrumentComponents.Drivers.Catalog.WaveformRepresentation>()]);

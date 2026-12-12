@@ -1,5 +1,5 @@
-// Generated from Instrument Components 0.4.0-alpha.3 CatalogGenerated.cs.
-// Source SHA256: f759bfda0dc351f93770d997efc48c5a513013c21266dfc38097e43d805766f6
+// Generated from Instrument Components 0.4.0-alpha.4 CatalogGenerated.cs.
+// Source SHA256: 7a292c9284edfc915c974ed67ffad33eb6a03a3162eeb2d5bf4f830c2aff215c
 using InstrumentComponents.Drivers.Catalog;
 
 namespace HardwareTest.OpenTap.Plugins.Instruments;
