@@ -259,7 +259,7 @@ public sealed class WorkspaceTaskLayoutTests
     [InlineData(4, "Pack workspace")]
     [InlineData(5, "Import recording")]
     [InlineData(6, "Include definition in selected program")]
-    public void Workspace_tasks_remain_reachable_with_large_text_and_wrapped_content(int route, string action)
+    public async Task Workspace_tasks_remain_reachable_with_large_text_and_wrapped_content(int route, string action)
     {
         using var fixture = Loaded(); var owner = fixture.Window!;
         owner.FontSize = 20; owner.SetRenderScaling(1.5);
@@ -275,7 +275,19 @@ public sealed class WorkspaceTaskLayoutTests
         {
             fixture.Control<Expander>("Environment dependency setup").IsExpanded = true; AuthoringUiFixture.Drain();
         }
-        Control control = action == "Saved-plan empty state" ? fixture.Control<TextBlock>(action) : fixture.Control<Button>(action); control.BringIntoView(); AuthoringUiFixture.Drain();
+        Control control;
+        if (action == "Saved-plan empty state")
+        {
+            // Editing findings can expand above this label after the program name changes.
+            await fixture.WaitForReadinessAsync();
+            control = fixture.Control<TextBlock>(action);
+        }
+        else
+        {
+            control = fixture.Control<Button>(action);
+        }
+        control.BringIntoView();
+        AuthoringUiFixture.Drain();
         ResponsiveShellTests.Inside(control, owner);
         if (control is Button button) ResponsiveActionLabelTests.LabelFits(button, owner);
         Assert.True(control.IsEffectivelyVisible);
