@@ -1,0 +1,230 @@
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const os = require("node:os");
+const crypto = require("node:crypto");
+const { spawnSync } = require("node:child_process");
+const extract = require("../extract.cjs");
+const build = require("../build.cjs");
+const validate = require("../validate.js");
+const schema = require("../review.schema.json");
+const M = require("../src/model.js")(validate, schema);
+const fixtures = path.join(__dirname, "../fixtures");
+const plan = () => structuredClone(require("../example.plan.json"));
+const packet = () => JSON.parse(extract(plan(), fixtures));
+const sample = () => {
+    const p = M.project("Fixture");
+    M.apply(p, { type: "import", data: packet() });
+    return p;
+};
+const answer = (p, id = 1) =>
+    M.apply(p, { type: "resolve", id, index: 0, actor: "Sam", answer: "Reviewed CR-12" });
+const approve = (p, id = 1) => M.apply(p, { type: "review", id, actor: "Mel" });
+const edit = (id, depends = [], intent = "worksheet 3") => ({ type: "edit", id, depends, intent });
+function manual(id, depends = [], name = "Meter") {
+    const legacy = { file: "meter.py", revision: "v3", text: "read()", from: 18 };
+    return {
+        ...edit(id, depends),
+        name,
+        group: "Setup",
+        config: "J4",
+        legacy,
+        target: { ...legacy, file: "Meter.cs" },
+    };
+}
+function tmp(t) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ht-review-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    return dir;
+}
+test("offline build embeds executable source with a matching CSP hash", (t) => {
+    const dir = tmp(t);
+    build(dir);
+    const html = fs.readFileSync(path.join(dir, "index.html"), "utf8");
+    const js = html.match(/<script>([\s\S]+)<\/script>/)[1];
+    const hash = crypto.createHash("sha256").update(js.replaceAll("\r\n", "\n")).digest("base64");
+    assert.ok(html.includes("script-src 'sha256-" + hash + "'"));
+    assert.doesNotMatch(html, /<script src=|<link /);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, "example.review.json"))), packet());
+});
+test("re-extraction checks raw source bytes outside cited ranges and exact supplied text", (t) => {
+    const dir = tmp(t),
+        root = path.join(dir, "fixtures"),
+        review = path.join(dir, "review.json");
+    fs.cpSync(fixtures, root, { recursive: true });
+    const data = packet();
+    const verify = () =>
+        spawnSync(process.execPath, [
+            path.join(__dirname, "../extract.cjs"),
+            path.join(__dirname, "../example.plan.json"),
+            root,
+            "--verify",
+            review,
+        ]);
+    fs.writeFileSync(review, JSON.stringify(data));
+    assert.equal(verify().status, 0);
+    const first = data.tests[0].excerpts[2];
+    assert.equal(first.text.split("\n")[5 - first.from].trim(), "CALL WaitMs(250)");
+    first.text = first.text.replace("250", "205");
+    fs.writeFileSync(review, JSON.stringify(data));
+    assert.equal(verify().status, 1);
+    fs.writeFileSync(review, JSON.stringify(packet()));
+    fs.appendFileSync(path.join(root, "2012/load.bas"), "\nExtra line\n");
+    assert.equal(verify().status, 1);
+});
+test("reject invalid input, conflicts, unknown fields, ranges and escaping paths", (t) => {
+    for (const mutate of [
+        (d) => (d.tests[1].reviewed = true),
+        (d) => (d.tests[1].id = d.tests[0].id),
+        (d) => (d.tests[0].notes[0].citations[0].to = 88),
+        (d) => (d.tests[0].notes[0].citations[0].excerpt = "other"),
+        (d) => (d.tests[0].excerpts[0].file = "../file"),
+        (d) => (d.tests[0].excerpts[0].file = "C:/foo"),
+        (d) => (d.tests[0].excerpts[0].text = "bad"),
+        (d) => (d.tests[1].excerpts[0].sha256 = "1".repeat(64)),
+        (d) =>
+            d.tests[0].excerpts.push({
+                ...d.tests[0].excerpts[0],
+                id: "clash",
+                from: 1,
+                to: 1,
+                text: "other",
+            }),
+        (d) => (d.sources[0].role = "target"),
+        (d) => (d.sources[0].revision = "x".repeat(1000)),
+    ]) {
+        const d = packet();
+        mutate(d);
+        assert.throws(() => validate(d, schema, true));
+    }
+    const d = plan();
+    d.tests[0].excerpts[0].to = 120;
+    assert.throws(() => extract(d, fixtures), /file length/);
+    if (process.platform !== "win32") {
+        const root = tmp(t);
+        fs.symlinkSync(fixtures, path.join(root, "linked"));
+        d.tests[0].excerpts[0].file = "linked/2024/analog.py";
+        assert.throws(() => extract(d, root), /outside source root/);
+    }
+});
+test("agent questions require human disposition and review, no-op refresh keeps approvals", () => {
+    const p = sample(),
+        row = p.tests[0];
+    assert.equal(M.primary(row).source, "py24");
+    assert.throws(() => approve(p), /settling interval/);
+    answer(p);
+    assert.equal(M.status(p, row), "To review");
+    approve(p);
+    assert.equal(M.apply(p, { type: "import", data: packet() }), false);
+    assert.equal(row.review.actor, "Mel");
+    assert.deepEqual(M.replay(M.record(p)), p);
+    const altered = packet();
+    altered.tests[1].configuration = "new load";
+    M.apply(p, { type: "import", data: altered });
+    assert.equal(row.review.actor, "Mel");
+    M.apply(p, { type: "primary", id: 1, ref: "first" });
+    assert.equal(M.primary(row).source, "bas12");
+    assert.equal(M.status(p, row), "Blocked");
+    assert.match(M.handoff(p), /Reviewed by Mel/);
+    assert.match(M.handoff(p), /CR-12/);
+    assert.throws(() => approve(p));
+});
+test("changed review reopens only affected tests and retains both kinds of concern", () => {
+    const p = sample();
+    for (const id of [1, 2]) {
+        answer(p, id);
+        approve(p, id);
+    }
+    const change = packet();
+    change.tests[0].notes = [];
+    M.apply(p, { type: "import", data: change });
+    assert.equal(M.status(p, p.tests[0]), "Blocked");
+    assert.equal(p.tests[1].review.actor, "Mel");
+    M.apply(p, { type: "flag", id: 1, owner: "Pat", text: "Verify callback" });
+    M.apply(p, { type: "import", data: packet() });
+    assert.equal(p.tests[0].questions.length, 2);
+    assert.match(M.handoff(p), /OPEN · Pat/);
+    assert.deepEqual(M.replay(M.record(p)), p);
+});
+test("dependent reviews reopen transitively and stale evidence remains separate", () => {
+    const p = M.project("Bench");
+    M.apply(p, { type: "add", names: ["A", "B", "C", "D"], group: "Rack" });
+    assert.throws(() => approve(p), /legacy/);
+    for (const id of [1, 2, 3, 4]) {
+        M.apply(p, manual(id, id === 1 || id === 4 ? [] : [id - 1]));
+        approve(p, id);
+    }
+    const row = p.tests[2];
+    M.apply(p, { type: "evidence", kind: "Mock", text: "Run 123", id: 3 });
+    assert.throws(() => M.apply(p, manual(1, [3])), /cycle/);
+    assert.equal(M.apply(p, manual(1)), false);
+    M.apply(p, manual(1, [], "Changed"));
+    assert.equal(M.status(p, row), "Blocked");
+    assert.ok(p.tests[3].review);
+    assert.throws(() => approve(p, 2), /setup first/);
+    approve(p, 1);
+    approve(p, 2);
+    assert.equal(M.status(p, row), "Recheck");
+    assert.match(M.handoff(p), /Previous Mock/);
+    M.apply(p, { type: "older", id: 3, file: "old.c", from: 1, text: "wait()", revision: "v1" });
+    assert.equal(M.primary(row).revision, "v3");
+    assert.deepEqual(M.replay(M.record(p)), p);
+});
+test("backup replay rejects unknown commands and missing source or decision", () => {
+    const p = sample();
+    assert.throws(() => M.replay(packet()));
+    assert.throws(() => M.apply(p, { type: "review", id: 3, actor: "X" }));
+    for (const type of ["review", "setStatus"]) {
+        assert.throws(() =>
+            M.replay({
+                ...M.record(p),
+                events: [...p.events, { cmd: { type, id: 1, actor: "X" }, at: new Date().toISOString() }],
+            }),
+        );
+    }
+    const data = packet();
+    data.tests[0].excerpts = data.tests[0].excerpts.slice(0, 1);
+    data.tests[0].notes = [];
+    M.apply(p, { type: "import", data });
+    answer(p);
+    assert.throws(() => approve(p), /implementation/);
+});
+test("two prompts with the same title require separate answers across refresh and restore", () => {
+    const d = packet(),
+        first = d.tests[0].notes[0],
+        other = d.tests[0].notes[1];
+    other.title = first.title;
+    other.kind = "conflict";
+    const p = M.project("Testing");
+    M.apply(p, { type: "import", data: d });
+    assert.equal(p.tests[0].questions.length, 2);
+    answer(p);
+    assert.throws(() => approve(p));
+    const next = structuredClone(d);
+    next.tests[0].configuration = "changed";
+    next.tests[0].notes.reverse();
+    M.apply(p, { type: "import", data: next });
+    assert.equal(p.tests[0].questions.length, 2);
+    answer(p);
+    const copy = M.replay(M.record(p));
+    assert.throws(() => approve(copy));
+    assert.match(M.concern(copy.tests[0].questions[1]), /finally/);
+    M.apply(copy, { type: "resolve", index: 1, id: 1, actor: "Sam", answer: "Checked cleanup" });
+    approve(copy);
+    assert.equal(M.status(copy, copy.tests[0]), "Reviewed");
+});
+test("omitted concerns retain the last cited file and revision when excerpt IDs move", () => {
+    const p = sample();
+    const next = packet();
+    next.sources[0].revision = "py-25";
+    next.tests[0].excerpts[0].file = "other.py";
+    next.tests[0].notes = [];
+    M.apply(p, { type: "import", data: next });
+    const copy = M.replay(M.record(p));
+    const q = copy.tests[0].questions[0];
+    assert.match(M.concern(q), /Previous draft/);
+    assert.match(M.concern(q), /latest · 2024\/analog.py @ py-24.3 L4–6/);
+    assert.doesNotMatch(M.concern(q), /py-25/);
+    assert.match(M.handoff(copy), /first · 2012\/load.bas @ station-12.1 L5–5/);
+});

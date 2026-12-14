@@ -1,0 +1,242 @@
+{
+  "format": "procedure-review/1",
+  "project": "fixture-demo",
+  "generator": "Codex · illustrative analysis",
+  "sources": [
+    {
+      "id": "py24",
+      "name": "2024 · Python",
+      "revision": "py-24.3",
+      "role": "legacy"
+    },
+    {
+      "id": "c18",
+      "name": "2018 · C",
+      "revision": "fw-18.7",
+      "role": "legacy"
+    },
+    {
+      "id": "bas12",
+      "name": "2012 · BASIC",
+      "revision": "station-12.1",
+      "role": "legacy"
+    },
+    {
+      "id": "ht",
+      "name": "HardwareTest",
+      "revision": "product-r7",
+      "role": "target"
+    },
+    {
+      "id": "sop",
+      "name": "Fixture guide",
+      "revision": "C",
+      "role": "context"
+    }
+  ],
+  "tests": [
+    {
+      "id": "analog.loaded",
+      "group": "Analog output",
+      "name": "Check loaded output",
+      "configuration": "J4 · 50 Ω load · RMS voltage",
+      "excerpts": [
+        {
+          "id": "latest",
+          "source": "py24",
+          "file": "2024/analog.py",
+          "symbol": "loaded_output",
+          "from": 1,
+          "to": 9
+        },
+        {
+          "id": "middle",
+          "source": "c18",
+          "file": "2018/analog.c",
+          "symbol": "measure_loaded",
+          "from": 1,
+          "to": 8
+        },
+        {
+          "id": "first",
+          "source": "bas12",
+          "file": "2012/load.bas",
+          "symbol": "TestAttenuator",
+          "from": 2,
+          "to": 9
+        },
+        {
+          "id": "port",
+          "source": "ht",
+          "file": "product/Analog.cs",
+          "symbol": "LoadedOutput",
+          "from": 1,
+          "to": 12
+        },
+        {
+          "id": "guide",
+          "source": "sop",
+          "file": "spec/fixture.txt",
+          "symbol": "Load conditions",
+          "from": 1,
+          "to": 3
+        },
+        {
+          "id": "caller",
+          "source": "py24",
+          "file": "2024/analog.py",
+          "symbol": "run_analog",
+          "from": 17,
+          "to": 20
+        }
+      ],
+      "notes": [
+        {
+          "kind": "question",
+          "title": "Which settling interval should the port use?",
+          "explanation": "The new code waits 250 ms, matching the 2012 version. Both later rewrites use 200 ms. The fixture guide specifies a minimum, so both intervals satisfy that sentence.",
+          "impact": "The extra 50 ms changes the sampling instant and may hide a slow response. The guide alone cannot establish whether the later sampling instant is acceptable.",
+          "next": "Ask the procedure owner whether the instant is significant. Compare the same transient at both delays.",
+          "citations": [
+            {
+              "excerpt": "latest",
+              "from": 4,
+              "to": 6
+            },
+            {
+              "excerpt": "port",
+              "from": 6,
+              "to": 8
+            },
+            {
+              "excerpt": "middle",
+              "from": 4,
+              "to": 4
+            },
+            {
+              "excerpt": "first",
+              "from": 5,
+              "to": 5
+            },
+            {
+              "excerpt": "guide",
+              "from": 2,
+              "to": 3
+            }
+          ]
+        },
+        {
+          "kind": "observation",
+          "title": "Cleanup moved into a finally block",
+          "explanation": "The Python and C# implementations both release the load in finally. The C excerpt shows release after recording on the normal path.",
+          "impact": "Cleanup outside the excerpt, including any caller recovery, remains unverified.",
+          "next": "Check station.reset and exercise a simulated read failure in the caller.",
+          "citations": [
+            {
+              "excerpt": "latest",
+              "from": 8,
+              "to": 9
+            },
+            {
+              "excerpt": "port",
+              "from": 10,
+              "to": 11
+            },
+            {
+              "excerpt": "middle",
+              "from": 5,
+              "to": 7
+            },
+            {
+              "excerpt": "caller",
+              "from": 18,
+              "to": 19
+            }
+          ]
+        },
+        {
+          "kind": "inference",
+          "title": "The newer versions may share a fixture assumption",
+          "explanation": "The wait equals the documented minimum in both later rewrites. That coincidence could reflect a common requirement.",
+          "impact": "The code gives no reason for the earlier 250 ms choice. The old station may have used different equipment.",
+          "next": "Locate the fixture revisions used to qualify each station before deciding.",
+          "citations": [
+            {
+              "excerpt": "latest",
+              "from": 5,
+              "to": 5
+            },
+            {
+              "excerpt": "middle",
+              "from": 4,
+              "to": 4
+            },
+            {
+              "excerpt": "guide",
+              "from": 3,
+              "to": 3
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "analog.pair",
+      "group": "Analog output",
+      "name": "Compare paired voltage results",
+      "configuration": "Simultaneous channels · signed difference in volts",
+      "excerpts": [
+        {
+          "id": "pair",
+          "source": "py24",
+          "file": "2024/analog.py",
+          "symbol": "measure_pair",
+          "from": 11,
+          "to": 15
+        },
+        {
+          "id": "target",
+          "source": "ht",
+          "file": "product/Analog.cs",
+          "symbol": "MeasurePair",
+          "from": 14,
+          "to": 19
+        },
+        {
+          "id": "spec",
+          "source": "sop",
+          "file": "spec/fixture.txt",
+          "symbol": "Result rows",
+          "from": 4,
+          "to": 4
+        }
+      ],
+      "notes": [
+        {
+          "kind": "conflict",
+          "title": "The port shows two result rows where the procedure specifies three",
+          "explanation": "Python records left, right and left minus right. The C# method publishes only left and right. A downstream calculation outside the supplied method is possible.",
+          "impact": "A passing summary could conceal a missing signed difference in the report.",
+          "next": "Trace the result pipeline and verify the delta row, its sign and its unit with unequal inputs.",
+          "citations": [
+            {
+              "excerpt": "pair",
+              "from": 13,
+              "to": 15
+            },
+            {
+              "excerpt": "target",
+              "from": 14,
+              "to": 19
+            },
+            {
+              "excerpt": "spec",
+              "from": 4,
+              "to": 4
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

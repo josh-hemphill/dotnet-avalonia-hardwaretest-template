@@ -1,0 +1,5 @@
+/dist/
+/test-output/
+/draft.json
+*.project.json
+*.handoff.txt

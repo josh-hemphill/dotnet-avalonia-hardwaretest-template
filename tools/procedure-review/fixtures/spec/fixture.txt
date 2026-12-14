@@ -1,0 +1,4 @@
+Fixture calibration · revision C
+J4 uses the 50 ohm load.
+Minimum settling interval after load selection is 200 ms.
+Record both channels and the signed left minus right difference in volts.

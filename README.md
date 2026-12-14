@@ -8,6 +8,10 @@ Avalonia 12 desktop shell for **OpenTAP-sequenced hardware tests**, **IVI VISA d
 
 Get a matching Authoring and Operator build and the test-set starter from [GitHub Releases](https://github.com/josh-hemphill/dotnet-avalonia-hardwaretest-template/releases). See [release and adoption instructions](docs/releases.md) for verification, workspace setup, and packaging.
 
+## Migrate an existing procedure
+
+[Procedure Review](tools/procedure-review/README.md) is an offline checklist and source comparison app. Build it with `node tools/procedure-review/build.cjs` and open `artifacts/procedure-review/index.html`. Start with test names or import a cited draft from an agent. Keep bench qualification and release approval in your existing process.
+
 ## Layout
 
 ```
