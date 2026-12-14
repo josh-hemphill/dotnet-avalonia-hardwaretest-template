@@ -1,0 +1,62 @@
+const fs = require("node:fs"),
+    path = require("node:path"),
+    crypto = require("node:crypto");
+const validate = require("./validate.js");
+const limit = 4 * 1024 * 1024;
+function read(file, max = limit) {
+    const stat = fs.statSync(file);
+    if (!stat.isFile() || stat.size > max) throw Error("Expected a bounded regular file · " + file);
+    return fs.readFileSync(file);
+}
+const decode = (bytes) => new TextDecoder("utf8", { fatal: true }).decode(bytes);
+function construct(plan, dir) {
+    const root = fs.realpathSync(dir);
+    validate(plan, require("./plan.schema.json"), false);
+    const cache = new Map();
+    let total = 0,
+        characters = 0;
+    for (const t of plan.tests)
+        for (const e of t.excerpts) {
+            const file = fs.realpathSync(path.resolve(root, e.file)),
+                rel = path.relative(root, file);
+            if (rel.startsWith(".." + path.sep) || rel === ".." || path.isAbsolute(rel))
+                throw Error("File outside source root · " + e.file);
+            if (!cache.has(file)) {
+                const bytes = read(file, 8 * 1024 * 1024);
+                if ((total += bytes.length) > 32 * 1024 * 1024) throw Error("Source files exceed 32 MiB");
+                const text = decode(bytes).replace(/\r\n?/g, "\n");
+                if (text.includes("\0")) throw Error("Binary input · " + e.file);
+                const lines = text.replace(/\n$/, "").split("\n");
+                cache.set(file, { lines, sha256: crypto.createHash("sha256").update(bytes).digest("hex") });
+            }
+            const src = cache.get(file);
+            if (e.to > src.lines.length) throw Error(e.file + " · requested lines exceed file length");
+            e.text = src.lines.slice(e.from - 1, e.to).join("\n");
+            e.sha256 = src.sha256;
+            if ((characters += e.text.length) > limit) throw Error("Split into smaller review files");
+        }
+    validate(plan, require("./review.schema.json"), true);
+    const output = JSON.stringify(plan, null, 2) + "\n";
+    if (Buffer.byteLength(output) > limit) throw Error("Split into smaller review files");
+    return output;
+}
+module.exports = construct;
+if (require.main === module)
+    try {
+        const [plan, dir, flag, file] = process.argv.slice(2);
+        if (!dir || (flag && (flag !== "--verify" || !file)))
+            throw Error("Usage: node extract.cjs PLAN.json SOURCE_ROOT [--verify REVIEW.json]");
+        const built = construct(JSON.parse(decode(read(plan))), dir);
+        if (!flag) process.stdout.write(built);
+        else {
+            require("node:assert/strict").deepEqual(
+                JSON.parse(decode(read(file))),
+                JSON.parse(built),
+                "Review differs from re-extraction",
+            );
+            console.log("Review matches plan and local source files.");
+        }
+    } catch (e) {
+        console.error(e.message);
+        process.exitCode = 1;
+    }

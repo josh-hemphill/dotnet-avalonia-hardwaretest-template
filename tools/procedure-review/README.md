@@ -1,0 +1,51 @@
+# Procedure Review
+
+Use this local web app to review an existing procedure one test at a time. Compare the newest rewrite with the HardwareTest implementation. Bring in older versions or supporting evidence when a difference needs investigation.
+
+## Open the app
+
+Open the supplied `index.html` in a current desktop browser. To build from the repository, run the following command at its root with Node.js 22 or later. The app and source extractor use only the standard library.
+
+```sh
+node tools/procedure-review/build.cjs
+```
+
+Open `artifacts/procedure-review/index.html`. The build also writes `example.review.json`. For the standalone source package, run `node build.cjs dist` from this directory and open `dist/index.html`. No network access or .NET installation is required. If local HTML is restricted, serve only the generated output directory on loopback with an approved static server, for example `python -m http.server 4141 --bind 127.0.0.1 --directory dist`, and open http://127.0.0.1:4141/. Keep the same path, browser profile and origin for autosave.
+
+The first project is a synthetic example. Open **Check loaded output**, expand **Evidence and next steps** and select **2012 · BASIC**. The port waits 250 ms where the Python rewrite waits 200 ms. The guide specifies a minimum. The reviewer decides whether the sampling instant matters. Example code and reviewer entries are illustrative.
+
+## Review a suite
+
+1. Choose **Projects → New project**, then **Add tests**. Paste one name per line. Add further groups as you discover setup, callbacks and cleanup. Review counts cover only the listed tests.
+2. Select a row. **Add code** or **••• → Edit test and setup** lets you record expected behavior before the implementation exists. For each manual excerpt enter its file, revision, first line and code. Select any required setup tests. An unresolved prerequisite blocks its dependents.
+3. The left pane shows the primary source. The right pane shows the target. Use **Compare source** to open one additional passage at a time. Use the filename for revision and digest details. Previewing older code leaves decisions intact. Making a different legacy entry point primary requires another review. Use **••• → Add earlier rewrite** on manual tests.
+4. Inspect the complete implementation, including setup, failure handling, limits, result rows and cleanup. Follow agent citations to the highlighted lines. Use **••• → Flag a question** for missing semantics, an opaque call or an unexplained difference. Resolving a question records a named decision. It leaves individual code review open.
+5. **Mark reviewed & next** requires a named confirmation and advances to the next eligible test in the filter. Use Alt+Down and Alt+Up to move between tests or Escape to return to the checklist. **••• → Sources and decision history** shows previous decisions. Changes reopen affected reviews and their dependents. Revisit prior answers and check older evidence before signing off again.
+6. Record run IDs, scenario, scope, observations or calibration references under **••• → Record or inspect evidence**. Raise a question for any discrepancy. This app records references only. It never runs a plan, verifies runtime equivalence or grants physical qualification.
+
+## Save and share
+
+Submitted changes are stored in IndexedDB in the current browser. Navigation preferences use local storage. A conflicting tab must reopen the project before editing. If a save fails, the dialog stays open and the last committed project stays intact. File mode means browser storage was unavailable. In that mode, export before closing the tab or changing projects.
+
+**Export → Download project backup** writes a versioned JSON history including source excerpts and decisions. **Projects → Restore trusted backup** replays a trusted backup as a new copy. Reviewer names are self-reported and backups are unsigned. Use your team's controls for attribution, release approval and file integrity. **Download full checklist handoff** includes every test, current references, unanswered questions and history even under a filter. It omits the code fields. Notes may contain proprietary text.
+
+Keep the browser profile, exports and drafts on an approved workstation. Storage and files are unencrypted by this app. Browser data may be cleared or evicted. Back up before changing browsers or moving the app. Clear site data for the dedicated origin when finished. Projects support up to 2,000 tests and 20,000 operations within 24 MiB of serialized history. Split larger migrations into suites.
+
+## Build agent drafts
+
+Give an agent [the prompt](AGENT-PROMPT.md), [plan schema](plan.schema.json), [example plan](example.plan.json) and approved source snapshots. Use stable project and test IDs and list legacy versions newest first. The first represented version for each test is its default primary. Its first excerpt is the entry point. Use separate excerpts for helpers and supporting files. Use one-based inclusive line ranges.
+
+From this directory, use a UTF-8 shell such as Bash or PowerShell 7.4+ and a new output path.
+
+```sh
+node extract.cjs example.plan.json fixtures > draft.json
+node extract.cjs example.plan.json fixtures --verify draft.json
+```
+
+Review the plan's paths first. Point the extractor only at a curated read-only directory of approved UTF-8 snapshots. The extractor embeds the requested text and hashes the complete original files. Verification compares the entire draft against a fresh extraction. Confirm the revision labels and the agent's reasoning separately. The browser checks schema, citation consistency and ranges without reading local source files. No agent service is required.
+
+Choose **Import agent draft** for the [review format](review.schema.json). Stable project and test IDs refresh matching tests. Unchanged drafts retain reviews. Changed inputs, including changed full-file digests, reopen affected reviews. Existing questions remain tracked even if a new draft omits them. Missing tests are retained. Imported code is read-only. Regenerate the draft to supply missing target code. The extractor limits individual source files to 8 MiB, total input to 32 MiB, individual excerpts to 300 lines and 30,000 characters, and drafts to 4 MiB.
+
+## Verify the build
+
+`node --test tests/review.test.cjs` checks extraction, offline packaging, trust boundaries and review history. These tests also run through the repository's CI tooling suite. For browser checks provide Playwright from your approved development environment. Use its installed Chromium or set `CHROMIUM` to a Chromium executable. From this directory run `node build.cjs dist` followed by `node tests/browser.cjs test-output dist`. The harness serves the generated page from memory at an isolated origin with browser networking offline. It captures wide and narrow screenshots, verifies citation ranges against the fixtures, tests backup recovery, and simulates stale writes and save failures.

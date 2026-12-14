@@ -1,0 +1,374 @@
+let project,
+    projectId,
+    version,
+    reviewer = "",
+    view,
+    peek = "",
+    noteIndex = 0,
+    expanded = false,
+    jump = null;
+let dirty = false,
+    busy = false,
+    offline = false,
+    onForm = null,
+    toastTimer;
+const fresh = () => ({ id: 0, search: "", filter: "", closed: [], scroll: 0 });
+function toast(message) {
+    const el = document.querySelector("#toast");
+    clearTimeout(toastTimer);
+    el.textContent = message;
+    el.hidden = false;
+    toastTimer = setTimeout(() => (el.hidden = true), 3200);
+}
+function notice(message) {
+    const el = document.querySelector("#notice");
+    el.textContent = message;
+    el.hidden = false;
+}
+function remember() {
+    if (!offline) store.remember(projectId, view);
+}
+function render() {
+    if (dialog.open) dialog.close();
+    if (view.id) reader();
+    else checklist();
+    document.title = (view.id ? selected().name : project.name) + " · Procedure Review";
+    remember();
+    window.scrollTo(0, view.id ? 0 : view.scroll);
+    const heading = main.querySelector("h1");
+    heading.tabIndex = -1;
+    heading.focus({ preventScroll: true });
+}
+function navigate(id = 0) {
+    if (id && !view.id) view.scroll = window.scrollY;
+    view.id = id;
+    peek = "";
+    noteIndex = id ? (pending(selected()).find((q) => Number.isInteger(q.index))?.index ?? 0) : 0;
+    expanded = false;
+    jump = null;
+    render();
+}
+function demo() {
+    const p = M.project("Fixture acceptance · Example");
+    M.apply(p, { type: "import", data: example });
+    M.apply(p, { type: "add", group: "Station setup", names: ["Initialize switch matrix"] });
+    M.apply(p, {
+        type: "add",
+        group: "Power rails",
+        names: ["Check logic supply", "Check standby current", "Measure cross-rail leakage"],
+    });
+    const ref = (file, revision, text) => ({ file, revision, from: 1, text });
+    function pair(id, config, legacy, target) {
+        const t = M.get(p, id);
+        M.apply(p, {
+            type: "edit",
+            id,
+            name: t.name,
+            group: t.group,
+            config,
+            intent: "",
+            depends: id === 3 ? [] : [3],
+            legacy: ref("station.py", "Legacy r4", legacy),
+            target: ref("Fixture.cs", "Port r2", target),
+        });
+    }
+    pair(
+        3,
+        "J4 → DMM · reset on exit",
+        'open_all()\nselect("J4", "DMM")\non_exit(open_all)',
+        "OnCleanup(Matrix.OpenAll);\nMatrix.OpenAll();\nMatrix.Connect(J4, Dmm);",
+    );
+    pair(
+        4,
+        "3.2–3.4 V inclusive",
+        'v = read_volts("J4")\nrequire(3.2 <= v <= 3.4)',
+        "var v = Dmm.ReadVolts(J4);\nRequire(v >= 3.2 && v <= 3.4);",
+    );
+    pair(
+        5,
+        "5 mA maximum · 200 ms settling",
+        'wait_ms(200)\ni = read_mA("J4")\nrecord("idle", i, "mA")\nrequire(i <= 5)',
+        'WaitMs(200);\nvar i = ReadMilliamps(J4);\nPublish("idle", i, "mA");\nRequire(i <= 5);',
+    );
+    pair(
+        6,
+        "Worksheet B7 · 80 µA maximum",
+        'uA = read_uA("J4")\nrequire(uA < 80)',
+        "var mA = ReadMilliamps(J4);\nRequire(mA <= 0.08);",
+    );
+    for (const id of [3, 4]) M.apply(p, { type: "review", id, actor: "Example reviewer" });
+    M.apply(p, {
+        type: "flag",
+        id: 6,
+        owner: "Procedure owner",
+        text: "Should exactly 80 µA pass? The two implementations disagree.",
+    });
+    return p;
+}
+function install(id, v, p, cursor) {
+    dirty = false;
+    reviewer = "";
+    project = p;
+    projectId = id;
+    version = v;
+    view = cursor || fresh();
+    if (view.id && !project.tests.some((t) => t.id === view.id)) view.id = 0;
+    if (!offline) store.remember("last", id);
+    navigate(view.id);
+}
+async function newProject(p) {
+    if (
+        dirty &&
+        !confirm(
+            "This tab cannot autosave. Leave this project and discard changes? Export a backup first to keep them.",
+        )
+    )
+        return;
+    const id = crypto.randomUUID();
+    const data = M.record(p);
+    if (M.size(data) > M.maxBytes) throw Error("Backup too large to restore.");
+    const v = offline ? 0 : await store.put(id, 0, data);
+    install(id, v, p);
+}
+async function loadProject(id) {
+    const saved = await store.read(id);
+    if (!saved) throw Error("Project unavailable. Choose another project or restore a backup.");
+    install(id, saved.version, M.replay(saved.data), store.recall(id));
+}
+async function start() {
+    try {
+        await store.open();
+    } catch {
+        offline = true;
+        notice("Browser storage unavailable. Export a backup before leaving this page.");
+    }
+    if (!offline) {
+        const id = store.recall("last");
+        if (id) {
+            try {
+                await loadProject(id);
+                return;
+            } catch (err) {
+                notice("Could not reopen the last project. " + err.message);
+            }
+        }
+    }
+    try {
+        await newProject(demo());
+    } catch (e) {
+        offline = true;
+        notice("Local save failed. Use Export before leaving. " + e.message);
+        install("temporary", 0, demo());
+    }
+}
+async function commit(cmd, after = "stay") {
+    // Work on a detached copy. Publish the new state only after the transaction commits.
+    const next = structuredClone(project);
+    const oldOrder = after === "advance" ? scope() : [];
+    if (!M.apply(next, cmd)) {
+        dialog.close();
+        toast("Already up to date. No decisions changed.");
+        return;
+    }
+    const data = M.record(next);
+    if (data.events.length > 20000 || M.size(data) > M.maxBytes)
+        throw Error("Project limit reached. Export this work and continue in a new project.");
+    if (!offline) version = await store.put(projectId, version, data);
+    project = next;
+    dirty = offline;
+    if (cmd.actor) reviewer = cmd.actor;
+    if (after === "list") {
+        view = fresh();
+        navigate();
+    } else if (after === "advance") {
+        const i = oldOrder.findIndex((t) => t.id === cmd.id);
+        const following = oldOrder
+            .slice(i + 1)
+            .concat(oldOrder.slice(0, i))
+            .map((t) => M.get(project, t.id));
+        const row = following.find((t) => matches(t) && !t.review && !M.obstacle(project, t));
+        navigate(row?.id || 0);
+    } else navigate(view.id);
+    toast(offline ? "Updated in memory · export before closing" : "Saved locally");
+}
+function download(backup) {
+    const blob = new Blob([backup ? JSON.stringify(M.record(project)) : M.handoff(project)], {
+        type: backup ? "application/json" : "text/plain;charset=utf-8",
+    });
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download =
+        project.name.replace(/[^a-z0-9_-]/gi, "_").slice(0, 90) +
+        (backup ? ".project.json" : ".handoff.txt");
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+    dialog.close();
+}
+function focusControl(selector) {
+    main.querySelector(selector)?.focus({ preventScroll: true });
+}
+function redrawReader(control = "") {
+    expanded = !!main.querySelector("#explain")?.open;
+    reader();
+    if (control) focusControl(control);
+}
+function act(action, arg) {
+    switch (action) {
+        case "close":
+            return dialog.close();
+        case "projects":
+            return projectMenu();
+        case "switch":
+            return loadProject(arg);
+        case "create":
+            return modal("New project", input("name", "Project name"), "Create project", (d) =>
+                newProject(M.project(d.name)),
+            );
+        case "example":
+            return newProject(demo());
+        case "restore":
+            return importDialog(true);
+        case "export":
+            return exportDialog();
+        case "handoff":
+        case "backup":
+            return download(action === "backup");
+        case "import":
+            return importDialog();
+        case "add":
+            return modal(
+                "Add tests",
+                input("group", "Group", "General") +
+                    area("names", "One test name per line", "", "required", 8),
+                "Add to checklist",
+                (d) =>
+                    commit(
+                        {
+                            type: "add",
+                            group: d.group,
+                            names: d.names
+                                .split("\n")
+                                .map((s) => s.trim())
+                                .filter(Boolean),
+                        },
+                        "list",
+                    ),
+            );
+        case "resume": {
+            const visible = scope();
+            const row =
+                visible.find((t) => !t.review && !M.obstacle(project, t)) ||
+                visible.find((t) => !t.review) ||
+                visible[0];
+            if (row) navigate(row.id);
+            break;
+        }
+        case "reset":
+            view = fresh();
+            return navigate();
+        case "open":
+            return navigate(Number(arg));
+        case "back":
+            return navigate();
+        case "more":
+            return testMenu();
+        case "edit":
+            return editTest();
+        case "ref":
+            return refDialog(arg);
+        case "hide":
+            peek = "";
+            jump = null;
+            return redrawReader("#compare");
+        case "prevNote":
+        case "nextNote": {
+            const n = selected().notes.length;
+            noteIndex = (noteIndex + n + (action === "prevNote" ? -1 : 1)) % n;
+            jump = null;
+            return redrawReader('[data-action="' + action + '"]');
+        }
+        case "cite": {
+            const t = selected();
+            jump = t.notes[noteIndex].citations[Number(arg)];
+            const ref = t.refs.find((e) => e.id === jump.excerpt);
+            if (ref !== M.primary(t) && ref !== M.target(t)) peek = ref.id;
+            redrawReader();
+            main.querySelector(".chosen")?.closest("pre").focus({ preventScroll: true });
+            break;
+        }
+        default:
+            return humanAction(action);
+    }
+}
+async function run(fn) {
+    if (busy) return;
+    busy = true;
+    try {
+        await fn();
+    } catch (err) {
+        if (dialog.open) {
+            const el = dialog.querySelector(".dialogError");
+            el.textContent = err.message;
+            el.scrollIntoView({ block: "nearest" });
+        } else notice(err.message);
+    } finally {
+        busy = false;
+    }
+}
+document.addEventListener("click", (event) => {
+    const el = event.target.closest("[data-action]");
+    if (el && !el.disabled) run(() => act(el.dataset.action, el.dataset.arg));
+});
+dialog.addEventListener("cancel", (event) => {
+    if (busy) event.preventDefault();
+});
+dialog.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const form = new FormData(event.target);
+    run(() => onForm(Object.fromEntries(form), form));
+});
+main.addEventListener("input", (event) => {
+    const el = event.target;
+    if (el.id === "search" || el.id === "filter") {
+        view[el.id] = el.value;
+        rows();
+        remember();
+    }
+});
+main.addEventListener("change", (event) => {
+    if (event.target.id === "compare") {
+        peek = event.target.value;
+        jump = null;
+        redrawReader("#compare");
+    }
+});
+main.addEventListener(
+    "toggle",
+    (event) => {
+        const el = event.target;
+        if (!el.isConnected || !el.matches("details.group") || view.search) return;
+        const closed = new Set(view.closed);
+        if (el.open) closed.delete(el.dataset.group);
+        else closed.add(el.dataset.group);
+        view.closed = [...closed];
+        remember();
+    },
+    true,
+);
+document.addEventListener("keydown", (event) => {
+    if (dialog.open || busy || !view?.id || event.target.matches("input,textarea,select")) return;
+    if (event.key === "Escape") navigate();
+    if (event.altKey && ["ArrowDown", "ArrowUp"].includes(event.key)) {
+        event.preventDefault();
+        main.querySelector(
+            '[aria-label="' + (event.key === "ArrowDown" ? "Next" : "Previous") + ' test"]',
+        )?.click();
+    }
+});
+window.addEventListener("beforeunload", (event) => {
+    if (dirty || busy) {
+        event.preventDefault();
+        event.returnValue = true;
+    }
+});
+run(start);

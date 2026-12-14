@@ -1,0 +1,449 @@
+// Backups contain human commands. Replay through the same checks as interactive
+// edits. Agent packets are a separate, strictly read-only evidence format.
+function createModel(validateReview, schema) {
+    const format = "hardwaretest-review/1";
+    const maxBytes = 24 * 1024 * 1024;
+    function requireValue(ok, message) {
+        if (!ok) throw Error(message);
+    }
+    function field(s, max = 180, optional = false) {
+        requireValue(
+            typeof s === "string" && s.length <= max && (optional || s.trim()) && !s.includes("\0"),
+            "Enter text up to " + max + " characters.",
+        );
+        return s;
+    }
+    function single(s, max = 180) {
+        field(s, max);
+        requireValue(!/[\r\n]/.test(s), "Expected a single line.");
+        return s.trim();
+    }
+    function project(name) {
+        return { name: single(name), tests: [], events: [] };
+    }
+    function get(p, id) {
+        const t = p.tests[id - 1];
+        requireValue(t && t.id === id, "Unknown test.");
+        return t;
+    }
+    function primary(t) {
+        return t.refs.find((e) => e.id === t.primary);
+    }
+    function target(t) {
+        return t.refs.find((e) => e.role === "target");
+    }
+    function short(e) {
+        return e ? e.label + " · " + e.file + " @ " + e.revision + " L" + e.from + "–" + e.to : "Missing";
+    }
+    function blocked(p, t) {
+        const question = t.questions.find((q) => !q.answer);
+        if (question) return question.text;
+        const setup = t.depends.map((id) => get(p, id)).find((s) => !s.review);
+        return setup ? "Review setup first · " + setup.name : "";
+    }
+    function status(p, t) {
+        if (blocked(p, t)) return "Blocked";
+        if (t.review) return "Reviewed";
+        if (!primary(t) || !target(t)) return "Awaiting code";
+        return t.past ? "Recheck" : "To review";
+    }
+    function obstacle(p, t) {
+        return (
+            blocked(p, t) ||
+            (!primary(t)
+                ? "Add the legacy source."
+                : !target(t)
+                  ? "Add the HardwareTest implementation."
+                  : "")
+        );
+    }
+    function add(p, name, group) {
+        requireValue(p.tests.length < 2000, "Split projects larger than 2,000 tests by suite.");
+        const t = {
+            id: p.tests.length + 1,
+            name: single(name),
+            group: single(group),
+            rev: 1,
+            config: "",
+            intent: "",
+            depends: [],
+            refs: [],
+            notes: [],
+            questions: [],
+            history: [],
+            evidence: [],
+            primary: null,
+            review: null,
+            past: false,
+            reason: "",
+        };
+        p.tests.push(t);
+        return t;
+    }
+    function draft(dto, data) {
+        const versions = data.sources.filter((s) => dto.excerpts.some((e) => e.source === s.id));
+        const refs = versions.flatMap((v) =>
+            dto.excerpts
+                .filter((e) => e.source === v.id)
+                .map((e) => ({ ...e, label: v.name, revision: v.revision, role: v.role })),
+        );
+        return { name: dto.name, group: dto.group, config: dto.configuration, notes: dto.notes, refs };
+    }
+    function canonical(value) {
+        if (value === null || typeof value !== "object") return JSON.stringify(value);
+        if (Array.isArray(value)) return "[" + value.map(canonical).join(",") + "]";
+        return (
+            "{" +
+            Object.keys(value)
+                .sort()
+                .map((k) => JSON.stringify(k) + ":" + canonical(value[k]))
+                .join(",") +
+            "}"
+        );
+    }
+    function manualRef(id, role, file, revision, from, text) {
+        requireValue(Number.isInteger(from) && from >= 1 && from <= 10000000, "Invalid first line.");
+        single(file, 300);
+        single(revision);
+        field(text, 30000);
+        const to = from + text.split("\n").length - 1;
+        return {
+            id,
+            role,
+            file,
+            revision,
+            source: id,
+            from,
+            to,
+            text,
+            label: role === "target" ? "HardwareTest" : revision,
+        };
+    }
+    function size(data) {
+        return new TextEncoder().encode(JSON.stringify(data)).length;
+    }
+    function record(p) {
+        return { format, name: p.name, events: p.events };
+    }
+    function apply(p, cmd, at = new Date().toISOString()) {
+        requireValue(
+            typeof at === "string" && new Date(at).toISOString() === at,
+            "Invalid history timestamp.",
+        );
+        const changed = new Set();
+        const log = (t, message) => t.history.push({ at, rev: t.rev, message });
+        function mark(t, reason) {
+            if (changed.has(t)) return;
+            changed.add(t);
+            t.rev++;
+            t.review = null;
+            t.reason = t.past || t.questions.length || t.evidence.length ? reason : "";
+            log(t, reason);
+            // Prior answers are evidence for the old revision, not standing approvals.
+            for (const q of t.questions) q.answer = null;
+            for (const other of p.tests)
+                if (other.depends.includes(t.id)) mark(other, "Setup changed · " + t.name + " r" + t.rev);
+        }
+        const { type } = cmd;
+        const t = ["add", "import"].includes(type) ? null : get(p, cmd.id);
+        switch (type) {
+            case "add":
+                requireValue(Array.isArray(cmd.names) && cmd.names.length > 0, "Enter at least one test.");
+                for (const name of cmd.names) log(add(p, name, cmd.group), "Added to checklist");
+                break;
+            case "import": {
+                const data = cmd.data;
+                requireValue(size(data) <= 4194304, "Review exceeds 4 MiB.");
+                validateReview(data, schema, true);
+                const rows = [];
+                for (const dto of data.tests) {
+                    const key = data.project + "/" + dto.id;
+                    let row = p.tests.find((x) => x.key === key);
+                    const fields = draft(dto, data);
+                    const signature = canonical({ fields, generator: data.generator });
+                    if (row && row.signature === signature) continue;
+                    if (!row) {
+                        row = add(p, dto.name, dto.group);
+                        row.key = key;
+                    } else mark(row, "Agent draft refreshed");
+                    const prior = row.override && primary(row);
+                    Object.assign(row, fields, { signature, generator: data.generator });
+                    const pinned =
+                        prior &&
+                        row.refs.find(
+                            (e) => e.role === "legacy" && e.source === prior.source && e.id === prior.id,
+                        );
+                    row.override = !!pinned;
+                    row.primary = (pinned || row.refs.find((e) => e.role === "legacy")).id;
+                    // Reconcile one-to-one by full note content. Two separate findings
+                    // can share a title or even have exactly the same wording.
+                    const outstanding = new Set(row.questions.filter((q) => q.agent));
+                    for (const [index, note] of row.notes.entries()) {
+                        if (!["question", "conflict"].includes(note.kind)) continue;
+                        const identity = canonical(note);
+                        // Capture the last supporting snapshot while the note is present.
+                        // A future packet may reuse this excerpt ID for a different file.
+                        const provenance = note.citations
+                            .map((c) => {
+                                const ref = row.refs.find((e) => e.id === c.excerpt);
+                                return (
+                                    c.excerpt +
+                                    " · " +
+                                    ref.file +
+                                    " @ " +
+                                    ref.revision +
+                                    " L" +
+                                    c.from +
+                                    "–" +
+                                    c.to
+                                );
+                            })
+                            .join("\n");
+                        const priorQuestion = Array.from(outstanding).find((q) => q.identity === identity);
+                        if (priorQuestion) {
+                            outstanding.delete(priorQuestion);
+                            priorQuestion.index = index;
+                            priorQuestion.provenance = provenance;
+                            continue;
+                        }
+                        row.questions.push({
+                            text: note.title,
+                            owner: "Procedure owner",
+                            agent: true,
+                            answer: null,
+                            index,
+                            identity,
+                            provenance,
+                            explanation: note.explanation,
+                            kind: note.kind,
+                            locations: note.citations
+                                .map((c) => c.excerpt + " L" + c.from + "–" + c.to)
+                                .join(", "),
+                        });
+                    }
+                    // Keep unresolved concerns even when a refresh drops the original note.
+                    for (const q of outstanding) q.index = null;
+                    rows.push(row);
+                }
+                if (!rows.length) return false;
+                for (const row of rows)
+                    log(row, "Imported " + row.key + " · " + row.generator + " · " + short(primary(row)));
+                break;
+            }
+            case "edit": {
+                const { depends, intent } = cmd;
+                field(intent, 6000, true);
+                requireValue(
+                    Array.isArray(depends) && new Set(depends).size === depends.length,
+                    "Invalid prerequisites.",
+                );
+                const visited = new Set();
+                function visit(id) {
+                    requireValue(id !== t.id, "Setup dependencies cannot form a cycle.");
+                    if (visited.has(id)) return;
+                    visited.add(id);
+                    get(p, id).depends.forEach(visit);
+                }
+                depends.forEach(visit);
+                const fields = { intent, depends };
+                if (!t.key) {
+                    fields.name = single(cmd.name);
+                    fields.group = single(cmd.group);
+                    fields.config = field(cmd.config, 1000, true);
+                    const refs = [];
+                    for (const [key, role] of [
+                        ["legacy", "legacy"],
+                        ["target", "target"],
+                    ]) {
+                        const v = cmd[key];
+                        if (v.text || v.file || v.revision)
+                            refs.push(manualRef(key, role, v.file, v.revision, v.from, v.text));
+                    }
+                    fields.refs = [...refs, ...t.refs.filter((e) => !["legacy", "target"].includes(e.id))];
+                    fields.primary = fields.refs.some((e) => e.id === t.primary)
+                        ? t.primary
+                        : (fields.refs.find((e) => e.role === "legacy")?.id ?? null);
+                }
+                if (Object.keys(fields).every((k) => canonical(fields[k]) === canonical(t[k])))
+                    return false;
+                Object.assign(t, fields);
+                mark(t, "Test details changed");
+                break;
+            }
+            case "older": {
+                requireValue(!t.key, "Refresh the imported draft to change its sources.");
+                const e = manualRef(
+                    "older" + p.events.length,
+                    "legacy",
+                    cmd.file,
+                    cmd.revision,
+                    cmd.from,
+                    cmd.text,
+                );
+                requireValue(!!primary(t), "Add the primary source first.");
+                t.refs.push(e);
+                mark(t, "Earlier source added · " + short(e));
+                break;
+            }
+            case "primary": {
+                const e = t.refs.find((e) => e.id === cmd.ref && e.role === "legacy");
+                requireValue(e, "Select a legacy source.");
+                if (e.id === t.primary) return false;
+                t.primary = e.id;
+                t.override = true;
+                mark(t, "Primary changed · " + short(e));
+                break;
+            }
+            case "flag": {
+                const q = { text: field(cmd.text, 2000), owner: single(cmd.owner), answer: null };
+                t.questions.push(q);
+                if (t.review) mark(t, "Question raised after review");
+                log(t, q.owner + " · " + q.text);
+                break;
+            }
+            case "resolve": {
+                const q = t.questions[cmd.index];
+                requireValue(
+                    Number.isInteger(cmd.index) && q && !q.answer,
+                    "Select an unanswered question.",
+                );
+                q.answer = single(cmd.actor) + " · " + field(cmd.answer, 3000);
+                log(t, "Resolved · " + concern(q) + " · " + q.answer);
+                break;
+            }
+            case "review": {
+                const why = obstacle(p, t);
+                requireValue(!why && !t.review, why || "Already reviewed.");
+                const actor = single(cmd.actor);
+                t.review = { actor, at, rev: t.rev };
+                t.past = true;
+                t.reason = "";
+                log(
+                    t,
+                    "Reviewed by " +
+                        actor +
+                        " · " +
+                        short(primary(t)) +
+                        " → " +
+                        short(target(t)) +
+                        t.depends.map((id) => " · setup #" + id + " r" + get(p, id).rev).join(""),
+                );
+                break;
+            }
+            case "reopen":
+                requireValue(t.review, "Review is already open.");
+                mark(t, "Review reopened");
+                break;
+            case "evidence": {
+                requireValue(
+                    ["Mock", "Physical", "Document", "Unknown"].includes(cmd.kind),
+                    "Select an evidence basis.",
+                );
+                const text = field(cmd.text, 3000);
+                t.evidence.push({ kind: cmd.kind, text, rev: t.rev, at });
+                log(t, cmd.kind + " evidence · " + text);
+                break;
+            }
+            default:
+                throw Error("Unknown project operation.");
+        }
+        p.events.push({ at, cmd });
+        return true;
+    }
+    function replay(file) {
+        requireValue(
+            file?.format === format &&
+                Array.isArray(file.events) &&
+                file.events.length <= 20000 &&
+                size(file) <= maxBytes,
+            "Invalid or oversized project backup.",
+        );
+        const p = project(file.name);
+        for (const event of file.events) {
+            requireValue(typeof event?.at === "string", "Missing review timestamp.");
+            requireValue(apply(p, event.cmd, event.at), "Unexpected empty project operation.");
+        }
+        return p;
+    }
+    function concern(q) {
+        if (!q.agent) return q.text;
+        const label = q.index === null ? "Previous draft" : "Note " + (q.index + 1);
+        return (
+            label +
+            " · " +
+            q.kind +
+            " · " +
+            q.text +
+            " · " +
+            q.explanation +
+            (q.index === null ? "\n" + q.provenance : " · " + q.locations)
+        );
+    }
+    function handoff(p) {
+        const lines = [
+            p.name,
+            "Manual code review · " +
+                p.tests.filter((t) => t.review).length +
+                " of " +
+                p.tests.length +
+                " reviewed",
+            "Evidence references do not establish bench qualification.",
+        ];
+        for (const t of p.tests) {
+            lines.push(
+                "",
+                "#" + t.id + " · " + t.group + " / " + t.name + " · " + status(p, t) + " · r" + t.rev,
+                t.key && t.key + " · " + t.generator,
+                t.config,
+                t.intent,
+                "Primary · " + short(primary(t)),
+                "Implementation · " + short(target(t)),
+                t.depends.length ? "Requires " + t.depends.map((id) => "#" + id).join(", ") : "",
+                t.reason,
+            );
+            for (const e of t.refs)
+                lines.push(e.id + " · " + short(e) + (e.sha256 ? " · " + e.symbol + " · " + e.sha256 : ""));
+            for (const n of t.notes)
+                lines.push(
+                    "Agent " + n.kind + " · " + n.title,
+                    n.explanation,
+                    n.impact,
+                    n.next,
+                    n.citations.map((c) => c.excerpt + " L" + c.from + "–" + c.to).join(", "),
+                );
+            for (const q of t.questions)
+                lines.push(
+                    (q.answer ? "Answered" : "OPEN") +
+                        " · " +
+                        q.owner +
+                        " · " +
+                        concern(q) +
+                        " · " +
+                        (q.answer || ""),
+                );
+            for (const e of t.evidence)
+                lines.push((e.rev !== t.rev ? "Previous " : "") + e.kind + " · " + e.text + " · " + e.at);
+            for (const h of t.history) lines.push(h.at + " · r" + h.rev + " · " + h.message);
+        }
+        return lines.filter((x) => x != null).join("\n");
+    }
+    return {
+        format,
+        project,
+        record,
+        replay,
+        apply,
+        get,
+        primary,
+        target,
+        short,
+        blocked,
+        status,
+        obstacle,
+        handoff,
+        concern,
+        size,
+        maxBytes,
+    };
+}
+if (typeof module !== "undefined") module.exports = createModel;
