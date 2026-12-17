@@ -240,7 +240,7 @@ public sealed partial class OpenTapSession
         var slot = _slots.FirstOrDefault(s => string.Equals(s.Name, slotName, StringComparison.OrdinalIgnoreCase));
         var instr = _instruments.FirstOrDefault(i =>
                         string.Equals(string.IsNullOrWhiteSpace(i.Name) ? i.GetType().Name : i.Name, slotName, StringComparison.OrdinalIgnoreCase));
-        if (slot is null || instr is null)
+        if (slot is null || instr is null || !string.IsNullOrEmpty(slot.StationSerialSlot))
         {
             return false;
         }
