@@ -122,9 +122,10 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
                 }
                 finally
                 {
-                    // A state observer can throw after cancellation. A direct host still
-                    // has to stop steps that do not observe the cooperative run token.
-                    if (!_cancelExecuteWithToken) _interventionEngine?.Abort();
+                    // A state observer may throw, or a competing cancellation may still
+                    // be running callbacks ahead of the engine registration. Stop this
+                    // plan directly before returning to OpenTAP in either host mode.
+                    _interventionEngine?.Abort();
                 }
             }
         }

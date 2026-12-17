@@ -138,6 +138,14 @@ public sealed class RestorationWorkerTests
     {
         public bool Executed { get; private set; }
         public override void Run() => Executed = true;
+
+        internal TaskCompletionSource Finished { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override void PostPlanRun()
+        {
+            _ = Finished.TrySetResult();
+            base.PostPlanRun();
+        }
     }
 
     [Theory]
@@ -178,6 +186,63 @@ public sealed class RestorationWorkerTests
         var next = new TestPlan();
         next.ChildTestSteps.Add(new PublishBandScalarStep { Name = "Next" });
         Assert.Equal(RunResult.Passed, (await Run(next)).Result);
+    }
+
+    [Fact]
+    public async Task Stop_during_a_blocked_cancellation_callback_cannot_release_forward_work()
+    {
+        using var temp = new TempDataDirectory();
+        OpenTapPluginSearch.SearchSerialized();
+        var step = new PhysicalInterventionStep
+        {
+            Name = "Handoff",
+            Message = "Install plug",
+            RestorationActionId = "j9",
+            RestorationInstructions = "Restore J9",
+        };
+        BreakConditionProperty.SetBreakCondition(step, NoBreaks);
+        var marker = new ForwardMarker { Name = "Unreachable" };
+        var plan = new TestPlan();
+        plan.ChildTestSteps.Add(step);
+        plan.ChildTestSteps.Add(marker);
+        var settings = new AppSettings { UseMockVisa = true, DataDirectory = temp.Path };
+        using var context = new OpenTapRunContext(settings, Serilog.Log.Logger, cancelExecuteWithToken: true);
+        using var external = new CancellationTokenSource();
+        using var release = new ManualResetEventSlim();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var observer = new Observer(value =>
+        {
+            if (value.InteractionRequest is not null) _ = ready.TrySetResult();
+        });
+        var run = context.ExecuteAsync(plan, "overlap", null, null, observer, external.Token,
+            "overlap", (_, _, _, _, _) => { }, (_, name) => name, null, null, null);
+        await ready.Task.WaitAsync(deadline.Token);
+        using var registration = context.Control.Token.Register(() =>
+        {
+            _ = blocked.TrySetResult();
+            release.Wait(deadline.Token);
+        });
+        var cancelling = Task.Run(external.Cancel);
+        try
+        {
+            await blocked.Task.WaitAsync(deadline.Token);
+            context.Abort();
+            // CompleteRun releases the linked source, which joins the cancellation callback.
+            // Keep that callback suspended through the last possible forward dispatch.
+            await marker.Finished.Task.WaitAsync(deadline.Token);
+        }
+        finally
+        {
+            release.Set();
+            await cancelling;
+        }
+
+        var stopped = await run.WaitAsync(deadline.Token);
+        Assert.NotEqual(RunResult.Passed, stopped.Result);
+        Assert.False(marker.Executed);
+        _ = Assert.Single(RestorationRecovery.Inspect(temp.Path));
     }
 
     [Theory]
