@@ -185,6 +185,31 @@ public sealed partial class AuthoringWorkspaceViewModel
             : action);
     }
 
+    public bool PromptRequiresRestoration
+    {
+        get => SelectedSetup is OperatorPromptSetup { RequiresRestoration: true };
+        set => UpdateSelectedSetup(action => action is OperatorPromptSetup prompt
+            ? prompt with
+            {
+                RestorationActionId = value ? prompt.RestorationActionId ?? "" : null,
+                RestorationInstructions = value ? prompt.RestorationInstructions ?? "" : null,
+            } : action);
+    }
+
+    public string PromptRestorationActionId
+    {
+        get => (SelectedSetup as OperatorPromptSetup)?.RestorationActionId ?? "";
+        set => UpdateSelectedSetup(action => action is OperatorPromptSetup { RequiresRestoration: true } prompt
+            ? prompt with { RestorationActionId = value } : action);
+    }
+
+    public string PromptRestorationInstructions
+    {
+        get => (SelectedSetup as OperatorPromptSetup)?.RestorationInstructions ?? "";
+        set => UpdateSelectedSetup(action => action is OperatorPromptSetup { RequiresRestoration: true } prompt
+            ? prompt with { RestorationInstructions = value } : action);
+    }
+
     public string InputTitle
     {
         get => SelectedSetup is OperatorInputSetup input ? input.Title : string.Empty;

@@ -21,6 +21,9 @@ public sealed class OperatorInteractionField
 
 public enum OperatorPromptSeverity { Normal, Caution, Safety }
 
+/// The station must durably record this physical duty before the operator sees the prompt.
+public sealed record OperatorRestoration(string ActionId, string Instructions);
+
 public sealed record OperatorPromptDiagram(string Path, string Description);
 
 public sealed record OperatorPromptReadout(string Label, string Unit, double? Value = null);
@@ -36,7 +39,10 @@ public sealed record OperatorInteractionRequest
     public string? ProducerStepName { get; init; }
     public IReadOnlyList<OperatorInteractionField> Fields { get; init; } = [];
 
+    public OperatorRestoration? Restoration { get; init; }
     public OperatorPromptSeverity Severity { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool RequiresDeliberateConfirmation => Restoration is not null || Severity is not (OperatorPromptSeverity.Normal or OperatorPromptSeverity.Caution);
     public bool ContinueOnly { get; init; }
     public OperatorPromptDiagram? Diagram { get; init; }
     public OperatorPromptReadout? Readout { get; init; }

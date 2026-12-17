@@ -43,7 +43,7 @@ public sealed partial class StationDeployment(string recipePath)
             if (recipe.Workspace is not null) await PackWorkspaceAsync(recipe, input, app, stage, rid, cancellationToken).ConfigureAwait(false);
             else StageProgram(recipe, input, app);
             var plugins = StagePlugins(recipe, input, stage, rid);
-            var plan = FindProgram(app, recipe.ProgramId);
+            var plan = await PrepareProgramAsync(app, recipe.ProgramId, cancellationToken).ConfigureAwait(false);
             await StageSettingsAsync(recipe, input, stage, cancellationToken).ConfigureAwait(false);
             await ValidatePlanAsync(app, plan, plugins, HasStagedNativeGpibRoutes(stage), cancellationToken).ConfigureAwait(false);
             foreach (var relative in recipe.ReportAssets)
@@ -89,6 +89,10 @@ public sealed partial class StationDeployment(string recipePath)
         if (!actual.SequenceEqual(receipt.Files)) throw new InvalidDataException("Staged application or seed files differ from the station receipt.");
         if (!receipt.Plan.StartsWith("app/Programs/", StringComparison.Ordinal) || !File.Exists(DeploymentFiles.Under(payload, receipt.Plan)))
             throw new InvalidDataException("Station receipt does not name a deployed program.");
+        var plan = DeploymentFiles.Under(payload, receipt.Plan);
+        var handoff = Path.Combine(Path.GetDirectoryName(plan)!, HandoffName);
+        if (File.Exists(handoff))
+            await CheckHandoffAsync(plan, handoff, create: false, cancellationToken).ConfigureAwait(false);
         var data = Path.Combine(payload, "data");
         foreach (var plugin in receipt.PluginDirectories)
         {

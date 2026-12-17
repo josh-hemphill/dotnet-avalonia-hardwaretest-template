@@ -86,6 +86,8 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
             await CurrentDocumentFile.ValidateWriteDestinationAsync(Path.Combine(_runStore.GetRunDirectory(child.RunId), "run.json"),
                 AppJsonContext.Default.TestRunRecord, SchemaDocumentTypes.TestRunRecord, SchemaVersions.TestRunRecord,
                 cancellationToken).ConfigureAwait(false);
+            StationHealthEvidence.Validate(child, seal: true);
+            _ = CommissioningKey.Resolve(child);
             await ReportRevisions.RefreshHistoryAsync(child, _runStore, cancellationToken).ConfigureAwait(false);
         }
         foreach (var planRun in candidate.PlanRuns)
@@ -113,6 +115,8 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
         suite.IsSchemaReadOnly = status.IsReadOnly;
         foreach (var child in suite.PlanRuns)
         {
+            _ = CommissioningKey.Resolve(child);
+            StationHealthEvidence.Validate(child);
             child.StoredSchemaVersion = child.SchemaVersion;
             child.IsSchemaReadOnly = DocumentSchemaGate.Evaluate(
                 SchemaDocumentTypes.TestRunRecord, child.SchemaVersion, SchemaVersions.TestRunRecord, child.AppVersion).IsReadOnly;

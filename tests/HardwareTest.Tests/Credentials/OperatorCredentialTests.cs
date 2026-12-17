@@ -501,11 +501,11 @@ public sealed class ReportAttestationServiceTests
         var service = new ReportAttestationService(
             broker,
             store,
-            new AppSettings
+            ApprovedFor(broker.Credential, new AppSettings
             {
                 RequireAttestationBeforeExport = true,
                 AllowPresenceInLieuOfSigning = true,
-            },
+            }),
             reports: new Lazy<IReportService>(() => reports));
         var result = await service.AttestAsync(
             run,
@@ -750,7 +750,7 @@ public sealed class ReportAttestationServiceTests
         var store = new FileRunStore(temp.RunsDirectory);
         var run = await SeedCertificationRunAsync(store);
         using var broker = new SoftwarePdfBroker();
-        var clock = new FakeClock(DateTimeOffset.UnixEpoch.AddDays(10));
+        var clock = new FakeClock(DateTimeOffset.UtcNow.AddHours(1));
         var reports = new RecordingReportService { CompiledTitleSuffix = "first issue" };
         var service = new ReportAttestationService(broker, store, ApprovedFor(broker.Credential), clock,
             new Lazy<IReportService>(() => reports));
@@ -792,8 +792,10 @@ public sealed class ReportAttestationServiceTests
         var run = await SeedCertificationRunAsync(store);
         var clock = new FakeClock(DateTimeOffset.UnixEpoch.AddDays(10));
         var broker = new MockOperatorCredentialBroker(clock);
+        // Model a custom template whose bytes are identical across different certifiers.
+        var renderer = new RecordingReportService { FixedPdf = PdfTestFixture.CreateMinimalPdf("Static proof") };
         var service = new ReportAttestationService(broker, store,
-            new AppSettings { AllowPresenceInLieuOfSigning = true }, clock);
+            new AppSettings { AllowPresenceInLieuOfSigning = true }, clock, new Lazy<IReportService>(() => renderer));
         var firstIdentity = new OperatorCredential
         {
             DisplayName = "First Certifier",
@@ -1057,7 +1059,7 @@ public sealed class ReportAttestationServiceTests
         var run = await SeedCertificationRunAsync(store);
         using var token = new PreparedPkcs11Tests.TestToken();
         var backend = new PreparedPkcs11Tests.TestBackend(token);
-        var settings = new AppSettings { Pkcs11LibraryPath = "injected" };
+        var settings = ApprovedFor(token.Credential, new AppSettings { Pkcs11LibraryPath = "injected" });
         var reports = new RecordingReportService
         {
             ReturnEmptyPdf = true,
@@ -1080,7 +1082,7 @@ public sealed class ReportAttestationServiceTests
         var store = new FileRunStore(temp.RunsDirectory); var run = await SeedCertificationRunAsync(store);
         using var token = new PreparedPkcs11Tests.TestToken(); using var cancellation = new CancellationTokenSource();
         var backend = new PreparedPkcs11Tests.TestBackend(token);
-        var settings = new AppSettings { Pkcs11LibraryPath = "injected" };
+        var settings = ApprovedFor(token.Credential, new AppSettings { Pkcs11LibraryPath = "injected" });
         var broker = new Pkcs11OperatorCredentialBroker(settings, _ => backend, signPdf: PadesSignature.TrySign);
         var reports = new RecordingReportService { BeforeCompile = () => cancellation.Cancel() };
         var service = new ReportAttestationService(broker, store, settings, reports: new Lazy<IReportService>(() => reports));
@@ -1097,7 +1099,7 @@ public sealed class ReportAttestationServiceTests
         using var token = new PreparedPkcs11Tests.TestToken(); using var cancellation = new CancellationTokenSource();
         token.BeforeSign = () => cancellation.Cancel();
         var backend = new PreparedPkcs11Tests.TestBackend(token);
-        var settings = new AppSettings { Pkcs11LibraryPath = "injected" };
+        var settings = ApprovedFor(token.Credential, new AppSettings { Pkcs11LibraryPath = "injected" });
         var service = new ReportAttestationService(new Pkcs11OperatorCredentialBroker(settings, _ => backend, signPdf: PadesSignature.TrySign), store, settings);
         _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.AttestAsync(run, ReportKinds.Certification, token.Credential, "1234", cancellationToken: cancellation.Token));
         Assert.Empty(run.Attestations); Assert.Null(ReportAttestationService.ResolveIssuedPdfPath(run, ReportKinds.Certification));
@@ -1114,7 +1116,7 @@ public sealed class ReportAttestationServiceTests
         var store = new FileRunStore(temp.RunsDirectory); var run = await SeedCertificationRunAsync(store);
         using var token = new PreparedPkcs11Tests.TestToken { SignFailure = failure };
         var backend = new PreparedPkcs11Tests.TestBackend(token);
-        var settings = new AppSettings { Pkcs11LibraryPath = "injected", AllowPresenceInLieuOfSigning = true };
+        var settings = ApprovedFor(token.Credential, new AppSettings { Pkcs11LibraryPath = "injected", AllowPresenceInLieuOfSigning = true });
         var service = new ReportAttestationService(new Pkcs11OperatorCredentialBroker(settings, _ => backend, signPdf: PadesSignature.TrySign), store, settings);
         var result = await service.AttestAsync(run, ReportKinds.Certification, token.Credential, "1234");
         Assert.False(result.Succeeded); Assert.False(result.PinRequired); Assert.Empty(run.Attestations);
@@ -1207,6 +1209,7 @@ internal sealed class RecordingReportService : IReportService
     public int GenerateCount { get; private set; }
     public ReportAttestation? LastIdentity { get; private set; }
     public bool ReturnEmptyPdf { get; set; }
+    public byte[]? FixedPdf { get; init; }
     public string CompiledTitleSuffix { get; set; } = string.Empty;
 
     public Task<string> GeneratePdfAsync(TestRunRecord run, CancellationToken cancellationToken = default)
@@ -1258,7 +1261,7 @@ internal sealed class RecordingReportService : IReportService
         _ = run;
         _ = kind;
         var stamp = compileIdentity?.DisplayName ?? "unsigned";
-        return Task.FromResult(ReturnEmptyPdf ? [] : PdfTestFixture.CreateMinimalPdf(stamp + CompiledTitleSuffix));
+        return Task.FromResult(ReturnEmptyPdf ? [] : FixedPdf ?? PdfTestFixture.CreateMinimalPdf(stamp + CompiledTitleSuffix));
     }
 }
 
@@ -1269,7 +1272,7 @@ internal sealed class UnavailableEmbeddedBroker : IOperatorCredentialBroker, IEm
         DisplayName = "Presence Only",
         Serial = "PRESENCE-1",
         Transport = CredentialTransport.Contact,
-        Thumbprint = "001122",
+        Thumbprint = null,
         CapturedAt = DateTimeOffset.UtcNow,
     };
 

@@ -28,6 +28,9 @@ public sealed class PlanContractOptions
     /// Load verified instrument type definitions for passive station package validation.
     public bool LoadInstrumentLibrary { get; init; }
 
+    /// Check all staged native routes and require complete effective bindings at installation.
+    public bool ValidateNativeInventory { get; init; }
+
     /// Require named serial slots to resolve uniquely in the selected station's settings.
     public bool ValidateStationSerialBindings { get; init; }
 

@@ -167,7 +167,8 @@ Use Avalonia-owned mid-run prompts only:
 - **Typed input:** `OperatorInputStep` (string + optional number) or a custom step calling `IStepRuntime.RequestInteraction` with `OperatorInteractionField`s.
 - **Session confirmation:** Use typed `sessionFields` in the program sidecar for values needed before the run. The confirmed values go to the worker and are available in `run.json` and Typst. [Session fields and reports](session-fields-and-reports.md)
 
-- The Run board shows an in-panel host (title, message, fields). Continue / Cancel are toolbar actions — never OpenTAP `DialogStep`, WinForms/WPF message boxes, or a second window.
+- The Run board shows the prompt, fields and actions in the current window. Enter and scanner suffixes submit normal and Caution prompts. Set `Severity = OperatorPromptSeverity.Safety` on a request for a physical intervention. Read the instruction, verify the setup, then click **Acknowledge and continue** or focus that button and press Space. Enter and the transport bar cannot accept it. Use **Cancel prompt** to decline. For a continue-only handoff, use the station stop procedure if you cannot proceed safely.
+- A custom host must submit an explicit response for the current Safety request ID. An ordinary resume only resumes transport. For isolated simulation, [script each Safety handoff](../src/HardwareTest.Deployment/README.md) by producer ID and severity. A mock VISA setting cannot isolate arbitrary plugin I/O.
 
 Keep technician prompts separate from engineer overrides:
 
@@ -178,6 +179,42 @@ Keep technician prompts separate from engineer overrides:
 - OpenTAP **Expressions** strings are station-overridable when they are writable primitives. Do not add a formula UI in Avalonia.
 
 Field editors (`InteractionFieldViewModel`) are shared widgets; override and prompt collections stay separate.
+
+### Physical restoration after a handoff
+
+When a fixture change must be undone, choose **Operator Prompt** in Authoring, enable **Require physical restoration after this handoff**, and fill in both fields. Use a stable action ID of 1–64 ASCII letters, numbers, dots, underscores or hyphens. Give single-line instructions of up to 512 characters that a different operator can follow after a crash. Keep the actual intervention in the prompt message. The authoring document stores a distinct restoration setup and compiles it to `PhysicalInterventionStep`. Deploy matching versions of Authoring, Basic, Worker and Operator together.
+
+For custom steps require an attached `IPhysicalInterventionRuntime` in `PrePlanRun`, as in `PhysicalInterventionStep`. Give every intervention a new request ID and stop the step when cancelled. Never issue physical instructions through an earlier log message, step title or progress event.
+
+```csharp
+var prompt = OperatorInteractionRequest.ConfirmOnly("Install the J9 loopback.") with
+{
+    Severity = OperatorPromptSeverity.Safety,
+    Restoration = new("j9-loopback", "Remove the loopback and replace the protective cover on J9."),
+};
+var reply = RequestInteraction(prompt);
+TapThread.ThrowIfAborted();
+if (reply.Cancelled)
+{
+    UpgradeVerdict(Verdict.Aborted);
+    return;
+}
+```
+
+The OpenTAP host in the executing process takes an exclusive station lease before a full or selected run. It flushes a receipt to the shared station directory and reads it back before exposing the prompt or its progress. A positive response requires another receipt check. A declined or failed handoff stops forward execution even in nested groups with break-on-error disabled. Lost delivery can therefore leave a pending item even if the operator never saw the prompt. Inspect the actual fixture before signing. Up to 32 actions can be outstanding for one attempt. Use a stable absolute station data directory on a local Windows or Linux filesystem with exclusive file locks. An unconfigured host cannot offer a restoration prompt. All processes using a physical station must use the same directory. Protect it with station access controls and include the restoration directories in backup and recovery. Changing the directory, deleting evidence or using an older host can defeat the admission check.
+
+After a pass, failure, cancellation or Worker loss, independently verify electrical safety under the station procedure. Open **Settings → Physical restoration**. If a run is active, wait for it to finish and refresh the checklist. Select the action, restore and verify the fixture, check the confirmation box and sign. The Operator locks the station before requesting a badge and holds that lock until it has recorded the clearance. If the prompt was interrupted before the change, verify the original state. A badge signature records the physical verification only. It cannot prove power is off or clear a separate hardware interlock or serial fence. If a record is damaged or the lease is still held, stop and contact station support. Both the example runner and deployment smoke reject restoration-bearing prompts. Use an isolated interactive station for this workflow.
+
+Station administrators configure authorization in the Operator process environment, with comma- or semicolon-separated SHA-256 digests as 64 hexadecimal characters each. Restart Operator after changing policy. Configure a physical signing backend with the required certificate usages. Without an approved physical signer the checklist stays visible and clearance is blocked. Obtain the certificate fingerprint by hashing the DER-encoded leaf certificate. Verify the producer ID, action ID and exact instructions with the procedure owner before approving the policy key shown on the checklist.
+
+| Setting | Effect |
+| --- | --- |
+| `HARDWARETEST_RESTORATION_CERT_SHA256` | Approved signer certificates for any restoration at this station. |
+| `HARDWARETEST_ROUTINE_RESTORATIONS` | Approved action keys, each covering an exact step ID, action ID and restoration instructions. |
+| `HARDWARETEST_ROUTINE_RESTORATION_CERT_SHA256` | Additional operators permitted to sign only those routine actions. |
+| `HARDWARETEST_RESTORATION_REASON_WAIVERS` | Action keys for which a reason may be omitted. Each key must also be approved as routine. |
+
+For a repeated approved fixture change, add its key to both action lists and approve the operator certificate in the routine list. A changed instruction or step ID needs a new approval. An operator must still explicitly verify and sign every occurrence. Standard actions require a reason. A signed receipt in `physical-restoration-audit` records the badge certificate, decision time, reason policy, optional reason and exact station, run, attempt, prompt and action identity before removal from `physical-restoration`. A failed write keeps the action pending. A repeated attempt with the same run ID receives a new identity.
 
 ## Presentation and reports
 
@@ -252,6 +289,10 @@ Override without recompiling:
 Compile inputs: `run.json` (camelCase `TestRunRecord`), Typst inputs (`title`, `runId`, `planName`, `dutSerial`, `operatorName`, `attestationKind`, `attestationDetail`, `attestationAt`, `result`, …), and optional sample-driven vector charts. `EmbedPlotsInReport` controls plotted figures in the built-in reports. The plotting module supports numeric linear and logarithmic axes, engineering units, reference traces, and limit masks. [Report libraries and plotting examples](typst-report-chart-generation.md)
 
 Certification **export and print** can require a badge attestation when `RequireAttestationBeforeExport` is on; opening and preview stay available so the operator can review the unsigned PDF first. Physical PAdES certification also requires the PIV 9C certificate's SHA-1 thumbprint in the station-managed `ApprovedReportSignerThumbprints` allowlist. Keep that policy outside writable run directories (prefer an appliance-managed environment override); an empty allowlist fails closed for embedded signatures while configured mock and permitted presence attestations remain available. Review historical PDFs from Results. Certified export and print apply the current allowlist to the signing certificate. For environment and CLI values, separate fingerprints with semicolons. Colons inside a fingerprint are preserved on every platform.
+
+For new physical signatures, synchronize the station clock and approve the captured PIV 9C leaf before authentication. Windows and PKCS#11 check its UTC validity interval (both endpoints included) during preparation and again at signing. Key Usage must explicitly allow Digital Signature or Content Commitment. A missing Key Usage extension blocks signing. Extended Key Usage, when present, must include document signing (IETF or Microsoft) or anyExtendedKeyUsage. An absent Extended Key Usage extension imposes no additional restriction. A policy failure stops signing without silently issuing a presence attestation. This local policy does not establish chain trust, revocation status or a trusted timestamp. Verify these separately under site policy. Existing issued bytes retain their original evidence.
+
+For custom Typst templates, print `sys.inputs.at("proofInstructions", default: "")` next to the attestation. The application supplies the selected proof before signing. `proofFormat` distinguishes embedded PAdES from detached mock training evidence. A presence sidecar records identity and a document digest only. A working report is unsigned. Check the original issued PDF in a signature-aware reader for embedded signatures and retain its evidence with the report. Never infer the proof from the reader type or the presence of a sidecar.
 
 Chip/tap signing captures the badge, **recompiles** the certification PDF in memory with that party's name/serial/transport (so example reports show who certified), then freezes that attested document as `runs/{runId}/issued/{kind}/{revisionId}/{kind}-{revisionId}.pdf` (`RunReportArtifact.Role` = `issued`). The regenerable working copy at `runs/{runId}/{kind}.pdf` (`Role` = `working`) is left unchanged. For real credentials, OpenSC/vendor PKCS#11 middleware performs the on-card PIV 9C operation and miPDFlib creates an ISO 32000 **PAdES Baseline-B** embedded signature (`ETSI.CAdES.detached`) over the PDF `ByteRange`; no application-built raw APDU signature is used. The signer binds to the 9C certificate thumbprint captured with the badge, and the private key never leaves the card. A detached sidecar remains available when site policy allows presence-only attestation. A same-stem `{kind}-{revisionId}.attestation.json` sidecar beside the issued PDF stores the attestation metadata; for PAdES it also carries the same CMS plus certificate metadata. PIN prompts, failed signs, and Cancel leave both PDFs and the previous attestation in place. Results detail shows the same Certification summary from `run.Attestations`.
 

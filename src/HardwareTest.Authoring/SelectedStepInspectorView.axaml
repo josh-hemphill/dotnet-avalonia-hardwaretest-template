@@ -51,6 +51,15 @@
             <StackPanel Spacing="6" IsVisible="{Binding HasPromptSetup}">
               <TextBlock x:Name="PromptMessageLabel" Text="Prompt message" TextWrapping="Wrap"/>
               <TextBox Text="{Binding PromptMessage}" AcceptsReturn="True" TextWrapping="Wrap" AutomationProperties.Name="Prompt message" AutomationProperties.LabeledBy="{Binding #PromptMessageLabel}"/>
+              <CheckBox IsChecked="{Binding PromptRequiresRestoration}" Content="Require physical restoration after this handoff"/>
+              <StackPanel IsVisible="{Binding PromptRequiresRestoration}" Spacing="6">
+                <TextBlock Text="Safety acknowledgement is required. Further runs wait for signed restoration in Operator Settings." TextWrapping="Wrap"/>
+                <TextBlock x:Name="RestoreIdLabel" Text="Restoration action ID"/>
+                <TextBox Text="{Binding PromptRestorationActionId}" MaxLength="64" AutomationProperties.LabeledBy="{Binding #RestoreIdLabel}"/>
+                <TextBlock x:Name="RestoreInstructionLabel" Text="Restoration instructions"/>
+                <TextBox Text="{Binding PromptRestorationInstructions}" TextWrapping="Wrap" MaxLength="512"
+                         AutomationProperties.LabeledBy="{Binding #RestoreInstructionLabel}"/>
+              </StackPanel>
             </StackPanel>
             <StackPanel Spacing="6" IsVisible="{Binding HasInputSetup}">
               <TextBlock x:Name="InputTitleLabel" Text="Input title" TextWrapping="Wrap"/>

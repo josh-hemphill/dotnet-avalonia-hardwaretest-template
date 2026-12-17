@@ -48,9 +48,31 @@ public static class BenchProgramHandoff
         foreach (var file in Directory.EnumerateFiles(root, "*.TapPlan")) yield return file;
         foreach (var directory in Directory.EnumerateDirectories(root).Order(StringComparer.Ordinal))
         {
-            if (Path.GetFileName(directory).StartsWith('.')) continue;
-            if (!File.Exists(Path.Combine(directory, ReceiptFileName))) continue;
-            foreach (var file in Directory.EnumerateFiles(directory, "*.TapPlan")) yield return file;
+            var id = Path.GetFileName(directory);
+            if (id.StartsWith('.') || File.GetAttributes(directory).HasFlag(FileAttributes.ReparsePoint)) continue;
+            if (File.Exists(Path.Combine(directory, ReceiptFileName)))
+            {
+                foreach (var file in Directory.EnumerateFiles(directory, "*.TapPlan")) yield return file;
+                continue;
+            }
+
+            // Workspace packs can retain a nested path. Only expose the enclosing program's ID
+            // and only from a directory containing its own handoff receipt.
+            foreach (var file in NestedPlans(directory, id)) yield return file;
+        }
+    }
+
+    private static IEnumerable<string> NestedPlans(string root, string id)
+    {
+        var options = new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.Hidden | FileAttributes.System,
+        };
+        foreach (var receipt in Directory.EnumerateFiles(root, ReceiptFileName, options).Order(StringComparer.Ordinal))
+        {
+            var plan = Path.Combine(Path.GetDirectoryName(receipt)!, id + ".TapPlan");
+            if (File.Exists(plan) && !File.GetAttributes(plan).HasFlag(FileAttributes.ReparsePoint)) yield return plan;
         }
     }
 

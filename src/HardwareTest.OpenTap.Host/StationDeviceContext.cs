@@ -44,6 +44,47 @@ public sealed class StationDeviceContext
             }
         }
     }
+    internal static StationDeviceContext ForDeployment(string planId, AppSettings settings)
+    {
+        var routes = settings.NativeGpibEndpoints;
+        var slots = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in settings.PlanSlotOverrides)
+        {
+            if (!StringComparer.OrdinalIgnoreCase.Equals(item.PlanId, planId) || string.IsNullOrWhiteSpace(item.Resource)) continue;
+            if (!slots.TryAdd(item.SlotName, item.Resource))
+                throw new ArgumentException($"Repeated station slot '{item.SlotName}' for program '{planId}'.");
+        }
+        var context = new StationDeviceContext(planId, routes, slots);
+        foreach (var route in routes)
+        {
+            try
+            {
+                var binding = RouteBinding(route);
+                DeviceBindingSettings.Validate(binding);
+                // A transport-only route can serve raw VISA or inherit the plan's model.
+                if (binding.DriverId.Length == 0 && binding.Commissioning.Length == 0
+                    && binding.Channels.Length == 0 && binding.Outputs.Length == 0
+                    && binding.SweepTimeoutMilliseconds is null && binding.UngatedZeroSpanNormalModeConfirmed is null)
+                {
+                    continue;
+                }
+
+                if (DeviceDriverCatalog.InspectConfiguredOperations(binding) is null)
+                    throw new ArgumentException("Provide the driver and its required commissioning declaration.");
+                RegisteredInstrument.ValidatePresentation(binding, DeviceExecutionPolicy.OwnedWorkflows, route.Address);
+            }
+            catch (Exception ex)
+            {
+                throw new ArgumentException($"Invalid native route {route.Address}. {ex.Message}", ex);
+            }
+        }
+        return context;
+    }
+
+    private static DeviceBinding RouteBinding(NativeGpibEndpoint route)
+        => new(route.DriverId, route.Address, route.Channels, route.Outputs, route.Commissioning,
+            SweepTimeoutMilliseconds: route.SweepTimeoutMilliseconds, UngatedZeroSpanNormalModeConfirmed: route.UngatedZeroSpanNormalModeConfirmed);
+
     private static FrozenDictionary<string, string> CopyNames(IReadOnlyDictionary<string, string>? values, StringComparer comparer)
     {
         if (values is null) return FrozenDictionary<string, string>.Empty;
@@ -74,9 +115,7 @@ public sealed class StationDeviceContext
         if (string.IsNullOrWhiteSpace(address)) throw new ArgumentException($"Slot '{slotName}' needs a station address before running.");
         if (_native.TryGetValue(address, out var route))
         {
-            var station = new DeviceBinding(route.DriverId, address, route.Channels ?? "", route.Outputs ?? "", route.Commissioning ?? "",
-                SweepTimeoutMilliseconds: route.SweepTimeoutMilliseconds, UngatedZeroSpanNormalModeConfirmed: route.UngatedZeroSpanNormalModeConfirmed);
-            return DeviceBindingSettings.Merge(raw with { Address = address }, station);
+            return DeviceBindingSettings.Merge(raw with { Address = address }, RouteBinding(route));
         }
         // Validate each declared native route before any sharing. Normalization must
         // never turn a misspelled/unapproved route into another slot's approved route.

@@ -70,6 +70,16 @@
     },
     "responses": [
       {
+        "stepId": "d2a08242-6731-14bf-17eb-ba873abad0fb",
+        "acknowledgeSeverity": "Safety",
+        "values": {}
+      },
+      {
+        "stepId": "535b38f5-d008-40d8-d4d6-f06e41c91016",
+        "acknowledgeSeverity": "Safety",
+        "values": {}
+      },
+      {
         "stepId": "6feacbd3-10f7-b300-1be1-07889678a822",
         "values": {
           "configuration": "Loopback"

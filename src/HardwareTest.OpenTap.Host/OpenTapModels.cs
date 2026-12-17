@@ -161,6 +161,8 @@ public sealed record OpenTapRunSummary
     public string? OperatorName { get; init; }
     public DateTimeOffset StartedAt { get; init; }
     public DateTimeOffset CompletedAt { get; init; }
+    public List<CommissioningEvidence> Commissioning { get; init; } = [];
+    public List<CommissioningUse> CommissioningUses { get; init; } = [];
     public List<StoredSample> Samples { get; init; } = [];
     public RunSimulationEvidence? Simulation { get; init; }
     public IReadOnlyList<SpectrumEnvelopeUse> SpectrumEnvelopes { get; init; } = [];

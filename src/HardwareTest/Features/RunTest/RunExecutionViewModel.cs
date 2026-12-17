@@ -156,6 +156,7 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
 
     private async Task ExecuteRunAsync(bool selectionOnly)
     {
+        if (_approvalPending) return;
         if (_host.IsRunning)
         {
             BlockStart(RunBannerSeverity.Warning, "Already running.");
@@ -181,6 +182,11 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
             return;
         }
 
+        if (RestorationBlock() is { } pending)
+        {
+            BlockStart(RunBannerSeverity.Error, pending);
+            return;
+        }
         _sessionPanel.ApplyIdleStaleCheck();
         _sessionPanel.RefreshRequirementFlags();
         _sessionPanel.RefreshSessionSummary();
@@ -210,21 +216,8 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
             return;
         }
 
-        if (_stationHealthGate is not null)
-        {
-            var gate = _stationHealthGate.Evaluate(program.ToGateRequest(), _clock);
-            if (string.Equals(gate.Level, StationHealthGateLevels.Block, StringComparison.OrdinalIgnoreCase))
-            {
-                BlockStart(RunBannerSeverity.Error, gate.Message);
-                return;
-            }
-
-            if (string.Equals(gate.Level, StationHealthGateLevels.Warn, StringComparison.OrdinalIgnoreCase)
-                && !string.IsNullOrWhiteSpace(gate.Message))
-            {
-                _host.SetBanner(RunBannerSeverity.Warning, gate.Message);
-            }
-        }
+        var gate = EvaluateHealth(program);
+        if (!CanBeginWithHealth(gate)) return;
 
         var selectionPath = selectionOnly ? _stepTree.SelectedStep?.Path : null;
         var selectionName = selectionOnly ? _stepTree.SelectedStep?.Name : null;
@@ -258,6 +251,13 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
             }
         }
 
+        var healthEvidence = gate?.Evidence;
+        if (gate is { CanRequestVariance: true, Evidence: { } expired })
+        {
+            healthEvidence = await ConfirmExpiredAsync(program, gate, expired, selectionOnly, selectionPath);
+            if (healthEvidence is null) return;
+        }
+
         _host.IsRunning = true;
         if (_host is RunTestViewModel resettingBoard) resettingBoard.SetReferenceOutcome(null, [], RunResult.Unknown);
         if (_host is RunTestViewModel startingBoard) startingBoard.ClearRunCompletionNotice();
@@ -276,7 +276,7 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
 
         try
         {
-            await RunPipelineAsync(selectionOnly, selectionPath, selectionName, stagePath, program, cts.Token);
+            await RunPipelineAsync(selectionOnly, selectionPath, selectionName, stagePath, program, gate, healthEvidence, cts.Token);
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
@@ -307,6 +307,8 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
                 _host.OverallPercent = 0;
                 _sessionPanel.RefreshSessionSummary();
                 _host.RefreshHero();
+                if (RestorationBlock() is { } message)
+                    _host.SetBanner(RunBannerSeverity.Error, message);
             }).ConfigureAwait(false);
             cts.Dispose();
         }
@@ -318,18 +320,14 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
         if (!_runSession.IsExecuting) _runSession.ResumeTransport();
     }
 
-    private void BlockStart(RunBannerSeverity severity, string message)
-    {
-        _host.Status = message;
-        _host.SetBanner(severity, message);
-    }
-
     private async Task RunPipelineAsync(
         bool selectionOnly,
         string? selectionPath,
         string? selectionName,
         string? stagePath,
         ProgramItemViewModel program,
+        StationHealthGateResult? gate,
+        StationHealthUse? healthEvidence,
         CancellationToken cancellationToken)
     {
         await _host.LoadSelectedProgramAsync(stagePath, selectionPath, cancellationToken);
@@ -403,19 +401,23 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
         var runDirectory = _runStore.GetRunDirectory(runId);
         using var activeAttempt = RunAttemptOwnership.TryAcquire(runDirectory)
             ?? throw new IOException("Could not reserve this run's evidence directory.");
-        var scripted = (_visaModeController?.EffectiveUseMockVisa ?? _settings.UseMockVisa)
-            && _settings.NativeGpibSimulation is { };
+        var training = Training;
+        var scripted = training && _settings.NativeGpibSimulation is { };
         var simulation = scripted ? new RunSimulationEvidence("native-gpib", _settings.NativeGpibSimulation!.Sha256) : null;
         List<string> reportKinds = scripted ? [ReportKinds.Status] : [.. program.ReportKinds];
         var defaultReportKind = scripted ? ReportKinds.Status : program.DefaultReportKind;
         var reportTemplates = scripted ? [] : ReportTemplateSnapshot.Capture(runDirectory, reportKinds,
             program.ReportTemplates, program.Path, _settings, cancellationToken);
+        VerifyAdmission(program, gate);
+        using var qualification = BeginQualification(program, training, scripted, selectionOnly, references?.IsAcquisition == true);
         _host.LastRunId = runId;
         var startedAt = _clock.UtcNow;
+        if (healthEvidence is not null) healthEvidence = healthEvidence with { AdmittedAt = startedAt };
         await _runStore.SaveAsync(new TestRunRecord
         {
             RunId = runId,
             PlanId = program.Id,
+            StationHealth = healthEvidence,
             PlanName = program.DisplayName,
             ExecutionScope = references?.IsAcquisition == true ? RunExecutionScopes.ReferenceAcquisition
                 : selectionOnly ? RunExecutionScopes.SelectedStep : RunExecutionScopes.FullSuite,
@@ -448,6 +450,7 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
         OpenTapRunSummary summary;
         try
         {
+            VerifyAdmission(program, gate);
             summary = selectionOnly
                 ? await _runSession.RunSelectionAsync(selectionPath!, _progress, cancellationToken, runId,
                     includeCleanup: program.SelectionIncludesCleanup).ConfigureAwait(false)
@@ -520,6 +523,11 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
                 var severity = summary.Result is RunResult.Failed or RunResult.Error ? RunBannerSeverity.Error : RunBannerSeverity.Warning;
                 if (_host is RunTestViewModel healthBoard) healthBoard.SetRunCompletionBanner(severity, _host.Status);
             }
+            if (healthEvidence is { VariancePending: true })
+            {
+                _host.Status += " Expired station health used. Engineering variance review pending.";
+                _host.SetBanner(RunBannerSeverity.Warning, _host.Status);
+            }
             if (terminal && _settings.RequireDutConfirmEveryRun)
             {
                 _sessionPanel.ApplyConfirmEveryRunPolicy(runReachedTerminal: true);
@@ -535,6 +543,7 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
         {
             RunId = summary.RunId,
             PlanId = program.Id,
+            StationHealth = healthEvidence,
             PlanName = summary.PlanName,
             ExecutionScope = references?.IsAcquisition == true ? RunExecutionScopes.ReferenceAcquisition
                 : selectionOnly ? RunExecutionScopes.SelectedStep : RunExecutionScopes.FullSuite,
@@ -562,12 +571,19 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
             ErrorMessage = summary.ErrorMessage,
             Samples = summary.Samples,
             Events = summary.Events,
-            Steps = selectionOnly ? summary.Steps : BuildRolledUpSteps(),
+            Commissioning = summary.Commissioning,
+            CommissioningUses = summary.CommissioningUses,
+            Steps = selectionOnly ? summary.Steps : BuildRolledUpSteps(summary),
             StepAttempts = [.. _attemptLedger.Values.OrderBy(a => a.StepPath)],
             AppVersion = _buildInfo.InformationalVersion,
             AppCommitSha = _buildInfo.CommitSha,
         };
         await _runStore.SaveAsync(record).ConfigureAwait(false);
+        if (qualification is not null && record.Simulation is null && training == Training
+            && (training || program.LoadKind == ProgramLoadKind.FactoryStationHealthDemo || !record.Samples.Any(s => s.IsTrainingMeasurement)))
+        {
+            await qualification.CompleteAsync(_clock, program.Id, record.RunId, record.Result, record.Samples).ConfigureAwait(false);
+        }
         await _host.RunOnUiAsync(() =>
         {
             if (_host is RunTestViewModel savedBoard)
@@ -576,20 +592,6 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
                 savedBoard.OfferSavedRunResult(record.RunId);
             }
         }).ConfigureAwait(false);
-        if (_stationHealthStore is not null && record.Simulation is null && references?.IsAcquisition != true && !selectionOnly)
-        {
-            await StationHealthRecorder.TryWriteAsync(
-                    _stationHealthStore,
-                    _clock,
-                    program.ProgramKind,
-                    program.StationHealthProfileId,
-                    program.Id,
-                    record.RunId,
-                    record.Result,
-                    record.Samples)
-                .ConfigureAwait(false);
-        }
-
         var historyReport = await AnalyzeHistoryAsync(record, summary.Result).ConfigureAwait(false);
         await GenerateReportsAsync(record, program, summary.Result, historyReport).ConfigureAwait(false);
     }

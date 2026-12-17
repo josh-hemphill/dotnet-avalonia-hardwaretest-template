@@ -16,7 +16,9 @@ public sealed class AuthoringDocumentStoreTests : IDisposable
         var expression = new MetricNode(new("formula", "formula", "value", "V", null, null, new ExpressionAlgorithm(["raw"], "unsupported(")));
         var draft = new ProgramDraft("plan", new ProgramSidecar { RequiredFields = ["serial"], ReportKinds = ["html"] },
             [new("meter", "type", "USB")],
-            [new IdentitySetup("meter"), new OperatorPromptSetup("check", "hello"), new OperatorInputSetup("data", "title", "message", "string", "number")],
+            [new IdentitySetup("meter"), new OperatorPromptSetup("check", "hello"),
+                new OperatorPromptSetup("change", "Fit plug") { RestorationActionId = "cover", RestorationInstructions = "Replace cover" },
+                new OperatorInputSetup("data", "title", "message", "string", "number")],
             [new RepeatNode(3, [
                 new RawStepNode("plugin", "<TestStep><opaque /></TestStep>"),
                 new MetricNode(new("raw", "raw", "value", "V", new(null, null, null), new(true, null, 2), new MeasureSource("meter", "read", new Dictionary<string,string>{{"Range", "10"}}))),

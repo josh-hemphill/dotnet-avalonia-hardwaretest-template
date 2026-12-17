@@ -27,6 +27,21 @@ public static class ReportAttestationStamp
             : attestation.CapturedAt.ToString("u", CultureInfo.InvariantCulture);
     }
 
+    /// The overlay describes the proof selected before signing, independently of badge transport.
+    public static string ProofInstructions(ReportAttestation? stamp) => stamp switch
+    {
+        null => "Unsigned working report. No signature or badge attestation has been applied.",
+        { Kind: AttestationKind.Presence } => "Badge presence only. No digital signature. Check the identity and PDF hash in the attestation sidecar.",
+        { Kind: AttestationKind.Signed, SignatureFormat: AttestationSignatureFormat.PadesBasic, EmbeddedInPdf: true } =>
+            "Embedded PAdES signature. Verify the original PDF in a signature-aware reader and check certificate trust under site policy.",
+        {
+            Kind: AttestationKind.Signed, SignatureFormat: AttestationSignatureFormat.DetachedSidecar,
+            Algorithm: AttestationAlgorithm.MockHmac, EmbeddedInPdf: false
+        } =>
+            "Mock detached HMAC for training only. Verify the PDF and attestation sidecar together in HardwareTest. No physical signature.",
+        _ => "Proof format unavailable. Review the original evidence before accepting this report.",
+    };
+
     /// One-line Results summary of who certified a report.
     public static string FormatSummary(ReportAttestation attestation)
     {

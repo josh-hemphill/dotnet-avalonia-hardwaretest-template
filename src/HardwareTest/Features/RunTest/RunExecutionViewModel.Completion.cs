@@ -197,6 +197,7 @@ public sealed partial class RunExecutionViewModel
 
             ledger.Attempts.Add(new StepResultRecord
             {
+                Commissioning = step.Commissioning,
                 StepId = step.StepId,
                 StepType = step.StepType,
                 StepPath = path,
@@ -223,10 +224,15 @@ public sealed partial class RunExecutionViewModel
         }
     }
 
-    private List<StepResultRecord> BuildRolledUpSteps()
-        => [.. _attemptLedger.Values
+    private List<StepResultRecord> BuildRolledUpSteps(OpenTapRunSummary run)
+    {
+        // Earlier commissioned attempts remain in the session history. Their
+        // declarations belong to the original run and cannot qualify this attempt.
+        var uses = run.CommissioningUses.ToHashSet();
+        return [.. _attemptLedger.Values
             .Select(l => l.Attempts.LastOrDefault())
-            .Where(a => a is not null)
-            .Cast<StepResultRecord>()
-            .OrderBy(a => a.StepPath)];
+            .OfType<StepResultRecord>()
+            .Where(step => step.Commissioning is null || uses.Contains(step.Commissioning))
+            .OrderBy(step => step.StepPath)];
+    }
 }

@@ -21,7 +21,7 @@ public partial class RunTestView : UserControl
             if (e.Property == FontSizeProperty) ApplyCompactFlags();
         };
         DetachedFromVisualTree += (_, _) => Unsubscribe();
-        Loaded += (_, _) => ApplyCompactFlags();
+        Loaded += (_, _) => OnDataContextChanged(this, EventArgs.Empty);
     }
 
     private void OnDataContextChanged(object? sender, EventArgs e)
@@ -34,6 +34,7 @@ public partial class RunTestView : UserControl
 
         _subscribed = vm;
         vm.ProgramSelection.RequestPlanFilePath = PickPlanFileAsync;
+        vm.Run.RequestHealthApproval = RequestHealthApprovalAsync;
         ApplyCompactFlags();
     }
 
@@ -45,6 +46,7 @@ public partial class RunTestView : UserControl
         }
 
         _subscribed.ProgramSelection.RequestPlanFilePath = null;
+        _subscribed.Run.RequestHealthApproval = null;
         _subscribed = null;
     }
 

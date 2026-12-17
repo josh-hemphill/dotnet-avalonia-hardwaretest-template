@@ -8,6 +8,15 @@ namespace HardwareTest.Tests.Storage;
 
 public sealed class StorageHealthServiceTests
 {
+    [Fact]
+    public void Data_volume_is_probed_at_the_actual_station_directory()
+    {
+        using var temp = new Fixtures.TempDataDirectory();
+        var volume = StorageHealthService.DataDrive(temp.Path);
+        Assert.Equal(OperatingSystem.IsWindows() ? Path.GetPathRoot(temp.Path) : temp.Path, volume.Name);
+        Assert.True(volume.IsReady);
+    }
+
     [Theory]
     [InlineData(3L * 1024 * 1024 * 1024, StorageHealthLevel.Ok)]
     [InlineData(1L * 1024 * 1024 * 1024, StorageHealthLevel.Warn)]

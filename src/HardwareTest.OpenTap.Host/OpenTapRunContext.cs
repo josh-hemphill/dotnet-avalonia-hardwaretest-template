@@ -1,5 +1,6 @@
 using System.Collections.Frozen;
 using System.Text.Json;
+using HardwareTest.Core.Hardware;
 using HardwareTest.Core.IO;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Settings;
@@ -9,15 +10,18 @@ using HardwareTest.OpenTap.Plugins.Basic;
 using OpenTap;
 using Serilog;
 using ILogger = Serilog.ILogger;
+using RegisteredDevices = HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices;
 
 namespace HardwareTest.OpenTap.Host;
 
 /// One execute: CTS, pause/interaction, samples, step results, and <see cref="IStepRuntime"/>.
 /// Production <see cref="OpenTapSession"/> still single-flights; unit tests may construct two contexts.
-public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReferenceAcceptanceRuntime, IDisposable
+public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IOperatorReferenceAcceptanceRuntime, IDisposable
 {
     private readonly List<StoredSample> _samples = [];
     private readonly List<StoredEvent> _events = [];
+    private readonly List<CommissioningEvidence> _commissioning = [];
+    private readonly List<CommissioningUse> _commissioningUses = [];
     private readonly List<StepResultRecord> _steps = [];
     private readonly Dictionary<string, DateTimeOffset> _stepStarted = new(StringComparer.OrdinalIgnoreCase);
     private readonly AppSettings _settings;
@@ -26,6 +30,10 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
     private readonly IClock _clock;
     private IProgress<OpenTapProgress>? _progress;
     private readonly bool _ownsControl;
+    internal RestorationAttempt? RestorationOwner { get; init; }
+    private RestorationAttempt? _restoration;
+    private volatile TapThread? _interventionEngine;
+    private string? _activeRunId;
     internal Action? InstallExecutionTransport { get; init; }
 
     public OpenTapRunContext(
@@ -82,17 +90,63 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
     public void WaitIfPaused() => Control.WaitIfPaused();
 
     public OperatorInteractionResponse RequestInteraction(OperatorInteractionRequest request)
-        => RequestPrompt(request, null);
+        => RequestPrompt(request, null, live: false);
 
     public OperatorInteractionResponse RequestInteraction(OperatorInteractionRequest request, Func<CancellationToken, double?> read)
+        => RequestPrompt(request, read, live: true);
+
+    private OperatorInteractionResponse RequestPrompt(OperatorInteractionRequest request, Func<CancellationToken, double?>? read, bool live)
     {
-        ArgumentNullException.ThrowIfNull(read);
-        if (request.Readout is null) throw new ArgumentException("A live prompt needs a readout label and unit.", nameof(request));
-        return RequestPrompt(request, read);
+        var granted = false;
+        try
+        {
+            if (live)
+            {
+                ArgumentNullException.ThrowIfNull(read);
+                if (request.Readout is null) throw new ArgumentException("A live prompt needs a readout label and unit.", nameof(request));
+            }
+
+            var response = PresentPrompt(request, read);
+            granted = !response.Cancelled;
+            return response;
+        }
+        finally
+        {
+            if (!granted && request.Restoration is not null)
+            {
+                // Break conditions are user configurable and local to the current group.
+                // End forward execution across the isolated plan, even on a lost receipt.
+                try
+                {
+                    Control.Abort();
+                }
+                finally
+                {
+                    // A state observer may throw, or a competing cancellation may still
+                    // be running callbacks ahead of the engine registration. Stop this
+                    // plan directly before returning to OpenTAP in either host mode.
+                    _interventionEngine?.Abort();
+                }
+            }
+        }
     }
 
-    private OperatorInteractionResponse RequestPrompt(OperatorInteractionRequest request, Func<CancellationToken, double?>? read)
+    private OperatorInteractionResponse PresentPrompt(OperatorInteractionRequest request, Func<CancellationToken, double?>? read)
     {
+        RestorationNotice? notice = null;
+        if (request.Restoration is { } duty)
+        {
+            if (_restoration is null || _activeRunId is null || request.ProducerStepId is not { } step
+                || string.IsNullOrWhiteSpace(request.Message) || request.Severity != OperatorPromptSeverity.Safety)
+            {
+                throw new InvalidOperationException("Physical restoration requires a station directory and an identified Safety step.");
+            }
+
+            Control.Token.ThrowIfCancellationRequested();
+            // This synchronous host receipt precedes both the Worker snapshot and progress paths.
+            notice = _restoration.Register(_activeRunId, step, duty.ActionId, request.Id, duty.Instructions, _clock.UtcNow);
+            Control.Token.ThrowIfCancellationRequested();
+        }
         Control.BeginPendingInteraction(request);
         _progress?.Report(new OpenTapProgress
         {
@@ -104,9 +158,8 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
             InteractionRequest = request,
             StatusText = "Awaiting operator",
         });
-        if (read is null) return Control.WaitForInteractionResponse(request.Id);
         var update = request;
-        return Control.WaitForInteractionResponse(request.Id, () =>
+        var response = Control.WaitForInteractionResponse(request.Id, read is null ? null : () =>
         {
             if (Control.Token.IsCancellationRequested) return;
             double? value = null;
@@ -132,6 +185,12 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
                 });
             }
         });
+        if (!response.Cancelled && notice is not null)
+        {
+            Control.Token.ThrowIfCancellationRequested();
+            _ = _restoration!.Confirm(notice);
+        }
+        return response;
     }
 
     public Task<OpenTapRunSummary> ExecuteAsync(
@@ -171,6 +230,8 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
         Func<IReadOnlyList<StoredSample>, Task<IReadOnlyList<SpectrumEnvelopeUse>>>? observedSpectrum = null)
     {
         OpenTapRunSummary summary;
+        using var standalone = RestorationOwner is null ? RestorationAttempt.Admit(_settings.DataDirectory) : null;
+        _restoration = RestorationOwner ?? standalone;
         try
         {
             summary = await ExecuteCoreAsync(plan, planDisplayName, dutIdentity, dut, progress,
@@ -180,6 +241,8 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
         finally
         {
             _progress = null;
+            _activeRunId = null;
+            _restoration = null;
             if (_ownsControl) Control.CompleteRun();
         }
         if (publishTerminal) TerminalProgress.Publish(progress, summary);
@@ -210,10 +273,13 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
         _events.Clear();
         _steps.Clear();
         _stepStarted.Clear();
+        _commissioning.Clear();
+        _commissioningUses.Clear();
         Control.BeginRun(cancellationToken);
 
         var started = _clock.UtcNow;
         runId = string.IsNullOrWhiteSpace(runId) ? Guid.NewGuid().ToString("N") : runId.Trim();
+        _activeRunId = runId;
         progress?.Report(new OpenTapProgress { Message = $"Starting '{planDisplayName ?? plan.Name}'", OverallPercent = 0 });
 
         var deviceFailures = new System.Collections.Concurrent.ConcurrentQueue<string>();
@@ -256,7 +322,9 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
                 () => Control.IsCancellationRequested,
                 exportListener,
                 deviceFailures.Enqueue,
-                authoredSlots);
+                authoredSlots,
+                _commissioning,
+                _commissioningUses);
 
             var inheritedConnector = global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.Connector;
             var inheritedResolver = global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.BindingResolver;
@@ -266,6 +334,8 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
                     global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.BindingResolver = inheritedResolver;
                     InstallExecutionTransport?.Invoke();
                     global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.CompositionOwner = compositionOwner;
+                    var previousRecorder = RegisteredDevices.RegisterCommissioning;
+                    RegisteredDevices.RegisterCommissioning = listener.RegisterCommissioning;
                     var previousSlots = global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.AuthoredSlots;
                     global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.AuthoredSlots = authoredSlots;
                     var previousDeviceCancellation = BrokerDeviceConnector.RunCancellation;
@@ -299,7 +369,9 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
                         // Worker; the UI caller and other engine contexts remain outside it.
                         var engineThread = TapThread.Current;
                         using var abort = _cancelExecuteWithToken ? Control.Token.Register(() => engineThread.Abort()) : default;
-                        return plan.Execute(listeners, []);
+                        _interventionEngine = engineThread;
+                        try { return plan.Execute(listeners, []); }
+                        finally { _interventionEngine = null; }
                     }
                     catch (Exception error) { executionFailure = error; throw; }
                     finally
@@ -309,6 +381,7 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
                         { throw new AggregateException("Execution and runtime detachment both failed.", executionFailure, cleanup); }
                         finally
                         {
+                            RegisteredDevices.RegisterCommissioning = previousRecorder;
                             global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.AuthoredSlots = previousSlots;
                             BrokerDeviceConnector.RunCancellation = previousDeviceCancellation;
                             global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.RunCancellation = previousWorkflowCancellation;
@@ -464,6 +537,8 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
             DutRevision = dutIdentity?.Revision ?? dut?.Revision,
             StartedAt = started,
             CompletedAt = _clock.UtcNow,
+            Commissioning = [.. _commissioning],
+            CommissioningUses = [.. _commissioningUses],
             Samples = [.. _samples],
             Events = [.. _events],
             Steps = [.. _steps],

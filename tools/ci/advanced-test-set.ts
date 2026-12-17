@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -11,6 +12,7 @@ type Recipe = {
     pluginFiles: { source: string; destination: string; rid?: string }[];
     smoke: {
         confirmPrompts: boolean;
+        responses: { stepId: string; acknowledgeSeverity: string; values: Record<string, string> }[];
         timeoutSeconds: number;
         dutSerial: string;
         requireTables: string[];
@@ -128,6 +130,13 @@ export async function createAdvancedTestSet(
         ];
         recipe.smoke = {
             confirmPrompts: true,
+            responses: ["loopback-prompt", "dut-prompt"].map((key) => {
+                // ProcedurePlan.Key uses the .NET Guid byte order for the first three fields.
+                const bytes = createHash("sha256").update(`${id}/product/${key}`).digest();
+                const hex = (start: number, end: number) => bytes.subarray(start, end).reverse().toString("hex");
+                const stepId = [hex(0, 4), hex(4, 6), hex(6, 8), bytes.toString("hex", 8, 10), bytes.toString("hex", 10, 16)].join("-");
+                return { stepId, acknowledgeSeverity: "Safety", values: {} };
+            }),
             timeoutSeconds: 90,
             dutSerial: "EXAMPLE-01",
             requireTables: ["Capture.csv", "Evaluated.csv"],

@@ -54,10 +54,14 @@ internal sealed partial class ProgressResultListener : ResultListener
         Func<bool>? isCancellationRequested = null,
         OpenTapFileResultExporter? export = null,
         Action<string>? instrumentPublicationFailure = null,
-        IReadOnlyDictionary<Guid, string>? authoredSlots = null)
+        IReadOnlyDictionary<Guid, string>? authoredSlots = null,
+        List<CommissioningEvidence>? definitions = null,
+        List<CommissioningUse>? uses = null)
     {
         _progress = HardwareObserverContext.Wrap(progress);
         _samples = samples;
+        _definitions = definitions ?? [];
+        _uses = uses ?? [];
         _events = events;
         _steps = steps;
         _stepStarted = stepStarted;
@@ -145,6 +149,7 @@ internal sealed partial class ProgressResultListener : ResultListener
         var passed = stepRun.Verdict is Verdict.Pass or Verdict.NotSet;
         var completed = new StepResultRecord
         {
+            Commissioning = RecordStepCommissioning(stepRun),
             StepId = id,
             StepType = stepRun.TestStepName,
             StepPath = _resolvePath(id, stepRun.TestStepName) ?? string.Empty,
@@ -395,7 +400,8 @@ internal sealed partial class ProgressResultListener : ResultListener
         var unitCol = result.Columns.FirstOrDefault(c => c.Name == "Unit");
         var limitLowCol = result.Columns.FirstOrDefault(c => c.Name == "LimitLow");
         var limitHighCol = result.Columns.FirstOrDefault(c => c.Name == "LimitHigh");
-        var timestampCol = evaluated ? result.Columns.FirstOrDefault(c => c.Name == "TimestampUtc") : null;
+        var timestampCol = result.Columns.FirstOrDefault(c => c.Name == "TimestampUtc");
+        var expiresCol = result.Columns.FirstOrDefault(c => c.Name == "ExpiresAtUtc");
         var verdictCol = result.Columns.FirstOrDefault(c => c.Name == "Verdict");
         var displayNameCol = evaluated ? result.Columns.FirstOrDefault(c => c.Name == "DisplayName") : null;
         if (valueCol is null)
@@ -410,7 +416,8 @@ internal sealed partial class ProgressResultListener : ResultListener
         var stepPath = _resolvePath(producer.Id ?? string.Empty, producer.Name) ?? string.Empty;
         for (var i = 0; i < valueCol.Data.Length; i++)
         {
-            var value = Convert.ToDouble(valueCol.Data.GetValue(i));
+            var cell = valueCol.Data.GetValue(i);
+            var value = cell is null or DBNull ? double.NaN : Convert.ToDouble(cell);
             var name = nameCol is null || i >= nameCol.Data.Length
                 ? "Scalar"
                 : Convert.ToString(nameCol.Data.GetValue(i)) ?? "Scalar";
@@ -425,8 +432,21 @@ internal sealed partial class ProgressResultListener : ResultListener
                 Value = value,
                 StepPath = stepPath,
                 ResultSource = TryReadResultSource(result, i),
+                IsTrainingMeasurement = step is Plugins.Basic.ReportStationHealthStep,
+                CalibrationScalar = !evaluated && Core.StationHealth.StationHealthRecorder.IsCalibrationName(name) ? name : null,
             };
+            if (stored.ResultSource == SampleResultSources.Cached)
+            {
+                // The ordinary display timestamp can fall back to receipt time. Qualification never can.
+                stored.CachedMeasuredAt = ReadOriginalTime(timestampCol, i);
+                stored.CachedExpiresAt = ReadOriginalTime(expiresCol, i);
+            }
             OpenTapPresentation.ApplyScalar(stored, name, unit, hints, limitLow, limitHigh);
+            if (stored.CalibrationScalar is not null && verdictCol is not null)
+            {
+                // Only a legacy publication lacking the column entirely can omit a verdict.
+                stored.RowVerdict = ReadText(verdictCol, i) ?? string.Empty;
+            }
             if (markerY)
             {
                 stored.HistoryEnabled = false;
@@ -442,7 +462,7 @@ internal sealed partial class ProgressResultListener : ResultListener
             }
             if (evaluated)
             {
-                stored.MetricKey = name;
+                stored.MetricKey = ReadText(nameCol, i) ?? string.Empty;
                 stored.DisplayRole = "passband";
                 stored.RowVerdict = ReadText(verdictCol, i);
                 stored.MetricDisplayName = ReadText(displayNameCol, i) is { Length: > 0 } title ? title : null;
@@ -530,6 +550,15 @@ internal sealed partial class ProgressResultListener : ResultListener
                 OverallPercent = OverallPercent,
             });
         }
+    }
+
+    private static DateTimeOffset? ReadOriginalTime(ResultColumn? column, int index)
+    {
+        // The round-trip parser alone silently supplies the station's local offset.
+        var text = ReadText(column, index);
+        if (text is not { Length: >= 6 } || !(text.EndsWith('Z') || text[^6] is '+' or '-')) return null;
+        return DateTimeOffset.TryParseExact(text, "O", CultureInfo.InvariantCulture,
+            DateTimeStyles.None, out var timestamp) ? timestamp.ToUniversalTime() : null;
     }
 
     private DateTimeOffset ReadTimestamp(ResultColumn? column, int index)

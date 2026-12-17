@@ -78,13 +78,14 @@ public sealed class Pkcs11OperatorCredentialBroker : IOperatorCredentialBroker, 
                 return Fail(CredentialFailureKind.ConfigurationError, "Selected signing certificate has no key binding identifier.", "private-key-binding");
             foreach (var other in tokens.Where(t => t != Token)) DisposeResource(other);
             _ = tokens.RemoveAll(t => t != Token);
-            using (var certificate = X509CertificateLoader.LoadCertificate(Certificate.Der))
-            {
-                using var rsa = certificate.GetRSAPublicKey();
-                using var ec = certificate.GetECDsaPublicKey();
-                if ((rsa is null && ec is null) || certificate.GetKeyAlgorithm() is not ("1.2.840.113549.1.1.1" or "1.2.840.10045.2.1"))
-                    return Fail(CredentialFailureKind.ConfigurationError, "Signing certificate must use RSA or ECDSA.", "certificate-algorithm");
-            }
+            var publicDer = Certificate.Der.ToArray();
+            using var selected = X509CertificateLoader.LoadCertificate(publicDer);
+            ReportSigningPolicy.Require(selected, credential.Thumbprint, _clock);
+
+            using var rsa = selected.GetRSAPublicKey();
+            using var ec = selected.GetECDsaPublicKey();
+            if ((rsa is null && ec is null) || selected.GetKeyAlgorithm() is not ("1.2.840.113549.1.1.1" or "1.2.840.10045.2.1"))
+                return Fail(CredentialFailureKind.ConfigurationError, "Signing certificate must use RSA or ECDSA.", "certificate-algorithm");
             stage = "authentication";
             if (!Token.ProtectedAuthenticationPath && string.IsNullOrEmpty(pin))
                 return Fail(CredentialFailureKind.PinRequired, "Enter badge PIN to sign.", stage);
@@ -92,10 +93,11 @@ public sealed class Pkcs11OperatorCredentialBroker : IOperatorCredentialBroker, 
             try { Token.Login(pinBytes); }
             finally { if (pinBytes is not null) CryptographicOperations.ZeroMemory(pinBytes); }
             cancellationToken.ThrowIfCancellationRequested();
+            ReportSigningPolicy.Require(selected, credential.Thumbprint, _clock);
             stage = "private-key-binding";
             Token.BindPrivateKey(Certificate.Id);
             cancellationToken.ThrowIfCancellationRequested();
-            var session = new PreparedSession(backend, Token, Certificate.Der, credential, _gate, _clock, _signPdf);
+            var session = new PreparedSession(backend, Token, publicDer, credential, _gate, _clock, _signPdf);
             transferred = true;
             return CredentialPreparationResult.Ready(session);
         }
@@ -160,6 +162,7 @@ public sealed class Pkcs11OperatorCredentialBroker : IOperatorCredentialBroker, 
 
     internal static CredentialSignResult MapFailure(Exception exception, string stage)
     {
+        if (exception is SigningPolicyException rejection) return rejection.Failure;
         Pkcs11Exception? native = null;
         for (Exception? current = exception; current is not null; current = current.InnerException)
         {
@@ -240,7 +243,9 @@ public sealed class Pkcs11OperatorCredentialBroker : IOperatorCredentialBroker, 
             try
             {
                 byte[] data = Rsa ? [.. Convert.FromHexString("3031300D060960864801650304020105000420"), .. hash] : hash;
+                ReportSigningPolicy.Require(_certificate, _credential.Thumbprint, _clock);
                 var raw = _token.Sign(Rsa ? CKM.CKM_RSA_PKCS : CKM.CKM_ECDSA, data, keyPin);
+                ReportSigningPolicy.Require(_certificate, _credential.Thumbprint, _clock);
                 ct.ThrowIfCancellationRequested();
                 ValidateSignatureLength(raw);
                 return raw;
@@ -264,7 +269,13 @@ public sealed class Pkcs11OperatorCredentialBroker : IOperatorCredentialBroker, 
                     return CredentialSignResult.Failure(CredentialFailureKind.CertificateMismatch, "Prepared signer does not match the captured certificate.", "signing");
                 }
 
-                try { var result = operation(); ct.ThrowIfCancellationRequested(); return result; }
+                try
+                {
+                    ReportSigningPolicy.Require(_certificate, expected.Thumbprint, _clock);
+                    var result = operation();
+                    ct.ThrowIfCancellationRequested();
+                    return result;
+                }
                 catch (OperationCanceledException) { throw; }
                 catch (Exception ex) { return MapFailure(ex, "signing"); }
             }

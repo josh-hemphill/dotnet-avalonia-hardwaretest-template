@@ -36,6 +36,8 @@
 #if sys.inputs.executionScopeKind == "reference-acquisition" [
   #text(fill: orange)[*REFERENCE ACQUISITION ONLY*]
   Dependent reference acceptance was not evaluated. This is not production acceptance.
+] else if sys.inputs.at("stationHealthVariance", default: "") == "pending" [
+  *EXPIRED STATION HEALTH — engineering variance review pending*
 ] else if sys.inputs.result == "Passed" [
   #text(fill: green)[*PASS*]
 ] else [
@@ -48,15 +50,14 @@
 ]
 
 #if sys.inputs.attestationDetail != "" [
-  == Certified by
-  The person who certifies this report may differ from the session operator.
+  == Badge attestation
   - *Party:* #sys.inputs.attestationDetail
   - *Presentation:* #sys.inputs.attestationKind
   #if sys.inputs.attestationAt != "" [
     - *At:* #sys.inputs.attestationAt
   ]
-  Cryptographic proof, when used, is the detached attestation sidecar hashed to this PDF.
 ]
+#sys.inputs.proofInstructions
 
 #if sys.inputs.includeHistory == "true" [
   == DUT history

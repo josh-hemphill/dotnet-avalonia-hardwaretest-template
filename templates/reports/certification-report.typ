@@ -31,9 +31,15 @@
 #if sys.inputs.executionScopeKind == "reference-acquisition" [
   #text(fill: orange)[*REFERENCE ACQUISITION — NOT CERTIFIED*]
   Dependent reference acceptance was not evaluated. This is not production acceptance.
+] else if sys.inputs.at("stationHealthVariance", default: "") == "pending" [
+  *EXPIRED STATION HEALTH — engineering variance review pending*
 ] else if sys.inputs.result == "Passed" [
   #if sys.inputs.executionScopeKind == "full-suite" [
-    #text(fill: green)[*CERTIFIED PASS — full suite*]
+    #if sys.inputs.proofFormat == "PAdES-B-B" [
+      #text(fill: green)[*CERTIFIED PASS — full suite*]
+    ] else [
+      #text(fill: green)[*FULL SUITE PASSED*]
+    ]
   ] else if sys.inputs.executionScopeKind == "selected-step" [
     #text(fill: green)[*SELECTED SCOPE PASSED*]
     This result covers the selected step or section only.
@@ -51,15 +57,14 @@
 ]
 
 #if sys.inputs.attestationDetail != "" [
-  == Certified by
-  The person who certifies this report may differ from the session operator.
+  == Badge attestation
   - *Party:* #sys.inputs.attestationDetail
   - *Presentation:* #sys.inputs.attestationKind
   #if sys.inputs.attestationAt != "" [
     - *At:* #sys.inputs.attestationAt
   ]
-  Cryptographic proof, when used, is the detached attestation sidecar hashed to this PDF.
 ]
+#sys.inputs.proofInstructions
 
 #evaluated-results(json("run.json"))
 #instrument-results(json("run.json"))

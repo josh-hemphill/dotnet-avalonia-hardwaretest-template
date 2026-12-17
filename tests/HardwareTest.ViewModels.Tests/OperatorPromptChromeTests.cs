@@ -1,3 +1,4 @@
+using HardwareTest.Deployment;
 using HardwareTest.Features.RunTest;
 using HardwareTest.Features.Shell;
 using HardwareTest.OpenTap.Plugins.Basic;
@@ -8,6 +9,36 @@ namespace HardwareTest.ViewModels.Tests;
 /// Operator prompt layout contracts and interaction/session keyboard-wedge helpers.
 public sealed class OperatorPromptChromeTests
 {
+    [Fact]
+    public void Deployment_smoke_requires_a_step_and_severity_for_safety_even_without_fields()
+    {
+        var step = Guid.NewGuid();
+        var safety = OperatorInteractionRequest.ConfirmOnly("Change fixture") with
+        {
+            ProducerStepId = step,
+            Severity = OperatorPromptSeverity.Safety,
+        };
+        var smoke = new StationSmoke { ConfirmPrompts = true };
+        Assert.False(DeploymentSmokeCommand.CanAutoConfirm(safety, smoke));
+        Assert.False(DeploymentSmokeCommand.Matches(safety, new([])));
+        Assert.False(DeploymentSmokeCommand.Matches(safety, new([], step)));
+        Assert.False(DeploymentSmokeCommand.Matches(safety, new([], null, "Safety")));
+        Assert.False(DeploymentSmokeCommand.Matches(safety, new([], Guid.NewGuid(), "Safety")));
+        Assert.False(DeploymentSmokeCommand.Matches(safety, new([], step, "Caution")));
+        Assert.True(DeploymentSmokeCommand.Matches(safety, new([], step, "Safety")));
+        Assert.False(DeploymentSmokeCommand.Matches(safety with { Restoration = new("j9", "Restore plug") },
+            new([], step, "Safety")));
+        var input = safety with { Fields = [new() { Id = "asset", Label = "Asset", Required = true }] };
+        Assert.False(DeploymentSmokeCommand.Matches(input, new([], step, "Safety")));
+        Assert.True(DeploymentSmokeCommand.Matches(input, new(new() { ["asset"] = "A" }, step, "Safety")));
+        foreach (var severity in new[] { OperatorPromptSeverity.Caution, OperatorPromptSeverity.Normal })
+        {
+            var prompt = safety with { Severity = severity };
+            Assert.True(DeploymentSmokeCommand.CanAutoConfirm(prompt, smoke));
+            Assert.False(DeploymentSmokeCommand.Matches(prompt, new([], step, "Safety")));
+        }
+    }
+
     [Fact]
     public void InteractionHostView_pins_continue_outside_the_body_scroller()
     {
@@ -27,7 +58,7 @@ public sealed class OperatorPromptChromeTests
         Assert.True(
             showStepIndex >= 0 && showStepIndex < scrollerIndex,
             "Show this step must stay outside the scrollable prompt body.");
-        Assert.Contains("IsDefault=\"True\"", axaml, StringComparison.Ordinal);
+        Assert.Contains("IsDefault=\"{Binding !Interaction.RequiresDeliberateConfirmation}\"", axaml, StringComparison.Ordinal);
         var titleIndex = axaml.IndexOf("Text=\"{Binding Interaction.InteractionTitle}\"", StringComparison.Ordinal);
         Assert.True(titleIndex >= 0, "Prompt title must be bound.");
         var titleClose = axaml.IndexOf("/>", titleIndex, StringComparison.Ordinal);
@@ -267,7 +298,7 @@ public sealed class OperatorPromptChromeTests
         Assert.Contains("ShowCurrentStepCommand", host, StringComparison.Ordinal);
         Assert.Contains("x:Name=\"ShowThisStepButton\"", host, StringComparison.Ordinal);
         Assert.Contains("AutomationProperties.Name=\"Show this step\"", host, StringComparison.Ordinal);
-        Assert.Contains("IsDefault=\"True\"", host, StringComparison.Ordinal);
+        Assert.Contains("IsDefault=\"{Binding !Interaction.RequiresDeliberateConfirmation}\"", host, StringComparison.Ordinal);
         Assert.Contains("CheckBox", host, StringComparison.Ordinal);
         Assert.Contains("OperatorTouchDensity.OperatorControlMinHeight", host, StringComparison.Ordinal);
         Assert.Contains("<vm:InteractionHostView DockPanel.Dock=\"Top\"", run, StringComparison.Ordinal);

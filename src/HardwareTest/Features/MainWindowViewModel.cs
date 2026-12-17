@@ -193,7 +193,7 @@ public partial class MainWindowViewModel : ReactiveObject
         {
             if (IsAwaitingOperator)
             {
-                return IsOnRunPage ? "Continue" : "Review prompt";
+                return IsOnRunPage && _openTap.PendingInteraction?.RequiresDeliberateConfirmation != true ? "Continue" : "Review prompt";
             }
 
             return IsPaused ? "Resume" : "Pause";
@@ -206,7 +206,8 @@ public partial class MainWindowViewModel : ReactiveObject
         {
             if (IsAwaitingOperator)
             {
-                return IsOnRunPage ? "Continue the operator prompt" : "Open Run to review the waiting prompt";
+                return IsOnRunPage && _openTap.PendingInteraction?.RequiresDeliberateConfirmation != true
+                    ? "Continue the operator prompt" : "Review the waiting prompt on Run";
             }
 
             return IsPaused ? "Resume the run" : "Pause the run";
@@ -376,6 +377,7 @@ public partial class MainWindowViewModel : ReactiveObject
     {
         settings.EnsurePackagesLoaded();
         settings.RefreshStationHealthSummary();
+        settings.RefreshRestorations();
     }
 
     /// Rebuilds left nav for the saved engineer-mode presentation (not authentication).

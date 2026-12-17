@@ -253,13 +253,14 @@ public sealed class PreparedPkcs11Tests
         private readonly X509Certificate2 _cert;
         public TestToken(bool ecc = false, int ecKeySize = 384)
         {
-            if (ecc) { _ec = ECDsa.Create(ecKeySize == 256 ? ECCurve.NamedCurves.nistP256 : ECCurve.NamedCurves.nistP384); _cert = new CertificateRequest("CN=Synthetic", _ec, ecKeySize == 256 ? HashAlgorithmName.SHA256 : HashAlgorithmName.SHA384).CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1)); }
-            else { _rsa = RSA.Create(2048); _cert = new CertificateRequest("CN=Synthetic", _rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1).CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1)); }
+            if (ecc) { _ec = ECDsa.Create(ecKeySize == 256 ? ECCurve.NamedCurves.nistP256 : ECCurve.NamedCurves.nistP384); _cert = SigningPolicyTests.CreateSigningLeaf(new CertificateRequest("CN=Synthetic", _ec, ecKeySize == 256 ? HashAlgorithmName.SHA256 : HashAlgorithmName.SHA384)); }
+            else { _rsa = RSA.Create(2048); _cert = SigningPolicyTests.CreateSigningLeaf(new CertificateRequest("CN=Synthetic", _rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)); }
         }
         public OperatorCredential Credential => new() { Thumbprint = _cert.Thumbprint, DisplayName = "Synthetic", Serial = "synthetic" };
         public bool ProtectedAuthenticationPath { get; set; }
         public bool AlwaysAuthenticate { get; set; }
         public bool Closed { get; private set; }
+        public byte[]? PublicDer { get; init; }
         public bool PublicRead { get; private set; }
         public bool Bound { get; private set; }
         public int LoginCount { get; private set; }
@@ -274,7 +275,7 @@ public sealed class PreparedPkcs11Tests
         public bool DisposeFailure { get; init; }
         public byte[]? SignatureOverride { get; init; }
         public bool ReturnDerSignature { get; init; }
-        public IReadOnlyList<Pkcs11Certificate> ReadPublicCertificates() { Assert.Equal(0, LoginCount); PublicRead = true; return [new(_cert.RawData, [2])]; }
+        public IReadOnlyList<Pkcs11Certificate> ReadPublicCertificates() { Assert.Equal(0, LoginCount); PublicRead = true; return [new(PublicDer ?? _cert.RawData, [2])]; }
         public void Login(byte[]? pin) { BeforeLogin?.Invoke(); LoginCount++; LastPin = pin; if (LoginFailure is { } code) throw new Pkcs11Exception("C_Login", code); }
         public void BindPrivateKey(byte[] certificateId) { Assert.True(LoginCount > 0); Assert.Equal(new byte[] { 2 }, certificateId); Bound = true; }
         public byte[] Sign(CKM mechanism, byte[] data, byte[]? contextPin)

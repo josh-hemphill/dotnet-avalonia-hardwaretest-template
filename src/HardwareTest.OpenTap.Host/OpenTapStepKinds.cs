@@ -21,8 +21,9 @@ public static class OpenTapStepKinds
         => step is SafeShutdownStep || TypeNameIs(step, "SafeShutdownStep");
 
     public static bool IsOperatorInteraction(ITestStep step)
-        => step is OperatorPromptStep or OperatorInputStep
+        => step is OperatorPromptStep or OperatorInputStep or PhysicalInterventionStep
            || TypeNameIs(step, "OperatorPromptStep")
+           || TypeNameIs(step, "PhysicalInterventionStep")
            || TypeNameIs(step, "OperatorInputStep");
 
     public static bool IsPresentationExempt(ITestStep step)

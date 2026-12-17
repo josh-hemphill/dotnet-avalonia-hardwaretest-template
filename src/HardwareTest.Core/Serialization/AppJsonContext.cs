@@ -15,6 +15,7 @@ namespace HardwareTest.Core.Serialization;
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     UseStringEnumConverter = true)]
+[JsonSerializable(typeof(RestorationNotice))]
 [JsonSerializable(typeof(AppSettings))]
 [JsonSerializable(typeof(UiState))]
 [JsonSerializable(typeof(PlanSlotOverride))]

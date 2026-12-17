@@ -1,6 +1,11 @@
 using System.Globalization;
+using HardwareTest.Core.Reporting;
+using HardwareTest.Core.Runs;
+using HardwareTest.Core.Settings;
 using HardwareTest.Examples.AdvancedProcedure;
+using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Plugins.Instruments;
+using HardwareTest.Tests.Fixtures;
 using InstrumentComponents.Drivers;
 using InstrumentComponents.Drivers.Catalog;
 using InstrumentComponents.Scpi;
@@ -12,6 +17,100 @@ namespace HardwareTest.Tests.OpenTap;
 [Collection("OpenTapSerial")]
 public sealed class StationPilotHelperTests
 {
+    public StationPilotHelperTests() => _ = PublishedLibraryMetadataFixture.Assembly;
+
+    internal static string LargeInventory()
+    {
+        var rows = string.Join(",", Enumerable.Range(1, 300).Select(i =>
+            $$"""{"channel":{{i}},"slot":{{1 + ((i - 1) / 60)}},"local":{{1 + ((i - 1) % 60)}},"module":"Hp34922A"}"""));
+        return $$"""{"commissioning":"NoAutonomousActionsConfirmed","switches":[{{rows}}],"ports":[{"port":1,"slot":6,"local":101,"direction":"Input"}],"clocks":[],"counters":[],"chassisOpenAllAuthorized":false}""";
+    }
+
+    [Theory]
+    [InlineData(4096)]
+    [InlineData(4097)]
+    [InlineData(0)]
+    public void Large_commissioning_is_bounded_on_both_publication_paths_and_executes_the_switch(int length)
+    {
+        using var bench = new Bench();
+        bench.Router.Close();
+        var json = length == 0 ? LargeInventory() : bench.Router.Commissioning.PadRight(length);
+        if (length == 0) Assert.InRange(json.Length, 15000, 20000);
+        bench.Router.Commissioning = json;
+        bench.Router.Open();
+        var before = bench.Wire.Count;
+        var result = bench.Router.Execute(new SwitchChannelIsClosedRequest(1));
+        Assert.True(bench.Wire.Count > before);
+        var step = new DeviceOperationStep { Instrument = bench.Router };
+        var claims = result.Context.Presentation!.HostClaims;
+        Assert.All(claims.Values, value => Assert.InRange(value.Length, 0, 4096));
+        Assert.DoesNotContain("Commissioning", claims.Keys);
+        Assert.Equal(CommissioningKey.Digest(json), claims[CommissioningKey.DigestClaim]);
+        Assert.Equal(CommissioningKey.Reference(json), step.HardwareTestHostCommissioning);
+        if (length != 0) return;
+        DeviceDriverCatalog.ValidateRequest(bench.Router.Binding, new SwitchCloseChannelRequest(300));
+        _ = Assert.Throws<ArgumentException>(() => DeviceDriverCatalog.ValidateRequest(bench.Router.Binding,
+            new SwitchOpenChannelsRequest(new ChannelSelection([1, 301]))));
+        _ = Assert.Throws<ArgumentException>(() => DeviceDriverCatalog.ValidateRequest(bench.Router.Binding, new DigitalIoReadByteRequest(2)));
+    }
+
+    [Fact]
+    public async Task Default_commissioning_follows_command_and_legacy_scalar_through_real_plan_and_exports()
+    {
+        using var temp = new TempDataDirectory();
+        using var bench = new Bench();
+        bench.Router.Close();
+        var json = LargeInventory();
+        bench.Router.Commissioning = json;
+        var plan = new global::OpenTap.TestPlan();
+        foreach (var command in new[] { "SwitchOpenChannel", "SwitchChannelIsClosed" })
+        {
+            plan.ChildTestSteps.Add(new DeviceOperationStep
+            {
+                Name = command,
+                Instrument = bench.Router,
+                Operation = command,
+                Arguments = "channel=1",
+            });
+        }
+        var settings = new AppSettings { UseMockVisa = true, DataDirectory = temp.Path, ExportOpenTapResults = true };
+        using var context = new OpenTapRunContext(settings, Serilog.Log.Logger);
+        var summary = await context.ExecuteAsync(plan, "router", null, null, null, CancellationToken.None, "switch-run",
+            (_, _, _, _, _) => { }, (_, name) => name, null, null, null);
+        Assert.True(summary.Result == RunResult.Passed, summary.ErrorMessage);
+        Assert.Contains("router::ROUT:OPEN (@1001)", bench.Wire);
+        Assert.Contains("router::ROUT:CLOS? (@1001)", bench.Wire);
+        var sample = Assert.Single(summary.Samples);
+        Assert.Null(sample.InstrumentResult);
+        Assert.Equal(0, sample.Value);
+        Assert.Equal(json, Assert.Single(summary.Commissioning).Definition);
+        Assert.Equal(2, summary.CommissioningUses.Count);
+        Assert.Contains(summary.CommissioningUses, use => use.StepRunId == sample.StepRunId);
+        Assert.All(summary.Steps, step => Assert.NotNull(step.Commissioning));
+        var record = new TestRunRecord
+        {
+            RunId = summary.RunId,
+            PlanName = summary.PlanName,
+            Result = summary.Result,
+            Steps = summary.Steps,
+            Samples = summary.Samples,
+            StartedAt = summary.StartedAt,
+            CompletedAt = summary.CompletedAt,
+            Commissioning = summary.Commissioning,
+            CommissioningUses = summary.CommissioningUses,
+        };
+        var store = new FileRunStore(temp.RunsDirectory);
+        await store.SaveAsync(record);
+        var saved = (await store.LoadAsync(record.RunId))!;
+        var directory = Path.Combine(store.GetRunDirectory(record.RunId), "opentap-results");
+        Assert.Equal(2, File.ReadAllLines(Path.Combine(directory, "InstrumentComponents.Commissioning.csv")).Length);
+        Assert.Equal(3, File.ReadAllLines(Path.Combine(directory, "InstrumentComponents.CommissioningUses.csv")).Length);
+        using var reports = new TypstReportService(store, settings);
+        Assert.NotEmpty(await reports.CompileReportAsync(saved, ReportKinds.Status));
+        saved.Commissioning.Clear();
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => reports.CompileReportAsync(saved, ReportKinds.Certification));
+    }
+
     private static WorkflowOptions Options() => new(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(2));
     private static StationPilotPlan Plan() => new(1, [1], [2], 1, 0.01, 2, 0.02, 3, TimeSpan.Zero, TimeSpan.Zero, Options(), hostAuthorized: true);
     [Fact]

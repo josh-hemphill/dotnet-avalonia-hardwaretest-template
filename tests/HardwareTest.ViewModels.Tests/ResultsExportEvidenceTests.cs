@@ -19,7 +19,8 @@ public sealed class ResultsExportEvidenceTests
         var clock = new FakeClock(DateTimeOffset.UnixEpoch);
         var service = new ReportAttestationService(
             new MockOperatorCredentialBroker(canSign: false), store,
-            new AppSettings { AllowPresenceInLieuOfSigning = true }, clock);
+            new AppSettings { AllowPresenceInLieuOfSigning = true }, clock,
+            new Lazy<Core.Reporting.IReportService>(() => new FakeReportService()));
         Assert.True((await service.AttestAsync(run, ReportKinds.Certification)).Succeeded);
         var first = run.Attestations[0];
         clock.Advance(TimeSpan.FromSeconds(1));

@@ -72,6 +72,28 @@ internal sealed class OpenTapFileResultExporter(string outputDirectory, ILogger?
 
     internal void Close() => FlushAndClose();
 
+    internal void WriteCommissioning(CommissioningUse use, CommissioningEvidence? evidence)
+    {
+        lock (_sync)
+        {
+            var step = use.StepRunId.ToString("D");
+            if (evidence is { Definition: { } text })
+            {
+                var definitions = GetOrCreateWriter("InstrumentComponents.Commissioning",
+                    ["Version", "Endpoint", "DriverId", "Sha256", "DefinitionUtf8Base64"], identity: "commissioning-index")
+                    ?? throw new IOException("Cannot write commissioning definitions.");
+                definitions.Stream.WriteLine(string.Join(",", new[] { step,
+                    evidence.Version.ToString(CultureInfo.InvariantCulture), evidence.Key.Endpoint, evidence.Key.DriverId,
+                    evidence.Key.Sha256, Convert.ToBase64String(Encoding.UTF8.GetBytes(text)) }.Select(Escape)));
+            }
+            var links = GetOrCreateWriter("InstrumentComponents.CommissioningUses",
+                ["StepId", "PublicationId", "Endpoint", "DriverId", "Sha256"], identity: "commissioning-uses")
+                ?? throw new IOException("Cannot write commissioning uses.");
+            links.Stream.WriteLine(string.Join(",", new[] { step, use.StepId?.ToString("D") ?? "",
+                use.PublicationId ?? "", use.Key.Endpoint, use.Key.DriverId, use.Key.Sha256 }.Select(Escape)));
+        }
+    }
+
     internal void WriteInstrumentPublication(Guid stepRunId, ResultTable result, DateTimeOffset receivedAt, InstrumentResultProvenance metadata)
     {
         try
@@ -79,19 +101,21 @@ internal sealed class OpenTapFileResultExporter(string outputDirectory, ILogger?
             lock (_sync)
             {
                 var writer = GetOrCreateWriter("InstrumentComponents.Publications", ["Table", "PublicationId", "HostReceivedUtc", "ParametersJson"], identity: "publication-index");
+                if (writer is null && metadata.Commissioning is not null) throw new IOException("Cannot write commissioning reference.");
                 writer?.Stream.WriteLine(string.Join(",", new[] { stepRunId.ToString("D"), metadata.Table, metadata.PublicationId,
                     receivedAt.ToString("O", CultureInfo.InvariantCulture),
                     JsonSerializer.Serialize(metadata.Parameters, InstrumentExportJson.Default.DictionaryStringString) }.Select(Escape)));
-                WriteTable(stepRunId, result, metadata.PublicationId);
+                WriteTable(stepRunId, result, metadata.PublicationId, required: metadata.Commissioning is not null);
             }
         }
         catch (Exception ex)
         {
             _logger.Warning(ex, "OpenTAP result export failed for table {Table}", result.Name);
+            if (metadata.Commissioning is not null) throw;
         }
     }
 
-    private void WriteTable(Guid stepRunId, ResultTable result, string? publication = null)
+    private void WriteTable(Guid stepRunId, ResultTable result, string? publication = null, bool required = false)
     {
         var columns = publication is not null ? InstrumentResultTables.OrderedColumns(result) : result.Columns ?? [];
         var workflow = WorkflowObservationTables.HasWorkflowFields(result);
@@ -101,6 +125,7 @@ internal sealed class OpenTapFileResultExporter(string outputDirectory, ILogger?
         var csv = GetOrCreateWriter(exportName, columns.Select(column => column.Name), publication is not null, identity);
         if (csv is null)
         {
+            if (required) throw new IOException("Cannot write commissioned instrument results.");
             return;
         }
 

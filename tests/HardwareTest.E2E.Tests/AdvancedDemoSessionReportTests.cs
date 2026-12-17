@@ -75,7 +75,15 @@ public sealed class AdvancedDemoSessionReportTests
                 }
                 foreach (var field in run.Interaction.InteractionFields.Where(field => field.IsChoice))
                     field.SelectedChoice ??= field.Choices[0];
-                run.ContinueOperatorAttention();
+                if (run.Interaction.RequiresDeliberateConfirmation)
+                {
+                    var host = shown.Window.GetVisualDescendants().OfType<InteractionHostView>().Single(view => view.IsEffectivelyVisible);
+                    OperatorWorkflowUiTests.Click(host.FindControl<Button>("ContinueButton")!);
+                }
+                else
+                {
+                    run.ContinueOperatorAttention();
+                }
             }
             return execute.IsCompleted;
         }, TimeSpan.FromMinutes(2), "The Advanced Procedure did not complete.");
@@ -115,12 +123,20 @@ public sealed class AdvancedDemoSessionReportTests
         await main.Results.OpenRunByIdAsync(saved.RunId);
         var spectrumTile = Assert.Single(main.Results.WaveformTiles, tile => tile.MetricKey == envelope.MetricKey && tile.Unit == envelope.Unit);
         main.Results.SelectedWaveform = spectrumTile;
-        Assert.Equal(spectrum.Length * 3, spectrumTile.YsLength);
+        // PeakBins use one measured point and a gap to avoid implying interpolation.
+        Assert.Equal(spectrum.Length * 2, spectrumTile.YsLength);
         var plottedLimits = Assert.IsType<Widgets.MeasurementPlot.PlotPointLimits>(spectrumTile.PointLimits);
         Assert.Equal(spectrumTile.YsLength, plottedLimits.Lower.Length);
         Assert.Equal(spectrumTile.YsLength, plottedLimits.Upper.Length);
-        Assert.Equal(spectrum[1].LimitLow, plottedLimits.Lower[3]);
-        Assert.Equal(spectrum[^1].LimitHigh, plottedLimits.Upper[^1]);
+        for (var i = 0; i < spectrum.Length; i++)
+        {
+            var point = i * 2;
+            Assert.Equal(spectrum[i].CaptureCoordinate, spectrumTile.Xs[point]);
+            Assert.Equal(spectrum[i].Value, spectrumTile.Ys[point]);
+            Assert.True(double.IsNaN(spectrumTile.Ys[point + 1]));
+            Assert.Equal(spectrum[i].LimitLow, plottedLimits.Lower[point]);
+            Assert.Equal(spectrum[i].LimitHigh, plottedLimits.Upper[point]);
+        }
         Assert.True(main.Results.WaveformOverlay.HasLimits);
 
         var artifact = Assert.Single(saved.Reports, report => report.Kind == "job-order");

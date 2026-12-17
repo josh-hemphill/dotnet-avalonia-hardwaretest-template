@@ -60,7 +60,7 @@ public sealed class SerialFenceRecovery(IOperatorCredentialBroker credentials, I
         }
     }
 
-    private static bool Verify(X509Certificate2 certificate, string? algorithm, byte[] message, byte[] signature)
+    internal static bool Verify(X509Certificate2 certificate, string? algorithm, byte[] message, byte[] signature)
     {
         if (algorithm == AttestationAlgorithm.PivRsaPkcs1Sha256)
         {

@@ -63,6 +63,13 @@ public static partial class DeviceDriverCatalog
         if (!AvailableOperations(binding).Contains(request.Operation.ToString(), StringComparer.Ordinal))
             throw new ArgumentException($"{Find(binding.DriverId).DisplayName} does not advertise {request.Operation} for this inventory.");
         ValidateCommissionedRequest(binding.DriverId, request);
+        if (binding.DriverId == "keysight.hp3497a" && request is DataAcquisitionMeasureVoltageDcRequest measurement
+            && ConfirmedChannelInventory(binding)?.Contains(measurement.Channel) != true)
+        {
+            throw new ArgumentException($"Input {measurement.Channel} is unavailable in the commissioned HP 3497A inventory.");
+        }
+        if (binding.DriverId == "keysight.34980a")
+            ValidateMainframeSelection(Configuration(binding.Commissioning, DeviceConfigurationJsonContext.Default.Hp34980Configuration), request);
         if (GenericProfile(binding) is not { } profile) return;
         var plan = profile.OperationPlans.Single(plan => plan.Operation == request.Operation);
         var tokens = plan.Tokens;
@@ -81,6 +88,53 @@ public static partial class DeviceDriverCatalog
             if (value is null || !choices.ContainsKey(value))
                 throw new ArgumentException($"{name}: choose {string.Join(", ", choices.Keys)}.");
         }
+    }
+
+    // The factory advertises operations across the chassis. A particular switch,
+    // counter, clock or port still has to exist in this station's frozen inventory.
+    private static void ValidateMainframeSelection(Hp34980Configuration inventory, CatalogRequest request)
+    {
+        bool Switch(uint key)
+        {
+            return inventory.Switches.Any(item => item.Channel == key);
+        }
+
+        bool Counter(uint key)
+        {
+            return inventory.Counters?.Any(item => item.Channel == key) == true;
+        }
+
+        bool Clock(uint key)
+        {
+            return inventory.Clocks?.Any(item => item.Module == key) == true;
+        }
+
+        var valid = request switch
+        {
+            SwitchOpenChannelRequest p => Switch(p.Channel),
+            SwitchCloseChannelRequest p => Switch(p.Channel),
+            SwitchChannelIsClosedRequest p => Switch(p.Channel),
+            SwitchOpenChannelsRequest p => p.Channels.Channels.All(Switch),
+            SwitchCloseChannelsRequest p => p.Channels.Channels.All(Switch),
+            SwitchChannelsAreClosedRequest p => p.Channels.Channels.All(Switch),
+            DigitalIoReadByteRequest p => inventory.Ports.Any(item => item.Port == p.Port && item.Direction == Hp34980Direction.Input),
+            DigitalIoWriteByteRequest p => inventory.Ports.Any(item => item.Port == p.Port && item.Direction == Hp34980Direction.Output),
+            DigitalIoSetClockFrequencyRequest p => Clock(p.Module),
+            DigitalIoProgramClockFrequencyRequest p => Clock(p.Module),
+            DigitalIoReadClockFrequencyRequest p => Clock(p.Module),
+            DigitalIoSetClockLevelRequest p => Clock(p.Module),
+            DigitalIoReadClockLevelRequest p => Clock(p.Module),
+            DigitalIoSetClockEnabledRequest p => Clock(p.Module),
+            DigitalIoReadClockEnabledRequest p => Clock(p.Module),
+            CounterMeasureFrequencyChannelRequest p => Counter(p.Channel),
+            CounterMeasurePeriodChannelRequest p => Counter(p.Channel),
+            CounterMeasurePulseWidthChannelRequest p => Counter(p.Channel),
+            CounterMeasureDutyCycleChannelRequest p => Counter(p.Channel),
+            CounterReadTotalizeChannelRequest p => Counter(p.Channel),
+            CounterSetInputThresholdRequest p => Counter(p.Channel),
+            _ => true,
+        };
+        if (!valid) throw new ArgumentException($"{request.Operation} selects an unavailable 34980A channel, port or module.");
     }
 
     private static void ValidateCommissionedRequest(string driverId, CatalogRequest request)

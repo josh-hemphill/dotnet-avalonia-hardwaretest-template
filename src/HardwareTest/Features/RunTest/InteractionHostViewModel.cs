@@ -22,6 +22,9 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null) : 
     private static readonly IBrush SafetyBrush = new SolidColorBrush(Color.Parse("#C62828"));
 
     [Reactive] private bool _continueOnly;
+    [Reactive] private bool _requiresDeliberateConfirmation;
+    [Reactive] private string _continueLabel = "Continue";
+    private OperatorPromptSeverity _severity;
     [Reactive] private IBrush _promptBorder = NormalBrush;
     [Reactive] private string? _severityLabel;
     [Reactive] private Bitmap? _diagram;
@@ -46,12 +49,15 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null) : 
     /// Shows the prompt card for a host request, falling back to a plain progress message.
     public void Apply(OperatorInteractionRequest? request, string? fallbackMessage)
     {
-        if (request is not null && request.Id == RequestId)
+        if (request is not null && request.Id == RequestId && request.Severity == _severity)
         {
             ApplyReadout(request);
             return;
         }
 
+        _severity = request?.Severity ?? OperatorPromptSeverity.Normal;
+        RequiresDeliberateConfirmation = request?.RequiresDeliberateConfirmation == true;
+        ContinueLabel = RequiresDeliberateConfirmation ? "Acknowledge and continue" : "Continue";
         RequestId = request?.Id;
         _readoutSequence = -1;
         ReadoutText = null;
@@ -74,7 +80,9 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null) : 
         ProducerStepName = request?.ProducerStepName;
         InteractionValidationError = null;
         InteractionTitle = request?.Title ?? "Operator attention";
-        OperatorPromptMessage = request?.Message ?? fallbackMessage;
+        OperatorPromptMessage = request?.Restoration is { } duty
+            ? $"{request.Message}\n\nAfter the run, restore the station in Settings → Physical restoration. {duty.Instructions}"
+            : request?.Message ?? fallbackMessage;
         ClearFields();
         if (request?.Fields is { Count: > 0 })
         {
@@ -94,6 +102,9 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null) : 
     public void Clear()
     {
         RequestId = null;
+        _severity = OperatorPromptSeverity.Normal;
+        RequiresDeliberateConfirmation = false;
+        ContinueLabel = "Continue";
         _readoutSequence = -1;
         ReadoutText = null;
         ContinueOnly = false;
@@ -129,7 +140,7 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null) : 
         out Dictionary<string, string> values)
     {
         values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        if (request?.Id != RequestId)
+        if (request?.Id != RequestId || (request is not null && request.Severity != _severity))
         {
             if (request is not null)
                 Apply(request, fallbackMessage: null);

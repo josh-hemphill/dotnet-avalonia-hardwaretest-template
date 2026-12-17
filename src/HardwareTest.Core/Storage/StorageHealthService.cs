@@ -86,6 +86,9 @@ public sealed class StorageHealthService(
         };
     }
 
+    internal static DriveInfo DataDrive(string fullPath)
+        => new(OperatingSystem.IsWindows() ? Path.GetPathRoot(fullPath)! : fullPath);
+
     private static long? TryGetAvailableBytes(string path)
     {
         try
@@ -102,7 +105,8 @@ public sealed class StorageHealthService(
                 return null;
             }
 
-            var info = new DriveInfo(root);
+            // Unix data directories may live on a separate mount from /.
+            var info = DataDrive(full);
             return info.IsReady ? info.AvailableFreeSpace : null;
         }
         catch

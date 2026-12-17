@@ -179,6 +179,8 @@ public sealed class TypstReportService(
                 AppJsonContext.Default.SuiteRunRecord, SchemaDocumentTypes.SuiteRunRecord, SchemaVersions.SuiteRunRecord,
                 cancellationToken).ConfigureAwait(false);
         }
+        // Each child has already passed RequireReportWritable independently. Preserve its
+        // boundaries in the flattened report because another plan may reuse its step IDs.
         var aggregate = new TestRunRecord
         {
             SchemaVersion = SchemaVersions.TestRunRecord,
@@ -188,8 +190,15 @@ public sealed class TypstReportService(
             StartedAt = suiteRun.StartedAt,
             CompletedAt = suiteRun.CompletedAt,
             Simulation = suiteRun.PlanRuns.Select(run => run.Simulation).FirstOrDefault(mode => mode is not null),
+            SuiteHealthVariances = suiteRun.PlanRuns.Where(run => run.StationHealth is { VariancePending: true })
+                .ToDictionary(run => run.RunId, run => run.StationHealth!),
             Result = suiteRun.Result,
             ErrorMessage = suiteRun.ErrorMessage,
+            Commissioning = [.. suiteRun.PlanRuns.SelectMany(p => p.Commissioning).DistinctBy(entry => entry.Key)],
+            CommissioningUses = [.. suiteRun.PlanRuns.SelectMany(p => p.CommissioningUses)],
+            SuiteCommissioningScopes = suiteRun.PlanRuns.Any(p => p.CommissioningUses.Count > 0)
+                ? [.. suiteRun.PlanRuns.Select(p => new SuiteCommissioningScope(p.RunId, p.CommissioningUses.Count, p.Steps.Count, p.Samples.Count))]
+                : null,
             Samples = [.. suiteRun.PlanRuns.SelectMany(p => p.Samples)],
             Steps = [.. suiteRun.PlanRuns.SelectMany(p => p.Steps)],
         };
@@ -305,6 +314,8 @@ public sealed class TypstReportService(
         ReportPlotPolicy? plotPolicy = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        StationHealthEvidence.Validate(run);
+        _ = CommissioningKey.Resolve(run);
         if (run.Simulation is not null && kind != ReportKinds.Status)
             throw new InvalidDataException("Simulation runs support diagnostic reports only.");
 
@@ -334,6 +345,27 @@ public sealed class TypstReportService(
         return CompileOnce(assets, run, resultJson, includePlots, plotPolicy, includeHistory, history, title, kind, compileIdentity, cancellationToken);
     }
 
+    // Change only the known old proof claims in the in-memory copy. The identity
+    // block is conditional, so unsigned instructions must sit outside that block.
+    private static string AdaptLegacyProof(string template)
+    {
+        const string oldProof = "Cryptographic proof, when used, is the detached attestation sidecar hashed to this PDF.";
+        if (!template.Contains(oldProof, StringComparison.Ordinal)) return template;
+        const string oldHeading = "#text(fill: green)[*CERTIFIED PASS — full suite*]";
+        const string heading = """
+            #if sys.inputs.proofFormat == "PAdES-B-B" [
+              #text(fill: green)[*CERTIFIED PASS — full suite*]
+            ] else [
+              #text(fill: green)[*FULL SUITE PASSED*]
+            ]
+            """;
+        return "#sys.inputs.proofInstructions\n\n" + template
+            .Replace(oldProof, string.Empty, StringComparison.Ordinal)
+            .Replace("== Certified by", "== Badge attestation", StringComparison.Ordinal)
+            .Replace("The person who certifies this report may differ from the session operator.", string.Empty, StringComparison.Ordinal)
+            .Replace(oldHeading, heading, StringComparison.Ordinal);
+    }
+
     private byte[] CompileOnce(
         TypstReportAssets assets,
         TestRunRecord run,
@@ -357,17 +389,47 @@ public sealed class TypstReportService(
             : null;
         ReportAttestationStamp.FormatInputs(attestation, out var attestationKind, out var attestationDetail, out var attestationAt);
 
+        assets = assets with { Template = AdaptLegacyProof(assets.Template) };
+
+        var variance = run.StationHealth is { VariancePending: true } || run.SuiteHealthVariances is { Count: > 0 };
+        var health = run.SuiteHealthVariances is { Count: > 0 } approvals
+            ? string.Join("\n\n", approvals.Select(pair => $"Child run {pair.Key}\n{pair.Value.Describe()}"))
+            : run.StationHealth?.Describe() ?? string.Empty;
+        if (variance)
+        {
+            // Prepend independent, printable evidence even for a saved or product-specific template.
+            // All operator content goes through sys.inputs and cannot become Typst source.
+            const string reviewPage = """
+                #page[
+                  = Engineering variance review pending
+                  #block(stroke: 1pt, inset: 10pt, width: 100%)[
+                    *EXPIRED STATION HEALTH* #linebreak()
+                    The operator approved use of a previous result for this run only.
+                    Engineering acceptance is pending regardless of the measurement verdict.
+                  ]
+                  *Run* #sys.inputs.runId #linebreak()
+                  *Program* #sys.inputs.planName #linebreak()
+                  *Measurement result* #sys.inputs.measurementResult
+                  #v(1em)
+                  #for row in sys.inputs.stationHealth.split("\n") [#row #linebreak()]
+                ]
+                """;
+            assets = assets with { Template = reviewPage + "\n" + assets.Template };
+        }
         return _compiler.Value.Compile(assets, new Dictionary<string, string>
         {
             ["title"] = title,
             ["runId"] = run.RunId,
             ["planName"] = run.PlanName,
+            ["stationHealth"] = health,
+            ["stationHealthVariance"] = variance ? "pending" : string.Empty,
             ["executionScope"] = run.ExecutionScopeText,
             ["executionScopeKind"] = run.ExecutionScope ?? string.Empty,
             ["referenceEvidence"] = HardwareTest.Core.BenchReferences.BenchReferenceEvidence.Describe(run),
             ["includeReferenceEvidence"] = run.ReferenceRules.Count > 0 || run.ReferenceUses.Count > 0 ? "true" : "false",
             ["dutSerial"] = run.DutSerial ?? "n/a",
-            ["result"] = run.Result.ToString(),
+            ["measurementResult"] = run.Result.ToString(),
+            ["result"] = variance && run.Result == RunResult.Passed ? "Variance pending" : run.Result.ToString(),
             ["startedAt"] = run.StartedAt.ToString("u", CultureInfo.InvariantCulture),
             ["completedAt"] = run.CompletedAt?.ToString("u", CultureInfo.InvariantCulture) ?? "n/a",
             ["sampleCount"] = run.Samples.Count.ToString(CultureInfo.InvariantCulture),
@@ -397,6 +459,8 @@ public sealed class TypstReportService(
             ["attestationKind"] = attestationKind,
             ["attestationDetail"] = attestationDetail,
             ["attestationAt"] = attestationAt,
+            ["proofFormat"] = attestation?.SignatureFormat ?? (attestation is null ? "unsigned" : "presence"),
+            ["proofInstructions"] = ReportAttestationStamp.ProofInstructions(attestation),
         }, new Dictionary<string, string> { ["run.json"] = resultJson }, cancellationToken);
     }
 

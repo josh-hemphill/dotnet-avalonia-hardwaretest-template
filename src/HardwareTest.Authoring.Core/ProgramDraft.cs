@@ -67,7 +67,12 @@ public abstract record SetupAction
 
 public sealed record IdentitySetup(string InstrumentSlot) : SetupAction;
 
-public sealed record OperatorPromptSetup(string Name, string Message) : SetupAction;
+public sealed record OperatorPromptSetup(string Name, string Message) : SetupAction
+{
+    public string? RestorationActionId { get; init; }
+    public string? RestorationInstructions { get; init; }
+    public bool RequiresRestoration => RestorationActionId is not null || RestorationInstructions is not null;
+}
 
 public sealed record OperatorInputSetup(
     string Name,

@@ -161,20 +161,26 @@ public sealed class StationHealthStoreTests
         {
             new()
             {
+                CalibrationScalar = StationHealthRecorder.OffsetMetric,
                 MetricKey = StationHealthRecorder.OffsetMetric,
                 Value = 0.002,
                 Unit = "V",
                 LimitLow = -0.01,
                 LimitHigh = 0.01,
                 ResultSource = SampleResultSources.Cached,
+                CachedMeasuredAt = clock.UtcNow,
+                CachedExpiresAt = clock.UtcNow.AddHours(24),
             },
             new()
             {
+                CalibrationScalar = StationHealthRecorder.AgeMetric,
                 MetricKey = StationHealthRecorder.AgeMetric,
                 Value = 1.5,
                 Unit = "h",
                 LimitHigh = 24,
                 ResultSource = SampleResultSources.Cached,
+                CachedMeasuredAt = clock.UtcNow,
+                CachedExpiresAt = clock.UtcNow.AddHours(24),
             },
         };
 

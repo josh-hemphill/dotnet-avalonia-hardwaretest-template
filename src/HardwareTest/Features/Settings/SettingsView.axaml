@@ -21,6 +21,39 @@
             </WrapPanel>
           </StackPanel>
         </Border>
+        <Border x:Name="RestorationCard" IsVisible="{Binding ShowRestoration}"
+                BorderBrush="{DynamicResource OperatorErrorText}" BorderThickness="1" CornerRadius="4">
+          <StackPanel Margin="8" Spacing="8">
+            <TextBlock Text="Physical restoration" Classes="settings-h2" AutomationProperties.HeadingLevel="2"/>
+            <TextBlock Text="Check isolation and electrical safety independently. Signing records the physical restoration only."
+                       TextWrapping="Wrap" FontWeight="SemiBold"/>
+            <StackPanel Spacing="8" IsEnabled="{Binding !RestorationBusy}">
+              <Button Content="Refresh checklist" Command="{Binding RefreshRestorationsCommand}"/>
+              <ListBox ItemsSource="{Binding Restorations}" SelectedItem="{Binding SelectedRestoration, Mode=TwoWay}"
+                       MaxHeight="160" Margin="0,0,8,0" AutomationProperties.Name="Pending physical restorations">
+                <ListBox.ItemTemplate>
+                  <DataTemplate x:DataType="hardware:RestorationNotice">
+                    <TextBlock Text="{Binding Summary}" TextWrapping="Wrap"/>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+              <TextBlock Text="{Binding RestorationDetail}" TextWrapping="Wrap"/>
+              <SelectableTextBlock Text="{Binding RestorationKey}" TextWrapping="Wrap" FontSize="12"
+                                   AutomationProperties.Name="Restoration policy key"/>
+              <StackPanel Spacing="8" IsEnabled="{Binding CanSignRestoration}">
+                <CheckBox IsChecked="{Binding PhysicallyRestored}">
+                  <TextBlock Text="I verified the selected configuration has been physically restored." TextWrapping="Wrap"/>
+                </CheckBox>
+                <TextBox Text="{Binding RestorationReason}" MaxLength="500" PlaceholderText="{Binding ReasonPrompt}"
+                         AutomationProperties.Name="Physical restoration reason"/>
+                <TextBox Text="{Binding RestorationPin}" PasswordChar="*" PlaceholderText="Badge PIN, if required"
+                         AutomationProperties.Name="Restoration badge PIN"/>
+                <Button Content="Sign and clear selected action" Command="{Binding SignRestorationCommand}" IsEnabled="{Binding PhysicallyRestored}"/>
+              </StackPanel>
+            </StackPanel>
+            <TextBlock Text="{Binding RestorationStatus}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Assertive"/>
+          </StackPanel>
+        </Border>
         <StackPanel Spacing="12">
           <TextBlock Text="Operator preferences" Classes="settings-h2" TextWrapping="Wrap" AutomationProperties.HeadingLevel="2"/>
           <Grid ColumnDefinitions="180,*" ColumnSpacing="12">

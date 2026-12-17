@@ -8,6 +8,7 @@ public sealed class OpenTapRunControlState : IDisposable
 {
     private readonly object _sync = new();
     private readonly Dictionary<string, TaskCompletionSource<OperatorInteractionResponse>> _interactions = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _seenPrompts = new(StringComparer.Ordinal);
     private CancellationTokenSource? _cts;
     private bool _safetyStopLatched;
     private readonly Dictionary<CancellationTokenSource, int> _cancelLeases = [];
@@ -75,6 +76,7 @@ public sealed class OpenTapRunControlState : IDisposable
 
             _cts = CancellationTokenSource.CreateLinkedTokenSource(externalToken);
             _safetyStopLatched = false;
+            _seenPrompts.Clear();
             IsAwaitingOperator = false;
             OperatorPromptMessage = null;
             PendingInteraction = null;
@@ -116,6 +118,7 @@ public sealed class OpenTapRunControlState : IDisposable
         lock (_sync)
         {
             if (transportOnly && PendingInteraction is not null) return;
+            if (response is null && PendingInteraction?.RequiresDeliberateConfirmation == true) return;
             // A delayed or duplicate response must not complete a newer request.
             if (response is not null && response.RequestId != PendingInteraction?.Id) return;
             if (response is { Cancelled: true } && PendingInteraction is { ContinueOnly: true }) return;
@@ -207,6 +210,9 @@ public sealed class OpenTapRunControlState : IDisposable
     {
         lock (_sync)
         {
+            // A delayed reply to an earlier prompt must never authorize a new intervention.
+            if (!_seenPrompts.Add(request.Id) && request.RequiresDeliberateConfirmation)
+                throw new InvalidOperationException("Each Safety decision requires a new interaction ID.");
             if (!_interactions.TryAdd(request.Id, new(TaskCreationOptions.RunContinuationsAsynchronously)))
                 throw new InvalidOperationException("An operator interaction with this ID is already outstanding.");
             PendingInteraction = request;
@@ -227,7 +233,8 @@ public sealed class OpenTapRunControlState : IDisposable
         lock (_sync)
         {
             if (PendingInteraction?.Id != update.Id || _cts?.IsCancellationRequested == true) return false;
-            PendingInteraction = update;
+            // Readout refreshes cannot change the active prompt contract.
+            PendingInteraction = PendingInteraction with { Readout = update.Readout, ReadoutSequence = update.ReadoutSequence };
             return true;
         }
     }

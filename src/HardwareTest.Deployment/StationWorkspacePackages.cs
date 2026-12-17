@@ -31,19 +31,20 @@ public static class StationWorkspacePackages
 
             var destination = Path.Combine(scratch, $"dependency-{staged.Count}.TapPackage");
             await StageAsync(DeploymentFiles.Under(root, package.Source), destination, package.Sha256, token).ConfigureAwait(false);
-            VerifyIdentity(destination, package);
+            if (ReadIdentity(destination) != (package.Name, package.Version))
+                throw new InvalidDataException($"Workspace package identity differs from its pin '{package.Name}' {package.Version}: {package.Source}");
             staged.Add(destination);
         }
 
         return [.. staged];
     }
 
-    private static void VerifyIdentity(string archivePath, StationLockedWorkspacePackage package)
+    internal static (string Name, string Version) ReadIdentity(string archivePath)
     {
         using var archive = ZipFile.OpenRead(archivePath);
         var metadata = archive.Entries.Where(entry => Path.GetFileName(entry.FullName).Equals("package.xml", StringComparison.OrdinalIgnoreCase)).ToArray();
         if (metadata.Length != 1)
-            throw new InvalidDataException($"Expected one package.xml for workspace dependency: {package.Source}");
+            throw new InvalidDataException($"Expected one package.xml in workspace package: {archivePath}");
 
         using var stream = metadata[0].Open();
         using var reader = XmlReader.Create(stream, new XmlReaderSettings
@@ -53,13 +54,13 @@ public static class StationWorkspacePackages
             MaxCharactersInDocument = 8 * 1024 * 1024,
         });
         var identity = XDocument.Load(reader).Root;
-        if (identity?.Name.LocalName != "Package" || ((string?)identity.Attribute("Name"))?.Trim() != package.Name
-            || ((string?)identity.Attribute("Version"))?.Trim() != package.Version)
-        {
-            throw new InvalidDataException($"Workspace package identity differs from its pin '{package.Name}' {package.Version}: {package.Source}");
-        }
-        if (metadata[0].FullName != "package.xml" && metadata[0].FullName != $"Packages/{package.Name}/package.xml")
-            throw new InvalidDataException($"Package metadata must be at package.xml or Packages/{package.Name}/package.xml: {package.Source}");
+        var name = ((string?)identity?.Attribute("Name"))?.Trim();
+        var version = ((string?)identity?.Attribute("Version"))?.Trim();
+        if (identity?.Name.LocalName != "Package" || string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(version))
+            throw new InvalidDataException($"Missing workspace package identity: {archivePath}");
+        if (metadata[0].FullName != "package.xml" && metadata[0].FullName != $"Packages/{name}/package.xml")
+            throw new InvalidDataException($"Package metadata must be at package.xml or Packages/{name}/package.xml: {archivePath}");
+        return (name, version);
     }
 
     internal static async Task StageAsync(string source, string destination, string sha256, CancellationToken token)

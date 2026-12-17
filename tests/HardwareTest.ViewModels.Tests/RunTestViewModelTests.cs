@@ -606,6 +606,25 @@ public sealed class RunTestViewModelTests
     }
 
     [Fact]
+    public async Task Footer_and_automation_reveal_safety_but_only_the_card_acknowledges_it()
+    {
+        var session = new FakeOpenTapSession();
+        var vm = CreateVm(session);
+        vm.UiScheduler = action => action();
+        var request = OperatorInteractionRequest.ConfirmOnly("Connect leads") with { Severity = OperatorPromptSeverity.Safety };
+        session.BeginInteraction(request);
+        vm.ContinueOperatorAttention();
+        await vm.ContinueOperatorAttentionAsync();
+        Assert.True(vm.Interaction.RequiresDeliberateConfirmation);
+        Assert.Null(session.LastInteractionResponse);
+        Assert.True(vm.Interaction.IsAwaitingOperator);
+        await vm.ContinueOperatorCommand.ExecuteAsync();
+        Assert.Equal(request.Id, session.LastInteractionResponse?.RequestId);
+        Assert.False(vm.Interaction.IsAwaitingOperator);
+        Assert.False(vm.Interaction.RequiresDeliberateConfirmation);
+    }
+
+    [Fact]
     public async Task Continue_clears_pending_await_so_flush_does_not_revive()
     {
         var vm = CreateVm();

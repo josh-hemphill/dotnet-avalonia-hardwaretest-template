@@ -97,12 +97,23 @@ public sealed class AuthoringSetupDto
     public string? InstrumentSlot { get; set; }
     public string? Name { get; set; }
     public string? Message { get; set; }
+    public string? RestorationActionId { get; set; }
+    public string? RestorationInstructions { get; set; }
     public string? Title { get; set; }
     public string? StringFieldId { get; set; }
     public string? NumberFieldId { get; set; }
     internal static AuthoringSetupDto From(SetupAction action) => action switch
     {
         IdentitySetup a => new() { Kind = "identity", NodeId = a.NodeId, InstrumentSlot = a.InstrumentSlot },
+        OperatorPromptSetup { RequiresRestoration: true } a => new()
+        {
+            Kind = "restoration",
+            NodeId = a.NodeId,
+            Name = a.Name,
+            Message = a.Message,
+            RestorationActionId = a.RestorationActionId ?? "",
+            RestorationInstructions = a.RestorationInstructions ?? "",
+        },
         OperatorPromptSetup a => new() { Kind = "prompt", NodeId = a.NodeId, Name = a.Name, Message = a.Message },
         OperatorInputSetup a => new() { Kind = "input", NodeId = a.NodeId, Name = a.Name, Title = a.Title, Message = a.Message, StringFieldId = a.StringFieldId, NumberFieldId = a.NumberFieldId },
         _ => throw new InvalidDataException("Unknown setup variant.")
@@ -110,7 +121,12 @@ public sealed class AuthoringSetupDto
     internal SetupAction ToAction() => (Kind switch
     {
         "identity" => (SetupAction)new IdentitySetup(Need(InstrumentSlot)),
-        "prompt" => new OperatorPromptSetup(Need(Name), Need(Message)),
+        "restoration" => new OperatorPromptSetup(Need(Name), Need(Message))
+        {
+            RestorationActionId = Need(RestorationActionId),
+            RestorationInstructions = Need(RestorationInstructions),
+        },
+        "prompt" when RestorationActionId is null && RestorationInstructions is null => new OperatorPromptSetup(Need(Name), Need(Message)),
         "input" => new OperatorInputSetup(Need(Name), Need(Title), Need(Message), StringFieldId, NumberFieldId),
         _ => throw new InvalidDataException($"Unknown setup discriminator '{Kind}'.")
     }) with

@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Xml.Serialization;
 using HardwareTest.Core.Hardware;
+using HardwareTest.Core.Runs;
 using InstrumentComponents.Drivers;
 using InstrumentComponents.Drivers.Catalog;
 using InstrumentComponents.OpenTap;
@@ -74,6 +75,8 @@ public static class RegisteredDevices
     public static IReadOnlyDictionary<Guid, string>? AuthoredSlots { get => Slots.Value; internal set => Slots.Value = value; }
     public static string AuthoredSlot(Guid stepId, RegisteredInstrument instrument) => AuthoredSlots?.GetValueOrDefault(stepId) ?? instrument.Name;
     public static DeviceBinding ResolveBinding(DeviceBinding raw) => BindingResolver?.Invoke(raw) ?? DeviceBindingSettings.Merge(raw, new("", raw.Address));
+    private static readonly SessionLocal<Action<CommissioningKey, string>?> Evidence = new(null, autoDispose: false);
+    internal static Action<CommissioningKey, string>? RegisterCommissioning { get => Evidence.Value; set => Evidence.Value = value; }
     private static readonly SessionLocal<Action<string, Exception>?> Failure = new(null, autoDispose: false);
     public static Action<string, Exception>? OperationFailure { get => Failure.Value; set => Failure.Value = value; }
     private static readonly SessionLocal<Action?> Gate = new(null, autoDispose: false);
@@ -185,6 +188,7 @@ public sealed class RegisteredInstrument : Instrument
             var binding = composed ?? RegisteredDevices.ResolveBinding(raw);
             var connector = RegisteredDevices.Connector ?? throw new InvalidOperationException("No HardwareTest device connector is registered.");
             _ = DeviceDriverCatalog.AvailableOperations(binding);
+            _ = Presentation(binding, policy);
             var transport = connector(TimeSpan.FromMilliseconds(binding.TimeoutMilliseconds));
             if (policy == DeviceExecutionPolicy.OwnedWorkflows) client = DeviceDriverCatalog.OpenClient(binding, transport);
             else handle = DeviceDriverCatalog.Open(binding, transport);
@@ -269,18 +273,36 @@ public sealed class RegisteredInstrument : Instrument
         }
     }
     private OpenTapDevicePresentation Presentation(DeviceBinding binding, DeviceExecutionPolicy policy, string? authoredLogicalSlot = null)
-        => new(hostClaims: new Dictionary<string, string>
+    {
+        var presentation = DescribeBinding(binding, policy, Name, authoredLogicalSlot);
+        if (presentation.HostClaims.TryGetValue(CommissioningKey.DigestClaim, out var digest))
+            RegisteredDevices.RegisterCommissioning?.Invoke(new(binding.Address, binding.DriverId, digest), binding.Commissioning);
+        return presentation;
+    }
+
+    // Shared passive contract for direct operations, composite captures and deployment.
+    internal static void ValidatePresentation(DeviceBinding binding, DeviceExecutionPolicy policy, string owner)
+        => _ = DescribeBinding(binding, policy, owner);
+
+    private static OpenTapDevicePresentation DescribeBinding(DeviceBinding binding, DeviceExecutionPolicy policy,
+        string owner, string? authoredLogicalSlot = null)
+    {
+        var claims = new Dictionary<string, string>
         {
-            ["AuthoredLogicalSlot"] = authoredLogicalSlot ?? Name,
-            ["ActualOwnerSlot"] = Name,
+            ["AuthoredLogicalSlot"] = authoredLogicalSlot ?? owner,
+            ["ActualOwnerSlot"] = owner,
             ["Endpoint"] = binding.Address,
-            ["Commissioning"] = binding.Commissioning,
+            ["DriverId"] = binding.DriverId,
             ["ExecutionPolicy"] = policy.ToString(),
             ["SweepTimeoutMilliseconds"] = binding.SweepTimeoutMilliseconds?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "DriverDefault",
             ["SweepTimeoutSource"] = binding.SweepTimeoutSource.ToString(),
             ["UngatedZeroSpanNormalModeConfirmed"] = (binding.UngatedZeroSpanNormalModeConfirmed ?? false).ToString(),
             ["UngatedZeroSpanSource"] = binding.UngatedZeroSpanSource.ToString(),
-        });
+        };
+        if (binding.Commissioning.Length != 0)
+            claims[CommissioningKey.DigestClaim] = CommissioningKey.Digest(binding.Commissioning);
+        return new(hostClaims: claims);
+    }
     public OpenTapExecutionResult Execute(CatalogRequest request, CancellationToken cancellationToken = default, string? authoredLogicalSlot = null)
     {
         try
@@ -314,7 +336,8 @@ public sealed class RegisteredInstrument : Instrument
         ArgumentNullException.ThrowIfNull(plan);
         var context = CaptureContext();
         DeviceDriverCatalog.ValidateScopeChannels(context.Binding, plan);
-        return new(context.Client.CaptureChannels(plan, stop), Presentation(context.Binding, context.Policy, authoredLogicalSlot));
+        var presentation = Presentation(context.Binding, context.Policy, authoredLogicalSlot);
+        return new(context.Client.CaptureChannels(plan, stop), presentation);
     }
     public WorkflowReport<ZeroSpanCapture> CaptureZeroSpan(ZeroSpanPlan plan, CancellationToken stop = default)
         => CaptureZeroSpanWithPresentation(plan, stop).Report;
@@ -323,7 +346,8 @@ public sealed class RegisteredInstrument : Instrument
         ArgumentNullException.ThrowIfNull(plan); var context = CaptureContext();
         if (context.Binding.UngatedZeroSpanNormalModeConfirmed != true)
             throw new InvalidOperationException("Zero-span acquisition requires confirmed ungated normal-mode authority in the opened binding before any setup or arm operation.");
-        return new(context.Client.CaptureZeroSpan(plan, stop), Presentation(context.Binding, context.Policy, authoredLogicalSlot));
+        var presentation = Presentation(context.Binding, context.Policy, authoredLogicalSlot);
+        return new(context.Client.CaptureZeroSpan(plan, stop), presentation);
     }
     private (SyncDeviceClient Client, DeviceBinding Binding, DeviceExecutionPolicy Policy) CaptureContext()
     {

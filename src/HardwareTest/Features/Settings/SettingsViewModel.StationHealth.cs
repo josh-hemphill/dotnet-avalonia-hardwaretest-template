@@ -43,14 +43,16 @@ public partial class SettingsViewModel
         var profile = string.IsNullOrWhiteSpace(_settingsStore.AppSettings.StationHealthProfileId)
             ? FileStationHealthStore.DefaultProfileId
             : _settingsStore.AppSettings.StationHealthProfileId.Trim();
-        var record = _stationHealthStore?.TryRead(profile);
+        var store = (_visaModeController?.EffectiveUseMockVisa ?? UseMockVisa)
+            ? _stationHealthStore?.Training : _stationHealthStore;
+        var record = store?.ReadForAdmission(profile);
         _hasHealthProgram = ProgramCatalog.Enumerate()
             .Any(e => ProgramKinds.IsStationHealth(e.ProgramKind));
         _hasHealthRecord = record is not null;
         _healthPassed = record?.Verdict == StationHealthVerdicts.Pass;
         ShowStationHealthSummary = record is not null || _hasHealthProgram;
         this.RaisePropertyChanged(nameof(StationHealthNextStep));
-        StationHealthStorePath = _stationHealthStore is FileStationHealthStore files
+        StationHealthStorePath = store is FileStationHealthStore files
             ? files.PathFor(profile)
             : string.Empty;
 

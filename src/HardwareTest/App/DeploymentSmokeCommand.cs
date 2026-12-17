@@ -25,20 +25,25 @@ internal static class DeploymentSmokeCommand
             if (args is [var mode, var plan, .. var plugins] && mode is "--deployment-validate" or "--deployment-validate-native")
             {
                 var seed = Path.Combine(Path.GetDirectoryName(app)!, "seed");
+                var staged = ReadSettings(Path.Combine(seed, "settings.json"));
+                var native = mode == "--deployment-validate-native";
                 var settings = new AppSettings
                 {
                     UseMockVisa = true,
                     OpenTapPluginDirectories = [.. plugins.Select(path => RequireInside(Path.Combine(seed, "plugins"), path))],
-                    SerialEndpoints = ReadSettings(Path.Combine(seed, "settings.json")).SerialEndpoints,
+                    SerialEndpoints = staged.SerialEndpoints,
+                    NativeGpibEndpoints = native ? staged.NativeGpibEndpoints : [],
+                    PlanSlotOverrides = native ? staged.PlanSlotOverrides : [],
                 };
-                exitCode = PlanContractCli.Run([RequireInside(Path.Combine(app, "Programs"), plan)], Console.Out,
+                exitCode = PlanContractCli.Run([ResolveInstalledProgram(app, plan).Path], Console.Out,
                     new PlanContractOptions
                     {
                         Settings = settings,
                         Strict = true,
                         TrustConfiguredPluginDirectories = true,
                         EnablePhysicalExecution = false,
-                        LoadInstrumentLibrary = mode == "--deployment-validate-native",
+                        LoadInstrumentLibrary = native,
+                        ValidateNativeInventory = native,
                         ValidateStationSerialBindings = true,
                     });
                 return true;
@@ -57,9 +62,48 @@ internal static class DeploymentSmokeCommand
         return true;
     }
 
+    internal static ProgramCatalogEntry ResolveInstalledProgram(string app, string path)
+    {
+        var root = Path.Combine(app, "Programs");
+        var plan = RequireInside(root, path);
+        var id = Path.GetFileNameWithoutExtension(plan);
+        BenchProgramHandoff.RequireCustomPlanId(id);
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var receiptPath = Path.Combine(Path.GetDirectoryName(plan)!, BenchProgramHandoff.ReceiptFileName);
+        if (File.Exists(receiptPath)) _ = RequireInside(root, receiptPath);
+        _ = RequireInside(root, Path.ChangeExtension(plan, ".program.json"));
+        var matches = BenchProgramHandoff.EnumeratePlanFiles(root)
+            .Count(file => Path.GetFileNameWithoutExtension(file).Equals(id, StringComparison.OrdinalIgnoreCase));
+        var entry = ProgramCatalog.Enumerate([root]).SingleOrDefault(item => item.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
+        if (matches != 1 || entry is null || entry.IsBuiltIn || !Path.GetFullPath(entry.Path).Equals(plan, comparison))
+            throw new InvalidDataException($"Operator cannot uniquely select '{id}' at the installed path.");
+        var receipt = BenchProgramHandoff.ValidateProgram(plan);
+        if (receipt is null && !Path.GetDirectoryName(plan)!.Equals(root, comparison))
+            throw new InvalidDataException($"Installed program '{id}' has no bench receipt.");
+        if (receipt is not null && receipt.RequiredOperatorCapability != (entry.ReferenceRules.Count > 0 ? "bench-references-v1" : string.Empty))
+            throw new InvalidDataException($"The bench receipt does not declare the required Operator features for '{id}'.");
+        if ((entry.ReferenceDeclarationError ?? entry.SessionFieldDeclarationError ?? entry.ReportDeclarationError) is { } error)
+            throw new InvalidDataException(error);
+        return entry;
+    }
+
+    internal static DutIdentity ConfirmSmokeSession(ProgramCatalogEntry program, StationSmoke smoke)
+    {
+        var session = new OperatorSession();
+        if (!session.TryConfirm(program.Requirements, OperatorSession.NormalizeScan(smoke.DutSerial),
+                OperatorSession.NormalizeScan(smoke.DutPartNumber), OperatorSession.NormalizeScan(smoke.DutRevision),
+                "Deployment smoke test", program.DutFamily, smoke.SessionFields, out var fieldError, out _))
+        {
+            throw new InvalidDataException(fieldError);
+        }
+
+        return session.ToDutIdentity();
+    }
+
     private static async Task<int> RunAsync(string app, StationSmokeRequest request)
     {
-        var plan = RequireInside(Path.Combine(app, "Programs"), request.Plan);
+        var program = ResolveInstalledProgram(app, request.Plan);
+        var dut = ConfirmSmokeSession(program, request.Smoke);
         var installedPlugins = Path.Combine(Path.GetDirectoryName(app)!, "data", "plugins");
         var evidence = Path.GetFullPath(request.EvidenceDirectory);
         var relative = Path.GetRelativePath(app, evidence);
@@ -95,17 +139,7 @@ internal static class DeploymentSmokeCommand
         var workerPath = Path.Combine(app, OperatingSystem.IsWindows() ? "HardwareTest.OpenTap.Worker.exe" : "HardwareTest.OpenTap.Worker");
         using var worker = new OpenTapWorkerClient(settings, executablePath: workerPath);
         var token = timeout.Token;
-        var program = ProgramCatalog.FromFile(plan);
-        var session = new OperatorSession();
-        var requirements = new ProgramRequirements { SessionFields = program.Requirements.SessionFields };
-        if (!session.TryConfirm(requirements, request.Smoke.DutSerial, null, null, "Deployment smoke test",
-                program.DutFamily, request.Smoke.SessionFields, out var fieldError, out _))
-        {
-            throw new InvalidDataException(fieldError);
-        }
-
-        var dut = session.ToDutIdentity();
-        await worker.LoadPlanAsync(plan, token).ConfigureAwait(false);
+        await worker.LoadPlanAsync(program.Path, token).ConfigureAwait(false);
         await worker.ApplyStationAndDutAsync(new StationProfile(request.Smoke.Slots), dut, token).ConfigureAwait(false);
         var run = await RespondAsync(worker, request.Smoke, token).ConfigureAwait(false);
         var receipt = await SaveAsync(program, dut, run, settings, reportSettings, request.Smoke, token).ConfigureAwait(false);
@@ -163,7 +197,7 @@ internal static class DeploymentSmokeCommand
         {
             if (worker.PendingInteraction is { } request && answered.Add(request.Id))
             {
-                if (request.Fields.Count == 0 && smoke.ConfirmPrompts)
+                if (CanAutoConfirm(request, smoke))
                 {
                     worker.Resume(OperatorInteractionResponse.Continue(request.Id));
                 }
@@ -171,8 +205,10 @@ internal static class DeploymentSmokeCommand
                 {
                     if (next >= smoke.Responses.Length || !Matches(request, smoke.Responses[next]))
                     {
-                        worker.Resume(OperatorInteractionResponse.Cancel(request.Id));
-                        _ = await run.ConfigureAwait(false);
+                        // Continue-only prompts ignore Cancel. Abort the isolated run instead.
+                        worker.Abort();
+                        try { _ = await run.ConfigureAwait(false); }
+                        catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
                         throw new InvalidDataException($"Unexpected operator prompt from {request.ProducerStepName}: {request.Message}");
                     }
                     worker.Resume(OperatorInteractionResponse.Continue(request.Id, smoke.Responses[next++].Values));
@@ -187,8 +223,16 @@ internal static class DeploymentSmokeCommand
         return result;
     }
 
-    private static bool Matches(OperatorInteractionRequest request, StationPromptResponse response)
-        => (response.StepId is null || response.StepId == request.ProducerStepId)
+    internal static bool CanAutoConfirm(OperatorInteractionRequest request, StationSmoke smoke)
+        => smoke.ConfirmPrompts && request.Fields.Count == 0 && !request.RequiresDeliberateConfirmation;
+
+    internal static bool Matches(OperatorInteractionRequest request, StationPromptResponse response)
+        => request.Restoration is null && (request.RequiresDeliberateConfirmation
+                ? request.Severity == OperatorPromptSeverity.Safety
+                    && response.StepId is { } id && id != Guid.Empty && id == request.ProducerStepId
+                    && response.AcknowledgeSeverity == request.Severity.ToString()
+                : response.AcknowledgeSeverity is null && (response.StepId is null || response.StepId == request.ProducerStepId))
+            && response.Values is not null
             && response.Values.Keys.All(key => request.Fields.Any(field => field.Id == key))
             && request.Fields.All(field => !field.Required || response.Values.ContainsKey(field.Id) || field.DefaultValue is not null);
 
@@ -204,6 +248,8 @@ internal static class DeploymentSmokeCommand
             PlanId = program.Id,
             PlanName = run.PlanName,
             DutSerial = run.DutSerial,
+            DutPartNumber = dut.PartNumber,
+            DutRevision = dut.Revision,
             SessionFields = new(dut.SessionFields, StringComparer.OrdinalIgnoreCase),
             RequestedReportKinds = [.. kinds],
             DefaultReportKind = run.Simulation is null ? program.DefaultReportKind : ReportKinds.Status,
@@ -215,6 +261,8 @@ internal static class DeploymentSmokeCommand
             CompletedAt = run.CompletedAt,
             Result = run.Result,
             ErrorMessage = run.ErrorMessage,
+            Commissioning = run.Commissioning,
+            CommissioningUses = run.CommissioningUses,
             Steps = run.Steps,
             Events = run.Events,
             Samples = run.Samples,

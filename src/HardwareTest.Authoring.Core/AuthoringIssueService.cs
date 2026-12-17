@@ -54,6 +54,17 @@ public static class AuthoringIssueService
             { Section = "ProgramSettings", Field = "RequireSerial" });
         }
 
+        foreach (var handoff in draft.Setup.OfType<OperatorPromptSetup>().Where(prompt => prompt.RequiresRestoration))
+        {
+            if (string.IsNullOrWhiteSpace(handoff.Message)
+                || !Core.Hardware.RestorationNotice.ValidAction(handoff.RestorationActionId, handoff.RestorationInstructions))
+            {
+                issues.Add(new(PlanContractValidator.Codes.Restoration,
+                    "Add a prompt message, an action ID of 1–64 letters, digits, dots, hyphens or underscores and single-line restoration instructions of up to 512 characters.",
+                    draft.PlanId, handoff.NodeId));
+            }
+        }
+
         foreach (var incomplete in draft.AuthoringState.IncompleteNumericText)
         {
             var parts = incomplete.Key.Split('/', 2);

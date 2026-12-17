@@ -8,6 +8,7 @@ using HardwareTest.Core.Reporting;
 using HardwareTest.Core.Serialization;
 using HardwareTest.Core.Settings;
 using HardwareTest.Core.Spectra;
+using HardwareTest.Core.StationHealth;
 
 namespace HardwareTest.Core.Runs;
 
@@ -69,6 +70,12 @@ public sealed class TestRunRecord
     public string? DutPartNumber { get; set; }
     public string? DutRevision { get; set; }
     public string? SessionId { get; set; }
+    public List<CommissioningEvidence> Commissioning { get; set; } = [];
+    public List<CommissioningUse> CommissioningUses { get; set; } = [];
+    public List<SuiteCommissioningScope>? SuiteCommissioningScopes { get; set; }
+    public string? StationHealthSha256 { get; set; }
+    public StationHealthUse? StationHealth { get; set; }
+    public Dictionary<string, StationHealthUse>? SuiteHealthVariances { get; set; }
     public RunSimulationEvidence? Simulation { get; set; }
     public Dictionary<string, JsonElement> SessionFields { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public string? OperatorName { get; set; }
@@ -198,6 +205,7 @@ public sealed class SuiteRunRecord
 
 public sealed class StepResultRecord
 {
+    public CommissioningUse? Commissioning { get; set; }
     public string StepId { get; set; } = string.Empty;
     public string StepType { get; set; } = string.Empty;
     public string StepPath { get; set; } = string.Empty;
@@ -306,6 +314,13 @@ public sealed class StoredSample
     public double? ElapsedMs { get; set; }
     /// measured | cached. Null = unknown.
     public string? ResultSource { get; set; }
+    /// An explicit original interval is required for recalled station-health measurements.
+    public DateTimeOffset? CachedMeasuredAt { get; set; }
+    public DateTimeOffset? CachedExpiresAt { get; set; }
+    /// Verified original Scalar name, independent of channels and display aliases.
+    public string? CalibrationScalar { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsTrainingMeasurement { get; set; }
     /// When false, DutHistoryService skips this metric. Null means the producer did not declare a history policy.
     public bool? HistoryEnabled { get; set; }
     /// Per-metric watch threshold (%); null uses DutHistoryService default.
@@ -347,7 +362,10 @@ public sealed class StoredSample
     };
 }
 
-public sealed record InstrumentResultProvenance(string Table, string PublicationId, Dictionary<string, string> Parameters);
+public sealed record InstrumentResultProvenance(string Table, string PublicationId, Dictionary<string, string> Parameters)
+{
+    public CommissioningKey? Commissioning { get; init; }
+}
 
 /// Well-known StoredSample.ResultSource values.
 public static class SampleResultSources

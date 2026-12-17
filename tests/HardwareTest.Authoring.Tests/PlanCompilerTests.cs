@@ -37,6 +37,29 @@ public sealed class PlanCompilerTests
     }
 
     [Fact]
+    public void Physical_intervention_round_trips_as_a_distinct_required_step()
+    {
+        var path = Path.Combine(NewTempDir(), "restore.TapPlan");
+        var compiler = new PlanCompiler();
+        var handoff = new OperatorPromptSetup("J9", "Install plug")
+        {
+            RestorationActionId = "remove-j9",
+            RestorationInstructions = "Remove plug and fit cover",
+        };
+        var draft = SampleEquivalentDraft("restore") with { Setup = [new IdentitySetup("DMM"), handoff] };
+        compiler.Save(draft, path);
+        var original = File.ReadAllText(path);
+        Assert.Contains("PhysicalInterventionStep", original, StringComparison.Ordinal);
+        var loaded = compiler.Load(path);
+        Assert.Equal(handoff, Assert.Single(loaded.Setup.OfType<OperatorPromptSetup>()));
+        var damaged = draft with { Setup = [handoff with { RestorationInstructions = "" }] };
+        Assert.Contains(AuthoringIssueService.GetIssues(damaged),
+            finding => finding.Code == PlanContractValidator.Codes.Restoration && finding.NodeId == handoff.NodeId);
+        _ = Assert.Throws<InvalidDataException>(() => compiler.Save(damaged, path));
+        Assert.Equal(original, File.ReadAllText(path));
+    }
+
+    [Fact]
     public void Save_leaves_existing_files_when_sidecar_temp_cannot_be_written()
     {
         var dir = NewTempDir();

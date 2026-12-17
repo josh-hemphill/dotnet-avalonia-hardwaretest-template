@@ -34,9 +34,28 @@ Use `serialEndpoints` to supply each logical `slot`, physical `address`, `baudRa
 For a station-provided Typst template, put the files under `reports/` beside the recipe. List each file relative to that directory in `reportAssets` and map each requested kind to its entry point in the `reportTemplates` object of the `stationSettings` seed. Program-scoped templates travel through `programAssets`. A smoke run supplies custom Operator inputs through `smoke.sessionFields`. [Session fields and reports](../../docs/session-fields-and-reports.md)
 
 
-The optional `smoke` record sets the DUT, mock slot overrides, timeout, required CSV tables, and report kinds. `confirmPrompts` accepts prompts with no fields when enabled. For prompts with fields, list `responses` in sequence. Each response lists its field IDs and values and may pin the producer's `stepId`. Mock VISA does not simulate a plugin's direct protocol access. Use a simulated fixture and isolate physical I/O for automated package qualification.
+The optional `smoke` record sets the DUT, mock slot overrides, timeout, required CSV tables, and report kinds. `confirmPrompts` applies only to normal and Caution prompts without fields. List other `responses` in order. For Safety, even without fields, pin the producer and severity explicitly, for example `{"stepId":"d2a08242-6731-14bf-17eb-ba873abad0fb","acknowledgeSeverity":"Safety","values":{}}`. An unexpected prompt stops the mock run. Provide required field values in `values`. Mock VISA does not simulate a plugin's direct protocol access. Use a simulated fixture and isolate physical I/O for automated package qualification.
 
 Use `verify` to check the staged application and seed inventory, executable permissions on Linux, and deployed plugin files. OpenTAP writes its runtime session logs beside the application. Verification allows those diagnostics, and fresh installs copy only the recorded payload files. Full station qualification still includes physical driver checks, instrument discovery, calibration, and golden references. The separately supported **Offline bench bundle** path uses its own exact release and package lock for a site deploying a prepared Authoring bundle.
+
+### Installed programs and smoke inputs
+
+Use a unique custom program ID. Assembly stages the selected plan and its sidecar together in the Operator catalog. For a packed workspace, the program archive must match the package name and version in Authoring’s ship manifest. It must contain the requested plan and its adjacent sidecar. A plugin cannot supply a missing plan. Nested asset paths are preserved. For a compiled directory, an existing adjacent `bench-program.json` is included automatically. Keep that receipt with its original files, or export a new set after editing. A stale receipt stops assembly. When the source has no receipt, assembly creates one for the exact staged bytes.
+
+Use the matching Operator release. Validation and smoke resolve the installed ID through the Operator catalog and check the selected path, both file hashes and the required Operator capability. Legacy loose plans directly under `Programs` remain supported.
+
+The `smoke` object uses the selected program's Operator session rules. Supply required built-in values as `dutSerial`, `dutPartNumber` and `dutRevision`. The default serial is `SMOKE`. Set `"dutSerial": ""` to exercise a serial-free station health program. Send custom fields as strings under `sessionFields`. A mock operator named `Deployment smoke test` satisfies the operator name requirement. This identity provides no physical badge or signing evidence.
+
+```json
+{
+  "smoke": {
+    "dutSerial": "S06",
+    "dutPartNumber": "P06",
+    "dutRevision": "B",
+    "sessionFields": { "jobOrderNumber": "00042" }
+  }
+}
+```
 
 ### Approved OpenTAP dependencies
 

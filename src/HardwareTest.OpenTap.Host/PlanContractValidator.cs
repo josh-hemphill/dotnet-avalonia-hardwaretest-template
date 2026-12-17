@@ -63,6 +63,7 @@ public static class PlanContractValidator
         public const string NestDepth = "NEST_DEPTH";
         public const string MissingSafeShutdown = "MISSING_SAFE_SHUTDOWN";
         public const string NoRebindableSlot = "NO_REBINDABLE_SLOT";
+        public const string Restoration = "INVALID_RESTORATION";
         public const string DialogStep = "DIALOG_STEP";
         public const string SidecarMissing = "SIDECAR_MISSING";
         public const string SidecarInvalid = "SIDECAR_INVALID";
@@ -173,6 +174,16 @@ public static class PlanContractValidator
 
         try
         {
+            if (options.ValidateNativeInventory)
+            {
+                var issue = options.Settings?.NativeGpibEndpoints is { Count: > 0 } routes
+                    ? NativeGpibEndpoint.ValidationError(routes) : "The native station seed has no routes.";
+                if (issue is not null)
+                {
+                    findings.Add(Error("NATIVE_INVENTORY", issue));
+                    return new PlanContractReport { TargetPath = tapPlanPath, Findings = findings };
+                }
+            }
             // Load-only: do not Register a VISA broker. Typed instrument XML deserializes
             // without Open(); registering would leak into the serial OpenTapSerial suite.
             var catalog = new OpenTapHostCatalog(
@@ -181,10 +192,33 @@ public static class PlanContractValidator
                 visaBroker: null,
                 trustConfiguredPluginDirectories: options.TrustConfiguredPluginDirectories,
                 enablePhysicalExecution: options.EnablePhysicalExecution);
-            catalog.EnsurePlugins(options.LoadInstrumentLibrary);
+            catalog.EnsurePlugins(options.LoadInstrumentLibrary || options.ValidateNativeInventory);
+            var planId = Path.GetFileNameWithoutExtension(tapPlanPath);
+            var context = options.StationContext;
+            if (options.ValidateNativeInventory)
+            {
+                try
+                {
+                    context = StationDeviceContext.ForDeployment(planId, options.Settings ?? throw new ArgumentException("Missing station settings."));
+                }
+                catch (ArgumentException error)
+                {
+                    findings.Add(Error("NATIVE_INVENTORY", error.Message));
+                    return new PlanContractReport { TargetPath = tapPlanPath, Findings = findings };
+                }
+            }
             var plan = TestPlan.Load(tapPlanPath);
+            if (options.ValidateNativeInventory) LogicalInstrumentBindings.Canonicalize(plan, tapPlanPath);
             if (options.ValidateStationSerialBindings) CheckStationSerialBindings(plan, options.Settings, findings);
-            AnalyzePlan(plan, includeCleanup, sidecar, findings, options.StationContext, Path.GetFileNameWithoutExtension(tapPlanPath));
+            AnalyzePlan(plan, includeCleanup, sidecar, findings, context, planId, options.ValidateNativeInventory);
+            if (options.ValidateNativeInventory)
+            {
+                try { PlanDeviceOverlay.ValidateVisaBindings(plan, context!); }
+                catch (Exception error) when (error is ArgumentException or InvalidOperationException or InstrumentComponents.Drivers.DriverException)
+                {
+                    findings.Add(Error("DEVICE_STATION_BINDING", error.Message));
+                }
+            }
             foreach (var step in plan.ChildTestSteps.OfType<IProcedureAuthoring>())
             {
                 try { step.ValidateAuthoring(); }
@@ -332,7 +366,7 @@ public static class PlanContractValidator
         bool includeCleanup,
         ProgramSidecar? sidecar,
         List<PlanContractFinding> findings,
-        StationDeviceContext? stationContext = null, string? planId = null)
+        StationDeviceContext? stationContext, string planId, bool requireResolved)
     {
         var tree = OpenTapStepTree.Build(plan);
         var leaves = Flatten(tree).Where(n => n.Children.Count == 0).ToList();
@@ -388,12 +422,28 @@ public static class PlanContractValidator
                 path));
         }
 
+        foreach (var step in OpenTapStepTree.Flatten(plan).OfType<PhysicalInterventionStep>())
+        {
+            if (string.IsNullOrWhiteSpace(step.Message)
+                || !Core.Hardware.RestorationNotice.ValidAction(step.RestorationActionId, step.RestorationInstructions))
+            {
+                findings.Add(Error(Codes.Restoration, "Provide a handoff message, restoration action ID and instructions.", step.Name));
+            }
+        }
+
         foreach (var deviceStep in OpenTapStepTree.Flatten(plan).Where(PlanDeviceOverlay.IsEnabled).OfType<Plugins.Instruments.IRegisteredDeviceValidationStep>())
         {
             try
             {
                 var raw = deviceStep.Instrument?.Binding;
-                var binding = raw is null ? null : stationContext?.ResolvePortable(planId!, deviceStep.Instrument!.Name, raw) ?? raw;
+                var effective = raw is null ? null : stationContext?.ResolvePortable(planId, deviceStep.Instrument!.Name, raw);
+                if (requireResolved)
+                {
+                    if (effective is null) throw new ArgumentException("A station resource address is required.");
+                    var instrument = deviceStep.Instrument!;
+                    Plugins.Instruments.RegisteredInstrument.ValidatePresentation(effective, instrument.ExecutionPolicy, instrument.Name);
+                }
+                var binding = effective ?? raw;
                 var issue = deviceStep.ValidationIssue(binding, allowUnresolvedConfiguration: true);
                 if (issue is not null) { findings.Add(Error("DEVICE_CONFIGURATION", ((ITestStep)deviceStep).Name + ": " + issue)); continue; }
                 var unresolved = binding is not null && (Plugins.Instruments.DeviceDriverCatalog.InspectConfiguredOperations(binding) is null
@@ -401,7 +451,8 @@ public static class PlanContractValidator
                         && declared.RequiredOperations.Any(operation => operation is "SpectrumAnalyzerCaptureTimeTrace" or "SpectrumAnalyzerFetchCompletedTimeTrace")));
                 if (unresolved)
                 {
-                    findings.Add(Warning("DEVICE_STATION_UNRESOLVED", ((ITestStep)deviceStep).Name + ": station inventory or permissions are unresolved; run admission remains required."));
+                    var message = ((ITestStep)deviceStep).Name + ": station inventory or permissions are unresolved; run admission remains required.";
+                    findings.Add(requireResolved ? Error("DEVICE_STATION_UNRESOLVED", message) : Warning("DEVICE_STATION_UNRESOLVED", message));
                 }
                 else if (stationContext is not null && binding is not null && deviceStep is Plugins.Instruments.IRegisteredDeviceTransportStep transport
                     && transport.ConfiguredTransportIssue(stationContext.Capabilities(binding.Address), managedTextKnown: true, binding) is { } transportIssue)

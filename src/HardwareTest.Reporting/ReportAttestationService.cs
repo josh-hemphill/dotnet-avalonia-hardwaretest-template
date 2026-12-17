@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using HardwareTest.Core.IO;
@@ -127,7 +128,7 @@ public sealed class ReportAttestationService : IReportAttestationService
                 saved.OperatorName = run.OperatorName;
             return ReportRevisions.SameRenderedEvidence(run, saved);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
         {
             return false;
         }
@@ -259,6 +260,9 @@ public sealed class ReportAttestationService : IReportAttestationService
             return Failure(captured, "The physical credential does not support embedded PDF signing.");
         }
 
+        if (!broker.IsMock && !string.IsNullOrWhiteSpace(captured.Thumbprint) && ApprovedSignerThumbprint(captured.Thumbprint) is null)
+            return Failure(captured, "The signing badge certificate is not approved by station report signer policy.");
+
         var preparation = await broker.PrepareSigningAsync(captured, pin, cancellationToken).ConfigureAwait(false);
         using var signer = preparation.Session;
         if (signer is null)
@@ -279,7 +283,8 @@ public sealed class ReportAttestationService : IReportAttestationService
 
         var runHash = HashBytes(JsonSerializer.SerializeToUtf8Bytes(run, AppJsonContext.Default.TestRunRecord));
 
-        var (Pdf, Error) = await CompileCandidateAsync(run, targetKind, captured, AttestationKind.Signed, cancellationToken)
+        var (Pdf, Error) = await CompileCandidateAsync(run, targetKind, captured,
+            signer.IsMock ? AttestationSignatureFormat.DetachedSidecar : AttestationSignatureFormat.PadesBasic, cancellationToken)
             .ConfigureAwait(false);
         if (Error is not null || Pdf is not { Length: > 0 })
         {
@@ -289,7 +294,9 @@ public sealed class ReportAttestationService : IReportAttestationService
         if (!signer.IsMock)
         {
             var embedded = (IEmbeddedPdfSigningBroker)signer;
-            var signingTime = captured.CapturedAt == default ? _clock.UtcNow : captured.CapturedAt;
+            if (ApprovedSignerThumbprint(captured.Thumbprint) is null)
+                return Failure(captured, "The signing badge certificate is no longer approved by station report signer policy.");
+            var signingTime = _clock.UtcNow;
             var sign = await embedded.TrySignPdfAsync(Pdf, captured, pin, signingTime, cancellationToken)
                 .ConfigureAwait(false);
             if (sign.PinRequired || sign.PinRetriesRemaining is not null)
@@ -336,22 +343,6 @@ public sealed class ReportAttestationService : IReportAttestationService
             AttestationKind.Signed, mockSign, embedded: false, baseline, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<(byte[]? Pdf, string? Error)> CompileCandidateAsync(
-        TestRunRecord run, string kind, OperatorCredential captured, string overlayKind,
-        CancellationToken cancellationToken)
-    {
-        var candidate = await TryCompileOverlayAsync(run, kind, captured, overlayKind, cancellationToken)
-            .ConfigureAwait(false);
-        if (candidate.Error is not null || candidate.Pdf is not null)
-        {
-            return candidate;
-        }
-        var path = ResolveWorkingPdfPath(run, kind);
-        return string.IsNullOrWhiteSpace(path) || !File.Exists(path)
-            ? (null, "Certification PDF is missing. Generate reports first.")
-            : (await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false), null);
-    }
-
     private async Task<ReportAttestationResult> AttestPresenceAsync(
         TestRunRecord run, string kind, OperatorCredential captured, bool allowPresence, RunEvidenceSnapshot? baseline,
         CancellationToken cancellationToken)
@@ -360,7 +351,7 @@ public sealed class ReportAttestationService : IReportAttestationService
         {
             return Failure(captured, "This badge cannot sign, and presence-only attestation is disabled.");
         }
-        var (Pdf, Error) = await CompileCandidateAsync(run, kind, captured, AttestationKind.Presence, cancellationToken)
+        var (Pdf, Error) = await CompileCandidateAsync(run, kind, captured, null, cancellationToken)
             .ConfigureAwait(false);
         if (Error is not null || Pdf is not { Length: > 0 })
         {
@@ -371,7 +362,7 @@ public sealed class ReportAttestationService : IReportAttestationService
             AttestationKind.Presence, null, embedded: false, baseline, cancellationToken).ConfigureAwait(false);
     }
 
-    private static bool PhysicalResultMatches(CredentialSignResult sign, OperatorCredential captured, out string? error)
+    private bool PhysicalResultMatches(CredentialSignResult sign, OperatorCredential captured, out string? error)
     {
         error = "The signing badge does not match the badge that was captured.";
         if (sign.SignedPdf is not { Length: > 0 } || sign.Signature is not { Length: > 0 }
@@ -387,6 +378,21 @@ public sealed class ReportAttestationService : IReportAttestationService
             || !string.Equals(captured.Thumbprint, Convert.ToHexString(SHA1.HashData(sign.CertificateDer)),
                 StringComparison.OrdinalIgnoreCase))
         {
+            return false;
+        }
+        try
+        {
+            using var certificate = X509CertificateLoader.LoadCertificate(sign.CertificateDer);
+            ReportSigningPolicy.Require(certificate, captured.Thumbprint, _clock);
+        }
+        catch (SigningPolicyException rejection)
+        {
+            error = rejection.Message;
+            return false;
+        }
+        catch (CryptographicException)
+        {
+            error = "The signing certificate is invalid.";
             return false;
         }
         return PadesSignature.TryVerify(sign.SignedPdf, captured.Thumbprint, out error);
@@ -439,21 +445,26 @@ public sealed class ReportAttestationService : IReportAttestationService
     private static ReportAttestationResult Failure(OperatorCredential? credential, string message, bool pinRequired = false)
         => new() { Succeeded = false, Credential = credential, Message = message, PinRequired = pinRequired };
 
-    private async Task<(byte[]? Pdf, string? Error)> TryCompileOverlayAsync(
+    private async Task<(byte[]? Pdf, string? Error)> CompileCandidateAsync(
         TestRunRecord run,
         string targetKind,
         OperatorCredential captured,
-        string overlayKind,
+        string? proofFormat,
         CancellationToken cancellationToken)
     {
         if (_reports is null)
         {
-            return (null, null);
+            var path = ResolveWorkingPdfPath(run, targetKind);
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path) || new FileInfo(path).Length == 0)
+                return (null, "Certification PDF is missing. Generate reports first.");
         }
 
         var overlay = new ReportAttestation
         {
-            Kind = overlayKind,
+            Kind = proofFormat is null ? AttestationKind.Presence : AttestationKind.Signed,
+            SignatureFormat = proofFormat,
+            EmbeddedInPdf = proofFormat == AttestationSignatureFormat.PadesBasic,
+            Algorithm = proofFormat == AttestationSignatureFormat.DetachedSidecar ? AttestationAlgorithm.MockHmac : null,
             ReportKind = targetKind,
             DisplayName = captured.DisplayName,
             Serial = captured.Serial,
@@ -463,7 +474,9 @@ public sealed class ReportAttestationService : IReportAttestationService
 
         try
         {
-            var bytes = await _reports.Value
+            // Always create proof-specific bytes, even for callers outside the operator composition root.
+            using var fallback = _reports is null ? new TypstReportService(_runStore, _settings) : null;
+            var bytes = await (_reports?.Value ?? fallback!)
                 .CompileReportAsync(run, targetKind, cancellationToken, overlay)
                 .ConfigureAwait(false);
             if (bytes.Length == 0)

@@ -12,10 +12,7 @@ public partial class RunTestViewModel
            && IsSelectedProgramReady
            && !ProgramSelection.IsBusy
            && !SessionPanel.SessionBlocked
-           && !string.Equals(
-               _stationHealthDecision?.Level,
-               StationHealthGateLevels.Block,
-               StringComparison.OrdinalIgnoreCase);
+           && _stationHealthDecision is not { Level: StationHealthGateLevels.Block, CanRequestVariance: false };
     public bool CanStartRun => CanStartRunBase && References.IsReady;
 
     /// Tooltip for Run / Run Selected reflecting why start is blocked when disabled.
@@ -101,7 +98,10 @@ public partial class RunTestViewModel
         var program = ProgramSelection.SelectedProgram;
         _stationHealthDecision = program is null || _stationHealthGate is null
             ? null
-            : _stationHealthGate.Evaluate(program.ToGateRequest(), _clock);
+            : _stationHealthGate.Evaluate(program.ToGateRequest() with
+            {
+                Training = _visaModeController?.EffectiveUseMockVisa ?? _settings.UseMockVisa,
+            }, _clock);
         RaiseStartGates();
     }
 

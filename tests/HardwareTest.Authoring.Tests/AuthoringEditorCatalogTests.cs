@@ -360,6 +360,13 @@ public sealed class AuthoringProgramSettingsViewModelTests
         Assert.True(vm.HasSetupEditor);
         vm.PromptMessage = "Seat the fixture.";
         Assert.Equal("Seat the fixture.", Assert.IsType<OperatorPromptSetup>(vm.SelectedSetup).Message);
+        Assert.False(vm.PromptRequiresRestoration);
+        vm.PromptRequiresRestoration = true;
+        vm.PromptRestorationActionId = "restore";
+        vm.PromptRestorationInstructions = "Remove fixture";
+        Assert.True(vm.PromptRequiresRestoration);
+        Assert.Equal("restore", Assert.IsType<OperatorPromptSetup>(vm.SelectedSetup).RestorationActionId);
+        Assert.Equal("Remove fixture", vm.PromptRestorationInstructions);
         Assert.Equal(string.Empty, vm.SetupInstrumentSlot);
     }
 

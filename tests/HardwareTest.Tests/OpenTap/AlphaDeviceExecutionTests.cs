@@ -56,7 +56,15 @@ public sealed class AlphaDeviceExecutionTests
         Assert.True(sample.TimestampIsHostReceipt);
         var publication = Assert.IsType<InstrumentResultProvenance>(sample.InstrumentResult);
         Assert.Equal("keysight.34401a", publication.Parameters["HardwareTestDriverId"]);
-        Assert.Equal("GpibScpiConfirmed", publication.Parameters["HardwareTestHostCommissioning"]);
+        var declaration = Assert.Single(CommissioningKey.Resolve(new TestRunRecord
+        {
+            Samples = run.Samples,
+            Steps = run.Steps,
+            Commissioning = run.Commissioning,
+            CommissioningUses = run.CommissioningUses,
+        }));
+        Assert.Equal("GpibScpiConfirmed", declaration.Value);
+        Assert.Equal(CommissioningKey.Prefix + declaration.Key.Sha256, publication.Parameters["HardwareTestHostCommissioning"]);
         var results = Path.Combine(root.Path, "runs", run.RunId, "opentap-results");
         var index = File.ReadAllText(Path.Combine(results, "InstrumentComponents.Publications.csv"));
         Assert.Contains($"{sample.StepRunId:D},{publication.Table},{publication.PublicationId},{sample.Timestamp:O}", index);
@@ -152,7 +160,7 @@ public sealed class AlphaDeviceExecutionTests
             Assert.Null(step.OutcomeDetail);
         }
         var store = new FileRunStore(root.RunsDirectory);
-        var record = new TestRunRecord { RunId = result.RunId, PlanId = "qualified-dmm", PlanName = "Qualified DMM (simulated)", StartedAt = result.StartedAt, CompletedAt = result.CompletedAt, Result = result.Result, Samples = [.. result.Samples], Steps = [.. result.Steps] };
+        var record = new TestRunRecord { RunId = result.RunId, PlanId = "qualified-dmm", PlanName = "Qualified DMM (simulated)", StartedAt = result.StartedAt, CompletedAt = result.CompletedAt, Result = result.Result, Samples = [.. result.Samples], Steps = [.. result.Steps], Commissioning = result.Commissioning, CommissioningUses = result.CommissioningUses };
         await store.SaveAsync(record);
         var saved = (await store.LoadAsync(record.RunId))!;
         Assert.Equal(overload ? 0 : 1, saved.Samples.Count);
