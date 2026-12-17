@@ -23,6 +23,7 @@ internal static class ReportEvidenceWriteGuard
             }
             throw new InvalidOperationException("This run is read-only; reports cannot be changed.");
         }
+        StationHealthEvidence.Validate(run);
         _ = CommissioningKey.Resolve(run);
         DocumentSchemaGate.RequireWritable(SchemaDocumentTypes.TestRunRecord, run.SchemaVersion,
             SchemaVersions.TestRunRecord, Path.Combine(runDirectory, "run.json"), run.AppVersion);

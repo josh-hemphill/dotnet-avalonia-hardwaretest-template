@@ -411,6 +411,7 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
         using var qualification = BeginQualification(program, training, scripted, selectionOnly, references?.IsAcquisition == true);
         _host.LastRunId = runId;
         var startedAt = _clock.UtcNow;
+        if (healthEvidence is not null) healthEvidence = healthEvidence with { AdmittedAt = startedAt };
         await _runStore.SaveAsync(new TestRunRecord
         {
             RunId = runId,

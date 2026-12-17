@@ -74,6 +74,7 @@ public sealed record StationHealthUse(string ProfileId, string? ProgramId, strin
     DateTimeOffset MeasuredAt, DateTimeOffset ExpiresAt, bool Training,
     string? ApprovedBy = null, DateTimeOffset? ApprovedAt = null, string? Reason = null)
 {
+    public DateTimeOffset? AdmittedAt { get; init; }
     public bool VariancePending => ApprovedAt.HasValue;
 
     public string Describe()

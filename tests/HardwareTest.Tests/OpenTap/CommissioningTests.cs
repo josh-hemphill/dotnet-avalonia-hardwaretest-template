@@ -352,6 +352,37 @@ public sealed class CommissioningTests
         _ = await Assert.ThrowsAsync<InvalidDataException>(() => reports.GenerateSuitePdfAsync(suite));
     }
 
+    internal static async Task VerifyCompositeAsync(TempDataDirectory temp, OpenTapRunSummary summary, string declaration)
+    {
+        var record = new TestRunRecord
+        {
+            RunId = summary.RunId,
+            PlanName = summary.PlanName,
+            Result = summary.Result,
+            Steps = summary.Steps,
+            Samples = summary.Samples,
+            StartedAt = summary.StartedAt,
+            CompletedAt = summary.CompletedAt,
+            Commissioning = summary.Commissioning,
+            CommissioningUses = summary.CommissioningUses,
+        };
+        var store = new FileRunStore(temp.RunsDirectory);
+        await store.SaveAsync(record);
+        var saved = (await store.LoadAsync(record.RunId))!;
+        var entry = Assert.Single(CommissioningKey.Resolve(saved));
+        Assert.Equal(declaration, entry.Value);
+        var capture = Assert.Single(saved.Samples.Where(row => row.IsCapture).Select(row => row.StepRunId).Distinct());
+        var use = Assert.Single(saved.CommissioningUses, use => use.StepRunId == capture && use.PublicationId is null);
+        Assert.Equal(entry.Key, use.Key);
+        var directory = Path.Combine(store.GetRunDirectory(record.RunId), "opentap-results");
+        var fields = Assert.Single(File.ReadAllLines(Path.Combine(directory, "InstrumentComponents.Commissioning.csv")).Skip(1)).Split(',');
+        Assert.Equal(declaration, CommissioningEvidence.FromCsv(fields[1], fields[2], fields[3], fields[4], fields[5]).Definition);
+        var links = File.ReadAllLines(Path.Combine(directory, "InstrumentComponents.CommissioningUses.csv"));
+        Assert.Contains(links, link => link.StartsWith($"{capture:D},", StringComparison.Ordinal) && link.EndsWith(entry.Key.Sha256, StringComparison.Ordinal));
+        using var reports = new TypstReportService(store, new AppSettings { EmbedPlotsInReport = false });
+        Assert.NotEmpty(await reports.CompileReportAsync(saved, ReportKinds.Status));
+    }
+
     [Fact]
     public void Unknown_commissioning_is_rejected_and_scalar_hp3585_cannot_publish_dbv()
     {

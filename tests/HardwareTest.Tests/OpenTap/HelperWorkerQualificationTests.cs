@@ -472,6 +472,7 @@ public sealed class HelperWorkerQualificationTests
         var fixture = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", "opentap", "helper-worker", file + ".json")))!.AsObject();
         File.WriteAllText(Path.Combine(root.Path, "worker-transport-script.json"), new JsonObject { ["Address"] = Address, ["Script"] = fixture["script"]!.DeepClone() }.ToJsonString());
         var driver = dc ? "keysight.34401a" : "keysight.hp3585b"; var commissioning = dc ? "GpibScpiRevision2Confirmed" : "QualifiedNativeTraceNormalModeConfirmed";
+        if (scenario == "hp3585b-owned-zero-span") commissioning = commissioning.PadRight(18500);
         var resource = new RegisteredInstrument
         {
             Name = "logical-device",
@@ -549,6 +550,7 @@ public sealed class HelperWorkerQualificationTests
         using var worker = new OpenTapWorkerClient(settings, executablePath: FixturePath()); await worker.LoadPlanAsync(path);
         var execution = selected ? worker.RunSelectionAsync(Assert.Single(worker.StepTree).Path) : worker.RunAsync();
         var run = await execution.WaitAsync(TimeSpan.FromSeconds(45)); evidence.Record(run); Assert.True(run.Result == RunResult.Passed, run.ErrorMessage); CheckTerminal(root.Path);
+        if (scenario == "hp3585b-owned-zero-span") await CommissioningTests.VerifyCompositeAsync(root, run, commissioning);
         if (dc)
         {
             var series = run.Samples.Where(sample => sample.Channel == "dc-series").ToArray(); Assert.Equal(2, series.Length);

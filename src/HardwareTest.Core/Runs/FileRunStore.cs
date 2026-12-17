@@ -93,6 +93,7 @@ public sealed class FileRunStore : IRunStore
             SchemaVersions.TestRunRecord, Path.Combine(dir, "run.json"), run.AppVersion);
         using var write = await ReportRevisions.LockWriteAsync(dir, cancellationToken).ConfigureAwait(false);
         var candidate = ReportRevisions.Clone(run);
+        StationHealthEvidence.Validate(candidate, seal: true);
         if (publication is null)
         {
             await ReportRevisions.RefreshHistoryAsync(candidate, this, cancellationToken).ConfigureAwait(false);
@@ -202,6 +203,7 @@ public sealed class FileRunStore : IRunStore
 
     private void RequireReadableEvidence(TestRunRecord run, string path)
     {
+        StationHealthEvidence.Validate(run);
         _ = CommissioningKey.Resolve(run);
         if (_scriptedRuns is { } scripted && scripted != (run.Simulation is not null))
             throw new InvalidDataException("This evidence belongs to a different execution mode. Open the station with the matching production or scripted profile.");
