@@ -88,7 +88,7 @@ export async function createAdvancedTestSet(
             if (external && from.endsWith(".csproj")) {
                 text = text.replace(
                     /(<ProjectReference Include=")\.\.\/\.\.\/\.\.\/src\/([^"]+")/g,
-                    '$1$(HardwareTestSourceRoot)/src/$2',
+                    '$1$(HardwareTestSourceRoot)/src/$2 AdditionalProperties="SourceRevisionId=$(HardwareTestSourceRevision);SourceRevisionDate=$(HardwareTestSourceRevisionDate)"',
                 );
                 if (from.startsWith("Runner/")) {
                     text = text.replace("<OutputType>Exe</OutputType>", "<OutputType>Exe</OutputType>\n    <DefineConstants>$(DefineConstants);EXTERNAL_PRODUCT</DefineConstants>");
