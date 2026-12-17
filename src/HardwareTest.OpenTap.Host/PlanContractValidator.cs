@@ -207,6 +207,7 @@ public static class PlanContractValidator
                 }
             }
             var plan = TestPlan.Load(tapPlanPath);
+            if (options.ValidateNativeInventory) LogicalInstrumentBindings.Canonicalize(plan, tapPlanPath);
             if (options.ValidateStationSerialBindings) CheckStationSerialBindings(plan, options.Settings, findings);
             AnalyzePlan(plan, includeCleanup, sidecar, findings, context, planId, options.ValidateNativeInventory);
             if (options.ValidateNativeInventory)

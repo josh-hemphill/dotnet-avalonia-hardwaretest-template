@@ -105,7 +105,9 @@ public sealed class CommissioningTests
         using var temp = new TempDataDirectory();
         var path = Path.Combine(temp.Path, "legacy.TapPlan");
         var plan = new TestPlan();
-        plan.ChildTestSteps.Add(new IdentityCheckStep { Instrument = new MockDmmInstrument { Name = "Dmm", VisaAddress = "GPIB0::6::INSTR" } });
+        var dmm = new MockDmmInstrument { Name = "Dmm", VisaAddress = "GPIB0::6::INSTR" };
+        plan.ChildTestSteps.Add(new IdentityCheckStep { Instrument = dmm });
+        plan.ChildTestSteps.Add(new SafeShutdownStep { Instrument = dmm });
         plan.Save(path);
         var settings = new AppSettings { NativeGpibEndpoints = [new(Address)] };
         var options = new PlanContractOptions { Settings = settings, ValidateNativeInventory = true };
