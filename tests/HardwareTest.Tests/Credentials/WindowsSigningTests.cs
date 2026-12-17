@@ -205,8 +205,8 @@ public sealed class WindowsSigningTests
         private readonly X509Certificate2 _certificate;
         public Fixture(int algorithm = 0)
         {
-            if (algorithm == 0) { _rsa = RSA.Create(2048); _certificate = new CertificateRequest("CN=Synthetic", _rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1).CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1)); }
-            else { _ec = ECDsa.Create(algorithm == 1 ? ECCurve.NamedCurves.nistP256 : ECCurve.NamedCurves.nistP384); _certificate = new CertificateRequest("CN=Synthetic", _ec, algorithm == 1 ? HashAlgorithmName.SHA256 : HashAlgorithmName.SHA384).CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1)); }
+            if (algorithm == 0) { _rsa = RSA.Create(2048); _certificate = SigningPolicyTests.CreateSigningLeaf(new CertificateRequest("CN=Synthetic", _rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)); }
+            else { _ec = ECDsa.Create(algorithm == 1 ? ECCurve.NamedCurves.nistP256 : ECCurve.NamedCurves.nistP384); _certificate = SigningPolicyTests.CreateSigningLeaf(new CertificateRequest("CN=Synthetic", _ec, algorithm == 1 ? HashAlgorithmName.SHA256 : HashAlgorithmName.SHA384)); }
             Source = new(_certificate.RawData); Native = new(_rsa, _ec); Broker = new(Native, Source, new Owner(), presence: new MockOperatorCredentialBroker(), isWindows: () => true, signPdf: PadesSignature.TrySign);
         }
         public Source Source { get; }

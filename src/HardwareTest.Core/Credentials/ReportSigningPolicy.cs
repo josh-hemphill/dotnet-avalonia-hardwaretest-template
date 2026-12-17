@@ -38,6 +38,8 @@ internal static class ReportSigningPolicy
                         break;
                 }
             }
+            if (!seen.Contains("2.5.29.15"))
+                throw new SigningPolicyException("The signing certificate must explicitly allow Digital Signature or Content Commitment in Key Usage.");
         }
         catch (Exception error) when (error is AsnContentException or CryptographicException or ArgumentException)
         {

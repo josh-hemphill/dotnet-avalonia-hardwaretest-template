@@ -253,8 +253,8 @@ public sealed class PreparedPkcs11Tests
         private readonly X509Certificate2 _cert;
         public TestToken(bool ecc = false, int ecKeySize = 384)
         {
-            if (ecc) { _ec = ECDsa.Create(ecKeySize == 256 ? ECCurve.NamedCurves.nistP256 : ECCurve.NamedCurves.nistP384); _cert = new CertificateRequest("CN=Synthetic", _ec, ecKeySize == 256 ? HashAlgorithmName.SHA256 : HashAlgorithmName.SHA384).CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1)); }
-            else { _rsa = RSA.Create(2048); _cert = new CertificateRequest("CN=Synthetic", _rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1).CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1)); }
+            if (ecc) { _ec = ECDsa.Create(ecKeySize == 256 ? ECCurve.NamedCurves.nistP256 : ECCurve.NamedCurves.nistP384); _cert = SigningPolicyTests.CreateSigningLeaf(new CertificateRequest("CN=Synthetic", _ec, ecKeySize == 256 ? HashAlgorithmName.SHA256 : HashAlgorithmName.SHA384)); }
+            else { _rsa = RSA.Create(2048); _cert = SigningPolicyTests.CreateSigningLeaf(new CertificateRequest("CN=Synthetic", _rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)); }
         }
         public OperatorCredential Credential => new() { Thumbprint = _cert.Thumbprint, DisplayName = "Synthetic", Serial = "synthetic" };
         public bool ProtectedAuthenticationPath { get; set; }

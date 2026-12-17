@@ -49,10 +49,26 @@ public sealed class SigningPolicyTests
     public async Task Broken_extended_usage_is_terminal()
         => await CheckProfileAsync(new X509Extension("2.5.29.37", [0x30, 0], false), Epoch, false);
 
-    private static async Task CheckProfileAsync(X509Extension? extension, DateTimeOffset at, bool accepted)
+    internal static X509Certificate2 CreateSigningLeaf(CertificateRequest request)
+    {
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+        return request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+    }
+
+    [Fact]
+    public async Task Missing_key_usage_is_terminal_even_with_document_signing_eku()
+    {
+        await CheckProfileAsync(null, Epoch, false, omitUsage: true);
+        await CheckProfileAsync(new X509EnhancedKeyUsageExtension(
+            new OidCollection { new Oid("1.3.6.1.5.5.7.3.36") }, false), Epoch, false, omitUsage: true);
+    }
+
+    private static async Task CheckProfileAsync(X509Extension? extension, DateTimeOffset at, bool accepted, bool omitUsage = false)
     {
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var csr = new CertificateRequest("CN=Signing fixture", key, HashAlgorithmName.SHA256);
+        if (!omitUsage && extension?.Oid?.Value != "2.5.29.15")
+            csr.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
         if (extension is not null) csr.CertificateExtensions.Add(extension);
         using var cert = csr.Create(csr.SubjectName, X509SignatureGenerator.CreateForECDsa(key), Epoch, Epoch.AddHours(1), new byte[] { 1 });
         var credential = new OperatorCredential { Thumbprint = cert.Thumbprint, Serial = "fixture" };
