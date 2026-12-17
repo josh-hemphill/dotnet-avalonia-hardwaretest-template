@@ -105,6 +105,7 @@ export async function verifyAdvancedTestSet({
         const paths = new Set(receipt.files.map(item => item.path));
         const expectedPlan = `app/Programs/${id}/${id}.TapPlan`;
         if (receipt.plan !== expectedPlan || !paths.has(expectedPlan)
+            || !paths.has(`app/Programs/${id}/bench-program.json`)
             || !paths.has(`app/Programs/${id}/${helper}`)
             || !paths.has(`seed/plugins/${product}/${assemblies.plugin}.dll`)
             || [...paths].some(path => path.endsWith("/" + assemblies.runner + ".dll") || path.endsWith("/" + assemblies.runner + ".exe"))) {

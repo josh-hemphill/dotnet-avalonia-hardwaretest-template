@@ -4,10 +4,14 @@ namespace HardwareTest.Deployment;
 
 public sealed partial class StationDeployment
 {
-    private static void StageProgram(StationRecipe recipe, string input, string app)
+    internal static void StageProgram(StationRecipe recipe, string input, string app)
     {
         var source = Resolve(input, recipe.ProgramDirectory!);
         var destination = Path.Combine(app, "Programs", recipe.ProgramId);
+        // An existing Authoring receipt is part of the input. Never silently reissue it.
+        DeploymentFiles.RequireRegular(Path.Combine(source, HandoffName));
+        if (File.Exists(Path.Combine(source, HandoffName)) && !recipe.ProgramAssets.Contains(HandoffName, StringComparer.Ordinal))
+            DeploymentFiles.Copy(Path.Combine(source, HandoffName), Path.Combine(destination, HandoffName));
         foreach (var relative in new[] { recipe.ProgramId + ".TapPlan", recipe.ProgramId + ".program.json" }.Concat(recipe.ProgramAssets))
             DeploymentFiles.Copy(DeploymentFiles.Under(source, relative), DeploymentFiles.Under(destination, relative));
     }
@@ -54,16 +58,7 @@ public sealed partial class StationDeployment
             if (dotnet is null || !File.Exists(dotnet)) dotnet = "dotnet";
             _ = await DeploymentProcess.RunAsync(dotnet, [Path.Combine(app, "tap.dll"), "package", "install", "--non-interactive",
                 "--unpack-only", "--no-cache", "--repository", repository, "--target", app, .. packages], scratch.FullName, token).ConfigureAwait(false);
-            // Authoring program packs place plans and tables relative to the OpenTAP root.
-            // Place that same relative tree under the Operator program catalog as well.
-            using var programPack = ZipFile.OpenRead(packages[0]);
-            var programDestination = Path.Combine(app, "Programs", recipe.ProgramId);
-            foreach (var entry in programPack.Entries.Where(entry => entry.Name.Length > 0
-                         && !entry.FullName.StartsWith("Packages/", StringComparison.OrdinalIgnoreCase)))
-            {
-                token.ThrowIfCancellationRequested();
-                DeploymentFiles.Copy(DeploymentFiles.Under(app, entry.FullName), DeploymentFiles.Under(programDestination, entry.FullName));
-            }
+            await StagePackedProgramAsync(app, recipe.ProgramId, packages, token).ConfigureAwait(false);
             foreach (var item in packed.Files.Where(file => file.StartsWith("shell-apps/", StringComparison.Ordinal)
                          && !file.EndsWith(" (bake-time)", StringComparison.Ordinal)))
             {
@@ -120,13 +115,6 @@ public sealed partial class StationDeployment
         using var archive = ZipFile.OpenRead(path);
         return [.. archive.Entries.Where(entry => entry.Name.Length != 0 && entry.FullName != "package.xml"
             && !entry.FullName.StartsWith("Packages/", StringComparison.OrdinalIgnoreCase)).Select(entry => entry.FullName)];
-    }
-
-    private static string FindProgram(string app, string programId)
-    {
-        var programs = Path.Combine(app, "Programs");
-        return DeploymentFiles.Tree(programs).SingleOrDefault(path => Path.GetFileName(path) == programId + ".TapPlan")
-            ?? throw new InvalidDataException($"Staged release does not contain program '{programId}'.");
     }
 
     private static async Task ValidatePlanAsync(string app, string plan, string[] plugins, bool inspectNative, CancellationToken token)

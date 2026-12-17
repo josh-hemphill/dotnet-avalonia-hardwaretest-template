@@ -54,6 +54,10 @@ public sealed record StationSmoke
     public bool UseApprovedNativeGpibSimulation { get; set; }
     public int TimeoutSeconds { get; set; } = 90;
     public string DutSerial { get; set; } = "SMOKE";
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DutPartNumber { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DutRevision { get; set; }
     public Dictionary<string, string> SessionFields { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, string> Slots { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public StationPromptResponse[] Responses { get; set; } = [];
@@ -97,4 +101,5 @@ public partial class StationDeploymentJson : JsonSerializerContext;
 [JsonSerializable(typeof(ReleasePin))]
 [JsonSerializable(typeof(ReleaseIdentity))]
 [JsonSerializable(typeof(PackedWorkspace))]
+[JsonSerializable(typeof(ProgramHandoff))]
 internal partial class DeploymentInputJson : JsonSerializerContext;

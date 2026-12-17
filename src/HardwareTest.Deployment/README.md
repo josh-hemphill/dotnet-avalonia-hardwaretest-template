@@ -38,6 +38,25 @@ The optional `smoke` record sets the DUT, mock slot overrides, timeout, required
 
 Use `verify` to check the staged application and seed inventory, executable permissions on Linux, and deployed plugin files. OpenTAP writes its runtime session logs beside the application. Verification allows those diagnostics, and fresh installs copy only the recorded payload files. Full station qualification still includes physical driver checks, instrument discovery, calibration, and golden references. The separately supported **Offline bench bundle** path uses its own exact release and package lock for a site deploying a prepared Authoring bundle.
 
+### Installed programs and smoke inputs
+
+Use a unique custom program ID. Assembly stages the selected plan and its sidecar together in the Operator catalog. For a packed workspace, exactly one archive must contain the requested plan, with its sidecar beside it. Nested asset paths are preserved. For a compiled directory, an existing adjacent `bench-program.json` is included automatically. Keep that receipt with its original files, or export a new set after editing. A stale receipt stops assembly. When the source has no receipt, assembly creates one for the exact staged bytes.
+
+Use the matching Operator release. Validation and smoke resolve the installed ID through the Operator catalog and check the selected path, both file hashes and the required Operator capability. Legacy loose plans directly under `Programs` remain supported.
+
+The `smoke` object uses the selected program's Operator session rules. Supply required built-in values as `dutSerial`, `dutPartNumber` and `dutRevision`. The default serial is `SMOKE`. Set `"dutSerial": ""` to exercise a serial-free station health program. Send custom fields as strings under `sessionFields`. A mock operator named `Deployment smoke test` satisfies the operator name requirement. This identity provides no physical badge or signing evidence.
+
+```json
+{
+  "smoke": {
+    "dutSerial": "S06",
+    "dutPartNumber": "P06",
+    "dutRevision": "B",
+    "sessionFields": { "jobOrderNumber": "00042" }
+  }
+}
+```
+
 ### Approved OpenTAP dependencies
 
 Generate a lock with `HardwareTest.Authoring --lock-packages`, then add the path for each platform you build. Keep each lock beside its generated `packages/` directory. Deployment selects the lock for the build host's RID, verifies the package names, versions, and archive checksums, and imports the packages into a fresh offline Authoring home. [Prepare an OpenTAP package lock](../../docs/source-deployment.md#prepare-an-opentap-package-lock)
