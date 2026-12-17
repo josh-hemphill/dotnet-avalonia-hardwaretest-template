@@ -222,6 +222,19 @@ async function testProject(
 }
 
 async function build(opts: Options): Promise<void> {
+    if (opts.hostPart) {
+        // Shell graph tests restore Notes offline. Its dependencies are outside the
+        // test project's graph. Seed the same cache for every isolated group so
+        // moving a class cannot introduce an order or warm-cache dependency.
+        await run([
+            "dotnet",
+            "restore",
+            "src/HardwareTest.ShellApps.Notes/HardwareTest.ShellApps.Notes.csproj",
+            "--locked-mode",
+            "-p:Configuration=" + opts.configuration,
+            "-p:RuntimeIdentifier=" + opts.rid,
+        ], { cwd: opts.root });
+    }
     await run([
         "dotnet",
         "build",

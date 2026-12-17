@@ -4,6 +4,18 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using HardwareTest.Authoring;
 
+if (args is ["--template-compatibility", var templateRoot, var templatePlan, var templateHome])
+{
+    var workspace = AuthoringWorkspaceLoader.Load(templateRoot);
+    var path = workspace.TapPlanPaths.Single(plan => plan == templatePlan);
+    var home = new OpenTapHome(templateHome);
+    var report = new TuiCompatChecker().Compare(workspace with { TapPlanPaths = [path] }, home, home);
+    if (report.BlocksPack())
+        throw new InvalidOperationException($"Template compatibility failed. {string.Join(", ", report.Catalog)} {string.Join(", ", report.RoundTrips)}");
+    Console.WriteLine("template-compatibility-passed");
+    return 0;
+}
+
 if (args is ["--cold-basic-authoring", var basicPath])
 {
     static bool ExecutionLibraryResident()
