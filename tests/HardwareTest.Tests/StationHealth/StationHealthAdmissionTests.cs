@@ -17,6 +17,26 @@ public sealed class StationHealthAdmissionTests
     private Task Write(IStationHealthStore store, string runId, RunResult result, params StoredSample[] samples)
         => StationHealthRecorder.TryWriteAsync(store, _clock, ProgramKinds.StationHealth, "rack", "supply", runId, result, samples);
 
+    [Fact]
+    public async Task Cached_pass_cannot_replace_a_later_failure_after_restart()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileStationHealthStore(temp.Path);
+        var cached = Metric();
+        cached.ResultSource = "cached";
+        cached.CachedMeasuredAt = _clock.UtcNow.AddHours(-1);
+        cached.CachedExpiresAt = _clock.UtcNow.AddHours(2);
+        await Write(store, "cached", RunResult.Passed, cached);
+        await Write(store, "failed", RunResult.Failed, Metric("Fail"));
+        store = new FileStationHealthStore(temp.Path);
+        await Write(store, "replay", RunResult.Passed, cached);
+        Assert.Equal("failed", store.ReadForAdmission("rack")!.RunId);
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        cached.CachedMeasuredAt = _clock.UtcNow;
+        await Write(store, "new", RunResult.Passed, cached);
+        Assert.Equal("new", store.ReadForAdmission("rack")!.RunId);
+    }
+
     [Theory]
     [InlineData("block", "Block")]
     [InlineData("warn", "Warn")]
@@ -26,7 +46,7 @@ public sealed class StationHealthAdmissionTests
         var store = new FileStationHealthStore(temp.Path);
         var request = Block with { Gate = mode };
         StationHealthGateResult Read() => new StationHealthGate(new FileStationHealthStore(temp.Path), new AppSettings()).Evaluate(request, _clock);
-        await Write(store, "legacy", RunResult.Passed, new StoredSample { MetricKey = StationHealthRecorder.OffsetMetric });
+        await Write(store, "legacy", RunResult.Passed, new StoredSample { CalibrationScalar = StationHealthRecorder.OffsetMetric });
         Assert.Equal("Ok", Read().Level);
         await Write(store, "failure", RunResult.Failed, Metric("Fail"));
         Assert.Equal(expected, Read().Level);

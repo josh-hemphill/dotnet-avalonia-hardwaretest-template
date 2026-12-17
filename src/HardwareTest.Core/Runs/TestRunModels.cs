@@ -71,6 +71,7 @@ public sealed class TestRunRecord
     public string? DutRevision { get; set; }
     public string? SessionId { get; set; }
     public StationHealthUse? StationHealth { get; set; }
+    public Dictionary<string, StationHealthUse>? SuiteHealthVariances { get; set; }
     public RunSimulationEvidence? Simulation { get; set; }
     public Dictionary<string, JsonElement> SessionFields { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public string? OperatorName { get; set; }
@@ -311,6 +312,8 @@ public sealed class StoredSample
     /// An explicit original interval is required for recalled station-health measurements.
     public DateTimeOffset? CachedMeasuredAt { get; set; }
     public DateTimeOffset? CachedExpiresAt { get; set; }
+    /// Verified original Scalar name, independent of channels and display aliases.
+    public string? CalibrationScalar { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool IsTrainingMeasurement { get; set; }
     /// When false, DutHistoryService skips this metric. Null means the producer did not declare a history policy.

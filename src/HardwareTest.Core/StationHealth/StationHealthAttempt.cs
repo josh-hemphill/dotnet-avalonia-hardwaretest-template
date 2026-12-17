@@ -11,6 +11,7 @@ public sealed class StationHealthAttempt : IDisposable
     private readonly string _profile;
     private readonly FileStream? _lease;
     private readonly byte[] _previous = [];
+    private readonly bool _priorAttempt;
     private bool _finished;
 
     internal StationHealthAttempt(IStationHealthStore store, string profile)
@@ -18,7 +19,9 @@ public sealed class StationHealthAttempt : IDisposable
         _store = store;
         _profile = profile;
         if (store is not FileStationHealthStore files) return;
-        var lease = new FileStream(files.PathFor(profile) + FileStationHealthStore.CommitSuffix,
+        var path = files.PathFor(profile);
+        _priorAttempt = File.Exists(path) || File.Exists(path + FileStationHealthStore.CommitSuffix);
+        var lease = new FileStream(path + FileStationHealthStore.CommitSuffix,
             FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         try
         {
@@ -56,6 +59,18 @@ public sealed class StationHealthAttempt : IDisposable
         ObjectDisposedException.ThrowIf(_finished, this);
         if (_store is FileStationHealthStore files)
         {
+            if (_priorAttempt && record is { Source: StationHealthSources.Recalled, Verdict: StationHealthVerdicts.Pass })
+            {
+                var previous = files.TryRead(_profile);
+                if (previous is null || !_previous.AsSpan().SequenceEqual(FileStationHealthStore.Digest(previous)))
+                    throw new InvalidDataException("Repeat the station check with fresh measurements after an interrupted qualification.");
+                // Replaying a cached pass cannot erase a later failure or extend the same measurement.
+                if (record.MeasuredAt <= previous.MeasuredAt)
+                {
+                    Finish(_previous);
+                    return;
+                }
+            }
             var digest = await files.WriteRecordAsync(record, cancellationToken).ConfigureAwait(false);
             Finish(digest);
         }

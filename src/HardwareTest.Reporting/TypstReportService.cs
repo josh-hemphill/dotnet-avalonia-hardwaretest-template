@@ -188,7 +188,8 @@ public sealed class TypstReportService(
             StartedAt = suiteRun.StartedAt,
             CompletedAt = suiteRun.CompletedAt,
             Simulation = suiteRun.PlanRuns.Select(run => run.Simulation).FirstOrDefault(mode => mode is not null),
-            StationHealth = suiteRun.PlanRuns.Select(run => run.StationHealth).FirstOrDefault(use => use is { VariancePending: true }),
+            SuiteHealthVariances = suiteRun.PlanRuns.Where(run => run.StationHealth is { VariancePending: true })
+                .ToDictionary(run => run.RunId, run => run.StationHealth!),
             Result = suiteRun.Result,
             ErrorMessage = suiteRun.ErrorMessage,
             Samples = [.. suiteRun.PlanRuns.SelectMany(p => p.Samples)],
@@ -358,7 +359,10 @@ public sealed class TypstReportService(
             : null;
         ReportAttestationStamp.FormatInputs(attestation, out var attestationKind, out var attestationDetail, out var attestationAt);
 
-        var variance = run.StationHealth is { VariancePending: true };
+        var variance = run.StationHealth is { VariancePending: true } || run.SuiteHealthVariances is { Count: > 0 };
+        var health = run.SuiteHealthVariances is { Count: > 0 } approvals
+            ? string.Join("\n\n", approvals.Select(pair => $"Child run {pair.Key}\n{pair.Value.Describe()}"))
+            : run.StationHealth?.Describe() ?? string.Empty;
         if (variance)
         {
             // Prepend independent, printable evidence even for a saved or product-specific template.
@@ -373,7 +377,7 @@ public sealed class TypstReportService(
                   ]
                   *Run* #sys.inputs.runId #linebreak()
                   *Program* #sys.inputs.planName #linebreak()
-                  *Measurement result* #sys.inputs.result
+                  *Measurement result* #sys.inputs.measurementResult
                   #v(1em)
                   #for row in sys.inputs.stationHealth.split("\n") [#row #linebreak()]
                 ]
@@ -385,14 +389,15 @@ public sealed class TypstReportService(
             ["title"] = title,
             ["runId"] = run.RunId,
             ["planName"] = run.PlanName,
-            ["stationHealth"] = run.StationHealth?.Describe() ?? string.Empty,
+            ["stationHealth"] = health,
             ["stationHealthVariance"] = variance ? "pending" : string.Empty,
             ["executionScope"] = run.ExecutionScopeText,
             ["executionScopeKind"] = run.ExecutionScope ?? string.Empty,
             ["referenceEvidence"] = HardwareTest.Core.BenchReferences.BenchReferenceEvidence.Describe(run),
             ["includeReferenceEvidence"] = run.ReferenceRules.Count > 0 || run.ReferenceUses.Count > 0 ? "true" : "false",
             ["dutSerial"] = run.DutSerial ?? "n/a",
-            ["result"] = run.Result.ToString(),
+            ["measurementResult"] = run.Result.ToString(),
+            ["result"] = variance && run.Result == RunResult.Passed ? "Variance pending" : run.Result.ToString(),
             ["startedAt"] = run.StartedAt.ToString("u", CultureInfo.InvariantCulture),
             ["completedAt"] = run.CompletedAt?.ToString("u", CultureInfo.InvariantCulture) ?? "n/a",
             ["sampleCount"] = run.Samples.Count.ToString(CultureInfo.InvariantCulture),

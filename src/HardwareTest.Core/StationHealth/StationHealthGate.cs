@@ -94,7 +94,7 @@ public sealed class StationHealthGate : IStationHealthGate
         {
             Level = level,
             Evidence = evidence,
-            Message = evidence is { RunId.Length: > 0, ProgramId.Length: > 0 }
+            Message = !string.IsNullOrWhiteSpace(evidence?.RunId) && !string.IsNullOrWhiteSpace(evidence.ProgramId)
                 ? $"Station health expired {evidence.ExpiresAt:u}. Repeat the health check or review a one-run exception."
                 : FormatMessage(age, verdict, missing),
             Age = age,

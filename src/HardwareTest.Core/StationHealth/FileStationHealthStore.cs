@@ -91,8 +91,11 @@ public sealed class FileStationHealthStore : IStationHealthStore
                 "StationHealthRecord", record.SchemaVersion, SchemaVersions.StationHealthRecord,
                 cancellationToken)
             .ConfigureAwait(false);
-        return SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(record, AppJsonContext.Default.StationHealthRecord));
+        return Digest(record);
     }
+
+    internal static byte[] Digest(StationHealthRecord record)
+        => SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(record, AppJsonContext.Default.StationHealthRecord));
 
     private static string Normalize(string profileId) => string.IsNullOrWhiteSpace(profileId) ? DefaultProfileId : profileId.Trim();
 

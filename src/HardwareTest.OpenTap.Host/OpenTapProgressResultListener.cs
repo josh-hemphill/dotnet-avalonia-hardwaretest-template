@@ -411,7 +411,8 @@ internal sealed partial class ProgressResultListener : ResultListener
         var stepPath = _resolvePath(producer.Id ?? string.Empty, producer.Name) ?? string.Empty;
         for (var i = 0; i < valueCol.Data.Length; i++)
         {
-            var value = Convert.ToDouble(valueCol.Data.GetValue(i));
+            var cell = valueCol.Data.GetValue(i);
+            var value = cell is null or DBNull ? double.NaN : Convert.ToDouble(cell);
             var name = nameCol is null || i >= nameCol.Data.Length
                 ? "Scalar"
                 : Convert.ToString(nameCol.Data.GetValue(i)) ?? "Scalar";
@@ -427,6 +428,7 @@ internal sealed partial class ProgressResultListener : ResultListener
                 StepPath = stepPath,
                 ResultSource = TryReadResultSource(result, i),
                 IsTrainingMeasurement = step is Plugins.Basic.ReportStationHealthStep,
+                CalibrationScalar = !evaluated && Core.StationHealth.StationHealthRecorder.IsCalibrationName(name) ? name : null,
             };
             if (stored.ResultSource == SampleResultSources.Cached)
             {

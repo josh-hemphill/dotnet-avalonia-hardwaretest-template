@@ -1800,6 +1800,7 @@ public sealed class FakeRunStore : IRunStore, IDisposable
 
     public void Seed(TestRunRecord run) => _runs[run.RunId] = run;
 
+    public Action? AfterProvisionalSave { get; set; }
     public Func<Task>? BeforeTerminalSave { get; set; }
 
     public async Task SaveAsync(TestRunRecord run, CancellationToken cancellationToken = default)
@@ -1819,6 +1820,7 @@ public sealed class FakeRunStore : IRunStore, IDisposable
             HardwareTest.Core.Serialization.SchemaVersions.TestRunRecord);
         if (run.Result != RunResult.Unknown && BeforeTerminalSave is not null) await BeforeTerminalSave();
         _runs[run.RunId] = run;
+        if (run.Result == RunResult.Unknown) AfterProvisionalSave?.Invoke();
     }
 
     public Task<TestRunRecord?> LoadAsync(string runId, CancellationToken cancellationToken = default)

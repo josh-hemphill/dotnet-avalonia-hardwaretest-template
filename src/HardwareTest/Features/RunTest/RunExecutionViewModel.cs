@@ -438,6 +438,13 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
         var defaultReportKind = scripted ? ReportKinds.Status : program.DefaultReportKind;
         var reportTemplates = scripted ? [] : ReportTemplateSnapshot.Capture(runDirectory, reportKinds,
             program.ReportTemplates, program.Path, _settings, cancellationToken);
+        VerifyAdmission(program, gate);
+        var qualifying = ProgramKinds.IsStationHealth(program.ProgramKind) && !selectionOnly
+            && references?.IsAcquisition != true && !scripted;
+        var store = training || program.LoadKind == ProgramLoadKind.FactoryStationHealthDemo
+            ? _stationHealthStore?.Training : _stationHealthStore;
+        using var qualification = qualifying && store is not null
+            ? StationHealthRecorder.Begin(store, program.StationHealthProfileId) : null;
         _host.LastRunId = runId;
         var startedAt = _clock.UtcNow;
         await _runStore.SaveAsync(new TestRunRecord
@@ -474,16 +481,10 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
         {
             if (_host is RunTestViewModel savedBoard) savedBoard.MarkLastRunSaved(runId);
         }).ConfigureAwait(false);
-        VerifyAdmission(program, gate);
-        var qualifying = ProgramKinds.IsStationHealth(program.ProgramKind) && !selectionOnly
-            && references?.IsAcquisition != true && !scripted;
-        var store = training || program.LoadKind == ProgramLoadKind.FactoryStationHealthDemo
-            ? _stationHealthStore?.Training : _stationHealthStore;
-        using var qualification = qualifying && store is not null
-            ? StationHealthRecorder.Begin(store, program.StationHealthProfileId) : null;
         OpenTapRunSummary summary;
         try
         {
+            VerifyAdmission(program, gate);
             summary = selectionOnly
                 ? await _runSession.RunSelectionAsync(selectionPath!, _progress, cancellationToken, runId,
                     includeCleanup: program.SelectionIncludesCleanup).ConfigureAwait(false)

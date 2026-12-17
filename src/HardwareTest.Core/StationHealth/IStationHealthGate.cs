@@ -40,7 +40,7 @@ public sealed record StationHealthGateRequest
 public sealed class StationHealthGateResult
 {
     public StationHealthUse? Evidence { get; init; }
-    public bool CanRequestVariance => Evidence is { RunId.Length: > 0, ProgramId.Length: > 0 } && Level is StationHealthGateLevels.Block or StationHealthGateLevels.Warn;
+    public bool CanRequestVariance => !string.IsNullOrWhiteSpace(Evidence?.RunId) && !string.IsNullOrWhiteSpace(Evidence.ProgramId) && Level is StationHealthGateLevels.Block or StationHealthGateLevels.Warn;
     public string Level { get; init; } = StationHealthGateLevels.Off;
     public string Message { get; init; } = string.Empty;
     public TimeSpan? Age { get; init; }

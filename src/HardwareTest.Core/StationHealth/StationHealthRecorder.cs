@@ -17,12 +17,16 @@ public static class StationHealthRecorder
            && result is RunResult.Passed or RunResult.Failed
            && HasHealthMetrics(samples);
 
-    public static bool HasHealthMetrics(IReadOnlyList<StoredSample>? samples) => samples?.Any(IsMetric) == true;
+    public static bool HasHealthMetrics(IReadOnlyList<StoredSample>? samples)
+        => samples?.Any(s => IsMetric(s) && !string.Equals(s.CalibrationScalar, AgeMetric, StringComparison.OrdinalIgnoreCase)) == true;
+
+    public static bool IsCalibrationName(string? name)
+        => string.Equals(name, OffsetMetric, StringComparison.OrdinalIgnoreCase)
+           || string.Equals(name, AgeMetric, StringComparison.OrdinalIgnoreCase);
 
     private static bool IsMetric(StoredSample sample)
         => !sample.IsCapture && (sample.RowVerdict is null
-            ? string.Equals(sample.EffectiveMetricKey, OffsetMetric, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(sample.EffectiveMetricKey, AgeMetric, StringComparison.OrdinalIgnoreCase)
+            ? IsCalibrationName(sample.CalibrationScalar)
             : sample.RowVerdict is "Pass" or "Fail" && !string.IsNullOrWhiteSpace(sample.MetricKey));
 
     private static bool IsCached(StoredSample sample)
@@ -44,7 +48,7 @@ public static class StationHealthRecorder
         DateTimeOffset? expires = null;
         var verdict = result switch
         {
-            RunResult.Passed when rows.Length > 0 => StationHealthVerdicts.Pass,
+            RunResult.Passed when HasHealthMetrics(rows) => StationHealthVerdicts.Pass,
             RunResult.Failed => StationHealthVerdicts.Fail,
             _ => StationHealthVerdicts.Error,
         };
@@ -75,7 +79,7 @@ public static class StationHealthRecorder
 
         var metrics = rows.Where(s => double.IsFinite(s.Value)).Select(s => new StationHealthMetric
         {
-            Name = s.EffectiveMetricKey,
+            Name = s.CalibrationScalar ?? s.MetricKey,
             Value = s.Value,
             Unit = string.IsNullOrWhiteSpace(s.Unit) ? null : s.Unit,
             LimitLow = s.LimitLow is { } low && double.IsFinite(low) ? low : null,
@@ -85,7 +89,7 @@ public static class StationHealthRecorder
         return new StationHealthRecord
         {
             ProfileId = string.IsNullOrWhiteSpace(profileId) ? FileStationHealthStore.DefaultProfileId : profileId.Trim(),
-            MeasuredAt = measured,
+            MeasuredAt = verdict == StationHealthVerdicts.Pass ? measured : now,
             ExpiresAt = expires,
             Source = rows.Any(IsCached) ? StationHealthSources.Recalled : StationHealthSources.Queried,
             Verdict = verdict,

@@ -1481,6 +1481,15 @@ public sealed class RunBoardChildViewModelTests
         await run.RunCommand.ExecuteAsync();
         Assert.Equal(1, tap.RunCount);
         Assert.Contains("changed", host.BannerMessage, StringComparison.Ordinal);
+
+        source.Verdict = StationHealthVerdicts.Pass;
+        run.RequestHealthApproval = (_, _) => Task.FromResult<StationHealthApproval?>(new("Tech", "QA-129"));
+        store.AfterProvisionalSave = () => source.Verdict = StationHealthVerdicts.Fail;
+        await run.RunCommand.ExecuteAsync();
+        Assert.Equal(1, tap.RunCount);
+        var interrupted = await store.LoadAsync(host.LastRunId!);
+        Assert.Equal(RunResult.Error, interrupted!.Result);
+        Assert.Contains("changed", interrupted.ErrorMessage, StringComparison.Ordinal);
     }
 
     private static OperatorSession ConfirmedSession()
@@ -1525,6 +1534,7 @@ public sealed class RunBoardChildViewModelTests
     [
         new()
         {
+            CalibrationScalar = StationHealthRecorder.OffsetMetric,
             MetricKey = StationHealthRecorder.OffsetMetric,
             Value = 0.002,
             Unit = "V",
@@ -1535,6 +1545,7 @@ public sealed class RunBoardChildViewModelTests
         },
         new()
         {
+            CalibrationScalar = StationHealthRecorder.AgeMetric,
             MetricKey = StationHealthRecorder.AgeMetric,
             Value = 1.5,
             Unit = "h",

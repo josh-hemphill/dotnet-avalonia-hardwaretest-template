@@ -13,6 +13,41 @@ namespace HardwareTest.Tests.OpenTap;
 public sealed class StationHealthHostTests
 {
     [Theory]
+    [InlineData("Sample", "cal.dc.offset", null)]
+    [InlineData("Sample", "cal.age.hours", null)]
+    [InlineData("Evaluated", "cal.dc.offset", null)]
+    [InlineData("Evaluated", "cal.age.hours", "Skipped")]
+    [InlineData("Scalar", "cal.age.hours", null)]
+    [InlineData("Scalar", "other", null)]
+    public void Raw_or_unverified_calibration_names_do_not_qualify(string table, string name, string? verdict)
+    {
+        var rows = new List<StoredSample>();
+        var clock = new FakeClock(DateTimeOffset.UtcNow);
+        var listener = new ProgressResultListener(null, rows, [], [], [], (_, _, _, _, _) => { }, (_, _) => null, new TestPlan(), clock);
+        var columns = new List<ResultColumn>
+        {
+            new("Name", new[] { name }), new("Channel", new[] { name }), new("Value", new[] { 1.0 }),
+            new("ResultSource", new[] { "cached" }),
+        };
+        if (verdict is not null) columns.Add(new("Verdict", new[] { verdict }));
+        listener.OnResultPublished(Guid.NewGuid(), new ResultTable(table, [.. columns]));
+        _ = Assert.Single(rows);
+        Assert.False(StationHealthRecorder.ShouldPersist(ProgramKinds.StationHealth, RunResult.Passed, rows));
+    }
+
+    [Fact]
+    public void Missing_evaluated_value_cannot_become_a_passing_zero()
+    {
+        var rows = new List<StoredSample>();
+        var clock = new FakeClock(DateTimeOffset.UtcNow);
+        var listener = new ProgressResultListener(null, rows, [], [], [], (_, _, _, _, _) => { }, (_, _) => null, new TestPlan(), clock);
+        listener.OnResultPublished(Guid.NewGuid(), new ResultTable("Evaluated",
+            [new("Name", new[] { "rail" }), new("Value", new object?[] { null }), new("Verdict", new[] { "Pass" })]));
+        Assert.DoesNotContain(rows, row => row.Value == 0);
+        Assert.Equal(StationHealthVerdicts.Error, StationHealthRecorder.Create("a", "p", "r", RunResult.Passed, rows, clock).Verdict);
+    }
+
+    [Theory]
     [InlineData("2026-09-10T10:00:00.0000000+00:00", "2026-09-10T13:00:00.0000000+00:00", "Pass")]
     [InlineData("bad", "2026-09-10T13:00:00.0000000+00:00", "Error")]
     [InlineData("2026-09-10T10:00:00.0000000+00:00", "", "Error")]

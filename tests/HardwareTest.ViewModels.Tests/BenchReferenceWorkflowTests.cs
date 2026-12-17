@@ -169,6 +169,7 @@ public sealed class BenchReferenceWorkflowTests
                                     }),
                     new StoredSample
                     {
+                        CalibrationScalar = StationHealthRecorder.OffsetMetric,
                         MetricKey = StationHealthRecorder.OffsetMetric,
                         Channel = StationHealthRecorder.OffsetMetric,
                         Value = 0.01,

@@ -14,6 +14,27 @@ namespace HardwareTest.Tests.Reporting;
 
 public sealed class TypstReportServiceTests
 {
+    [Fact]
+    public async Task Legacy_certification_condition_cannot_emit_an_unqualified_pass_after_override()
+    {
+        using var temp = new TempDataDirectory();
+        await WriteCertificationTypstAsync(temp.Path, """
+            #if sys.inputs.result == "Passed" and sys.inputs.executionScopeKind == "full-suite" [*CERTIFIED PASS*]
+            #sys.inputs.measurementResult
+            """);
+        var run = CreateRun();
+        run.ExecutionScope = RunExecutionScopes.FullSuite;
+        run.StationHealth = new StationHealthUse("rack", "check", "prior", StationHealthSources.Recalled,
+            run.StartedAt.AddDays(-2), run.StartedAt.AddDays(-1), false, "Tech", run.StartedAt, "QA");
+        using var reports = new TypstReportService(new FileRunStore(temp.RunsDirectory), new AppSettings { DataDirectory = temp.Path });
+        var bytes = await CompileOrSkipAsync(() => reports.CompileReportAsync(run, ReportKinds.Certification));
+        using var pdf = PdfDocument.Open(bytes);
+        var text = PdfTextExtractor.ExtractText(pdf);
+        Assert.Contains("EXPIRED STATION HEALTH", text, StringComparison.Ordinal);
+        Assert.Contains("Passed", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("CERTIFIED PASS", text, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData(ReportKinds.Status)]
     [InlineData(ReportKinds.Certification)]
@@ -631,6 +652,31 @@ public sealed class TypstReportServiceTests
         Assert.Equal(JsonSerializer.Serialize(review), JsonSerializer.Serialize(preserved));
         _ = Assert.Single(run.Reports, r => ReportArtifactRoles.IsWorking(r.Role));
         Assert.Equal("review artifact", await File.ReadAllTextAsync(review.PdfPath));
+    }
+
+    [Fact]
+    public async Task Suite_report_lists_every_child_variance()
+    {
+        using var temp = new TempDataDirectory();
+        var first = CreateRun();
+        var second = CreateRun();
+        first.RunId = "first";
+        second.RunId = "second";
+        first.StationHealth = new StationHealthUse("rack", "check", "prior", StationHealthSources.Recalled,
+            first.StartedAt.AddDays(-2), first.StartedAt.AddDays(-1), false, "Tech", first.StartedAt, "QA-123");
+        second.StationHealth = first.StationHealth with { Reason = "QA-456" };
+        var suite = new SuiteRunRecord
+        {
+            SuiteRunId = "suite",
+            PlanRuns = [first, second],
+            Result = RunResult.Passed,
+        };
+        using var reports = new TypstReportService(new FileRunStore(temp.RunsDirectory), new AppSettings { EmbedPlotsInReport = false });
+        var bytes = await CompileOrSkipAsync(async () => await File.ReadAllBytesAsync(await reports.GenerateSuitePdfAsync(suite)));
+        using var pdf = PdfDocument.Open(bytes);
+        var text = PdfTextExtractor.ExtractText(pdf);
+        Assert.Contains("QA-123", text, StringComparison.Ordinal);
+        Assert.Contains("QA-456", text, StringComparison.Ordinal);
     }
 
     [Fact]
