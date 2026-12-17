@@ -345,6 +345,27 @@ public sealed class TypstReportService(
         return CompileOnce(assets, run, resultJson, includePlots, plotPolicy, includeHistory, history, title, kind, compileIdentity, cancellationToken);
     }
 
+    // Change only the known old proof claims in the in-memory copy. The identity
+    // block is conditional, so unsigned instructions must sit outside that block.
+    private static string AdaptLegacyProof(string template)
+    {
+        const string oldProof = "Cryptographic proof, when used, is the detached attestation sidecar hashed to this PDF.";
+        if (!template.Contains(oldProof, StringComparison.Ordinal)) return template;
+        const string oldHeading = "#text(fill: green)[*CERTIFIED PASS — full suite*]";
+        const string heading = """
+            #if sys.inputs.proofFormat == "PAdES-B-B" [
+              #text(fill: green)[*CERTIFIED PASS — full suite*]
+            ] else [
+              #text(fill: green)[*FULL SUITE PASSED*]
+            ]
+            """;
+        return "#sys.inputs.proofInstructions\n\n" + template
+            .Replace(oldProof, string.Empty, StringComparison.Ordinal)
+            .Replace("== Certified by", "== Badge attestation", StringComparison.Ordinal)
+            .Replace("The person who certifies this report may differ from the session operator.", string.Empty, StringComparison.Ordinal)
+            .Replace(oldHeading, heading, StringComparison.Ordinal);
+    }
+
     private byte[] CompileOnce(
         TypstReportAssets assets,
         TestRunRecord run,
@@ -368,11 +389,7 @@ public sealed class TypstReportService(
             : null;
         ReportAttestationStamp.FormatInputs(attestation, out var attestationKind, out var attestationDetail, out var attestationAt);
 
-        // Previously saved standard templates made an unconditional sidecar claim.
-        // Correct that exact sentence at render time without rewriting the frozen source.
-        const string legacyProof = "Cryptographic proof, when used, is the detached attestation sidecar hashed to this PDF.";
-        if (assets.Template.Contains(legacyProof, StringComparison.Ordinal))
-            assets = assets with { Template = assets.Template.Replace(legacyProof, "#sys.inputs.proofInstructions", StringComparison.Ordinal) };
+        assets = assets with { Template = AdaptLegacyProof(assets.Template) };
 
         var variance = run.StationHealth is { VariancePending: true } || run.SuiteHealthVariances is { Count: > 0 };
         var health = run.SuiteHealthVariances is { Count: > 0 } approvals

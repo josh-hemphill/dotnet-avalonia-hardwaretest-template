@@ -128,7 +128,7 @@ public sealed class ReportAttestationService : IReportAttestationService
                 saved.OperatorName = run.OperatorName;
             return ReportRevisions.SameRenderedEvidence(run, saved);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
         {
             return false;
         }
@@ -343,22 +343,6 @@ public sealed class ReportAttestationService : IReportAttestationService
             AttestationKind.Signed, mockSign, embedded: false, baseline, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<(byte[]? Pdf, string? Error)> CompileCandidateAsync(
-        TestRunRecord run, string kind, OperatorCredential captured, string? proofFormat,
-        CancellationToken cancellationToken)
-    {
-        var candidate = await TryCompileOverlayAsync(run, kind, captured, proofFormat, cancellationToken)
-            .ConfigureAwait(false);
-        if (candidate.Error is not null || candidate.Pdf is not null)
-        {
-            return candidate;
-        }
-        var path = ResolveWorkingPdfPath(run, kind);
-        return string.IsNullOrWhiteSpace(path) || !File.Exists(path)
-            ? (null, "Certification PDF is missing. Generate reports first.")
-            : (await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false), null);
-    }
-
     private async Task<ReportAttestationResult> AttestPresenceAsync(
         TestRunRecord run, string kind, OperatorCredential captured, bool allowPresence, RunEvidenceSnapshot? baseline,
         CancellationToken cancellationToken)
@@ -461,7 +445,7 @@ public sealed class ReportAttestationService : IReportAttestationService
     private static ReportAttestationResult Failure(OperatorCredential? credential, string message, bool pinRequired = false)
         => new() { Succeeded = false, Credential = credential, Message = message, PinRequired = pinRequired };
 
-    private async Task<(byte[]? Pdf, string? Error)> TryCompileOverlayAsync(
+    private async Task<(byte[]? Pdf, string? Error)> CompileCandidateAsync(
         TestRunRecord run,
         string targetKind,
         OperatorCredential captured,
@@ -470,7 +454,9 @@ public sealed class ReportAttestationService : IReportAttestationService
     {
         if (_reports is null)
         {
-            return (null, null);
+            var path = ResolveWorkingPdfPath(run, targetKind);
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path) || new FileInfo(path).Length == 0)
+                return (null, "Certification PDF is missing. Generate reports first.");
         }
 
         var overlay = new ReportAttestation
@@ -488,7 +474,9 @@ public sealed class ReportAttestationService : IReportAttestationService
 
         try
         {
-            var bytes = await _reports.Value
+            // Always create proof-specific bytes, even for callers outside the operator composition root.
+            using var fallback = _reports is null ? new TypstReportService(_runStore, _settings) : null;
+            var bytes = await (_reports?.Value ?? fallback!)
                 .CompileReportAsync(run, targetKind, cancellationToken, overlay)
                 .ConfigureAwait(false);
             if (bytes.Length == 0)

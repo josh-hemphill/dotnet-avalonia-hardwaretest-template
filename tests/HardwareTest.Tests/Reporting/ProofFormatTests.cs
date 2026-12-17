@@ -90,6 +90,76 @@ public sealed class ProofFormatTests
         }
     }
 
+    [Theory]
+    [InlineData(ReportKinds.Certification, "embedded")]
+    [InlineData(ReportKinds.Certification, "mock")]
+    [InlineData(ReportKinds.Certification, "presence")]
+    [InlineData(ReportKinds.Status, "embedded")]
+    [InlineData(ReportKinds.Status, "mock")]
+    [InlineData(ReportKinds.Status, "presence")]
+    public async Task Legacy_template_and_default_constructor_always_recompile_the_correct_proof(string kind, string proof)
+    {
+        using var temp = new TempDataDirectory();
+        var path = Path.Combine(Directory.CreateDirectory(Path.Combine(temp.Path, "reports")).FullName,
+            kind == ReportKinds.Status ? "test-report.typ" : "certification-report.typ");
+        const string legacy = """
+            #if sys.inputs.result == "Passed" [
+              #if sys.inputs.executionScopeKind == "full-suite" [
+                #text(fill: green)[*CERTIFIED PASS — full suite*]
+              ]
+            ]
+            #if sys.inputs.attestationDetail != "" [
+              == Certified by
+              The person who certifies this report may differ from the session operator.
+              - *Party:* #sys.inputs.attestationDetail
+              Cryptographic proof, when used, is the detached attestation sidecar hashed to this PDF.
+            ]
+            """;
+        await File.WriteAllTextAsync(path, legacy);
+        using var badge = new WindowsSigningTests.Fixture();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var settings = new AppSettings
+        {
+            DataDirectory = temp.Path,
+            UseMockOperatorCredential = proof != "embedded",
+            ApprovedReportSignerThumbprints = [badge.Credential.Thumbprint!],
+        };
+        using var reports = new TypstReportService(store, settings);
+        var run = new TestRunRecord
+        {
+            RunId = "legacy",
+            ExecutionScope = RunExecutionScopes.FullSuite,
+            StartedAt = DateTimeOffset.UtcNow,
+            Result = RunResult.Passed,
+        };
+        var fromStation = Read(await reports.CompileReportAsync(run, kind));
+        settings.ReportTemplates[kind] = Path.GetFileName(path);
+        run.ReportTemplates = ReportTemplateSnapshot.Capture(store.GetRunDirectory(run.RunId), [kind],
+            new Dictionary<string, string>(), null, settings);
+        Assert.Single(run.ReportTemplates);
+        var working = Assert.Single(await reports.GenerateReportsAsync(run, [kind]));
+        var unsigned = Read(await File.ReadAllBytesAsync(working.PdfPath));
+        Assert.Equal(fromStation, unsigned);
+        Assert.Contains("Unsigned working report", unsigned, StringComparison.Ordinal);
+        Assert.DoesNotContain("CERTIFIED PASS", unsigned, StringComparison.Ordinal);
+        var service = new ReportAttestationService(proof == "embedded" ? badge.Broker : new MockOperatorCredentialBroker(), store, settings);
+        var result = await service.AttestAsync(run, kind, proof == "embedded" ? badge.Credential : null, skipSigning: proof == "presence");
+        Assert.True(result.Succeeded, result.Message);
+        var issued = Assert.Single(run.Reports, r => ReportArtifactRoles.IsIssued(r.Role));
+        var text = Read(await File.ReadAllBytesAsync(issued.PdfPath));
+        Assert.Contains(proof switch
+        {
+            "embedded" => "Embedded PAdES signature",
+            "mock" => "Mock detached HMAC",
+            _ => "Badge presence only",
+        }, text, StringComparison.Ordinal);
+        Assert.Equal(proof == "embedded", text.Contains("CERTIFIED PASS", StringComparison.Ordinal));
+        Assert.DoesNotContain("Unsigned working report", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Certified by", text, StringComparison.Ordinal);
+        Assert.Equal(legacy, await File.ReadAllTextAsync(path));
+        Assert.Equal(unsigned, Read(await File.ReadAllBytesAsync(working.PdfPath)));
+    }
+
     [Fact]
     public async Task Unapproved_badge_never_reaches_acquisition_or_presence_fallback()
     {

@@ -792,8 +792,10 @@ public sealed class ReportAttestationServiceTests
         var run = await SeedCertificationRunAsync(store);
         var clock = new FakeClock(DateTimeOffset.UnixEpoch.AddDays(10));
         var broker = new MockOperatorCredentialBroker(clock);
+        // Model a custom template whose bytes are identical across different certifiers.
+        var renderer = new RecordingReportService { FixedPdf = PdfTestFixture.CreateMinimalPdf("Static proof") };
         var service = new ReportAttestationService(broker, store,
-            new AppSettings { AllowPresenceInLieuOfSigning = true }, clock);
+            new AppSettings { AllowPresenceInLieuOfSigning = true }, clock, new Lazy<IReportService>(() => renderer));
         var firstIdentity = new OperatorCredential
         {
             DisplayName = "First Certifier",
@@ -1207,6 +1209,7 @@ internal sealed class RecordingReportService : IReportService
     public int GenerateCount { get; private set; }
     public ReportAttestation? LastIdentity { get; private set; }
     public bool ReturnEmptyPdf { get; set; }
+    public byte[]? FixedPdf { get; init; }
     public string CompiledTitleSuffix { get; set; } = string.Empty;
 
     public Task<string> GeneratePdfAsync(TestRunRecord run, CancellationToken cancellationToken = default)
@@ -1258,7 +1261,7 @@ internal sealed class RecordingReportService : IReportService
         _ = run;
         _ = kind;
         var stamp = compileIdentity?.DisplayName ?? "unsigned";
-        return Task.FromResult(ReturnEmptyPdf ? [] : PdfTestFixture.CreateMinimalPdf(stamp + CompiledTitleSuffix));
+        return Task.FromResult(ReturnEmptyPdf ? [] : FixedPdf ?? PdfTestFixture.CreateMinimalPdf(stamp + CompiledTitleSuffix));
     }
 }
 

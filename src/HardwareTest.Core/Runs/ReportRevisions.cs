@@ -73,16 +73,16 @@ public static class ReportRevisions
         TestRunRecord run, IRunStore store, CancellationToken cancellationToken)
     {
         var baseline = await store.LoadEvidenceSnapshotAsync(run.RunId, cancellationToken).ConfigureAwait(false);
-        if (baseline is not null) return (Clone(baseline.Run), baseline);
-
-        var candidate = Clone(run);
-        await RefreshHistoryAsync(candidate, store, cancellationToken).ConfigureAwait(false);
-        return (candidate, null);
+        var candidate = Clone(baseline?.Run ?? run);
+        if (baseline is null) await RefreshHistoryAsync(candidate, store, cancellationToken).ConfigureAwait(false);
+        StationHealthEvidence.Validate(candidate, seal: true);
+        return (candidate, baseline);
     }
 
     private static byte[] RenderedEvidenceIdentity(TestRunRecord run)
     {
         var copy = Clone(run);
+        StationHealthEvidence.Validate(copy, seal: true);
         copy.Attestations = [];
         copy.Reports = [];
         return JsonSerializer.SerializeToUtf8Bytes(copy, AppJsonContext.Default.TestRunRecord);
@@ -134,6 +134,7 @@ public static class ReportRevisions
         destination.Attestations = source.Attestations;
         destination.OperatorName = source.OperatorName;
         destination.SchemaVersion = source.SchemaVersion;
+        destination.StationHealthSha256 = source.StationHealthSha256;
     }
 
     public static RunReportArtifact? Latest(TestRunRecord run, string kind) => run.Reports

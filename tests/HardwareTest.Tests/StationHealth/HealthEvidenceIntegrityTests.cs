@@ -53,6 +53,39 @@ public sealed class HealthEvidenceIntegrityTests
         _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.LoadAsync(run.RunId));
     }
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task Package_matches_before_and_after_reload(bool saved, bool variance)
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var run = Approved();
+        if (!variance)
+        {
+            run.StationHealth = run.StationHealth! with
+            {
+                ExpiresAt = Start.AddMinutes(5), ApprovedAt = null, ApprovedBy = null, Reason = null,
+            };
+        }
+        if (saved) await store.SaveAsync(run);
+        var settings = new AppSettings();
+        using var reports = new TypstReportService(store, settings);
+        var service = new ReportAttestationService(new MockOperatorCredentialBroker(), store, settings,
+            reports: new Lazy<IReportService>(() => reports));
+        var issued = await service.AttestAsync(run, ReportKinds.Certification);
+        Assert.True(issued.Succeeded, issued.Message);
+        Assert.True(service.HasValidAttestation(run, ReportAttestationService.PackageKind));
+        var reloaded = (await store.LoadAsync(run.RunId))!;
+        Assert.True(service.HasValidAttestation(reloaded, ReportAttestationService.PackageKind));
+        Assert.NotNull(run.StationHealthSha256);
+        Assert.Equal(run.StationHealthSha256, reloaded.StationHealthSha256);
+        run.StationHealth = null;
+        Assert.False(service.HasValidAttestation(run, ReportAttestationService.PackageKind));
+    }
+
     [Fact]
     public async Task Invalid_approvals_are_rejected_before_direct_or_suite_render_signing_and_promotion()
     {
