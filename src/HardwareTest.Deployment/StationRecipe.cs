@@ -82,7 +82,7 @@ public sealed record StationSmokeReceipt(string RunId, string Result, int Sample
 internal sealed record ReleasePin(string Tag, string Commit, string AppVersion, string Repository, ReleaseAsset[] Assets);
 internal sealed record ReleaseAsset(string Rid, string File, string Sha256);
 internal sealed record ReleaseIdentity(string Tag, string Commit, string AppVersion, string Repository, string Rid);
-internal sealed record PackedWorkspace(string[] Files);
+internal sealed record PackedWorkspace(string PackageName, string Version, string[] Files);
 
 [JsonSourceGenerationOptions(WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     UseStringEnumConverter = true, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow)]

@@ -36,7 +36,7 @@ public sealed class ProgramHandoffTests
             var plugin = Package(temp.Path, app, "plugin", "Plugins/Helpers/setup.txt");
             var program = Package(temp.Path, app, "workspace", "suite/" + Plan, "suite/" + Settings,
                 "suite/" + Asset, "suite/other.TapPlan", "suite/other.program.json");
-            await StationDeployment.StagePackedProgramAsync(app, Id, [plugin, program], default);
+            await StationDeployment.StagePackedProgramAsync(app, Id, ("workspace", "1.0.0"), [plugin, program], default);
         }
         else
         {
@@ -105,11 +105,44 @@ public sealed class ProgramHandoffTests
         var plan = Package(temp.Path, app, "plan", Plan);
         var settings = Package(temp.Path, app, "settings", Settings);
         var pair = Package(temp.Path, app, "both", "dir/" + Plan, "dir/" + Settings);
-        _ = await Assert.ThrowsAsync<InvalidDataException>(() => StationDeployment.StagePackedProgramAsync(app, Id, [plan, settings], default));
-        _ = await Assert.ThrowsAsync<InvalidDataException>(() => StationDeployment.StagePackedProgramAsync(app, Id, [settings], default));
-        _ = await Assert.ThrowsAsync<InvalidDataException>(() => StationDeployment.StagePackedProgramAsync(app, Id, [plan, pair], default));
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => StationDeployment.StagePackedProgramAsync(app, Id, ("plan", "1.0.0"), [plan, settings], default));
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => StationDeployment.StagePackedProgramAsync(app, Id, ("settings", "1.0.0"), [settings], default));
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => StationDeployment.StagePackedProgramAsync(app, Id, ("both", "1.0.0"), [plan, pair], default));
         File.AppendAllText(Path.Combine(app, "dir", Settings), " ");
-        _ = await Assert.ThrowsAsync<InvalidDataException>(() => StationDeployment.StagePackedProgramAsync(app, Id, [pair], default));
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => StationDeployment.StagePackedProgramAsync(app, Id, ("both", "1.0.0"), [pair], default));
+    }
+
+    [Fact]
+    public async Task A_plugin_cannot_substitute_for_the_authored_program_package()
+    {
+        using var temp = new TempDataDirectory();
+        var app = Path.Combine(temp.Path, "app");
+        var omitted = Package(temp.Path, app, "workspace", "excluded.txt");
+        var plugin = Package(temp.Path, app, "plugin", Plan, Settings);
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => StationDeployment.StagePackedProgramAsync(app, Id, ("workspace", "1.0.0"), [omitted, plugin], default));
+        Assert.False(Directory.Exists(Path.Combine(app, "Programs")));
+    }
+
+    [Fact]
+    public async Task The_manifest_must_identify_a_unique_program_archive_by_name_and_version()
+    {
+        using var temp = new TempDataDirectory();
+        var app = Path.Combine(temp.Path, "app");
+        var archive = Package(temp.Path, app, "Authored", Plan, Settings);
+        var duplicate = Path.Combine(temp.Path, "copy.TapPackage");
+        File.Copy(archive, duplicate);
+        var expected = ("Authored", "1.0.0");
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            StationDeployment.StagePackedProgramAsync(app, Id, ("Different", "1.0.0"), [archive], default));
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            StationDeployment.StagePackedProgramAsync(app, Id, ("Authored", "2.0.0"), [archive], default));
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            StationDeployment.StagePackedProgramAsync(app, Id, expected, [archive, duplicate], default));
+        using (var zip = ZipFile.Open(archive, ZipArchiveMode.Update))
+            zip.GetEntry("Packages/Authored/package.xml")!.Delete();
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            StationDeployment.StagePackedProgramAsync(app, Id, expected, [archive], default));
+        Assert.False(Directory.Exists(Path.Combine(app, "Programs")));
     }
 
     [Fact]
@@ -154,6 +187,8 @@ public sealed class ProgramHandoffTests
     {
         var path = Path.Combine(root, name + ".TapPackage");
         using var archive = ZipFile.Open(path, ZipArchiveMode.Create);
+        using (var writer = new StreamWriter(archive.CreateEntry($"Packages/{name}/package.xml").Open()))
+            writer.Write($"<Package Name=\"{name}\" Version=\"1.0.0\" />");
         foreach (var file in files)
         {
             var installed = Path.Combine(app, file);

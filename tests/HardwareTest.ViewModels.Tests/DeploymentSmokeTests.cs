@@ -1,5 +1,6 @@
 using System.Text.Json;
 using HardwareTest.Deployment;
+using HardwareTest.Features.RunTest;
 using HardwareTest.OpenTap.Host;
 using Xunit;
 
@@ -57,6 +58,24 @@ public sealed class DeploymentSmokeTests : IDisposable
             var error = Assert.Throws<InvalidDataException>(() => DeploymentSmokeCommand.ConfirmSmokeSession(program, invalid));
             Assert.Equal(expected, error.Message);
         }
+    }
+
+    [Fact]
+    public void Required_scanner_values_use_the_same_suffix_handling_as_operator()
+    {
+        var plan = WriteProgram("""{"requiredFields":["serial","partNumber","revision"]}""");
+        var program = DeploymentSmokeCommand.ResolveInstalledProgram(_app.FullName, plan);
+        var smoke = JsonSerializer.Deserialize("""
+            {"dutSerial":"S06\u0000\r\n","dutPartNumber":"P06\u0000","dutRevision":"B\u0000"}
+            """, StationDeploymentJson.Default.StationSmoke)!;
+        var dut = DeploymentSmokeCommand.ConfirmSmokeSession(program, smoke);
+        Assert.Equal(OperatorSessionPanelViewModel.NormalizeScan(smoke.DutSerial), dut.Serial);
+        Assert.Equal(OperatorSessionPanelViewModel.NormalizeScan(smoke.DutPartNumber!), dut.PartNumber);
+        Assert.Equal(OperatorSessionPanelViewModel.NormalizeScan(smoke.DutRevision!), dut.Revision);
+        Assert.Empty(OperatorSessionPanelViewModel.NormalizeScan("\0"));
+        _ = Assert.Throws<InvalidDataException>(() => DeploymentSmokeCommand.ConfirmSmokeSession(program, smoke with { DutSerial = "\0" }));
+        _ = Assert.Throws<InvalidDataException>(() => DeploymentSmokeCommand.ConfirmSmokeSession(program, smoke with { DutPartNumber = "\0" }));
+        _ = Assert.Throws<InvalidDataException>(() => DeploymentSmokeCommand.ConfirmSmokeSession(program, smoke with { DutRevision = "\0" }));
     }
 
     [Fact]

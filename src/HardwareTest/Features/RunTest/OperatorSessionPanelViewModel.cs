@@ -402,7 +402,7 @@ public partial class OperatorSessionPanelViewModel : ReactiveObject
 
     /// Trims keyboard-wedge scanner suffixes without starting a run.
     public static string NormalizeScan(string value)
-        => string.IsNullOrEmpty(value) ? string.Empty : value.Trim().Trim('\0');
+        => OperatorSession.NormalizeScan(value);
 
     private void ClearFieldErrors()
     {

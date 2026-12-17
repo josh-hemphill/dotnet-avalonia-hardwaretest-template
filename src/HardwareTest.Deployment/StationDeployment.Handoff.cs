@@ -12,14 +12,19 @@ public sealed partial class StationDeployment
 {
     private const string HandoffName = "bench-program.json";
 
-    internal static async Task StagePackedProgramAsync(string app, string programId, IReadOnlyList<string> packages, CancellationToken token)
+    internal static async Task StagePackedProgramAsync(string app, string programId, (string Name, string Version) expected,
+        IReadOnlyList<string> packages, CancellationToken token)
     {
-        var payloads = packages.Select(path => (Path: path, Files: ApprovedRootPayload(path))).ToArray();
+        var payloads = packages.Select(path => (Path: path, Identity: StationWorkspacePackages.ReadIdentity(path),
+            Files: ApprovedRootPayload(path))).ToArray();
+        var candidates = payloads.Where(package => package.Identity.Name.Equals(expected.Name, StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (candidates.Length != 1 || candidates[0].Identity != expected)
+            throw new InvalidDataException($"Expected a single authored package '{expected.Name}' {expected.Version} from the ship manifest.");
         var plans = payloads.SelectMany(package => package.Files
             .Where(file => Path.GetFileName(file).Equals(programId + ".TapPlan", StringComparison.OrdinalIgnoreCase))
             .Select(file => (Package: package, Plan: file))).ToArray();
-        if (plans.Length != 1 || Path.GetFileName(plans[0].Plan) != programId + ".TapPlan")
-            throw new InvalidDataException($"Expected one packed plan for '{programId}'.");
+        if (plans.Length != 1 || plans[0].Package.Identity != expected || Path.GetFileName(plans[0].Plan) != programId + ".TapPlan")
+            throw new InvalidDataException($"Expected one packed plan for '{programId}' in the authored package.");
         var (selected, plan) = plans[0];
         var sidecar = Path.ChangeExtension(plan, ".program.json");
         if (!selected.Files.Contains(sidecar, StringComparer.Ordinal))

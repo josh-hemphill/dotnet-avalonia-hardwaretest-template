@@ -90,7 +90,8 @@ internal static class DeploymentSmokeCommand
     internal static DutIdentity ConfirmSmokeSession(ProgramCatalogEntry program, StationSmoke smoke)
     {
         var session = new OperatorSession();
-        if (!session.TryConfirm(program.Requirements, smoke.DutSerial, smoke.DutPartNumber, smoke.DutRevision,
+        if (!session.TryConfirm(program.Requirements, OperatorSession.NormalizeScan(smoke.DutSerial),
+                OperatorSession.NormalizeScan(smoke.DutPartNumber), OperatorSession.NormalizeScan(smoke.DutRevision),
                 "Deployment smoke test", program.DutFamily, smoke.SessionFields, out var fieldError, out _))
         {
             throw new InvalidDataException(fieldError);

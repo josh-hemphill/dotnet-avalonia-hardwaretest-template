@@ -58,7 +58,7 @@ public sealed partial class StationDeployment
             if (dotnet is null || !File.Exists(dotnet)) dotnet = "dotnet";
             _ = await DeploymentProcess.RunAsync(dotnet, [Path.Combine(app, "tap.dll"), "package", "install", "--non-interactive",
                 "--unpack-only", "--no-cache", "--repository", repository, "--target", app, .. packages], scratch.FullName, token).ConfigureAwait(false);
-            await StagePackedProgramAsync(app, recipe.ProgramId, packages, token).ConfigureAwait(false);
+            await StagePackedProgramAsync(app, recipe.ProgramId, (packed.PackageName, packed.Version), packages, token).ConfigureAwait(false);
             foreach (var item in packed.Files.Where(file => file.StartsWith("shell-apps/", StringComparison.Ordinal)
                          && !file.EndsWith(" (bake-time)", StringComparison.Ordinal)))
             {

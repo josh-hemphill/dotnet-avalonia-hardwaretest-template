@@ -144,6 +144,10 @@ public sealed class OperatorSession(IClock? clock = null) : INotifyPropertyChang
         SessionFields = SessionFields,
     };
 
+    /// Removes keyboard-wedge terminators before checking required session inputs.
+    public static string NormalizeScan(string? value)
+        => string.IsNullOrEmpty(value) ? string.Empty : value.Trim().Trim('\0');
+
     /// Validates required session fields for the active program and activates the session.
     public bool TryConfirm(ProgramRequirements requirements, string serial, string? partNumber, string? revision, string? operatorName, string family, out string error)
         => TryConfirm(requirements, serial, partNumber, revision, operatorName, family, null, out error, out _);

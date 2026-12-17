@@ -40,7 +40,7 @@ Use `verify` to check the staged application and seed inventory, executable perm
 
 ### Installed programs and smoke inputs
 
-Use a unique custom program ID. Assembly stages the selected plan and its sidecar together in the Operator catalog. For a packed workspace, exactly one archive must contain the requested plan, with its sidecar beside it. Nested asset paths are preserved. For a compiled directory, an existing adjacent `bench-program.json` is included automatically. Keep that receipt with its original files, or export a new set after editing. A stale receipt stops assembly. When the source has no receipt, assembly creates one for the exact staged bytes.
+Use a unique custom program ID. Assembly stages the selected plan and its sidecar together in the Operator catalog. For a packed workspace, the program archive must match the package name and version in Authoring’s ship manifest. It must contain the requested plan and its adjacent sidecar. A plugin cannot supply a missing plan. Nested asset paths are preserved. For a compiled directory, an existing adjacent `bench-program.json` is included automatically. Keep that receipt with its original files, or export a new set after editing. A stale receipt stops assembly. When the source has no receipt, assembly creates one for the exact staged bytes.
 
 Use the matching Operator release. Validation and smoke resolve the installed ID through the Operator catalog and check the selected path, both file hashes and the required Operator capability. Legacy loose plans directly under `Programs` remain supported.
 
