@@ -1,3 +1,4 @@
+import { windowsSuites } from "./lib/windows.ts";
 import { writeTextFile } from "./lib/fs.ts";
 import { aggregatePassed, eventProfile } from "./lib/profile.ts";
 import { runCapture } from "./lib/run.ts";
@@ -57,7 +58,7 @@ if (process.argv.slice(2)[0] === "aggregate") {
   if (output) {
     await writeTextFile(
       output,
-      `profile=${profile}\nfull=${profile === "full"}\n`,
+      `profile=${profile}\nfull=${profile === "full"}\nwindows_suites=${JSON.stringify(windowsSuites(profile))}\n`,
       {
         append: true,
       },
