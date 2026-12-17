@@ -90,29 +90,29 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
     public void WaitIfPaused() => Control.WaitIfPaused();
 
     public OperatorInteractionResponse RequestInteraction(OperatorInteractionRequest request)
-        => RequestPrompt(request, null);
+        => RequestPrompt(request, null, live: false);
 
     public OperatorInteractionResponse RequestInteraction(OperatorInteractionRequest request, Func<CancellationToken, double?> read)
-    {
-        ArgumentNullException.ThrowIfNull(read);
-        if (request.Readout is null) throw new ArgumentException("A live prompt needs a readout label and unit.", nameof(request));
-        return RequestPrompt(request, read);
-    }
+        => RequestPrompt(request, read, live: true);
 
-    private OperatorInteractionResponse RequestPrompt(OperatorInteractionRequest request, Func<CancellationToken, double?>? read)
+    private OperatorInteractionResponse RequestPrompt(OperatorInteractionRequest request, Func<CancellationToken, double?>? read, bool live)
     {
-        if (request.Restoration is null) return PresentPrompt(request, read);
-
         var granted = false;
         try
         {
+            if (live)
+            {
+                ArgumentNullException.ThrowIfNull(read);
+                if (request.Readout is null) throw new ArgumentException("A live prompt needs a readout label and unit.", nameof(request));
+            }
+
             var response = PresentPrompt(request, read);
             granted = !response.Cancelled;
             return response;
         }
         finally
         {
-            if (!granted)
+            if (!granted && request.Restoration is not null)
             {
                 // Break conditions are user configurable and local to the current group.
                 // End forward execution across the isolated plan, even on a lost receipt.

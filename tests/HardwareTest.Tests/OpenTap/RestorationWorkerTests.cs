@@ -78,6 +78,60 @@ public sealed class RestorationWorkerTests
         Assert.Empty(RestorationRecovery.Inspect(temp.Path));
     }
 
+    private sealed class InvalidLiveHandoff : RuntimeAwareTestStep
+    {
+        public bool MissingReader { get; set; }
+        public bool Attempted { get; private set; }
+
+        public override void Run()
+        {
+            var prompt = OperatorInteractionRequest.ConfirmOnly("Connect the loopback") with
+            {
+                Severity = OperatorPromptSeverity.Safety,
+                Restoration = new("j9", "Remove loopback"),
+            };
+            Attempted = true;
+            _ = RequestInteraction(prompt, MissingReader ? null! : _ => 1.0);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Invalid_custom_live_intervention_stops_before_forward_work(bool missingReader)
+    {
+        using var temp = new TempDataDirectory();
+        OpenTapPluginSearch.SearchSerialized();
+        var step = new InvalidLiveHandoff { Name = "Live", MissingReader = missingReader };
+        BreakConditionProperty.SetBreakCondition(step, NoBreaks);
+        var plan = new TestPlan();
+        plan.ChildTestSteps.Add(step);
+        plan.ChildTestSteps.Add(new PublishBandScalarStep { Name = "Unreachable" });
+        var settings = new AppSettings { UseMockVisa = true, DataDirectory = temp.Path };
+        using var context = new OpenTapRunContext(settings, Serilog.Log.Logger);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var invited = false;
+        var observer = new Observer(value =>
+        {
+            if (value.InteractionRequest is null) return;
+            invited = true;
+            context.Abort();
+        });
+        var failed = await context.ExecuteAsync(plan, "custom", null, null, observer, timeout.Token,
+            "live-check", (_, _, _, _, _) => { }, (_, name) => name, null, null, null);
+        Assert.True(step.Attempted);
+        Assert.False(invited);
+        Assert.False(timeout.IsCancellationRequested);
+        Assert.NotEqual(RunResult.Passed, failed.Result);
+        Assert.DoesNotContain(failed.Steps, row => row.StepPath.Contains("Unreachable", StringComparison.Ordinal));
+        Assert.Empty(RestorationRecovery.Inspect(temp.Path));
+        var next = new TestPlan();
+        next.ChildTestSteps.Add(new PublishBandScalarStep { Name = "Next" });
+        var recovered = await context.ExecuteAsync(next, "next", null, null, null, timeout.Token,
+            "live-recovery", (_, _, _, _, _) => { }, (_, name) => name, null, null, null);
+        Assert.Equal(RunResult.Passed, recovered.Result);
+    }
+
     [Fact]
     public async Task Direct_host_stops_the_owned_engine_on_failed_receipt_and_can_run_again()
     {
