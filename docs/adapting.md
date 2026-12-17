@@ -167,7 +167,8 @@ Use Avalonia-owned mid-run prompts only:
 - **Typed input:** `OperatorInputStep` (string + optional number) or a custom step calling `IStepRuntime.RequestInteraction` with `OperatorInteractionField`s.
 - **Session confirmation:** Use typed `sessionFields` in the program sidecar for values needed before the run. The confirmed values go to the worker and are available in `run.json` and Typst. [Session fields and reports](session-fields-and-reports.md)
 
-- The Run board shows an in-panel host (title, message, fields). Continue / Cancel are toolbar actions — never OpenTAP `DialogStep`, WinForms/WPF message boxes, or a second window.
+- The Run board shows the prompt, fields and actions in the current window. Enter and scanner suffixes submit normal and Caution prompts. Set `Severity = OperatorPromptSeverity.Safety` on a request for a physical intervention. Read the instruction, verify the setup, then click **Acknowledge and continue** or focus that button and press Space. Enter and the transport bar cannot accept it. Use **Cancel prompt** to decline. For a continue-only handoff, use the station stop procedure if you cannot proceed safely.
+- A custom host must submit an explicit response for the current Safety request ID. An ordinary resume only resumes transport. For isolated simulation, [script each Safety handoff](../src/HardwareTest.Deployment/README.md) by producer ID and severity. A mock VISA setting cannot isolate arbitrary plugin I/O.
 
 Keep technician prompts separate from engineer overrides:
 

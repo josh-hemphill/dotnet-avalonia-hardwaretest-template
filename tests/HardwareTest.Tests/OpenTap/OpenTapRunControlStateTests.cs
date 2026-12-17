@@ -53,6 +53,30 @@ public sealed class OpenTapRunControlStateTests
         Assert.False(control.IsAwaitingOperator);
     }
 
+    [Theory]
+    [InlineData(OperatorPromptSeverity.Safety, true)]
+    [InlineData(OperatorPromptSeverity.Caution, false)]
+    [InlineData(OperatorPromptSeverity.Normal, false)]
+    public void Resume_requires_an_explicit_response_for_safety(OperatorPromptSeverity severity, bool requiresConfirmation)
+    {
+        using var control = new OpenTapRunControlState();
+        control.BeginRun(CancellationToken.None);
+        var request = OperatorInteractionRequest.ConfirmOnly("Verify setup") with { Severity = severity };
+        control.BeginPendingInteraction(request);
+        Assert.True(control.UpdatePendingReadout(request with { Severity = OperatorPromptSeverity.Normal, ReadoutSequence = 1 }));
+        Assert.Equal(severity, control.PendingInteraction?.Severity);
+        control.Resume();
+        Assert.Equal(requiresConfirmation, control.IsAwaitingOperator);
+        if (requiresConfirmation)
+        {
+            Assert.False(control.WaitPauseGate(0));
+            control.Resume(OperatorInteractionResponse.Continue("stale"));
+            Assert.True(control.IsAwaitingOperator);
+            control.Resume(OperatorInteractionResponse.Cancel(request.Id));
+        }
+        Assert.Equal(requiresConfirmation, control.WaitForInteractionResponse(request.Id).Cancelled);
+    }
+
     [Fact]
     public void Delayed_transport_resume_does_not_acknowledge_a_new_safety_prompt()
     {

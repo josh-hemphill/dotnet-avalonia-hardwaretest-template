@@ -37,6 +37,8 @@ public sealed record OperatorInteractionRequest
     public IReadOnlyList<OperatorInteractionField> Fields { get; init; } = [];
 
     public OperatorPromptSeverity Severity { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool RequiresDeliberateConfirmation => Severity is not (OperatorPromptSeverity.Normal or OperatorPromptSeverity.Caution);
     public bool ContinueOnly { get; init; }
     public OperatorPromptDiagram? Diagram { get; init; }
     public OperatorPromptReadout? Readout { get; init; }

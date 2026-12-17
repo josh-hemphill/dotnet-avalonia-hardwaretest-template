@@ -116,6 +116,7 @@ public sealed class OpenTapRunControlState : IDisposable
         lock (_sync)
         {
             if (transportOnly && PendingInteraction is not null) return;
+            if (response is null && PendingInteraction?.RequiresDeliberateConfirmation == true) return;
             // A delayed or duplicate response must not complete a newer request.
             if (response is not null && response.RequestId != PendingInteraction?.Id) return;
             if (response is { Cancelled: true } && PendingInteraction is { ContinueOnly: true }) return;
@@ -227,7 +228,8 @@ public sealed class OpenTapRunControlState : IDisposable
         lock (_sync)
         {
             if (PendingInteraction?.Id != update.Id || _cts?.IsCancellationRequested == true) return false;
-            PendingInteraction = update;
+            // Readout refreshes cannot change the active prompt contract.
+            PendingInteraction = PendingInteraction with { Readout = update.Readout, ReadoutSequence = update.ReadoutSequence };
             return true;
         }
     }

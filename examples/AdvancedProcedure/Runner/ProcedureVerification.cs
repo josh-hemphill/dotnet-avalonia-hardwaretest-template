@@ -358,6 +358,15 @@ internal static partial class ProcedureVerification
         OpenTapWorkerClient worker, IEnumerable<string> choices, bool cancelAtConfiguration, CancellationToken cancellationToken,
         bool abortAfterConfigurationStarts = false, List<MeasurementSampleEvent>? liveCapture = null)
     {
+        // Only the two scripted fixture handoffs are permitted in this isolated mock exercise.
+        var handoffs = new Queue<Guid>();
+#if ADVANCED_FIXTURE
+        handoffs.Enqueue(new Guid("d2a08242-6731-14bf-17eb-ba873abad0fb"));
+        handoffs.Enqueue(new Guid("535b38f5-d008-40d8-d4d6-f06e41c91016"));
+#else
+        handoffs.Enqueue(ProcedurePlan.ProductStepId("loopback-prompt"));
+        handoffs.Enqueue(ProcedurePlan.ProductStepId("dut-prompt"));
+#endif
         using var inputs = choices.GetEnumerator();
         var requests = new HashSet<string>(StringComparer.Ordinal);
         var abortRequested = 0;
@@ -378,6 +387,12 @@ internal static partial class ProcedureVerification
 
             if (worker.PendingInteraction is { } request && requests.Add(request.Id))
             {
+                if (request.RequiresDeliberateConfirmation && (request.Severity != OperatorPromptSeverity.Safety
+                    || request.Fields.Count != 0 || !handoffs.TryDequeue(out var step) || step != request.ProducerStepId))
+                {
+                    worker.Abort();
+                    throw new InvalidDataException($"Unscripted fixture acknowledgement at {request.ProducerStepId}.");
+                }
                 if (request.Fields.Count == 0)
                 {
                     worker.Resume(OperatorInteractionResponse.Continue(request.Id));

@@ -141,9 +141,12 @@ internal static class ProcedurePlan
     // leaves prerequisites, saved evidence and authored selectors attached to it.
     private static T Key<T>(T step, string key) where T : ITestStep
     {
-        step.Id = new Guid(SHA256.HashData(Encoding.UTF8.GetBytes($"{PlanId}/product/{key}")).AsSpan(0, 16));
+        step.Id = ProductStepId(key);
         return step;
     }
+
+    internal static Guid ProductStepId(string key)
+        => new(SHA256.HashData(Encoding.UTF8.GetBytes($"{PlanId}/product/{key}")).AsSpan(0, 16));
 
     private static void AssignIds(ITestStep step, string parent)
     {

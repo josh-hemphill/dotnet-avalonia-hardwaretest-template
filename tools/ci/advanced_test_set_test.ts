@@ -21,6 +21,10 @@ test("advanced adaptation creates explicit product identities and a complete ass
         const recipeFile = join(product, "station-deployment.json");
         const recipe = JSON.parse(await fs.readFile(recipeFile, "utf8"));
         assert.equal(recipe.programId, "pulseboard");
+        assert.deepEqual(recipe.smoke.responses, [
+            { stepId: "529304f3-3e50-d827-acab-0fb91d4a9ead", acknowledgeSeverity: "Safety", values: {} },
+            { stepId: "e61b79fc-9a59-5d58-95e9-9505167c060e", acknowledgeSeverity: "Safety", values: {} },
+        ]);
         assert.equal(recipe.programDirectory, "Program");
         assert.deepEqual(recipe.smoke.reports, ["status", "ladder"]);
         for (const file of recipe.programAssets) {

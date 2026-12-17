@@ -61,7 +61,7 @@ public sealed record StationSmoke
     public string[] Reports { get; set; } = ["status"];
 }
 
-public sealed record StationPromptResponse(Dictionary<string, string> Values, Guid? StepId = null);
+public sealed record StationPromptResponse(Dictionary<string, string> Values, Guid? StepId = null, string? AcknowledgeSeverity = null);
 
 public sealed record StationArtifact(string Name, StationArtifactKind Kind, string File, StationCommand Build, StationCommand Verify);
 public enum StationArtifactKind { Installer, Image }

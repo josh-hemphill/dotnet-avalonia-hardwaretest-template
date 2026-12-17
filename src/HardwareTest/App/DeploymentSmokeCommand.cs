@@ -168,7 +168,7 @@ internal static class DeploymentSmokeCommand
         {
             if (worker.PendingInteraction is { } request && answered.Add(request.Id))
             {
-                if (request.Fields.Count == 0 && smoke.ConfirmPrompts)
+                if (CanAutoConfirm(request, smoke))
                 {
                     worker.Resume(OperatorInteractionResponse.Continue(request.Id));
                 }
@@ -176,8 +176,10 @@ internal static class DeploymentSmokeCommand
                 {
                     if (next >= smoke.Responses.Length || !Matches(request, smoke.Responses[next]))
                     {
-                        worker.Resume(OperatorInteractionResponse.Cancel(request.Id));
-                        _ = await run.ConfigureAwait(false);
+                        // Continue-only prompts ignore Cancel. Abort the isolated run instead.
+                        worker.Abort();
+                        try { _ = await run.ConfigureAwait(false); }
+                        catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
                         throw new InvalidDataException($"Unexpected operator prompt from {request.ProducerStepName}: {request.Message}");
                     }
                     worker.Resume(OperatorInteractionResponse.Continue(request.Id, smoke.Responses[next++].Values));
@@ -192,8 +194,16 @@ internal static class DeploymentSmokeCommand
         return result;
     }
 
-    private static bool Matches(OperatorInteractionRequest request, StationPromptResponse response)
-        => (response.StepId is null || response.StepId == request.ProducerStepId)
+    internal static bool CanAutoConfirm(OperatorInteractionRequest request, StationSmoke smoke)
+        => smoke.ConfirmPrompts && request.Fields.Count == 0 && !request.RequiresDeliberateConfirmation;
+
+    internal static bool Matches(OperatorInteractionRequest request, StationPromptResponse response)
+        => (request.RequiresDeliberateConfirmation
+                ? request.Severity == OperatorPromptSeverity.Safety
+                    && response.StepId is { } id && id != Guid.Empty && id == request.ProducerStepId
+                    && response.AcknowledgeSeverity == request.Severity.ToString()
+                : response.AcknowledgeSeverity is null && (response.StepId is null || response.StepId == request.ProducerStepId))
+            && response.Values is not null
             && response.Values.Keys.All(key => request.Fields.Any(field => field.Id == key))
             && request.Fields.All(field => !field.Required || response.Values.ContainsKey(field.Id) || field.DefaultValue is not null);
 

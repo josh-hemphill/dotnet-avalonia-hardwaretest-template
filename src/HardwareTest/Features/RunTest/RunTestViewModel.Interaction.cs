@@ -8,10 +8,18 @@ public partial class RunTestViewModel
     private bool _submittingOperatorResponse;
 
     /// Starts Continue from desktop automation that lets the UI process the acknowledgement.
-    public void ContinueOperatorAttention() => _ = ContinueOperatorAsync();
+    public void ContinueOperatorAttention() => _ = ContinueOperatorAttentionAsync();
 
     /// Continues from the window-level transport bar and waits for the Worker response.
-    public Task ContinueOperatorAttentionAsync() => ContinueOperatorAsync();
+    public Task ContinueOperatorAttentionAsync()
+    {
+        if (_runSession.PendingInteraction?.RequiresDeliberateConfirmation != true
+            && !Interaction.RequiresDeliberateConfirmation)
+            return ContinueOperatorAsync();
+
+        RevealWaitingOperatorRequest();
+        return Task.CompletedTask;
+    }
 
     internal void RevealWaitingOperatorRequest()
     {

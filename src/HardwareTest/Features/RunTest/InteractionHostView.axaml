@@ -26,14 +26,14 @@
                    IsVisible="{Binding Interaction.InteractionValidationError, Converter={x:Static ObjectConverters.IsNotNull}}" />
         <WrapPanel>
           <Button x:Name="ContinueButton"
-                  Content="Continue"
+                  Content="{Binding Interaction.ContinueLabel}"
                   Command="{Binding ContinueOperatorCommand}"
                   Classes="success"
-                  IsDefault="True"
+                  IsDefault="{Binding !Interaction.RequiresDeliberateConfirmation}"
                   HorizontalAlignment="Left"
                   MinWidth="120"
                   MinHeight="{x:Static shell:OperatorTouchDensity.OperatorControlMinHeight}"
-                  ToolTip.Tip="Submit the interaction response and continue the run"
+                  ToolTip.Tip="{Binding Interaction.ContinueLabel}"
                   AutomationProperties.Name="Continue operator prompt" />
           <Button Content="Cancel prompt" Command="{Binding Run.CancelCommand}" IsVisible="{Binding !Interaction.ContinueOnly}"
                   Margin="8,0,0,0" MinHeight="{x:Static shell:OperatorTouchDensity.OperatorControlMinHeight}"/>
@@ -52,7 +52,9 @@
                 VerticalAlignment="Top"
                 ToolTip.Tip="Jump to the stage and step waiting for input"
                 AutomationProperties.Name="Show this step" />
-        <TextBlock Text="{Binding Interaction.InteractionTitle}"
+        <TextBlock x:Name="PromptTitle"
+                   Focusable="{Binding Interaction.RequiresDeliberateConfirmation}"
+                   Text="{Binding Interaction.InteractionTitle}"
                    FontWeight="Bold"
                    FontSize="13"
                    TextWrapping="Wrap"

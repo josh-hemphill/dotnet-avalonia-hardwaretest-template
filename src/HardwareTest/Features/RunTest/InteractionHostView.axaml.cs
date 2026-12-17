@@ -13,6 +13,12 @@ public partial class InteractionHostView : UserControl
     public InteractionHostView()
     {
         InitializeComponent();
+        // Consume scanner suffixes even when the acknowledgement itself has keyboard focus.
+        ContinueButton.AddHandler(KeyDownEvent, (_, e) =>
+        {
+            if (e.Key == Key.Enter && _subscribed?.Interaction.RequiresDeliberateConfirmation == true)
+                e.Handled = true;
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         DataContextChanged += OnDataContextChanged;
         AttachedToVisualTree += (_, _) => OnDataContextChanged(this, EventArgs.Empty);
         DetachedFromVisualTree += (_, _) => Unsubscribe();
@@ -92,8 +98,12 @@ public partial class InteractionHostView : UserControl
 
     private void ScheduleFocusFirstField()
     {
+        var owner = _subscribed;
+        var requestId = owner?.Interaction.RequestId;
         void FocusFirst()
         {
+            if (owner is null || !ReferenceEquals(owner, _subscribed) || !owner.Interaction.IsAwaitingOperator
+                || owner.Interaction.RequestId != requestId || !IsEffectivelyVisible) return;
             var field = this.GetVisualDescendants()
                 .OfType<Control>()
                 .FirstOrDefault(control => control is TextBox or ComboBox or CheckBox
@@ -105,7 +115,10 @@ public partial class InteractionHostView : UserControl
                 return;
             }
 
-            _ = ContinueButton.Focus(NavigationMethod.Tab);
+            if (owner.Interaction.RequiresDeliberateConfirmation)
+                _ = PromptTitle.Focus(NavigationMethod.Tab);
+            else
+                _ = ContinueButton.Focus(NavigationMethod.Tab);
         }
 
         Dispatcher.UIThread.Post(FocusFirst, DispatcherPriority.Loaded);
@@ -115,6 +128,12 @@ public partial class InteractionHostView : UserControl
     {
         if (e.Key != Key.Enter || e.KeyModifiers != KeyModifiers.None || _subscribed is null)
         {
+            return;
+        }
+
+        if (_subscribed.Interaction.RequiresDeliberateConfirmation)
+        {
+            e.Handled = true;
             return;
         }
 

@@ -224,7 +224,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         {
             _ = _pausedBeforeRun?.TrySetResult(); _pausedBeforeRun = null;
             version = _runVersion;
-            if (implicitContinue && response is null && PendingInteraction is { } current)
+            if (implicitContinue && response is null && PendingInteraction is { RequiresDeliberateConfirmation: false } current)
                 response = OperatorInteractionResponse.Continue(current.Id);
         }
         return SendRunControlAsync(WorkerProtocol.Resume, version, new WorkerResumeRequest { Response = response, TransportOnly = transportOnly || response is null });
@@ -741,7 +741,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
                 if (progress.InteractionRequest is { } update && _pendingInteraction is { } pending
                     && update.Id == pending.Id && update.ReadoutSequence > pending.ReadoutSequence)
                 {
-                    _pendingInteraction = update;
+                    _pendingInteraction = pending with { Readout = update.Readout, ReadoutSequence = update.ReadoutSequence };
                 }
                 return;
             }
