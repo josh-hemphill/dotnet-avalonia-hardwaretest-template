@@ -13,6 +13,8 @@ namespace HardwareTest.Tests.OpenTap;
 [Collection("OpenTapSerial")]
 public sealed class RestorationWorkerTests
 {
+    private const BreakCondition NoBreaks = 0;
+
     [Fact]
     public async Task Rejected_delivery_keeps_the_obligation_and_blocks_selected_runs()
     {
@@ -58,7 +60,7 @@ public sealed class RestorationWorkerTests
             Message = "Install plug",
             RestorationInstructions = "",
         });
-        BreakConditionProperty.SetBreakCondition(plan.ChildTestSteps[0], (BreakCondition)0);
+        BreakConditionProperty.SetBreakCondition(plan.ChildTestSteps[0], NoBreaks);
         plan.ChildTestSteps.Add(new OperatorPromptStep { Name = "Unreachable", Message = "Downstream marker" });
         var path = Path.Combine(temp.Path, "invalid.TapPlan");
         plan.Save(path);
@@ -83,14 +85,18 @@ public sealed class RestorationWorkerTests
         OpenTapPluginSearch.SearchSerialized();
         var step = new PhysicalInterventionStep { Name = "Invalid", Message = "Install", RestorationActionId = "j9" };
         _ = Assert.Throws<InvalidOperationException>(step.PrePlanRun);
-        BreakConditionProperty.SetBreakCondition(step, (BreakCondition)0);
+        BreakConditionProperty.SetBreakCondition(step, NoBreaks);
         var plan = new TestPlan();
         plan.ChildTestSteps.Add(step);
         plan.ChildTestSteps.Add(new PublishBandScalarStep { Name = "Unreachable" });
         var settings = new AppSettings { UseMockVisa = true, DataDirectory = temp.Path };
         using var context = new OpenTapRunContext(settings, Serilog.Log.Logger);
-        Task<OpenTapRunSummary> Run(TestPlan testPlan) => context.ExecuteAsync(testPlan, "direct", null, null, null,
-            CancellationToken.None, Guid.NewGuid().ToString("N"), (_, _, _, _, _) => { }, (_, name) => name, null, null, null);
+        Task<OpenTapRunSummary> Run(TestPlan testPlan)
+        {
+            return context.ExecuteAsync(testPlan, "direct", null, null, null, CancellationToken.None,
+                Guid.NewGuid().ToString("N"), (_, _, _, _, _) => { }, (_, name) => name, null, null, null);
+        }
+
         var failed = await Run(plan);
         Assert.NotEqual(RunResult.Passed, failed.Result);
         Assert.DoesNotContain(failed.Steps, row => row.StepPath.Contains("Unreachable", StringComparison.Ordinal));
@@ -117,8 +123,8 @@ public sealed class RestorationWorkerTests
             RestorationActionId = "j9",
             RestorationInstructions = "Restore J9",
         };
-        BreakConditionProperty.SetBreakCondition(step, (BreakCondition)0);
-        BreakConditionProperty.SetBreakCondition(group, (BreakCondition)0);
+        BreakConditionProperty.SetBreakCondition(step, NoBreaks);
+        BreakConditionProperty.SetBreakCondition(group, NoBreaks);
         group.ChildTestSteps.Add(step);
         group.ChildTestSteps.Add(new PublishBandScalarStep { Name = "Inside", MetricName = "inside" });
         plan.ChildTestSteps.Add(group);

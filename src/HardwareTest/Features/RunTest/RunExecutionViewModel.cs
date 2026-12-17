@@ -314,31 +314,10 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
         }
     }
 
-    private string? RestorationBlock()
-    {
-        if (string.IsNullOrWhiteSpace(_settings.DataDirectory)) return null;
-        try
-        {
-            return RestorationRecovery.Inspect(_settings.DataDirectory).Count == 0 ? null
-                : "Physical restoration pending. Verify equipment safety independently, then open Settings → Physical restoration.";
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException
-            or ArgumentException or InvalidOperationException or System.Text.Json.JsonException)
-        {
-            return $"Cannot verify physical restoration. {error.Message}";
-        }
-    }
-
     private void EndTransportPause()
     {
         AllowsTransportPause = false;
         if (!_runSession.IsExecuting) _runSession.ResumeTransport();
-    }
-
-    private void BlockStart(RunBannerSeverity severity, string message)
-    {
-        _host.Status = message;
-        _host.SetBanner(severity, message);
     }
 
     private async Task RunPipelineAsync(

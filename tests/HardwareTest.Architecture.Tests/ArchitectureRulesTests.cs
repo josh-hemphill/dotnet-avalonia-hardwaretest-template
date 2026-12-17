@@ -288,6 +288,7 @@ public sealed class ArchitectureRulesTests
             Path.Combine("src", "HardwareTest", "Features", "RunTest", "OperatorSessionPanelViewModel.cs"),
             Path.Combine("src", "HardwareTest", "Features", "RunTest", "OperatorSessionPanelViewModel.Confirmation.cs"),
             Path.Combine("src", "HardwareTest", "Features", "RunTest", "RunExecutionViewModel.cs"),
+            Path.Combine("src", "HardwareTest", "Features", "RunTest", "RunExecutionViewModel.Admission.cs"),
             Path.Combine("src", "HardwareTest", "Features", "RunTest", "RunExecutionViewModel.Completion.cs"),
             Path.Combine("src", "HardwareTest.OpenTap.Host", "OpenTapRunContext.cs"),
             Path.Combine("src", "HardwareTest.OpenTap.Host", "OpenTapProgressResultListener.cs"),
@@ -451,6 +452,7 @@ public sealed class ArchitectureRulesTests
             Path.Combine("src", "HardwareTest.OpenTap.Host", "Worker", "OpenTapWorkerClient.cs"),
             Path.Combine("src", "HardwareTest.OpenTap.Host", "Worker", "OpenTapWorkerProcess.cs"),
             Path.Combine("src", "HardwareTest", "Features", "RunTest", "RunExecutionViewModel.cs"),
+            Path.Combine("src", "HardwareTest", "Features", "RunTest", "RunExecutionViewModel.Admission.cs"),
             Path.Combine("src", "HardwareTest", "Features", "RunTest", "RunExecutionViewModel.Completion.cs"),
             Path.Combine("src", "HardwareTest", "Crash", "CrashHandler.cs"),
         ];
