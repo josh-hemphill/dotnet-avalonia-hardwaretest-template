@@ -51,7 +51,7 @@ public sealed class BenchReferenceWorkflowTests
 
             var first = await Acquire("GOLDEN-A", 1, 2);
             var second = await Acquire("GOLDEN-B", 10, 20);
-            Assert.Empty(health.Written);
+            Assert.Empty(health.Training.Written);
             vm.References.IsAcquisition = false;
             await vm.RefreshBenchReferencesAsync();
             foreach (var row in vm.References.Rules) row.SelectedChoice = row.Choices.Single(choice => choice.Profile.Id == first.Id);
@@ -60,7 +60,7 @@ public sealed class BenchReferenceWorkflowTests
             await vm.Run.RunCommand.ExecuteAsync();
             var passed = Assert.IsType<TestRunRecord>(await runs.LoadAsync(vm.LastRunId!));
             Assert.Equal(RunResult.Passed, passed.Result);
-            Assert.Equal(StationHealthVerdicts.Pass, Assert.Single(health.Written).Verdict);
+            Assert.Equal(StationHealthVerdicts.Pass, Assert.Single(health.Training.Written).Verdict);
             Assert.All(passed.ReferenceEvaluations, evaluation => Assert.True(evaluation.Passed));
             var original = File.ReadAllBytes(Path.Combine(runs.GetRunDirectory(passed.RunId), "run.json"));
 
@@ -71,7 +71,7 @@ public sealed class BenchReferenceWorkflowTests
             Assert.True(vm.CanStartRunSelected); // This unrelated selected test has no declared reference input.
             SetSamples(1, 2);
             await vm.Run.RunSelectedCommand.ExecuteAsync();
-            _ = Assert.Single(health.Written); // Partial health evidence must not refresh full qualification.
+            _ = Assert.Single(health.Training.Written); // Partial health evidence must not refresh full qualification.
             Assert.Contains("Health qualification was not updated", vm.Status, StringComparison.Ordinal);
 
             vm.References.Rules[0].SelectedChoice = vm.References.Rules[0].Choices.Single(choice => choice.Profile.Id == second.Id);
@@ -83,8 +83,8 @@ public sealed class BenchReferenceWorkflowTests
             var failed = Assert.IsType<TestRunRecord>(await runs.LoadAsync(vm.LastRunId!));
             Assert.Equal(RunResult.Passed, failed.ReferenceBackendResult);
             Assert.Equal(RunResult.Failed, failed.Result);
-            Assert.Equal(2, health.Written.Count);
-            Assert.Equal(StationHealthVerdicts.Fail, health.Written.Last().Verdict);
+            Assert.Equal(2, health.Training.Written.Count);
+            Assert.Equal(StationHealthVerdicts.Fail, health.Training.Written.Last().Verdict);
             Assert.False(failed.ReferenceEvaluations.Single(evaluation => evaluation.MetricKey == "left").Passed);
             Assert.True(failed.ReferenceEvaluations.Single(evaluation => evaluation.MetricKey == "right").Passed);
             Assert.Equal([second.Id, first.Id], failed.ReferenceUses.Select(use => use.ReferenceId));

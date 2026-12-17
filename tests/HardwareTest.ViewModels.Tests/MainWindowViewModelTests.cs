@@ -311,7 +311,7 @@ public sealed class MainWindowViewModelTests
         var vm = CreateMain(store, new FakeOpenTapSession(), new FakeRunControl(), settings: settings);
 
         Assert.Equal("No station-health result is stored.", settings.StationHealthSummary);
-        await health.WriteAsync(new StationHealthRecord
+        await health.Training.WriteAsync(new StationHealthRecord
         {
             ProfileId = FileStationHealthStore.DefaultProfileId,
             MeasuredAt = clock.UtcNow.AddHours(-2),

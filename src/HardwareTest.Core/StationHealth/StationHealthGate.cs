@@ -41,27 +41,40 @@ public sealed class StationHealthGate : IStationHealthGate
             program.ProfileId,
             _settings.StationHealthProfileId,
             FileStationHealthStore.DefaultProfileId);
-        var record = _store.TryRead(profileId);
+        var record = (program.Training ? _store.Training : _store)?.ReadForAdmission(profileId);
         if (record is null)
         {
             return Decision(enforcement, age: null, verdict: null, missing: true);
         }
 
-        var maxHours = ResolveMaxAgeHours(program.MaxAgeHours, record.MaxAgeHours);
-        var age = clock.UtcNow - record.MeasuredAt;
-        var stale = !string.Equals(record.Verdict, StationHealthVerdicts.Pass, StringComparison.OrdinalIgnoreCase)
-                    || age > TimeSpan.FromHours(maxHours);
-        if (!stale)
-        {
-            return new StationHealthGateResult
-            {
-                Level = StationHealthGateLevels.Ok,
-                Age = age,
-                Verdict = record.Verdict,
-            };
-        }
+        var now = clock.UtcNow;
+        var age = now - record.MeasuredAt;
+        if (!string.Equals(record.Verdict, StationHealthVerdicts.Pass, StringComparison.OrdinalIgnoreCase))
+            return Decision(enforcement, age, record.Verdict, missing: false);
 
-        return Decision(enforcement, age, record.Verdict, missing: false);
+        var maxHours = ResolveMaxAgeHours(program.MaxAgeHours, record.MaxAgeHours);
+        if (record.MeasuredAt == default || age < TimeSpan.Zero || !double.IsFinite(maxHours)
+            || maxHours >= (DateTimeOffset.MaxValue - record.MeasuredAt).TotalHours
+            || record.ExpiresAt <= record.MeasuredAt
+            || record.Source == StationHealthSources.Recalled && record.ExpiresAt is null
+            || record.Source is not (StationHealthSources.Queried or StationHealthSources.Recalled)
+            || !string.Equals(record.ProfileId, profileId, StringComparison.OrdinalIgnoreCase))
+            return Decision(enforcement, age, "unverified", missing: false);
+
+        var deadline = record.MeasuredAt.ToUniversalTime().AddHours(maxHours);
+        if (record.ExpiresAt is { } original && original < deadline) deadline = original;
+        var evidence = new StationHealthUse(profileId, record.ProgramId, record.RunId, record.Source,
+            record.MeasuredAt, deadline, program.Training);
+        if (now >= deadline)
+            return Decision(enforcement, age, record.Verdict, missing: false, evidence);
+
+        return new StationHealthGateResult
+        {
+            Level = StationHealthGateLevels.Ok,
+            Age = age,
+            Verdict = record.Verdict,
+            Evidence = evidence,
+        };
     }
 
     private static StationHealthGateResult Off()
@@ -71,7 +84,8 @@ public sealed class StationHealthGate : IStationHealthGate
         string enforcement,
         TimeSpan? age,
         string? verdict,
-        bool missing)
+        bool missing,
+        StationHealthUse? evidence = null)
     {
         var level = string.Equals(enforcement, StationHealthGates.Block, StringComparison.OrdinalIgnoreCase)
             ? StationHealthGateLevels.Block
@@ -79,7 +93,10 @@ public sealed class StationHealthGate : IStationHealthGate
         return new StationHealthGateResult
         {
             Level = level,
-            Message = FormatMessage(age, verdict, missing),
+            Evidence = evidence,
+            Message = evidence is { RunId.Length: > 0, ProgramId.Length: > 0 }
+                ? $"Station health expired {evidence.ExpiresAt:u}. Repeat the health check or review a one-run exception."
+                : FormatMessage(age, verdict, missing),
             Age = age,
             Verdict = verdict,
         };

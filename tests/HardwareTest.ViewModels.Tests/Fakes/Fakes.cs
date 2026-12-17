@@ -1862,6 +1862,9 @@ public sealed class FakeRunStore : IRunStore, IDisposable
 
 public sealed class FakeStationHealthStore : IStationHealthStore
 {
+    private FakeStationHealthStore? _training;
+    public FakeStationHealthStore Training => _training ??= new FakeStationHealthStore();
+    IStationHealthStore IStationHealthStore.Training => Training;
     public List<StationHealthRecord> Written { get; } = [];
 
     public StationHealthRecord? TryRead(string profileId)

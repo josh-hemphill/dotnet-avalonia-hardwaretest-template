@@ -36,6 +36,8 @@
 #if sys.inputs.executionScopeKind == "reference-acquisition" [
   #text(fill: orange)[*REFERENCE ACQUISITION ONLY*]
   Dependent reference acceptance was not evaluated. This is not production acceptance.
+] else if sys.inputs.at("stationHealthVariance", default: "") == "pending" [
+  *EXPIRED STATION HEALTH — engineering variance review pending*
 ] else if sys.inputs.result == "Passed" [
   #text(fill: green)[*PASS*]
 ] else [

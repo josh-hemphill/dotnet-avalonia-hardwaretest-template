@@ -4,6 +4,7 @@ using HardwareTest.Core.Reporting;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Serialization;
 using HardwareTest.Core.Settings;
+using HardwareTest.Core.StationHealth;
 using HardwareTest.Tests.Fixtures;
 using MiPdf;
 using MiPdf.Text;
@@ -13,6 +14,34 @@ namespace HardwareTest.Tests.Reporting;
 
 public sealed class TypstReportServiceTests
 {
+    [Theory]
+    [InlineData(ReportKinds.Status)]
+    [InlineData(ReportKinds.Certification)]
+    public async Task Regenerated_report_retains_one_run_expired_health_approval(string kind)
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var run = CreateRun();
+        run.Result = RunResult.Passed;
+        run.ExecutionScope = RunExecutionScopes.FullSuite;
+        run.StationHealth = new StationHealthUse("rack", "check", "calibration-123", StationHealthSources.Recalled,
+            run.StartedAt.AddHours(-2), run.StartedAt.AddHours(-1), false, "Operator-7", run.StartedAt, "Engineering ticket #123");
+        await store.SaveAsync(run);
+        using var reports = new TypstReportService(store, new AppSettings { EmbedPlotsInReport = false });
+        foreach (var candidate in new[] { run, (await store.LoadAsync(run.RunId))! })
+        {
+            var bytes = await CompileOrSkipAsync(() => reports.CompileReportAsync(candidate, kind));
+            using var pdf = PdfDocument.Open(bytes);
+            var text = PdfTextExtractor.ExtractText(pdf);
+            Assert.Contains("EXPIRED STATION HEALTH", text, StringComparison.Ordinal);
+            Assert.Contains("variance review pending", text, StringComparison.Ordinal);
+            Assert.Contains("Operator-7", text, StringComparison.Ordinal);
+            Assert.Contains("calibration-123", text, StringComparison.Ordinal);
+            Assert.Contains("Engineering ticket #123", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("CERTIFIED PASS", text, StringComparison.Ordinal);
+        }
+    }
+
     [Theory]
     [InlineData(ReportKinds.Status, RunExecutionScopes.FullSuite, "Full suite")]
     [InlineData(ReportKinds.Status, RunExecutionScopes.SelectedStep, "Selected step only: Power/Acquire")]

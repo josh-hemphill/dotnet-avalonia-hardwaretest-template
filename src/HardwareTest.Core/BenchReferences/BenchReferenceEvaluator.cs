@@ -40,6 +40,8 @@ public static class BenchReferenceEvaluator
         DateTimeOffset? expiresAt = null)
     {
         ArgumentNullException.ThrowIfNull(source);
+        if (source.StationHealth is { VariancePending: true })
+            throw new InvalidOperationException("A run awaiting station-health variance review cannot qualify a reference.");
         if (source.Simulation is not null) throw new InvalidOperationException("Simulation evidence cannot qualify a production reference.");
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         var selected = rules.Select(CloneRule).ToArray();

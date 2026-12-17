@@ -188,6 +188,7 @@ public sealed class TypstReportService(
             StartedAt = suiteRun.StartedAt,
             CompletedAt = suiteRun.CompletedAt,
             Simulation = suiteRun.PlanRuns.Select(run => run.Simulation).FirstOrDefault(mode => mode is not null),
+            StationHealth = suiteRun.PlanRuns.Select(run => run.StationHealth).FirstOrDefault(use => use is { VariancePending: true }),
             Result = suiteRun.Result,
             ErrorMessage = suiteRun.ErrorMessage,
             Samples = [.. suiteRun.PlanRuns.SelectMany(p => p.Samples)],
@@ -357,11 +358,35 @@ public sealed class TypstReportService(
             : null;
         ReportAttestationStamp.FormatInputs(attestation, out var attestationKind, out var attestationDetail, out var attestationAt);
 
+        var variance = run.StationHealth is { VariancePending: true };
+        if (variance)
+        {
+            // Prepend independent, printable evidence even for a saved or product-specific template.
+            // All operator content goes through sys.inputs and cannot become Typst source.
+            const string reviewPage = """
+                #page[
+                  = Engineering variance review pending
+                  #block(stroke: 1pt, inset: 10pt, width: 100%)[
+                    *EXPIRED STATION HEALTH* #linebreak()
+                    The operator approved use of a previous result for this run only.
+                    Engineering acceptance is pending regardless of the measurement verdict.
+                  ]
+                  *Run* #sys.inputs.runId #linebreak()
+                  *Program* #sys.inputs.planName #linebreak()
+                  *Measurement result* #sys.inputs.result
+                  #v(1em)
+                  #for row in sys.inputs.stationHealth.split("\n") [#row #linebreak()]
+                ]
+                """;
+            assets = assets with { Template = reviewPage + "\n" + assets.Template };
+        }
         return _compiler.Value.Compile(assets, new Dictionary<string, string>
         {
             ["title"] = title,
             ["runId"] = run.RunId,
             ["planName"] = run.PlanName,
+            ["stationHealth"] = run.StationHealth?.Describe() ?? string.Empty,
+            ["stationHealthVariance"] = variance ? "pending" : string.Empty,
             ["executionScope"] = run.ExecutionScopeText,
             ["executionScopeKind"] = run.ExecutionScope ?? string.Empty,
             ["referenceEvidence"] = HardwareTest.Core.BenchReferences.BenchReferenceEvidence.Describe(run),

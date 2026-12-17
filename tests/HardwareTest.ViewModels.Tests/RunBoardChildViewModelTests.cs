@@ -1272,7 +1272,8 @@ public sealed class RunBoardChildViewModelTests
         await run.RunCommand.ExecuteAsync();
 
         Assert.Equal(1, openTap.RunCount);
-        var record = Assert.Single(healthStore.Written);
+        Assert.Empty(healthStore.Written);
+        var record = Assert.Single(healthStore.Training.Written);
         Assert.Equal("station-health", record.ProgramId);
         Assert.Equal(StationHealthVerdicts.Pass, record.Verdict);
         Assert.Contains(record.Metrics, m => m.Name == StationHealthRecorder.OffsetMetric);
@@ -1312,6 +1313,7 @@ public sealed class RunBoardChildViewModelTests
 
         Assert.Equal(1, openTap.RunCount);
         Assert.Empty(healthStore.Written);
+        Assert.Empty(healthStore.Training.Written);
     }
 
     [Fact]
@@ -1426,6 +1428,59 @@ public sealed class RunBoardChildViewModelTests
         Assert.Equal(1, openTap.RunCount);
         Assert.False(string.Equals(host.BannerSeverity.ToString(), "Error", StringComparison.Ordinal)
                      && host.BannerMessage.Contains("health", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Theory]
+    [InlineData(StationHealthGates.Block)]
+    [InlineData(StationHealthGates.Warn)]
+    public async Task Expired_health_requires_a_new_approval_for_each_run_and_rechecks_before_dispatch(string policy)
+    {
+        var tap = new FakeOpenTapSession(preloadSample: false);
+        var health = new FakeStationHealthStore();
+        var settings = new AppSettings { UseMockVisa = false };
+        var clock = new FakeClock(new DateTimeOffset(2026, 9, 10, 12, 0, 0, TimeSpan.Zero));
+        var source = new StationHealthRecord
+        {
+            MeasuredAt = clock.UtcNow.AddDays(-2),
+            ProgramId = "health",
+            RunId = "expired",
+            Source = StationHealthSources.Recalled,
+            ExpiresAt = clock.UtcNow.AddHours(-1),
+        };
+        await health.WriteAsync(source);
+        var host = new StubRunBoardHost();
+        using var store = new FakeRunStore();
+        var run = BuildRunExecution(tap, host, ConfirmedSession(), store, GatedDutProgram(policy), health,
+            new StationHealthGate(health, settings), clock, settings);
+        await run.RunCommand.ExecuteAsync();
+        Assert.Equal(0, tap.RunCount);
+        run.RequestHealthApproval = (_, _) => Task.FromResult<StationHealthApproval?>(null);
+        await run.RunCommand.ExecuteAsync();
+        Assert.Equal(0, tap.RunCount);
+        run.RequestHealthApproval = (evidence, identity) =>
+        {
+            Assert.Equal("expired", evidence.RunId);
+            return Task.FromResult<StationHealthApproval?>(new(identity!, "QA-128"));
+        };
+        await run.RunCommand.ExecuteAsync();
+        Assert.Equal(1, tap.RunCount);
+        var saved = await store.LoadAsync(host.LastRunId!);
+        Assert.Equal("Tech", saved!.StationHealth!.ApprovedBy);
+        Assert.Equal(clock.UtcNow, saved.StationHealth.ApprovedAt);
+        Assert.Equal("QA-128", saved.StationHealth.Reason);
+        Assert.True(saved.StationHealth.VariancePending);
+        Assert.Equal(clock.UtcNow.AddDays(-2), source.MeasuredAt);
+        run.RequestHealthApproval = (_, _) => Task.FromResult<StationHealthApproval?>(null);
+        await run.RunCommand.ExecuteAsync();
+        Assert.Equal(1, tap.RunCount);
+        run.RequestHealthApproval = (_, _) =>
+        {
+            source.Verdict = StationHealthVerdicts.Fail;
+            return Task.FromResult<StationHealthApproval?>(new("Tech", "old check"));
+        };
+        await run.RunCommand.ExecuteAsync();
+        Assert.Equal(1, tap.RunCount);
+        Assert.Contains("changed", host.BannerMessage, StringComparison.Ordinal);
     }
 
     private static OperatorSession ConfirmedSession()

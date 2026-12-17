@@ -9,17 +9,24 @@ public static class StationHealthRecorder
     public const string OffsetMetric = "cal.dc.offset";
     public const string AgeMetric = "cal.age.hours";
 
-    /// Persist Pass/Fail stationHealth runs that published cal Scalars. DUT / empty runs never overwrite.
+    public static StationHealthAttempt Begin(IStationHealthStore store, string profileId)
+        => new(store, profileId);
+
     public static bool ShouldPersist(string? programKind, RunResult result, IReadOnlyList<StoredSample>? samples = null)
         => ProgramKinds.IsStationHealth(programKind)
            && result is RunResult.Passed or RunResult.Failed
            && HasHealthMetrics(samples);
 
-    public static bool HasHealthMetrics(IReadOnlyList<StoredSample>? samples)
-        => samples is { Count: > 0 }
-           && samples.Any(s =>
-               string.Equals(s.EffectiveMetricKey, OffsetMetric, StringComparison.OrdinalIgnoreCase)
-               || string.Equals(s.EffectiveMetricKey, AgeMetric, StringComparison.OrdinalIgnoreCase));
+    public static bool HasHealthMetrics(IReadOnlyList<StoredSample>? samples) => samples?.Any(IsMetric) == true;
+
+    private static bool IsMetric(StoredSample sample)
+        => !sample.IsCapture && (sample.RowVerdict is null
+            ? string.Equals(sample.EffectiveMetricKey, OffsetMetric, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(sample.EffectiveMetricKey, AgeMetric, StringComparison.OrdinalIgnoreCase)
+            : sample.RowVerdict is "Pass" or "Fail" && !string.IsNullOrWhiteSpace(sample.MetricKey));
+
+    private static bool IsCached(StoredSample sample)
+        => string.Equals(sample.ResultSource, SampleResultSources.Cached, StringComparison.OrdinalIgnoreCase);
 
     public static StationHealthRecord Create(
         string profileId,
@@ -31,36 +38,57 @@ public static class StationHealthRecorder
     {
         ArgumentNullException.ThrowIfNull(samples);
         ArgumentNullException.ThrowIfNull(clock);
-
-        var metrics = samples
-            .Where(s => !string.IsNullOrWhiteSpace(s.EffectiveMetricKey))
-            .Select(s => new StationHealthMetric
+        var rows = samples.Where(IsMetric).ToArray();
+        var now = clock.UtcNow;
+        var measured = now;
+        DateTimeOffset? expires = null;
+        var verdict = result switch
+        {
+            RunResult.Passed when rows.Length > 0 => StationHealthVerdicts.Pass,
+            RunResult.Failed => StationHealthVerdicts.Fail,
+            _ => StationHealthVerdicts.Error,
+        };
+        foreach (var row in rows)
+        {
+            if (row.RowVerdict == "Fail") verdict = StationHealthVerdicts.Fail;
+            if (verdict != StationHealthVerdicts.Pass) continue;
+            if (!double.IsFinite(row.Value) || (row.LimitLow is { } low && !double.IsFinite(low))
+                || (row.LimitHigh is { } high && !double.IsFinite(high)) || row.LimitLow > row.LimitHigh)
+                verdict = StationHealthVerdicts.Error;
+            if (!IsCached(row))
             {
-                Name = s.EffectiveMetricKey,
-                Value = s.Value,
-                Unit = string.IsNullOrWhiteSpace(s.Unit) ? null : s.Unit,
-                LimitLow = s.LimitLow,
-                LimitHigh = s.LimitHigh,
-            })
-            .ToList();
+                if (row.ResultSource is not null && !string.Equals(row.ResultSource, SampleResultSources.Measured, StringComparison.OrdinalIgnoreCase))
+                    verdict = StationHealthVerdicts.Error;
+                continue;
+            }
 
-        var age = metrics.FirstOrDefault(m =>
-            string.Equals(m.Name, AgeMetric, StringComparison.OrdinalIgnoreCase));
+            // A mixed qualification is only as recent as its oldest input and expires at the first deadline.
+            if (row.CachedMeasuredAt is not { } at || at == default || at > now
+                || row.CachedExpiresAt is not { } until || until <= at)
+            {
+                verdict = StationHealthVerdicts.Error;
+                continue;
+            }
+            if (at < measured) measured = at;
+            if (expires is null || until < expires) expires = until;
+        }
 
+        var metrics = rows.Where(s => double.IsFinite(s.Value)).Select(s => new StationHealthMetric
+        {
+            Name = s.EffectiveMetricKey,
+            Value = s.Value,
+            Unit = string.IsNullOrWhiteSpace(s.Unit) ? null : s.Unit,
+            LimitLow = s.LimitLow is { } low && double.IsFinite(low) ? low : null,
+            LimitHigh = s.LimitHigh is { } high && double.IsFinite(high) ? high : null,
+        }).ToList();
+        var age = metrics.FirstOrDefault(m => string.Equals(m.Name, AgeMetric, StringComparison.OrdinalIgnoreCase));
         return new StationHealthRecord
         {
-            SchemaVersion = Serialization.SchemaVersions.StationHealthRecord,
-            ProfileId = string.IsNullOrWhiteSpace(profileId)
-                ? FileStationHealthStore.DefaultProfileId
-                : profileId.Trim(),
-            MeasuredAt = clock.UtcNow,
-            Source = ResolveSource(samples),
-            Verdict = result switch
-            {
-                RunResult.Passed => StationHealthVerdicts.Pass,
-                RunResult.Failed => StationHealthVerdicts.Fail,
-                _ => StationHealthVerdicts.Error,
-            },
+            ProfileId = string.IsNullOrWhiteSpace(profileId) ? FileStationHealthStore.DefaultProfileId : profileId.Trim(),
+            MeasuredAt = measured,
+            ExpiresAt = expires,
+            Source = rows.Any(IsCached) ? StationHealthSources.Recalled : StationHealthSources.Queried,
+            Verdict = verdict,
             ProgramId = programId,
             RunId = runId,
             Metrics = metrics,
@@ -79,24 +107,9 @@ public static class StationHealthRecorder
         IReadOnlyList<StoredSample> samples,
         CancellationToken cancellationToken = default)
     {
-        if (!ShouldPersist(programKind, result, samples))
-        {
-            return;
-        }
-
+        if (!ShouldPersist(programKind, result, samples)) return;
         ArgumentNullException.ThrowIfNull(store);
         var record = Create(profileId, programId, runId, result, samples, clock);
         await store.WriteAsync(record, cancellationToken).ConfigureAwait(false);
-    }
-
-    private static string ResolveSource(IReadOnlyList<StoredSample> samples)
-    {
-        if (samples.Any(s =>
-                string.Equals(s.ResultSource, SampleResultSources.Cached, StringComparison.OrdinalIgnoreCase)))
-        {
-            return StationHealthSources.Recalled;
-        }
-
-        return StationHealthSources.Queried;
     }
 }

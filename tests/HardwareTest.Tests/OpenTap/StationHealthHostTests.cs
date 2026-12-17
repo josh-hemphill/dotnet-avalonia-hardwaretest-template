@@ -12,6 +12,29 @@ namespace HardwareTest.Tests.OpenTap;
 [Collection("OpenTapSerial")]
 public sealed class StationHealthHostTests
 {
+    [Theory]
+    [InlineData("2026-09-10T10:00:00.0000000+00:00", "2026-09-10T13:00:00.0000000+00:00", "Pass")]
+    [InlineData("bad", "2026-09-10T13:00:00.0000000+00:00", "Error")]
+    [InlineData("2026-09-10T10:00:00.0000000+00:00", "", "Error")]
+    public void Recalled_rows_never_substitute_host_time(string acquired, string expiry, string expected)
+    {
+        var clock = new FakeClock(new DateTimeOffset(2026, 9, 10, 12, 0, 0, TimeSpan.Zero));
+        var rows = new List<StoredSample>();
+        var listener = new ProgressResultListener(null, rows, [], [], [], (_, _, _, _, _) => { }, (_, _) => null, new TestPlan(), clock);
+        listener.OnResultPublished(Guid.NewGuid(), new ResultTable("Evaluated",
+        [
+            new("Name", new[] { "custom.rail" }), new("Value", new[] { 3.31 }), new("Verdict", new[] { "Pass" }),
+            new("ResultSource", new[] { "cached" }), new("TimestampUtc", new[] { acquired }), new("ExpiresAtUtc", new[] { expiry }),
+        ]));
+        var result = StationHealthRecorder.Create("station", "program", "run", RunResult.Passed, rows, clock);
+        Assert.Equal(expected, result.Verdict);
+        if (expected == "Pass")
+        {
+            Assert.Equal(clock.UtcNow.AddHours(-2), result.MeasuredAt);
+            Assert.Equal(clock.UtcNow.AddHours(1), result.ExpiresAt);
+        }
+    }
+
     [Fact]
     public async Task Station_health_demo_publishes_cal_scalars_and_writes_store()
     {

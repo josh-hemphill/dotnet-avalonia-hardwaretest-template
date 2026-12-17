@@ -395,7 +395,8 @@ internal sealed partial class ProgressResultListener : ResultListener
         var unitCol = result.Columns.FirstOrDefault(c => c.Name == "Unit");
         var limitLowCol = result.Columns.FirstOrDefault(c => c.Name == "LimitLow");
         var limitHighCol = result.Columns.FirstOrDefault(c => c.Name == "LimitHigh");
-        var timestampCol = evaluated ? result.Columns.FirstOrDefault(c => c.Name == "TimestampUtc") : null;
+        var timestampCol = result.Columns.FirstOrDefault(c => c.Name == "TimestampUtc");
+        var expiresCol = result.Columns.FirstOrDefault(c => c.Name == "ExpiresAtUtc");
         var verdictCol = result.Columns.FirstOrDefault(c => c.Name == "Verdict");
         var displayNameCol = evaluated ? result.Columns.FirstOrDefault(c => c.Name == "DisplayName") : null;
         if (valueCol is null)
@@ -425,7 +426,14 @@ internal sealed partial class ProgressResultListener : ResultListener
                 Value = value,
                 StepPath = stepPath,
                 ResultSource = TryReadResultSource(result, i),
+                IsTrainingMeasurement = step is Plugins.Basic.ReportStationHealthStep,
             };
+            if (stored.ResultSource == SampleResultSources.Cached)
+            {
+                // The ordinary display timestamp can fall back to receipt time. Qualification never can.
+                stored.CachedMeasuredAt = ReadOriginalTime(timestampCol, i);
+                stored.CachedExpiresAt = ReadOriginalTime(expiresCol, i);
+            }
             OpenTapPresentation.ApplyScalar(stored, name, unit, hints, limitLow, limitHigh);
             if (markerY)
             {
@@ -442,7 +450,7 @@ internal sealed partial class ProgressResultListener : ResultListener
             }
             if (evaluated)
             {
-                stored.MetricKey = name;
+                stored.MetricKey = ReadText(nameCol, i) ?? string.Empty;
                 stored.DisplayRole = "passband";
                 stored.RowVerdict = ReadText(verdictCol, i);
                 stored.MetricDisplayName = ReadText(displayNameCol, i) is { Length: > 0 } title ? title : null;
@@ -531,6 +539,10 @@ internal sealed partial class ProgressResultListener : ResultListener
             });
         }
     }
+
+    private static DateTimeOffset? ReadOriginalTime(ResultColumn? column, int index)
+        => DateTimeOffset.TryParseExact(ReadText(column, index), "O", CultureInfo.InvariantCulture,
+            DateTimeStyles.None, out var timestamp) ? timestamp.ToUniversalTime() : null;
 
     private DateTimeOffset ReadTimestamp(ResultColumn? column, int index)
         => DateTimeOffset.TryParseExact(ReadText(column, index), "O", CultureInfo.InvariantCulture,

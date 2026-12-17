@@ -167,6 +167,8 @@ public sealed class StationHealthStoreTests
                 LimitLow = -0.01,
                 LimitHigh = 0.01,
                 ResultSource = SampleResultSources.Cached,
+                CachedMeasuredAt = clock.UtcNow,
+                CachedExpiresAt = clock.UtcNow.AddHours(24),
             },
             new()
             {
@@ -175,6 +177,8 @@ public sealed class StationHealthStoreTests
                 Unit = "h",
                 LimitHigh = 24,
                 ResultSource = SampleResultSources.Cached,
+                CachedMeasuredAt = clock.UtcNow,
+                CachedExpiresAt = clock.UtcNow.AddHours(24),
             },
         };
 

@@ -8,6 +8,7 @@ using HardwareTest.Core.Reporting;
 using HardwareTest.Core.Serialization;
 using HardwareTest.Core.Settings;
 using HardwareTest.Core.Spectra;
+using HardwareTest.Core.StationHealth;
 
 namespace HardwareTest.Core.Runs;
 
@@ -69,6 +70,7 @@ public sealed class TestRunRecord
     public string? DutPartNumber { get; set; }
     public string? DutRevision { get; set; }
     public string? SessionId { get; set; }
+    public StationHealthUse? StationHealth { get; set; }
     public RunSimulationEvidence? Simulation { get; set; }
     public Dictionary<string, JsonElement> SessionFields { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public string? OperatorName { get; set; }
@@ -306,6 +308,11 @@ public sealed class StoredSample
     public double? ElapsedMs { get; set; }
     /// measured | cached. Null = unknown.
     public string? ResultSource { get; set; }
+    /// An explicit original interval is required for recalled station-health measurements.
+    public DateTimeOffset? CachedMeasuredAt { get; set; }
+    public DateTimeOffset? CachedExpiresAt { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsTrainingMeasurement { get; set; }
     /// When false, DutHistoryService skips this metric. Null means the producer did not declare a history policy.
     public bool? HistoryEnabled { get; set; }
     /// Per-metric watch threshold (%); null uses DutHistoryService default.

@@ -60,10 +60,27 @@ public sealed class StationHealthRecord
     public int SchemaVersion { get; set; } = SchemaVersions.StationHealthRecord;
     public string ProfileId { get; set; } = "default";
     public DateTimeOffset MeasuredAt { get; set; }
+    public DateTimeOffset? ExpiresAt { get; set; }
     public string Source { get; set; } = StationHealthSources.Queried;
     public string Verdict { get; set; } = StationHealthVerdicts.Pass;
     public string? ProgramId { get; set; }
     public string? RunId { get; set; }
     public List<StationHealthMetric> Metrics { get; set; } = [];
     public double? MaxAgeHours { get; set; }
+}
+
+/// Immutable input to one DUT attempt. Approval permits measurement, never engineering disposition.
+public sealed record StationHealthUse(string ProfileId, string? ProgramId, string? RunId, string Source,
+    DateTimeOffset MeasuredAt, DateTimeOffset ExpiresAt, bool Training,
+    string? ApprovedBy = null, DateTimeOffset? ApprovedAt = null, string? Reason = null)
+{
+    public bool VariancePending => ApprovedAt.HasValue;
+
+    public string Describe()
+    {
+        var provenance = $"Profile {ProfileId} · {Source} · {ProgramId} · run {RunId}\n"
+            + $"Measured {MeasuredAt:O}\nExpires {ExpiresAt:O}";
+        return (Training ? "Training only\n" : "") + provenance + (VariancePending
+            ? $"\nExpired result approved for this run by {ApprovedBy} at {ApprovedAt:O}\nReason — {Reason}" : "");
+    }
 }

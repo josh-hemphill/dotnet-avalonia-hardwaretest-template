@@ -28,6 +28,7 @@ public static class StationHealthGateLevels
 /// Catalog / sidecar inputs for one Evaluate call (Avalonia-free).
 public sealed record StationHealthGateRequest
 {
+    public bool Training { get; init; }
     public string? ProgramKind { get; init; }
     public bool RequireStationHealth { get; init; }
     public double? MaxAgeHours { get; init; }
@@ -38,6 +39,8 @@ public sealed record StationHealthGateRequest
 /// Freshness decision for Run start and Settings chrome.
 public sealed class StationHealthGateResult
 {
+    public StationHealthUse? Evidence { get; init; }
+    public bool CanRequestVariance => Evidence is { RunId.Length: > 0, ProgramId.Length: > 0 } && Level is StationHealthGateLevels.Block or StationHealthGateLevels.Warn;
     public string Level { get; init; } = StationHealthGateLevels.Off;
     public string Message { get; init; } = string.Empty;
     public TimeSpan? Age { get; init; }

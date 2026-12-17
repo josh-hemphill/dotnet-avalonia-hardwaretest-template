@@ -154,8 +154,11 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
         }
     }
 
+    private bool _approvalPending;
+
     private async Task ExecuteRunAsync(bool selectionOnly)
     {
+        if (_approvalPending) return;
         if (_host.IsRunning)
         {
             BlockStart(RunBannerSeverity.Warning, "Already running.");
@@ -210,9 +213,9 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
             return;
         }
 
-        if (_stationHealthGate is not null)
+        var gate = EvaluateHealth(program);
+        if (gate is not null && !gate.CanRequestVariance)
         {
-            var gate = _stationHealthGate.Evaluate(program.ToGateRequest(), _clock);
             if (string.Equals(gate.Level, StationHealthGateLevels.Block, StringComparison.OrdinalIgnoreCase))
             {
                 BlockStart(RunBannerSeverity.Error, gate.Message);
@@ -258,6 +261,29 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
             }
         }
 
+        var healthEvidence = gate?.Evidence;
+        if (gate is { CanRequestVariance: true, Evidence: { } expired })
+        {
+            _approvalPending = true;
+            try
+            {
+                healthEvidence = await ApproveExpiredAsync(expired);
+                if (healthEvidence is null || _host.IsRunning || program != _programs.SelectedProgram
+                    || selectionOnly && selectionPath != _stepTree.SelectedStep?.Path)
+                {
+                    BlockStart(RunBannerSeverity.Warning, "Run stopped. Using the expired station check requires approval for this run.");
+                    return;
+                }
+                VerifyAdmission(program, gate);
+            }
+            catch (Exception ex)
+            {
+                BlockStart(RunBannerSeverity.Error, ex.Message);
+                return;
+            }
+            finally { _approvalPending = false; }
+        }
+
         _host.IsRunning = true;
         if (_host is RunTestViewModel resettingBoard) resettingBoard.SetReferenceOutcome(null, [], RunResult.Unknown);
         if (_host is RunTestViewModel startingBoard) startingBoard.ClearRunCompletionNotice();
@@ -276,7 +302,7 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
 
         try
         {
-            await RunPipelineAsync(selectionOnly, selectionPath, selectionName, stagePath, program, cts.Token);
+            await RunPipelineAsync(selectionOnly, selectionPath, selectionName, stagePath, program, gate, healthEvidence, cts.Token);
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
@@ -330,6 +356,8 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
         string? selectionName,
         string? stagePath,
         ProgramItemViewModel program,
+        StationHealthGateResult? gate,
+        StationHealthUse? healthEvidence,
         CancellationToken cancellationToken)
     {
         await _host.LoadSelectedProgramAsync(stagePath, selectionPath, cancellationToken);
@@ -403,8 +431,8 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
         var runDirectory = _runStore.GetRunDirectory(runId);
         using var activeAttempt = RunAttemptOwnership.TryAcquire(runDirectory)
             ?? throw new IOException("Could not reserve this run's evidence directory.");
-        var scripted = (_visaModeController?.EffectiveUseMockVisa ?? _settings.UseMockVisa)
-            && _settings.NativeGpibSimulation is { };
+        var training = Training;
+        var scripted = training && _settings.NativeGpibSimulation is { };
         var simulation = scripted ? new RunSimulationEvidence("native-gpib", _settings.NativeGpibSimulation!.Sha256) : null;
         List<string> reportKinds = scripted ? [ReportKinds.Status] : [.. program.ReportKinds];
         var defaultReportKind = scripted ? ReportKinds.Status : program.DefaultReportKind;
@@ -416,6 +444,7 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
         {
             RunId = runId,
             PlanId = program.Id,
+            StationHealth = healthEvidence,
             PlanName = program.DisplayName,
             ExecutionScope = references?.IsAcquisition == true ? RunExecutionScopes.ReferenceAcquisition
                 : selectionOnly ? RunExecutionScopes.SelectedStep : RunExecutionScopes.FullSuite,
@@ -445,6 +474,13 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
         {
             if (_host is RunTestViewModel savedBoard) savedBoard.MarkLastRunSaved(runId);
         }).ConfigureAwait(false);
+        VerifyAdmission(program, gate);
+        var qualifying = ProgramKinds.IsStationHealth(program.ProgramKind) && !selectionOnly
+            && references?.IsAcquisition != true && !scripted;
+        var store = training || program.LoadKind == ProgramLoadKind.FactoryStationHealthDemo
+            ? _stationHealthStore?.Training : _stationHealthStore;
+        using var qualification = qualifying && store is not null
+            ? StationHealthRecorder.Begin(store, program.StationHealthProfileId) : null;
         OpenTapRunSummary summary;
         try
         {
@@ -520,6 +556,11 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
                 var severity = summary.Result is RunResult.Failed or RunResult.Error ? RunBannerSeverity.Error : RunBannerSeverity.Warning;
                 if (_host is RunTestViewModel healthBoard) healthBoard.SetRunCompletionBanner(severity, _host.Status);
             }
+            if (healthEvidence is { VariancePending: true })
+            {
+                _host.Status += " Expired station health used. Engineering variance review pending.";
+                _host.SetBanner(RunBannerSeverity.Warning, _host.Status);
+            }
             if (terminal && _settings.RequireDutConfirmEveryRun)
             {
                 _sessionPanel.ApplyConfirmEveryRunPolicy(runReachedTerminal: true);
@@ -535,6 +576,7 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
         {
             RunId = summary.RunId,
             PlanId = program.Id,
+            StationHealth = healthEvidence,
             PlanName = summary.PlanName,
             ExecutionScope = references?.IsAcquisition == true ? RunExecutionScopes.ReferenceAcquisition
                 : selectionOnly ? RunExecutionScopes.SelectedStep : RunExecutionScopes.FullSuite,
@@ -568,6 +610,11 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
             AppCommitSha = _buildInfo.CommitSha,
         };
         await _runStore.SaveAsync(record).ConfigureAwait(false);
+        if (qualification is not null && record.Simulation is null && training == Training
+            && (training || program.LoadKind == ProgramLoadKind.FactoryStationHealthDemo || !record.Samples.Any(s => s.IsTrainingMeasurement)))
+        {
+            await qualification.CompleteAsync(_clock, program.Id, record.RunId, record.Result, record.Samples).ConfigureAwait(false);
+        }
         await _host.RunOnUiAsync(() =>
         {
             if (_host is RunTestViewModel savedBoard)
@@ -576,20 +623,6 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
                 savedBoard.OfferSavedRunResult(record.RunId);
             }
         }).ConfigureAwait(false);
-        if (_stationHealthStore is not null && record.Simulation is null && references?.IsAcquisition != true && !selectionOnly)
-        {
-            await StationHealthRecorder.TryWriteAsync(
-                    _stationHealthStore,
-                    _clock,
-                    program.ProgramKind,
-                    program.StationHealthProfileId,
-                    program.Id,
-                    record.RunId,
-                    record.Result,
-                    record.Samples)
-                .ConfigureAwait(false);
-        }
-
         var historyReport = await AnalyzeHistoryAsync(record, summary.Result).ConfigureAwait(false);
         await GenerateReportsAsync(record, program, summary.Result, historyReport).ConfigureAwait(false);
     }
