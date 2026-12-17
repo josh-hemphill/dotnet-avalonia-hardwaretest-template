@@ -179,6 +179,8 @@ public sealed class TypstReportService(
                 AppJsonContext.Default.SuiteRunRecord, SchemaDocumentTypes.SuiteRunRecord, SchemaVersions.SuiteRunRecord,
                 cancellationToken).ConfigureAwait(false);
         }
+        // A definition from a sibling run must never repair a missing child declaration.
+        foreach (var child in suiteRun.PlanRuns) _ = CommissioningKey.Resolve(child.Samples);
         var aggregate = new TestRunRecord
         {
             SchemaVersion = SchemaVersions.TestRunRecord,
@@ -307,6 +309,7 @@ public sealed class TypstReportService(
         ReportPlotPolicy? plotPolicy = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        _ = CommissioningKey.Resolve(run.Samples);
         if (run.Simulation is not null && kind != ReportKinds.Status)
             throw new InvalidDataException("Simulation runs support diagnostic reports only.");
 

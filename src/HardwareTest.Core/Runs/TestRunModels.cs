@@ -357,7 +357,10 @@ public sealed class StoredSample
     };
 }
 
-public sealed record InstrumentResultProvenance(string Table, string PublicationId, Dictionary<string, string> Parameters);
+public sealed record InstrumentResultProvenance(string Table, string PublicationId, Dictionary<string, string> Parameters)
+{
+    public CommissioningEvidence? Commissioning { get; init; }
+}
 
 /// Well-known StoredSample.ResultSource values.
 public static class SampleResultSources

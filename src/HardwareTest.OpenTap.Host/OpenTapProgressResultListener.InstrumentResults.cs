@@ -5,6 +5,18 @@ namespace HardwareTest.OpenTap.Host;
 
 internal sealed partial class ProgressResultListener
 {
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<CommissioningKey, string> _commissioning = new();
+    private readonly HashSet<CommissioningKey> _published = [];
+
+    internal void RegisterCommissioning(CommissioningKey key, string text) => _commissioning.TryAdd(key, text);
+
+    private CommissioningEvidence Resolve(CommissioningKey key)
+    {
+        if (!_commissioning.TryGetValue(key, out var definition))
+            throw new InvalidDataException("Unregistered instrument commissioning reference.");
+        return new(1, key, definition);
+    }
+
     private string? _instrumentPublicationError;
     internal string? InstrumentPublicationError => Volatile.Read(ref _instrumentPublicationError);
     private void RejectInstrumentPublication(string name)
@@ -19,7 +31,9 @@ internal sealed partial class ProgressResultListener
         var received = _clock.UtcNow;
         var producer = ResultProducer(stepRunId);
         var path = _resolvePath(producer.Id ?? "", producer.Name) ?? string.Empty;
-        var rows = InstrumentResultTables.Read(result, received, _executions.GetValueOrDefault(stepRunId)?.StepRun);
+        var rows = InstrumentResultTables.Read(result, received, _executions.GetValueOrDefault(stepRunId)?.StepRun, Resolve);
+        if (rows[0].InstrumentResult is { Commissioning: { } entry } first && !_published.Add(entry.Key))
+            rows[0].InstrumentResult = first with { Commissioning = entry with { Definition = null } };
         foreach (var sample in rows)
         {
             sample.StepPath = path;

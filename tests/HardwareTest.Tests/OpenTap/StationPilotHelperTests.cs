@@ -1,4 +1,5 @@
 using System.Globalization;
+using HardwareTest.Core.Runs;
 using HardwareTest.Examples.AdvancedProcedure;
 using HardwareTest.OpenTap.Plugins.Instruments;
 using InstrumentComponents.Drivers;
@@ -12,6 +13,43 @@ namespace HardwareTest.Tests.OpenTap;
 [Collection("OpenTapSerial")]
 public sealed class StationPilotHelperTests
 {
+    public StationPilotHelperTests() => _ = PublishedLibraryMetadataFixture.Assembly;
+
+    internal static string LargeInventory()
+    {
+        var rows = string.Join(",", Enumerable.Range(1, 300).Select(i =>
+            $$"""{"channel":{{i}},"slot":{{1 + ((i - 1) / 60)}},"local":{{1 + ((i - 1) % 60)}},"module":"Hp34922A"}"""));
+        return $$"""{"commissioning":"NoAutonomousActionsConfirmed","switches":[{{rows}}],"ports":[{"port":1,"slot":6,"local":101,"direction":"Input"}],"clocks":[],"counters":[],"chassisOpenAllAuthorized":false}""";
+    }
+
+    [Theory]
+    [InlineData(4096)]
+    [InlineData(4097)]
+    [InlineData(0)]
+    public void Large_commissioning_is_bounded_on_both_publication_paths_and_executes_the_switch(int length)
+    {
+        using var bench = new Bench();
+        bench.Router.Close();
+        var json = length == 0 ? LargeInventory() : bench.Router.Commissioning.PadRight(length);
+        if (length == 0) Assert.InRange(json.Length, 15000, 20000);
+        bench.Router.Commissioning = json;
+        bench.Router.Open();
+        var before = bench.Wire.Count;
+        var result = bench.Router.Execute(new SwitchChannelIsClosedRequest(1));
+        Assert.True(bench.Wire.Count > before);
+        var step = new DeviceOperationStep { Instrument = bench.Router };
+        var claims = result.Context.Presentation!.HostClaims;
+        Assert.All(claims.Values, value => Assert.InRange(value.Length, 0, 4096));
+        Assert.DoesNotContain("Commissioning", claims.Keys);
+        Assert.Equal(CommissioningKey.Digest(json), claims[CommissioningKey.DigestClaim]);
+        Assert.Equal(CommissioningKey.Reference(json), step.HardwareTestHostCommissioning);
+        if (length != 0) return;
+        DeviceDriverCatalog.ValidateRequest(bench.Router.Binding, new SwitchCloseChannelRequest(300));
+        _ = Assert.Throws<ArgumentException>(() => DeviceDriverCatalog.ValidateRequest(bench.Router.Binding,
+            new SwitchOpenChannelsRequest(new ChannelSelection([1, 301]))));
+        _ = Assert.Throws<ArgumentException>(() => DeviceDriverCatalog.ValidateRequest(bench.Router.Binding, new DigitalIoReadByteRequest(2)));
+    }
+
     private static WorkflowOptions Options() => new(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(2));
     private static StationPilotPlan Plan() => new(1, [1], [2], 1, 0.01, 2, 0.02, 3, TimeSpan.Zero, TimeSpan.Zero, Options(), hostAuthorized: true);
     [Fact]

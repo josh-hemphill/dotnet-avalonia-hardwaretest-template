@@ -28,6 +28,8 @@ public abstract partial class DeviceWorkflowStep : TestStep, IRegisteredDeviceTr
     public int CleanupTimeoutMilliseconds { get; set; } = 5000;
     [Browsable(false), XmlIgnore, MetaData(Group = "HardwareTest")]
     public string HardwareTestDriverId => Instrument?.EffectiveBinding.DriverId ?? string.Empty;
+    [Browsable(false), XmlIgnore, MetaData(Group = "HardwareTest")]
+    public string HardwareTestHostCommissioning => Core.Runs.CommissioningKey.Reference(Instrument?.EffectiveBinding.Commissioning);
     [Browsable(false), XmlIgnore, MetaData(Name = "HardwareTestChannel", Group = "HardwareTest")]
     public string HardwareTestChannel => Channel;
     protected WorkflowOptions Options()

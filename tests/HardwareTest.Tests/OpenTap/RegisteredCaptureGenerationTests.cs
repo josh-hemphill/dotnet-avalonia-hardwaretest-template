@@ -1,5 +1,7 @@
+using HardwareTest.Core.Runs;
 using HardwareTest.OpenTap.Plugins.Instruments;
 using InstrumentComponents.Drivers;
+using InstrumentComponents.Drivers.Catalog;
 using InstrumentComponents.Scpi;
 using InstrumentComponents.Workflows;
 using Xunit;
@@ -10,6 +12,42 @@ namespace HardwareTest.Tests.OpenTap;
 public sealed class RegisteredCaptureGenerationTests
 {
     public RegisteredCaptureGenerationTests() => _ = PublishedLibraryMetadataFixture.Assembly;
+    [Theory]
+    [InlineData(4096)]
+    [InlineData(4097)]
+    [InlineData(18500)]
+    public void Composite_presentation_is_validated_before_zero_span_dispatch(int length)
+    {
+        var connector = new NoWireConnector();
+        var previous = RegisteredDevices.Connector;
+        var text = "QualifiedNativeTraceNormalModeConfirmed".PadRight(length);
+        var resource = new RegisteredInstrument
+        {
+            DriverId = "keysight.hp3585b", VisaAddress = "GPIB0::7::INSTR", Commissioning = text,
+            ExecutionPolicy = DeviceExecutionPolicy.OwnedWorkflows, UngatedZeroSpanNormalModeConfirmed = true,
+        };
+        RegisteredDevices.Connector = _ => connector;
+        try
+        {
+            resource.Open();
+            var reads = 0;
+            var clock = new CallbackClock(() =>
+            {
+                if (++reads == 3) resource.Close();
+            });
+            var plan = new ZeroSpanPlan(1000, 1000000, SpectrumAmplitudeUnit.Dbv, 0, 1, TimeSpan.FromMilliseconds(20),
+                true, new WorkflowOptions(TimeSpan.FromSeconds(10), clock: clock));
+            _ = Assert.Throws<DriverException>(() => resource.CaptureZeroSpanWithPresentation(plan, authoredLogicalSlot: new string('x', 4097)));
+            Assert.Equal(0, reads);
+            var result = resource.CaptureZeroSpanWithPresentation(plan);
+            Assert.NotEqual(WorkflowTermination.Complete, result.Report.Termination);
+            Assert.Equal(CommissioningKey.Digest(text), result.Presentation.HostClaims[CommissioningKey.DigestClaim]);
+            Assert.Equal(CommissioningKey.Reference(text), new DeviceZeroSpanStep { Instrument = resource }.HardwareTestHostCommissioning);
+            Assert.Equal(0, connector.Wire);
+        }
+        finally { resource.Close(); RegisteredDevices.Connector = previous; }
+    }
+
     [Fact]
     public void Capture_report_and_presentation_keep_the_same_generation_when_a_clock_reopens_the_resource()
     {

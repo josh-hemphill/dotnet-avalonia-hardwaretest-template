@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Xml.Serialization;
+using HardwareTest.Core.Runs;
 using InstrumentComponents.Drivers.Catalog;
 using OpenTap;
 
@@ -34,7 +35,7 @@ public sealed partial class DeviceOperationStep : TestStep, IFormatName, IRegist
     public string HardwareTestDriverId => Instrument?.EffectiveBinding.DriverId ?? string.Empty;
 
     [Browsable(false), XmlIgnore, MetaData(Group = "HardwareTest")]
-    public string HardwareTestHostCommissioning => Instrument?.EffectiveBinding.Commissioning ?? string.Empty;
+    public string HardwareTestHostCommissioning => CommissioningKey.Reference(Instrument?.EffectiveBinding.Commissioning);
 
     public DeviceOperationStep()
     {

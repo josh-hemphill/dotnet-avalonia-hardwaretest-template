@@ -87,7 +87,7 @@ public sealed class FileRunStore : IRunStore
                     run.AppVersion));
         }
 
-        RequireReadableReferenceEvidence(run, "run " + run.RunId);
+        RequireReadableEvidence(run, "run " + run.RunId);
         var dir = GetRunDirectory(run.RunId);
         DocumentSchemaGate.RequireWritable(SchemaDocumentTypes.TestRunRecord, run.SchemaVersion,
             SchemaVersions.TestRunRecord, Path.Combine(dir, "run.json"), run.AppVersion);
@@ -118,7 +118,7 @@ public sealed class FileRunStore : IRunStore
         var (run, status) = await CurrentDocumentFile.ReadAsync(path, AppJsonContext.Default.TestRunRecord,
             SchemaDocumentTypes.TestRunRecord, SchemaVersions.TestRunRecord, cancellationToken).ConfigureAwait(false);
         if (run is null) return null;
-        RequireReadableReferenceEvidence(run, path);
+        RequireReadableEvidence(run, path);
         ApplySchemaStatus(run, status);
         return run;
     }
@@ -129,7 +129,7 @@ public sealed class FileRunStore : IRunStore
         var (run, status, bytes) = await CurrentDocumentFile.ReadWithBytesAsync(path, AppJsonContext.Default.TestRunRecord,
             SchemaDocumentTypes.TestRunRecord, SchemaVersions.TestRunRecord, cancellationToken).ConfigureAwait(false);
         if (run is null || bytes is null) return null;
-        RequireReadableReferenceEvidence(run, path);
+        RequireReadableEvidence(run, path);
         ApplySchemaStatus(run, status);
         return new RunEvidenceSnapshot(run, bytes);
     }
@@ -155,7 +155,7 @@ public sealed class FileRunStore : IRunStore
                 run = Document;
                 if (run is not null)
                 {
-                    RequireReadableReferenceEvidence(run, path);
+                    RequireReadableEvidence(run, path);
                     ApplySchemaStatus(run, Status);
                 }
             }
@@ -200,8 +200,9 @@ public sealed class FileRunStore : IRunStore
         run.IsSchemaReadOnly = status.IsReadOnly;
     }
 
-    private void RequireReadableReferenceEvidence(TestRunRecord run, string path)
+    private void RequireReadableEvidence(TestRunRecord run, string path)
     {
+        _ = CommissioningKey.Resolve(run.Samples);
         if (_scriptedRuns is { } scripted && scripted != (run.Simulation is not null))
             throw new InvalidDataException("This evidence belongs to a different execution mode. Open the station with the matching production or scripted profile.");
 

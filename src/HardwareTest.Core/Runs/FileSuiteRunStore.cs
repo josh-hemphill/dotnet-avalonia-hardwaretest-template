@@ -113,6 +113,7 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
         suite.IsSchemaReadOnly = status.IsReadOnly;
         foreach (var child in suite.PlanRuns)
         {
+            _ = CommissioningKey.Resolve(child.Samples);
             child.StoredSchemaVersion = child.SchemaVersion;
             child.IsSchemaReadOnly = DocumentSchemaGate.Evaluate(
                 SchemaDocumentTypes.TestRunRecord, child.SchemaVersion, SchemaVersions.TestRunRecord, child.AppVersion).IsReadOnly;

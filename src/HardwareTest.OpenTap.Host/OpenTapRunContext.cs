@@ -8,6 +8,7 @@ using HardwareTest.Core.Time;
 using HardwareTest.OpenTap.Plugins.Basic;
 using OpenTap;
 using Serilog;
+using RegisteredDevices = HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices;
 using ILogger = Serilog.ILogger;
 
 namespace HardwareTest.OpenTap.Host;
@@ -266,6 +267,8 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
                     global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.BindingResolver = inheritedResolver;
                     InstallExecutionTransport?.Invoke();
                     global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.CompositionOwner = compositionOwner;
+                    var previousRecorder = RegisteredDevices.RegisterCommissioning;
+                    RegisteredDevices.RegisterCommissioning = listener.RegisterCommissioning;
                     var previousSlots = global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.AuthoredSlots;
                     global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.AuthoredSlots = authoredSlots;
                     var previousDeviceCancellation = BrokerDeviceConnector.RunCancellation;
@@ -309,6 +312,7 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
                         { throw new AggregateException("Execution and runtime detachment both failed.", executionFailure, cleanup); }
                         finally
                         {
+                            RegisteredDevices.RegisterCommissioning = previousRecorder;
                             global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.AuthoredSlots = previousSlots;
                             BrokerDeviceConnector.RunCancellation = previousDeviceCancellation;
                             global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.RunCancellation = previousWorkflowCancellation;

@@ -56,7 +56,9 @@ public sealed class AlphaDeviceExecutionTests
         Assert.True(sample.TimestampIsHostReceipt);
         var publication = Assert.IsType<InstrumentResultProvenance>(sample.InstrumentResult);
         Assert.Equal("keysight.34401a", publication.Parameters["HardwareTestDriverId"]);
-        Assert.Equal("GpibScpiConfirmed", publication.Parameters["HardwareTestHostCommissioning"]);
+        var declaration = Assert.Single(CommissioningKey.Resolve(run.Samples));
+        Assert.Equal("GpibScpiConfirmed", declaration.Value);
+        Assert.Equal(CommissioningKey.Prefix + declaration.Key.Sha256, publication.Parameters["HardwareTestHostCommissioning"]);
         var results = Path.Combine(root.Path, "runs", run.RunId, "opentap-results");
         var index = File.ReadAllText(Path.Combine(results, "InstrumentComponents.Publications.csv"));
         Assert.Contains($"{sample.StepRunId:D},{publication.Table},{publication.PublicationId},{sample.Timestamp:O}", index);

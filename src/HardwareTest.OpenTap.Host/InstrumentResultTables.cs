@@ -97,11 +97,14 @@ internal static class InstrumentResultTables
         return new(table.Name, Parameter(table, "PublicationId"), parameters);
     }
 
-    internal static StoredSample[] Read(ResultTable table, DateTimeOffset receivedAt, TestStepRun? stepRun = null)
+    internal static StoredSample[] Read(ResultTable table, DateTimeOffset receivedAt, TestStepRun? stepRun = null,
+        Func<CommissioningKey, CommissioningEvidence>? resolve = null)
     {
         if (table.Name is not (Waveform or Envelope or Spectrum or SpectrumCapture or SpectrumTime or Quantity or Count or Boolean or Amplitude))
             throw Invalid(table);
         var metadata = Provenance(table, stepRun);
+        if (CommissioningKey.FromClaims(metadata.Parameters) is { } key)
+            metadata = metadata with { Commissioning = resolve?.Invoke(key) ?? throw Invalid(table) };
         var schemaVersion = table.Name == SpectrumCapture ? "2" : "1";
         if (!Guid.TryParse(metadata.PublicationId, out var publicationId) || publicationId == Guid.Empty || Parameter(table, "SchemaVersion") != schemaVersion || table.Rows is < 1 or > 1_000_000)
             throw Invalid(table);
@@ -132,8 +135,8 @@ internal static class InstrumentResultTables
             _ => [ReadScalar(table)]
         };
         if (parsedOperation == CatalogOperation.SpectrumAnalyzerMarkerY && samples[0].Unit == "dBV"
-            && DeviceDriverCatalog.IsHp3585ScalarCommissioning(metadata.Parameters.GetValueOrDefault("HardwareTestDriverId"),
-                metadata.Parameters.GetValueOrDefault("HardwareTestHostCommissioning")))
+            && DeviceDriverCatalog.IsHp3585ScalarCommissioning(metadata.Commissioning?.Key.DriverId ?? metadata.Parameters.GetValueOrDefault("HardwareTestDriverId"),
+                metadata.Commissioning?.Definition ?? metadata.Parameters.GetValueOrDefault("HardwareTestHostCommissioning")))
         {
             throw Invalid(table);
         }

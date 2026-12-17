@@ -25,11 +25,15 @@ internal static class DeploymentSmokeCommand
             if (args is [var mode, var plan, .. var plugins] && mode is "--deployment-validate" or "--deployment-validate-native")
             {
                 var seed = Path.Combine(Path.GetDirectoryName(app)!, "seed");
+                var staged = ReadSettings(Path.Combine(seed, "settings.json"));
+                var native = mode == "--deployment-validate-native";
                 var settings = new AppSettings
                 {
                     UseMockVisa = true,
                     OpenTapPluginDirectories = [.. plugins.Select(path => RequireInside(Path.Combine(seed, "plugins"), path))],
-                    SerialEndpoints = ReadSettings(Path.Combine(seed, "settings.json")).SerialEndpoints,
+                    SerialEndpoints = staged.SerialEndpoints,
+                    NativeGpibEndpoints = native ? staged.NativeGpibEndpoints : [],
+                    PlanSlotOverrides = native ? staged.PlanSlotOverrides : [],
                 };
                 exitCode = PlanContractCli.Run([RequireInside(Path.Combine(app, "Programs"), plan)], Console.Out,
                     new PlanContractOptions
@@ -38,7 +42,8 @@ internal static class DeploymentSmokeCommand
                         Strict = true,
                         TrustConfiguredPluginDirectories = true,
                         EnablePhysicalExecution = false,
-                        LoadInstrumentLibrary = mode == "--deployment-validate-native",
+                        LoadInstrumentLibrary = native,
+                        ValidateNativeInventory = native,
                         ValidateStationSerialBindings = true,
                     });
                 return true;
