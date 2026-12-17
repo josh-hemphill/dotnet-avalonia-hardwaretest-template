@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using HardwareTest.Core.Reporting;
 using HardwareTest.Core.Runs;
+using HardwareTest.Core.Serialization;
 using HardwareTest.Core.Settings;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Plugins.Basic;
@@ -231,6 +232,53 @@ public sealed class CommissioningTests
         File.WriteAllText(path, damaged.ToJsonString());
         _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.LoadAsync(run.RunId));
         File.WriteAllText(path, originalJson.Replace("Hp34922A", "Hp34937A", StringComparison.Ordinal));
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.LoadAsync(run.RunId));
+    }
+
+    [Theory]
+    [InlineData("step")]
+    [InlineData("publication")]
+    [InlineData("producer")]
+    [InlineData("legacy")]
+    public async Task Commissioning_cannot_be_reassigned_to_another_step_during_load_or_certification(string mismatch)
+    {
+        using var temp = new TempDataDirectory();
+        var now = DateTimeOffset.UtcNow;
+        var run = new TestRunRecord { RunId = "ownership", PlanName = "Router", StartedAt = now, CompletedAt = now, Result = RunResult.Passed };
+        var listener = new ProgressResultListener(null, run.Samples, [], [], [], (_, _, _, _, _) => { }, (_, _) => null,
+            new TestPlan(), new FakeClock(now), definitions: run.Commissioning, uses: run.CommissioningUses);
+        var first = Guid.NewGuid();
+        var second = Guid.NewGuid();
+        var text = StationPilotHelperTests.LargeInventory();
+        var key = new CommissioningKey(Address, Driver, CommissioningKey.Digest(text));
+        var read = new CommissioningUse(key, Guid.NewGuid(), first, null);
+        var command = new CommissioningUse(key with { Endpoint = "GPIB0::9::INSTR" }, Guid.NewGuid(), second, null);
+        listener.RegisterCommissioning(key, text);
+        listener.OnResultPublished(read.StepRunId, Publication(key));
+        var row = Assert.Single(run.Samples);
+        row.StepRunId = read.StepRunId;
+        row.ProducerStepId = first;
+        run.CommissioningUses[0] = run.CommissioningUses[0] with { StepId = first };
+        run.Commissioning.Add(new(1, command.Key, text));
+        run.CommissioningUses.AddRange([read, command]);
+        run.Steps.Add(new() { StepId = first.ToString(), Commissioning = read });
+        run.Steps.Add(new() { StepId = second.ToString(), Commissioning = command });
+        run.Samples.Add(new() { StepRunId = command.StepRunId, ProducerStepId = second });
+
+        var store = new FileRunStore(temp.RunsDirectory);
+        await store.SaveAsync(run);
+        var saved = (await store.LoadAsync(run.RunId))!;
+        switch (mismatch)
+        {
+            case "step": saved.Steps[0].Commissioning = saved.Steps[1].Commissioning; break;
+            case "publication": saved.CommissioningUses[0] = saved.CommissioningUses[0] with { StepId = second }; break;
+            case "producer": saved.Samples[0].ProducerStepId = second; break;
+            case "legacy": saved.Samples[1].ProducerStepId = first; break;
+        }
+        using var reports = new TypstReportService(store, new AppSettings());
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => reports.CompileReportAsync(saved, ReportKinds.Certification));
+        var path = Path.Combine(store.GetRunDirectory(run.RunId), "run.json");
+        File.WriteAllText(path, JsonSerializer.Serialize(saved, AppJsonContext.Default.TestRunRecord));
         _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.LoadAsync(run.RunId));
     }
 

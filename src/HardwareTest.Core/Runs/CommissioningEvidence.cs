@@ -86,20 +86,28 @@ public sealed record CommissioningKey(string Endpoint, string DriverId, string S
         if (required.Count != definitions.Count) throw new InvalidDataException("Unreferenced commissioning definition.");
         foreach (var step in run.Steps)
         {
-            if (step?.Commissioning is { } reference && steps.GetValueOrDefault(reference.StepRunId) != reference)
+            if (step?.Commissioning is not { } reference) continue;
+            if (!Guid.TryParse(step.StepId, out var owner) || owner == Guid.Empty || reference.StepId != owner
+                || steps.GetValueOrDefault(reference.StepRunId) != reference)
             {
-                throw new InvalidDataException("Missing step commissioning evidence.");
+                throw new InvalidDataException("Missing or mismatched step commissioning evidence.");
             }
         }
         foreach (var sample in run.Samples)
         {
+            if (sample?.StepRunId is { } execution && steps.TryGetValue(execution, out var source)
+                && sample.ProducerStepId != source.StepId)
+            {
+                throw new InvalidDataException("Mismatched commissioning sample owner.");
+            }
             if (sample?.InstrumentResult is not { } publication) continue;
             if (publication.Parameters is null) throw new InvalidDataException("Missing instrument publication parameters.");
             var key = FromClaims(publication.Parameters);
             if (key is null && publication.Commissioning is null) continue;
             if (key is null || publication.Commissioning != key || !publications.Remove(publication.PublicationId, out var use)
-                || use.Key != key || (sample.StepRunId.HasValue && sample.StepRunId != use.StepRunId)
-                || (steps.TryGetValue(use.StepRunId, out var step) && step.Key != key))
+                || use.Key != key || use.StepId != sample.ProducerStepId
+                || ((use.StepId.HasValue || sample.StepRunId.HasValue) && sample.StepRunId != use.StepRunId)
+                || (steps.TryGetValue(use.StepRunId, out var step) && (step.Key != key || step.StepId != use.StepId)))
             {
                 throw new InvalidDataException("Invalid commissioning publication reference.");
             }
