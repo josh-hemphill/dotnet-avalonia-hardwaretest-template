@@ -16,7 +16,7 @@ namespace HardwareTest.OpenTap.Host;
 
 /// One execute: CTS, pause/interaction, samples, step results, and <see cref="IStepRuntime"/>.
 /// Production <see cref="OpenTapSession"/> still single-flights; unit tests may construct two contexts.
-public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReferenceAcceptanceRuntime, IDisposable
+public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IOperatorReferenceAcceptanceRuntime, IDisposable
 {
     private readonly List<StoredSample> _samples = [];
     private readonly List<StoredEvent> _events = [];
@@ -32,6 +32,7 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
     private readonly bool _ownsControl;
     internal RestorationAttempt? RestorationOwner { get; init; }
     private RestorationAttempt? _restoration;
+    private volatile TapThread? _interventionEngine;
     private string? _activeRunId;
     internal Action? InstallExecutionTransport { get; init; }
 
@@ -99,6 +100,29 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
     }
 
     private OperatorInteractionResponse RequestPrompt(OperatorInteractionRequest request, Func<CancellationToken, double?>? read)
+    {
+        if (request.Restoration is null) return PresentPrompt(request, read);
+
+        var granted = false;
+        try
+        {
+            var response = PresentPrompt(request, read);
+            granted = !response.Cancelled;
+            return response;
+        }
+        finally
+        {
+            if (!granted)
+            {
+                // Break conditions are user configurable and local to the current group.
+                // End forward execution across the isolated plan, even on a lost receipt.
+                Control.Abort();
+                if (!_cancelExecuteWithToken) _interventionEngine?.Abort();
+            }
+        }
+    }
+
+    private OperatorInteractionResponse PresentPrompt(OperatorInteractionRequest request, Func<CancellationToken, double?>? read)
     {
         RestorationNotice? notice = null;
         if (request.Restoration is { } duty)
@@ -336,7 +360,9 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
                         // Worker; the UI caller and other engine contexts remain outside it.
                         var engineThread = TapThread.Current;
                         using var abort = _cancelExecuteWithToken ? Control.Token.Register(() => engineThread.Abort()) : default;
-                        return plan.Execute(listeners, []);
+                        _interventionEngine = engineThread;
+                        try { return plan.Execute(listeners, []); }
+                        finally { _interventionEngine = null; }
                     }
                     catch (Exception error) { executionFailure = error; throw; }
                     finally

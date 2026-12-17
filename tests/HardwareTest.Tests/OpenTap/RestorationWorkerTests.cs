@@ -58,6 +58,8 @@ public sealed class RestorationWorkerTests
             Message = "Install plug",
             RestorationInstructions = "",
         });
+        BreakConditionProperty.SetBreakCondition(plan.ChildTestSteps[0], (BreakCondition)0);
+        plan.ChildTestSteps.Add(new OperatorPromptStep { Name = "Unreachable", Message = "Downstream marker" });
         var path = Path.Combine(temp.Path, "invalid.TapPlan");
         plan.Save(path);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
@@ -72,6 +74,77 @@ public sealed class RestorationWorkerTests
         Assert.False(invited);
         Assert.NotEqual(RunResult.Passed, failed.Result);
         Assert.Empty(RestorationRecovery.Inspect(temp.Path));
+    }
+
+    [Fact]
+    public async Task Direct_host_stops_the_owned_engine_on_failed_receipt_and_can_run_again()
+    {
+        using var temp = new TempDataDirectory();
+        OpenTapPluginSearch.SearchSerialized();
+        var step = new PhysicalInterventionStep { Name = "Invalid", Message = "Install", RestorationActionId = "j9" };
+        _ = Assert.Throws<InvalidOperationException>(step.PrePlanRun);
+        BreakConditionProperty.SetBreakCondition(step, (BreakCondition)0);
+        var plan = new TestPlan();
+        plan.ChildTestSteps.Add(step);
+        plan.ChildTestSteps.Add(new PublishBandScalarStep { Name = "Unreachable" });
+        var settings = new AppSettings { UseMockVisa = true, DataDirectory = temp.Path };
+        using var context = new OpenTapRunContext(settings, Serilog.Log.Logger);
+        Task<OpenTapRunSummary> Run(TestPlan testPlan) => context.ExecuteAsync(testPlan, "direct", null, null, null,
+            CancellationToken.None, Guid.NewGuid().ToString("N"), (_, _, _, _, _) => { }, (_, name) => name, null, null, null);
+        var failed = await Run(plan);
+        Assert.NotEqual(RunResult.Passed, failed.Result);
+        Assert.DoesNotContain(failed.Steps, row => row.StepPath.Contains("Unreachable", StringComparison.Ordinal));
+        var next = new TestPlan();
+        next.ChildTestSteps.Add(new PublishBandScalarStep { Name = "Next" });
+        Assert.Equal(RunResult.Passed, (await Run(next)).Result);
+    }
+
+    [Theory]
+    [InlineData("decline")]
+    [InlineData("damaged")]
+    [InlineData("granted")]
+    public async Task Only_a_confirmed_nested_handoff_allows_forward_work(string decision)
+    {
+        using var temp = new TempDataDirectory();
+        using var worker = new OpenTapWorkerClient(new AppSettings { UseMockVisa = true, DataDirectory = temp.Path });
+        OpenTapPluginSearch.SearchSerialized();
+        var plan = new TestPlan();
+        var group = new TestGroupStep { Name = "Setup" };
+        var step = new PhysicalInterventionStep
+        {
+            Name = "Connect",
+            Message = "Install plug",
+            RestorationActionId = "j9",
+            RestorationInstructions = "Restore J9",
+        };
+        BreakConditionProperty.SetBreakCondition(step, (BreakCondition)0);
+        BreakConditionProperty.SetBreakCondition(group, (BreakCondition)0);
+        group.ChildTestSteps.Add(step);
+        group.ChildTestSteps.Add(new PublishBandScalarStep { Name = "Inside", MetricName = "inside" });
+        plan.ChildTestSteps.Add(group);
+        plan.ChildTestSteps.Add(new PublishBandScalarStep { Name = "Outside", MetricName = "outside" });
+        var path = Path.Combine(temp.Path, "nested.TapPlan");
+        plan.Save(path);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        await worker.LoadPlanAsync(path, timeout.Token);
+        var ready = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var run = worker.RunAsync(new Observer(value =>
+        {
+            if (value.InteractionRequest is { } request) _ = ready.TrySetResult(request.Id);
+        }), timeout.Token);
+        var id = await ready.Task.WaitAsync(timeout.Token);
+        if (decision == "damaged")
+        {
+            var receipt = Assert.Single(Directory.GetFiles(Path.Combine(temp.Path, "physical-restoration"), "*.json"));
+            File.WriteAllText(receipt, "{}");
+        }
+
+        var response = decision == "decline" ? OperatorInteractionResponse.Cancel(id) : OperatorInteractionResponse.Continue(id);
+        Assert.True(await worker.SubmitOperatorResponseAsync(response));
+        var result = await run.WaitAsync(timeout.Token);
+        Assert.Equal(decision == "granted", result.Result == RunResult.Passed);
+        Assert.Equal(decision == "granted", result.Steps.Any(row => row.StepPath.Contains("Inside", StringComparison.Ordinal)));
+        Assert.Equal(decision == "granted", result.Steps.Any(row => row.StepPath.Contains("Outside", StringComparison.Ordinal)));
     }
 
     [Theory]

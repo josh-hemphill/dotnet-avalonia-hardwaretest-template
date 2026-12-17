@@ -131,9 +131,21 @@ internal sealed class RestorationAttempt : IDisposable
         return notices;
     }
 
-    internal static void Clear(string directory, RestorationNotice expected, byte[] receipt, Guid id)
+    internal sealed class RecoveryLease(string directory) : IDisposable
     {
-        using var exclusive = new RestorationAttempt(directory);
+        private readonly RestorationAttempt _exclusive = new(directory);
+
+        internal void Clear(RestorationNotice expected, byte[] receipt, Guid id)
+        {
+            ObjectDisposedException.ThrowIf(_exclusive._disposed, this);
+            ClearPending(directory, expected, receipt, id);
+        }
+
+        public void Dispose() => _exclusive.Dispose();
+    }
+
+    private static void ClearPending(string directory, RestorationNotice expected, byte[] receipt, Guid id)
+    {
         if (!Inspect(directory).Contains(expected))
             throw new InvalidOperationException("This restoration is no longer pending. Refresh the station checklist.");
         var name = FileName(JsonSerializer.SerializeToUtf8Bytes(expected, AppJsonContext.Default.RestorationNotice));

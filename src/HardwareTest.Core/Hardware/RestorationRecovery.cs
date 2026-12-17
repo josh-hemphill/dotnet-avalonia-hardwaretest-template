@@ -22,6 +22,15 @@ public sealed class RestorationRecovery(IOperatorCredentialBroker credentials, I
     public static IReadOnlyList<RestorationNotice> Inspect(string directory)
         => RestorationAttempt.Inspect(directory);
 
+    /// The read-only monitor may see an in-progress handoff. Only present a selectable
+    /// checklist once its owner has stopped and admission is blocked by the receipt.
+    public static IReadOnlyList<RestorationNotice> ReadyForClearance(string directory)
+    {
+        if (Inspect(directory).Count == 0) return [];
+        using var exclusive = new RestorationAttempt.RecoveryLease(directory);
+        return Inspect(directory);
+    }
+
     private static HashSet<string> Pins(IEnumerable<string> values)
         => new(values.Where(value => value.Length == 64 && value.All(char.IsAsciiHexDigit)), StringComparer.OrdinalIgnoreCase);
 
@@ -52,6 +61,9 @@ public sealed class RestorationRecovery(IOperatorCredentialBroker credentials, I
 
         using (lease)
         {
+            // A different process may own the run. Never accept a pre-handoff observation
+            // followed by a delayed PIN/signature after that run has ended.
+            using var exclusive = new RestorationAttempt.RecoveryLease(directory);
             if (!Inspect(directory).Contains(expected))
                 throw new InvalidOperationException("This action is no longer pending. Refresh the station checklist.");
             var captured = await signer.WaitForPresenceAsync(TimeSpan.FromSeconds(20), cancellationToken).ConfigureAwait(false);
@@ -85,7 +97,7 @@ public sealed class RestorationRecovery(IOperatorCredentialBroker credentials, I
 
             var receipt = payload + $"certificate-sha256={sha}\nalgorithm={signed.Algorithm}\ncertificate={Convert.ToBase64String(der)}\nsignature={Convert.ToBase64String(signature)}\n";
             cancellationToken.ThrowIfCancellationRequested();
-            RestorationAttempt.Clear(directory, expected, Encoding.UTF8.GetBytes(receipt), id);
+            exclusive.Clear(expected, Encoding.UTF8.GetBytes(receipt), id);
         }
     }
 }

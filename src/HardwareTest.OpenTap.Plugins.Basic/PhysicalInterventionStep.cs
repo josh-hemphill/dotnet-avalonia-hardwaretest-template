@@ -2,6 +2,11 @@ using OpenTap;
 
 namespace HardwareTest.OpenTap.Plugins.Basic;
 
+/// Implemented only by hosts that persist a restoration duty before presenting a physical change.
+public interface IPhysicalInterventionRuntime : IStepRuntime
+{
+}
+
 /// A separate type prevents an older prompt step from silently discarding restoration duties.
 [Display("Physical intervention", Groups: ["HardwareTest", "Operator"])]
 public sealed class PhysicalInterventionStep : RuntimeAwareTestStep
@@ -14,6 +19,13 @@ public sealed class PhysicalInterventionStep : RuntimeAwareTestStep
 
     [Display("Restoration instructions", Order: 3)]
     public string RestorationInstructions { get; set; } = string.Empty;
+
+    public override void PrePlanRun()
+    {
+        if (((IRuntimeAwareStep)this).Runtime is not IPhysicalInterventionRuntime)
+            throw new InvalidOperationException("This plan requires a host with durable physical restoration support.");
+        base.PrePlanRun();
+    }
 
     public override void Run()
     {

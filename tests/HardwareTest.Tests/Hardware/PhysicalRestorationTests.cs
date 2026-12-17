@@ -24,7 +24,7 @@ public sealed class PhysicalRestorationTests
         _ = Assert.Throws<InvalidDataException>(() => owner.Register("run", first.StepId, "different", "change", "Other", DateTimeOffset.UtcNow));
         _ = Assert.Throws<InvalidDataException>(() => owner.Register("run", first.StepId, "j9", "large", new string('a', 513), DateTimeOffset.UtcNow));
         _ = Assert.Throws<IOException>(() => RestorationAttempt.Admit(temp.Path));
-        _ = Assert.Throws<IOException>(() => RestorationAttempt.Clear(temp.Path, first, [1], Guid.NewGuid()));
+        _ = Assert.Throws<IOException>(() => RestorationRecovery.ReadyForClearance(temp.Path));
         for (var i = 1; i < 32; i++) _ = Notice(owner, $"prompt-{i}");
         _ = Assert.Throws<InvalidOperationException>(() => Notice(owner, "overflow"));
         Assert.Equal(32, RestorationRecovery.Inspect(temp.Path).Count);
@@ -43,6 +43,40 @@ public sealed class PhysicalRestorationTests
         var path = Assert.Single(Directory.GetFiles(Path.Combine(temp.Path, "physical-restoration"), "*.json"));
         File.Move(path, path + ".pending-damaged");
         _ = Assert.Throws<InvalidDataException>(() => RestorationAttempt.Admit(temp.Path));
+    }
+
+    [Fact]
+    public async Task A_second_operator_cannot_begin_signing_before_the_handoff_finishes()
+    {
+        using var temp = new TempDataDirectory();
+        using var active = RestorationAttempt.Admit(temp.Path)!;
+        var duty = Notice(active);
+        using var key = RSA.Create(2048);
+        var request = new CertificateRequest("CN=Other operator", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+        using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+        var fingerprint = Convert.ToHexStringLower(SHA256.HashData(certificate.RawData));
+        var captures = 0;
+        var badge = new SerialOwnershipTests.SupervisorBadge(certificate, key, () =>
+        {
+            captures++;
+            active.Dispose();
+        });
+        var other = new RestorationRecovery(badge, new BenchOperationCoordinator(), SystemClock.Instance, [fingerprint], [], [], []);
+        _ = await Assert.ThrowsAsync<IOException>(() => other.ClearAsync(temp.Path, duty, true, "Checked", null));
+        Assert.Equal(0, captures);
+        Assert.Equal(duty, Assert.Single(RestorationRecovery.Inspect(temp.Path)));
+        active.Dispose();
+        Assert.Equal(duty, Assert.Single(RestorationRecovery.ReadyForClearance(temp.Path)));
+        var fresh = new SerialOwnershipTests.SupervisorBadge(certificate, key, () =>
+        {
+            _ = Assert.Throws<IOException>(() => RestorationRecovery.ReadyForClearance(temp.Path));
+            captures++;
+        });
+        var approved = new RestorationRecovery(fresh, new BenchOperationCoordinator(), SystemClock.Instance, [fingerprint], [], [], []);
+        await approved.ClearAsync(temp.Path, duty, true, "Checked afterwards", null);
+        Assert.Equal(1, captures);
+        Assert.Empty(RestorationRecovery.Inspect(temp.Path));
     }
 
     [Fact]

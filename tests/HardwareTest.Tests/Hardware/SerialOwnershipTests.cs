@@ -190,7 +190,7 @@ public sealed class SerialOwnershipTests
 
     private static string Fingerprint(X509Certificate2 certificate) => Convert.ToHexStringLower(SHA256.HashData(certificate.RawData));
 
-    internal sealed class SupervisorBadge(X509Certificate2 certificate, RSA key) : IOperatorCredentialBroker
+    internal sealed class SupervisorBadge(X509Certificate2 certificate, RSA key, Action? onPresence = null) : IOperatorCredentialBroker
     {
         public bool IsMock => false;
         public bool CanSign => true;
@@ -198,7 +198,10 @@ public sealed class SerialOwnershipTests
         public string StatusText => "Fixture supervisor badge";
 
         public Task<CredentialCaptureResult> WaitForPresenceAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
-            => Task.FromResult(new CredentialCaptureResult { Credential = new OperatorCredential { Thumbprint = certificate.Thumbprint } });
+        {
+            onPresence?.Invoke();
+            return Task.FromResult(new CredentialCaptureResult { Credential = new OperatorCredential { Thumbprint = certificate.Thumbprint } });
+        }
 
         public Task<CredentialSignResult> TrySignPayloadAsync(byte[] payload, OperatorCredential credential,
             string? pin = null, CancellationToken cancellationToken = default)

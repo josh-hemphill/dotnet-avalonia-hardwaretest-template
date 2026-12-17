@@ -55,7 +55,7 @@ public partial class SettingsViewModel
         Restorations.Clear();
         try
         {
-            foreach (var notice in RestorationRecovery.Inspect(_settingsStore.AppSettings.DataDirectory))
+            foreach (var notice in RestorationRecovery.ReadyForClearance(_settingsStore.AppSettings.DataDirectory))
                 Restorations.Add(notice);
             SelectedRestoration = Restorations.FirstOrDefault();
             ShowRestoration = Restorations.Count > 0;

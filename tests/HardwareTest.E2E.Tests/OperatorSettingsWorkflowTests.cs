@@ -257,8 +257,18 @@ public sealed class OperatorSettingsWorkflowTests
             await worker.LoadPlanAsync(path, timeout.Token);
             var run = worker.RunAsync(cancellationToken: timeout.Token);
             await E2EHarness.WaitUntilAsync(() => worker.PendingInteraction is not null, TimeSpan.FromSeconds(30));
+            shown.Main.NavigateToPageId("Settings");
+            await E2EHarness.PumpUiAsync();
+            var activeView = Assert.Single(shown.Window.GetVisualDescendants().OfType<SettingsView>());
+            var pending = Assert.IsType<SettingsViewModel>(activeView.DataContext);
+            Assert.True(pending.ShowRestoration);
+            Assert.Null(pending.SelectedRestoration);
+            Assert.False(pending.CanSignRestoration);
+            Assert.Contains("Finish the active run", pending.RestorationStatus);
             worker.Abort();
             _ = await run;
+            pending.RefreshRestorations();
+            Assert.False(pending.PhysicallyRestored);
         }
 
         var duty = Assert.Single(RestorationRecovery.Inspect(directory));
