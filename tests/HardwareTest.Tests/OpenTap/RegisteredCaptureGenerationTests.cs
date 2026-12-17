@@ -23,8 +23,11 @@ public sealed class RegisteredCaptureGenerationTests
         var text = "QualifiedNativeTraceNormalModeConfirmed".PadRight(length);
         var resource = new RegisteredInstrument
         {
-            DriverId = "keysight.hp3585b", VisaAddress = "GPIB0::7::INSTR", Commissioning = text,
-            ExecutionPolicy = DeviceExecutionPolicy.OwnedWorkflows, UngatedZeroSpanNormalModeConfirmed = true,
+            DriverId = "keysight.hp3585b",
+            VisaAddress = "GPIB0::7::INSTR",
+            Commissioning = text,
+            ExecutionPolicy = DeviceExecutionPolicy.OwnedWorkflows,
+            UngatedZeroSpanNormalModeConfirmed = true,
         };
         RegisteredDevices.Connector = _ => connector;
         try

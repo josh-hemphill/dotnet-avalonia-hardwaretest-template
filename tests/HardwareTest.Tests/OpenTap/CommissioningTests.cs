@@ -68,10 +68,16 @@ public sealed class CommissioningTests
             ],
             NativeGpibEndpoints = [new(Address, DriverId: Driver, Commissioning: StationPilotHelperTests.LargeInventory())],
         };
-        PlanContractReport Validate(bool native = true) => PlanContractValidator.ValidateFile(path, new PlanContractOptions
+        PlanContractReport Validate(bool native = true)
         {
-            Settings = settings, ValidateNativeInventory = native, LoadInstrumentLibrary = true,
-        });
+            return PlanContractValidator.ValidateFile(path, new PlanContractOptions
+            {
+                Settings = settings,
+                ValidateNativeInventory = native,
+                LoadInstrumentLibrary = true,
+            });
+        }
+
         var previous = RegisteredDevices.Connector;
         var calls = 0;
         RegisteredDevices.Connector = _ => { calls++; throw new InvalidOperationException("Physical connector invoked during preflight."); };
@@ -93,11 +99,28 @@ public sealed class CommissioningTests
         finally { RegisteredDevices.Connector = previous; }
     }
 
+    [Fact]
+    public void Legacy_visa_slots_must_also_resolve_on_a_commissioned_board()
+    {
+        using var temp = new TempDataDirectory();
+        var path = Path.Combine(temp.Path, "legacy.TapPlan");
+        var plan = new TestPlan();
+        plan.ChildTestSteps.Add(new IdentityCheckStep { Instrument = new MockDmmInstrument { Name = "Dmm", VisaAddress = "GPIB0::6::INSTR" } });
+        plan.Save(path);
+        var settings = new AppSettings { NativeGpibEndpoints = [new(Address)] };
+        var options = new PlanContractOptions { Settings = settings, ValidateNativeInventory = true };
+        Assert.Contains(PlanContractValidator.ValidateFile(path, options).Findings, f => f.Code == "DEVICE_STATION_BINDING");
+        settings.PlanSlotOverrides.Add(new() { PlanId = "legacy", SlotName = "Dmm", Resource = Address });
+        Assert.DoesNotContain(PlanContractValidator.ValidateFile(path, options).Findings, f => f.Code is "DEVICE_STATION_BINDING" or "PLAN_LOAD_FAILED");
+    }
+
     private static ResultTable Publication(CommissioningKey key, bool marker = false)
     {
         var claims = JsonSerializer.Serialize(new Dictionary<string, string>
         {
-            ["Endpoint"] = key.Endpoint, ["DriverId"] = key.DriverId, [CommissioningKey.DigestClaim] = key.Sha256,
+            ["Endpoint"] = key.Endpoint,
+            ["DriverId"] = key.DriverId,
+            [CommissioningKey.DigestClaim] = key.Sha256,
         });
         return new(marker ? InstrumentResultTables.Quantity : InstrumentResultTables.Boolean,
             marker ? [new("Value", new[] { -42.75 }), new("Unit", new[] { "Dbv" }), new("UnitSymbol", new[] { "dBV" }), new("Status", new[] { "Valid" })]

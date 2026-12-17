@@ -1,4 +1,5 @@
 using HardwareTest.Core.StationHealth;
+using HardwareTest.OpenTap.Host;
 
 namespace HardwareTest.Features.RunTest;
 
@@ -7,6 +8,56 @@ public sealed record StationHealthApproval(string Operator, string Reason);
 public sealed partial class RunExecutionViewModel
 {
     public Func<StationHealthUse, string?, Task<StationHealthApproval?>>? RequestHealthApproval { get; set; }
+
+    private bool _approvalPending;
+
+    private StationHealthAttempt? BeginQualification(ProgramItemViewModel program, bool training,
+        bool scripted, bool selectionOnly, bool acquiringReference)
+    {
+        if (!ProgramKinds.IsStationHealth(program.ProgramKind) || selectionOnly || acquiringReference || scripted) return null;
+        var store = training || program.LoadKind == ProgramLoadKind.FactoryStationHealthDemo
+            ? _stationHealthStore?.Training : _stationHealthStore;
+        return store is null ? null : StationHealthRecorder.Begin(store, program.StationHealthProfileId);
+    }
+
+    private bool CanBeginWithHealth(StationHealthGateResult? gate)
+    {
+        if (gate is null || gate.CanRequestVariance) return true;
+        if (string.Equals(gate.Level, StationHealthGateLevels.Block, StringComparison.OrdinalIgnoreCase))
+        {
+            BlockStart(RunBannerSeverity.Error, gate.Message);
+            return false;
+        }
+        if (string.Equals(gate.Level, StationHealthGateLevels.Warn, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(gate.Message))
+        {
+            _host.SetBanner(RunBannerSeverity.Warning, gate.Message);
+        }
+        return true;
+    }
+
+    private async Task<StationHealthUse?> ConfirmExpiredAsync(ProgramItemViewModel program, StationHealthGateResult gate,
+        StationHealthUse expired, bool selectionOnly, string? selectionPath)
+    {
+        _approvalPending = true;
+        try
+        {
+            var evidence = await ApproveExpiredAsync(expired);
+            if (evidence is null || _host.IsRunning || program != _programs.SelectedProgram
+                || (selectionOnly && selectionPath != _stepTree.SelectedStep?.Path))
+            {
+                BlockStart(RunBannerSeverity.Warning, "Run stopped. Using the expired station check requires approval for this run.");
+                return null;
+            }
+            VerifyAdmission(program, gate);
+            return evidence;
+        }
+        catch (Exception ex)
+        {
+            BlockStart(RunBannerSeverity.Error, ex.Message);
+            return null;
+        }
+        finally { _approvalPending = false; }
+    }
 
     private bool Training => _visaModeController?.EffectiveUseMockVisa ?? _settings.UseMockVisa;
 
@@ -23,9 +74,12 @@ public sealed partial class RunExecutionViewModel
         if (RequestHealthApproval is null) return null;
         var approval = await RequestHealthApproval(evidence, identity);
         if (approval is null || !ValidText(approval.Operator, 128) || !ValidText(approval.Reason, 512)
-            || !string.IsNullOrWhiteSpace(identity) && identity.Trim() != approval.Operator.Trim()
+            || (!string.IsNullOrWhiteSpace(identity) && identity.Trim() != approval.Operator.Trim())
             || sessionId != _session.SessionId || identity != _session.OperatorName || !_session.CanRun)
+        {
             return null;
+        }
+
         return evidence with
         {
             ApprovedAt = _clock.UtcNow,
@@ -39,6 +93,8 @@ public sealed partial class RunExecutionViewModel
         var current = EvaluateHealth(program);
         if (initial?.Level != current?.Level || initial?.Evidence != current?.Evidence
             || initial?.Verdict != current?.Verdict || _programs.SelectedProgram != program)
+        {
             throw new InvalidOperationException("The program or station health changed. Review the current result before starting again.");
+        }
     }
 }

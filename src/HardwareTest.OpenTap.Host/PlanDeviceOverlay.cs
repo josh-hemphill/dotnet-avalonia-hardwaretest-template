@@ -16,6 +16,18 @@ internal sealed class PlanDeviceOverlay : IDisposable
     private PlanDeviceOverlay(IReadOnlyDictionary<Guid, string> slots) => AuthoredSlots = slots;
     internal static PlanDeviceOverlay Apply(TestPlan plan, StationDeviceContext context,
         IReadOnlyDictionary<string, StationSerialEndpoint>? serialEndpoints = null, bool scriptedNativeGpib = false, string? stationDataDirectory = null)
+        => Prepare(plan, context, serialEndpoints, scriptedNativeGpib, stationDataDirectory, inspectOnly: false);
+
+    // Reuse ownership, address and override checks for custom steps and legacy VISA
+    // resources without applying any overlays, setting properties or opening devices.
+    internal static void ValidateVisaBindings(TestPlan plan, StationDeviceContext context)
+    {
+        using var inspection = Prepare(plan, context, null, false, null, inspectOnly: true);
+    }
+
+    private static PlanDeviceOverlay Prepare(TestPlan plan, StationDeviceContext context,
+        IReadOnlyDictionary<string, StationSerialEndpoint>? serialEndpoints, bool scriptedNativeGpib,
+        string? stationDataDirectory, bool inspectOnly)
     {
         var references = new List<(ITestStep Step, PropertyInfo Property, Instrument Resource, string Slot, DeviceBinding? Binding)>();
         var serial = new Dictionary<IStationSerialResource, StationSerialEndpoint?>(ReferenceEqualityComparer.Instance);
@@ -29,6 +41,7 @@ internal sealed class PlanDeviceOverlay : IDisposable
                 .Where(property => typeof(Instrument).IsAssignableFrom(property.PropertyType) && property.CanRead && property.GetIndexParameters().Length == 0))
             {
                 if (property.GetValue(step) is not Instrument resource || InstrumentResourceAccess.ResourceProperty(resource) is null) continue;
+                if (inspectOnly && (resource is IStationSerialResource || !InstrumentResourceAccess.UsesVisaAddress(resource))) continue;
                 var slot = string.IsNullOrWhiteSpace(resource.Name) ? resource.GetType().Name : resource.Name;
                 if (resource.IsConnected) throw new InvalidOperationException($"Slot '{slot}' is already open outside this run.");
                 if (resource is IStationSerialResource serialResource)
@@ -56,7 +69,16 @@ internal sealed class PlanDeviceOverlay : IDisposable
                 }
                 if (resource is RegisteredInstrument registered)
                 {
-                    references.Add((step, property, resource, slot, context.Resolve(context.PlanId, slot, registered.Binding)));
+                    var binding = context.Resolve(context.PlanId, slot, registered.Binding);
+                    if (inspectOnly && (step is not IRegisteredDeviceValidationStep typed || !ReferenceEquals(typed.Instrument, registered)))
+                    {
+                        if (DeviceDriverCatalog.InspectConfiguredOperations(binding) is null)
+                        {
+                            throw new ArgumentException($"Slot '{slot}' needs a driver and its required commissioning.");
+                        }
+                        RegisteredInstrument.ValidatePresentation(binding, registered.ExecutionPolicy, slot);
+                    }
+                    references.Add((step, property, resource, slot, binding));
                     if (step is IRegisteredDeviceStep) logical[step.Id] = slot;
                 }
                 else
@@ -88,11 +110,13 @@ internal sealed class PlanDeviceOverlay : IDisposable
             if (legacyVisa.ContainsKey(group.Key)) throw new InvalidOperationException("An endpoint cannot mix registered and legacy owners.");
             var fixedResources = group.Where(item => !item.Property.CanWrite).Select(item => item.Resource).Distinct<Instrument>(ReferenceEqualityComparer.Instance).ToArray();
             if (fixedResources.Length > 1) throw new InvalidOperationException("Two distinct read-only instrument references cannot share one physical owner. Expose a rebindable slot.");
+            if (inspectOnly) continue;
             var owner = fixedResources.Length == 1 ? (RegisteredInstrument)fixedResources[0] : ((RegisteredInstrument)first.Resource).CreateRunOwner(first.Binding!);
             existingOwners.Add((owner, first.Binding!));
             foreach (var item in group.Where(item => item.Property.CanWrite)) replacements.Add((item.Step, item.Property, item.Resource, owner));
         }
         var overlay = new PlanDeviceOverlay(logical.ToFrozenDictionary());
+        if (inspectOnly) return overlay;
         try
         {
             foreach (var (resource, endpoint) in serial)

@@ -56,6 +56,8 @@ public partial class RunTestView
         return await dialog.ShowDialog<StationHealthApproval?>(owner);
 
         void Refresh(object? sender, TextChangedEventArgs args)
-            => approve.IsEnabled = !string.IsNullOrWhiteSpace(name.Text) && !string.IsNullOrWhiteSpace(reason.Text);
+        {
+            approve.IsEnabled = !string.IsNullOrWhiteSpace(name.Text) && !string.IsNullOrWhiteSpace(reason.Text);
+        }
     }
 }

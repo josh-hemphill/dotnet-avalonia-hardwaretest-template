@@ -8,8 +8,8 @@ using HardwareTest.Core.Time;
 using HardwareTest.OpenTap.Plugins.Basic;
 using OpenTap;
 using Serilog;
-using RegisteredDevices = HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices;
 using ILogger = Serilog.ILogger;
+using RegisteredDevices = HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices;
 
 namespace HardwareTest.OpenTap.Host;
 

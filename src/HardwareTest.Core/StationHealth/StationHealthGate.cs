@@ -56,10 +56,12 @@ public sealed class StationHealthGate : IStationHealthGate
         if (record.MeasuredAt == default || age < TimeSpan.Zero || !double.IsFinite(maxHours)
             || maxHours >= (DateTimeOffset.MaxValue - record.MeasuredAt).TotalHours
             || record.ExpiresAt <= record.MeasuredAt
-            || record.Source == StationHealthSources.Recalled && record.ExpiresAt is null
+            || (record.Source == StationHealthSources.Recalled && record.ExpiresAt is null)
             || record.Source is not (StationHealthSources.Queried or StationHealthSources.Recalled)
             || !string.Equals(record.ProfileId, profileId, StringComparison.OrdinalIgnoreCase))
+        {
             return Decision(enforcement, age, "unverified", missing: false);
+        }
 
         var deadline = record.MeasuredAt.ToUniversalTime().AddHours(maxHours);
         if (record.ExpiresAt is { } original && original < deadline) deadline = original;

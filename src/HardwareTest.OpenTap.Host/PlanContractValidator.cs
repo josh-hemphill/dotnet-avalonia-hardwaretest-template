@@ -209,6 +209,14 @@ public static class PlanContractValidator
             var plan = TestPlan.Load(tapPlanPath);
             if (options.ValidateStationSerialBindings) CheckStationSerialBindings(plan, options.Settings, findings);
             AnalyzePlan(plan, includeCleanup, sidecar, findings, context, planId, options.ValidateNativeInventory);
+            if (options.ValidateNativeInventory)
+            {
+                try { PlanDeviceOverlay.ValidateVisaBindings(plan, context!); }
+                catch (Exception error) when (error is ArgumentException or InvalidOperationException or InstrumentComponents.Drivers.DriverException)
+                {
+                    findings.Add(Error("DEVICE_STATION_BINDING", error.Message));
+                }
+            }
             foreach (var step in plan.ChildTestSteps.OfType<IProcedureAuthoring>())
             {
                 try { step.ValidateAuthoring(); }
@@ -422,7 +430,7 @@ public static class PlanContractValidator
                 {
                     if (effective is null) throw new ArgumentException("A station resource address is required.");
                     var instrument = deviceStep.Instrument!;
-                    _ = Plugins.Instruments.RegisteredInstrument.DescribeBinding(effective, instrument.ExecutionPolicy, instrument.Name);
+                    Plugins.Instruments.RegisteredInstrument.ValidatePresentation(effective, instrument.ExecutionPolicy, instrument.Name);
                 }
                 var binding = effective ?? raw;
                 var issue = deviceStep.ValidationIssue(binding, allowUnresolvedConfiguration: true);

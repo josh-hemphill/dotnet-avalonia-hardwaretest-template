@@ -65,10 +65,13 @@ public sealed class StationDeviceContext
                 if (binding.DriverId.Length == 0 && binding.Commissioning.Length == 0
                     && binding.Channels.Length == 0 && binding.Outputs.Length == 0
                     && binding.SweepTimeoutMilliseconds is null && binding.UngatedZeroSpanNormalModeConfirmed is null)
+                {
                     continue;
+                }
+
                 if (DeviceDriverCatalog.InspectConfiguredOperations(binding) is null)
                     throw new ArgumentException("Provide the driver and its required commissioning declaration.");
-                _ = RegisteredInstrument.DescribeBinding(binding, DeviceExecutionPolicy.OwnedWorkflows, route.Address);
+                RegisteredInstrument.ValidatePresentation(binding, DeviceExecutionPolicy.OwnedWorkflows, route.Address);
             }
             catch (Exception ex)
             {

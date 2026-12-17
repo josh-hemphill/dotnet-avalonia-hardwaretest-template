@@ -31,18 +31,24 @@ public sealed record CommissioningKey(string Endpoint, string DriverId, string S
         if (root.EnumerateObject().GroupBy(property => property.Name, StringComparer.Ordinal).Any(group => group.Count() > 1)
             || root.TryGetProperty("Commissioning", out _) || key.Sha256.Length != 64
             || key.Sha256.Any(ch => !char.IsAsciiHexDigitLower(ch))
-            || step is not null && step != Prefix + key.Sha256
-            || parameters.GetValueOrDefault("HardwareTestDriverId") is { Length: > 0 } driver && driver != key.DriverId
-            || parameters.GetValueOrDefault("SelectedDriverId") is { Length: > 0 } selected && selected != key.DriverId
-            || parameters.GetValueOrDefault("EndpointAddress") is { Length: > 0 } address && address != "Unreported" && address != key.Endpoint)
+            || (step is not null && step != Prefix + key.Sha256)
+            || (parameters.GetValueOrDefault("HardwareTestDriverId") is { Length: > 0 } driver && driver != key.DriverId)
+            || (parameters.GetValueOrDefault("SelectedDriverId") is { Length: > 0 } selected && selected != key.DriverId)
+            || (parameters.GetValueOrDefault("EndpointAddress") is { Length: > 0 } address && address != "Unreported" && address != key.Endpoint))
+        {
             throw new InvalidDataException("Mismatched commissioning declarations.");
+        }
+
         return key;
 
         string Field(string name)
         {
             if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty(name, out var field)
                 || field.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(field.GetString()))
+            {
                 throw new InvalidDataException($"Missing instrument commissioning {name}.");
+            }
+
             return field.GetString()!;
         }
     }

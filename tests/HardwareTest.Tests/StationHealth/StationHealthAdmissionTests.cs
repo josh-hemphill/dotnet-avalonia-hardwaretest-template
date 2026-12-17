@@ -45,7 +45,11 @@ public sealed class StationHealthAdmissionTests
         using var temp = new TempDataDirectory();
         var store = new FileStationHealthStore(temp.Path);
         var request = Block with { Gate = mode };
-        StationHealthGateResult Read() => new StationHealthGate(new FileStationHealthStore(temp.Path), new AppSettings()).Evaluate(request, _clock);
+        StationHealthGateResult Read()
+        {
+            return new StationHealthGate(new FileStationHealthStore(temp.Path), new AppSettings()).Evaluate(request, _clock);
+        }
+
         await Write(store, "legacy", RunResult.Passed, new StoredSample { CalibrationScalar = StationHealthRecorder.OffsetMetric });
         Assert.Equal("Ok", Read().Level);
         await Write(store, "failure", RunResult.Failed, Metric("Fail"));

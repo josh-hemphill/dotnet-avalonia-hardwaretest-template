@@ -281,7 +281,10 @@ public sealed class RegisteredInstrument : Instrument
     }
 
     // Shared passive contract for direct operations, composite captures and deployment.
-    internal static OpenTapDevicePresentation DescribeBinding(DeviceBinding binding, DeviceExecutionPolicy policy,
+    internal static void ValidatePresentation(DeviceBinding binding, DeviceExecutionPolicy policy, string owner)
+        => _ = DescribeBinding(binding, policy, owner);
+
+    private static OpenTapDevicePresentation DescribeBinding(DeviceBinding binding, DeviceExecutionPolicy policy,
         string owner, string? authoredLogicalSlot = null)
     {
         var claims = new Dictionary<string, string>

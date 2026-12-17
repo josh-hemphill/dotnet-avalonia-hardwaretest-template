@@ -58,7 +58,10 @@ public static class StationHealthRecorder
             if (verdict != StationHealthVerdicts.Pass) continue;
             if (!double.IsFinite(row.Value) || (row.LimitLow is { } low && !double.IsFinite(low))
                 || (row.LimitHigh is { } high && !double.IsFinite(high)) || row.LimitLow > row.LimitHigh)
+            {
                 verdict = StationHealthVerdicts.Error;
+            }
+
             if (!IsCached(row))
             {
                 if (row.ResultSource is not null && !string.Equals(row.ResultSource, SampleResultSources.Measured, StringComparison.OrdinalIgnoreCase))

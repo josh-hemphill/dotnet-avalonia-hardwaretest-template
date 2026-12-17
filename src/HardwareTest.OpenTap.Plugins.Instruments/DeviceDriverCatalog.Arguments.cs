@@ -89,9 +89,21 @@ public static partial class DeviceDriverCatalog
     // counter, clock or port still has to exist in this station's frozen inventory.
     private static void ValidateMainframeSelection(Hp34980Configuration inventory, CatalogRequest request)
     {
-        bool Switch(uint key) => inventory.Switches.Any(item => item.Channel == key);
-        bool Counter(uint key) => inventory.Counters?.Any(item => item.Channel == key) == true;
-        bool Clock(uint key) => inventory.Clocks?.Any(item => item.Module == key) == true;
+        bool Switch(uint key)
+        {
+            return inventory.Switches.Any(item => item.Channel == key);
+        }
+
+        bool Counter(uint key)
+        {
+            return inventory.Counters?.Any(item => item.Channel == key) == true;
+        }
+
+        bool Clock(uint key)
+        {
+            return inventory.Clocks?.Any(item => item.Module == key) == true;
+        }
+
         var valid = request switch
         {
             SwitchOpenChannelRequest p => Switch(p.Channel),

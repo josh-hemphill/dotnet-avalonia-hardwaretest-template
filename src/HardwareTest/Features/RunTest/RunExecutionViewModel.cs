@@ -154,8 +154,6 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
         }
     }
 
-    private bool _approvalPending;
-
     private async Task ExecuteRunAsync(bool selectionOnly)
     {
         if (_approvalPending) return;
@@ -214,20 +212,7 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
         }
 
         var gate = EvaluateHealth(program);
-        if (gate is not null && !gate.CanRequestVariance)
-        {
-            if (string.Equals(gate.Level, StationHealthGateLevels.Block, StringComparison.OrdinalIgnoreCase))
-            {
-                BlockStart(RunBannerSeverity.Error, gate.Message);
-                return;
-            }
-
-            if (string.Equals(gate.Level, StationHealthGateLevels.Warn, StringComparison.OrdinalIgnoreCase)
-                && !string.IsNullOrWhiteSpace(gate.Message))
-            {
-                _host.SetBanner(RunBannerSeverity.Warning, gate.Message);
-            }
-        }
+        if (!CanBeginWithHealth(gate)) return;
 
         var selectionPath = selectionOnly ? _stepTree.SelectedStep?.Path : null;
         var selectionName = selectionOnly ? _stepTree.SelectedStep?.Name : null;
@@ -264,24 +249,8 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
         var healthEvidence = gate?.Evidence;
         if (gate is { CanRequestVariance: true, Evidence: { } expired })
         {
-            _approvalPending = true;
-            try
-            {
-                healthEvidence = await ApproveExpiredAsync(expired);
-                if (healthEvidence is null || _host.IsRunning || program != _programs.SelectedProgram
-                    || selectionOnly && selectionPath != _stepTree.SelectedStep?.Path)
-                {
-                    BlockStart(RunBannerSeverity.Warning, "Run stopped. Using the expired station check requires approval for this run.");
-                    return;
-                }
-                VerifyAdmission(program, gate);
-            }
-            catch (Exception ex)
-            {
-                BlockStart(RunBannerSeverity.Error, ex.Message);
-                return;
-            }
-            finally { _approvalPending = false; }
+            healthEvidence = await ConfirmExpiredAsync(program, gate, expired, selectionOnly, selectionPath);
+            if (healthEvidence is null) return;
         }
 
         _host.IsRunning = true;
@@ -439,12 +408,7 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
         var reportTemplates = scripted ? [] : ReportTemplateSnapshot.Capture(runDirectory, reportKinds,
             program.ReportTemplates, program.Path, _settings, cancellationToken);
         VerifyAdmission(program, gate);
-        var qualifying = ProgramKinds.IsStationHealth(program.ProgramKind) && !selectionOnly
-            && references?.IsAcquisition != true && !scripted;
-        var store = training || program.LoadKind == ProgramLoadKind.FactoryStationHealthDemo
-            ? _stationHealthStore?.Training : _stationHealthStore;
-        using var qualification = qualifying && store is not null
-            ? StationHealthRecorder.Begin(store, program.StationHealthProfileId) : null;
+        using var qualification = BeginQualification(program, training, scripted, selectionOnly, references?.IsAcquisition == true);
         _host.LastRunId = runId;
         var startedAt = _clock.UtcNow;
         await _runStore.SaveAsync(new TestRunRecord
