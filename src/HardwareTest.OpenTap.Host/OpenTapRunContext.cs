@@ -116,8 +116,16 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
             {
                 // Break conditions are user configurable and local to the current group.
                 // End forward execution across the isolated plan, even on a lost receipt.
-                Control.Abort();
-                if (!_cancelExecuteWithToken) _interventionEngine?.Abort();
+                try
+                {
+                    Control.Abort();
+                }
+                finally
+                {
+                    // A state observer can throw after cancellation. A direct host still
+                    // has to stop steps that do not observe the cooperative run token.
+                    if (!_cancelExecuteWithToken) _interventionEngine?.Abort();
+                }
             }
         }
     }

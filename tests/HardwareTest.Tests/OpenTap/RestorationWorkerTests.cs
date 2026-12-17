@@ -106,7 +106,8 @@ public sealed class RestorationWorkerTests
         BreakConditionProperty.SetBreakCondition(step, NoBreaks);
         var plan = new TestPlan();
         plan.ChildTestSteps.Add(step);
-        plan.ChildTestSteps.Add(new PublishBandScalarStep { Name = "Unreachable" });
+        var marker = new ForwardMarker { Name = "Unreachable" };
+        plan.ChildTestSteps.Add(marker);
         var settings = new AppSettings { UseMockVisa = true, DataDirectory = temp.Path };
         using var context = new OpenTapRunContext(settings, Serilog.Log.Logger);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -120,6 +121,7 @@ public sealed class RestorationWorkerTests
         var failed = await context.ExecuteAsync(plan, "custom", null, null, observer, timeout.Token,
             "live-check", (_, _, _, _, _) => { }, (_, name) => name, null, null, null);
         Assert.True(step.Attempted);
+        Assert.False(marker.Executed);
         Assert.False(invited);
         Assert.False(timeout.IsCancellationRequested);
         Assert.NotEqual(RunResult.Passed, failed.Result);
@@ -132,8 +134,17 @@ public sealed class RestorationWorkerTests
         Assert.Equal(RunResult.Passed, recovered.Result);
     }
 
-    [Fact]
-    public async Task Direct_host_stops_the_owned_engine_on_failed_receipt_and_can_run_again()
+    private sealed class ForwardMarker : TestStep
+    {
+        public bool Executed { get; private set; }
+        public override void Run() => Executed = true;
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Direct_host_stops_the_owned_engine_on_failed_receipt_and_can_run_again(bool lostObserver, bool cancelWithToken)
     {
         using var temp = new TempDataDirectory();
         OpenTapPluginSearch.SearchSerialized();
@@ -142,9 +153,17 @@ public sealed class RestorationWorkerTests
         BreakConditionProperty.SetBreakCondition(step, NoBreaks);
         var plan = new TestPlan();
         plan.ChildTestSteps.Add(step);
-        plan.ChildTestSteps.Add(new PublishBandScalarStep { Name = "Unreachable" });
+        var marker = new ForwardMarker { Name = "Unreachable" };
+        plan.ChildTestSteps.Add(marker);
         var settings = new AppSettings { UseMockVisa = true, DataDirectory = temp.Path };
-        using var context = new OpenTapRunContext(settings, Serilog.Log.Logger);
+        using var context = new OpenTapRunContext(settings, Serilog.Log.Logger, cancelExecuteWithToken: cancelWithToken);
+        var notified = false;
+        context.OperatorStateChanged += () =>
+        {
+            if (!context.Control.IsCancellationRequested) return;
+            notified = true;
+            if (lostObserver) throw new IOException("Lost state observer");
+        };
         Task<OpenTapRunSummary> Run(TestPlan testPlan)
         {
             return context.ExecuteAsync(testPlan, "direct", null, null, null, CancellationToken.None,
@@ -152,6 +171,8 @@ public sealed class RestorationWorkerTests
         }
 
         var failed = await Run(plan);
+        Assert.True(notified);
+        Assert.False(marker.Executed);
         Assert.NotEqual(RunResult.Passed, failed.Result);
         Assert.DoesNotContain(failed.Steps, row => row.StepPath.Contains("Unreachable", StringComparison.Ordinal));
         var next = new TestPlan();
