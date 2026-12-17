@@ -78,11 +78,13 @@ test("external product MSBuild gives SDK-added source references the same revisi
         const source = join(root, "source checkout");
         await fs.mkdir(source);
         await fs.copyFile(join(repoRoot(), "Directory.Build.props"), join(source, "Directory.Build.props"));
+        await fs.copyFile(join(repoRoot(), "examples", "AdvancedProcedure", "Product", "External", "Directory.Build.props"),
+            join(root, "Directory.Build.props"));
         const project = join(root, "graph.proj");
         // Reproduce the SDK's late addition of ProjectReferences without restoring a full product.
         await fs.writeFile(project, [
             '<Project>',
-            '  <Import Project="$(HardwareTestSourceRoot)/Directory.Build.props" />',
+            '  <Import Project="Directory.Build.props" />',
             '  <ItemGroup>',
             '    <ProjectReference Include="$(HardwareTestSourceRoot)/src/Host.csproj" AdditionalProperties="SourceRevisionId=$(HardwareTestSourceRevision);SourceRevisionDate=$(HardwareTestSourceRevisionDate)" />',
             '    <ProjectReference Include="$(HardwareTestSourceRoot)/src/Other.csproj" AdditionalProperties="Existing=1" />',

@@ -26,7 +26,8 @@ internal static partial class ProcedureVerification
             PrioritizeAcceptanceReportPlots = true,
         };
         using var worker = new OpenTapWorkerClient(settings, executablePath: workerPath);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        // One deadline covers every mock scenario and all PDF compilations, including the final passing run.
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
         await worker.LoadPlanAsync(programPath, timeout.Token);
 
         Check(worker.InstrumentSlots.Count == 2 && worker.InstrumentSlots.Count(slot => slot.ResourceName == "MOCK::SERIAL") == 1,
