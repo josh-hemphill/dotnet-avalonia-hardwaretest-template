@@ -15,7 +15,9 @@ public partial class RunTestViewModel
     {
         if (_runSession.PendingInteraction?.RequiresDeliberateConfirmation != true
             && !Interaction.RequiresDeliberateConfirmation)
+        {
             return ContinueOperatorAsync();
+        }
 
         RevealWaitingOperatorRequest();
         return Task.CompletedTask;

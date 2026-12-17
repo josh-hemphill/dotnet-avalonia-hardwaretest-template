@@ -136,7 +136,7 @@ public sealed class ProofFormatTests
         settings.ReportTemplates[kind] = Path.GetFileName(path);
         run.ReportTemplates = ReportTemplateSnapshot.Capture(store.GetRunDirectory(run.RunId), [kind],
             new Dictionary<string, string>(), null, settings);
-        Assert.Single(run.ReportTemplates);
+        _ = Assert.Single(run.ReportTemplates);
         var working = Assert.Single(await reports.GenerateReportsAsync(run, [kind]));
         var unsigned = Read(await File.ReadAllBytesAsync(working.PdfPath));
         Assert.Equal(fromStation, unsigned);

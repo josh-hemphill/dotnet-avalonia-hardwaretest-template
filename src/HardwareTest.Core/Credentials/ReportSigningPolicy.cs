@@ -12,7 +12,10 @@ internal static class ReportSigningPolicy
     {
         if (string.IsNullOrWhiteSpace(capturedThumbprint) ||
             !string.Equals(certificate.Thumbprint, capturedThumbprint, StringComparison.OrdinalIgnoreCase))
+        {
             throw new SigningPolicyException("The signing certificate does not match the captured badge.");
+        }
+
         var now = clock.UtcNow;
         if (now < certificate.NotBefore.ToUniversalTime() || now > certificate.NotAfter.ToUniversalTime())
             throw new SigningPolicyException("The signing certificate is outside its validity period. Check the station clock and badge.");
@@ -53,7 +56,7 @@ internal static class ReportSigningPolicy
         var bits = reader.ReadBitString(out var unused);
         reader.ThrowIfNotEmpty();
         // RFC 5280 defines nine bits. DER named bit lists omit all trailing zeros.
-        if (bits.Length == 0 || bits.Length * 8 - unused > 9 || (bits[^1] & (1 << unused)) == 0
+        if (bits.Length == 0 || (bits.Length * 8) - unused > 9 || (bits[^1] & (1 << unused)) == 0
             || (bits[0] & 0xc0) == 0)
         {
             throw new SigningPolicyException("The signing certificate must permit Digital Signature or Content Commitment.");

@@ -1,6 +1,6 @@
-using HardwareTest.Core.Credentials;
 using System.Text.Json.Nodes;
 using HardwareTest.Core.BenchReferences;
+using HardwareTest.Core.Credentials;
 using HardwareTest.Core.Reporting;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Settings;
@@ -43,12 +43,19 @@ public sealed class HealthEvidenceIntegrityTests
         var path = Path.Combine(store.GetRunDirectory(run.RunId), "run.json");
         var json = JsonNode.Parse(await File.ReadAllTextAsync(path))!.AsObject();
         var health = json["stationHealth"]!.AsObject();
-        if (field == "stationHealth") Assert.True(json.Remove(field));
+        if (field == "stationHealth")
+        {
+            Assert.True(json.Remove(field));
+        }
         else if (field == "allApproval")
         {
             foreach (var key in new[] { "approvedBy", "approvedAt", "reason" }) Assert.True(health.Remove(key));
         }
-        else Assert.True(health.Remove(field));
+        else
+        {
+            Assert.True(health.Remove(field));
+        }
+
         await File.WriteAllTextAsync(path, json.ToJsonString());
         _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.LoadAsync(run.RunId));
     }
@@ -67,7 +74,10 @@ public sealed class HealthEvidenceIntegrityTests
         {
             run.StationHealth = run.StationHealth! with
             {
-                ExpiresAt = Start.AddMinutes(5), ApprovedAt = null, ApprovedBy = null, Reason = null,
+                ExpiresAt = Start.AddMinutes(5),
+                ApprovedAt = null,
+                ApprovedBy = null,
+                Reason = null,
             };
         }
         if (saved) await store.SaveAsync(run);
@@ -118,7 +128,7 @@ public sealed class HealthEvidenceIntegrityTests
         var suite = new SuiteRunRecord { SuiteRunId = "suite", StartedAt = Start, PlanRuns = [Approved()] };
         _ = await reports.GenerateSuitePdfAsync(suite);
         var flat = (await store.LoadAsync(suite.SuiteRunId))!;
-        Assert.Single(flat.SuiteHealthVariances!);
+        _ = Assert.Single(flat.SuiteHealthVariances!);
         flat.SuiteHealthVariances!.Clear();
         _ = await Assert.ThrowsAsync<InvalidDataException>(() => reports.CompileReportAsync(flat, ReportKinds.Certification));
         var path = Path.Combine(suites.GetSuiteRunDirectory(suite.SuiteRunId), "suite-run.json");

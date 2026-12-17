@@ -15,7 +15,8 @@ public sealed class OperatorPromptChromeTests
         var step = Guid.NewGuid();
         var safety = OperatorInteractionRequest.ConfirmOnly("Change fixture") with
         {
-            ProducerStepId = step, Severity = OperatorPromptSeverity.Safety,
+            ProducerStepId = step,
+            Severity = OperatorPromptSeverity.Safety,
         };
         var smoke = new StationSmoke { ConfirmPrompts = true };
         Assert.False(DeploymentSmokeCommand.CanAutoConfirm(safety, smoke));
@@ -25,6 +26,8 @@ public sealed class OperatorPromptChromeTests
         Assert.False(DeploymentSmokeCommand.Matches(safety, new([], Guid.NewGuid(), "Safety")));
         Assert.False(DeploymentSmokeCommand.Matches(safety, new([], step, "Caution")));
         Assert.True(DeploymentSmokeCommand.Matches(safety, new([], step, "Safety")));
+        Assert.False(DeploymentSmokeCommand.Matches(safety with { Restoration = new("j9", "Restore plug") },
+            new([], step, "Safety")));
         var input = safety with { Fields = [new() { Id = "asset", Label = "Asset", Required = true }] };
         Assert.False(DeploymentSmokeCommand.Matches(input, new([], step, "Safety")));
         Assert.True(DeploymentSmokeCommand.Matches(input, new(new() { ["asset"] = "A" }, step, "Safety")));

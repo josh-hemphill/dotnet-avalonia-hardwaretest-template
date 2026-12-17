@@ -80,7 +80,9 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null) : 
         ProducerStepName = request?.ProducerStepName;
         InteractionValidationError = null;
         InteractionTitle = request?.Title ?? "Operator attention";
-        OperatorPromptMessage = request?.Message ?? fallbackMessage;
+        OperatorPromptMessage = request?.Restoration is { } duty
+            ? $"{request.Message}\n\nAfter the run, restore the station in Settings → Physical restoration. {duty.Instructions}"
+            : request?.Message ?? fallbackMessage;
         ClearFields();
         if (request?.Fields is { Count: > 0 })
         {

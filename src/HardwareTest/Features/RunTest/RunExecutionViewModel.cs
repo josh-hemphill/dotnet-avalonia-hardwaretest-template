@@ -182,6 +182,11 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
             return;
         }
 
+        if (RestorationBlock() is { } pending)
+        {
+            BlockStart(RunBannerSeverity.Error, pending);
+            return;
+        }
         _sessionPanel.ApplyIdleStaleCheck();
         _sessionPanel.RefreshRequirementFlags();
         _sessionPanel.RefreshSessionSummary();
@@ -302,8 +307,25 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
                 _host.OverallPercent = 0;
                 _sessionPanel.RefreshSessionSummary();
                 _host.RefreshHero();
+                if (RestorationBlock() is { } message)
+                    _host.SetBanner(RunBannerSeverity.Error, message);
             }).ConfigureAwait(false);
             cts.Dispose();
+        }
+    }
+
+    private string? RestorationBlock()
+    {
+        if (string.IsNullOrWhiteSpace(_settings.DataDirectory)) return null;
+        try
+        {
+            return RestorationRecovery.Inspect(_settings.DataDirectory).Count == 0 ? null
+                : "Physical restoration pending. Verify equipment safety independently, then open Settings → Physical restoration.";
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException
+            or ArgumentException or InvalidOperationException or System.Text.Json.JsonException)
+        {
+            return $"Cannot verify physical restoration. {error.Message}";
         }
     }
 

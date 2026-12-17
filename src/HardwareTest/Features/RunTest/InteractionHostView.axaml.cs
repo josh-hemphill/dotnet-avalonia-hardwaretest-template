@@ -103,7 +103,11 @@ public partial class InteractionHostView : UserControl
         void FocusFirst()
         {
             if (owner is null || !ReferenceEquals(owner, _subscribed) || !owner.Interaction.IsAwaitingOperator
-                || owner.Interaction.RequestId != requestId || !IsEffectivelyVisible) return;
+                || owner.Interaction.RequestId != requestId || !IsEffectivelyVisible)
+            {
+                return;
+            }
+
             var field = this.GetVisualDescendants()
                 .OfType<Control>()
                 .FirstOrDefault(control => control is TextBox or ComboBox or CheckBox

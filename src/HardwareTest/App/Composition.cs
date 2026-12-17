@@ -91,6 +91,16 @@ public static class Composition
             (Environment.GetEnvironmentVariable("HARDWARETEST_SERIAL_RECOVERY_CERT_SHA256") ?? "")
                 .Split([',', ';'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries),
             sp.GetRequiredService<IBenchOperationCoordinator>(), sp.GetRequiredService<IClock>()));
+        static string[] ReadPins(string name)
+        {
+            return (Environment.GetEnvironmentVariable(name) ?? "")
+            .Split([',', ';'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        }
+
+        _ = services.AddSingleton(sp => new RestorationRecovery(sp.GetRequiredService<IOperatorCredentialBroker>(),
+            sp.GetRequiredService<IBenchOperationCoordinator>(), sp.GetRequiredService<IClock>(),
+            ReadPins("HARDWARETEST_RESTORATION_CERT_SHA256"), ReadPins("HARDWARETEST_ROUTINE_RESTORATION_CERT_SHA256"),
+            ReadPins("HARDWARETEST_ROUTINE_RESTORATIONS"), ReadPins("HARDWARETEST_RESTORATION_REASON_WAIVERS")));
         _ = services.AddSingleton<SettingsViewModel>();
         _ = services.AddSingleton(sp =>
             new MainWindowViewModel(

@@ -112,6 +112,21 @@ public sealed partial class PlanCompiler
                     _ = OpenTapMixinAttach.AttachAnnotation(step);
                     return step;
                 }
+            case OperatorPromptSetup { RequiresRestoration: true } handoff:
+                if (string.IsNullOrWhiteSpace(handoff.Message) ||
+                    !Core.Hardware.RestorationNotice.ValidAction(handoff.RestorationActionId, handoff.RestorationInstructions))
+                {
+                    throw new InvalidDataException("Complete the physical intervention and restoration fields.");
+                }
+
+                return new PhysicalInterventionStep
+                {
+                    Id = action.NodeId,
+                    Name = handoff.Name,
+                    Message = handoff.Message,
+                    RestorationActionId = handoff.RestorationActionId!,
+                    RestorationInstructions = handoff.RestorationInstructions!,
+                };
             case OperatorPromptSetup prompt:
                 return new OperatorPromptStep { Id = action.NodeId, Name = prompt.Name, Message = prompt.Message };
             case OperatorInputSetup input:

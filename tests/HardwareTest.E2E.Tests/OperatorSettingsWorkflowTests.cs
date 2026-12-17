@@ -233,6 +233,71 @@ public sealed class OperatorSettingsWorkflowTests
         }
     }
 
+    [AvaloniaFact]
+    public async Task Settings_recovers_an_interrupted_handoff_with_a_signed_routine_waiver()
+    {
+        using var shown = E2EHarness.ShowMainWindow();
+        var services = E2EHarness.RequireApp().Services;
+        var store = services.GetRequiredService<ISettingsStore>();
+        var directory = store.AppSettings.DataDirectory;
+        new OpenTapHostCatalog(store.AppSettings, Serilog.Log.Logger).EnsurePlugins();
+        var plan = new global::OpenTap.TestPlan();
+        plan.ChildTestSteps.Add(new OpenTap.Plugins.Basic.PhysicalInterventionStep
+        {
+            Name = "Move plug",
+            Message = "Connect test plug",
+            RestorationActionId = "j9",
+            RestorationInstructions = "Restore J9 cover",
+        });
+        var path = Path.Combine(directory, "restore.TapPlan");
+        plan.Save(path);
+        using (var worker = new OpenTap.Host.Worker.OpenTapWorkerClient(store.AppSettings))
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+            await worker.LoadPlanAsync(path, timeout.Token);
+            var run = worker.RunAsync(cancellationToken: timeout.Token);
+            await E2EHarness.WaitUntilAsync(() => worker.PendingInteraction is not null, TimeSpan.FromSeconds(30));
+            worker.Abort();
+            _ = await run;
+        }
+
+        var duty = Assert.Single(RestorationRecovery.Inspect(directory));
+        shown.Main.NavigateToPageId("Settings");
+        await E2EHarness.PumpUiAsync();
+        var view = Assert.Single(shown.Window.GetVisualDescendants().OfType<SettingsView>());
+        var recovery = view.FindControl<Border>("RestorationCard")!;
+        Assert.True(recovery.IsEffectivelyVisible);
+        Assert.Equal(duty, Assert.IsType<SettingsViewModel>(view.DataContext).SelectedRestoration);
+        using var key = RSA.Create(2048);
+        var request = new CertificateRequest("CN=Fixture operator", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+        using var cert = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+        var action = RestorationRecovery.ActionKey(duty);
+        var controller = new RestorationRecovery(new SupervisorBadge(cert, key),
+            services.GetRequiredService<IBenchOperationCoordinator>(), SystemClock.Instance,
+            [], [Convert.ToHexStringLower(SHA256.HashData(cert.RawData))], [action], [action]);
+        var settings = new SettingsViewModel(store, services.GetRequiredService<IOpenTapHostCatalog>(), restorationRecovery: controller);
+        view.DataContext = settings;
+        settings.RefreshRestorations();
+        await E2EHarness.PumpUiAsync();
+        var clear = Assert.Single(recovery.GetVisualDescendants().OfType<Button>(),
+            control => Equals(control.Content, "Sign and clear selected action"));
+        Assert.Contains("Restore J9 cover", settings.RestorationDetail);
+        Assert.Contains("optional", settings.ReasonPrompt);
+        Assert.False(clear.IsEffectivelyEnabled);
+        Assert.Single(recovery.GetVisualDescendants().OfType<CheckBox>()).IsChecked = true;
+        Assert.Single(recovery.GetVisualDescendants().OfType<TextBox>(),
+            field => Avalonia.Automation.AutomationProperties.GetName(field) == "Restoration badge PIN").Text = "4291";
+        await E2EHarness.PumpUiAsync();
+        Assert.True(clear.IsEffectivelyEnabled);
+        clear.Command!.Execute(clear.CommandParameter);
+        await E2EHarness.WaitUntilAsync(() => settings.Status.Contains("Restoration recorded", StringComparison.Ordinal));
+        Assert.Empty(RestorationRecovery.Inspect(directory));
+        Assert.Empty(settings.RestorationPin);
+        Assert.False(settings.ShowRestoration);
+        _ = Assert.Single(Directory.GetFiles(Path.Combine(directory, "physical-restoration-audit"), "*.receipt"));
+    }
+
     private sealed class SupervisorBadge(X509Certificate2 certificate, RSA key) : IOperatorCredentialBroker
     {
         public bool IsMock => false;

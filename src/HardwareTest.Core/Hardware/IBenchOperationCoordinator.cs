@@ -8,6 +8,7 @@ public enum BenchOperation
     IdQuery,
     DeviceTransfer,
     SerialRecovery,
+    Restoration,
 }
 
 /// Fail-closed lock. TryEnter returns immediately when another operation holds the bench.
@@ -69,6 +70,7 @@ public sealed class BenchOperationCoordinator : IBenchOperationCoordinator
             BenchOperation.IdQuery => "an Instruments query",
             BenchOperation.DeviceTransfer => "a device transfer",
             BenchOperation.SerialRecovery => "serial fence recovery",
+            BenchOperation.Restoration => "physical restoration",
             _ => "another bench operation",
         };
 

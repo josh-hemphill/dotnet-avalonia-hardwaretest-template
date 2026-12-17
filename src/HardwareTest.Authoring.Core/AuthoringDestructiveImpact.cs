@@ -142,7 +142,7 @@ internal static class AuthoringContentFingerprint
                 switch (setup)
                 {
                     case IdentitySetup i: Add(i.InstrumentSlot); break;
-                    case OperatorPromptSetup p: Add(p.Name); Add(p.Message); break;
+                    case OperatorPromptSetup p: Add(p.Name); Add(p.Message); Add(p.RestorationActionId); Add(p.RestorationInstructions); break;
                     case OperatorInputSetup i: Add(i.Name); Add(i.Title); Add(i.Message); Add(i.StringFieldId); Add(i.NumberFieldId); break;
                     default: throw new AuthoringWorkspaceException("Cannot review destructive changes with an unknown setup action.");
                 }

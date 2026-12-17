@@ -387,7 +387,7 @@ internal static partial class ProcedureVerification
 
             if (worker.PendingInteraction is { } request && requests.Add(request.Id))
             {
-                if (request.RequiresDeliberateConfirmation && (request.Severity != OperatorPromptSeverity.Safety
+                if (request.RequiresDeliberateConfirmation && (request.Restoration is not null || request.Severity != OperatorPromptSeverity.Safety
                     || request.Fields.Count != 0 || !handoffs.TryDequeue(out var step) || step != request.ProducerStepId))
                 {
                     worker.Abort();

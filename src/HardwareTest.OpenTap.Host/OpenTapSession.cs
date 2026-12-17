@@ -354,7 +354,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
     }
 
     private async Task<OpenTapRunSummary> RunSelectionUnderGateAsync(
-        string stepPath,
+        RestorationAttempt? restoration, string stepPath,
         IProgress<OpenTapProgress>? progress = null,
         CancellationToken cancellationToken = default,
         string? runId = null,
@@ -397,7 +397,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             }
 
             RefreshTreeEnabled();
-            selectedOutcome = await RunAsyncCoreUnderGate(progress, cancellationToken, resetStepIds, runId, workerControl).ConfigureAwait(false);
+            selectedOutcome = await RunAsyncCoreUnderGate(restoration, progress, cancellationToken, resetStepIds, runId, workerControl).ConfigureAwait(false);
             return selectedOutcome;
         }
         catch (Exception error) { selectionFailure = error; throw; }
@@ -462,10 +462,12 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         var failures = new List<Exception>();
         OpenTapRunSummary? summary = null;
         CancellationTokenRegistration relay = default;
+        RestorationAttempt? restoration = null;
         try
         {
             try
             {
+                restoration = RestorationAttempt.Admit(_serialDataDirectory);
                 if (workerControl is not null)
                 {
                     relay = acceptedStop.Token.Register(() =>
@@ -475,11 +477,11 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
                 Raise(nameof(IsExecuting));
                 if (selectionPath is not null)
                 {
-                    summary = await RunSelectionUnderGateAsync(selectionPath, progress, acceptedStop.Token, runId, includeCleanup, workerControl).ConfigureAwait(false);
+                    summary = await RunSelectionUnderGateAsync(restoration, selectionPath, progress, acceptedStop.Token, runId, includeCleanup, workerControl).ConfigureAwait(false);
                 }
                 else
                 {
-                    summary = await RunAsyncCoreUnderGate(progress, acceptedStop.Token, resetStepIds: null, runId, workerControl).ConfigureAwait(false);
+                    summary = await RunAsyncCoreUnderGate(restoration, progress, acceptedStop.Token, resetStepIds: null, runId, workerControl).ConfigureAwait(false);
                 }
             }
             catch (Exception error)
@@ -500,6 +502,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
                 try { abandoned?.Dispose(); } catch (Exception error) { failures.Add(error); }
                 await stopState.Drained.Task.ConfigureAwait(false);
                 try { relay.Dispose(); } catch (Exception error) { failures.Add(error); }
+                try { restoration?.Dispose(); } catch (Exception error) { failures.Add(error); }
                 try { acceptedStop.Dispose(); } catch (Exception error) { failures.Add(error); }
                 try { benchLease?.Dispose(); } catch (Exception error) { failures.Add(error); }
             }
@@ -518,7 +521,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
     }
 
     private async Task<OpenTapRunSummary> RunAsyncCoreUnderGate(
-        IProgress<OpenTapProgress>? progress,
+        RestorationAttempt? restoration, IProgress<OpenTapProgress>? progress,
         CancellationToken cancellationToken,
         HashSet<string>? resetStepIds,
         string? runId, OpenTapRunControlState? workerControl = null)
@@ -541,7 +544,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             OpenTapStepTree.ResetLiveState(_stepTree, resetStepIds);
             context = new OpenTapRunContext(_settings, _logger, _cancelExecuteWithToken, _clock,
                 referencePrepared, referenceAcquisition, workerControl)
-            { InstallExecutionTransport = _catalog.ExecutionTransportInstaller };
+            { InstallExecutionTransport = _catalog.ExecutionTransportInstaller, RestorationOwner = restoration };
             _activeContext = context;
             // Begin CTS before releasing the lock so Abort in the worker IPC loop cannot
             // miss the run token. Apply live pause here (not a snapshot into BeginRun).

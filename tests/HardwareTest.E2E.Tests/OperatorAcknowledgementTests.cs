@@ -55,7 +55,11 @@ public sealed class OperatorAcknowledgementTests
                 window.KeyTextInput("FIXTURE-123");
                 Assert.Equal("FIXTURE-123", input.Text);
             }
-            else if (!normal) Assert.True(host.FindControl<TextBlock>("PromptTitle")!.IsFocused);
+            else if (!normal)
+            {
+                Assert.True(host.FindControl<TextBlock>("PromptTitle")!.IsFocused);
+            }
+
             OperatorWorkflowUiTests.Inside(button, window);
             await Press(Key.Enter, PhysicalKey.Enter, "\r");
             Assert.Equal(normal ? changed : null, run.Interaction.InteractionValidationError);

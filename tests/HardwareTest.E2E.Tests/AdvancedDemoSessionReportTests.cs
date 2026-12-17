@@ -80,7 +80,10 @@ public sealed class AdvancedDemoSessionReportTests
                     var host = shown.Window.GetVisualDescendants().OfType<InteractionHostView>().Single(view => view.IsEffectivelyVisible);
                     OperatorWorkflowUiTests.Click(host.FindControl<Button>("ContinueButton")!);
                 }
-                else run.ContinueOperatorAttention();
+                else
+                {
+                    run.ContinueOperatorAttention();
+                }
             }
             return execute.IsCompleted;
         }, TimeSpan.FromMinutes(2), "The Advanced Procedure did not complete.");

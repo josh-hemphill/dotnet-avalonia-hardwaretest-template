@@ -34,8 +34,10 @@ public static class ReportAttestationStamp
         { Kind: AttestationKind.Presence } => "Badge presence only. No digital signature. Check the identity and PDF hash in the attestation sidecar.",
         { Kind: AttestationKind.Signed, SignatureFormat: AttestationSignatureFormat.PadesBasic, EmbeddedInPdf: true } =>
             "Embedded PAdES signature. Verify the original PDF in a signature-aware reader and check certificate trust under site policy.",
-        { Kind: AttestationKind.Signed, SignatureFormat: AttestationSignatureFormat.DetachedSidecar,
-            Algorithm: AttestationAlgorithm.MockHmac, EmbeddedInPdf: false } =>
+        {
+            Kind: AttestationKind.Signed, SignatureFormat: AttestationSignatureFormat.DetachedSidecar,
+            Algorithm: AttestationAlgorithm.MockHmac, EmbeddedInPdf: false
+        } =>
             "Mock detached HMAC for training only. Verify the PDF and attestation sidecar together in HardwareTest. No physical signature.",
         _ => "Proof format unavailable. Review the original evidence before accepting this report.",
     };

@@ -1,0 +1,159 @@
+using HardwareTest.Core.Hardware;
+using HardwareTest.Core.Runs;
+using HardwareTest.Core.Settings;
+using HardwareTest.OpenTap.Host;
+using HardwareTest.OpenTap.Host.Worker;
+using HardwareTest.OpenTap.Plugins.Basic;
+using HardwareTest.Tests.Fixtures;
+using OpenTap;
+using Xunit;
+
+namespace HardwareTest.Tests.OpenTap;
+
+[Collection("OpenTapSerial")]
+public sealed class RestorationWorkerTests
+{
+    [Fact]
+    public async Task Rejected_delivery_keeps_the_obligation_and_blocks_selected_runs()
+    {
+        using var temp = new TempDataDirectory();
+        using var worker = new OpenTapWorkerClient(new AppSettings { UseMockVisa = true, DataDirectory = temp.Path });
+        OpenTapPluginSearch.SearchSerialized();
+        var plan = new TestPlan();
+        plan.ChildTestSteps.Add(new PhysicalInterventionStep
+        {
+            Name = "Select",
+            Message = "Install plug",
+            RestorationActionId = "j9",
+            RestorationInstructions = "Restore J9",
+        });
+        var path = Path.Combine(temp.Path, "selected.TapPlan");
+        plan.Save(path);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        await worker.LoadPlanAsync(path, timeout.Token);
+        var selected = Assert.Single(worker.StepTree).Path;
+        var dropped = await Record.ExceptionAsync(() => worker.RunSelectionAsync(selected, new Observer(value =>
+        {
+            if (value.InteractionRequest is not null)
+                throw new InvalidOperationException("Lost operator delivery");
+        }), timeout.Token));
+        Assert.Contains("Lost operator delivery", Assert.IsType<OpenTapWorkerRunException>(dropped).Message, StringComparison.Ordinal);
+        var notice = Assert.Single(RestorationRecovery.Inspect(temp.Path));
+        var blocked = await Record.ExceptionAsync(() => worker.RunSelectionAsync(selected, cancellationToken: timeout.Token));
+        Assert.Contains("restoration pending", blocked?.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(notice, Assert.Single(RestorationRecovery.Inspect(temp.Path)));
+    }
+
+    [Fact]
+    public async Task Invalid_obligation_cannot_reach_operator_or_grant_the_change()
+    {
+        using var temp = new TempDataDirectory();
+        using var worker = new OpenTapWorkerClient(new AppSettings { UseMockVisa = true, DataDirectory = temp.Path });
+        OpenTapPluginSearch.SearchSerialized();
+        var plan = new TestPlan();
+        plan.ChildTestSteps.Add(new PhysicalInterventionStep
+        {
+            Name = "Invalid",
+            RestorationActionId = "j9",
+            Message = "Install plug",
+            RestorationInstructions = "",
+        });
+        var path = Path.Combine(temp.Path, "invalid.TapPlan");
+        plan.Save(path);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        await worker.LoadPlanAsync(path, timeout.Token);
+        var invited = false;
+        var failed = await worker.RunAsync(new Observer(value =>
+        {
+            if (value.InteractionRequest is null) return;
+            invited = true;
+            worker.Abort();
+        }), timeout.Token);
+        Assert.False(invited);
+        Assert.NotEqual(RunResult.Passed, failed.Result);
+        Assert.Empty(RestorationRecovery.Inspect(temp.Path));
+    }
+
+    [Theory]
+    [InlineData("kill")]
+    [InlineData("cancel")]
+    [InlineData("complete")]
+    public async Task Durable_receipt_precedes_prompt_and_blocks_new_worker_after_interruption(string outcome)
+    {
+        using var temp = new TempDataDirectory();
+        var settings = new AppSettings { UseMockVisa = true, CrashEnabled = false, DataDirectory = temp.Path };
+        OpenTapPluginSearch.SearchSerialized();
+        var plan = new TestPlan();
+        var step = new PhysicalInterventionStep
+        {
+            Name = "Fixture",
+            Message = "Install loopback",
+            RestorationActionId = "j9",
+            RestorationInstructions = "Remove loopback",
+        };
+        plan.ChildTestSteps.Add(step);
+        var path = Path.Combine(temp.Path, "restore.TapPlan");
+        plan.Save(path);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(50));
+        var token = timeout.Token;
+        RestorationNotice notice;
+        using (var worker = new OpenTapWorkerClient(settings))
+        {
+            await worker.LoadPlanAsync(path, token);
+            var received = new TaskCompletionSource<RestorationNotice>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var run = worker.RunAsync(new Observer(value =>
+            {
+                if (value.InteractionRequest is not { } prompt) return;
+                var recorded = Assert.Single(RestorationRecovery.Inspect(temp.Path));
+                Assert.Equal(prompt.Id, recorded.PromptId);
+                _ = received.TrySetResult(recorded);
+            }), token, "fixture-run");
+            notice = await received.Task.WaitAsync(token);
+            Assert.Equal(step.Id, notice.StepId);
+            Assert.Equal("fixture-run", notice.RunId);
+            Assert.Equal("Remove loopback", notice.Instructions);
+            Assert.Equal("j9", worker.PendingInteraction?.Restoration?.ActionId);
+            worker.Resume();
+            worker.ResumeTransport();
+            if (outcome == "kill")
+            {
+                const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+                var process = (OpenTapWorkerProcess)typeof(OpenTapWorkerClient).GetField("_process", flags)!.GetValue(worker)!;
+                process.KillTree();
+            }
+            else if (outcome == "cancel")
+            {
+                worker.Abort();
+            }
+            else
+            {
+                Assert.True(await worker.SubmitOperatorResponseAsync(OperatorInteractionResponse.Continue(notice.PromptId)));
+            }
+
+            OpenTapRunSummary? completion = null;
+            var error = await Record.ExceptionAsync(async () => { completion = await run.WaitAsync(token); });
+            Assert.False(token.IsCancellationRequested);
+            if (outcome == "kill")
+            {
+                Assert.True(error is not null || completion?.Result is RunResult.Cancelled or RunResult.Error);
+            }
+            else
+            {
+                Assert.Null(error);
+                Assert.Equal(outcome == "complete" ? RunResult.Passed : RunResult.Cancelled, completion?.Result);
+            }
+        }
+        Assert.Equal(notice, Assert.Single(RestorationRecovery.Inspect(temp.Path)));
+        using var restarted = new OpenTapWorkerClient(settings);
+        await restarted.LoadPlanAsync(path, token);
+        var blocked = await Record.ExceptionAsync(() => restarted.RunAsync(cancellationToken: token));
+        Assert.Contains("restoration pending", blocked?.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.False(restarted.IsAwaitingOperator);
+        Assert.Equal(notice, Assert.Single(RestorationRecovery.Inspect(temp.Path)));
+    }
+
+    private sealed class Observer(Action<OpenTapProgress> report) : IProgress<OpenTapProgress>
+    {
+        public void Report(OpenTapProgress value) => report(value);
+    }
+}

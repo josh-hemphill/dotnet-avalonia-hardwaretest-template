@@ -78,6 +78,20 @@ public sealed class OpenTapRunControlStateTests
     }
 
     [Fact]
+    public void A_completed_prompt_id_cannot_be_reused_for_a_safety_decision()
+    {
+        using var control = new OpenTapRunControlState();
+        control.BeginRun(CancellationToken.None);
+        var request = OperatorInteractionRequest.ConfirmOnly("Setup");
+        control.BeginPendingInteraction(request);
+        control.Resume(OperatorInteractionResponse.Continue(request.Id));
+        _ = control.WaitForInteractionResponse(request.Id);
+        _ = Assert.Throws<InvalidOperationException>(() =>
+            control.BeginPendingInteraction(request with { Severity = OperatorPromptSeverity.Safety }));
+        Assert.Null(control.PendingInteraction);
+    }
+
+    [Fact]
     public void Delayed_transport_resume_does_not_acknowledge_a_new_safety_prompt()
     {
         using var control = new OpenTapRunControlState();

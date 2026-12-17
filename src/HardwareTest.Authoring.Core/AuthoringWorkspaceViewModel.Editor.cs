@@ -533,6 +533,9 @@ public sealed partial class AuthoringWorkspaceViewModel
         RefreshInstrumentSlots();
         OnPropertyChanged(nameof(Instruments));
         OnPropertyChanged(nameof(PromptMessage));
+        OnPropertyChanged(nameof(PromptRequiresRestoration));
+        OnPropertyChanged(nameof(PromptRestorationActionId));
+        OnPropertyChanged(nameof(PromptRestorationInstructions));
         OnPropertyChanged(nameof(InputTitle));
         OnPropertyChanged(nameof(InputMessage));
         OnPropertyChanged(nameof(InputStringFieldId));

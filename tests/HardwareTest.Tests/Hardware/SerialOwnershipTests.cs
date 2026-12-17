@@ -190,7 +190,7 @@ public sealed class SerialOwnershipTests
 
     private static string Fingerprint(X509Certificate2 certificate) => Convert.ToHexStringLower(SHA256.HashData(certificate.RawData));
 
-    private sealed class SupervisorBadge(X509Certificate2 certificate, RSA key) : IOperatorCredentialBroker
+    internal sealed class SupervisorBadge(X509Certificate2 certificate, RSA key) : IOperatorCredentialBroker
     {
         public bool IsMock => false;
         public bool CanSign => true;

@@ -377,6 +377,7 @@ public partial class MainWindowViewModel : ReactiveObject
     {
         settings.EnsurePackagesLoaded();
         settings.RefreshStationHealthSummary();
+        settings.RefreshRestorations();
     }
 
     /// Rebuilds left nav for the saved engineer-mode presentation (not authentication).

@@ -43,7 +43,7 @@ public sealed class SigningPolicyTests
     [InlineData("1.3.6.1.5.5.7.3.1", false)]
     [InlineData("1.3.6.1.5.5.7.3.2", false)]
     public async Task Explicit_extended_usage_must_permit_document_signing(string oid, bool accepted)
-        => await CheckProfileAsync(new X509EnhancedKeyUsageExtension(new OidCollection { new Oid(oid) }, true), Epoch, accepted);
+        => await CheckProfileAsync(new X509EnhancedKeyUsageExtension([new Oid(oid)], true), Epoch, accepted);
 
     [Fact]
     public async Task Broken_extended_usage_is_terminal()
@@ -60,7 +60,7 @@ public sealed class SigningPolicyTests
     {
         await CheckProfileAsync(null, Epoch, false, omitUsage: true);
         await CheckProfileAsync(new X509EnhancedKeyUsageExtension(
-            new OidCollection { new Oid("1.3.6.1.5.5.7.3.36") }, false), Epoch, false, omitUsage: true);
+            [new Oid("1.3.6.1.5.5.7.3.36")], false), Epoch, false, omitUsage: true);
     }
 
     private static async Task CheckProfileAsync(X509Extension? extension, DateTimeOffset at, bool accepted, bool omitUsage = false)
@@ -70,7 +70,7 @@ public sealed class SigningPolicyTests
         if (!omitUsage && extension?.Oid?.Value != "2.5.29.15")
             csr.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
         if (extension is not null) csr.CertificateExtensions.Add(extension);
-        using var cert = csr.Create(csr.SubjectName, X509SignatureGenerator.CreateForECDsa(key), Epoch, Epoch.AddHours(1), new byte[] { 1 });
+        using var cert = csr.Create(csr.SubjectName, X509SignatureGenerator.CreateForECDsa(key), Epoch, Epoch.AddHours(1), [1]);
         var credential = new OperatorCredential { Thumbprint = cert.Thumbprint, Serial = "fixture" };
         var clock = new FakeClock(at);
         var native = new WindowsSigningTests.Native(null, key);
@@ -132,7 +132,11 @@ public sealed class SigningPolicyTests
         var windows = new WindowsOperatorCredentialBroker(win.Native, win.Source, new WindowsSigningTests.Owner(),
             clock, isWindows: () => true, signPdf: PadesSignature.TrySign);
         using var token = new PreparedPkcs11Tests.TestToken();
-        void Delay() => clock.Advance(TimeSpan.FromDays(3));
+        void Delay()
+        {
+            clock.Advance(TimeSpan.FromDays(3));
+        }
+
         if (duringAcquisition) win.Native.BeforeAcquire = token.BeforeLogin = Delay;
         else win.Native.BeforeSign = token.BeforeSign = Delay;
         var store = new FileRunStore(temp.RunsDirectory);

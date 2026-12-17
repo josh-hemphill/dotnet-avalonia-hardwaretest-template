@@ -198,7 +198,7 @@ internal static class DeploymentSmokeCommand
         => smoke.ConfirmPrompts && request.Fields.Count == 0 && !request.RequiresDeliberateConfirmation;
 
     internal static bool Matches(OperatorInteractionRequest request, StationPromptResponse response)
-        => (request.RequiresDeliberateConfirmation
+        => request.Restoration is null && (request.RequiresDeliberateConfirmation
                 ? request.Severity == OperatorPromptSeverity.Safety
                     && response.StepId is { } id && id != Guid.Empty && id == request.ProducerStepId
                     && response.AcknowledgeSeverity == request.Severity.ToString()

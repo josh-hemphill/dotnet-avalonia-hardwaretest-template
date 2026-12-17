@@ -1,5 +1,6 @@
 using System.Collections.Frozen;
 using System.Text.Json;
+using HardwareTest.Core.Hardware;
 using HardwareTest.Core.IO;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Settings;
@@ -29,6 +30,9 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
     private readonly IClock _clock;
     private IProgress<OpenTapProgress>? _progress;
     private readonly bool _ownsControl;
+    internal RestorationAttempt? RestorationOwner { get; init; }
+    private RestorationAttempt? _restoration;
+    private string? _activeRunId;
     internal Action? InstallExecutionTransport { get; init; }
 
     public OpenTapRunContext(
@@ -96,6 +100,20 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
 
     private OperatorInteractionResponse RequestPrompt(OperatorInteractionRequest request, Func<CancellationToken, double?>? read)
     {
+        RestorationNotice? notice = null;
+        if (request.Restoration is { } duty)
+        {
+            if (_restoration is null || _activeRunId is null || request.ProducerStepId is not { } step
+                || string.IsNullOrWhiteSpace(request.Message) || request.Severity != OperatorPromptSeverity.Safety)
+            {
+                throw new InvalidOperationException("Physical restoration requires a station directory and an identified Safety step.");
+            }
+
+            Control.Token.ThrowIfCancellationRequested();
+            // This synchronous host receipt precedes both the Worker snapshot and progress paths.
+            notice = _restoration.Register(_activeRunId, step, duty.ActionId, request.Id, duty.Instructions, _clock.UtcNow);
+            Control.Token.ThrowIfCancellationRequested();
+        }
         Control.BeginPendingInteraction(request);
         _progress?.Report(new OpenTapProgress
         {
@@ -107,9 +125,8 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
             InteractionRequest = request,
             StatusText = "Awaiting operator",
         });
-        if (read is null) return Control.WaitForInteractionResponse(request.Id);
         var update = request;
-        return Control.WaitForInteractionResponse(request.Id, () =>
+        var response = Control.WaitForInteractionResponse(request.Id, read is null ? null : () =>
         {
             if (Control.Token.IsCancellationRequested) return;
             double? value = null;
@@ -135,6 +152,12 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
                 });
             }
         });
+        if (!response.Cancelled && notice is not null)
+        {
+            Control.Token.ThrowIfCancellationRequested();
+            _ = _restoration!.Confirm(notice);
+        }
+        return response;
     }
 
     public Task<OpenTapRunSummary> ExecuteAsync(
@@ -174,6 +197,8 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
         Func<IReadOnlyList<StoredSample>, Task<IReadOnlyList<SpectrumEnvelopeUse>>>? observedSpectrum = null)
     {
         OpenTapRunSummary summary;
+        using var standalone = RestorationOwner is null ? RestorationAttempt.Admit(_settings.DataDirectory) : null;
+        _restoration = RestorationOwner ?? standalone;
         try
         {
             summary = await ExecuteCoreAsync(plan, planDisplayName, dutIdentity, dut, progress,
@@ -183,6 +208,8 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
         finally
         {
             _progress = null;
+            _activeRunId = null;
+            _restoration = null;
             if (_ownsControl) Control.CompleteRun();
         }
         if (publishTerminal) TerminalProgress.Publish(progress, summary);
@@ -219,6 +246,7 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
 
         var started = _clock.UtcNow;
         runId = string.IsNullOrWhiteSpace(runId) ? Guid.NewGuid().ToString("N") : runId.Trim();
+        _activeRunId = runId;
         progress?.Report(new OpenTapProgress { Message = $"Starting '{planDisplayName ?? plan.Name}'", OverallPercent = 0 });
 
         var deviceFailures = new System.Collections.Concurrent.ConcurrentQueue<string>();

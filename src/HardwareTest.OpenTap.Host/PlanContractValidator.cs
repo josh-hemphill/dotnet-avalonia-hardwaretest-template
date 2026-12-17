@@ -63,6 +63,7 @@ public static class PlanContractValidator
         public const string NestDepth = "NEST_DEPTH";
         public const string MissingSafeShutdown = "MISSING_SAFE_SHUTDOWN";
         public const string NoRebindableSlot = "NO_REBINDABLE_SLOT";
+        public const string Restoration = "INVALID_RESTORATION";
         public const string DialogStep = "DIALOG_STEP";
         public const string SidecarMissing = "SIDECAR_MISSING";
         public const string SidecarInvalid = "SIDECAR_INVALID";
@@ -419,6 +420,15 @@ public static class PlanContractValidator
                 Codes.DialogStep,
                 $"Step '{step.Name}' looks like an OpenTAP/OS dialog. Use OperatorPromptStep / OperatorInputStep (in-panel) instead.",
                 path));
+        }
+
+        foreach (var step in OpenTapStepTree.Flatten(plan).OfType<PhysicalInterventionStep>())
+        {
+            if (string.IsNullOrWhiteSpace(step.Message)
+                || !Core.Hardware.RestorationNotice.ValidAction(step.RestorationActionId, step.RestorationInstructions))
+            {
+                findings.Add(Error(Codes.Restoration, "Provide a handoff message, restoration action ID and instructions.", step.Name));
+            }
         }
 
         foreach (var deviceStep in OpenTapStepTree.Flatten(plan).Where(PlanDeviceOverlay.IsEnabled).OfType<Plugins.Instruments.IRegisteredDeviceValidationStep>())

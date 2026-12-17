@@ -51,7 +51,8 @@ public partial class SettingsViewModel : ReactiveObject
         IStationHealthStore? stationHealthStore = null,
         IClock? clock = null,
         IEnumerable<IShellApplication>? shellApplications = null,
-        SerialFenceRecovery? serialRecovery = null)
+        SerialFenceRecovery? serialRecovery = null,
+        RestorationRecovery? restorationRecovery = null)
     {
         _settingsStore = settingsStore;
         _hostCatalog = hostCatalog;
@@ -59,6 +60,7 @@ public partial class SettingsViewModel : ReactiveObject
         _visaModeController = visaModeController;
         _safety = safety;
         _serialRecovery = serialRecovery;
+        _restorationRecovery = restorationRecovery;
         _buildInfo = buildInfo ?? BuildInfo.FromAssembly(typeof(SettingsViewModel).Assembly);
         var s = settingsStore.AppSettings;
         // Prefer the live factory mode so the checkbox never claims a mode the DI façade is not using.
@@ -172,6 +174,15 @@ public partial class SettingsViewModel : ReactiveObject
 
         PropertyChanged += (_, args) =>
         {
+            // Checklist selection, approval and PIN entry are transient, never station edits.
+            if (args.PropertyName is nameof(ShowRestoration) or nameof(PhysicallyRestored) or nameof(RestorationBusy)
+                or nameof(RestorationStatus) or nameof(RestorationPin) or nameof(RestorationReason)
+                or nameof(SelectedRestoration) or nameof(CanSignRestoration) or nameof(RestorationDetail)
+                or nameof(RestorationKey) or nameof(ReasonPrompt))
+            {
+                return;
+            }
+
             if (IsOfflineBundleProperty(args.PropertyName) || args.PropertyName is nameof(CanEditNativeGpibEndpoints) or nameof(CanEditSerialEndpoints)) return;
             if (args.PropertyName == nameof(IsBusy))
             {

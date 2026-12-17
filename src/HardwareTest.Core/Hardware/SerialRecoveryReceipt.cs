@@ -7,12 +7,15 @@ namespace HardwareTest.Core.Hardware;
 internal static partial class SerialRecoveryReceipt
 {
     internal static void Publish(string station, Guid id, byte[] content)
-    {
-        var audit = Directory.CreateDirectory(Path.Combine(station, "serial-recovery-audit")).FullName;
-        if ((File.GetAttributes(audit) & FileAttributes.ReparsePoint) != 0)
-            throw new InvalidDataException("The serial recovery audit requires an ordinary directory.");
+        => PublishNew(station, "serial-recovery-audit", id.ToString("N") + ".receipt", content);
 
-        var destination = Path.Combine(audit, id.ToString("N") + ".receipt");
+    internal static void PublishNew(string station, string directory, string name, byte[] content)
+    {
+        var audit = Directory.CreateDirectory(Path.Combine(station, directory)).FullName;
+        if ((File.GetAttributes(audit) & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidDataException("Station evidence requires an ordinary directory.");
+
+        var destination = Path.Combine(audit, name);
         var pending = destination + ".pending-" + Guid.NewGuid().ToString("N");
         try
         {
@@ -36,7 +39,7 @@ internal static partial class SerialRecoveryReceipt
             }
             else
             {
-                throw new PlatformNotSupportedException("Serial fence recovery supports Windows and Linux.");
+                throw new PlatformNotSupportedException("Durable station records support Windows and Linux.");
             }
         }
         finally
@@ -58,7 +61,7 @@ internal static partial class SerialRecoveryReceipt
     }
 
     private static IOException IoFailure(string operation)
-        => new($"Could not {operation} the serial recovery authorization.", new Win32Exception(Marshal.GetLastPInvokeError()));
+        => new($"Could not {operation} a durable station record.", new Win32Exception(Marshal.GetLastPInvokeError()));
 
     [LibraryImport("libc", EntryPoint = "open", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
     private static partial int OpenDirectory(string path, int flags);

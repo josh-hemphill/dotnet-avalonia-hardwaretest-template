@@ -170,6 +170,17 @@ public sealed partial class PlanCompiler
             return;
         }
 
+        if (step is PhysicalInterventionStep handoff)
+        {
+            setup.Add(new OperatorPromptSetup(handoff.Name, handoff.Message)
+            {
+                NodeId = step.Id,
+                RestorationActionId = handoff.RestorationActionId ?? "",
+                RestorationInstructions = handoff.RestorationInstructions ?? "",
+            });
+            return;
+        }
+
         if (step is OperatorPromptStep prompt)
         {
             setup.Add(new OperatorPromptSetup(prompt.Name, prompt.Message) { NodeId = step.Id });
