@@ -437,6 +437,11 @@ internal sealed partial class ProgressResultListener : ResultListener
                 stored.CachedExpiresAt = ReadOriginalTime(expiresCol, i);
             }
             OpenTapPresentation.ApplyScalar(stored, name, unit, hints, limitLow, limitHigh);
+            if (stored.CalibrationScalar is not null && verdictCol is not null)
+            {
+                // Only a legacy publication lacking the column entirely can omit a verdict.
+                stored.RowVerdict = ReadText(verdictCol, i) ?? string.Empty;
+            }
             if (markerY)
             {
                 stored.HistoryEnabled = false;
@@ -543,8 +548,13 @@ internal sealed partial class ProgressResultListener : ResultListener
     }
 
     private static DateTimeOffset? ReadOriginalTime(ResultColumn? column, int index)
-        => DateTimeOffset.TryParseExact(ReadText(column, index), "O", CultureInfo.InvariantCulture,
+    {
+        // The round-trip parser alone silently supplies the station's local offset.
+        var text = ReadText(column, index);
+        if (text is not { Length: >= 6 } || !(text.EndsWith('Z') || text[^6] is '+' or '-')) return null;
+        return DateTimeOffset.TryParseExact(text, "O", CultureInfo.InvariantCulture,
             DateTimeStyles.None, out var timestamp) ? timestamp.ToUniversalTime() : null;
+    }
 
     private DateTimeOffset ReadTimestamp(ResultColumn? column, int index)
         => DateTimeOffset.TryParseExact(ReadText(column, index), "O", CultureInfo.InvariantCulture,

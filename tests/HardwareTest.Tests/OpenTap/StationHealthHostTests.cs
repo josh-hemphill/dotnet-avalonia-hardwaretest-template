@@ -17,6 +17,7 @@ public sealed class StationHealthHostTests
     [InlineData("Sample", "cal.age.hours", null)]
     [InlineData("Evaluated", "cal.dc.offset", null)]
     [InlineData("Evaluated", "cal.age.hours", "Skipped")]
+    [InlineData("Evaluated", "cal.age.hours", "Pass")]
     [InlineData("Scalar", "cal.age.hours", null)]
     [InlineData("Scalar", "other", null)]
     public void Raw_or_unverified_calibration_names_do_not_qualify(string table, string name, string? verdict)
@@ -35,6 +36,26 @@ public sealed class StationHealthHostTests
         Assert.False(StationHealthRecorder.ShouldPersist(ProgramKinds.StationHealth, RunResult.Passed, rows));
     }
 
+    [Theory]
+    [InlineData(null, "Pass")]
+    [InlineData("Pass", "Pass")]
+    [InlineData("Fail", "Fail")]
+    [InlineData("Skipped", null)]
+    [InlineData("", null)]
+    public async Task Legacy_scalar_preserves_declared_verdict(string? verdict, string? expected)
+    {
+        var clock = new FakeClock(DateTimeOffset.UtcNow);
+        var rows = new List<StoredSample>();
+        var listener = new ProgressResultListener(null, rows, [], [], [], (_, _, _, _, _) => { }, (_, _) => null, new TestPlan(), clock);
+        var columns = new List<ResultColumn> { new("Name", new[] { "cal.dc.offset" }), new("Value", new[] { 0.001 }) };
+        if (verdict is not null) columns.Add(new("Verdict", new[] { verdict }));
+        listener.OnResultPublished(Guid.NewGuid(), new ResultTable("Scalar", [.. columns]));
+        using var temp = new TempDataDirectory();
+        var store = new FileStationHealthStore(temp.Path);
+        await StationHealthRecorder.TryWriteAsync(store, clock, ProgramKinds.StationHealth, "rack", "p", "r", RunResult.Passed, rows);
+        Assert.Equal(expected, store.ReadForAdmission("rack")?.Verdict);
+    }
+
     [Fact]
     public void Missing_evaluated_value_cannot_become_a_passing_zero()
     {
@@ -49,6 +70,9 @@ public sealed class StationHealthHostTests
 
     [Theory]
     [InlineData("2026-09-10T10:00:00.0000000+00:00", "2026-09-10T13:00:00.0000000+00:00", "Pass")]
+    [InlineData("2026-09-10T11:00:00.0000000+01:00", "2026-09-10T13:00:00.0000000Z", "Pass")]
+    [InlineData("2026-09-10T10:00:00.0000000", "2026-09-10T13:00:00.0000000Z", "Error")]
+    [InlineData("2026-09-10T10:00:00.0000000Z", "2026-09-10T13:00:00.0000000", "Error")]
     [InlineData("bad", "2026-09-10T13:00:00.0000000+00:00", "Error")]
     [InlineData("2026-09-10T10:00:00.0000000+00:00", "", "Error")]
     public void Recalled_rows_never_substitute_host_time(string acquired, string expiry, string expected)

@@ -20,11 +20,22 @@ public sealed class StationHealthAttempt : IDisposable
         _profile = profile;
         if (store is not FileStationHealthStore files) return;
         var path = files.PathFor(profile);
-        _priorAttempt = File.Exists(path) || File.Exists(path + FileStationHealthStore.CommitSuffix);
-        var lease = new FileStream(path + FileStationHealthStore.CommitSuffix,
-            FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        var marker = path + FileStationHealthStore.CommitSuffix;
+        FileStream lease;
         try
         {
+            lease = new FileStream(marker, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+        }
+        catch (IOException) when (File.Exists(marker))
+        {
+            lease = new FileStream(marker, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            _priorAttempt = true;
+        }
+        try
+        {
+            // Only a successful exclusive create can establish a new profile. Check for
+            // historical records while holding the lease, including a surviving backup.
+            _priorAttempt |= File.Exists(path) || File.Exists(path + ".bak");
             if (lease.Length == SHA256.HashSizeInBytes)
             {
                 _previous = new byte[SHA256.HashSizeInBytes];

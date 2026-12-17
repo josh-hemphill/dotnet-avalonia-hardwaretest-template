@@ -67,6 +67,35 @@ public sealed class StationHealthAdmissionTests
         Assert.Equal("Fail", store.Training.ReadForAdmission("rack")!.Verdict);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task First_check_reserves_empty_profile_and_blocks_older_replay(bool interrupted)
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileStationHealthStore(temp.Path);
+        var other = new FileStationHealthStore(temp.Path);
+        var cached = Metric();
+        cached.ResultSource = "cached";
+        cached.CachedMeasuredAt = _clock.UtcNow.AddHours(-1);
+        cached.CachedExpiresAt = _clock.UtcNow.AddHours(1);
+        using (var first = StationHealthRecorder.Begin(store, "rack"))
+        {
+            _ = Assert.Throws<IOException>(() => StationHealthRecorder.Begin(other, "rack"));
+            if (!interrupted) await first.CompleteAsync(_clock, "check", "first", RunResult.Failed, [Metric("Fail")]);
+        }
+        if (interrupted)
+        {
+            _ = await Assert.ThrowsAsync<InvalidDataException>(() => Write(other, "late", RunResult.Passed, cached));
+            Assert.Null(other.ReadForAdmission("rack"));
+        }
+        else
+        {
+            await Write(other, "late", RunResult.Passed, cached);
+            Assert.Equal("Fail", other.ReadForAdmission("rack")!.Verdict);
+        }
+    }
+
     [Fact]
     public async Task Competing_and_interrupted_checks_fail_closed_even_after_restart()
     {

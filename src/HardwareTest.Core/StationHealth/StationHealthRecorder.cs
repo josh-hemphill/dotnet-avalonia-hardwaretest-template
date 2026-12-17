@@ -18,7 +18,7 @@ public static class StationHealthRecorder
            && HasHealthMetrics(samples);
 
     public static bool HasHealthMetrics(IReadOnlyList<StoredSample>? samples)
-        => samples?.Any(s => IsMetric(s) && !string.Equals(s.CalibrationScalar, AgeMetric, StringComparison.OrdinalIgnoreCase)) == true;
+        => samples?.Any(s => IsMetric(s) && !string.Equals(s.CalibrationScalar ?? s.MetricKey, AgeMetric, StringComparison.OrdinalIgnoreCase)) == true;
 
     public static bool IsCalibrationName(string? name)
         => string.Equals(name, OffsetMetric, StringComparison.OrdinalIgnoreCase)
