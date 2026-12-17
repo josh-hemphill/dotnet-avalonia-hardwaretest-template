@@ -54,9 +54,9 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
     private bool _referenceAcquisition;
 
     /// <param name="cancelExecuteWithToken">
-    /// When true (OpenTAP worker), pass the run CTS into <c>TestPlan.ExecuteAsync</c>.
-    /// When false (in-process test-only host), keep <c>Execute</c> with
-    /// <see cref="CancellationToken.None"/> so cooperative Abort cannot poison TapThread.
+    /// The Worker registers the run token to abort the isolated engine thread during
+    /// <c>TestPlan.Execute</c>. With the default false, ordinary in-process stops are cooperative.
+    /// Both modes explicitly stop the engine when a physical handoff fails or is declined.
     /// </param>
     public OpenTapSession(
         AppSettings? settings = null,
