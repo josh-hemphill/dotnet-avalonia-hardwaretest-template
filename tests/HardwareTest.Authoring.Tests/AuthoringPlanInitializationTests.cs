@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Xml.Linq;
 using HardwareTest.OpenTap.Host;
 using Xunit;
@@ -487,7 +488,7 @@ public sealed class AuthoringPlanInitializationTests : IDisposable
     }
 
     [Fact]
-    public void Completed_supported_template_compiles_strictly_validates_and_passes_production_compatibility()
+    public async Task Completed_supported_template_compiles_strictly_validates_and_passes_production_compatibility()
     {
         Workspace();
         var vm = new AuthoringWorkspaceViewModel(); vm.Open(_root); vm.StopRecovery();
@@ -504,8 +505,39 @@ public sealed class AuthoringPlanInitializationTests : IDisposable
         var path = Assert.Single(vm.Workspace!.TapPlanPaths, path => Path.GetFileNameWithoutExtension(path) == "new-plan");
         Assert.False(PlanContractValidator.Validate([path], new PlanContractOptions { Strict = true }).HasErrors);
         var home = new OpenTapHomeBootstrapper().Bootstrap(vm.Workspace, new BootstrapOptions { HomeDirectory = Path.Combine(_root, "home"), Offline = true });
-        var report = new TuiCompatChecker().Compare(vm.Workspace with { TapPlanPaths = [path] }, home, home);
-        Assert.False(report.BlocksPack()); Assert.Contains("rail.mean", TuiCompatChecker.RoundTripChannelKeys(path, home));
+        // Comparing catalogs loads DLLs into the default load context. Windows cannot
+        // remove the temporary home until the process that loaded them exits.
+        await CheckCompatibilityAsync(path, home);
+        Assert.Contains("rail.mean", TuiCompatChecker.RoundTripChannelKeys(path, home));
+        Assert.DoesNotContain(AppDomain.CurrentDomain.GetAssemblies(), assembly =>
+            !assembly.IsDynamic && assembly.Location.StartsWith(home.Root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private async Task CheckCompatibilityAsync(string path, OpenTapHome home)
+    {
+        var start = new ProcessStartInfo("dotnet") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
+        start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "HardwareTest.Authoring.ProcessFixture.dll"));
+        start.ArgumentList.Add("--template-compatibility");
+        start.ArgumentList.Add(_root);
+        start.ArgumentList.Add(path);
+        start.ArgumentList.Add(home.Root);
+        using var child = Process.Start(start)!;
+        try
+        {
+            var output = child.StandardOutput.ReadToEndAsync();
+            var error = child.StandardError.ReadToEndAsync();
+            await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(60));
+            Assert.True(child.ExitCode == 0, await error);
+            Assert.Contains("template-compatibility-passed", await output);
+        }
+        finally
+        {
+            if (!child.HasExited)
+            {
+                child.Kill(entireProcessTree: true);
+                await child.WaitForExitAsync();
+            }
+        }
     }
 
     private void Workspace()

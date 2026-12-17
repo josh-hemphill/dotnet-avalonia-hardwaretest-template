@@ -23,6 +23,7 @@ jobs:
     outputs:
       profile: ${{ steps.profile.outputs.profile }}
       full: ${{ steps.profile.outputs.full }}
+      windows_suites: ${{ steps.profile.outputs.windows_suites }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,10 +52,14 @@ jobs:
 
   windows:
     needs: policy
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(needs.policy.outputs.windows_suites) }}
     uses: ./.github/workflows/ci-suite.yml
     with:
       rid: win-x64
-      suite: windows
+      suite: ${{ matrix.suite }}
       profile: ${{ needs.policy.outputs.profile }}
 
   publish-win:

@@ -20,8 +20,7 @@ permissions:
 jobs:
   suite:
     runs-on: ${{ inputs.rid == 'win-x64' && 'windows-latest' || 'ubuntu-latest' }}
-    # The full Windows profile runs host, authoring, UI, architecture, E2E and VM in one job.
-    timeout-minutes: ${{ inputs.suite == 'windows' && 120 || 75 }}
+    timeout-minutes: 75
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
       DOTNET_NOLOGO: "1"
@@ -42,11 +41,14 @@ jobs:
         with:
           dotnet-version: "10.0.302"
           cache: true
+          # Include the partition definition only on the narrow builds. Otherwise
+          # these jobs extract the same multi-GB NuGet cache as a full build.
           cache-dependency-path: |
             **/*.csproj
             **/packages.lock.json
             Directory.Build.props
             dirs.proj
+            ${{ startsWith(inputs.suite, 'windows-authoring-') && 'tools/ci/lib/windows.ts' || '' }}
 
       - name: Record isolated .NET SDK identity
         shell: pwsh
@@ -81,7 +83,14 @@ jobs:
 
       - name: Build and verify real package provisioning
         id: build
-        run: pnpm exec node tools/ci/main.ts build --rid ${{ inputs.rid }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ "$CI_SUITE" == windows-authoring-* ]]; then
+            args+=(--host-part "${CI_SUITE#windows-authoring-}")
+          fi
+          pnpm exec node tools/ci/main.ts build --rid "$CI_RID" "${args[@]}"
 
       - name: Check disconnected native Linux supervisor primitives
         id: native_child
@@ -90,7 +99,7 @@ jobs:
           python -B -m unittest discover -s native/worker-supervisor/tests -p 'test_*.py'
           python native/worker-supervisor/check_linux.py --output artifacts/native-child-tests
 
-      # Report VM regressions before the long authoring suites, on every profile.
+      # Keep the VM signal on the core job for both Windows profiles.
       - name: Run Windows ViewModel suite
         if: inputs.suite == 'windows'
         shell: bash
@@ -120,12 +129,21 @@ jobs:
               pnpm --dir tools/ci test
               ;;
             windows)
-              profile=windows-smoke
-              if [[ "$CI_PROFILE" == full ]]; then profile=full; fi
-              pnpm exec node tools/ci/main.ts test:host --rid "$CI_RID" --profile "$profile"
-              pnpm exec node tools/ci/main.ts test:authoring-ui --rid "$CI_RID" --profile "$profile"
+              pnpm exec node tools/ci/main.ts test:host --rid "$CI_RID" --host-part core
               pnpm exec node tools/ci/main.ts test:arch --rid "$CI_RID"
+              ;;
+            windows-authoring-*)
+              pnpm exec node tools/ci/main.ts test:host --rid "$CI_RID" --host-part "${CI_SUITE#windows-authoring-}"
+              ;;
+            windows-ui)
+              pnpm exec node tools/ci/main.ts test:authoring-ui --rid "$CI_RID"
+              ;;
+            windows-e2e)
               pnpm exec node tools/ci/main.ts test:e2e --rid "$CI_RID"
+              ;;
+            windows-smoke)
+              pnpm exec node tools/ci/main.ts test:host --rid "$CI_RID" --profile windows-smoke --host-part smoke
+              pnpm exec node tools/ci/main.ts test:authoring-ui --rid "$CI_RID" --profile windows-smoke
               ;;
             publish)
               pnpm exec node tools/ci/main.ts publish --rid "$CI_RID"
@@ -133,6 +151,27 @@ jobs:
               ;;
             *) echo "Unknown suite: $CI_SUITE" >&2; exit 1 ;;
           esac
+
+      - name: Require Windows test results
+        if: ${{ !cancelled() && runner.os == 'Windows' && inputs.suite != 'publish' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$CI_SUITE" in
+            windows) projects=(ViewModels.Tests StandaloneVisa.Tests Tests Architecture.Tests) ;;
+            windows-authoring-*) projects=(Authoring.Tests) ;;
+            windows-ui) projects=(Authoring.UI.Tests) ;;
+            windows-e2e) projects=(E2E.Tests) ;;
+            windows-smoke) projects=(Authoring.Tests Authoring.UI.Tests) ;;
+            *) echo "::error::No results defined for $CI_SUITE"; exit 1 ;;
+          esac
+          for project in "${projects[@]}"; do
+            result="artifacts/test-results/$CI_RID/HardwareTest.$project.trx"
+            if [[ ! -s "$result" ]]; then
+              echo "::error::$CI_SUITE did not produce $result. Check the build and test steps."
+              exit 1
+            fi
+          done
 
       - name: Upload test diagnostics
         if: always() && inputs.suite != 'publish'

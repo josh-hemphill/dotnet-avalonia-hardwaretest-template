@@ -1,3 +1,4 @@
+import { authoringFilter, authoringGroups } from "./lib/windows.ts";
 import {
     instrumentProperties,
     type InstrumentSelection,
@@ -67,6 +68,7 @@ type Options = {
     configuration: string;
     root: string;
     advisoryE2e: boolean;
+    hostPart?: string;
     profile: "full" | "fast" | "windows-smoke";
 };
 
@@ -80,6 +82,7 @@ Tasks:
   ${TASKS.join(", ")}
 
 RID defaults to the host platform (${defaultRidSafe()}).
+  --host-part core|smoke|build|library|workflows|other  isolated test:host part, or targeted build of a full Authoring group
   --profile full|fast|windows-smoke  authoring host/UI selection (default full)
   --advisory-e2e   treat test:e2e (and e2e inside all) as non-fatal
 `;
@@ -99,6 +102,7 @@ function parseOptions(args: string[]): Options {
         options: {
             rid: { type: "string" },
             configuration: { type: "string", short: "c", default: "Release" },
+            "host-part": { type: "string" },
             profile: { type: "string" },
             "advisory-e2e": { type: "boolean", default: false },
             help: { type: "boolean", short: "h" },
@@ -122,6 +126,7 @@ function parseOptions(args: string[]): Options {
         throw new Error("windows-smoke requires a Windows RID");
     }
     return {
+        hostPart: parsed["host-part"],
         profile: profile as Options["profile"],
         rid,
         configuration: String(parsed.configuration ?? "Release"),
@@ -210,13 +215,30 @@ async function testProject(
         join(opts.root, "artifacts", "test-results", opts.rid),
     ];
     if (filter) args.push("--filter", filter);
+    if (opts.hostPart || opts.rid.startsWith("win-")) {
+        args.push("--", "RunConfiguration.TreatNoTestsAsError=true");
+    }
     await run(args, { cwd: opts.root });
 }
 
 async function build(opts: Options): Promise<void> {
+    if (opts.hostPart) {
+        // Shell graph tests restore Notes offline. Its dependencies are outside the
+        // test project's graph. Seed the same cache for every isolated group so
+        // moving a class cannot introduce an order or warm-cache dependency.
+        await run([
+            "dotnet",
+            "restore",
+            "src/HardwareTest.ShellApps.Notes/HardwareTest.ShellApps.Notes.csproj",
+            "--locked-mode",
+            "-p:Configuration=" + opts.configuration,
+            "-p:RuntimeIdentifier=" + opts.rid,
+        ], { cwd: opts.root });
+    }
     await run([
         "dotnet",
         "build",
+        ...(opts.hostPart ? ["tests/HardwareTest.Authoring.Tests/HardwareTest.Authoring.Tests.csproj"] : []),
         "-c",
         opts.configuration,
         "-r",
@@ -226,8 +248,15 @@ async function build(opts: Options): Promise<void> {
 }
 
 async function testHost(opts: Options): Promise<void> {
-    await testProject(opts, "HardwareTest.StandaloneVisa.Tests");
-    await testProject(opts, "HardwareTest.Tests");
+    if (!opts.hostPart || opts.hostPart === "core") {
+        await testProject(opts, "HardwareTest.StandaloneVisa.Tests");
+        await testProject(opts, "HardwareTest.Tests");
+        if (opts.hostPart === "core") return;
+    }
+    if (opts.hostPart && opts.hostPart !== "smoke") {
+        await testProject(opts, "HardwareTest.Authoring.Tests", authoringFilter(opts.hostPart));
+        return;
+    }
     const filter = opts.profile === "fast"
         ? AUTHORING_FAST_FILTER
         : opts.profile === "windows-smoke"
@@ -608,6 +637,14 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     }
 
     const opts = parseOptions(rest);
+    if (opts.hostPart !== undefined) {
+        const part = opts.hostPart;
+        const valid = opts.profile === "full" && (
+            ((task === "build" || task === "test:host") && authoringGroups.includes(part))
+            || (task === "test:host" && part === "core")
+        ) || (opts.profile === "windows-smoke" && part === "smoke" && task === "test:host");
+        if (!valid) throw new Error("Invalid --host-part for this task and profile: " + part);
+    }
     console.log(
         `task=${task} rid=${opts.rid} configuration=${opts.configuration} profile=${opts.profile}`,
     );
