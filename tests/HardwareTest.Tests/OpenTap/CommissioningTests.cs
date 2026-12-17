@@ -240,6 +240,11 @@ public sealed class CommissioningTests
     [InlineData("publication")]
     [InlineData("producer")]
     [InlineData("legacy")]
+    [InlineData("missing-execution")]
+    [InlineData("unknown-execution")]
+    [InlineData("missing-owner")]
+    [InlineData("missing-command")]
+    [InlineData("missing-link")]
     public async Task Commissioning_cannot_be_reassigned_to_another_step_during_load_or_certification(string mismatch)
     {
         using var temp = new TempDataDirectory();
@@ -274,12 +279,65 @@ public sealed class CommissioningTests
             case "publication": saved.CommissioningUses[0] = saved.CommissioningUses[0] with { StepId = second }; break;
             case "producer": saved.Samples[0].ProducerStepId = second; break;
             case "legacy": saved.Samples[1].ProducerStepId = first; break;
+            case "missing-execution": saved.Samples[1].StepRunId = null; break;
+            case "unknown-execution": saved.Samples[1].StepRunId = Guid.NewGuid(); break;
+            case "missing-owner": saved.Samples[1].ProducerStepId = null; break;
+            case "missing-command": saved.CommissioningUses[2] = command with { StepId = null }; break;
+            case "missing-link": saved.Steps[1].Commissioning = null; break;
         }
         using var reports = new TypstReportService(store, new AppSettings());
         _ = await Assert.ThrowsAsync<InvalidDataException>(() => reports.CompileReportAsync(saved, ReportKinds.Certification));
         var path = Path.Combine(store.GetRunDirectory(run.RunId), "run.json");
         File.WriteAllText(path, JsonSerializer.Serialize(saved, AppJsonContext.Default.TestRunRecord));
         _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.LoadAsync(run.RunId));
+    }
+
+    [Fact]
+    public async Task Suite_regeneration_preserves_child_boundaries_for_reused_step_ids_and_repeated_attempts()
+    {
+        using var temp = new TempDataDirectory();
+        var now = DateTimeOffset.UtcNow;
+        var producer = Guid.NewGuid();
+        var text = StationPilotHelperTests.LargeInventory();
+        var key = new CommissioningKey(Address, Driver, CommissioningKey.Digest(text));
+        var first = new CommissioningUse(key, Guid.NewGuid(), producer, null);
+        var last = first with { StepRunId = Guid.NewGuid() };
+        var commissioned = new TestRunRecord
+        {
+            RunId = "switch", PlanName = "Switch", StartedAt = now, CompletedAt = now, Result = RunResult.Passed,
+            Commissioning = [new(1, key, text)],
+            CommissioningUses = [first, last],
+            Steps = [new() { StepId = producer.ToString(), Commissioning = last }],
+            Samples = [new() { StepRunId = first.StepRunId, ProducerStepId = producer }, new() { StepRunId = last.StepRunId, ProducerStepId = producer }],
+        };
+        var historical = new TestRunRecord
+        {
+            RunId = "old", PlanName = "Old plan", StartedAt = now, CompletedAt = now, Result = RunResult.Passed,
+            Steps = [new() { StepId = producer.ToString() }],
+            Samples = [new() { ProducerStepId = producer }],
+        };
+        var suite = new SuiteRunRecord
+        {
+            SuiteRunId = "switch-suite", SuiteName = "Fixture", StartedAt = now, CompletedAt = now,
+            Result = RunResult.Passed, PlanRuns = [historical, commissioned],
+        };
+        var store = new FileRunStore(temp.RunsDirectory);
+        using var reports = new TypstReportService(store, new AppSettings { EmbedPlotsInReport = false });
+        Assert.True(File.Exists(await reports.GenerateSuitePdfAsync(suite)));
+        var saved = (await store.LoadAsync(suite.SuiteRunId))!;
+        Assert.NotEmpty(await reports.CompileReportAsync(saved, ReportKinds.Certification));
+        var scopes = saved.SuiteCommissioningScopes!;
+        Assert.Equal(2, scopes.Count);
+        var original = scopes[0];
+        scopes[0] = original with { RunId = scopes[1].RunId };
+        _ = Assert.Throws<InvalidDataException>(() => CommissioningKey.Resolve(saved));
+        foreach (var count in new[] { -1, 0, int.MaxValue })
+        {
+            scopes[0] = original with { Samples = count };
+            _ = Assert.Throws<InvalidDataException>(() => CommissioningKey.Resolve(saved));
+        }
+        commissioned.Samples[0].StepRunId = null;
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => reports.GenerateSuitePdfAsync(suite));
     }
 
     [Fact]

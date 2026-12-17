@@ -179,8 +179,8 @@ public sealed class TypstReportService(
                 AppJsonContext.Default.SuiteRunRecord, SchemaDocumentTypes.SuiteRunRecord, SchemaVersions.SuiteRunRecord,
                 cancellationToken).ConfigureAwait(false);
         }
-        // A definition from a sibling run must never repair a missing child declaration.
-        foreach (var child in suiteRun.PlanRuns) _ = CommissioningKey.Resolve(child);
+        // Each child has already passed RequireReportWritable independently. Preserve its
+        // boundaries in the flattened report because another plan may reuse its step IDs.
         var aggregate = new TestRunRecord
         {
             SchemaVersion = SchemaVersions.TestRunRecord,
@@ -196,6 +196,9 @@ public sealed class TypstReportService(
             ErrorMessage = suiteRun.ErrorMessage,
             Commissioning = [.. suiteRun.PlanRuns.SelectMany(p => p.Commissioning).DistinctBy(entry => entry.Key)],
             CommissioningUses = [.. suiteRun.PlanRuns.SelectMany(p => p.CommissioningUses)],
+            SuiteCommissioningScopes = suiteRun.PlanRuns.Any(p => p.CommissioningUses.Count > 0)
+                ? [.. suiteRun.PlanRuns.Select(p => new SuiteCommissioningScope(p.RunId, p.CommissioningUses.Count, p.Steps.Count, p.Samples.Count))]
+                : null,
             Samples = [.. suiteRun.PlanRuns.SelectMany(p => p.Samples)],
             Steps = [.. suiteRun.PlanRuns.SelectMany(p => p.Steps)],
         };

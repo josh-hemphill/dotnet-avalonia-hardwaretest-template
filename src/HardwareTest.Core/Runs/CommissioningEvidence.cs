@@ -72,33 +72,80 @@ public sealed record CommissioningKey(string Endpoint, string DriverId, string S
             }
         }
         var required = new HashSet<CommissioningKey>();
+        if (run.SuiteCommissioningScopes is not { } scopes)
+        {
+            ValidateLinks(run.CommissioningUses, run.Steps, run.Samples, required);
+        }
+        else
+        {
+            var children = new HashSet<string>(StringComparer.Ordinal);
+            var uses = 0;
+            var steps = 0;
+            var samples = 0;
+            foreach (var scope in scopes)
+            {
+                if (scope is not { Uses: >= 0, Steps: >= 0, Samples: >= 0 }
+                    || string.IsNullOrWhiteSpace(scope.RunId) || !children.Add(scope.RunId)
+                    || scope.Uses > run.CommissioningUses.Count - uses || scope.Steps > run.Steps.Count - steps
+                    || scope.Samples > run.Samples.Count - samples)
+                {
+                    throw new InvalidDataException("Invalid suite commissioning scope.");
+                }
+                ValidateLinks(run.CommissioningUses.Skip(uses).Take(scope.Uses), run.Steps.Skip(steps).Take(scope.Steps),
+                    run.Samples.Skip(samples).Take(scope.Samples), required);
+                uses += scope.Uses;
+                steps += scope.Steps;
+                samples += scope.Samples;
+            }
+            if (uses != run.CommissioningUses.Count || steps != run.Steps.Count || samples != run.Samples.Count)
+                throw new InvalidDataException("Incomplete suite commissioning scopes.");
+        }
+        if (!required.SetEquals(definitions.Keys)) throw new InvalidDataException("Missing or unreferenced commissioning definition.");
+        return definitions;
+    }
+
+    private static void ValidateLinks(IEnumerable<CommissioningUse> uses, IEnumerable<StepResultRecord> results,
+        IEnumerable<StoredSample> samples, HashSet<CommissioningKey> required)
+    {
         var publications = new Dictionary<string, CommissioningUse>(StringComparer.Ordinal);
         var steps = new Dictionary<Guid, CommissioningUse>();
-        foreach (var use in run.CommissioningUses)
+        var producers = new HashSet<Guid>();
+        foreach (var use in uses)
         {
-            if (use?.Key is not { } key || !definitions.ContainsKey(key) || use.StepRunId == Guid.Empty
+            if (use?.Key is not { } key || use.StepRunId == Guid.Empty
                 || !(use.PublicationId is { } id ? publications.TryAdd(id, use) : steps.TryAdd(use.StepRunId, use)))
             {
                 throw new InvalidDataException("Missing or conflicting commissioning evidence.");
             }
+            if (use.PublicationId is null)
+            {
+                if (use.StepId is not { } owner || owner == Guid.Empty) throw new InvalidDataException("Missing commissioned step owner.");
+                _ = producers.Add(owner);
+            }
             _ = required.Add(key);
         }
-        if (required.Count != definitions.Count) throw new InvalidDataException("Unreferenced commissioning definition.");
-        foreach (var step in run.Steps)
+        // The summary can omit earlier loop attempts. Use the complete execution ledger
+        // to check both directions, including legacy readings without typed metadata.
+        var linked = new HashSet<Guid>();
+        foreach (var step in results)
         {
-            if (step?.Commissioning is not { } reference) continue;
-            if (!Guid.TryParse(step.StepId, out var owner) || owner == Guid.Empty || reference.StepId != owner
-                || steps.GetValueOrDefault(reference.StepRunId) != reference)
+            var commissioned = Guid.TryParse(step?.StepId, out var owner) && producers.Contains(owner);
+            if (!commissioned && step?.Commissioning is null) continue;
+            if (step?.Commissioning is not { } reference || !commissioned || reference.StepId != owner
+                || steps.GetValueOrDefault(reference.StepRunId) != reference || !linked.Add(reference.StepRunId))
             {
                 throw new InvalidDataException("Missing or mismatched step commissioning evidence.");
             }
         }
-        foreach (var sample in run.Samples)
+        foreach (var sample in samples)
         {
-            if (sample?.StepRunId is { } execution && steps.TryGetValue(execution, out var source)
-                && sample.ProducerStepId != source.StepId)
+            if (sample?.StepRunId is { } execution && steps.TryGetValue(execution, out var source))
             {
-                throw new InvalidDataException("Mismatched commissioning sample owner.");
+                if (sample.ProducerStepId != source.StepId) throw new InvalidDataException("Mismatched commissioning sample owner.");
+            }
+            else if (sample?.ProducerStepId is { } producer && producers.Contains(producer))
+            {
+                throw new InvalidDataException("Missing commissioned sample execution.");
             }
             if (sample?.InstrumentResult is not { } publication) continue;
             if (publication.Parameters is null) throw new InvalidDataException("Missing instrument publication parameters.");
@@ -113,9 +160,11 @@ public sealed record CommissioningKey(string Endpoint, string DriverId, string S
             }
         }
         if (publications.Count != 0) throw new InvalidDataException("Missing commissioned instrument publication.");
-        return definitions;
     }
 }
+
+/// The order and counts follow the concatenated child lists in a saved suite report.
+public sealed record SuiteCommissioningScope(string RunId, int Uses, int Steps, int Samples);
 
 public sealed record CommissioningUse(CommissioningKey Key, Guid StepRunId, Guid? StepId, string? PublicationId);
 

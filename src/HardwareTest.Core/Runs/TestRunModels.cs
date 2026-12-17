@@ -72,6 +72,7 @@ public sealed class TestRunRecord
     public string? SessionId { get; set; }
     public List<CommissioningEvidence> Commissioning { get; set; } = [];
     public List<CommissioningUse> CommissioningUses { get; set; } = [];
+    public List<SuiteCommissioningScope>? SuiteCommissioningScopes { get; set; }
     public StationHealthUse? StationHealth { get; set; }
     public Dictionary<string, StationHealthUse>? SuiteHealthVariances { get; set; }
     public RunSimulationEvidence? Simulation { get; set; }
