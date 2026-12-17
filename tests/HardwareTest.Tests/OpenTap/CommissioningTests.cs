@@ -304,7 +304,11 @@ public sealed class CommissioningTests
         var last = first with { StepRunId = Guid.NewGuid() };
         var commissioned = new TestRunRecord
         {
-            RunId = "switch", PlanName = "Switch", StartedAt = now, CompletedAt = now, Result = RunResult.Passed,
+            RunId = "switch",
+            PlanName = "Switch",
+            StartedAt = now,
+            CompletedAt = now,
+            Result = RunResult.Passed,
             Commissioning = [new(1, key, text)],
             CommissioningUses = [first, last],
             Steps = [new() { StepId = producer.ToString(), Commissioning = last }],
@@ -312,14 +316,22 @@ public sealed class CommissioningTests
         };
         var historical = new TestRunRecord
         {
-            RunId = "old", PlanName = "Old plan", StartedAt = now, CompletedAt = now, Result = RunResult.Passed,
+            RunId = "old",
+            PlanName = "Old plan",
+            StartedAt = now,
+            CompletedAt = now,
+            Result = RunResult.Passed,
             Steps = [new() { StepId = producer.ToString() }],
             Samples = [new() { ProducerStepId = producer }],
         };
         var suite = new SuiteRunRecord
         {
-            SuiteRunId = "switch-suite", SuiteName = "Fixture", StartedAt = now, CompletedAt = now,
-            Result = RunResult.Passed, PlanRuns = [historical, commissioned],
+            SuiteRunId = "switch-suite",
+            SuiteName = "Fixture",
+            StartedAt = now,
+            CompletedAt = now,
+            Result = RunResult.Passed,
+            PlanRuns = [historical, commissioned],
         };
         var store = new FileRunStore(temp.RunsDirectory);
         using var reports = new TypstReportService(store, new AppSettings { EmbedPlotsInReport = false });
