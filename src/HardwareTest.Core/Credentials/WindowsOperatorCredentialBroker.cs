@@ -70,6 +70,7 @@ public sealed class WindowsOperatorCredentialBroker : IOperatorCredentialBroker,
             if (matches.Length == 0) return Unavailable("The captured signing certificate is not available in the Windows personal store.");
             if (matches.Length != 1) return CredentialPreparationResult.Failed(CredentialSignResult.Failure(CredentialFailureKind.CertificateMismatch, "The Windows signing certificate is ambiguous.", stage));
             selected = matches[0];
+            ReportSigningPolicy.Require(selected, credential.Thumbprint, _clock);
             using var rsa = selected.GetRSAPublicKey(); using var ec = selected.GetECDsaPublicKey();
             if (rsa is null && (ec is null || ec.KeySize is not (256 or 384)))
                 return Unavailable("The captured certificate signing algorithm is not supported.");
@@ -79,6 +80,7 @@ public sealed class WindowsOperatorCredentialBroker : IOperatorCredentialBroker,
             try { Marshal.WriteIntPtr(ownerAddress, owner); key = _native.Acquire(selected.Handle, AcquisitionFlags, ownerAddress); }
             finally { Marshal.FreeHGlobal(ownerAddress); }
             ct.ThrowIfCancellationRequested(); // Native dialogs cannot be aborted safely by abandoning their task.
+            ReportSigningPolicy.Require(selected, credential.Thumbprint, _clock);
             stage = "provider-properties";
             if (!_native.IsHardware(key.Value)) throw new WindowsSigningNativeException(0, "hardware-provenance");
             if (!key.Value.IsCng && (rsa is null || key.Value.KeySpec is not (1 or 2))) throw new WindowsSigningNativeException(0, "key-specification");
@@ -102,6 +104,7 @@ public sealed class WindowsOperatorCredentialBroker : IOperatorCredentialBroker,
     internal static void DisposeResource(Action dispose) { try { dispose(); } catch { /* Cleanup cannot turn a terminal failure into a retry. */ } }
     internal static CredentialSignResult MapFailure(Exception exception, string stage)
     {
+        if (exception is SigningPolicyException rejection) return rejection.Failure;
         WindowsSigningNativeException? native = null;
         for (Exception? current = exception; current is not null; current = current.InnerException)
             if (current is WindowsSigningNativeException found) { native = found; break; }
@@ -172,7 +175,9 @@ internal sealed class PreparedWindowsSession : IPreparedCredentialSession, IEmbe
     {
         ct.ThrowIfCancellationRequested();
         var size = _rsa ? (_keySize + 7) / 8 : 2 * ((_keySize + 7) / 8);
+        ReportSigningPolicy.Require(_certificate, _credential.Thumbprint, _clock);
         var raw = _native.SignHash(_key, hash, _rsa, size);
+        ReportSigningPolicy.Require(_certificate, _credential.Thumbprint, _clock);
         ct.ThrowIfCancellationRequested();
         if (raw.Length != size) throw new WindowsSigningNativeException(0, "signature-format");
         return raw;
@@ -196,7 +201,13 @@ internal sealed class PreparedWindowsSession : IPreparedCredentialSession, IEmbe
                     return CredentialSignResult.Failure(CredentialFailureKind.CertificateMismatch, "Prepared signer does not match the captured certificate.", "signing");
                 }
 
-                try { var result = action(); ct.ThrowIfCancellationRequested(); return result; }
+                try
+                {
+                    ReportSigningPolicy.Require(_certificate, expected.Thumbprint, _clock);
+                    var result = action();
+                    ct.ThrowIfCancellationRequested();
+                    return result;
+                }
                 catch (OperationCanceledException) { throw; }
                 catch (Exception ex) { return WindowsOperatorCredentialBroker.MapFailure(ex, "signing"); }
             });

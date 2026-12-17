@@ -260,6 +260,7 @@ public sealed class PreparedPkcs11Tests
         public bool ProtectedAuthenticationPath { get; set; }
         public bool AlwaysAuthenticate { get; set; }
         public bool Closed { get; private set; }
+        public byte[]? PublicDer { get; init; }
         public bool PublicRead { get; private set; }
         public bool Bound { get; private set; }
         public int LoginCount { get; private set; }
@@ -274,7 +275,7 @@ public sealed class PreparedPkcs11Tests
         public bool DisposeFailure { get; init; }
         public byte[]? SignatureOverride { get; init; }
         public bool ReturnDerSignature { get; init; }
-        public IReadOnlyList<Pkcs11Certificate> ReadPublicCertificates() { Assert.Equal(0, LoginCount); PublicRead = true; return [new(_cert.RawData, [2])]; }
+        public IReadOnlyList<Pkcs11Certificate> ReadPublicCertificates() { Assert.Equal(0, LoginCount); PublicRead = true; return [new(PublicDer ?? _cert.RawData, [2])]; }
         public void Login(byte[]? pin) { BeforeLogin?.Invoke(); LoginCount++; LastPin = pin; if (LoginFailure is { } code) throw new Pkcs11Exception("C_Login", code); }
         public void BindPrivateKey(byte[] certificateId) { Assert.True(LoginCount > 0); Assert.Equal(new byte[] { 2 }, certificateId); Bound = true; }
         public byte[] Sign(CKM mechanism, byte[] data, byte[]? contextPin)

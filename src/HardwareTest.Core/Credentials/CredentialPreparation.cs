@@ -3,7 +3,7 @@ namespace HardwareTest.Core.Credentials;
 public enum CredentialFailureKind
 {
     Unavailable, CertificateMismatch, PinRequired, WrongPin, PinLocked, Cancelled,
-    CardRemoved, SigningFailed, ConfigurationError,
+    CardRemoved, SigningFailed, ConfigurationError, CertificatePolicy,
 }
 
 /// Owns a selected, authenticated signer until report compilation and issuance finish.

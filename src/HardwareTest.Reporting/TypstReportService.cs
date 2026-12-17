@@ -368,6 +368,12 @@ public sealed class TypstReportService(
             : null;
         ReportAttestationStamp.FormatInputs(attestation, out var attestationKind, out var attestationDetail, out var attestationAt);
 
+        // Previously saved standard templates made an unconditional sidecar claim.
+        // Correct that exact sentence at render time without rewriting the frozen source.
+        const string legacyProof = "Cryptographic proof, when used, is the detached attestation sidecar hashed to this PDF.";
+        if (assets.Template.Contains(legacyProof, StringComparison.Ordinal))
+            assets = assets with { Template = assets.Template.Replace(legacyProof, "#sys.inputs.proofInstructions", StringComparison.Ordinal) };
+
         var variance = run.StationHealth is { VariancePending: true } || run.SuiteHealthVariances is { Count: > 0 };
         var health = run.SuiteHealthVariances is { Count: > 0 } approvals
             ? string.Join("\n\n", approvals.Select(pair => $"Child run {pair.Key}\n{pair.Value.Describe()}"))
@@ -436,6 +442,8 @@ public sealed class TypstReportService(
             ["attestationKind"] = attestationKind,
             ["attestationDetail"] = attestationDetail,
             ["attestationAt"] = attestationAt,
+            ["proofFormat"] = attestation?.SignatureFormat ?? (attestation is null ? "unsigned" : "presence"),
+            ["proofInstructions"] = ReportAttestationStamp.ProofInstructions(attestation),
         }, new Dictionary<string, string> { ["run.json"] = resultJson }, cancellationToken);
     }
 
