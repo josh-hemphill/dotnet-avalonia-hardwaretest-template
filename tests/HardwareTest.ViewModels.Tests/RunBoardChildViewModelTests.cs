@@ -704,6 +704,42 @@ public sealed class RunBoardChildViewModelTests
     }
 
     [Fact]
+    public void StationOverrides_debug_patch_leaves_mapped_serial_and_step_settings_under_station_control()
+    {
+        var step = Leaf();
+        var openTap = new FakeOpenTapSession();
+        openTap.Slots.Clear();
+        openTap.Slots.Add(new OpenTapInstrumentSlot { Name = "DUT", TypeName = "Serial DUT", RoleHint = "serial", ResourceName = "MOCK::SERIAL", StationSerialSlot = "fixture" });
+        string? status = null;
+        var overrides = new StationOverridesViewModel(openTap, openTap, new AppSettings(), null,
+            setStatus: text => status = text, isEngineerDebugMode: () => true, getSelectedStep: () => step);
+        overrides.RefreshStationSlotSummary();
+        Assert.Empty(overrides.DebugSlotNames);
+        Assert.False(overrides.AllowsTemporaryDebugOverlay);
+        Assert.Contains("Station Settings", overrides.TemporaryDebugOverlayHint);
+
+        openTap.Slots.Add(new OpenTapInstrumentSlot { Name = "DMM", TypeName = "MockDmmInstrument", RoleHint = "dmm", ResourceName = "MOCK::A" });
+        overrides.DebugSlotName = "DUT";
+        overrides.RefreshStationSlotSummary();
+        Assert.True(overrides.AllowsTemporaryDebugOverlay);
+        Assert.Equal("DMM", Assert.Single(overrides.DebugSlotNames));
+        Assert.Null(overrides.DebugSlotName);
+        overrides.DebugSlotName = "dut";
+        overrides.DebugResource = "COM147";
+        overrides.DebugStepEnabled = false;
+        overrides.ApplyDebugPatch();
+        Assert.False(overrides.TryApplyDebugPatchForRunPreparation());
+        Assert.Contains("Station Settings", status);
+        Assert.True(step.Enabled);
+        Assert.Equal("MOCK::SERIAL", openTap.Slots[0].ResourceName);
+        overrides.DebugSlotName = "DMM";
+        overrides.DebugResource = "MOCK::B";
+        Assert.True(overrides.TryApplyDebugPatchForRunPreparation());
+        Assert.False(step.Enabled);
+        Assert.Equal("MOCK::B", openTap.Slots[1].ResourceName);
+    }
+
+    [Fact]
     public void StationOverrides_debug_patch_requires_user_selection_and_changes_only_that_slot()
     {
         var step = Leaf();

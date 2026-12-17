@@ -35,6 +35,25 @@ public sealed class InstrumentsViewModelTests
     }
 
     [Fact]
+    public async Task Station_serial_uses_the_mapped_address_and_can_clear_a_stale_plan_override()
+    {
+        var vm = CreateVm();
+        var slot = new SlotOverrideItemViewModel("fixture", "Fixture program", new OpenTapInstrumentSlot
+        {
+            Name = "DUT serial", TypeName = "Serial DUT", RoleHint = "serial", ResourceName = "MOCK::SERIAL", StationSerialSlot = "dut-link",
+        }, "COM147", useMockVisa: true);
+        vm.SlotOverrides.Add(slot);
+        vm.SelectedSlot = slot;
+        Assert.False(vm.CanEditSelectedOverride);
+        Assert.Equal("MOCK::SERIAL", slot.EffectiveResource);
+        Assert.Contains("Clear the saved plan override", slot.ConfigurationIssue, StringComparison.Ordinal);
+
+        await vm.ClearOverrideCommand.ExecuteAsync();
+        Assert.Empty(slot.ConfigurationIssue);
+        Assert.Equal("Station mapped", slot.StatusText);
+    }
+
+    [Fact]
     public async Task Apply_and_save_override_persists_plan_slot()
     {
         var store = new FakeSettingsStore();

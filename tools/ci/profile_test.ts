@@ -10,7 +10,7 @@ import {
   classifyPaths,
   eventProfile,
 } from "./lib/profile.ts";
-import { formatSolution } from "./lib/format.ts";
+import { formatProjects } from "./lib/format.ts";
 import { TASKS } from "./main.ts";
 
 test("shared inputs, SDK, tooling, unknown paths and both rename sides require full", () => {
@@ -137,14 +137,11 @@ test("aggregate rejects failed, cancelled, skipped and missing required children
   );
 });
 
-test("format workspace includes each traversal project once with safe XML paths", () => {
+test("formatting checks each evaluated project path once", () => {
   const root = path.resolve("format-fixture");
   const projects = ["src/A/A.csproj", "tests/B/B.csproj", "src/R&D/R&D.csproj"]
     .map((project) => path.join(root, project));
-  const xml = formatSolution(root, [...projects, projects[0]!]);
-  assertEquals([...xml.matchAll(/<Project Path=/g)].length, projects.length);
-  assert(xml.includes("R&amp;D"));
-  assert(xml.includes("B.csproj"));
+  assertEquals(formatProjects(root, [...projects, "src/A/A.csproj"]), projects.sort());
 });
 
 test("fast authoring keeps logical compatibility, progress and pre-SDK safety guards", async () => {

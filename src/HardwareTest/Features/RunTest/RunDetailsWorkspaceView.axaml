@@ -147,7 +147,7 @@
               </ItemsControl.ItemTemplate>
             </ItemsControl>
           </StackPanel>
-          <TextBlock Text="{Binding StationOverrides.TemporaryDebugOverlayHint}" IsVisible="{Binding !StationOverrides.AllowsTemporaryDebugOverlay}" TextWrapping="Wrap"/>
+          <TextBlock Text="{Binding StationOverrides.TemporaryDebugOverlayHint}" IsVisible="{Binding StationOverrides.TemporaryDebugOverlayHint, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" TextWrapping="Wrap"/>
           <WrapPanel Orientation="Horizontal" IsEnabled="{Binding StationOverrides.AllowsTemporaryDebugOverlay}">
             <TextBlock Text="Debug overlay" FontWeight="SemiBold" VerticalAlignment="Center" />
             <CheckBox Content="Enabled" IsChecked="{Binding StationOverrides.DebugStepEnabled}" />

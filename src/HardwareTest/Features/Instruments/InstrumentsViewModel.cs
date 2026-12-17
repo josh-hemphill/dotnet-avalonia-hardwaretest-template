@@ -80,8 +80,11 @@ public partial class InstrumentsViewModel : ReactiveObject
             {
                 this.RaisePropertyChanged(nameof(ShowDiscoverEmpty));
                 this.RaisePropertyChanged(nameof(CanEditBindings));
+                this.RaisePropertyChanged(nameof(CanEditSelectedOverride));
                 RefreshCommission();
             }
+
+            if (args.PropertyName == nameof(SelectedSlot)) this.RaisePropertyChanged(nameof(CanEditSelectedOverride));
 
             if (args.PropertyName == nameof(PlanFilter))
             {
@@ -162,6 +165,7 @@ public partial class InstrumentsViewModel : ReactiveObject
     public bool BindingsReadOnly => _settingsStore.IsOverridden(nameof(AppSettings.PlanSlotOverrides))
         || AppSettingsEnvironmentBinder.IsListOverridden(_settingsStore.Provenance, nameof(AppSettings.PlanSlotOverrides));
     public bool CanEditBindings => !IsBusy && !BindingsReadOnly;
+    public bool CanEditSelectedOverride => CanEditBindings && SelectedSlot is { IsStationSerial: false };
     public string BindingOwnershipHint => BindingsReadOnly
         ? "Deployment controls these bindings. Update the environment or command-line configuration to change them."
         : string.Empty;
@@ -284,12 +288,15 @@ public partial class InstrumentsViewModel : ReactiveObject
             string? firstFailure = null;
             try
             {
+                var scripted = useMockVisa && _settingsStore.AppSettings.NativeGpibSimulation is not null;
+                var serial = StationSerialEndpoint.Canonicalize(_settingsStore.AppSettings.SerialEndpoints, allowMock: scripted)
+                    .ToDictionary(endpoint => endpoint.Slot, StringComparer.OrdinalIgnoreCase);
                 foreach (var entry in ProgramCatalog.Enumerate())
                 {
                     try
                     {
                         var plan = InstrumentSlotCollector.CreatePlan(entry);
-                        AddSlotsFromPlan(entry.Id, entry.DisplayName, InstrumentSlotCollector.FromPlan(plan), saved, useMockVisa);
+                        AddSlotsFromPlan(entry.Id, entry.DisplayName, InstrumentSlotCollector.FromPlan(plan, null, null, serial, scripted), saved, useMockVisa);
                     }
                     catch (Exception ex)
                     {
@@ -338,7 +345,7 @@ public partial class InstrumentsViewModel : ReactiveObject
             var existing = saved.FirstOrDefault(o =>
                 string.Equals(o.PlanId, planId, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(o.SlotName, slot.Name, StringComparison.OrdinalIgnoreCase));
-            var identity = _idnStore?.Find(planId, slot.Name);
+            var identity = string.IsNullOrEmpty(slot.StationSerialSlot) ? _idnStore?.Find(planId, slot.Name) : null;
             var resource = string.IsNullOrWhiteSpace(existing?.Resource) ? slot.ResourceName : existing.Resource.Trim();
             var item = new SlotOverrideItemViewModel(
                 planId,
@@ -363,6 +370,12 @@ public partial class InstrumentsViewModel : ReactiveObject
         if (SelectedSlot is null)
         {
             Status = "Select a plan slot.";
+            return;
+        }
+
+        if (SelectedSlot.IsStationSerial)
+        {
+            Status = SelectedSlot.StationSerialHint;
             return;
         }
 
@@ -394,6 +407,11 @@ public partial class InstrumentsViewModel : ReactiveObject
         var supports = queriedVisa?.SupportsMessageQuery ?? queriedOpenTap?.SupportsMessageQuery ?? false;
         if (string.IsNullOrWhiteSpace(address) && SelectedSlot is not null)
         {
+            if (SelectedSlot.IsStationSerial)
+            {
+                Status = SelectedSlot.StationSerialHint;
+                return;
+            }
             address = SelectedSlot.EffectiveResource;
             supports = VisaResourceParser.Parse(address).SupportsMessageQuery;
         }

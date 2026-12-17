@@ -17,6 +17,7 @@ public partial class StationOverridesViewModel : ReactiveObject
 {
     private const int MaxDebugSampleCount = 4096;
     private const int MinDebugIntervalMs = 1;
+    private const string StationSerialHint = "Manage mapped serial ports in Station Settings under Station serial ports.";
 
     private readonly IOpenTapPlanSession _plan;
     private readonly IOpenTapStationSession _station;
@@ -71,9 +72,13 @@ public partial class StationOverridesViewModel : ReactiveObject
     [Reactive] private string _stationSlotSummary = "Station: (load program)";
 
     public ObservableCollection<string> DebugSlotNames { get; } = [];
-    public bool AllowsTemporaryDebugOverlay => _getSelectedProgram()?.ReferenceRules.Count is not > 0;
-    public string TemporaryDebugOverlayHint => AllowsTemporaryDebugOverlay ? string.Empty
-        : "Reference tests use saved authored settings; edit and recompile to change acquisition settings.";
+    private bool OnlyStationSerialSlots => _station.InstrumentSlots.Count > 0
+        && _station.InstrumentSlots.All(slot => !string.IsNullOrEmpty(slot.StationSerialSlot));
+    public bool AllowsTemporaryDebugOverlay => _getSelectedProgram()?.ReferenceRules.Count is not > 0
+        && !OnlyStationSerialSlots;
+    public string TemporaryDebugOverlayHint => _getSelectedProgram()?.ReferenceRules.Count > 0
+        ? "Reference tests use saved authored settings. Edit and recompile to change acquisition settings."
+        : _station.InstrumentSlots.Any(slot => !string.IsNullOrEmpty(slot.StationSerialSlot)) ? StationSerialHint : string.Empty;
 
     public void RefreshStationSlotSummary()
     {
@@ -81,9 +86,11 @@ public partial class StationOverridesViewModel : ReactiveObject
         DebugSlotNames.Clear();
         foreach (var slot in _station.InstrumentSlots)
         {
-            DebugSlotNames.Add(slot.Name);
+            if (string.IsNullOrEmpty(slot.StationSerialSlot)) DebugSlotNames.Add(slot.Name);
         }
         DebugSlotName = DebugSlotNames.FirstOrDefault(name => string.Equals(name, selectedSlot, StringComparison.OrdinalIgnoreCase));
+        this.RaisePropertyChanged(nameof(TemporaryDebugOverlayHint));
+        this.RaisePropertyChanged(nameof(AllowsTemporaryDebugOverlay));
         StationSlotSummary = _station.InstrumentSlots.Count == 0
             ? "Station: (no OpenTAP instruments)"
             : "Station: " + string.Join(", ", _station.InstrumentSlots.Select(s => $"{s.Name}→{s.ResourceName}"));
@@ -206,8 +213,14 @@ public partial class StationOverridesViewModel : ReactiveObject
             return false;
         }
 
-        if (string.IsNullOrWhiteSpace(DebugSlotName)
-            || !_station.InstrumentSlots.Any(slot => string.Equals(slot.Name, DebugSlotName, StringComparison.OrdinalIgnoreCase)))
+        var slot = _station.InstrumentSlots.FirstOrDefault(item => string.Equals(item.Name, DebugSlotName, StringComparison.OrdinalIgnoreCase));
+        if (!string.IsNullOrEmpty(slot?.StationSerialSlot))
+        {
+            _setStatus(StationSerialHint);
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(DebugSlotName) || slot is null)
         {
             _setStatus("Select an existing instrument slot beside Resource before applying the debug overlay.");
             return false;

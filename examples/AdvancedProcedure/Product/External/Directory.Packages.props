@@ -1,3 +1,5 @@
 <Project>
   <Import Project="$(HardwareTestSourceRoot)/Directory.Packages.props" Condition="'$(HardwareTestSourceRoot)' != ''" />
+  <!-- Add product-only PackageVersion entries here. Reference them from the consuming project. -->
+  <ItemGroup />
 </Project>

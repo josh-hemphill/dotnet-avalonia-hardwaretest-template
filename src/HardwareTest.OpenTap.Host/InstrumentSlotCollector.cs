@@ -1,3 +1,4 @@
+using HardwareTest.Core.Settings;
 using OpenTap;
 
 namespace HardwareTest.OpenTap.Host;
@@ -6,12 +7,19 @@ namespace HardwareTest.OpenTap.Host;
 public static class InstrumentSlotCollector
 {
     public static IReadOnlyList<OpenTapInstrumentSlot> FromPlan(TestPlan plan, StationDeviceContext? stationContext = null, string? planId = null)
+        => FromPlan(plan, stationContext, planId, null, false);
+
+    public static IReadOnlyList<OpenTapInstrumentSlot> FromPlan(TestPlan plan, StationDeviceContext? stationContext, string? planId,
+        IReadOnlyDictionary<string, StationSerialEndpoint>? serialEndpoints, bool scriptedNativeGpib)
     {
         ArgumentNullException.ThrowIfNull(plan);
         if (stationContext is not null) ArgumentException.ThrowIfNullOrWhiteSpace(planId);
+        var enabledSerial = serialEndpoints is null ? null : InstrumentResourceAccess.CollectFromSteps(
+            OpenTapStepTree.Flatten(plan).Where(PlanDeviceOverlay.IsEnabled)).OfType<IStationSerialResource>().ToHashSet(ReferenceEqualityComparer.Instance);
         var resources = new List<Instrument>(); var named = new Dictionary<string, Plugins.Instruments.RegisteredInstrument>(StringComparer.OrdinalIgnoreCase);
         foreach (var resource in InstrumentResourceAccess.CollectFromPlan(plan))
         {
+            if (enabledSerial is not null && resource is IStationSerialResource serial && !enabledSerial.Contains(serial)) continue;
             if (resource is Plugins.Instruments.RegisteredInstrument registered)
             {
                 if (named.TryGetValue(resource.Name, out var previous))
@@ -24,9 +32,10 @@ public static class InstrumentSlotCollector
             }
             resources.Add(resource);
         }
-        return resources.Select(resource => Describe(resource, stationContext, planId)).ToArray();
+        return resources.Select(resource => Describe(resource, stationContext, planId, serialEndpoints, scriptedNativeGpib)).ToArray();
     }
-    private static OpenTapInstrumentSlot Describe(Instrument resource, StationDeviceContext? context, string? planId)
+    private static OpenTapInstrumentSlot Describe(Instrument resource, StationDeviceContext? context, string? planId,
+        IReadOnlyDictionary<string, StationSerialEndpoint>? serialEndpoints, bool scriptedNativeGpib)
     {
         var name = string.IsNullOrWhiteSpace(resource.Name) ? resource.GetType().Name : resource.Name;
         var issue = string.Empty; var warning = string.Empty; bool? identity = null;
@@ -52,7 +61,20 @@ public static class InstrumentSlotCollector
             catch (Exception error) when (error is ArgumentException or FormatException or OverflowException or InstrumentComponents.Drivers.DriverException)
             { issue = error.Message; }
         }
-        if (resource is not Plugins.Instruments.RegisteredInstrument && context is not null)
+        if (serialEndpoints is not null && resource is IStationSerialResource { StationSerialSlot.Length: > 0 } serial)
+        {
+            if (serialEndpoints.TryGetValue(serial.StationSerialSlot!, out var endpoint))
+            {
+                address = endpoint.Address;
+                issue = PlanDeviceOverlay.SerialMappingIssue(serial, endpoint, scriptedNativeGpib, context?.IndependentAddressOverride(name)) ?? string.Empty;
+            }
+            else
+            {
+                address = string.Empty;
+                issue = $"Configure the serial station slot '{serial.StationSerialSlot}' before running.";
+            }
+        }
+        else if (resource is not Plugins.Instruments.RegisteredInstrument && context is not null)
         {
             try
             {
@@ -72,7 +94,8 @@ public static class InstrumentSlotCollector
             ResourceName = address,
             ConfigurationIssue = issue,
             ConfigurationWarning = warning,
-            SupportsIdentityQuery = identity
+            SupportsIdentityQuery = resource is IStationSerialResource ? false : identity,
+            StationSerialSlot = (resource as IStationSerialResource)?.StationSerialSlot
         };
     }
 

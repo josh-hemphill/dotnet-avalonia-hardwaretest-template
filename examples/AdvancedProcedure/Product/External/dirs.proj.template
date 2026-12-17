@@ -1,0 +1,20 @@
+<Project DefaultTargets="Build">
+  <ItemGroup>
+    <ProjectReference Include="Plugin/HardwareTest.Examples.AdvancedProcedure.csproj" />
+    <ProjectReference Include="Runner/AdvancedProcedure.csproj" />
+    <ProjectReference Include="Tests/AdvancedProcedure.Tests.csproj" Test="true"
+                      Condition="'$(HardwareTestProductRelease)' != 'true'" />
+  </ItemGroup>
+  <Target Name="Restore">
+    <MSBuild Projects="@(ProjectReference)" Targets="Restore" />
+  </Target>
+  <Target Name="Build">
+    <MSBuild Projects="@(ProjectReference)" Targets="Build" />
+  </Target>
+  <Target Name="VSTest">
+    <MSBuild Projects="@(ProjectReference->WithMetadataValue('Test', 'true'))" Targets="VSTest" />
+  </Target>
+  <Target Name="Clean">
+    <MSBuild Projects="@(ProjectReference)" Targets="Clean" />
+  </Target>
+</Project>

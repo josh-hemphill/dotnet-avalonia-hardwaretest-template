@@ -1,11 +1,12 @@
 import * as fs from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
-import { productNamePattern, productPinFile, reservedProductName } from "./advanced-test-set.ts";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { advancedProductAssemblies, productNamePattern, productPinFile, reservedProductName, scaffoldPinnedProduct, validProductNamespace } from "./advanced-test-set.ts";
 import { commitPattern, exportLocalSource, localGitValue } from "./lib/local-source.ts";
 import { parseArgs } from "node:util";
 import { verifyPublishedRelease } from "./lib/instrument_artifacts.ts";
 import { publishDir, repoRoot } from "./lib/paths.ts";
 import { publishApplications } from "./lib/publish.ts";
+import { refreshProductLocks } from "./lib/product-locks.ts";
 import { defaultRid } from "./lib/rid.ts";
 import { run, runCapture } from "./lib/run.ts";
 import {
@@ -34,7 +35,9 @@ const usage =
     --nuget-config <file> --instrument-archive <file> [--repository <owner/name>]
     --instrument-version <version> --instrument-sha256 <approved digest> --instrument-source <upstream source reference>
   node tools/ci/source-deployment.ts starter <new-test-set>
-  node tools/ci/source-deployment.ts product <product-directory> [--hardwaretest-source <local-checkout>]
+  node tools/ci/source-deployment.ts product init <ProductName> <new-product-directory> [--namespace <Company.Product>]
+  node tools/ci/source-deployment.ts product <product-directory> [--action build|test|refresh-locks]
+    [--hardwaretest-source <local-checkout>]
     --nuget-config <file> --instrument-archive <file> --instrument-version <version>
     --instrument-sha256 <approved digest> --instrument-source <upstream source reference>
   node tools/ci/source-deployment.ts station <kit> <recipe.json> <new-output>
@@ -314,8 +317,13 @@ async function starter(destination: string): Promise<void> {
     console.log(`Starter workspace and recipe ready in ${destination}`);
 }
 
-type ProductPin = { schemaVersion: 1; product: string; commit: string };
-type ProductRecipe = { programId: string; pluginFiles: { source: string; destination: string; rid?: string }[] };
+type ProductPin = { schemaVersion: 1 | 2; product: string; commit: string; namespace?: string };
+type ProductAction = "build" | "test" | "refresh-locks";
+type ProductRecipe = {
+    programId: string;
+    productPlugin?: { directory: string; assembly: string };
+    pluginFiles: { source: string; destination: string; rid?: string }[];
+};
 type ProductBuild = ProductPin & {
     rid: string;
     sdk: string;
@@ -331,7 +339,9 @@ async function readJson<T>(file: string): Promise<T> {
 
 async function readProductPin(product: string): Promise<ProductPin> {
     const pin = await readJson<ProductPin>(join(product, productPinFile));
-    if (pin?.schemaVersion !== 1 || typeof pin.product !== "string" ||
+    const identity = pin?.schemaVersion === 1 ? pin.namespace === undefined
+        : pin?.schemaVersion === 2 && typeof pin.namespace === "string" && validProductNamespace(pin.namespace);
+    if (!identity || typeof pin.product !== "string" ||
         !productNamePattern.test(pin.product) || reservedProductName.test(pin.product) ||
         typeof pin.commit !== "string" || !commitPattern.test(pin.commit)) {
         throw new Error(`Invalid product source pin: ${join(product, productPinFile)}`);
@@ -349,14 +359,45 @@ async function productPluginFiles(recipePath: string, pin: ProductPin, rid: stri
     const files = recipe.pluginFiles.filter(file => !file.rid || file.rid === rid)
         .sort((a, b) => a.destination.localeCompare(b.destination, "en"));
     if (files.length === 0) throw new Error(`Product station recipe has no Plugin files for ${rid}.`);
-    return await Promise.all(files.map(async ({ source, destination }) => ({
-        source,
-        destination,
-        sha256: await hashFile(resolve(dirname(recipePath), source)),
-    })));
+    const folder = await fs.realpath(dirname(recipePath));
+    const assembly = advancedProductAssemblies(pin.product, pin.namespace).plugin;
+    if ((pin.schemaVersion === 2 || recipe.productPlugin) &&
+        (recipe.productPlugin?.directory !== pin.product || recipe.productPlugin.assembly !== assembly)) {
+        throw new Error("Product station recipe does not declare its pinned Plugin directory and assembly.");
+    }
+    const destinations = new Set<string>();
+    const checked = [];
+    for (const { source, destination } of files) {
+        const segments = destination.split("/");
+        const key = destination.toLowerCase();
+        if (segments.length < 2 || segments[0] !== pin.product || destinations.has(key) || key === `${pin.product.toLowerCase()}/package.xml`
+            || segments.some(segment => !/^[A-Za-z0-9._ -]+$/.test(segment) || segment !== segment.trim() || segment.endsWith(".")
+                || reservedProductName.test(segment.split(".")[0]))) {
+            throw new Error(`Expected a unique portable product plugin destination: ${destination}`);
+        }
+        destinations.add(key);
+        const path = resolve(folder, source);
+        const fromRoot = relative(folder, path);
+        if (isAbsolute(source) || /[\\:\r\n]/.test(source) || source.split("/").some(segment => !segment || /[. ]$/.test(segment))
+            || !fromRoot || fromRoot === ".." || fromRoot.startsWith(".." + sep) || isAbsolute(fromRoot)
+            || relative(path, await fs.realpath(path)) !== "") {
+            throw new Error(`Product plugin sources must be regular files inside the product: ${source}`);
+        }
+        const file = await regularFile(path, "product plugin file");
+        const name = segments.at(-1)!.replace(/\.dll$/i, "");
+        if (/^(?:OpenTap|HardwareTest|InstrumentComponents)/i.test(name) &&
+            ![assembly, "InstrumentComponents.IO", "InstrumentComponents.Analysis"].some(allowed => allowed.toLowerCase() === name.toLowerCase())) {
+            throw new Error(`Product plugin file conflicts with an application assembly: ${destination}`);
+        }
+        checked.push({ source, destination, sha256: await hashFile(file) });
+    }
+    if (!destinations.has(`${pin.product}/${assembly}.dll`.toLowerCase())) {
+        throw new Error(`The product station recipe does not include ${assembly}.dll for ${rid}.`);
+    }
+    return checked;
 }
 
-async function buildProduct(product: string, checkout: string, options: Inputs): Promise<void> {
+async function buildProduct(product: string, checkout: string, options: Inputs, action: ProductAction): Promise<void> {
     const rid = nativeRid();
     const pin = await readProductPin(product);
     const artifacts = join(product, "artifacts");
@@ -373,7 +414,7 @@ async function buildProduct(product: string, checkout: string, options: Inputs):
         throw error;
     }
     try {
-        await fs.rm(receipt, { force: true });
+        if (action !== "test") await fs.rm(receipt, { force: true });
         const config = await regularFile(options["nuget-config"], "--nuget-config");
         const nugetConfigSha256 = await hashFile(config);
         const instrument = await readInstrument(options);
@@ -385,19 +426,46 @@ async function buildProduct(product: string, checkout: string, options: Inputs):
             const { properties, env } = restoreOptions(config, packages);
             const sdk = await runCapture(["dotnet", "--version"], { cwd: product, env });
             if (sdk.code !== 0) throw new Error(`Install the product's pinned SDK. ${sdk.stderr.trim()}`);
-            await run([
-                "dotnet", "build", join("Runner", pin.product + ".csproj"), "-c", "Release", "-r", rid,
-                ...properties, ...approvedTAP,
+            const graph = await fs.lstat(join(product, "dirs.proj")).catch((error: NodeJS.ErrnoException) => {
+                if (error.code === "ENOENT") return undefined;
+                throw error;
+            });
+            if (graph && !graph.isFile()) throw new Error("The product dirs.proj must be a regular file.");
+            if (!graph && action !== "build") throw new Error("Add a product dirs.proj before running tests or refreshing locks.");
+            const project = graph ? "dirs.proj" : join("Runner", pin.product + ".csproj");
+            const sourceProperties = [
+                ...approvedTAP,
                 `-p:HardwareTestSourceRoot=${source}`,
                 `-p:HardwareTestSourceRevision=${pin.commit.slice(0, 7)}`,
                 `-p:HardwareTestSourceRevisionDate=${sourceDate}`,
-            ], {
-                cwd: product,
-                env: { ...env, GITHUB_SHA: "" },
-            });
+            ];
+            if (action === "refresh-locks") {
+                const refreshed = await refreshProductLocks(product, source, async staged => {
+                    await run([
+                        "dotnet", "restore", project, "-p:Configuration=Release", `-p:RuntimeIdentifier=${rid}`,
+                        ...properties.filter(property => property !== "-p:RestoreLockedMode=true"),
+                        ...sourceProperties, "-p:HardwareTestRefreshProductLocks=true",
+                    ], { cwd: staged, env: { ...env, GITHUB_SHA: "", RestoreLockedMode: "true" } });
+                    if (await hashFile(config) !== nugetConfigSha256) throw new Error("NuGet configuration changed during restore.");
+                }, async staged => {
+                    await run([
+                        "dotnet", "restore", project, "--force", "-p:Configuration=Release", `-p:RuntimeIdentifier=${rid}`,
+                        ...properties, ...sourceProperties, "-p:RestoreForceEvaluate=false",
+                    ], { cwd: staged, env: { ...env, GITHUB_SHA: "" } });
+                    if (await hashFile(config) !== nugetConfigSha256) throw new Error("NuGet configuration changed during locked restore.");
+                });
+                console.log(refreshed.length ? `Refreshed product locks: ${refreshed.join(", ")}` : "Product locks already match the approved graph.");
+                return;
+            }
+            await run([
+                "dotnet", action, project, "-c", "Release", "-r", rid,
+                ...properties, ...sourceProperties,
+                ...(action === "build" ? ["-p:HardwareTestProductRelease=true"] : []),
+            ], { cwd: product, env: { ...env, GITHUB_SHA: "" } });
             if (await hashFile(config) !== nugetConfigSha256) {
                 throw new Error("NuGet configuration changed during the build.");
             }
+            if (action === "test") return;
             const { version, sha256, source: instrumentSource } = instrument;
             const build: ProductBuild = {
                 ...pin,
@@ -413,12 +481,12 @@ async function buildProduct(product: string, checkout: string, options: Inputs):
             await fs.rename(pending, receipt);
         });
     } catch (error) {
-        await fs.rm(receipt, { force: true });
+        if (action !== "test") await fs.rm(receipt, { force: true });
         throw error;
     } finally {
         await fs.rmdir(lock);
     }
-    console.log(`Product ready using HardwareTest ${pin.commit}. Build receipt: ${receipt}`);
+    if (action === "build") console.log(`Product ready using HardwareTest ${pin.commit}. Build receipt: ${receipt}`);
 }
 
 async function requireMatchingBuild(recipe: string, kitLock: string, rid: string): Promise<ProductBuild> {
@@ -428,7 +496,7 @@ async function requireMatchingBuild(recipe: string, kitLock: string, rid: string
     await requireAbsent(lock);
     const receipt = await regularFile(productReceipt(root, rid), "successful product build receipt");
     const built = await readJson<ProductBuild>(receipt);
-    if (built.schemaVersion !== 1 || built.product !== pin.product || built.commit !== pin.commit ||
+    if (built.schemaVersion !== pin.schemaVersion || built.product !== pin.product || built.commit !== pin.commit || built.namespace !== pin.namespace ||
         built.rid !== rid || !built.instrument || !instrumentVersionPattern.test(built.instrument.version) ||
         !sha256Pattern.test(built.instrument.sha256)) {
         throw new Error("Product build receipt does not match its source pin, RID or approved instrument archive. Rebuild the product.");
@@ -551,12 +619,20 @@ if (import.meta.main) {
     try {
         const [command, ...args] = process.argv.slice(2);
         const common = { "nuget-config": { type: "string" } } as const;
-        if (command === "build" || command === "product") {
+        if (command === "product" && args[0] === "init") {
+            const { positionals, values } = parseArgs({
+                args: args.slice(1), allowPositionals: true,
+                options: { namespace: { type: "string" } },
+            });
+            if (positionals.length !== 2) throw new Error(usage);
+            console.log(await scaffoldPinnedProduct(repoRoot(), positionals[0], resolve(positionals[1]), values.namespace));
+        } else if (command === "build" || command === "product") {
             const { positionals, values } = parseArgs({
                 args,
                 allowPositionals: true,
                 options: {
                     ...common,
+                    action: { type: "string" },
                     commit: { type: "string" },
                     repository: { type: "string" },
                     "hardwaretest-source": { type: "string" },
@@ -569,9 +645,11 @@ if (import.meta.main) {
             if (positionals.length !== 1) throw new Error(usage);
             if (command === "product") {
                 if (values.commit || values.repository) throw new Error("The external product records its source commit in hardwaretest-source.json.");
-                await buildProduct(resolve(positionals[0]), resolve(values["hardwaretest-source"] ?? repoRoot()), values);
+                const action = values.action ?? "build";
+                if (action !== "build" && action !== "test" && action !== "refresh-locks") throw new Error(usage);
+                await buildProduct(resolve(positionals[0]), resolve(values["hardwaretest-source"] ?? repoRoot()), values, action);
             } else {
-                if (values["hardwaretest-source"]) throw new Error("Use the approved HardwareTest checkout to run build.");
+                if (values["hardwaretest-source"] || values.action) throw new Error("Use the approved HardwareTest checkout to run build.");
                 await build(resolve(positionals[0]), values);
             }
         } else if (

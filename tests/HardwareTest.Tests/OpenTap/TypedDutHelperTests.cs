@@ -14,6 +14,143 @@ namespace HardwareTest.Tests.OpenTap;
 public sealed class TypedDutHelperTests
 {
     [Fact]
+    public void Scripted_native_runs_apply_and_retire_the_named_mock_serial_binding()
+    {
+        using var directory = new TempDataDirectory();
+        var serial = new SerialDutPort { Name = "Serial fixture", Address = "COM147", StationSerialSlot = "fixture" };
+        var plan = new global::OpenTap.TestPlan();
+        plan.ChildTestSteps.Add(new FixtureProcedureStep { Serial = serial });
+        var context = new StationDeviceContext("fixture", []);
+        var mappings = StationSerialEndpoint.Canonicalize([new("Fixture", "mock::serial", 9600, 500)], allowMock: true)
+            .ToDictionary(endpoint => endpoint.Slot, StringComparer.OrdinalIgnoreCase);
+
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            using var overlay = PlanDeviceOverlay.Apply(plan, context, mappings, scriptedNativeGpib: true, stationDataDirectory: directory.Path);
+            serial.Open();
+            Assert.Equal("SIM-001", serial.ReadIdentity().Serial);
+            serial.Close();
+        }
+
+        Assert.Equal("COM147", serial.Address);
+        _ = Assert.Throws<InvalidOperationException>(serial.Open);
+        Assert.False(Directory.Exists(Path.Combine(directory.Path, "serial-claims")));
+    }
+
+    [Theory]
+    [InlineData("COM147", null, "needs a mock mapping")]
+    [InlineData("MOCK::UNKNOWN", null, "no mock provider")]
+    [InlineData("MOCK::SERIAL", "COM147", "conflicts with the run's address override")]
+    public void Scripted_serial_admission_refuses_unqualified_mappings_before_apply(string mapped, string? addressOverride, string reason)
+    {
+        var serial = new SerialDutPort { Name = "Serial fixture", Address = "COM147", StationSerialSlot = "fixture" };
+        var plan = new global::OpenTap.TestPlan();
+        plan.ChildTestSteps.Add(new FixtureProcedureStep { Serial = serial });
+        var addresses = addressOverride is null ? null : new Dictionary<string, string> { [serial.Name] = addressOverride };
+        var context = new StationDeviceContext("fixture", [], addresses);
+        var mappings = new Dictionary<string, StationSerialEndpoint> { ["fixture"] = new("fixture", mapped) };
+
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            PlanDeviceOverlay.Apply(plan, context, mappings, scriptedNativeGpib: true, stationDataDirectory: "unused"));
+        Assert.Contains(reason, error.Message, StringComparison.Ordinal);
+        Assert.Equal("COM147", serial.Address);
+        Assert.False(serial.IsConnected);
+        _ = Assert.Throws<InvalidOperationException>(serial.Open);
+    }
+
+    [Fact]
+    public async Task Debug_binding_cannot_replace_a_station_serial_mapping()
+    {
+        using var directory = new TempDataDirectory();
+        var path = Path.Combine(directory.Path, "managed.TapPlan");
+        var serial = new SerialDutPort { Name = "Serial fixture", StationSerialSlot = "fixture", Address = "COM147" };
+        var plan = new global::OpenTap.TestPlan();
+        plan.ChildTestSteps.Add(new FixtureProcedureStep { Serial = serial });
+        plan.Save(path);
+
+        var session = new OpenTapSession(new AppSettings { SerialEndpoints = [new("fixture", "COM148")] });
+        await session.LoadPlanAsync(path);
+        var before = Assert.Single(session.InstrumentSlots, slot => slot.Name == serial.Name);
+        Assert.Equal("COM148", before.ResourceName);
+        Assert.False(session.TryBindSlotResource("serial FIXTURE", "COM149"));
+        Assert.Same(before, Assert.Single(session.InstrumentSlots, slot => slot.Name == serial.Name));
+        Assert.False(Directory.Exists(Path.Combine(directory.Path, "serial-claims")));
+    }
+
+    [Theory]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, true)]
+    public void Native_serial_preflight_and_runtime_agree_on_duplicate_owners(bool mappedFirst, bool mappedSecond, bool shared)
+    {
+        _ = PublishedLibraryMetadataFixture.Assembly;
+        using var directory = new TempDataDirectory();
+        var path = Path.Combine(directory.Path, "serial.TapPlan");
+        static SerialDutPort Port(string name, bool mapped)
+        {
+            return new SerialDutPort
+            {
+                Name = name,
+                Address = mapped ? "COM147" : "mock::SERIAL",
+                StationSerialSlot = mapped ? "fixture" : null,
+            };
+        }
+        var first = Port("DUT A", mappedFirst);
+        var second = shared ? first : Port("DUT B", mappedSecond);
+        var plan = new global::OpenTap.TestPlan();
+        plan.ChildTestSteps.Add(new FixtureProcedureStep { Serial = first });
+        plan.ChildTestSteps.Add(new FixtureProcedureStep { Serial = second });
+        plan.Save(path);
+        var settings = new AppSettings
+        {
+            UseMockVisa = true,
+            NativeGpibEndpoints = [new("GPIB247::7::INSTR", DriverId: "keysight.34401a", Commissioning: "GpibScpiRevision2Confirmed")],
+            NativeGpibSimulation = new("transcript.json", new string('0', 64)),
+            SerialEndpoints = [new("Fixture", "MOCK::SERIAL")],
+        };
+        var report = PlanContractValidator.ValidateFile(path, new()
+        {
+            Settings = settings,
+            ValidateNativeInventory = true,
+            ValidateStationSerialBindings = true,
+            EnablePhysicalExecution = false,
+        });
+        Assert.DoesNotContain(report.Findings, finding => finding.Code is "NATIVE_INVENTORY" or PlanContractValidator.Codes.PlanLoadFailed);
+        var loaded = global::OpenTap.TestPlan.Load(path);
+        LogicalInstrumentBindings.Canonicalize(loaded, path);
+        var mappings = StationSerialEndpoint.Canonicalize(settings.SerialEndpoints, allowMock: true)
+            .ToDictionary(endpoint => endpoint.Slot, StringComparer.OrdinalIgnoreCase);
+        PlanDeviceOverlay Apply()
+        {
+            return PlanDeviceOverlay.Apply(loaded, new StationDeviceContext("serial", []), mappings,
+                scriptedNativeGpib: true, stationDataDirectory: directory.Path);
+        }
+        var issues = report.Findings.Where(finding => finding.Code == PlanContractValidator.Codes.StationSerialBinding);
+        if (shared)
+        {
+            Assert.Empty(issues);
+            using var binding = Apply();
+        }
+        else
+        {
+            Assert.Contains("cannot share endpoint", Assert.Single(issues).Message);
+            Assert.Contains("cannot share endpoint", Assert.Throws<InvalidOperationException>(Apply).Message);
+        }
+
+        Assert.All(InstrumentResourceAccess.CollectFromPlan(loaded), instrument => Assert.False(instrument.IsConnected));
+        Assert.False(Directory.Exists(Path.Combine(directory.Path, "serial-claims")));
+    }
+
+    [Fact]
+    public void Mock_serial_endpoint_has_one_owner_after_normalization()
+    {
+        var error = Assert.Throws<InvalidDataException>(() => StationSerialEndpoint.Canonicalize(
+            [new("first", "mock::SERIAL"), new("second", "MOCK::serial")], allowMock: true));
+        Assert.Contains("assigned to multiple slots", error.Message);
+    }
+
+    [Fact]
     public void Deployed_serial_plan_resolves_exact_station_slots_during_passive_validation()
     {
         using var directory = new TempDataDirectory();

@@ -1,7 +1,9 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
+using HardwareTest.Core.Settings;
 using HardwareTest.Deployment;
+using HardwareTest.Examples.AdvancedProcedure;
 using HardwareTest.Tests.Fixtures;
 using Xunit;
 
@@ -23,6 +25,33 @@ public sealed class StationDeploymentTests
         Assert.Empty(recipe.Smoke!.Slots);
         Assert.Equal(90, recipe.Smoke.TimeoutSeconds);
         Assert.Equal(["status"], recipe.Smoke.Reports);
+    }
+
+    [Fact]
+    public void Product_inventory_preserves_nested_files_and_rejects_host_aliases_and_metadata_collisions()
+    {
+        using var temp = new TempDataDirectory();
+        var plugin = typeof(SerialDutPort).Assembly;
+        var identity = new StationProductPlugin("Device", plugin.GetName().Name!);
+        File.Copy(plugin.Location, Path.Combine(temp.Path, "product.dll"));
+        File.Copy(typeof(AppSettings).Assembly.Location, Path.Combine(temp.Path, "alias.dll"));
+        File.WriteAllText(Path.Combine(temp.Path, "calibration.json"), "{}");
+        var recipe = new StationRecipe
+        {
+            SchemaVersion = 1, ReleaseLock = "pin.json", ProgramId = "device", ProductPlugin = identity,
+            PluginFiles = [new("product.dll", $"Device/{identity.Assembly}.dll"), new("calibration.json", "Device/data/calibration.json")],
+        };
+        var captured = StationProductPluginFiles.Capture(temp.Path, recipe, identity, StationDeployment.CurrentRid);
+        Assert.Contains(captured, file => file.Destination == "Device/data/calibration.json" && file.Bytes.AsSpan().SequenceEqual("{}"u8));
+
+        var alias = recipe with { PluginFiles = [.. recipe.PluginFiles, new("alias.dll", "Device/helper.dll")] };
+        Assert.Contains("assembly identity", Assert.Throws<InvalidDataException>(() =>
+            StationProductPluginFiles.Capture(temp.Path, alias, identity, StationDeployment.CurrentRid)).Message);
+        Assert.Contains("owned by the application", Assert.Throws<InvalidDataException>(() =>
+            StationProductPluginFiles.Capture(temp.Path, recipe, identity with { Assembly = "HardwareTest.Core" }, StationDeployment.CurrentRid)).Message);
+        var reserved = recipe with { PluginFiles = [.. recipe.PluginFiles, new("calibration.json", "Device/package.XML")] };
+        Assert.Contains("portable product plugin destination", Assert.Throws<InvalidDataException>(() =>
+            StationProductPluginFiles.Capture(temp.Path, reserved, identity, StationDeployment.CurrentRid)).Message);
     }
 
     [Fact]
