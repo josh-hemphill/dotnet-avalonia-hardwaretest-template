@@ -7,6 +7,42 @@ internal sealed partial class ProgressResultListener
 {
     private readonly System.Collections.Concurrent.ConcurrentDictionary<CommissioningKey, string> _commissioning = new();
     private readonly HashSet<CommissioningKey> _published = [];
+    private readonly List<CommissioningEvidence> _definitions;
+    private readonly List<CommissioningUse> _uses;
+
+    private CommissioningUse RecordUse(CommissioningKey key, Guid stepRunId, Guid? stepId, string? publicationId)
+    {
+        var use = new CommissioningUse(key, stepRunId, stepId, publicationId);
+        var registered = Resolve(key);
+        lock (_published)
+        {
+            var definition = _published.Add(key) ? registered : null;
+            if (definition is not null) _definitions.Add(definition);
+            _uses.Add(use);
+            _export?.WriteCommissioning(use, definition);
+        }
+        return use;
+    }
+
+    private CommissioningUse? RecordStepCommissioning(TestStepRun step)
+    {
+        if (step.Parameters["HardwareTestHostCommissioning", "HardwareTest"] is not string digest
+            || !digest.StartsWith(CommissioningKey.Prefix, StringComparison.Ordinal))
+        {
+            return null;
+        }
+        try
+        {
+            var address = (string)step.Parameters["HardwareTestEndpoint", "HardwareTest"];
+            var driver = (string)step.Parameters["HardwareTestDriverId", "HardwareTest"];
+            return RecordUse(new(address, driver, digest[CommissioningKey.Prefix.Length..]), step.Id, step.TestStepId, null);
+        }
+        catch (Exception)
+        {
+            RejectInstrumentPublication("commissioning");
+            return null;
+        }
+    }
 
     internal void RegisterCommissioning(CommissioningKey key, string text) => _commissioning.TryAdd(key, text);
 
@@ -32,8 +68,10 @@ internal sealed partial class ProgressResultListener
         var producer = ResultProducer(stepRunId);
         var path = _resolvePath(producer.Id ?? "", producer.Name) ?? string.Empty;
         var rows = InstrumentResultTables.Read(result, received, _executions.GetValueOrDefault(stepRunId)?.StepRun, Resolve);
-        if (rows[0].InstrumentResult is { Commissioning: { } entry } first && !_published.Add(entry.Key))
-            rows[0].InstrumentResult = first with { Commissioning = entry with { Definition = null } };
+        if (rows[0].InstrumentResult is { Commissioning: { } key } first)
+        {
+            _ = RecordUse(key, stepRunId, _executions.GetValueOrDefault(stepRunId)?.Producer, first.PublicationId);
+        }
         foreach (var sample in rows)
         {
             sample.StepPath = path;

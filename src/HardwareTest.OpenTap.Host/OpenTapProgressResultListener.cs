@@ -54,10 +54,14 @@ internal sealed partial class ProgressResultListener : ResultListener
         Func<bool>? isCancellationRequested = null,
         OpenTapFileResultExporter? export = null,
         Action<string>? instrumentPublicationFailure = null,
-        IReadOnlyDictionary<Guid, string>? authoredSlots = null)
+        IReadOnlyDictionary<Guid, string>? authoredSlots = null,
+        List<CommissioningEvidence>? definitions = null,
+        List<CommissioningUse>? uses = null)
     {
         _progress = HardwareObserverContext.Wrap(progress);
         _samples = samples;
+        _definitions = definitions ?? [];
+        _uses = uses ?? [];
         _events = events;
         _steps = steps;
         _stepStarted = stepStarted;
@@ -145,6 +149,7 @@ internal sealed partial class ProgressResultListener : ResultListener
         var passed = stepRun.Verdict is Verdict.Pass or Verdict.NotSet;
         var completed = new StepResultRecord
         {
+            Commissioning = RecordStepCommissioning(stepRun),
             StepId = id,
             StepType = stepRun.TestStepName,
             StepPath = _resolvePath(id, stepRun.TestStepName) ?? string.Empty,

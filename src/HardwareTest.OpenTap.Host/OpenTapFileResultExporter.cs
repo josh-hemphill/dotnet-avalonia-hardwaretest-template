@@ -72,21 +72,34 @@ internal sealed class OpenTapFileResultExporter(string outputDirectory, ILogger?
 
     internal void Close() => FlushAndClose();
 
+    internal void WriteCommissioning(CommissioningUse use, CommissioningEvidence? evidence)
+    {
+        lock (_sync)
+        {
+            var step = use.StepRunId.ToString("D");
+            if (evidence is { Definition: { } text })
+            {
+                var definitions = GetOrCreateWriter("InstrumentComponents.Commissioning",
+                    ["Version", "Endpoint", "DriverId", "Sha256", "DefinitionUtf8Base64"], identity: "commissioning-index")
+                    ?? throw new IOException("Cannot write commissioning definitions.");
+                definitions.Stream.WriteLine(string.Join(",", new[] { step,
+                    evidence.Version.ToString(CultureInfo.InvariantCulture), evidence.Key.Endpoint, evidence.Key.DriverId,
+                    evidence.Key.Sha256, Convert.ToBase64String(Encoding.UTF8.GetBytes(text)) }.Select(Escape)));
+            }
+            var links = GetOrCreateWriter("InstrumentComponents.CommissioningUses",
+                ["StepId", "PublicationId", "Endpoint", "DriverId", "Sha256"], identity: "commissioning-uses")
+                ?? throw new IOException("Cannot write commissioning uses.");
+            links.Stream.WriteLine(string.Join(",", new[] { step, use.StepId?.ToString("D") ?? "",
+                use.PublicationId ?? "", use.Key.Endpoint, use.Key.DriverId, use.Key.Sha256 }.Select(Escape)));
+        }
+    }
+
     internal void WriteInstrumentPublication(Guid stepRunId, ResultTable result, DateTimeOffset receivedAt, InstrumentResultProvenance metadata)
     {
         try
         {
             lock (_sync)
             {
-                if (metadata.Commissioning is { Definition: { } text } evidence)
-                {
-                    var definitions = GetOrCreateWriter("InstrumentComponents.Commissioning",
-                        ["Version", "Endpoint", "DriverId", "Sha256", "DefinitionUtf8Base64"], identity: "commissioning-index")
-                        ?? throw new IOException("Cannot write commissioning definitions.");
-                    definitions.Stream.WriteLine(string.Join(",", new[] { stepRunId.ToString("D"),
-                        evidence.Version.ToString(CultureInfo.InvariantCulture), evidence.Key.Endpoint, evidence.Key.DriverId,
-                        evidence.Key.Sha256, Convert.ToBase64String(Encoding.UTF8.GetBytes(text)) }.Select(Escape)));
-                }
                 var writer = GetOrCreateWriter("InstrumentComponents.Publications", ["Table", "PublicationId", "HostReceivedUtc", "ParametersJson"], identity: "publication-index");
                 if (writer is null && metadata.Commissioning is not null) throw new IOException("Cannot write commissioning reference.");
                 writer?.Stream.WriteLine(string.Join(",", new[] { stepRunId.ToString("D"), metadata.Table, metadata.PublicationId,

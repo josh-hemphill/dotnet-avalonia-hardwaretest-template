@@ -19,6 +19,8 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
 {
     private readonly List<StoredSample> _samples = [];
     private readonly List<StoredEvent> _events = [];
+    private readonly List<CommissioningEvidence> _commissioning = [];
+    private readonly List<CommissioningUse> _commissioningUses = [];
     private readonly List<StepResultRecord> _steps = [];
     private readonly Dictionary<string, DateTimeOffset> _stepStarted = new(StringComparer.OrdinalIgnoreCase);
     private readonly AppSettings _settings;
@@ -211,6 +213,8 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
         _events.Clear();
         _steps.Clear();
         _stepStarted.Clear();
+        _commissioning.Clear();
+        _commissioningUses.Clear();
         Control.BeginRun(cancellationToken);
 
         var started = _clock.UtcNow;
@@ -257,7 +261,9 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
                 () => Control.IsCancellationRequested,
                 exportListener,
                 deviceFailures.Enqueue,
-                authoredSlots);
+                authoredSlots,
+                _commissioning,
+                _commissioningUses);
 
             var inheritedConnector = global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.Connector;
             var inheritedResolver = global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.BindingResolver;
@@ -468,6 +474,8 @@ public sealed partial class OpenTapRunContext : IStepRuntime, IOperatorReference
             DutRevision = dutIdentity?.Revision ?? dut?.Revision,
             StartedAt = started,
             CompletedAt = _clock.UtcNow,
+            Commissioning = [.. _commissioning],
+            CommissioningUses = [.. _commissioningUses],
             Samples = [.. _samples],
             Events = [.. _events],
             Steps = [.. _steps],

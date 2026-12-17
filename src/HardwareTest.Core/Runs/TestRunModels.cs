@@ -70,6 +70,8 @@ public sealed class TestRunRecord
     public string? DutPartNumber { get; set; }
     public string? DutRevision { get; set; }
     public string? SessionId { get; set; }
+    public List<CommissioningEvidence> Commissioning { get; set; } = [];
+    public List<CommissioningUse> CommissioningUses { get; set; } = [];
     public StationHealthUse? StationHealth { get; set; }
     public Dictionary<string, StationHealthUse>? SuiteHealthVariances { get; set; }
     public RunSimulationEvidence? Simulation { get; set; }
@@ -201,6 +203,7 @@ public sealed class SuiteRunRecord
 
 public sealed class StepResultRecord
 {
+    public CommissioningUse? Commissioning { get; set; }
     public string StepId { get; set; } = string.Empty;
     public string StepType { get; set; } = string.Empty;
     public string StepPath { get; set; } = string.Empty;
@@ -359,7 +362,7 @@ public sealed class StoredSample
 
 public sealed record InstrumentResultProvenance(string Table, string PublicationId, Dictionary<string, string> Parameters)
 {
-    public CommissioningEvidence? Commissioning { get; init; }
+    public CommissioningKey? Commissioning { get; init; }
 }
 
 /// Well-known StoredSample.ResultSource values.

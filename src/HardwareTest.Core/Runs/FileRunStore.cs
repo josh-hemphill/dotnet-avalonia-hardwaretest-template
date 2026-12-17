@@ -202,7 +202,7 @@ public sealed class FileRunStore : IRunStore
 
     private void RequireReadableEvidence(TestRunRecord run, string path)
     {
-        _ = CommissioningKey.Resolve(run.Samples);
+        _ = CommissioningKey.Resolve(run);
         if (_scriptedRuns is { } scripted && scripted != (run.Simulation is not null))
             throw new InvalidDataException("This evidence belongs to a different execution mode. Open the station with the matching production or scripted profile.");
 

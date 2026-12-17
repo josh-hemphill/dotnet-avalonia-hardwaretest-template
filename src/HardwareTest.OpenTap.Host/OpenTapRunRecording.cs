@@ -115,6 +115,8 @@ public sealed class OpenTapRunSummaryDto
     public string? OperatorName { get; set; }
     public DateTimeOffset StartedAt { get; set; }
     public DateTimeOffset CompletedAt { get; set; }
+    public List<CommissioningEvidence> Commissioning { get; set; } = [];
+    public List<CommissioningUse> CommissioningUses { get; set; } = [];
     public List<StoredSample> Samples { get; set; } = [];
     public List<StoredEvent> Events { get; set; } = [];
     public List<StepResultRecord> Steps { get; set; } = [];
@@ -133,6 +135,8 @@ public sealed class OpenTapRunSummaryDto
         OperatorName = s.OperatorName,
         StartedAt = s.StartedAt,
         CompletedAt = s.CompletedAt,
+        Commissioning = [.. s.Commissioning],
+        CommissioningUses = [.. s.CommissioningUses],
         Samples = [.. s.Samples],
         Events = [.. s.Events],
         Steps = [.. s.Steps],
@@ -152,6 +156,8 @@ public sealed class OpenTapRunSummaryDto
         OperatorName = OperatorName,
         StartedAt = StartedAt,
         CompletedAt = CompletedAt,
+        Commissioning = [.. Commissioning],
+        CommissioningUses = [.. CommissioningUses],
         Samples = [.. Samples],
         Events = [.. Events],
         Steps = [.. Steps],

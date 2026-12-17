@@ -220,6 +220,8 @@ internal static class DeploymentSmokeCommand
             CompletedAt = run.CompletedAt,
             Result = run.Result,
             ErrorMessage = run.ErrorMessage,
+            Commissioning = run.Commissioning,
+            CommissioningUses = run.CommissioningUses,
             Steps = run.Steps,
             Events = run.Events,
             Samples = run.Samples,

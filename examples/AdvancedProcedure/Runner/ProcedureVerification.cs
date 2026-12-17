@@ -277,6 +277,8 @@ internal static partial class ProcedureVerification
             StartedAt = summary.StartedAt,
             CompletedAt = summary.CompletedAt,
             Result = summary.Result,
+            Commissioning = summary.Commissioning,
+            CommissioningUses = summary.CommissioningUses,
             Steps = summary.Steps,
             Events = summary.Events,
             Samples = summary.Samples,

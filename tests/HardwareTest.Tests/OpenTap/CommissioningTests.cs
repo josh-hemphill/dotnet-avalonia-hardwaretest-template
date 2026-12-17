@@ -116,6 +116,31 @@ public sealed class CommissioningTests
         Assert.DoesNotContain(PlanContractValidator.ValidateFile(path, options).Findings, f => f.Code is "DEVICE_STATION_BINDING" or "PLAN_LOAD_FAILED");
     }
 
+    [Fact]
+    public void Passive_preflight_rejects_unbound_hp3497a_inputs()
+    {
+        using var temp = new TempDataDirectory();
+        var path = Path.Combine(temp.Path, "inputs.TapPlan");
+        var plan = new TestPlan();
+        var step = new DeviceOperationStep
+        {
+            Instrument = new RegisteredInstrument { Name = "Input", DriverId = "keysight.hp3497a", VisaAddress = Address },
+            Operation = "DataAcquisitionMeasureVoltageDc",
+            Arguments = "channel=1",
+        };
+        plan.ChildTestSteps.Add(step);
+        const string inventory = """{"option001":true,"normalDvmRoutingConfirmed":true,"inputs":[{"channel":1,"slot":0,"local":0,"module":"Option010","compensation":"None"}]}""";
+        var settings = new AppSettings { NativeGpibEndpoints = [new(Address, DriverId: "keysight.hp3497a", Commissioning: inventory)] };
+        var options = new PlanContractOptions { Settings = settings, ValidateNativeInventory = true };
+        plan.Save(path);
+        Assert.DoesNotContain(PlanContractValidator.ValidateFile(path, options).Findings,
+            f => f.Code is "DEVICE_CONFIGURATION" or "DEVICE_STATION_UNRESOLVED" or "NATIVE_INVENTORY" or "PLAN_LOAD_FAILED");
+        step.Arguments = "channel=2";
+        plan.Save(path);
+        Assert.Contains(PlanContractValidator.ValidateFile(path, options).Findings,
+            f => f.Code == "DEVICE_CONFIGURATION" && f.Message.Contains("HP 3497A", StringComparison.Ordinal));
+    }
+
     private static ResultTable Publication(CommissioningKey key, bool marker = false)
     {
         var claims = JsonSerializer.Serialize(new Dictionary<string, string>
@@ -141,7 +166,7 @@ public sealed class CommissioningTests
         var run = new TestRunRecord { RunId = "large", PlanName = "Router", StartedAt = now, CompletedAt = now, Result = RunResult.Passed };
         var export = new OpenTapFileResultExporter(temp.Path);
         var listener = new ProgressResultListener(null, run.Samples, [], [], [], (_, _, _, _, _) => { }, (_, _) => null,
-            new TestPlan(), new FakeClock(now), export: export);
+            new TestPlan(), new FakeClock(now), export: export, definitions: run.Commissioning, uses: run.CommissioningUses);
         var original = StationPilotHelperTests.LargeInventory();
         var changed = original + "\r\n  ";
         export.Start();
@@ -157,16 +182,16 @@ public sealed class CommissioningTests
         finally { export.Close(); }
         Assert.Null(listener.InstrumentPublicationError);
         Assert.Equal(4, run.Samples.Count);
-        Assert.Null(run.Samples[1].InstrumentResult!.Commissioning!.Definition);
+        Assert.Equal(3, run.Commissioning.Count);
+        Assert.Equal(4, run.CommissioningUses.Count);
         var store = new FileRunStore(temp.RunsDirectory);
         await store.SaveAsync(run);
         var saved = (await store.LoadAsync(run.RunId))!;
-        var resolved = CommissioningKey.Resolve(saved.Samples);
+        var resolved = CommissioningKey.Resolve(saved);
         Assert.Equal(3, resolved.Count);
-        var first = saved.Samples[0].InstrumentResult!;
-        var entry = first.Commissioning!;
+        var entry = saved.Commissioning[0];
         Assert.Equal(original, resolved[entry.Key]);
-        Assert.Equal(changed, resolved[saved.Samples[2].InstrumentResult!.Commissioning!.Key]);
+        Assert.Equal(changed, resolved[saved.Samples[2].InstrumentResult!.Commissioning!]);
 
         var index = File.ReadAllLines(Path.Combine(temp.Path, "InstrumentComponents.Commissioning.csv"));
         Assert.Equal(4, index.Length);
@@ -187,12 +212,25 @@ public sealed class CommissioningTests
         foreach (var bad in new CommissioningEvidence?[] { null, entry with { Definition = null }, entry with { Definition = changed },
             entry with { Version = 2 }, entry with { Key = entry.Key with { Endpoint = "other" } } })
         {
-            saved.Samples[0].InstrumentResult = first with { Commissioning = bad };
+            saved.Commissioning[0] = bad!;
             _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.SaveAsync(saved));
             _ = await Assert.ThrowsAsync<InvalidDataException>(() => reports.CompileReportAsync(saved, ReportKinds.Certification));
         }
+        saved.Commissioning[0] = entry;
         var path = Path.Combine(store.GetRunDirectory(run.RunId), "run.json");
-        File.WriteAllText(path, File.ReadAllText(path).Replace("Hp34922A", "Hp34937A", StringComparison.Ordinal));
+        var originalJson = File.ReadAllText(path);
+        foreach (var sample in saved.Samples.Take(2))
+        {
+            var previous = sample.InstrumentResult;
+            sample.InstrumentResult = null;
+            _ = await Assert.ThrowsAsync<InvalidDataException>(() => reports.CompileReportAsync(saved, ReportKinds.Certification));
+            sample.InstrumentResult = previous;
+        }
+        var damaged = System.Text.Json.Nodes.JsonNode.Parse(originalJson)!;
+        Assert.True(damaged["samples"]![0]!.AsObject().Remove("instrumentResult"));
+        File.WriteAllText(path, damaged.ToJsonString());
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.LoadAsync(run.RunId));
+        File.WriteAllText(path, originalJson.Replace("Hp34922A", "Hp34937A", StringComparison.Ordinal));
         _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.LoadAsync(run.RunId));
     }
 

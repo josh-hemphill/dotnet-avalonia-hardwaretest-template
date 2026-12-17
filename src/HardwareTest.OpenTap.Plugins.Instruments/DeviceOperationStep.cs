@@ -32,6 +32,8 @@ public sealed partial class DeviceOperationStep : TestStep, IFormatName, IRegist
     public string MarkerLimitUnit { get; set; } = string.Empty;
 
     [Browsable(false), XmlIgnore, MetaData(Group = "HardwareTest")]
+    public string HardwareTestEndpoint => Instrument?.EffectiveBinding.Address ?? string.Empty;
+    [Browsable(false), XmlIgnore, MetaData(Group = "HardwareTest")]
     public string HardwareTestDriverId => Instrument?.EffectiveBinding.DriverId ?? string.Empty;
 
     [Browsable(false), XmlIgnore, MetaData(Group = "HardwareTest")]

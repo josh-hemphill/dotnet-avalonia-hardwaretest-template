@@ -5,7 +5,7 @@ using System.Text.Json;
 namespace HardwareTest.Core.Runs;
 
 /// One exact UTF-8 commissioning declaration at one endpoint. The digest is over the original
-/// text, without JSON normalization. Schema 1 stores its text on the first referencing publication.
+/// text without JSON normalization. The run keeps definitions independently of sample rows.
 public sealed record CommissioningKey(string Endpoint, string DriverId, string Sha256)
 {
     public const string Prefix = "sha256:";
@@ -53,30 +53,63 @@ public sealed record CommissioningKey(string Endpoint, string DriverId, string S
         }
     }
 
-    /// Reconstruct the manifest for readers of run.json and report snapshots. Legacy inline
-    /// commissioning has no digest reference and is left intact.
-    public static IReadOnlyDictionary<CommissioningKey, string> Resolve(IEnumerable<StoredSample> samples)
+    /// Validate all definitions and usage links, including legacy scalars and commands
+    /// without samples. Pre-manifest records with inline commissioning remain readable.
+    public static IReadOnlyDictionary<CommissioningKey, string> Resolve(TestRunRecord run)
     {
-        if (samples is null) throw new InvalidDataException("Missing sample collection.");
+        if (run.Samples is null || run.Steps is null || run.Commissioning is null || run.CommissioningUses is null)
+        {
+            throw new InvalidDataException("Missing commissioning evidence collection.");
+        }
         var definitions = new Dictionary<CommissioningKey, string>();
+        foreach (var entry in run.Commissioning)
+        {
+            if (entry is not { Version: 1, Definition.Length: > 0, Key: { } key }
+                || string.IsNullOrWhiteSpace(key.DriverId) || string.IsNullOrWhiteSpace(key.Endpoint)
+                || Digest(entry.Definition) != key.Sha256 || !definitions.TryAdd(key, entry.Definition))
+            {
+                throw new InvalidDataException("Invalid or duplicate commissioning definition.");
+            }
+        }
         var required = new HashSet<CommissioningKey>();
-        foreach (var sample in samples)
+        var publications = new Dictionary<string, CommissioningUse>(StringComparer.Ordinal);
+        var steps = new Dictionary<Guid, CommissioningUse>();
+        foreach (var use in run.CommissioningUses)
+        {
+            if (use?.Key is not { } key || !definitions.ContainsKey(key) || use.StepRunId == Guid.Empty
+                || !(use.PublicationId is { } id ? publications.TryAdd(id, use) : steps.TryAdd(use.StepRunId, use)))
+            {
+                throw new InvalidDataException("Missing or conflicting commissioning evidence.");
+            }
+            _ = required.Add(key);
+        }
+        if (required.Count != definitions.Count) throw new InvalidDataException("Unreferenced commissioning definition.");
+        foreach (var step in run.Steps)
+        {
+            if (step?.Commissioning is { } reference && steps.GetValueOrDefault(reference.StepRunId) != reference)
+            {
+                throw new InvalidDataException("Missing step commissioning evidence.");
+            }
+        }
+        foreach (var sample in run.Samples)
         {
             if (sample?.InstrumentResult is not { } publication) continue;
             if (publication.Parameters is null) throw new InvalidDataException("Missing instrument publication parameters.");
             var key = FromClaims(publication.Parameters);
             if (key is null && publication.Commissioning is null) continue;
-            if (key is null || publication.Commissioning is not { Version: 1 } entry || entry.Key != key)
-                throw new InvalidDataException("Invalid commissioning evidence reference.");
-            _ = required.Add(key);
-            if (entry.Definition is not { } text) continue;
-            if (Digest(text) != key.Sha256) throw new InvalidDataException("Commissioning evidence digest mismatch.");
-            definitions[key] = text;
+            if (key is null || publication.Commissioning != key || !publications.Remove(publication.PublicationId, out var use)
+                || use.Key != key || (sample.StepRunId.HasValue && sample.StepRunId != use.StepRunId)
+                || (steps.TryGetValue(use.StepRunId, out var step) && step.Key != key))
+            {
+                throw new InvalidDataException("Invalid commissioning publication reference.");
+            }
         }
-        if (required.Count != definitions.Count) throw new InvalidDataException("Missing referenced commissioning evidence.");
+        if (publications.Count != 0) throw new InvalidDataException("Missing commissioned instrument publication.");
         return definitions;
     }
 }
+
+public sealed record CommissioningUse(CommissioningKey Key, Guid StepRunId, Guid? StepId, string? PublicationId);
 
 public sealed record CommissioningEvidence(int Version, CommissioningKey Key, string? Definition)
 {

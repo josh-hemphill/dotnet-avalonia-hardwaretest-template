@@ -180,7 +180,7 @@ public sealed class TypstReportService(
                 cancellationToken).ConfigureAwait(false);
         }
         // A definition from a sibling run must never repair a missing child declaration.
-        foreach (var child in suiteRun.PlanRuns) _ = CommissioningKey.Resolve(child.Samples);
+        foreach (var child in suiteRun.PlanRuns) _ = CommissioningKey.Resolve(child);
         var aggregate = new TestRunRecord
         {
             SchemaVersion = SchemaVersions.TestRunRecord,
@@ -194,6 +194,8 @@ public sealed class TypstReportService(
                 .ToDictionary(run => run.RunId, run => run.StationHealth!),
             Result = suiteRun.Result,
             ErrorMessage = suiteRun.ErrorMessage,
+            Commissioning = [.. suiteRun.PlanRuns.SelectMany(p => p.Commissioning).DistinctBy(entry => entry.Key)],
+            CommissioningUses = [.. suiteRun.PlanRuns.SelectMany(p => p.CommissioningUses)],
             Samples = [.. suiteRun.PlanRuns.SelectMany(p => p.Samples)],
             Steps = [.. suiteRun.PlanRuns.SelectMany(p => p.Steps)],
         };
@@ -309,7 +311,7 @@ public sealed class TypstReportService(
         ReportPlotPolicy? plotPolicy = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        _ = CommissioningKey.Resolve(run.Samples);
+        _ = CommissioningKey.Resolve(run);
         if (run.Simulation is not null && kind != ReportKinds.Status)
             throw new InvalidDataException("Simulation runs support diagnostic reports only.");
 

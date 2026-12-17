@@ -63,6 +63,11 @@ public static partial class DeviceDriverCatalog
         if (!AvailableOperations(binding).Contains(request.Operation.ToString(), StringComparer.Ordinal))
             throw new ArgumentException($"{Find(binding.DriverId).DisplayName} does not advertise {request.Operation} for this inventory.");
         ValidateCommissionedRequest(binding.DriverId, request);
+        if (binding.DriverId == "keysight.hp3497a" && request is DataAcquisitionMeasureVoltageDcRequest measurement
+            && ConfirmedChannelInventory(binding)?.Contains(measurement.Channel) != true)
+        {
+            throw new ArgumentException($"Input {measurement.Channel} is unavailable in the commissioned HP 3497A inventory.");
+        }
         if (binding.DriverId == "keysight.34980a")
             ValidateMainframeSelection(Configuration(binding.Commissioning, DeviceConfigurationJsonContext.Default.Hp34980Configuration), request);
         if (GenericProfile(binding) is not { } profile) return;
