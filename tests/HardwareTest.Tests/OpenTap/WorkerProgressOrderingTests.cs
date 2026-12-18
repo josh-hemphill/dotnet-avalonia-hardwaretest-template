@@ -178,24 +178,33 @@ public sealed class WorkerProgressOrderingTests
         }
     }
 
-    [Fact]
-    public async Task Rejected_terminal_progress_keeps_the_completed_run_on_the_failed_response()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Rejected_terminal_progress_keeps_the_completed_run_and_loaded_plan(bool selected)
     {
         using var temp = new TempDataDirectory();
         using var client = new OpenTapWorkerClient(
             new AppSettings { UseMockVisa = true, CrashEnabled = false, DataDirectory = temp.Path });
         await client.LoadPlanShapeAsync(PlanShapeFixtures.FlatLeavesName);
+        var name = client.LoadedPlanName;
+        var tree = client.StepTree;
+        Assert.NotEmpty(tree);
         var progress = new CallbackProgress(value =>
         {
             if (value.IsCompleted) throw new InvalidOperationException("terminal progress rejected");
         });
 
-        var failure = await Assert.ThrowsAsync<OpenTapWorkerRunException>(() =>
-            client.RunAsync(progress, runId: "completed-run").WaitAsync(TimeSpan.FromSeconds(60)));
+        var run = selected
+            ? client.RunSelectionAsync(tree[0].Path, progress, runId: "completed-run")
+            : client.RunAsync(progress, runId: "completed-run");
+        var failure = await Assert.ThrowsAsync<OpenTapWorkerRunException>(() => run.WaitAsync(TimeSpan.FromSeconds(60)));
 
         Assert.Contains("terminal progress rejected", failure.Message, StringComparison.Ordinal);
         Assert.Equal("completed-run", failure.Summary.RunId);
-        Assert.Equal(8, failure.Summary.Samples.Count);
+        Assert.Equal(selected ? 4 : 8, failure.Summary.Samples.Count);
+        Assert.Equal(name, client.LoadedPlanName);
+        Assert.Same(tree, client.StepTree);
         Assert.False(client.IsExecuting);
     }
 
