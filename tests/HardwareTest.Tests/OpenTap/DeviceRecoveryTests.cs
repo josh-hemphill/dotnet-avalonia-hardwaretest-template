@@ -253,6 +253,35 @@ public sealed class DeviceRecoveryTests
         Assert.Equal("DeviceRecoveryFailed", run.Events.Last().Name);
     }
 
+    private sealed class PolicySink : Serilog.Core.ILogEventSink
+    {
+        public List<Serilog.Events.LogEvent> Events { get; } = [];
+        public void Emit(Serilog.Events.LogEvent logEvent) => Events.Add(logEvent);
+    }
+
+    [Fact]
+    public void Malformed_station_policy_warns_once_and_denies_the_whole_list_without_disclosing_it()
+    {
+        var sink = new PolicySink();
+        using var log = new Serilog.LoggerConfiguration().WriteTo.Sink(sink).CreateLogger();
+        foreach (var ignored in new string?[] { null, "", "  ", "[]" })
+            Assert.False(DeviceRecoveryPolicy.Read(ignored, log).Allows(Address, "keysight.34401a", Read.Operation));
+        Assert.True(DeviceRecoveryPolicy.Read(Grant, log).Allows(Address, "keysight.34401a", Read.Operation));
+        Assert.Empty(sink.Events);
+        var rule = Grant[1..^1];
+        foreach (var invalid in new[] { "malformed", "{}", new string('x', 32769), $"[{rule},{rule}]", $"[{rule},[]]" })
+        {
+            var policy = DeviceRecoveryPolicy.Read(invalid, log);
+            Assert.False(policy.Allows(Address, "keysight.34401a", Read.Operation));
+            var warning = Assert.Single(sink.Events);
+            Assert.Equal(Serilog.Events.LogEventLevel.Warning, warning.Level);
+            Assert.Contains(DeviceRecoveryPolicy.Variable, warning.RenderMessage());
+            Assert.DoesNotContain(Address, warning.RenderMessage());
+            Assert.DoesNotContain(invalid, warning.RenderMessage());
+            sink.Events.Clear();
+        }
+    }
+
     [Theory]
     [InlineData("unsupported")]
     [InlineData("failed")]
@@ -724,6 +753,7 @@ public sealed class DeviceRecoveryTests
                     var supplyId = procedure.Binding(source).ClientId;
                     var routeId = procedure.Binding(router).ClientId;
                     var off = new CleanupStep("off", supplyId, new CleanupAction.DisableDcOutput(1), true);
+                    Assert.Throws<ArgumentNullException>("plan", () => procedure.Cleanup(null!));
                     // Even a blocked action must be validated before the first live dispatch.
                     var invalid = new CleanupPlan([off, new("undeclared", routeId, new CleanupAction.VerifyChannelOpen(1), true)]);
                     Assert.Equal(WorkflowErrorCode.InvalidPlan, Assert.Throws<WorkflowException>(() => procedure.Cleanup(invalid)).Code);

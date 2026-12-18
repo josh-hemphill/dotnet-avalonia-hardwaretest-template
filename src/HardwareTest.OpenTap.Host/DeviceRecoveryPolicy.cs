@@ -11,15 +11,16 @@ internal sealed class DeviceRecoveryPolicy
     internal const string Variable = "HARDWARETEST_ADDRESSED_RECOVERY";
     private readonly HashSet<(string Endpoint, string Driver, CatalogOperation Operation)> _grants = [];
 
-    internal static DeviceRecoveryPolicy Read(string? value)
+    internal static DeviceRecoveryPolicy Read(string? value, Serilog.ILogger logger)
     {
         var policy = new DeviceRecoveryPolicy();
-        if (string.IsNullOrWhiteSpace(value) || value.Length > 32768) return policy;
+        if (string.IsNullOrWhiteSpace(value)) return policy;
+        if (value.Length > 32768) return Invalid();
         try
         {
             using var document = JsonDocument.Parse(value, new() { MaxDepth = 2 });
             var grants = document.RootElement;
-            if (grants.ValueKind != JsonValueKind.Array || grants.GetArrayLength() > 256) return policy;
+            if (grants.ValueKind != JsonValueKind.Array || grants.GetArrayLength() > 256) return Invalid();
             foreach (var rule in grants.EnumerateArray())
             {
                 if (rule.ValueKind != JsonValueKind.Array || rule.GetArrayLength() != 3
@@ -28,11 +29,17 @@ internal sealed class DeviceRecoveryPolicy
                     || rule[2].GetString() is not { } name || !Enum.TryParse<CatalogOperation>(name, out var operation)
                     || !Enum.IsDefined(operation) || operation.ToString() != name || !CanRetry(operation)
                     || !policy._grants.Add((address, driver, operation)))
-                    return new();
+                    return Invalid();
             }
         }
-        catch (Exception error) when (error is JsonException or InvalidOperationException or ArgumentException) { return new(); }
+        catch (Exception error) when (error is JsonException or InvalidOperationException or ArgumentException) { return Invalid(); }
         return policy;
+
+        DeviceRecoveryPolicy Invalid()
+        {
+            logger.Warning("Invalid {Variable}. Addressed recovery is disabled for this attempt. Check the list of endpoint, driver and operation triples.", Variable);
+            return new();
+        }
     }
 
     internal bool Allows(string address, string driver, CatalogOperation operation)

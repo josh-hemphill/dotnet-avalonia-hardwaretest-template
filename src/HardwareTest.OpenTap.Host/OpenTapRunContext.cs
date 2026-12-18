@@ -327,7 +327,7 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
                 _commissioningUses);
 
             var journal = new DeviceOperationJournal(plan, Guid.NewGuid(),
-                DeviceRecoveryPolicy.Read(Environment.GetEnvironmentVariable(DeviceRecoveryPolicy.Variable)),
+                DeviceRecoveryPolicy.Read(Environment.GetEnvironmentVariable(DeviceRecoveryPolicy.Variable), _logger),
                 _clock, started, Control.Token, Control.WaitIfPaused, deviceFailures.Enqueue);
             var inheritedConnector = global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.Connector;
             var inheritedResolver = global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.BindingResolver;

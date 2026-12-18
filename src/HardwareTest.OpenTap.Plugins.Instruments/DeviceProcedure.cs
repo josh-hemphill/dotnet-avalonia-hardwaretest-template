@@ -212,6 +212,7 @@ public sealed class DeviceProcedure : IDisposable
     }
     private IReadOnlyList<CleanupOutcome> CleanupCurrentOwners(CleanupPlan plan, CancellationToken token)
     {
+        ArgumentNullException.ThrowIfNull(plan);
         var participants = _entries.Where(entry => !entry.Detached).Select(entry => CleanupParticipant.From(entry.Reservation));
         if (!_entries.Any(entry => entry.Detached)) return CleanupRunner.Run(plan, participants, _options, token);
 
