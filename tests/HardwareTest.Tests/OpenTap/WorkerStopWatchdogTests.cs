@@ -307,6 +307,32 @@ public sealed class WorkerStopWatchdogTests
         Assert.Equal(1, calls);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task In_process_expired_origin_denies_budget_without_failing_completion(bool racing)
+    {
+        var now = Stopwatch.GetTimestamp();
+        var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = new TaskCompletionSource<WorkerStopReceipt?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var watchdog = new WorkerStopWatchdog(2, "2", TimeSpan.FromSeconds(1), (_, _) =>
+        {
+            sent.TrySetResult();
+            return pending.Task;
+        }, expire: null, admittedAt: now - 10 * Stopwatch.Frequency);
+        if (racing)
+        {
+            watchdog.Start();
+            await sent.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        }
+        watchdog.Start(now - 7 * Stopwatch.Frequency);
+        Assert.False(await watchdog.Confirmation.WaitAsync(TimeSpan.FromSeconds(3)));
+        Assert.Equal(TimeSpan.Zero, watchdog.Remaining);
+        watchdog.Complete();
+        pending.TrySetResult(null);
+        Assert.Equal(TimeSpan.Zero, watchdog.Remaining);
+    }
+
     [Fact]
     public void Normal_completion_releases_the_reserved_thread_without_contacting_the_parent()
     {

@@ -146,26 +146,31 @@ internal sealed class WorkerStopWatchdog
             // Leave the existing parent probe and station interlock grace intact,
             // even if its acknowledgement was lost. Never restart on disconnect.
             var limit = _timeout + ProbeTimeout + SafetyGrace;
-            while (!_terminal)
+            while (true)
             {
+                if (_terminal) return;
                 var now = Stopwatch.GetTimestamp();
                 var receiptLeft = ReceiptTimeout - Stopwatch.GetElapsedTime(_requestedAt, now);
-                if (!Confirmation.IsCompleted && receiptLeft <= TimeSpan.Zero)
-                    _ = _confirmation.TrySetResult(false);
-                if (_expire is null && Confirmation.IsCompleted) return;
                 var remaining = limit - Stopwatch.GetElapsedTime(_started, now);
-                if (remaining <= TimeSpan.Zero)
+                if (receiptLeft <= TimeSpan.Zero || remaining <= TimeSpan.Zero)
+                    _ = _confirmation.TrySetResult(false);
+                if (_expire is null)
+                {
+                    // An in-process host only bounds confirmation. An elapsed
+                    // parent deadline cannot kill it or block terminal drain.
+                    if (Confirmation.IsCompleted) return;
+                    remaining = receiptLeft;
+                }
+                else if (remaining <= TimeSpan.Zero)
                 {
                     _expired = true;
-                    _ = _confirmation.TrySetResult(false);
                     break;
                 }
                 if (!Confirmation.IsCompleted && receiptLeft < remaining) remaining = receiptLeft;
                 _ = Monitor.Wait(_sync, (int)Math.Clamp(Math.Ceiling(remaining.TotalMilliseconds), 1, int.MaxValue));
             }
-            if (_terminal) return;
         }
-        _expire!();
+        _expire();
     }
 
     internal void Complete()

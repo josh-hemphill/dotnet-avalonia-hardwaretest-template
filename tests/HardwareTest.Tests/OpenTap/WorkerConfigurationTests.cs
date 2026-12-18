@@ -231,6 +231,56 @@ public sealed class WorkerConfigurationTests
     }
 
     [Fact]
+    public async Task Expired_parent_stop_does_not_prevent_in_process_terminal_drain()
+    {
+        using var release = new ManualResetEventSlim();
+        var entered = new TaskCompletionSource<OpenTapRunControlState>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var host = await RpcHarness.Create(_ => NoHardware, control =>
+        {
+            entered.SetResult(control);
+            Assert.True(release.Wait(TimeSpan.FromSeconds(10)));
+        }, acknowledgeProgress: true);
+        Assert.True((await host.Send(WorkerProtocol.Init, new WorkerInitRequest { Settings = new() { UseMockVisa = true } },
+            WorkerJsonContext.Default.WorkerInitRequest)).Ok);
+        Assert.True((await host.Send(WorkerProtocol.LoadSample)).Ok);
+        var second = System.Diagnostics.Stopwatch.Frequency;
+        var now = System.Diagnostics.Stopwatch.GetTimestamp();
+        var run = host.SendEnvelope(new()
+        {
+            Method = WorkerProtocol.Run,
+            RunAttempt = "1",
+            WatchdogTicks = TimeSpan.TicksPerSecond,
+            WatchdogAdmission = now - 10 * second,
+            Payload = WorkerProtocol.SerializePayload(new WorkerRunRequest(), WorkerJsonContext.Default.WorkerRunRequest)
+        });
+        var control = await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        try
+        {
+            var stop = await host.SendEnvelope(new()
+            {
+                Method = WorkerProtocol.Abort,
+                RunAttempt = "1",
+                Payload = WorkerProtocol.SerializePayload(new WorkerAbortRequest { WatchdogArmedAt = now - 7 * second },
+                    WorkerJsonContext.Default.WorkerAbortRequest)
+            });
+            Assert.True(stop.Ok, stop.Error);
+            Assert.True(control.IsCancellationRequested);
+            Assert.False(await control.StopWatchdog!.Confirmation.WaitAsync(TimeSpan.FromSeconds(3)));
+            Assert.Equal(TimeSpan.Zero, control.StopWatchdog.Remaining);
+        }
+        finally { release.Set(); }
+
+        var result = await run.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal(HardwareTest.Core.Runs.RunResult.Cancelled,
+            WorkerProtocol.ReadPayload(result, WorkerJsonContext.Default.WorkerRunResult)!.Summary!.Result);
+        var terminal = await host.SendEnvelope(new() { Method = WorkerProtocol.GetRunAttemptState, RunAttempt = "1" });
+        Assert.True(terminal.Ok, terminal.Error);
+        Assert.True(WorkerProtocol.ReadPayload(terminal, WorkerJsonContext.Default.WorkerBoolResult)!.Ok);
+        Assert.True((await host.Send(WorkerProtocol.LoadSample)).Ok);
+    }
+
+    [Fact]
     public async Task Actual_run_terminal_precedes_accepted_abort_callback_drain()
     {
         using var dispatchEntered = new ManualResetEventSlim();
