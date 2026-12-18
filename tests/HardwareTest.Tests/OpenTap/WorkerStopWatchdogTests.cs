@@ -37,6 +37,61 @@ public sealed class WorkerStopWatchdogTests
     }
 
     [Fact]
+    public async Task Earlier_worker_notice_shortens_an_existing_parent_timer_without_replacing_its_owner()
+    {
+        using var temp = new TempDataDirectory();
+        var timeout = TimeSpan.FromSeconds(6);
+        var safety = new Safety();
+        using var client = new OpenTapWorkerClient(Settings(temp.Path), safety: safety, killTimeout: timeout);
+        await client.LoadPlanShapeAsync(PlanShapeFixtures.HangForeverName);
+        var entered = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var run = client.RunAsync(new Progress<OpenTapProgress>(message =>
+        {
+            if (message.Event?.Name == "hang-entered") entered.TrySetResult(Stopwatch.GetTimestamp());
+        }));
+        var earlier = await entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        object Field(string name) => typeof(OpenTapWorkerClient).GetField(name, flags)!.GetValue(client)!;
+        var process = (OpenTapWorkerProcess)Field("_process");
+        var id = (long)typeof(OpenTapWorkerProcess).GetField("_nextId", flags)!.GetValue(process)!;
+        var notice = new WorkerStopNotice(id, (string)Field("_runAttempt"), earlier, timeout.Ticks);
+        await Task.Delay(TimeSpan.FromSeconds(4));
+        client.Abort();
+        var owner = Field("_killCts");
+        var timer = Field("_killTimer");
+        Assert.True((long)Field("_killStarted") > earlier);
+        Assert.Equal(earlier, process.ArmStopWatchdog(process.Generation, notice)?.ArmedAt);
+        Assert.Same(owner, Field("_killCts"));
+        Assert.Same(timer, Field("_killTimer"));
+        Assert.Equal(RunResult.Cancelled, (await run.WaitAsync(TimeSpan.FromSeconds(5))).Result);
+        Assert.Equal(1, safety.Calls);
+    }
+
+    [Fact]
+    public async Task Isolated_worker_exits_after_losing_the_parent_pipe_during_a_hung_run()
+    {
+        using var temp = new TempDataDirectory();
+        using var process = await HangingWorker(temp.Path);
+        var generation = process.Generation;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var run = process.RequestGeneration(generation, WorkerProtocol.Run, new WorkerRunRequest(),
+            WorkerJsonContext.Default.WorkerRunRequest, CancellationToken.None, message =>
+            {
+                if (IsHang(message)) entered.TrySetResult();
+            }, "1", TimeSpan.FromSeconds(1));
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var child = (Process)typeof(OpenTapWorkerProcess).GetField("_process", flags)!.GetValue(process)!;
+        Assert.Null(process.LostConnectionRetirement);
+        var start = Stopwatch.GetTimestamp();
+        child.StandardInput.Close();
+        Assert.True(await process.WaitForExitGenerationAsync(generation, TimeSpan.FromSeconds(12)));
+        Assert.True(Stopwatch.GetElapsedTime(start) >= TimeSpan.FromSeconds(5));
+        Assert.False(process.IsAlive);
+        _ = await Assert.ThrowsAsync<OpenTapWorkerProcessException>(() => run.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
     public async Task Stop_rpc_is_bound_to_the_active_request_and_can_pass_blocked_progress()
     {
         using var temp = new TempDataDirectory();
@@ -117,6 +172,70 @@ public sealed class WorkerStopWatchdogTests
         _ = await Assert.ThrowsAsync<OpenTapWorkerProcessException>(() => run.WaitAsync(TimeSpan.FromSeconds(15)));
         Assert.True(await process.WaitForExitGenerationAsync(process.Generation, TimeSpan.FromSeconds(5)));
         Assert.False(process.IsAlive);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Delayed_stop_charges_transit_even_when_parent_never_acknowledges(bool safety)
+    {
+        using var temp = new TempDataDirectory();
+        using var process = await HangingWorker(temp.Path);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var generation = process.Generation;
+        var run = process.RequestGeneration(generation, WorkerProtocol.Run, new WorkerRunRequest(),
+            WorkerJsonContext.Default.WorkerRunRequest, CancellationToken.None, message =>
+            {
+                if (IsHang(message)) _ = entered.TrySetResult();
+            }, "5", TimeSpan.FromSeconds(1), _ => null);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        var armed = Stopwatch.GetTimestamp();
+        await Task.Delay(TimeSpan.FromSeconds(4));
+        var abort = process.RequestGeneration(generation, WorkerProtocol.Abort,
+            new WorkerAbortRequest { SafetyStop = safety, WatchdogArmedAt = armed },
+            WorkerJsonContext.Default.WorkerAbortRequest, CancellationToken.None, runAttempt: "5");
+        _ = await Assert.ThrowsAsync<OpenTapWorkerProcessException>(() => run.WaitAsync(TimeSpan.FromSeconds(4)));
+        Assert.True(await process.WaitForExitGenerationAsync(generation, TimeSpan.FromSeconds(5)));
+        Assert.False(process.IsAlive);
+        // The stuck plan may also have prevented the control snapshot reply.
+        try { Assert.True((await abort).Ok); }
+        catch (OpenTapWorkerProcessException) { }
+    }
+
+    [Theory]
+    [InlineData("receipt")]
+    [InlineData("abort")]
+    [InlineData("duplicate")]
+    public async Task Parent_origin_is_charged_to_expiry_even_if_budget_is_already_exhausted(string source)
+    {
+        var expired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Simulate five seconds of transit. Only one of the six seconds of
+        // outer time should remain, and no cleanup budget.
+        var earlier = Stopwatch.GetTimestamp() - 5 * Stopwatch.Frequency;
+        var watchdog = new WorkerStopWatchdog(2, "1", TimeSpan.FromSeconds(1), (notice, _) =>
+            Task.FromResult<WorkerStopReceipt?>(source == "receipt" ? new(notice, earlier) : null),
+            () => expired.TrySetResult());
+        watchdog.Start(source == "abort" ? earlier : null);
+        Assert.False(await watchdog.Confirmation.WaitAsync(TimeSpan.FromSeconds(3)));
+        if (source == "duplicate") watchdog.Start(earlier);
+        watchdog.Start(Stopwatch.GetTimestamp());
+        Assert.Equal(TimeSpan.Zero, watchdog.Remaining);
+        await expired.Task.WaitAsync(TimeSpan.FromSeconds(3));
+    }
+
+    [Fact]
+    public async Task Pre_admission_stamps_cannot_authorize_cleanup_or_trigger_early_exit()
+    {
+        var admitted = Stopwatch.GetTimestamp();
+        var expired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stale = admitted - 10 * Stopwatch.Frequency;
+        var watchdog = new WorkerStopWatchdog(2, "1", TimeSpan.FromSeconds(1),
+            (notice, _) => Task.FromResult<WorkerStopReceipt?>(new(notice, stale)), () => expired.TrySetResult(), admitted);
+        watchdog.Start(stale);
+        Assert.False(await watchdog.Confirmation.WaitAsync(TimeSpan.FromSeconds(3)));
+        Assert.Equal(TimeSpan.Zero, watchdog.Remaining);
+        watchdog.Complete();
+        Assert.False(expired.Task.IsCompleted);
     }
 
     [Theory]

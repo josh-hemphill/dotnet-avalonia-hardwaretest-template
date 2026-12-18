@@ -286,6 +286,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
     private void Abort(bool safetyStop, Action? cancelPreparation)
     {
         CancellationTokenSource? startup; long generation; long version; string? attempt;
+        long? armedAt = null;
         TaskCompletionSource? permit = null;
         lock (_killLock)
         {
@@ -302,7 +303,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             if (_runGate != 0)
             {
                 _startupStopRequested = true;
-                if (_killEligible) _ = ArmKillTimer(version, generation);
+                if (_killEligible) armedAt = ArmKillTimer(version, generation);
             }
             if (safetyStop && _runGate != 0 && !_runRetiring && _runSafety is null && _safety is not NoOpSafetyController)
             {
@@ -321,7 +322,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             try
             {
                 _ = ObserveAbortAsync(_process.RequestGeneration(generation, WorkerProtocol.Abort,
-                    new WorkerAbortRequest { SafetyStop = safetyStop }, WorkerJsonContext.Default.WorkerAbortRequest,
+                    new WorkerAbortRequest { SafetyStop = safetyStop, WatchdogArmedAt = armedAt }, WorkerJsonContext.Default.WorkerAbortRequest,
                     CancellationToken.None, runAttempt: attempt));
             }
             catch (Exception error) { _logger.Warning(error, "OpenTAP worker cooperative abort failed."); }

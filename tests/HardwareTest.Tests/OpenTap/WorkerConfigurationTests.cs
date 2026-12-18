@@ -50,6 +50,42 @@ public sealed class WorkerConfigurationTests
     }
 
     [Theory]
+    [InlineData(null)]
+    [InlineData("{}")]
+    [InlineData("{\"protocolVersion\":1}")]
+    [InlineData("{\"protocolVersion\":3}")]
+    public async Task Init_refuses_unversioned_or_mismatched_parents_before_composing_transports(string? payload)
+    {
+        var calls = 0;
+        await using var host = await RpcHarness.Create(_ => { Interlocked.Increment(ref calls); return NoHardware; });
+        var reply = await host.SendEnvelope(new()
+        {
+            Method = WorkerProtocol.Init,
+            Payload = payload is null ? null : JsonSerializer.Deserialize(payload, WorkerJsonContext.Default.JsonElement)
+        });
+        Assert.False(reply.Ok);
+        Assert.Null(reply.Payload);
+        Assert.False((await host.Send(WorkerProtocol.LoadSample)).Ok);
+        Assert.Equal(0, Volatile.Read(ref calls));
+    }
+
+    [Fact]
+    public async Task In_process_server_cannot_claim_an_isolated_watchdog()
+    {
+        await using var host = await RpcHarness.Create(_ => NoHardware);
+        var reply = await host.Send(WorkerProtocol.Init, new WorkerInitRequest(), WorkerJsonContext.Default.WorkerInitRequest);
+        Assert.True(reply.Ok, reply.Error);
+        var snapshot = WorkerProtocol.ReadPayload(reply, WorkerJsonContext.Default.WorkerSnapshot)!;
+        Assert.Null(snapshot.IsolatedWatchdogVersion);
+        Assert.Throws<InvalidOperationException>(() => OpenTapWorkerProcess.RequireIsolatedWatchdog(reply));
+        snapshot.IsolatedWatchdogVersion = WorkerProtocol.SchemaVersion + 1;
+        reply.Payload = WorkerProtocol.SerializePayload(snapshot, WorkerJsonContext.Default.WorkerSnapshot);
+        Assert.Throws<InvalidOperationException>(() => OpenTapWorkerProcess.RequireIsolatedWatchdog(reply));
+        reply.Payload = null;
+        Assert.Throws<InvalidOperationException>(() => OpenTapWorkerProcess.RequireIsolatedWatchdog(reply));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Init_is_one_shot_even_while_pending_and_failure_is_terminal(bool fail)
@@ -243,11 +279,11 @@ public sealed class WorkerConfigurationTests
         });
         Assert.True((await host.Send(WorkerProtocol.Init, new WorkerInitRequest(), WorkerJsonContext.Default.WorkerInitRequest)).Ok);
 
-        async Task AssertRefused(string? attempt, string reason, long? watchdog = null)
+        async Task AssertRefused(string? attempt, string reason, long? watchdog = null, long? admitted = null)
         {
             foreach (var method in new[] { WorkerProtocol.Run, WorkerProtocol.RunSelection })
             {
-                var refused = await host.SendEnvelope(new() { Method = method, RunAttempt = attempt, WatchdogTicks = watchdog });
+                var refused = await host.SendEnvelope(new() { Method = method, RunAttempt = attempt, WatchdogTicks = watchdog, WatchdogAdmission = admitted });
                 Assert.False(refused.Ok);
                 Assert.Null(refused.Payload);
                 Assert.Contains(reason, refused.Error, StringComparison.Ordinal);
@@ -258,6 +294,8 @@ public sealed class WorkerConfigurationTests
             await AssertRefused(invalid, "fresh monotone");
         foreach (var ticks in new[] { -1L, 0L, WorkerProtocol.MaxWatchdogTicks + 1, long.MaxValue })
             await AssertRefused("2", "watchdog duration", ticks);
+        foreach (var origin in new long?[] { null, 0, -1, long.MaxValue })
+            await AssertRefused("2", "watchdog admission", TimeSpan.TicksPerSecond, origin);
         Assert.Equal(0, Volatile.Read(ref dispatches));
         var run = host.SendEnvelope(new() { Method = WorkerProtocol.Run, RunAttempt = "2", Payload = JsonSerializer.SerializeToElement(new[] { "malformed" }) });
         Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));

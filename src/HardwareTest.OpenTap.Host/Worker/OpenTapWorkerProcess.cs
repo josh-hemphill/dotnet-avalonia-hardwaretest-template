@@ -176,17 +176,16 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
                 var init = await RequestGeneration(generation.Value, WorkerProtocol.Init, startup.InitPayload,
                     WorkerJsonContext.Default.JsonElement, deadline.Token).WaitAsync(deadline.Token).ConfigureAwait(false);
                 if (!init.Ok) throw new InvalidOperationException(init.Error ?? "OpenTAP worker init failed.");
+                var snapshot = RequireIsolatedWatchdog(init);
                 if (startup.SimulationDigest is { } digest)
                 {
-                    var snapshot = WorkerProtocol.ReadPayload(init, WorkerJsonContext.Default.WorkerSnapshot);
-                    if (snapshot?.EffectiveUseMockVisa != true
+                    if (snapshot.EffectiveUseMockVisa != true
                         || !string.Equals(snapshot.EffectiveNativeGpibSimulationDigest, digest, StringComparison.OrdinalIgnoreCase))
                     {
                         throw new InvalidOperationException("The installed Worker did not confirm the approved native GPIB simulation transcript.");
                     }
                 }
-                if (startup.InterfaceClearEnabled
-                    && WorkerProtocol.ReadPayload(init, WorkerJsonContext.Default.WorkerSnapshot)?.EffectiveNativeGpibInterfaceClear != true)
+                if (startup.InterfaceClearEnabled && snapshot.EffectiveNativeGpibInterfaceClear != true)
                 {
                     throw new InvalidOperationException("The installed Worker did not confirm the native GPIB interface-clear configuration.");
                 }
@@ -207,6 +206,14 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
             finally { if (!ReferenceEquals(_process, process)) process.Dispose(); }
             throw;
         }
+    }
+
+    internal static WorkerSnapshot RequireIsolatedWatchdog(WorkerEnvelope init)
+    {
+        var snapshot = WorkerProtocol.ReadPayload(init, WorkerJsonContext.Default.WorkerSnapshot);
+        if (snapshot?.IsolatedWatchdogVersion != WorkerProtocol.SchemaVersion)
+            throw new InvalidOperationException("Worker did not confirm the isolated stop watchdog. Install matching Operator and Worker versions.");
+        return snapshot;
     }
 
     public Task<WorkerEnvelope> Request(string method, CancellationToken cancellationToken)
@@ -301,7 +308,12 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
             envelope.Payload = WorkerProtocol.SerializePayload(payload, payloadType);
         }
 
-        if (onEvent is not null) _eventHandlers[id] = new ProgressAdmission(onEvent, generation, runAttempt, watchdog, onStop);
+        if (onEvent is not null)
+        {
+            var admission = new ProgressAdmission(onEvent, generation, runAttempt, watchdog, onStop);
+            if (watchdog.HasValue) envelope.WatchdogAdmission = admission.AdmittedAt;
+            _eventHandlers[id] = admission;
+        }
         try
         {
             var response = await rpc.InvokeWithCancellationAsync<WorkerEnvelope>(
@@ -446,14 +458,14 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
     private sealed class ProgressAdmission(Action<WorkerEnvelope> callback, long generation, string? attempt,
         TimeSpan? watchdog, Func<long, long?>? onStop)
     {
-        private readonly long _admittedAt = Stopwatch.GetTimestamp();
+        internal long AdmittedAt { get; } = Stopwatch.GetTimestamp();
         private readonly object _sync = new();
         private readonly TaskCompletionSource _drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private bool _closed;
         private int _active;
         internal Action<WorkerEnvelope> Callback { get; } = callback;
         internal WorkerStopReceipt? TryArm(long source, WorkerStopNotice notice)
-            => generation == source && attempt == notice.RunAttempt && notice.StartedAt >= _admittedAt
+            => generation == source && attempt == notice.RunAttempt && notice.StartedAt >= AdmittedAt
                && watchdog?.Ticks == notice.TimeoutTicks
                && onStop?.Invoke(notice.StartedAt) is { } origin ? new(notice, origin) : null;
 

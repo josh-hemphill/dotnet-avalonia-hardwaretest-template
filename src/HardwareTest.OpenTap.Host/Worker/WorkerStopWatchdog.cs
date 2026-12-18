@@ -11,7 +11,7 @@ public sealed record WorkerStopReceipt(WorkerStopNotice Notice, long ArmedAt);
 /// One stop lifetime per admitted execution. No device or cancellation callbacks
 /// run on the deadline thread. Only the isolated executable supplies an exit action.
 internal sealed class WorkerStopWatchdog(long id, string attempt, TimeSpan timeout,
-    Func<WorkerStopNotice, CancellationToken, Task<WorkerStopReceipt?>> request, Action? expire)
+    Func<WorkerStopNotice, CancellationToken, Task<WorkerStopReceipt?>> request, Action? expire, long admittedAt = 1)
 {
     internal static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(1);
     internal static readonly TimeSpan SafetyGrace = TimeSpan.FromSeconds(4);
@@ -19,6 +19,7 @@ internal sealed class WorkerStopWatchdog(long id, string attempt, TimeSpan timeo
     private readonly object _sync = new();
     private readonly TaskCompletionSource<bool> _confirmation = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private long _started;
+    private long _requestedAt;
     private bool _terminal;
     private bool _expired;
     private bool _disconnected;
@@ -53,14 +54,26 @@ internal sealed class WorkerStopWatchdog(long id, string attempt, TimeSpan timeo
         Start();
     }
 
-    internal void Start()
+    internal void Start(long? parentOrigin = null)
     {
         WorkerStopNotice notice;
         lock (_sync)
         {
-            if (_started != 0 || _terminal) return;
-            _started = Stopwatch.GetTimestamp();
-            notice = new(id, attempt, _started, timeout.Ticks);
+            if (_terminal || _expired) return;
+            var now = Stopwatch.GetTimestamp();
+            var origin = parentOrigin is { } stamp && stamp >= admittedAt && stamp <= now ? stamp : now;
+            if (_started != 0)
+            {
+                if (origin < _started)
+                {
+                    _started = origin;
+                    Monitor.PulseAll(_sync);
+                }
+                return;
+            }
+            _started = origin;
+            _requestedAt = now;
+            notice = new(id, attempt, now, timeout.Ticks);
             // Start before cancellation can enter user code or the RPC can block.
             new Thread(Watch) { IsBackground = true, Name = "Worker stop deadline" }.UnsafeStart();
         }
@@ -84,13 +97,16 @@ internal sealed class WorkerStopWatchdog(long id, string attempt, TimeSpan timeo
 
         lock (_sync)
         {
-            if (Confirmation.IsCompleted) return;
+            if (_terminal || _expired) return;
             var now = Stopwatch.GetTimestamp();
-            var confirmed = response is { ArmedAt: > 0 } && response.Notice == notice
-                && response.ArmedAt <= notice.StartedAt
+            // The exit deadline can only shrink, even when receipt or budget
+            // has expired. A late reply cannot enable future cleanup.
+            var matched = response is not null && response.Notice == notice
+                && response.ArmedAt >= admittedAt && response.ArmedAt <= notice.StartedAt;
+            if (matched) _started = Math.Min(_started, response!.ArmedAt);
+            var confirmed = matched
                 && Stopwatch.GetElapsedTime(notice.StartedAt, now) < ReceiptTimeout
-                && Stopwatch.GetElapsedTime(response.ArmedAt, now) < Budget;
-            if (confirmed) _started = response!.ArmedAt;
+                && Stopwatch.GetElapsedTime(_started, now) < Budget;
             _ = _confirmation.TrySetResult(confirmed);
             Monitor.PulseAll(_sync);
         }
@@ -105,16 +121,19 @@ internal sealed class WorkerStopWatchdog(long id, string attempt, TimeSpan timeo
             var limit = timeout + ProbeTimeout + SafetyGrace;
             while (!_terminal)
             {
-                var elapsed = Stopwatch.GetElapsedTime(_started);
-                if (!Confirmation.IsCompleted && elapsed >= ReceiptTimeout)
+                var now = Stopwatch.GetTimestamp();
+                var receiptLeft = ReceiptTimeout - Stopwatch.GetElapsedTime(_requestedAt, now);
+                if (!Confirmation.IsCompleted && receiptLeft <= TimeSpan.Zero)
                     _ = _confirmation.TrySetResult(false);
                 if (expire is null && Confirmation.IsCompleted) return;
-                var remaining = (Confirmation.IsCompleted ? limit : ReceiptTimeout) - elapsed;
+                var remaining = limit - Stopwatch.GetElapsedTime(_started, now);
                 if (remaining <= TimeSpan.Zero)
                 {
                     _expired = true;
+                    _ = _confirmation.TrySetResult(false);
                     break;
                 }
+                if (!Confirmation.IsCompleted && receiptLeft < remaining) remaining = receiptLeft;
                 _ = Monitor.Wait(_sync, (int)Math.Clamp(Math.Ceiling(remaining.TotalMilliseconds), 1, int.MaxValue));
             }
             if (_terminal) return;

@@ -50,7 +50,12 @@ if (args is ["--kernel-exit-fixture", var writerRelease])
 // Test-only executable. Both providers are replaced; every unmatched request fails.
 // Standard output is exclusively the actual production Worker's JSON-RPC stream.
 Console.SetOut(new StreamWriter(Console.OpenStandardError(), new UTF8Encoding(false)) { AutoFlush = true });
-await OpenTapWorkerServer.RunAsync(Console.OpenStandardInput(), Console.OpenStandardOutput(), CancellationToken.None,
+await OpenTapWorkerServer.RunIsolatedAsync(Console.OpenStandardInput(), Console.OpenStandardOutput(),
+    static () =>
+    {
+        using var worker = System.Diagnostics.Process.GetCurrentProcess();
+        worker.Kill();
+    },
     settings => new ScriptedStation(settings).Composition);
 
 internal sealed class ScriptedStation

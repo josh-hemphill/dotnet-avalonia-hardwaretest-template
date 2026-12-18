@@ -15,8 +15,9 @@ public static class OpenTapWorkerServer
 {
     public static Task RunAsync(Stream input, Stream output, CancellationToken cancellationToken)
         => RunCoreAsync(input, output, cancellationToken, null, null);
-    internal static Task RunIsolatedAsync(Stream input, Stream output, Action expire)
-        => RunCoreAsync(input, output, CancellationToken.None, null, null, expire);
+    internal static Task RunIsolatedAsync(Stream input, Stream output, Action expire,
+        Func<AppSettings, WorkerTransportComposition>? fixtureComposition = null)
+        => RunCoreAsync(input, output, CancellationToken.None, fixtureComposition, null, expire);
 
     internal static Task RunAsync(Stream input, Stream output, CancellationToken cancellationToken,
         Func<AppSettings, WorkerTransportComposition> fixtureComposition, Action<OpenTapRunControlState>? beforeRunDispatch = null)
@@ -92,8 +93,9 @@ public static class OpenTapWorkerServer
             {
                 case WorkerProtocol.Init:
                     {
-                        var init = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerInitRequest)
-                                   ?? new WorkerInitRequest();
+                        var init = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerInitRequest);
+                        if (init?.ProtocolVersion != WorkerProtocol.SchemaVersion)
+                            throw new InvalidDataException("Stop watchdog protocol mismatch. Install matching Operator and Worker versions.");
                         var settings = WorkerStartupConfiguration.Prepare(init.Settings ?? new AppSettings()).CopySettings();
                         var composition = fixtureComposition?.Invoke(settings);
                         if (fixtureComposition is not null && (composition?.Managed is null || composition.OpenNative is null))
@@ -649,18 +651,21 @@ public static class OpenTapWorkerServer
                     if (_admittedRun is not null || _settingsUpdating) return Refuse(envelope, "A run or settings transaction is already in progress.");
                     if (!ValidAttempt(envelope.RunAttempt, out var sequence) || sequence <= _attemptHighWater)
                         return Refuse(envelope, "A fresh monotone private attempt sequence is required.");
-                    // An older caller sends no override. Use the admitted settings
-                    // for that case, and never trust an unbounded wire duration.
+                    // Raw requests without a client override use the admitted settings.
                     var timeout = TimeSpan.FromMilliseconds(Math.Clamp(_settings.OpenTapWorkerKillTimeoutMilliseconds,
                         AppSettings.MinOpenTapWorkerKillTimeoutMilliseconds, AppSettings.MaxOpenTapWorkerKillTimeoutMilliseconds));
+                    var admittedAt = System.Diagnostics.Stopwatch.GetTimestamp();
                     if (envelope.WatchdogTicks is { } ticks)
                     {
                         if (ticks <= 0 || ticks > WorkerProtocol.MaxWatchdogTicks)
                             return Refuse(envelope, "Invalid worker watchdog duration.");
+                        if (envelope.WatchdogAdmission is not { } origin || origin <= 0 || origin > admittedAt)
+                            return Refuse(envelope, "Invalid worker watchdog admission.");
+                        admittedAt = origin;
                         timeout = TimeSpan.FromTicks(ticks);
                     }
                     admittedControl!.StopWatchdog = new(envelope.Id, envelope.RunAttempt!, timeout,
-                        (notice, stop) => WorkerStopWatchdog.RequestAsync(rpc, notice, stop), expire);
+                        (notice, stop) => WorkerStopWatchdog.RequestAsync(rpc, notice, stop), expire, admittedAt);
                     admittedControl.BeginRun(runCancellation.Token);
                     _attemptHighWater = sequence;
                     ownedRun = new AcceptedRun(envelope.RunAttempt!, runCancellation, admittedControl!);
@@ -696,6 +701,12 @@ public static class OpenTapWorkerServer
                 {
                     try
                     {
+                        WorkerAbortRequest? abort = null;
+                        if (!idleAbort && envelope.Method == WorkerProtocol.Abort)
+                        {
+                            abort = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerAbortRequest);
+                            controlTarget!.Control.StopWatchdog!.Start(abort?.WatchdogArmedAt);
+                        }
                         return await Task.Run(() =>
                         {
                             if (idleAbort)
@@ -704,10 +715,8 @@ public static class OpenTapWorkerServer
                             }
                             else if (envelope.Method == WorkerProtocol.Abort)
                             {
-                                var request = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerAbortRequest);
-                                controlTarget!.Control.StopWatchdog!.Start();
                                 // The linked token is the one the engine consults when it classifies device errors.
-                                if (request?.SafetyStop == true)
+                                if (abort?.SafetyStop == true)
                                     controlTarget!.Control.LatchSafetyStop(RequireSession().RequestNativeGpibSafetyStop);
                                 controlTarget!.Cancellation.Cancel();
                             }
@@ -898,7 +907,10 @@ public static class OpenTapWorkerServer
         private static WorkerEnvelope Refuse(WorkerEnvelope request, string reason) => new() { Id = request.Id, Method = request.Method, Ok = false, Error = reason };
         private WorkerSnapshot RequireSnapshot()
         {
-            var snapshot = WorkerSnapshot.Capture(RequireSession()); snapshot.EffectiveUseMockVisa = _visa?.EffectiveUseMockVisa; return snapshot;
+            var snapshot = WorkerSnapshot.Capture(RequireSession());
+            snapshot.EffectiveUseMockVisa = _visa?.EffectiveUseMockVisa;
+            if (expire is not null) snapshot.IsolatedWatchdogVersion = WorkerProtocol.SchemaVersion;
+            return snapshot;
         }
 
     }
