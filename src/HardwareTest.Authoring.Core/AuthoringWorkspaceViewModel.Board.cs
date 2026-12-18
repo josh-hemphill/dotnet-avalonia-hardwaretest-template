@@ -15,6 +15,7 @@ public sealed partial class AuthoringWorkspaceViewModel
             var run = dataset.Run;
             var time = run.Samples.Count > 0 && run.Samples.All(sample => sample.ElapsedMs is { } elapsed && double.IsFinite(elapsed)) ? "elapsed time available" : "elapsed time missing or incomplete";
             return $"Recording · {dataset.Path}\nRun {run.RunId} · DUT {(string.IsNullOrWhiteSpace(run.DutSerial) ? "unspecified" : run.DutSerial)} · {run.Samples.Count} samples · {time}\nChannels: {string.Join(", ", run.Samples.Select(sample => sample.EffectiveMetricKey).Distinct(StringComparer.OrdinalIgnoreCase))} · no hardware execution"
+                + (dataset.Identity?.IsDiagnosticSelection == true ? "\nDiagnostic selection · preview only" : string.Empty)
                 + (run.IsSchemaReadOnly ? "\n" + RunDatasetCatalog.SchemaNotice(run) : string.Empty);
         }
     }

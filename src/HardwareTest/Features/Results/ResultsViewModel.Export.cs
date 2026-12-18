@@ -201,6 +201,7 @@ public partial class ResultsViewModel
         }
 
         if (run.IsInProgress) return "Export blocked: wait for the run to finish.";
+        if (run.IsDiagnosticSelection) return "Diagnostic selections support unsigned status PDFs only.";
         if (run.Simulation is not null) return "Simulation runs are available as diagnostic reports.";
 
         if (run.Attestations.Any(stamp => !string.IsNullOrWhiteSpace(stamp.SidecarPath) && !File.Exists(Locate(stamp.SidecarPath))))

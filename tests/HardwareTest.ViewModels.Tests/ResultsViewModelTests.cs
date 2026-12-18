@@ -1359,8 +1359,10 @@ public sealed class ResultsViewModelTests
         finally { Directory.Delete(root, recursive: true); }
     }
 
-    [Fact]
-    public async Task Saved_passing_simulation_cannot_enter_production_package_export()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Saved_diagnostic_or_simulation_run_cannot_enter_production_package_export(bool diagnostic)
     {
         using var store = new FakeRunStore();
         var run = new TestRunRecord
@@ -1369,7 +1371,8 @@ public sealed class ResultsViewModelTests
             PlanId = "sample",
             CompletedAt = DateTimeOffset.UtcNow,
             Result = RunResult.Passed,
-            Simulation = new("native-gpib", "digest", "training"),
+            ExecutionScope = diagnostic ? RunExecutionScopes.DiagnosticSelection : RunExecutionScopes.FullSuite,
+            Simulation = diagnostic ? null : new("native-gpib", "digest", "training"),
         };
         store.Seed(run);
         var dir = store.GetRunDirectory(run.RunId);
@@ -1385,7 +1388,36 @@ public sealed class ResultsViewModelTests
 
         Assert.Null(export.LastPackageDir);
         Assert.False(vm.ShowAttestationPrompt);
-        Assert.Contains("diagnostic reports", vm.Status, StringComparison.Ordinal);
+        Assert.Contains(diagnostic ? "unsigned status" : "diagnostic reports", vm.Status, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Diagnostic_fallback_identifies_the_opened_status_report_even_with_a_certification_default()
+    {
+        using var store = new FakeRunStore();
+        var pdf = Path.Combine(store.GetRunDirectory("fallback"), "status.pdf");
+        _ = Directory.CreateDirectory(Path.GetDirectoryName(pdf)!);
+        await File.WriteAllBytesAsync(pdf, "%PDF-1.4"u8.ToArray());
+        var run = new TestRunRecord
+        {
+            RunId = "fallback",
+            PlanId = "sample",
+            Result = RunResult.Passed,
+            ExecutionScope = RunExecutionScopes.DiagnosticSelection,
+            DefaultReportKind = ReportKinds.Certification,
+            Reports = [new() { Role = ReportArtifactRoles.Working, Kind = ReportKinds.Status, PdfPath = pdf }],
+        };
+        store.Seed(run);
+        var vm = new ResultsViewModel(store, new FakeReportService());
+        await vm.RefreshCommand.ExecuteAsync();
+        vm.SelectedRun = vm.Runs[0];
+        await vm.OpenCommand.ExecuteAsync();
+        string? opened = null;
+        vm.ReportOpened += (_, path) => opened = path;
+        await vm.OpenDefaultReportCommand.ExecuteAsync();
+        Assert.Equal(pdf, opened);
+        Assert.Equal($"Opened default report ({ReportKinds.Status}).", vm.Status);
+        Assert.False(vm.ShowAttestationPrompt);
     }
 
     [Theory]

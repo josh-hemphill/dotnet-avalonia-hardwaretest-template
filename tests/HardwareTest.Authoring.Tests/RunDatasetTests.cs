@@ -10,6 +10,31 @@ namespace HardwareTest.Authoring.Tests;
 public sealed class RunDatasetTests
 {
     [Fact]
+    public void Diagnostic_sample_preview_retains_its_original_scope_and_refuses_inconsistent_evidence()
+    {
+        var directory = NewTempDir();
+        try
+        {
+            var path = Path.Combine(directory, "run.json");
+            var source = JsonNode.Parse(File.ReadAllBytes(Path.Combine(FindRepoRoot(), "tests", "fixtures", "schema", "run-v5.json")))!;
+            source["executionScope"] = RunExecutionScopes.DiagnosticSelection;
+            File.WriteAllText(path, source.ToJsonString());
+            _ = Assert.Throws<AuthoringWorkspaceException>(() => RunDatasetCatalog.Load(path));
+            source["schemaVersion"] = 6;
+            File.WriteAllText(path, source.ToJsonString());
+            var recording = RunDatasetCatalog.Load(path);
+            Assert.True(recording.Run.IsDiagnosticSelection);
+            Assert.NotEmpty(RunDatasetBinder.SeriesByMetric(recording.Run));
+            recording.Run.ExecutionScope = RunExecutionScopes.FullSuite;
+            Assert.Contains("Diagnostic selection", recording.Identity!.DisplayDetails, StringComparison.Ordinal);
+            source["attestations"] = new JsonArray(new JsonObject());
+            File.WriteAllText(path, source.ToJsonString());
+            _ = Assert.Throws<AuthoringWorkspaceException>(() => RunDatasetCatalog.Load(path));
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    [Fact]
     public void Loaded_recording_identity_stays_with_the_ingested_snapshot_when_compatibility_model_changes()
     {
         var dataset = RunDatasetCatalog.Load(Path.Combine(FindRepoRoot(), "tests", "fixtures", "schema", "run-v4.json"));

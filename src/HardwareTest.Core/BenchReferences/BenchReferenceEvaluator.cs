@@ -48,7 +48,7 @@ public static class BenchReferenceEvaluator
         var selected = rules.Select(CloneRule).ToArray();
         RequireValidRules(selected);
         if (selected.Length == 0) throw new InvalidOperationException("Select at least one declared reference metric to capture.");
-        if (source.IsSchemaReadOnly || source.SchemaVersion != SchemaVersions.TestRunRecord)
+        if (source.IsSchemaReadOnly || source.SchemaVersion is not (SchemaVersions.PreDiagnosticTestRunRecord or SchemaVersions.TestRunRecord))
             throw new InvalidOperationException("Unsupported or legacy source cannot qualify a bench reference.");
         if (source.Result != RunResult.Passed || source.CompletedAt is null || source.CompletedAt.Value < source.StartedAt)
             throw new InvalidOperationException("Only a successfully completed acquisition or full run can qualify a bench reference.");

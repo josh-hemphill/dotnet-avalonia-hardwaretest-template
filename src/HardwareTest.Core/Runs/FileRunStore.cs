@@ -87,12 +87,13 @@ public sealed class FileRunStore : IRunStore
                     run.AppVersion));
         }
 
-        RequireReadableEvidence(run, "run " + run.RunId);
-        var dir = GetRunDirectory(run.RunId);
-        DocumentSchemaGate.RequireWritable(SchemaDocumentTypes.TestRunRecord, run.SchemaVersion,
-            SchemaVersions.TestRunRecord, Path.Combine(dir, "run.json"), run.AppVersion);
-        using var write = await ReportRevisions.LockWriteAsync(dir, cancellationToken).ConfigureAwait(false);
         var candidate = ReportRevisions.Clone(run);
+        RequireReadableEvidence(candidate, "run " + candidate.RunId);
+        var dir = GetRunDirectory(candidate.RunId);
+        DocumentSchemaGate.RequireWritable(SchemaDocumentTypes.TestRunRecord, candidate.SchemaVersion,
+            SchemaVersions.TestRunRecord, Path.Combine(dir, "run.json"), candidate.AppVersion);
+        using var write = await ReportRevisions.LockWriteAsync(dir, cancellationToken).ConfigureAwait(false);
+        await FileSuiteRunStore.RequireCompatibleAggregateAsync(candidate, this, cancellationToken).ConfigureAwait(false);
         StationHealthEvidence.Validate(candidate, seal: true);
         if (publication is null)
         {
@@ -100,7 +101,7 @@ public sealed class FileRunStore : IRunStore
         }
         else
         {
-            var stored = await LoadEvidenceSnapshotAsync(run.RunId, cancellationToken).ConfigureAwait(false);
+            var stored = await LoadEvidenceSnapshotAsync(candidate.RunId, cancellationToken).ConfigureAwait(false);
             var expected = publication.Baseline;
             if (stored is null ? expected is not null : expected is null || !stored.Json.AsSpan().SequenceEqual(expected.Json))
                 throw new InvalidOperationException("The saved run changed while report evidence was being prepared. Reload the run and retry.");
@@ -108,9 +109,10 @@ public sealed class FileRunStore : IRunStore
         }
         var path = Path.Combine(dir, "run.json");
         await CurrentDocumentFile.WriteAsync(path, candidate, AppJsonContext.Default.TestRunRecord,
-                SchemaDocumentTypes.TestRunRecord, run.SchemaVersion, SchemaVersions.TestRunRecord, cancellationToken)
+                SchemaDocumentTypes.TestRunRecord, candidate.SchemaVersion, SchemaVersions.TestRunRecord, cancellationToken)
             .ConfigureAwait(false);
-        ReportRevisions.PublishHistory(run, candidate);
+        if (run.RunId == candidate.RunId && run.IsDiagnosticSelection == candidate.IsDiagnosticSelection)
+            ReportRevisions.PublishHistory(run, candidate);
     }
 
     public async Task<TestRunRecord?> LoadAsync(string runId, CancellationToken cancellationToken = default)
@@ -205,6 +207,7 @@ public sealed class FileRunStore : IRunStore
     {
         StationHealthEvidence.Validate(run);
         _ = CommissioningKey.Resolve(run);
+        RunExecutionScopes.RequireConsistentEvidence(run);
         if (_scriptedRuns is { } scripted && scripted != (run.Simulation is not null))
             throw new InvalidDataException("This evidence belongs to a different execution mode. Open the station with the matching production or scripted profile.");
 

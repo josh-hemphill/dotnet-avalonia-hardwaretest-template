@@ -84,7 +84,7 @@ public sealed partial class RunExecutionViewModel
 
     private async Task<DutHistoryReport?> AnalyzeHistoryAsync(TestRunRecord record, RunResult result)
     {
-        if (_dutHistory is null || record.Simulation is not null || result is not (RunResult.Passed or RunResult.Failed))
+        if (_dutHistory is null || record.IsDiagnosticSelection || record.Simulation is not null || result is not (RunResult.Passed or RunResult.Failed))
         {
             return null;
         }
@@ -125,14 +125,14 @@ public sealed partial class RunExecutionViewModel
         RunResult result,
         DutHistoryReport? historyReport)
     {
-        if (record.Simulation is null && result is not (RunResult.Passed or RunResult.Failed))
+        if (!record.IsDiagnosticSelection && record.Simulation is null && result is not (RunResult.Passed or RunResult.Failed))
         {
             return;
         }
 
         try
         {
-            IReadOnlyList<string> kinds = record.Simulation is not null ? [ReportKinds.Status]
+            IReadOnlyList<string> kinds = record.IsDiagnosticSelection || record.Simulation is not null ? [ReportKinds.Status]
                 : record.RequestedReportKinds.Count > 0
                     ? record.RequestedReportKinds
                     : ProgramCatalog.ResolveReportKinds(program.Id);

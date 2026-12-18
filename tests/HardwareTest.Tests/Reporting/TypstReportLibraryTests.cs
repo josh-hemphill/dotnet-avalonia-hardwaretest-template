@@ -13,6 +13,155 @@ namespace HardwareTest.Tests.Reporting;
 
 public sealed class TypstReportLibraryTests
 {
+    [Theory]
+    [InlineData("diagnostic-selection", false)]
+    [InlineData("diagnostic-selection", true)]
+    [InlineData("full-suite", false)]
+    [InlineData("full-suite", true)]
+    public async Task Diagnostic_scope_cannot_issue_after_reopening(string scope, bool presence)
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var settings = new AppSettings { DataDirectory = temp.Path, AllowPresenceInLieuOfSigning = true };
+        var run = Run();
+        run.ExecutionScope = scope;
+        run.CompletedAt = DateTimeOffset.UtcNow;
+        await store.SaveAsync(run);
+        var reopened = (await store.LoadAsync(run.RunId))!;
+        Assert.Equal(scope, reopened.ExecutionScope);
+        using var reports = new TypstReportService(store, settings);
+        var attestation = new ReportAttestationService(new MockOperatorCredentialBroker(), store, settings, reports: new(() => reports));
+        var outcome = await attestation.AttestAsync(reopened, ReportKinds.Certification, skipSigning: presence);
+        var reloaded = (await store.LoadAsync(run.RunId))!;
+        var issued = reloaded.Attestations.Count;
+        var valid = attestation.HasValidAttestation(reloaded, ReportKinds.Certification);
+        var eligible = scope == "full-suite";
+        Assert.True(outcome.Succeeded == eligible && (issued > 0) == eligible && valid == eligible,
+            $"scope={scope}, presence={presence}, succeeded={outcome.Succeeded}, persisted={issued}, valid={valid}");
+    }
+
+    [Fact]
+    public async Task Suite_report_rejects_a_diagnostic_member_that_would_overwrite_the_aggregate()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var diagnostic = Run();
+        diagnostic.ExecutionScope = RunExecutionScopes.DiagnosticSelection;
+        var suite = new SuiteRunRecord { SuiteRunId = diagnostic.RunId, PlanRuns = [Run(), diagnostic] };
+        using var reports = new TypstReportService(store, new AppSettings { DataDirectory = temp.Path });
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => reports.GenerateSuitePdfAsync(suite));
+        Assert.Null(await store.LoadAsync(suite.SuiteRunId));
+        Assert.Null(suite.ReportPdfPath);
+    }
+
+    [Fact]
+    public async Task A_report_request_cannot_drop_a_saved_diagnostic_member_of_a_suite()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var suites = new FileSuiteRunStore(store, temp.RunsDirectory);
+        var diagnostic = Run();
+        diagnostic.ExecutionScope = RunExecutionScopes.DiagnosticSelection;
+        var suite = new SuiteRunRecord
+        {
+            SuiteRunId = "partial-suite",
+            SuiteId = "example",
+            SuiteName = "Example",
+            Result = RunResult.Passed,
+            PlanRuns = [Run(), diagnostic],
+        };
+        await suites.SaveAsync(suite);
+        using var reports = new TypstReportService(store, new AppSettings { DataDirectory = temp.Path }, suites);
+        suite.PlanRuns.RemoveAt(1);
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => reports.GenerateSuitePdfAsync(suite));
+        Assert.Null(await store.LoadAsync(suite.SuiteRunId));
+        Assert.Null((await suites.LoadAsync(suite.SuiteRunId))!.ReportPdfPath);
+        suite.ReportPdfPath = "ordinary.pdf";
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => suites.SaveAsync(suite));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Stale_scope_cannot_replace_or_hide_the_diagnostic_warning(bool storedDiagnostic)
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var run = Run();
+        run.ExecutionScope = storedDiagnostic ? RunExecutionScopes.DiagnosticSelection : RunExecutionScopes.FullSuite;
+        await store.SaveAsync(run);
+        using var reports = new TypstReportService(store, new AppSettings { DataDirectory = temp.Path });
+        run.ExecutionScope = storedDiagnostic ? RunExecutionScopes.FullSuite : RunExecutionScopes.DiagnosticSelection;
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => reports.CompileTemplateAsync(run));
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => reports.GenerateReportsAsync(run, [ReportKinds.Status]));
+        Assert.Empty((await store.LoadAsync(run.RunId))!.Reports);
+    }
+
+    [Fact]
+    public async Task Mixed_suite_status_carries_the_diagnostic_warning_and_refuses_a_relabelled_member()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var suites = new FileSuiteRunStore(store, temp.RunsDirectory);
+        var ordinary = Run();
+        ordinary.ExecutionScope = RunExecutionScopes.FullSuite;
+        var diagnostic = Run();
+        diagnostic.ExecutionScope = RunExecutionScopes.DiagnosticSelection;
+        var suite = new SuiteRunRecord
+        {
+            SuiteRunId = "diagnostic-suite",
+            SuiteId = "example",
+            SuiteName = "Example",
+            Result = RunResult.Passed,
+            PlanRuns = [ordinary, diagnostic],
+        };
+        await suites.SaveAsync(suite);
+        using var reports = new TypstReportService(store, new AppSettings { DataDirectory = temp.Path }, suites);
+        var path = await reports.GenerateSuitePdfAsync(suite);
+        var bytes = await File.ReadAllBytesAsync(path);
+        Assert.Contains("DIAGNOSTIC SELECTION ONLY", ReadText(bytes), StringComparison.Ordinal);
+        diagnostic.ExecutionScope = RunExecutionScopes.FullSuite;
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => reports.GenerateSuitePdfAsync(suite));
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(path));
+        Assert.True((await suites.LoadAsync(suite.SuiteRunId))!.PlanRuns[1].IsDiagnosticSelection);
+    }
+
+    [Fact]
+    public async Task Diagnostic_evidence_survives_history_and_only_renders_unsigned_status()
+    {
+        using var temp = new TempDataDirectory();
+        var run = Run();
+        run.ExecutionScope = RunExecutionScopes.DiagnosticSelection;
+        run.IsInProgress = true;
+        var store = new FileRunStore(temp.RunsDirectory);
+        await store.SaveAsync(run);
+        Assert.Contains("Diagnostic selection", Assert.Single(await store.ListAsync()).ExecutionScopeText);
+        run.IsInProgress = false;
+        run.CompletedAt = DateTimeOffset.UtcNow;
+        await store.SaveAsync(run);
+        var saved = (await store.LoadAsync(run.RunId))!;
+        Assert.True(saved.IsDiagnosticSelection);
+        var settings = new AppSettings { DataDirectory = temp.Path };
+        _ = Write(temp, "test-report.typ", "Station template with no scope label");
+        using var reports = new TypstReportService(store, settings);
+        var status = ReadText(await reports.CompileTemplateAsync(saved));
+        Assert.Contains("DIAGNOSTIC SELECTION ONLY", status, StringComparison.Ordinal);
+        Assert.DoesNotContain("Station template", status, StringComparison.Ordinal);
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => reports.CompileReportAsync(saved, ReportKinds.Certification));
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => reports.CompileReportAsync(saved, "custom"));
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            new FileReportRevisionStore(store).CommitAsync(saved, ReportKinds.Status, [1], new()));
+        Assert.False(Directory.Exists(Path.Combine(store.GetRunDirectory(run.RunId), "issued")));
+        saved.ExecutionScope = RunExecutionScopes.FullSuite;
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveAsync(saved));
+        var service = new ReportAttestationService(new MockOperatorCredentialBroker(), store, settings, reports: new(() => reports));
+        var result = await service.AttestAsync(saved, ReportKinds.Status);
+        Assert.False(result.Succeeded);
+        var reopened = (await store.LoadAsync(run.RunId))!;
+        Assert.Empty(reopened.Attestations);
+        Assert.True(reopened.IsDiagnosticSelection);
+    }
+
     [Fact]
     public async Task Station_libraries_keep_relative_imports_and_are_reloaded_between_compiles()
     {

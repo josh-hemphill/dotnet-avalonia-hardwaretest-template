@@ -90,7 +90,7 @@ public sealed class ReportAttestationService : IReportAttestationService
 
     public bool HasValidAttestation(TestRunRecord run, string reportKind, string? revisionId)
     {
-        if (run.Simulation is not null) return false;
+        if (run.IsDiagnosticSelection || run.Simulation is not null) return false;
 
         var lookupKind = string.Equals(reportKind, PackageKind, StringComparison.OrdinalIgnoreCase)
             ? ReportKinds.Certification
@@ -104,7 +104,7 @@ public sealed class ReportAttestationService : IReportAttestationService
 
     public bool HasValidAttestationForPdf(TestRunRecord run, string reportKind, string pdfPath)
     {
-        if (run.Simulation is not null) return false;
+        if (run.IsDiagnosticSelection || run.Simulation is not null) return false;
 
         var kind = string.Equals(reportKind, PackageKind, StringComparison.OrdinalIgnoreCase)
             ? ReportKinds.Certification : reportKind;
@@ -220,6 +220,8 @@ public sealed class ReportAttestationService : IReportAttestationService
         ReportEvidenceWriteGuard.RequireReportWritable(run, _runStore.GetRunDirectory(run.RunId));
         using var operation = await ReportRevisions.LockAsync(_runStore.GetRunDirectory(run.RunId), cancellationToken).ConfigureAwait(false);
         var (candidate, baseline) = await ReportRevisions.CaptureInputsAsync(run, _runStore, cancellationToken).ConfigureAwait(false);
+        if (run.IsDiagnosticSelection || candidate.IsDiagnosticSelection)
+            return Failure(null, "Diagnostic selections cannot be signed or attested by badge presence.");
         if (candidate.IsInProgress) return Failure(credential, "Wait for the run to finish before certifying a report.");
         var result = await AttestCoreAsync(candidate, reportKind, credential, pin, skipSigning, baseline, cancellationToken).ConfigureAwait(false);
         if (result.Succeeded) ReportRevisions.PublishHistory(run, candidate);
@@ -516,7 +518,7 @@ public sealed class ReportAttestationService : IReportAttestationService
 
     public static ReportAttestation? FindRecordedAttestation(TestRunRecord run, RunReportArtifact artifact)
     {
-        if (string.IsNullOrWhiteSpace(artifact.PdfPath)) return null;
+        if (run.IsDiagnosticSelection || string.IsNullOrWhiteSpace(artifact.PdfPath)) return null;
         var sidecarPath = Path.ChangeExtension(artifact.PdfPath, ".attestation.json");
         return run.Attestations.LastOrDefault(a => a.RevisionId == artifact.RevisionId
             && string.Equals(a.ReportKind, artifact.Kind, StringComparison.OrdinalIgnoreCase)

@@ -230,6 +230,7 @@ public sealed partial class AuthoringWorkspaceViewModel
         {
             var time = recording.Samples.Count > 0 && recording.Samples.All(sample => sample.ElapsedMs is { } elapsed && double.IsFinite(elapsed)) ? "elapsed time available" : "elapsed time missing or incomplete";
             source = $"Recording · {input.Dataset!.Path}\nRun {recording.RunId} · DUT {(string.IsNullOrWhiteSpace(recording.DutSerial) ? "unspecified" : recording.DutSerial)} · {recording.Samples.Count} samples · {time}\nChannels: {string.Join(", ", recording.Samples.Select(sample => sample.EffectiveMetricKey).Distinct(StringComparer.OrdinalIgnoreCase))} · no hardware execution";
+            if (recording.IsDiagnosticSelection) source += "\nDiagnostic selection · preview only";
             if (recording.IsSchemaReadOnly) source += "\n" + RunDatasetCatalog.SchemaNotice(recording);
         }
         return new(tiles, preview, AuthoringPreviewChromeBuilder.From(preview, recording?.Events), deployment, evidence, excluded, source, error, save)

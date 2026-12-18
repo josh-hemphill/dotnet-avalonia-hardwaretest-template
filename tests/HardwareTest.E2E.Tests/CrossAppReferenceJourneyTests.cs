@@ -249,6 +249,7 @@ public sealed class CrossAppReferenceJourneyTests
         async Task<BenchReferenceProfile> Promote(TestRunRecord source, string name)
         {
             await Open(source.RunId);
+            E2EHarness.ClickSavedResultSection(window, "Status");
             OperatorWorkflowUiTests.Click(Named<Button>(window, "Save golden reference from this run"));
             await E2EHarness.WaitUntilAsync(() => window.OwnedWindows.Any(child => child.Title == "Save golden reference"));
             var dialog = window.OwnedWindows.Single(child => child.Title == "Save golden reference");
@@ -341,6 +342,7 @@ public sealed class CrossAppReferenceJourneyTests
         await main.Results.OpenRunByIdAsync(acquired.RunId);
         Assert.Equal(acquired.RunId, main.Results.OpenedRun?.RunId);
         Settle(shown.Window);
+        E2EHarness.ClickSavedResultSection(shown.Window, "Status");
         OperatorWorkflowUiTests.Click(Named<Button>(shown.Window, "Save golden reference from this run"));
         await E2EHarness.WaitUntilAsync(() => shown.Window.OwnedWindows.Any(child => child.Title == "Save golden reference"));
         var promotion = shown.Window.OwnedWindows.Single(child => child.Title == "Save golden reference");

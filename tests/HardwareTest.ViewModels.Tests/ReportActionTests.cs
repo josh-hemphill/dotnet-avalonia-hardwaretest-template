@@ -18,6 +18,32 @@ public sealed class ReportActionTests : IDisposable
     private readonly string _root = Path.Combine(Path.GetTempPath(), "report-actions-" + Guid.NewGuid().ToString("N"));
 
     [Fact]
+    public async Task Diagnostic_preview_can_save_an_unsigned_copy_but_never_requests_a_badge()
+    {
+        var store = new FileRunStore(_root);
+        var path = Path.Combine(store.GetRunDirectory("diagnostic"), "status.pdf");
+        await File.WriteAllBytesAsync(path, "%PDF-1.4 mock report"u8.ToArray());
+        var run = new TestRunRecord
+        {
+            RunId = "diagnostic", ExecutionScope = RunExecutionScopes.DiagnosticSelection,
+            Reports = [new() { Kind = ReportKinds.Status, PdfPath = path }],
+        };
+        await store.SaveAsync(run);
+        var settings = new AppSettings { RequireAttestationBeforeExport = true, AllowPresenceInLieuOfSigning = true };
+        var service = new ReportAttestationService(new MockOperatorCredentialBroker(), store, settings);
+        var actions = new Actions(Path.Combine(_root, "copy.pdf"));
+        var vm = new ReportPreviewViewModel(store, new FakeReportService(), attestation: service, printer: actions,
+            desktop: actions, settings: settings) { UiScheduler = action => action() };
+        await vm.LoadFromPathAsync(path);
+        await vm.SignCommand.ExecuteAsync();
+        Assert.False(vm.ShowSigningPrompt);
+        Assert.Contains("unsigned", vm.Status);
+        await vm.SaveCopyCommand.ExecuteAsync();
+        Assert.Equal(path, Assert.Single(actions.Saves));
+        Assert.Empty((await store.LoadAsync(run.RunId))!.Attestations);
+    }
+
+    [Fact]
     public async Task Standalone_sign_creates_revision_and_previews_without_print_or_save()
     {
         var (run, vm, actions, _) = await SetupAsync();

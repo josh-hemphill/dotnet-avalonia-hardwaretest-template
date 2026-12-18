@@ -194,8 +194,8 @@ public partial class ResultsViewModel : ReactiveObject
     }
 
     public BenchReferencePromotionViewModel ReferencePromotion { get; }
-    public bool HasReferenceEvidence => OpenedRun is { ReferenceRules.Count: > 0 } or { ReferenceUses.Count: > 0 };
-    public bool ShowReferencePromotion => _settings?.IsEngineerDebugMode == true && OpenedRun is { ReferenceRules.Count: > 0 };
+    public bool HasReferenceEvidence => OpenedRun is { IsDiagnosticSelection: false, ReferenceRules.Count: > 0 } or { ReferenceUses.Count: > 0 };
+    public bool ShowReferencePromotion => _settings?.IsEngineerDebugMode == true && OpenedRun is { IsDiagnosticSelection: false, ReferenceRules.Count: > 0 };
     public string ReferenceEvidenceText => OpenedRun is { } run
         ? $"Backend execution: {run.ReferenceBackendResult?.ToString() ?? "Not separately recorded"}\n{BenchReferenceEvidence.Describe(run)}" : string.Empty;
 }

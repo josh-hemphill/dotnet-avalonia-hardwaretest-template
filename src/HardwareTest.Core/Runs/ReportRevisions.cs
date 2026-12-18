@@ -74,6 +74,7 @@ public static class ReportRevisions
     {
         var baseline = await store.LoadEvidenceSnapshotAsync(run.RunId, cancellationToken).ConfigureAwait(false);
         var candidate = Clone(baseline?.Run ?? run);
+        await FileSuiteRunStore.RequireCompatibleAggregateAsync(candidate, store, cancellationToken).ConfigureAwait(false);
         if (baseline is null) await RefreshHistoryAsync(candidate, store, cancellationToken).ConfigureAwait(false);
         StationHealthEvidence.Validate(candidate, seal: true);
         return (candidate, baseline);
@@ -106,6 +107,9 @@ public static class ReportRevisions
             throw new SchemaReadOnlyException(DocumentSchemaGate.Evaluate(
             SchemaDocumentTypes.TestRunRecord, committed.StoredSchemaVersion, SchemaVersions.TestRunRecord, committed.AppVersion));
         }
+
+        if (run.IsDiagnosticSelection != committed.IsDiagnosticSelection)
+            throw new InvalidOperationException("The saved diagnostic scope cannot be changed. Reload the original run.");
 
         var issued = committed.Reports.Where(r => ReportArtifactRoles.IsIssued(r.Role)).ToList();
         issued.AddRange(run.Reports.Where(r => ReportArtifactRoles.IsIssued(r.Role)
@@ -181,8 +185,10 @@ public sealed class FileReportRevisionStore(IRunStore runs, IClock? clock = null
             throw new ArgumentException("Report kind must be a portable filename.", nameof(kind));
         ReportEvidenceWriteGuard.RequireReportWritable(run, runs.GetRunDirectory(run.RunId));
         ReportEvidenceWriteGuard.RequireCompletedAttempt(run);
+        if (run.IsDiagnosticSelection) throw new InvalidOperationException("Diagnostic selections cannot be certified.");
         if (run.Simulation is not null) throw new InvalidOperationException("Simulation reports support diagnostic use only.");
         var candidate = ReportRevisions.Clone(run);
+        await FileSuiteRunStore.RequireCompatibleAggregateAsync(candidate, runs, cancellationToken).ConfigureAwait(false);
         await ReportRevisions.RefreshHistoryAsync(candidate, runs, cancellationToken).ConfigureAwait(false);
         var snapshot = JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord);
         var id = Guid.NewGuid().ToString("N");

@@ -82,6 +82,9 @@ public sealed class RunComparisonService(IRunStore runStore) : IRunComparisonSer
             return Empty(currentRunId, "Previous run not found.");
         }
 
+        if (current.IsDiagnosticSelection != previous.IsDiagnosticSelection)
+            return Empty(currentRunId, "Diagnostic selections can only be compared with other diagnostic selections.");
+
         var currentMeans = ChannelMeans(current.Samples);
         var previousMeans = ChannelMeans(previous.Samples);
         var keys = currentMeans.Keys
@@ -157,6 +160,7 @@ public sealed class RunComparisonService(IRunStore runStore) : IRunComparisonSer
             .Where(s =>
                 !string.Equals(s.RunId, current.RunId, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(s.DutSerial, current.DutSerial, StringComparison.OrdinalIgnoreCase)
+                && (s.ExecutionScope == RunExecutionScopes.DiagnosticSelection) == current.IsDiagnosticSelection
                 && PlanMatches(s, current)
                 && s.StartedAt < current.StartedAt)
             .OrderByDescending(s => s.StartedAt)
