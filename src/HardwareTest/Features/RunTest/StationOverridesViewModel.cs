@@ -30,6 +30,7 @@ public partial class StationOverridesViewModel : ReactiveObject
     private readonly Func<ProgramItemViewModel?> _getSelectedProgram;
     private readonly Action<string> _setConditionSummary;
     private readonly Action<string>? _requireReload;
+    private readonly Func<bool> _isProgramReady;
 
     public StationOverridesViewModel(
         IOpenTapPlanSession plan,
@@ -42,7 +43,8 @@ public partial class StationOverridesViewModel : ReactiveObject
         Func<HierarchyStepViewModel?>? getSelectedStep = null,
         Func<ProgramItemViewModel?>? getSelectedProgram = null,
         Action<string>? setConditionSummary = null,
-        Action<string>? requireReload = null)
+        Action<string>? requireReload = null,
+        Func<bool>? isProgramReady = null)
     {
         _plan = plan;
         _station = station;
@@ -54,6 +56,7 @@ public partial class StationOverridesViewModel : ReactiveObject
         _getSelectedStep = getSelectedStep ?? (() => null);
         _getSelectedProgram = getSelectedProgram ?? (() => null);
         _requireReload = requireReload;
+        _isProgramReady = isProgramReady ?? (() => true);
         _setConditionSummary = setConditionSummary ?? (_ => { });
 
         ApplyDebugPatchCommand = ReactiveCommand.Create(ApplyDebugPatch);
@@ -77,9 +80,11 @@ public partial class StationOverridesViewModel : ReactiveObject
     public ObservableCollection<string> DebugSlotNames { get; } = [];
     private bool OnlyStationSerialSlots => _station.InstrumentSlots.Count > 0
         && _station.InstrumentSlots.All(slot => !string.IsNullOrEmpty(slot.StationSerialSlot));
-    public bool AllowsTemporaryDebugOverlay => _getSelectedProgram()?.ReferenceRules.Count is not > 0
+    public bool AllowsTemporaryDebugOverlay => _isProgramReady() && _getSelectedProgram()?.ReferenceRules.Count is not > 0
         && !OnlyStationSerialSlots;
-    public string TemporaryDebugOverlayHint => _getSelectedProgram()?.ReferenceRules.Count > 0
+    private const string ReloadHint = "Load the selected program successfully before editing its settings.";
+    public string TemporaryDebugOverlayHint => !_isProgramReady() ? ReloadHint
+        : _getSelectedProgram()?.ReferenceRules.Count > 0
         ? "Reference tests use saved authored settings. Edit and recompile to change acquisition settings."
         : _station.InstrumentSlots.Any(slot => !string.IsNullOrEmpty(slot.StationSerialSlot)) ? StationSerialHint : string.Empty;
 
@@ -118,7 +123,7 @@ public partial class StationOverridesViewModel : ReactiveObject
         ParameterFields.Clear();
         var step = _getSelectedStep();
         var program = _getSelectedProgram();
-        if (!_isEngineerDebugMode() || step is null || step.IsReadOnlyEvidence)
+        if (!_isEngineerDebugMode() || step is null || step.IsReadOnlyEvidence || ResolveLiveStep(step) is null)
         {
             HasParameterFields = false;
             return;
@@ -215,10 +220,16 @@ public partial class StationOverridesViewModel : ReactiveObject
 
     internal OpenTapStepNode? ResolveLiveStep(HierarchyStepViewModel? step)
     {
-        if (step is null) return null;
+        if (step is null || !_isProgramReady()) return null;
         var current = OpenTapStepNode.Resolve(_plan.StepTree, step.Path);
         return current is not null && current.Id == step.Id && current.Path == step.Path ? current : null;
     }
+
+    internal string ConditionSummary(HierarchyStepViewModel? step)
+        => _isEngineerDebugMode() && step is { IsReadOnlyEvidence: false } && ResolveLiveStep(step) is not null
+           && _plan.TryGetStepConditionSummary(step.Path, out var summary) && !string.IsNullOrWhiteSpace(summary)
+            ? summary
+            : string.Empty;
 
     private bool ApplyDebugPatchCore(bool preparingRun)
     {
@@ -309,6 +320,12 @@ public partial class StationOverridesViewModel : ReactiveObject
             return;
         }
 
+        if (!_isProgramReady())
+        {
+            _setStatus(ReloadHint);
+            return;
+        }
+
         if (ParameterFields.Count == 0)
         {
             _setStatus("Select a step with editable parameters.");
@@ -326,6 +343,7 @@ public partial class StationOverridesViewModel : ReactiveObject
 
         // A lost Worker response can leave a partially edited live plan.
         // Publish station settings only after every write was confirmed.
+        var version = Volatile.Read(ref _parameterRefreshVersion);
         var edits = ParameterFields.Where(field => !field.IsReadOnly)
             .Select(field => (field.Id, field.Label, Value: field.ToResponseValue())).ToArray();
         foreach (var edit in edits)
@@ -340,15 +358,12 @@ public partial class StationOverridesViewModel : ReactiveObject
 
         if (_settingsStore is not null)
         {
-            await _settingsStore.SaveAppSettingsAsync().ConfigureAwait(false);
+            await _settingsStore.SaveAppSettingsAsync().ConfigureAwait(true);
         }
 
-        if (ReferenceEquals(step, _getSelectedStep()) && ResolveLiveStep(step) is not null
-            && _plan.TryGetStepConditionSummary(step.Path, out var summary)
-            && !string.IsNullOrWhiteSpace(summary))
-        {
-            _setConditionSummary(summary);
-        }
+        if (version != Volatile.Read(ref _parameterRefreshVersion) || !ReferenceEquals(program, _getSelectedProgram())
+            || !ReferenceEquals(step, _getSelectedStep()) || !_isProgramReady()) return;
+        _setConditionSummary(ConditionSummary(step));
 
         _setStatus(edits.Length == 0
             ? "No writable parameters to apply."

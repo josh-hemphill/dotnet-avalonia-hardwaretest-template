@@ -55,6 +55,9 @@ public partial class RunTestViewModel
 
     private void RaiseProgramAvailability()
     {
+        // A failed declaration can leave a different program in the host.
+        // Invalidate any outstanding reads, even when both use the same path.
+        RefreshSelectedStepSettings();
         this.RaisePropertyChanged(nameof(IsProgramLoading));
         this.RaisePropertyChanged(nameof(IsSelectedProgramReady));
         this.RaisePropertyChanged(nameof(ShowProgramRecovery));
@@ -126,7 +129,6 @@ public partial class RunTestViewModel
                 else if (!string.IsNullOrWhiteSpace(preserveStagePath))
                     StepTree.RestoreSelection(preserveStagePath, preserveStepPath);
                 StationOverrides.RefreshStationSlotSummary();
-                StationOverrides.RefreshParameterFields();
                 SessionPanel.RefreshSessionSummary();
                 if (!alreadyLoaded) Workspace.ResetToSteps();
                 ProgramAvailabilityMessage = string.Empty;

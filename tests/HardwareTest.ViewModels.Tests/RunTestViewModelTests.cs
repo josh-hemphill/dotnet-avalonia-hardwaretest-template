@@ -1492,6 +1492,93 @@ public sealed class RunTestViewModelTests
         Assert.All(siblings, node => Assert.True(node.Enabled));
     }
 
+    [Theory]
+    [InlineData("display")]
+    [InlineData("parameters")]
+    [InlineData("overlay")]
+    public async Task Unavailable_program_cannot_borrow_the_previous_programs_step_settings(string action)
+    {
+        var host = new FakeOpenTapSession();
+        var store = new FakeSettingsStore { AppSettings = { IsEngineerDebugMode = true, UseMockVisa = true } };
+        var vm = CreateVm(host, settings: store.AppSettings, settingsStore: store);
+        vm.IsEngineerDebugMode = true;
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm, "SN-UNAVAILABLE");
+        var original = vm.ProgramSelection.SelectedProgram!;
+        var step = Flatten(vm.StepTree.Hierarchy).Single(node => node.Id == SampleProgramFactory.AcquireStepId.ToString());
+        vm.StepTree.SelectedStep = step;
+        Assert.True(vm.StationOverrides.HasParameterFields);
+        var slot = Assert.Single(host.Slots);
+        var resource = slot.ResourceName;
+        vm.ProgramSelection.SelectedProgram = new ProgramItemViewModel
+        {
+            Id = "invalid-sidecar",
+            DisplayName = "Invalid sidecar",
+            Path = original.Path,
+            LoadKind = original.LoadKind,
+            ReportDeclarationError = "Invalid report declaration.",
+        };
+        await ((IRunBoardHost)vm).LoadSelectedProgramAsync();
+        await vm.SessionPanel.ConfirmSessionCommand.ExecuteAsync();
+        Assert.False(vm.IsSelectedProgramReady);
+        Assert.False(vm.SessionPanel.SessionBlocked);
+        Assert.Contains("Invalid report declaration", vm.ProgramDetailsText);
+        vm.StepTree.SelectedStep = null;
+        vm.StepTree.SelectedStep = step;
+        vm.OpenSelectedStepDetail();
+        if (action == "parameters")
+            await vm.StationOverrides.ApplyParametersCommand.ExecuteAsync();
+        if (action == "overlay")
+        {
+            vm.StationOverrides.DebugStepEnabled = false;
+            vm.StationOverrides.DebugSlotName = slot.Name;
+            vm.StationOverrides.DebugResource = "MOCK::WRONG";
+            vm.StationOverrides.ApplyDebugPatch();
+        }
+
+        Assert.Empty(host.ParameterValues);
+        Assert.Empty(store.AppSettings.PlanParameterOverrides);
+        Assert.Equal(0, store.SaveAppCount);
+        Assert.True(OpenTapStepNode.Resolve(host.StepTree, step.Path)!.Enabled);
+        Assert.Equal(resource, slot.ResourceName);
+        Assert.Empty(vm.StationOverrides.ParameterFields);
+        Assert.False(vm.StationOverrides.HasParameterFields);
+        Assert.Empty(vm.StepDetail.ConditionSummary);
+
+        vm.ProgramSelection.SelectedProgram = original;
+        await ((IRunBoardHost)vm).LoadSelectedProgramAsync();
+        Assert.True(vm.IsSelectedProgramReady);
+        vm.StepTree.SelectedStep = Flatten(vm.StepTree.Hierarchy).Single(node => node.Id == step.Id);
+        Assert.True(vm.StationOverrides.HasParameterFields);
+        Assert.Contains("Samples=", vm.StepDetail.ConditionSummary);
+        await vm.StationOverrides.ApplyParametersCommand.ExecuteAsync();
+        Assert.Equal(1, store.SaveAppCount);
+        Assert.NotEmpty(store.AppSettings.PlanParameterOverrides);
+        Assert.All(store.AppSettings.PlanParameterOverrides, item => Assert.Equal(original.Id, item.PlanId));
+    }
+
+    [Fact]
+    public async Task Exchanged_step_names_cannot_display_another_steps_setup_conditions()
+    {
+        var host = new FakeOpenTapSession();
+        var vm = CreateVm(host, settings: new AppSettings { IsEngineerDebugMode = true, UseMockVisa = true });
+        vm.IsEngineerDebugMode = true;
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        var step = Flatten(vm.StepTree.Hierarchy).Single(node => node.Id == SampleProgramFactory.AcquireStepId.ToString());
+        vm.StepTree.SelectedStep = step;
+        Assert.Contains("Samples=", vm.StepDetail.ConditionSummary);
+        var siblings = host.Tree[0].Children.Single(group => group.Id == "sweep").Children;
+        var other = siblings[1];
+        siblings[0] = new OpenTapStepNode { Id = step.Id, Name = other.Name, Path = other.Path };
+        siblings[1] = new OpenTapStepNode { Id = other.Id, Name = step.Name, Path = step.Path };
+        vm.OpenSelectedStepDetail();
+        Assert.Empty(vm.StepDetail.ConditionSummary);
+        vm.StepTree.SelectedStep = null;
+        vm.StepTree.SelectedStep = step;
+        Assert.Empty(vm.StepDetail.ConditionSummary);
+        Assert.Empty(vm.StationOverrides.ParameterFields);
+    }
+
     [Fact]
     public async Task Unconfirmed_parameter_mask_write_blocks_both_runs_and_does_not_save_partial_settings()
     {

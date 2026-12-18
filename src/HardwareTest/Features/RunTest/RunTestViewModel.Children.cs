@@ -71,7 +71,8 @@ public partial class RunTestViewModel
             () => StepTree.SelectedStep,
             () => ProgramSelection.SelectedProgram,
             summary => StepDetail.ConditionSummary = summary,
-            message => InvalidateSelectedProgram(message));
+            message => InvalidateSelectedProgram(message),
+            () => !ProgramSelection.IsBusy && IsSelectedProgramReady);
         StepTree = new StepTreeViewModel(
             () => _plan.StepTree,
             path => Run.FindAttempt(path),

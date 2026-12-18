@@ -221,7 +221,7 @@ public sealed class ResultsExportDestinationTests
         if (removed) fixture.SecondPresent = false;
 
         await vm.CaptureAttestationCommand.ExecuteAsync();
-        await WaitForReportVerificationAsync(vm);
+        await vm.WaitForReportVerificationAsync();
 
         Assert.False(vm.ShowAttestationPrompt);
         Assert.True(vm.HasAttestation);
@@ -304,7 +304,7 @@ public sealed class ResultsExportDestinationTests
             Assert.Equal(fixture.FirstRoot, vm.SelectedExportTarget?.RootPath);
             Assert.Contains(vm.ExportTargets, target => target.RootPath == fixture.ReplacementRoot);
             await vm.CaptureAttestationCommand.ExecuteAsync();
-            await WaitForReportVerificationAsync(vm);
+            await vm.WaitForReportVerificationAsync();
             Assert.False(vm.ShowAttestationPrompt);
             Assert.False(Directory.Exists(fixture.FirstRoot));
             Assert.False(Directory.Exists(fixture.ReplacementRoot));
@@ -320,16 +320,6 @@ public sealed class ResultsExportDestinationTests
             }
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
-    }
-
-    private static async Task WaitForReportVerificationAsync(ResultsViewModel vm)
-    {
-        // Verification can still hold PDF and sidecar handles after the UI command completes.
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        while (vm.ReportItems.Any(item => item.VerificationText.StartsWith("Verifying ·", StringComparison.Ordinal)))
-        {
-            await Task.Delay(10, timeout.Token);
-        }
     }
 
     private sealed class ExportFixture : IDisposable
@@ -421,7 +411,7 @@ public sealed class ResultsExportDestinationTests
             await vm.OpenRunByIdAsync(Record.RunId);
             _ = Assert.Single(vm.Runs);
             Assert.Equal(Record.RunId, vm.OpenedRun?.RunId);
-            await WaitForReportVerificationAsync(vm);
+            await vm.WaitForReportVerificationAsync();
             return vm;
         }
 
