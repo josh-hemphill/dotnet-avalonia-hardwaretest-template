@@ -42,13 +42,13 @@ public partial class RunTestViewModel
             && _programSelectionVersion == _readyProgramVersion
             && string.Equals(_plan.LoadedPlanPath, program.Path, StringComparison.OrdinalIgnoreCase);
 
-    private void InvalidateSelectedProgram()
+    private void InvalidateSelectedProgram(string message = "")
     {
         _programSelectionVersion++;
         _readyProgram = null;
         _readyProgramVersion = -1;
         IsProgramLoading = false;
-        ProgramAvailabilityMessage = string.Empty;
+        ProgramAvailabilityMessage = message;
         ProgramDetailsText = string.Empty;
         RaiseProgramAvailability();
     }

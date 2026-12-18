@@ -122,11 +122,47 @@ internal static class OpenTapStepTree
         return false;
     }
 
+    // Keep live results on renamed nodes. Recompute all descendant paths
+    // when a parent changes, including a change of spelling or case.
+    public static void RefreshSettings(TestPlan plan, List<OpenTapStepNode> tree)
+    {
+        static void Sync(ITestStepParent parent, List<OpenTapStepNode> nodes, string parentPath, bool moved)
+        {
+            for (var i = 0; i < Math.Min(nodes.Count, parent.ChildTestSteps.Count); i++)
+            {
+                var step = parent.ChildTestSteps[i];
+                var node = nodes[i];
+                var renamed = moved || node.Name != step.Name;
+                if (renamed)
+                {
+                    nodes[i] = node = new OpenTapStepNode
+                    {
+                        Id = node.Id,
+                        Name = step.Name,
+                        Path = StepPath(parentPath, step.Name),
+                        IsStage = node.IsStage,
+                        Children = node.Children,
+                        Verdict = node.Verdict,
+                        StatusText = node.StatusText,
+                        KeyValue = node.KeyValue,
+                    };
+                }
+                node.Enabled = step.Enabled;
+                Sync(step, node.Children, node.Path, renamed);
+            }
+        }
+
+        Sync(plan, tree, string.Empty, false);
+    }
+
+    private static string StepPath(string parentPath, string name)
+        => string.IsNullOrEmpty(parentPath) ? name : $"{parentPath}/{name}";
+
     public static List<OpenTapStepNode> Build(TestPlan plan)
     {
         static OpenTapStepNode Map(ITestStep step, string parentPath)
         {
-            var path = string.IsNullOrEmpty(parentPath) ? step.Name : $"{parentPath}/{step.Name}";
+            var path = StepPath(parentPath, step.Name);
             var node = new OpenTapStepNode
             {
                 Id = step.Id.ToString(),

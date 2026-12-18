@@ -140,8 +140,9 @@ internal static class OpenTapParameterBridge
         }
     }
 
-    public static bool TrySet(object owner, string memberName, string value)
+    public static bool TrySet(object owner, string memberName, string value, out bool refreshTree)
     {
+        refreshTree = false;
         var member = TypeData.GetTypeData(owner).GetMember(memberName);
         if (member is null || !member.Writable)
         {
@@ -176,6 +177,9 @@ internal static class OpenTapParameterBridge
 
         try
         {
+            // A forwarded edit can rename or toggle multiple steps. Even a
+            // failing setter may already have changed an earlier target.
+            refreshTree = member is IParameterMemberData || member.Name == nameof(ITestStep.Enabled);
             member.SetValue(owner, parsed);
             return true;
         }

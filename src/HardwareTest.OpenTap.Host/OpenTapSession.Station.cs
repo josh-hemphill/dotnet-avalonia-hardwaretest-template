@@ -24,7 +24,7 @@ public sealed partial class OpenTapSession
                 step.Enabled = enabled;
             }
             ClearReferencePreparation();
-            RefreshTreeEnabled();
+            RefreshTreeSettings();
             return true;
         }
     }
@@ -135,15 +135,9 @@ public sealed partial class OpenTapSession
             return false;
         }
 
-        var ok = OpenTapParameterBridge.TrySet(owner, memberName, value);
-        if (ok)
-        {
-            ClearReferencePreparation();
-            // An external parameter can forward a boolean to several steps
-            // without being named Enabled or being owned by a step.
-            if (bool.TryParse(value, out _)) RefreshTreeEnabled();
-        }
-
+        var ok = OpenTapParameterBridge.TrySet(owner, memberName, value, out var refreshTree);
+        if (ok || refreshTree) ClearReferencePreparation();
+        if (refreshTree) RefreshTreeSettings();
         return ok;
     }
 

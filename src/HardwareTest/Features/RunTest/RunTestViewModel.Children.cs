@@ -70,7 +70,8 @@ public partial class RunTestViewModel
             () => IsRunning,
             () => StepTree.SelectedStep,
             () => ProgramSelection.SelectedProgram,
-            summary => StepDetail.ConditionSummary = summary);
+            summary => StepDetail.ConditionSummary = summary,
+            message => InvalidateSelectedProgram(message));
         StepTree = new StepTreeViewModel(
             () => _plan.StepTree,
             path => Run.FindAttempt(path),

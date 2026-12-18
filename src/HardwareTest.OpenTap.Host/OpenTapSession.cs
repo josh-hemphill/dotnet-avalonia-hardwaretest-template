@@ -396,7 +396,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
                 }
             }
 
-            RefreshTreeEnabled();
+            RefreshTreeSettings();
             selectedOutcome = await RunAsyncCoreUnderGate(restoration, progress, cancellationToken, resetStepIds, runId, workerControl).ConfigureAwait(false);
             return selectedOutcome;
         }
@@ -406,7 +406,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             List<Exception>? failures = null;
             foreach (var entry in mask)
                 try { entry.Step.Enabled = entry.Enabled; } catch (Exception error) { (failures ??= []).Add(error); }
-            try { RefreshTreeEnabled(); } catch (Exception error) { (failures ??= []).Add(error); }
+            try { RefreshTreeSettings(); } catch (Exception error) { (failures ??= []).Add(error); }
             if (failures is not null)
             {
                 if (selectionFailure is not null) failures.Insert(0, selectionFailure);
@@ -782,27 +782,14 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         return matches.Length == 1 ? matches[0] : null;
     }
 
-    private void RefreshTreeEnabled()
+    private void RefreshTreeSettings()
     {
         if (_plan is null)
         {
             return;
         }
 
-        static void Sync(OpenTapStepNode node, ITestStep step)
-        {
-            node.Enabled = step.Enabled;
-            for (var i = 0; i < Math.Min(node.Children.Count, step.ChildTestSteps.Count); i++)
-            {
-                Sync(node.Children[i], step.ChildTestSteps[i]);
-            }
-        }
-
-        for (var i = 0; i < Math.Min(_stepTree.Count, _plan.ChildTestSteps.Count); i++)
-        {
-            Sync(_stepTree[i], _plan.ChildTestSteps[i]);
-        }
-
+        OpenTapStepTree.RefreshSettings(_plan, _stepTree);
         Raise(nameof(StepTree));
     }
 

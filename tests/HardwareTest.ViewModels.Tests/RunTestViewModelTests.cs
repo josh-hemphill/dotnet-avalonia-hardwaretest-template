@@ -471,6 +471,74 @@ public sealed class RunTestViewModelTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Failed_overlay_restore_requires_a_fresh_load_before_either_run(bool runSelected)
+    {
+        var openTap = new FakeOpenTapSession { RejectSlotEdit = true, RejectStepRestore = true };
+        var settings = new AppSettings { IsEngineerDebugMode = true, UseMockVisa = true };
+        var vm = CreateVm(openTap, settings: settings);
+        vm.IsEngineerDebugMode = true;
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm, "SN-DEBUG-RESTORE");
+        var leaf = Flatten(vm.StepTree.Hierarchy).First(node => node.Name.Contains("Acquire", StringComparison.OrdinalIgnoreCase));
+        vm.StepTree.SelectedStep = leaf;
+        vm.StationOverrides.DebugSlotName = openTap.InstrumentSlots[0].Name;
+        vm.StationOverrides.DebugResource = "MOCK::REFUSED";
+        vm.StationOverrides.DebugStepEnabled = false;
+        if (runSelected) await vm.Run.RunSelectedCommand.ExecuteAsync();
+        else vm.StationOverrides.ApplyDebugPatch();
+
+        Assert.False(OpenTapStepNode.Resolve(openTap.StepTree, leaf.Path)!.Enabled);
+        openTap.RejectSlotEdit = openTap.RejectStepRestore = false;
+        vm.StationOverrides.DebugSlotName = null;
+        await vm.Run.RunCommand.ExecuteAsync();
+        await vm.Run.RunSelectedCommand.ExecuteAsync();
+        Assert.Equal(0, openTap.RunCount);
+        Assert.Equal(0, openTap.SelectionRunCount);
+        Assert.Null(openTap.LastStation);
+        Assert.False(vm.IsSelectedProgramReady);
+        Assert.Contains("Reload the plan", vm.ProgramAvailabilityMessage);
+
+        openTap.ThrowOnLoad = true;
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        Assert.False(vm.IsSelectedProgramReady);
+        Assert.False(OpenTapStepNode.Resolve(openTap.StepTree, leaf.Path)!.Enabled);
+        openTap.ThrowOnLoad = false;
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        Assert.True(vm.IsSelectedProgramReady);
+        Assert.True(OpenTapStepNode.Resolve(openTap.StepTree, leaf.Path)!.Enabled);
+        await ConfirmReadyAsync(vm, "SN-DEBUG-RESTORED");
+        await vm.Run.RunCommand.ExecuteAsync();
+        Assert.Equal(1, openTap.RunCount);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Reused_step_path_cannot_retarget_run_selected_with_or_without_a_slot(bool explicitSlot)
+    {
+        var openTap = new FakeOpenTapSession();
+        var settings = new AppSettings { IsEngineerDebugMode = true, UseMockVisa = true };
+        var vm = CreateVm(openTap, settings: settings);
+        vm.IsEngineerDebugMode = true;
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm, "SN-DEBUG-RENAME");
+        var leaf = Flatten(vm.StepTree.Hierarchy).First(node => node.Name.Contains("Acquire", StringComparison.OrdinalIgnoreCase));
+        vm.StepTree.SelectedStep = leaf;
+        vm.StationOverrides.DebugSlotName = explicitSlot ? openTap.InstrumentSlots[0].Name : null;
+        openTap.Tree.Clear();
+        openTap.Tree.Add(new OpenTapStepNode { Id = "new-owner", Name = leaf.Name, Path = leaf.Path });
+
+        await vm.Run.RunSelectedCommand.ExecuteAsync();
+
+        Assert.Equal(0, openTap.SelectionRunCount);
+        Assert.Null(openTap.LastStepEnabledPatch);
+        Assert.Null(openTap.LastStation);
+        Assert.Contains("changed", vm.Status, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
     [InlineData("step")]
     [InlineData("resource")]
     [InlineData("restore")]

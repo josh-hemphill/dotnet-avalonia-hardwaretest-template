@@ -16,6 +16,64 @@ public sealed class RunGuardEditTests
 {
     public RunGuardEditTests() => _ = PublishedLibraryMetadataFixture.Assembly;
 
+    [Theory]
+    [InlineData(false, "rename")]
+    [InlineData(true, "rename")]
+    [InlineData(false, "collision")]
+    [InlineData(true, "collision")]
+    [InlineData(false, "exchange")]
+    [InlineData(true, "exchange")]
+    public async Task Forwarded_names_resolve_only_current_step_identities(bool isolated, string change)
+    {
+        using var temp = new TempDataDirectory();
+        var plan = new TestPlan();
+        var group = new TestGroupStep { Name = "Group" };
+        plan.ChildTestSteps.Add(group);
+        foreach (var name in new[] { "A", "B" })
+        {
+            var child = new TestGroupStep { Name = name };
+            group.ChildTestSteps.Add(child);
+            child.ChildTestSteps.Add(new TestGroupStep { Name = "Inner" });
+            _ = TypeData.GetTypeData(child).GetMember(nameof(ITestStep.Name))
+                .Parameterize(target: plan, source: child, name: "Rename" + name);
+        }
+        var path = Path.Combine(temp.Path, "renamed.TapPlan");
+        plan.Save(path);
+        var settings = new AppSettings { DataDirectory = temp.Path, UseMockVisa = true, CrashEnabled = false };
+        using var worker = isolated ? new OpenTapWorkerClient(settings) : null;
+        IOpenTapSession session = isolated ? worker! : new OpenTapSession(settings);
+        await session.LoadPlanAsync(path);
+        var first = group.ChildTestSteps[0].Id.ToString();
+        var second = group.ChildTestSteps[1].Id.ToString();
+        void Rename(string key, string value)
+            => Assert.True(session.TrySetParameter(OpenTapParameterBridge.FormatPlanMemberKey("Rename" + key), value));
+        Rename("A", change == "collision" ? "b" : "Temp");
+        if (change == "collision")
+        {
+            Assert.False(session.TrySetStepEnabled("Group/B", false));
+            Assert.False(session.TrySetStepEnabled("B", false));
+            Assert.False(session.TrySetStepEnabled("Group/b/Inner", false));
+            Assert.All(session.StepTree[0].Children, node => Assert.True(node.Enabled && node.Children[0].Enabled));
+        }
+        else if (change == "exchange")
+        {
+            Rename("B", "A");
+            Rename("A", "B");
+            Assert.True(session.TrySetStepEnabled("A", false));
+            Assert.Equal(second, Assert.Single(session.StepTree[0].Children, node => !node.Enabled).Id);
+            Assert.Equal(first, OpenTapStepNode.Resolve(session.StepTree, "Group/B")?.Id);
+        }
+        else
+        {
+            Assert.False(session.TrySetStepEnabled("Group/A/Inner", false));
+            Assert.True(session.TrySetStepEnabled("Group/Temp/Inner", false));
+            var target = Assert.Single(session.StepTree[0].Children, node => node.Id == first);
+            Assert.Equal("Temp", target.Name);
+            Assert.Equal("Group/Temp/Inner", Assert.Single(target.Children).Path);
+            Assert.False(target.Children[0].Enabled);
+        }
+    }
+
     [Fact]
     public async Task Forwarded_name_cannot_rename_a_guard_group()
     {

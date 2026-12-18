@@ -29,6 +29,7 @@ public partial class StationOverridesViewModel : ReactiveObject
     private readonly Func<HierarchyStepViewModel?> _getSelectedStep;
     private readonly Func<ProgramItemViewModel?> _getSelectedProgram;
     private readonly Action<string> _setConditionSummary;
+    private readonly Action<string>? _requireReload;
 
     public StationOverridesViewModel(
         IOpenTapPlanSession plan,
@@ -40,7 +41,8 @@ public partial class StationOverridesViewModel : ReactiveObject
         Func<bool>? isRunning = null,
         Func<HierarchyStepViewModel?>? getSelectedStep = null,
         Func<ProgramItemViewModel?>? getSelectedProgram = null,
-        Action<string>? setConditionSummary = null)
+        Action<string>? setConditionSummary = null,
+        Action<string>? requireReload = null)
     {
         _plan = plan;
         _station = station;
@@ -51,6 +53,7 @@ public partial class StationOverridesViewModel : ReactiveObject
         _isRunning = isRunning ?? (() => false);
         _getSelectedStep = getSelectedStep ?? (() => null);
         _getSelectedProgram = getSelectedProgram ?? (() => null);
+        _requireReload = requireReload;
         _setConditionSummary = setConditionSummary ?? (_ => { });
 
         ApplyDebugPatchCommand = ReactiveCommand.Create(ApplyDebugPatch);
@@ -193,6 +196,13 @@ public partial class StationOverridesViewModel : ReactiveObject
 
     internal bool TryApplyDebugPatchForRunPreparation() => ApplyDebugPatchCore(preparingRun: true);
 
+    internal OpenTapStepNode? ResolveLiveStep(HierarchyStepViewModel? step)
+    {
+        if (step is null) return null;
+        var current = OpenTapStepNode.Resolve(_plan.StepTree, step.Path);
+        return current is not null && current.Id == step.Id && current.Path == step.Path ? current : null;
+    }
+
     private bool ApplyDebugPatchCore(bool preparingRun)
     {
         if (!AllowsTemporaryDebugOverlay)
@@ -232,24 +242,23 @@ public partial class StationOverridesViewModel : ReactiveObject
             return false;
         }
 
-        var current = OpenTapStepNode.Resolve(_plan.StepTree, step.Path);
-        if (current is null || current.Id != step.Id || current.Path != step.Path)
+        var current = ResolveLiveStep(step);
+        if (current is null)
         {
             _setStatus("This step changed or its path is ambiguous. Refresh the selection and check the plan.");
             return false;
         }
+        // A timeout and a definitive refusal both return false. A late
+        // Worker edit can still commit after that response, even if the
+        // visible step looks unchanged. Never reuse this plan on failure.
         var enabled = current.Enabled;
         if (!_plan.TrySetStepEnabled(step.Path, DebugStepEnabled))
-        {
-            _setStatus("This step is protected or no longer available. Check the plan and refresh the selection.");
-            return false;
-        }
+            return RefuseEdit("This step is protected or no longer available. Check the plan and refresh the selection.");
         if (!_station.TryBindSlotResource(DebugSlotName, DebugResource))
         {
             var restored = enabled == DebugStepEnabled || _plan.TrySetStepEnabled(step.Path, enabled);
-            _setStatus(restored ? "Check the resource for this instrument slot before applying the debug overlay."
-                : "The worker could not restore the original step. Reload the plan before running.");
-            return false;
+            return RefuseEdit(restored ? "Check the resource for this instrument slot before applying the debug overlay."
+                : "The worker could not restore the original step.");
         }
         ClampDebugKnobs();
         step.Enabled = DebugStepEnabled;
@@ -258,6 +267,14 @@ public partial class StationOverridesViewModel : ReactiveObject
         RefreshParameterFields();
         _setStatus($"Applied debug overlay to {step.Name} (not saved to golden plan).");
         return true;
+    }
+
+    private bool RefuseEdit(string reason)
+    {
+        var message = $"{reason} Reload the plan before running.";
+        _requireReload?.Invoke(message);
+        _setStatus(message);
+        return false;
     }
 
     private async Task ApplyParametersAsync()

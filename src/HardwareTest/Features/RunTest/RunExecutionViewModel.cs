@@ -340,6 +340,11 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
                 .ConfigureAwait(false);
             return;
         }
+        if (selectionOnly && overlay is null && _stationOverrides.ResolveLiveStep(_stepTree.FindByPath(selectionPath!)) is null)
+        {
+            BlockStart(RunBannerSeverity.Error, "The selected step changed or is ambiguous. Reload the plan and select the step again.");
+            return;
+        }
         var station = PrepareStation(overlay);
         if (station is null) return;
 
