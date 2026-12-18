@@ -56,6 +56,33 @@ public sealed class RunTestViewModelTests
         await vm.SessionPanel.ConfirmSessionCommand.ExecuteAsync();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Worker_notifications_publish_stop_and_clear_only_on_the_ui_scheduler(bool safety)
+    {
+        var session = new FakeOpenTapSession();
+        var control = new FakeRunControl();
+        var vm = CreateVm(session, runControl: control);
+        var pending = new Queue<Action>();
+        vm.UiScheduler = pending.Enqueue;
+        var changed = new List<string?>();
+        vm.PropertyChanged += (_, args) => changed.Add(args.PropertyName);
+
+        if (safety) control.RequestSafetyStop();
+        else session.IsAwaitingOperator = true;
+        Assert.DoesNotContain(nameof(vm.HeaderStopLabel), changed);
+        Assert.DoesNotContain(nameof(vm.CanClearRun), changed);
+        Assert.False(vm.CanClearRun);
+        while (pending.TryDequeue(out var publish)) publish();
+        Assert.Contains(nameof(vm.HeaderStopLabel), changed);
+        Assert.Contains(nameof(vm.HeaderStopTip), changed);
+        Assert.Contains(nameof(vm.CanSafetyStop), changed);
+        Assert.Contains(nameof(vm.ShowHeaderStop), changed);
+        Assert.Contains(nameof(vm.ShowHeaderRun), changed);
+        Assert.Contains(nameof(vm.CanClearRun), changed);
+    }
+
     [Fact]
     public async Task Run_selected_uses_selection_path()
     {

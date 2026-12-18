@@ -31,6 +31,14 @@ public partial class RunTestViewModel
                     return;
                 }
 
+                if (ReferenceEquals(sender, _runSession) || ReferenceEquals(sender, _runControl))
+                    PostToUi(Publish);
+                else
+                    Publish();
+            }
+
+            void Publish()
+            {
                 this.RaisePropertyChanged(nameof(CanClearRun));
                 observer.OnNext(CanClearRun);
             }

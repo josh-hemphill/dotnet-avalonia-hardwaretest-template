@@ -118,14 +118,15 @@ public partial class RunTestViewModel
         {
             if (args.PropertyName is nameof(IRunControl.IsSafetyStopping))
             {
-                RaiseHeaderStopCopy();
+                PostToUi(RaiseHeaderStopCopy);
             }
         };
         runSession.PropertyChanged += (_, args) =>
         {
             if (args.PropertyName is nameof(IOpenTapRunSession.IsAwaitingOperator))
             {
-                RaiseHeaderStopCopy();
+                // A settings read can also publish a Worker snapshot on the RPC thread.
+                PostToUi(RaiseHeaderStopCopy);
             }
         };
     }
