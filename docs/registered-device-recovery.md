@@ -47,9 +47,9 @@ Only a self-contained operation can retry here. Discard previous configuration a
 
 ## Keep live prompt readings separate from recovery
 
-For a live alignment reading, call `meter.Execute(request, stop)` or `procedure.Invoke(meter, request, stop)` directly inside the synchronous `RequestInteraction` readout callback. Use the callback token and a bounded measurement. Only reviewed scalar queries and measurements on a healthy path can run during the prompt. See `DeviceOperationJournal.IsReadout` for the catalog list. A numeric reply alone is insufficient because some programming calls also return a value.
+For a live alignment reading, call `meter.Execute(request, stop)` or `procedure.Invoke(meter, request, stop)` directly inside the synchronous `RequestInteraction` readout callback. Use the callback token and a bounded measurement. Only reviewed scalar queries and measurements on a healthy path can run during the prompt. See `DeviceOperationJournal.IsReadout` for the catalog list. A numeric reply alone is insufficient because some programming calls also return a value. In particular, run channel counter measurements and totalizer reads outside the prompt. The 34980A can reconfigure the counter or reset accumulated counts during those operations.
 
-Prepare configuration before opening the prompt. The readout does not grant permission to change settings, begin a workflow, clear a device or retry a fault. Finish the prompt before requesting recovery. A second thread waits for ordinary execution permission. An explicit Pause or Stop prevents new measurements, and a readout that loses its prompt before admission cannot dispatch a late query. A device error during a measurement still counts against the run.
+Prepare configuration before opening the prompt. The readout does not grant permission to change settings, begin a workflow, clear a device or retry a fault. Each refresh checks for unresolved device faults. Finish the prompt before requesting recovery or issuing the exact retry. A second thread waits for ordinary execution permission. An explicit Pause or Stop prevents new measurements, and a readout that loses its prompt before admission cannot dispatch a late query. A device error during a measurement still counts against the run.
 
 ## Migrate manual reservations before enabling recovery
 

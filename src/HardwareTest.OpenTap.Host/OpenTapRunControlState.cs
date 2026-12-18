@@ -230,6 +230,8 @@ public sealed class OpenTapRunControlState : IDisposable
         finally { _readout = previous; }
     }
 
+    internal bool InReadout => _readout?.Control == this;
+
     internal void WaitForDevice(CancellationToken stop, bool measurement)
     {
         if (_readout is not { } scope || scope.Control != this)
