@@ -183,13 +183,14 @@ public sealed partial class RegisteredInstrument : Instrument
             _opening = true;
         }
         DeviceHandle? handle = null; SyncDeviceClient? client = null;
+        var journal = RegisteredDevices.Journal;
         try
         {
             var binding = composed ?? RegisteredDevices.ResolveBinding(raw);
             var connector = RegisteredDevices.Connector ?? throw new InvalidOperationException("No HardwareTest device connector is registered.");
             _ = DeviceDriverCatalog.AvailableOperations(binding);
             _ = Presentation(binding, policy);
-            var connection = new RegisteredConnection(Name, binding, RegisteredDevices.Journal);
+            var connection = new RegisteredConnection(Name, binding, journal);
             var transport = connector(TimeSpan.FromMilliseconds(binding.TimeoutMilliseconds));
             if (policy == DeviceExecutionPolicy.OwnedWorkflows) client = DeviceDriverCatalog.OpenClient(binding, transport);
             else handle = DeviceDriverCatalog.Open(binding, transport);
@@ -201,6 +202,9 @@ public sealed partial class RegisteredInstrument : Instrument
             var failures = new List<Exception> { primary };
             try { client?.JoinClose(); handle?.Close(); } catch (Exception cleanup) { failures.Add(cleanup); }
             try { ClearReleased(); } catch (Exception cleanup) { failures.Add(cleanup); }
+            journal?.ReportLifecycle($"{Name} [{raw.Address}] / open", primary, opening: true);
+            foreach (var cleanup in failures.Skip(1))
+                journal?.ReportLifecycle($"{Name} [{raw.Address}] / release after failed open", cleanup, opening: false);
             if (failures.Count > 1) throw new AggregateException("Device open failed; actual release also reported a failure.", failures);
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(primary).Throw(); throw;
         }
@@ -339,19 +343,19 @@ public sealed partial class RegisteredInstrument : Instrument
     }
     public CatalogReply Invoke(CatalogRequest request) => Execute(request).Reply;
     public WorkflowReport<ObservationSeries> Sample(ScalarSeriesPlan plan, CancellationToken stop = default)
-        => WithOwnedClient((client, _, connection) => Observe(connection, client.Sample(plan, stop)));
+        => WithOwnedClient(stop, (client, _, connection, token) => Observe(connection, client.Sample(plan, token)));
     public WorkflowReport<ObservationSeries> PollVoltageDc(DcPollingPlan plan, CancellationToken stop = default)
-        => WithOwnedClient((client, _, connection) => Observe(connection, client.PollVoltageDc(plan, stop)));
+        => WithOwnedClient(stop, (client, _, connection, token) => Observe(connection, client.PollVoltageDc(plan, token)));
     public WorkflowReport<ScopeCaptureGroup> CaptureChannels(ScopeCapturePlan plan, CancellationToken stop = default)
         => CaptureChannelsWithPresentation(plan, stop).Report;
     public RegisteredCapture<ScopeCaptureGroup> CaptureChannelsWithPresentation(ScopeCapturePlan plan, CancellationToken stop = default, string? authoredLogicalSlot = null)
     {
         ArgumentNullException.ThrowIfNull(plan);
-        return WithOwnedClient((client, binding, connection) =>
+        return WithOwnedClient(stop, (client, binding, connection, token) =>
         {
             DeviceDriverCatalog.ValidateScopeChannels(binding, plan);
             var presentation = Presentation(binding, DeviceExecutionPolicy.OwnedWorkflows, authoredLogicalSlot);
-            return new RegisteredCapture<ScopeCaptureGroup>(Observe(connection, client.CaptureChannels(plan, stop)), presentation);
+            return new RegisteredCapture<ScopeCaptureGroup>(Observe(connection, client.CaptureChannels(plan, token)), presentation);
         });
     }
     public WorkflowReport<ZeroSpanCapture> CaptureZeroSpan(ZeroSpanPlan plan, CancellationToken stop = default)
@@ -359,12 +363,12 @@ public sealed partial class RegisteredInstrument : Instrument
     public RegisteredCapture<ZeroSpanCapture> CaptureZeroSpanWithPresentation(ZeroSpanPlan plan, CancellationToken stop = default, string? authoredLogicalSlot = null)
     {
         ArgumentNullException.ThrowIfNull(plan);
-        return WithOwnedClient((client, binding, connection) =>
+        return WithOwnedClient(stop, (client, binding, connection, token) =>
         {
             if (binding.UngatedZeroSpanNormalModeConfirmed != true)
                 throw new InvalidOperationException("Zero-span acquisition requires confirmed ungated normal-mode authority in the opened binding before any setup or arm operation.");
             var presentation = Presentation(binding, DeviceExecutionPolicy.OwnedWorkflows, authoredLogicalSlot);
-            return new RegisteredCapture<ZeroSpanCapture>(Observe(connection, client.CaptureZeroSpan(plan, stop)), presentation);
+            return new RegisteredCapture<ZeroSpanCapture>(Observe(connection, client.CaptureZeroSpan(plan, token)), presentation);
         });
     }
     /// <summary>Passive envelope and explicit host-declaration evidence. Unknown endpoint facts remain unknown.</summary>
@@ -374,7 +378,8 @@ public sealed partial class RegisteredInstrument : Instrument
     public PreflightReport EvaluateOpened(WorkflowRequirements requirements, EndpointFacts? facts = null)
     { ArgumentNullException.ThrowIfNull(requirements); return requirements.EvaluateOpened(Owned(), facts); }
     public DeviceReservation ReserveManual(IEnumerable<CatalogOperation> required, WorkflowOptions options, CancellationToken stop = default)
-        => WithOwnedClient((client, _, _) => client.Reserve(required, options, stop));
+        // A raw lease outlives admission. Preserve its caller token for the full lifetime.
+        => WithOwnedClient(stop, (client, _, _, _) => client.Reserve(required, options, stop));
 
     private int _procedurePins;
     private bool _closing;
@@ -400,11 +405,13 @@ public sealed partial class RegisteredInstrument : Instrument
     public override void Close()
     {
         DeviceHandle? handle; SyncDeviceClient? client;
+        RegisteredConnection? connection;
         lock (_sync)
         {
             RequireCompositionOwner();
             if (_opening || _closing || _connection is { Recovering: true }) throw new InvalidOperationException("A resource open, close or recovery is still active.");
             if (_procedurePins != 0) throw new InvalidOperationException("A procedure still owns this host resource; stop and drain it before closing.");
+            connection = _connection;
             _closing = true; if (_compositionOwner is not null) _compositionReleased = true; handle = _handle; client = _client;
         }
         Exception? primary = null;
@@ -418,6 +425,11 @@ public sealed partial class RegisteredInstrument : Instrument
                 throw;
             }
             if (primary is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(primary).Throw();
+        }
+        catch (Exception error)
+        {
+            connection?.Journal?.ReportLifecycle($"{connection.Owner} [{connection.Endpoint}] / close", error, opening: false);
+            throw;
         }
         finally { lock (_sync) _closing = false; }
     }

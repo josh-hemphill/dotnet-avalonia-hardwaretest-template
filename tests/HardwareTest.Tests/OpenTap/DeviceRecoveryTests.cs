@@ -41,12 +41,22 @@ public sealed class DeviceRecoveryTests
         internal bool Timeout = true;
         internal bool OutputOn;
         internal bool Addressed = true;
-        public IMessageIo Open(DriverOpenContext context) { Opens++; return new Port(this); }
+        internal Exception? OpenFailure, CloseFailure;
+        public IMessageIo Open(DriverOpenContext context)
+        {
+            if (OpenFailure is not null) throw OpenFailure;
+            Opens++;
+            return new Port(this);
+        }
         private sealed class Port(Wire wire) : IMessageIo
         {
             public MessageCapabilities Capabilities => new(65536, EndOfMessage: true, RawMessages: true, StatusByte: true,
                 AddressedClear: wire.Addressed, BoundedQueries: true, ExclusiveSession: true);
-            public void Dispose() => wire.Closes++;
+            public void Dispose()
+            {
+                wire.Closes++;
+                if (wire.CloseFailure is not null) throw wire.CloseFailure;
+            }
             public void Write(string message)
             {
                 wire.Calls.Add(message);
@@ -456,6 +466,7 @@ public sealed class DeviceRecoveryTests
     {
         public Task<IVisaSession> OpenAsync(string resourceName, CancellationToken cancellationToken = default)
         {
+            if (wire.OpenFailure is not null) throw wire.OpenFailure;
             wire.Opens++;
             return Task.FromResult<IVisaSession>(new Lease(resourceName, wire));
         }
@@ -470,7 +481,12 @@ public sealed class DeviceRecoveryTests
                 => QueryAsync(command, cancellationToken);
             public Task<string> QueryAsync(string command, CancellationToken cancellationToken = default)
                 => throw new DriverException(DriverErrorKind.Timeout, "scripted transfer timeout");
-            public ValueTask DisposeAsync() { wire.Closes++; return ValueTask.CompletedTask; }
+            public ValueTask DisposeAsync()
+            {
+                wire.Closes++;
+                if (wire.CloseFailure is not null) throw wire.CloseFailure;
+                return ValueTask.CompletedTask;
+            }
         }
     }
 
@@ -512,6 +528,126 @@ public sealed class DeviceRecoveryTests
             "*STB?", ":SYST:ABUS:INT:SIM?", ":ROUT:OPEN (@1001)", "addressed clear",
             "*STB?", ":SYST:ABUS:INT:SIM?", $":ROUT:OPEN (@100{retryChannel})", "*OPC?", "*STB?", "*STB?"
         }, wire.Calls);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Changed_retry_cannot_dispatch_while_paused(bool procedure, bool changedSlot)
+    {
+        var wire = new Wire();
+        using var cancel = new CancellationTokenSource();
+        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        OpenTapRunContext host = null!;
+        var run = await Run(wire, new()
+        {
+            Instrument = Router(),
+            Body = router =>
+            {
+                using var owner = procedure ? DeviceProcedure.Reserve([new(router, [CatalogOperation.SwitchOpenChannel], [1, 2])],
+                    new(TimeSpan.FromSeconds(30))) : null;
+                void Open(uint channel, CancellationToken token = default)
+                {
+                    var request = new SwitchOpenChannelRequest(channel);
+                    if (owner is null) router.Execute(request, token);
+                    else owner.Invoke(router, request, token);
+                }
+                var original = Assert.Throws<DriverException>(() => Open(1));
+                if (owner is null) router.RecoverSession(original);
+                else owner.RecoverSession(router, original);
+                var name = router.Name;
+                host.Pause();
+                try
+                {
+                    if (changedSlot) router.Name = "Another slot";
+                    cancel.CancelAfter(TimeSpan.FromMilliseconds(50));
+                    Assert.ThrowsAny<OperationCanceledException>(() => Open(changedSlot ? 1u : 2u, cancel.Token));
+                    Assert.True(host.Control.IsPaused);
+                    Assert.False(watchdog.IsCancellationRequested);
+                }
+                finally { router.Name = name; host.Resume(); }
+            }
+        }, """[["GPIB218::7::INSTR","keysight.34980a","SwitchOpenChannel"]]""", stop: watchdog.Token, attach: context => host = context);
+        Assert.Equal(new[] { "*STB?", ":SYST:ABUS:INT:SIM?", ":ROUT:OPEN (@1001)", "addressed clear" }, wire.Calls);
+        Assert.Equal(RunResult.Error, run.Result);
+        Assert.Contains(run.Events, item => item.Name == "DeviceRetryRejected");
+        Assert.DoesNotContain(run.Events, item => item.Name == "DeviceFaultResolved");
+        Assert.False(StationHealthRecorder.ShouldPersist(ProgramKinds.StationHealth, run.Result,
+            [new() { MetricKey = StationHealthRecorder.OffsetMetric, RowVerdict = "Pass" }]));
+    }
+
+    [Theory]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, true)]
+    public async Task Recovered_meter_cannot_hide_another_resource_lifecycle_failure(bool broker, bool close, bool owned)
+    {
+        var other = new Wire();
+        var failure = new IOException(close ? "injected release failure" : "injected setup failure");
+        if (close) other.CloseFailure = failure;
+        else other.OpenFailure = failure;
+        var run = await Run(new(), new()
+        {
+            Instrument = Dmm(),
+            Body = meter =>
+            {
+                meter.RecoverSession(Fail(meter));
+                meter.Invoke(Read);
+                var second = Dmm(owned);
+                second.Name = "Other";
+                second.VisaAddress = broker ? (close ? "GPIB219::9::INSTR" : "GPIB220::9::INSTR") : "GPIB218::9::INSTR";
+                var previous = RegisteredDevices.Connector;
+                try
+                {
+                    RegisteredDevices.Connector = timeout => broker ? new BrokerDeviceConnector(new FaultBroker(other), timeout) : other;
+                    if (close) second.Open();
+                    var observed = close ? Record.Exception(second.Close) : Record.Exception(second.Open);
+                    Assert.NotNull(observed);
+                    Assert.Contains(failure.Message, observed.ToString());
+                }
+                finally { RegisteredDevices.Connector = previous; }
+            }
+        });
+        Assert.Equal(RunResult.Error, run.Result);
+        Assert.Single(run.Events, item => item.Name == "DeviceFaultResolved");
+        Assert.Equal(1, run.ErrorMessage!.Split(failure.Message).Length - 1);
+        Assert.Contains("::9::INSTR", run.ErrorMessage);
+        Assert.False(StationHealthRecorder.ShouldPersist(ProgramKinds.StationHealth, run.Result,
+            [new() { MetricKey = StationHealthRecorder.OffsetMetric, RowVerdict = "Pass" }]));
+    }
+
+    [Theory]
+    [InlineData("direct")]
+    [InlineData("composite")]
+    [InlineData("manual")]
+    public async Task Stop_after_clear_blocks_forward_admission_even_without_a_caller_token(string mode)
+    {
+        OpenTapRunContext host = null!;
+        var wire = new Wire();
+        var run = await Run(wire, new()
+        {
+            Instrument = Dmm(),
+            Body = meter =>
+            {
+                meter.RecoverSession(Fail(meter));
+                host.Abort();
+                var options = new WorkflowOptions(TimeSpan.FromSeconds(5));
+                Assert.ThrowsAny<OperationCanceledException>(() =>
+                {
+                    if (mode == "direct") meter.Invoke(new DmmMeasureVoltageDcRequest(10));
+                    else if (mode == "composite") meter.Sample(new(Read, Unit.Volt, 1, TimeSpan.Zero, options));
+                    else meter.ReserveManual([Read.Operation], options).Dispose();
+                });
+            }
+        }, attach: context => host = context);
+        Assert.Equal(2, wire.Calls.Count);
+        Assert.NotEqual(RunResult.Passed, run.Result);
+        Assert.DoesNotContain(run.Events, mark => mark.Name == "DeviceFaultResolved");
     }
 
     private sealed class ForwardClock : IWorkflowClock

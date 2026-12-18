@@ -19,6 +19,8 @@ Eligible operations are `DmmMeasureVoltageDc`, `DmmMeasureVoltageAc`, `DmmMeasur
 
 ## Handle the exception in the executing step
 
+Pause holds admission of forward calls, even if the caller changes the request or slot after a clear. Stop cancels that wait. Cleanup and resource release remain separate. A caught failure to open or release another registered instrument still prevents a passing result.
+
 Use the original exception, resource and request. Keep the retry in the same synchronous OpenTAP step execution. This example assumes a station-approved one-shot measurement and an already opened `RegisteredInstrument meter`.
 
 ```csharp

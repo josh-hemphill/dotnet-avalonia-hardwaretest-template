@@ -24,6 +24,7 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
     private readonly Dictionary<Guid, Failure> _latest = [];
     private readonly Dictionary<RegisteredConnection, DeviceReservation> _manual = [];
     private readonly HashSet<object> _workflowFailures = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<Exception> _brokerLifecycle = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<Guid, long> _lastStarted = [];
     private sealed record Frame(TestStepRun Run, Frame? Parent);
     private readonly ConcurrentDictionary<Thread, Frame> _running = new();
@@ -123,6 +124,32 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
         permanentFailure(operation + ": " + error.Message);
     }
 
+    // The broker can be used without a registered wrapper. Record its own
+    // diagnostic immediately, then fold only the exact cause if it surfaces
+    // again through the registered resource (possibly wrapped by the SDK).
+    internal void BrokerLifecycle(Exception error, string diagnostic)
+    {
+        lock (_sync) _brokerLifecycle.Add(error);
+        permanentFailure(diagnostic);
+    }
+
+    public void ReportLifecycle(string operation, Exception error, bool opening)
+    {
+        if (error is AggregateException { InnerExceptions.Count: > 0 } multiple)
+        {
+            foreach (var cause in multiple.InnerExceptions) ReportLifecycle(operation, cause, opening);
+            return;
+        }
+        lock (_sync)
+        {
+            for (Exception? current = error; current is not null; current = current.InnerException)
+                if (_brokerLifecycle.Contains(current)) return;
+        }
+        if (opening && runStop.IsCancellationRequested && IsCancellation(error.GetBaseException())) return;
+        var detail = error.GetBaseException().Message;
+        permanentFailure(operation + ": " + error.Message + (error.Message.Contains(detail, StringComparison.Ordinal) ? "" : " / " + detail));
+    }
+
     public bool FirstWorkflowFailure(object report)
     {
         lock (_sync) return _workflowFailures.Add(report);
@@ -135,6 +162,18 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
             _latest.Remove(connection.Id);
             _lastStarted.Remove(connection.Id);
         }
+    }
+
+    public CancellationTokenSource EnterForward(CancellationToken stop)
+    {
+        var linked = CancellationTokenSource.CreateLinkedTokenSource(stop, runStop, TapThread.Current.AbortToken);
+        try
+        {
+            waitForExecution(linked.Token);
+            CheckCancellation(linked.Token);
+            return linked;
+        }
+        catch { linked.Dispose(); throw; }
     }
 
     public T Execute<T>(RegisteredConnection connection, Guid? reservation, CatalogRequest request, string slot,
@@ -164,13 +203,10 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
         var transfer = _transfer = new(this, connection);
         try
         {
-            using var linked = retry is null ? null : CancellationTokenSource.CreateLinkedTokenSource(stop, runStop, TapThread.Current.AbortToken);
-            if (linked is not null)
-            {
-                waitForExecution(linked.Token);
-                CheckCancellation(linked.Token);
-            }
-            var result = invoke(linked?.Token ?? stop);
+            // Forward admission is independent of whether this call qualifies
+            // as a retry. A changed channel or slot must still honor Pause/Stop.
+            using var linked = EnterForward(stop);
+            var result = invoke(linked.Token);
             if (retry is not null)
             {
                 CheckCancellation(stop);

@@ -24,9 +24,11 @@ internal interface IDeviceOperationJournal
 {
     T Execute<T>(RegisteredConnection connection, Guid? reservation, CatalogRequest request, string slot,
         CancellationToken stop, Func<CancellationToken, T> invoke, Func<T, CatalogReply> reply);
+    CancellationTokenSource EnterForward(CancellationToken stop);
     void TrackManual(RegisteredConnection connection, DeviceReservation reservation);
     bool FirstWorkflowFailure(object report);
     void ReportPermanent(string operation, Exception error);
+    void ReportLifecycle(string operation, Exception error, bool opening);
     void Interrupt(RegisteredConnection connection);
     void Recover(RegisteredConnection connection, Guid? reservation, Exception cause, CancellationToken stop, Func<Action, Guid?> clear);
 }
@@ -173,7 +175,7 @@ public sealed partial class RegisteredInstrument
 
     // Neither a manual reservation nor a composite is a retry of a single
     // catalog request. Capture the client and evidence from one generation.
-    private T WithOwnedClient<T>(Func<SyncDeviceClient, DeviceBinding, RegisteredConnection, T> invoke)
+    private T WithOwnedClient<T>(CancellationToken stop, Func<SyncDeviceClient, DeviceBinding, RegisteredConnection, CancellationToken, T> invoke)
     {
         RegisteredConnection connection;
         SyncDeviceClient client;
@@ -189,7 +191,8 @@ public sealed partial class RegisteredInstrument
         try
         {
             connection.Journal?.Interrupt(connection);
-            var result = invoke(client, binding, connection);
+            using var linked = connection.Journal?.EnterForward(stop);
+            var result = invoke(client, binding, connection, linked?.Token ?? stop);
             if (result is DeviceReservation reservation) connection.Journal?.TrackManual(connection, reservation);
             return result;
         }
