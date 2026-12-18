@@ -70,7 +70,9 @@ public partial class RunTestViewModel
             () => IsRunning,
             () => StepTree.SelectedStep,
             () => ProgramSelection.SelectedProgram,
-            summary => StepDetail.ConditionSummary = summary);
+            summary => StepDetail.ConditionSummary = summary,
+            message => InvalidateSelectedProgram(message),
+            () => !ProgramSelection.IsBusy && IsSelectedProgramReady);
         StepTree = new StepTreeViewModel(
             () => _plan.StepTree,
             path => Run.FindAttempt(path),
@@ -116,14 +118,15 @@ public partial class RunTestViewModel
         {
             if (args.PropertyName is nameof(IRunControl.IsSafetyStopping))
             {
-                RaiseHeaderStopCopy();
+                PostToUi(RaiseHeaderStopCopy);
             }
         };
         runSession.PropertyChanged += (_, args) =>
         {
             if (args.PropertyName is nameof(IOpenTapRunSession.IsAwaitingOperator))
             {
-                RaiseHeaderStopCopy();
+                // A settings read can also publish a Worker snapshot on the RPC thread.
+                PostToUi(RaiseHeaderStopCopy);
             }
         };
     }

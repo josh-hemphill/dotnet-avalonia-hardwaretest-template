@@ -122,11 +122,75 @@ internal static class OpenTapStepTree
         return false;
     }
 
+    // The old name of a root is also a full path. A nested step must
+    // never inherit that path via short-name lookup in this plan load.
+    internal sealed class RootPathHistory
+    {
+        private readonly HashSet<string> _retired = new(StringComparer.OrdinalIgnoreCase);
+        private bool _fullPathsOnly;
+
+        internal void Observe(TestPlan plan, List<OpenTapStepNode> roots)
+        {
+            // Record all moves before visiting any children. A child of the
+            // first root can have the old name of the last root.
+            for (var i = 0; !_fullPathsOnly && i < Math.Min(roots.Count, plan.ChildTestSteps.Count); i++)
+            {
+                var path = roots[i].Path;
+                if (path.Contains('/') || string.Equals(path, plan.ChildTestSteps[i].Name, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                // Bound memory even if a parameter continually renames a root.
+                if (path.Length > 1024 || _retired.Count >= 1024) _fullPathsOnly = true;
+                else _retired.Add(path);
+            }
+        }
+
+        internal bool RequiresFullPath(string name) => _fullPathsOnly || _retired.Contains(name);
+    }
+
+    // Keep live results on renamed nodes. Recompute all descendant paths
+    // when a parent changes, including a change of spelling or case.
+    public static void RefreshSettings(TestPlan plan, List<OpenTapStepNode> tree, RootPathHistory history)
+    {
+        history.Observe(plan, tree);
+        void Sync(ITestStepParent parent, List<OpenTapStepNode> nodes, string parentPath, bool moved)
+        {
+            for (var i = 0; i < Math.Min(nodes.Count, parent.ChildTestSteps.Count); i++)
+            {
+                var step = parent.ChildTestSteps[i];
+                var node = nodes[i];
+                var renamed = moved || node.Name != step.Name;
+                if (renamed)
+                {
+                    nodes[i] = node = new OpenTapStepNode
+                    {
+                        Id = node.Id,
+                        Name = step.Name,
+                        Path = StepPath(parentPath, step.Name),
+                        IsStage = node.IsStage,
+                        MeasurementSettings = node.MeasurementSettings,
+                        Children = node.Children,
+                        Verdict = node.Verdict,
+                        StatusText = node.StatusText,
+                        KeyValue = node.KeyValue,
+                    };
+                }
+                node.RequiresFullPath = history.RequiresFullPath(node.Name);
+                node.Enabled = step.Enabled;
+                Sync(step, node.Children, node.Path, renamed);
+            }
+        }
+
+        Sync(plan, tree, string.Empty, false);
+    }
+
+    private static string StepPath(string parentPath, string name)
+        => string.IsNullOrEmpty(parentPath) ? name : $"{parentPath}/{name}";
+
     public static List<OpenTapStepNode> Build(TestPlan plan)
     {
         static OpenTapStepNode Map(ITestStep step, string parentPath)
         {
-            var path = string.IsNullOrEmpty(parentPath) ? step.Name : $"{parentPath}/{step.Name}";
+            var path = StepPath(parentPath, step.Name);
             var node = new OpenTapStepNode
             {
                 Id = step.Id.ToString(),
@@ -134,6 +198,12 @@ internal static class OpenTapStepTree
                 Path = path,
                 Enabled = step.Enabled,
                 IsStage = step is TestGroupStep || step.ChildTestSteps.Count > 0,
+                MeasurementSettings = step switch
+                {
+                    AcquireVoltageStep => DebugMeasurementSettings.Acquisition,
+                    MeanGteStep => DebugMeasurementSettings.MeanThreshold,
+                    _ => DebugMeasurementSettings.None,
+                },
             };
             foreach (var child in step.ChildTestSteps)
             {

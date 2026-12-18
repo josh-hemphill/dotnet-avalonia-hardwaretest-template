@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Globalization;
+using System.Numerics;
 using HardwareTest.OpenTap.Plugins.Basic;
 using OpenTap;
 
@@ -140,26 +141,47 @@ internal static class OpenTapParameterBridge
         }
     }
 
-    public static bool TrySet(object owner, string memberName, string value)
+    public static bool TrySet(object owner, string memberName, string value, out bool refreshTree)
     {
+        refreshTree = false;
         var member = TypeData.GetTypeData(owner).GetMember(memberName);
         if (member is null || !member.Writable)
         {
             return false;
         }
 
-        if (!TryDescribe(member, owner, out var kind, out _, out _, out _, out var readOnly, out _) || readOnly)
+        if (!TryDescribe(member, owner, out var kind, out _, out _, out _, out var readOnly, out _))
         {
             return false;
         }
 
-        if (!TryParseValue(value, kind, member.TypeDescriptor, out var parsed))
+        if (readOnly)
+        {
+            // Older stations saved every writable field, including unchanged
+            // guard settings. Accept only direct no-ops, never a forwarded
+            // value whose other targets might differ. Do not invoke a setter.
+            if (member is IParameterMemberData) return false;
+            return member.Name switch
+            {
+                nameof(ITestStep.Enabled) => owner is ITestStep step
+                    && bool.TryParse(value, out var enabled) && enabled == step.Enabled,
+                nameof(Plugins.Instruments.IRegisteredDeviceOperationStep.Operation) =>
+                    owner is Plugins.Instruments.IRegisteredDeviceOperationStep operation && operation.Operation == value,
+                _ => false
+            };
+        }
+
+        if (!TryParseValue(value, kind, member.TypeDescriptor, out var parsed)
+            || AnyTarget(owner, member, (source, target) => InvalidMeasurement(source, target.Name, parsed)))
         {
             return false;
         }
 
         try
         {
+            // A forwarded edit can rename or toggle multiple steps. Even a
+            // failing setter may already have changed an earlier target.
+            refreshTree = member is IParameterMemberData || member.Name == nameof(ITestStep.Enabled);
             member.SetValue(owner, parsed);
             return true;
         }
@@ -167,6 +189,50 @@ internal static class OpenTapParameterBridge
         {
             return false;
         }
+    }
+
+    // Apply the Basic measurement constraints to the actual destination,
+    // even if the operator sees a renamed or multiply forwarded parameter.
+    private static bool InvalidMeasurement(object? source, string name, object? value)
+        => (source, name) switch
+        {
+            (AcquireVoltageStep or MeanGteStep, nameof(AcquireVoltageStep.SampleCount)) => value is not (int and > 0),
+            (BitSweepAcquireStep, nameof(BitSweepAcquireStep.BitCount)) => value is not (int and > 0),
+            (AcquireVoltageStep or BitSweepAcquireStep or PublishSeriesComplianceStep, nameof(AcquireVoltageStep.IntervalMs))
+                => value is not (int and >= 0),
+            (AcquireVoltageStep or BitSweepAcquireStep, nameof(AcquireVoltageStep.DwellLimitMs)) => value is not (double and >= 0),
+            (AcquireVoltageStep or BitSweepAcquireStep, nameof(AcquireVoltageStep.SeriesCompliance))
+                => value is not string mode || !SeriesComplianceModes.Choices.Contains(mode, StringComparer.OrdinalIgnoreCase),
+            _ => false
+        };
+
+    private static bool IsGuard(object? source, IMemberData target)
+        => source is ITestStep step && target.Name switch
+        {
+            nameof(ITestStep.Enabled) or nameof(ITestStep.Name) => OpenTapStepKinds.SupportsRunGuard(step),
+            nameof(Plugins.Instruments.IRegisteredDeviceOperationStep.Operation) =>
+                step is Plugins.Instruments.IRegisteredDeviceOperationStep && OpenTapStepKinds.IsRunGuard(step),
+            _ => false
+        };
+
+    // Resolve every destination before a setter can mutate the first target.
+    private static bool AnyTarget(object? owner, IMemberData member, Func<object?, IMemberData, bool> matches)
+    {
+        if (matches(owner, member)) return true;
+        if (member is not IParameterMemberData root) return false;
+        var visited = new HashSet<IParameterMemberData>(ReferenceEqualityComparer.Instance);
+        var pending = new Stack<IParameterMemberData>();
+        pending.Push(root);
+        while (pending.TryPop(out var parameter))
+        {
+            if (!visited.Add(parameter)) continue;
+            foreach (var (source, target) in parameter.ParameterizedMembers)
+            {
+                if (matches(source, target)) return true;
+                if (target is IParameterMemberData next) pending.Push(next);
+            }
+        }
+        return false;
     }
 
     private static bool TryDescribe(
@@ -242,6 +308,7 @@ internal static class OpenTapParameterBridge
             return false;
         }
 
+        readOnly |= AnyTarget(owner, member, IsGuard);
         return true;
     }
 
@@ -357,49 +424,28 @@ internal static class OpenTapParameterBridge
                 parsed = b;
                 return true;
             case OperatorInteractionFieldKind.Number:
-                if (type == typeof(int) && int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var i))
-                {
-                    parsed = i;
-                    return true;
-                }
-
-                if (type == typeof(long) && long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var l))
-                {
-                    parsed = l;
-                    return true;
-                }
-
-                if (type == typeof(float) && float.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var fl))
-                {
-                    parsed = fl;
-                    return true;
-                }
-
-                if (type == typeof(decimal) && decimal.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var dec))
-                {
-                    parsed = dec;
-                    return true;
-                }
-
-                if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var d))
-                {
-                    parsed = type == typeof(float) ? (float)d : d;
-                    if (type == typeof(int))
-                    {
-                        parsed = (int)d;
-                    }
-                    else if (type == typeof(long))
-                    {
-                        parsed = (long)d;
-                    }
-
-                    return true;
-                }
-
-                return false;
+                // Parse in the actual destination type. A double fallback can
+                // truncate counts, overflow integers or install NaN as a limit.
+                if (text.Contains('\0')) return false;
+                if (type == typeof(byte)) return TryNumber<byte>(text, out parsed);
+                if (type == typeof(short)) return TryNumber<short>(text, out parsed);
+                if (type == typeof(int)) return TryNumber<int>(text, out parsed);
+                if (type == typeof(long)) return TryNumber<long>(text, out parsed);
+                if (type == typeof(float)) return TryNumber<float>(text, out parsed);
+                if (type == typeof(double)) return TryNumber<double>(text, out parsed);
+                return type == typeof(decimal) && TryNumber<decimal>(text, out parsed);
             default:
                 parsed = text;
                 return true;
         }
+    }
+
+    private static bool TryNumber<T>(string text, out object? parsed) where T : struct, INumberBase<T>
+    {
+        parsed = null;
+        if (!T.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var number) || !T.IsFinite(number))
+            return false;
+        parsed = number;
+        return true;
     }
 }

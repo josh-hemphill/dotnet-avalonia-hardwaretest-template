@@ -276,8 +276,10 @@ public partial class RunTestViewModel : ReactiveObject, IRunBoardHost
                 return;
             }
 
+            StationOverrides.RefreshParameterFields();
             if (StepTree.SelectedStep is not { } step)
             {
+                StepDetail.ConditionSummary = string.Empty;
                 Live.RefreshPlotVisibility(null);
                 Live.RefreshPresentationTiles(null);
                 return;
@@ -285,7 +287,6 @@ public partial class RunTestViewModel : ReactiveObject, IRunBoardHost
 
             StationOverrides.DebugStepEnabled = step.Enabled;
             OpenSelectedDetail(revealDetail: false);
-            StationOverrides.RefreshParameterFields();
         };
 
         Interaction.PropertyChanged += (_, args) =>
@@ -312,7 +313,7 @@ public partial class RunTestViewModel : ReactiveObject, IRunBoardHost
         {
             if (args.PropertyName == nameof(IsEngineerDebugMode))
             {
-                StationOverrides.RefreshParameterFields();
+                RefreshSelectedStepSettings();
                 References.RefreshState();
             }
             else if (args.PropertyName == nameof(IsCompactLayout))
@@ -379,7 +380,7 @@ public partial class RunTestViewModel : ReactiveObject, IRunBoardHost
             step,
             StationOverrides.ParameterFields,
             Run.FindAttempt(step.Path),
-            ResolveConditionSummary(step),
+            StationOverrides.ConditionSummary(step),
             revealDetail);
         if (revealDetail)
         {
@@ -391,12 +392,11 @@ public partial class RunTestViewModel : ReactiveObject, IRunBoardHost
         RefreshHero();
     }
 
-    private string? ResolveConditionSummary(HierarchyStepViewModel step)
-        => IsEngineerDebugMode && !step.IsReadOnlyEvidence
-           && _plan.TryGetStepConditionSummary(step.Path, out var summary)
-           && !string.IsNullOrWhiteSpace(summary)
-            ? summary
-            : null;
+    private void RefreshSelectedStepSettings()
+    {
+        StationOverrides.RefreshParameterFields();
+        StepDetail.ConditionSummary = StationOverrides.ConditionSummary(StepTree.SelectedStep);
+    }
 
     private void RefreshHero()
     {

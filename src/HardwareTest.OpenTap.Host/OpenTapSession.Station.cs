@@ -14,14 +14,17 @@ public sealed partial class OpenTapSession
             using var edit = EnterPlanEdit_NoLock();
 
             var step = FindStepByPath(stepPath);
-            if (step is null || (step is RequireOperatorReferenceAcceptanceStep && !enabled))
+            if (step is null) return false;
+            if (OpenTapStepKinds.SupportsRunGuard(step))
             {
-                return false;
+                if (!enabled || !step.Enabled) return false;
             }
-
-            step.Enabled = enabled;
+            else
+            {
+                step.Enabled = enabled;
+            }
             ClearReferencePreparation();
-            RefreshTreeEnabled();
+            RefreshTreeSettings();
             return true;
         }
     }
@@ -33,18 +36,18 @@ public sealed partial class OpenTapSession
             if (IsExecuting || _editingPlan) return false;
             using var edit = EnterPlanEdit_NoLock();
 
-            if (FindStepByPath(stepPath) is not AcquireVoltageStep)
+            if (sampleCount is <= 0 || intervalMs is < 0 || FindStepByPath(stepPath) is not AcquireVoltageStep)
             {
                 return false;
             }
 
             var ok = true;
-            if (sampleCount is > 0)
+            if (sampleCount.HasValue)
             {
                 ok &= TrySetParameterForStepPath(stepPath, nameof(AcquireVoltageStep.SampleCount), sampleCount.Value.ToString(CultureInfo.InvariantCulture), currentEdit: true);
             }
 
-            if (intervalMs is >= 0)
+            if (intervalMs.HasValue)
             {
                 ok &= TrySetParameterForStepPath(stepPath, nameof(AcquireVoltageStep.IntervalMs), intervalMs.Value.ToString(CultureInfo.InvariantCulture), currentEdit: true);
             }
@@ -132,13 +135,9 @@ public sealed partial class OpenTapSession
             return false;
         }
 
-        var ok = OpenTapParameterBridge.TrySet(owner, memberName, value);
-        if (ok) ClearReferencePreparation();
-        if (ok && owner is ITestStep && string.Equals(memberName, nameof(ITestStep.Enabled), StringComparison.OrdinalIgnoreCase))
-        {
-            RefreshTreeEnabled();
-        }
-
+        var ok = OpenTapParameterBridge.TrySet(owner, memberName, value, out var refreshTree);
+        if (ok || refreshTree) ClearReferencePreparation();
+        if (refreshTree) RefreshTreeSettings();
         return ok;
     }
 
@@ -250,6 +249,11 @@ public sealed partial class OpenTapSession
         List<OpenTapInstrumentSlot> slots;
         try { slots = DescribeStationSlots_NoLock(overrides); }
         catch (ArgumentException) { return false; }
+        // Description can succeed with a blocking issue, for example a
+        // read-only address. Never publish a binding we already know will fail.
+        var candidates = slots.Where(item => string.Equals(item.Name, slotName, StringComparison.OrdinalIgnoreCase))
+            .Take(2).ToArray();
+        if (candidates.Length != 1 || !string.IsNullOrWhiteSpace(candidates[0].ConfigurationIssue)) return false;
         _stationSlotAddresses = System.Collections.Frozen.FrozenDictionary.ToFrozenDictionary(overrides, StringComparer.OrdinalIgnoreCase);
         _slots = slots;
         Raise(nameof(InstrumentSlots));

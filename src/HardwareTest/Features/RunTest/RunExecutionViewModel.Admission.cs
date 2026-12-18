@@ -33,6 +33,96 @@ public sealed partial class RunExecutionViewModel
         _host.SetBanner(severity, message);
     }
 
+    // A path alone can point to another step after a forwarded rename.
+    private sealed record SelectionTarget(string Id, string Path, string Name)
+    {
+        public bool Matches(HierarchyStepViewModel? step) => step?.Id == Id && step.Path == Path;
+    }
+
+    private sealed record DebugSelection(string SlotName, string Resource, bool Enabled,
+        string SampleCount, string IntervalMs, string Threshold)
+    {
+        public IReadOnlyList<OpenTapParameterInfo> Preserved { get; init; } = [];
+    }
+
+    // Even on a ready plan, preparation replays saved station parameters,
+    // including aliases. Blank inputs refer to the live values before replay.
+    private async Task<DebugSelection> PreserveBlankMeasurementsAsync(ProgramItemViewModel program,
+        SelectionTarget target, DebugSelection overlay, CancellationToken token)
+    {
+        if (!_settings.PlanParameterOverrides.Any(item => string.Equals(item.PlanId, program.Id, StringComparison.OrdinalIgnoreCase)))
+            return overlay;
+        var step = _stepTree.SelectedStep;
+        if (!target.Matches(step) || _stationOverrides.ResolveLiveStep(step) is not { } current)
+            throw new InvalidOperationException("The selected step changed or is ambiguous. Reload the plan and select the step again.");
+        var keys = new List<string>();
+        void KeepIfBlank(string input, string name)
+        {
+            if (string.IsNullOrWhiteSpace(input))
+                keys.Add(OpenTapParameterInfo.FormatStepMemberKey(target.Id, name));
+        }
+        if (current.MeasurementSettings == DebugMeasurementSettings.Acquisition)
+        {
+            KeepIfBlank(overlay.SampleCount, "SampleCount");
+            KeepIfBlank(overlay.IntervalMs, "IntervalMs");
+        }
+        if (current.MeasurementSettings == DebugMeasurementSettings.MeanThreshold)
+            KeepIfBlank(overlay.Threshold, "Threshold");
+        if (keys.Count == 0) return overlay;
+
+        var live = await _station.EnumerateParametersAsync(OpenTapParameterScope.Step, target.Path,
+            includeReadOnly: true, OpenTapParameterListing.StationOverrides, token);
+        var preserved = live.Where(item => keys.Contains(item.MemberKey)).ToArray();
+        if (preserved.Any(item => item.StepId != target.Id || item.StepPath != target.Path || string.IsNullOrWhiteSpace(item.Value))
+            || keys.Any(key => preserved.Count(item => item.MemberKey == key) != 1))
+            throw new InvalidOperationException("Cannot confirm the current measurement settings. Reload the plan and check the step.");
+        return overlay with { Preserved = preserved };
+    }
+
+    private DebugSelection? CaptureOverlay(ProgramItemViewModel program)
+    {
+        var slot = _stationOverrides.DebugSlotName;
+        if (!_host.IsEngineerDebugMode || program.ReferenceRules.Count != 0 || string.IsNullOrWhiteSpace(slot)) return null;
+        return new DebugSelection(slot, _stationOverrides.DebugResource, _stationOverrides.DebugStepEnabled,
+            _stationOverrides.DebugSampleCountText, _stationOverrides.DebugIntervalText, _stationOverrides.DebugThresholdText);
+    }
+
+    private StationProfile? PrepareStation(SelectionTarget? target, DebugSelection? overlay)
+    {
+        var step = _stepTree.SelectedStep;
+        if (target is not null && (!target.Matches(step) || _stationOverrides.ResolveLiveStep(step) is null))
+        {
+            BlockStart(RunBannerSeverity.Error, "The selected step changed or is ambiguous. Reload the plan and select the step again.");
+            return null;
+        }
+        var station = _stationOverrides.BuildStationProfile();
+        if (overlay is null) return station;
+
+        if (!_host.IsEngineerDebugMode || target is null
+            || !string.Equals(_stationOverrides.DebugSlotName, overlay.SlotName, StringComparison.OrdinalIgnoreCase)
+            || _stationOverrides.DebugResource != overlay.Resource
+            || _stationOverrides.DebugSampleCountText != overlay.SampleCount || _stationOverrides.DebugIntervalText != overlay.IntervalMs
+            || _stationOverrides.DebugThresholdText != overlay.Threshold)
+        {
+            BlockStart(RunBannerSeverity.Error, "The debug overlay changed or no longer matches the selection. Check the step and instrument slot before running.");
+            return null;
+        }
+
+        // Rebuilding the tree copies the authored Enabled value back to the UI.
+        // Reapply the requested value only to the original step.
+        _stationOverrides.DebugStepEnabled = overlay.Enabled;
+        if (!_stationOverrides.TryApplyDebugPatchForRunPreparation(overlay.Preserved))
+        {
+            BlockStart(RunBannerSeverity.Error, $"The debug overlay could not be applied. {_host.Status}");
+            return null;
+        }
+        var resources = new Dictionary<string, string>(station.SlotToResource, StringComparer.OrdinalIgnoreCase)
+        {
+            [overlay.SlotName] = overlay.Resource.Trim(),
+        };
+        return new StationProfile(resources);
+    }
+
     private StationHealthAttempt? BeginQualification(ProgramItemViewModel program, bool training,
         bool scripted, bool selectionOnly, bool acquiringReference)
     {
@@ -58,14 +148,14 @@ public sealed partial class RunExecutionViewModel
     }
 
     private async Task<StationHealthUse?> ConfirmExpiredAsync(ProgramItemViewModel program, StationHealthGateResult gate,
-        StationHealthUse expired, bool selectionOnly, string? selectionPath)
+        StationHealthUse expired, SelectionTarget? target)
     {
         _approvalPending = true;
         try
         {
             var evidence = await ApproveExpiredAsync(expired);
             if (evidence is null || _host.IsRunning || program != _programs.SelectedProgram
-                || (selectionOnly && selectionPath != _stepTree.SelectedStep?.Path))
+                || (target is not null && !target.Matches(_stepTree.SelectedStep)))
             {
                 BlockStart(RunBannerSeverity.Warning, "Run stopped. Using the expired station check requires approval for this run.");
                 return null;

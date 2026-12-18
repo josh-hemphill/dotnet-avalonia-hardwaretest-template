@@ -392,6 +392,7 @@ public sealed class FakeOpenTapSession : IOpenTapSession
     private static OpenTapStepNode BuildSampleTree() => new()
     {
         Id = "root",
+        MeasurementSettings = DebugMeasurementSettings.None,
         Name = "Sample Hardware Suite",
         Path = "Sample Hardware Suite",
         IsStage = true,
@@ -423,6 +424,7 @@ public sealed class FakeOpenTapSession : IOpenTapSession
             new()
             {
                 Id = "sweep",
+                MeasurementSettings = DebugMeasurementSettings.None,
                 Name = "Voltage Sweep",
                 Path = "Sample Hardware Suite/Voltage Sweep",
                 IsStage = true,
@@ -431,12 +433,14 @@ public sealed class FakeOpenTapSession : IOpenTapSession
                     new()
                     {
                         Id = SampleProgramFactory.AcquireStepId.ToString(),
+                        MeasurementSettings = DebugMeasurementSettings.Acquisition,
                         Name = "Acquire VDC",
                         Path = "Sample Hardware Suite/Voltage Sweep/Acquire VDC",
                     },
                     new()
                     {
                         Id = SampleProgramFactory.MeanGteStepId.ToString(),
+                        MeasurementSettings = DebugMeasurementSettings.MeanThreshold,
                         Name = "Mean GTE",
                         Path = "Sample Hardware Suite/Voltage Sweep/Mean GTE",
                     },
@@ -1231,9 +1235,14 @@ public sealed class FakeOpenTapSession : IOpenTapSession
     public (string StepPath, int? SampleCount, int? IntervalMs)? LastAcquirePatch { get; private set; }
     public (string StepPath, double Threshold)? LastThresholdPatch { get; private set; }
 
+    public bool LoseMeasurementReply { get; set; }
+    public bool RejectStepEdit { get; set; }
+    public bool RejectSlotEdit { get; set; }
+    public bool RejectStepRestore { get; set; }
+
     public bool TrySetStepEnabled(string stepPath, bool enabled)
     {
-        if (IsExecuting) return false;
+        if (IsExecuting || RejectStepEdit || (RejectStepRestore && LastStepEnabledPatch is not null)) return false;
         LastStepEnabledPatch = (stepPath, enabled);
         var node = FindNode(Tree, stepPath);
         _ = (node?.Enabled = enabled);
@@ -1244,14 +1253,14 @@ public sealed class FakeOpenTapSession : IOpenTapSession
     {
         if (IsExecuting) return false;
         LastAcquirePatch = (stepPath, sampleCount, intervalMs);
-        return true;
+        return !LoseMeasurementReply;
     }
 
     public bool TrySetMeanGteThreshold(string stepPath, double threshold)
     {
         if (IsExecuting) return false;
         LastThresholdPatch = (stepPath, threshold);
-        return true;
+        return !LoseMeasurementReply;
     }
 
     public bool TryGetStepConditionSummary(string stepPath, out string? summary)
@@ -1282,7 +1291,7 @@ public sealed class FakeOpenTapSession : IOpenTapSession
 
     public bool TryBindSlotResource(string slotName, string resource)
     {
-        if (IsExecuting || string.IsNullOrWhiteSpace(slotName) || string.IsNullOrWhiteSpace(resource))
+        if (IsExecuting || RejectSlotEdit || string.IsNullOrWhiteSpace(slotName) || string.IsNullOrWhiteSpace(resource))
         {
             return false;
         }
@@ -1465,6 +1474,7 @@ public sealed class FakeOpenTapSession : IOpenTapSession
         return true;
     }
 
+    public bool LoseEnabledReply { get; set; }
     public Func<CancellationToken, Task>? BeforeParameterOverride { get; set; }
 
     public async Task<bool> TrySetParameterAsync(string memberKey, string value, CancellationToken cancellationToken = default)
@@ -1507,6 +1517,7 @@ public sealed class FakeOpenTapSession : IOpenTapSession
             var node = Flatten(Tree).FirstOrDefault(n =>
                 string.Equals(n.Id, ownerKey, StringComparison.OrdinalIgnoreCase));
             _ = (node?.Enabled = enabled);
+            if (LoseEnabledReply) return false;
         }
 
         return true;

@@ -20,6 +20,16 @@ public static class OpenTapStepKinds
     internal static bool IsKnownSafeShutdown(ITestStep step)
         => step is SafeShutdownStep || TypeNameIs(step, "SafeShutdownStep");
 
+    // A station edit can also reach a shutdown or identity operation in a
+    // custom group, outside the Setup/Cleanup shape used by Authoring.
+    internal static bool IsRunGuard(ITestStep step)
+        => IsSafeShutdown(step) || IsIdentity(step)
+            || step is RequireOperatorReferenceAcceptanceStep or PhysicalInterventionStep
+            || step is Plugins.Instruments.IRegisteredDeviceOperationStep { Operation: "Shutdown" or "QueryIdentity" };
+
+    internal static bool SupportsRunGuard(ITestStep step)
+        => IsRunGuard(step) || OpenTapStepTree.Flatten(step).Any(IsRunGuard);
+
     public static bool IsOperatorInteraction(ITestStep step)
         => step is OperatorPromptStep or OperatorInputStep or PhysicalInterventionStep
            || TypeNameIs(step, "OperatorPromptStep")

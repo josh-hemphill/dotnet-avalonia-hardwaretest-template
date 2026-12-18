@@ -42,19 +42,22 @@ public partial class RunTestViewModel
             && _programSelectionVersion == _readyProgramVersion
             && string.Equals(_plan.LoadedPlanPath, program.Path, StringComparison.OrdinalIgnoreCase);
 
-    private void InvalidateSelectedProgram()
+    private void InvalidateSelectedProgram(string message = "")
     {
         _programSelectionVersion++;
         _readyProgram = null;
         _readyProgramVersion = -1;
         IsProgramLoading = false;
-        ProgramAvailabilityMessage = string.Empty;
+        ProgramAvailabilityMessage = message;
         ProgramDetailsText = string.Empty;
         RaiseProgramAvailability();
     }
 
     private void RaiseProgramAvailability()
     {
+        // A failed declaration can leave a different program in the host.
+        // Invalidate any outstanding reads, even when both use the same path.
+        RefreshSelectedStepSettings();
         this.RaisePropertyChanged(nameof(IsProgramLoading));
         this.RaisePropertyChanged(nameof(IsSelectedProgramReady));
         this.RaisePropertyChanged(nameof(ShowProgramRecovery));
@@ -126,7 +129,6 @@ public partial class RunTestViewModel
                 else if (!string.IsNullOrWhiteSpace(preserveStagePath))
                     StepTree.RestoreSelection(preserveStagePath, preserveStepPath);
                 StationOverrides.RefreshStationSlotSummary();
-                StationOverrides.RefreshParameterFields();
                 SessionPanel.RefreshSessionSummary();
                 if (!alreadyLoaded) Workspace.ResetToSteps();
                 ProgramAvailabilityMessage = string.Empty;

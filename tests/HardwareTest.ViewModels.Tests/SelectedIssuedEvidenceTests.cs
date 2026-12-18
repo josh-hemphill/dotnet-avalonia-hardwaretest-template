@@ -32,6 +32,7 @@ public sealed class SelectedIssuedEvidenceTests : IDisposable
         vm.CertifiedPrintReady += (_, path) => printed = path;
 
         await vm.RequestCertifiedPrintAsync(old.PdfPath);
+        await vm.WaitForReportVerificationAsync();
 
         Assert.Equal(tamperOld ? null : old.PdfPath, printed);
         Assert.False(vm.ShowAttestationPrompt);
@@ -61,6 +62,7 @@ public sealed class SelectedIssuedEvidenceTests : IDisposable
         Assert.True(service.HasValidAttestationForPdf(run, ReportKinds.Certification, latest.PdfPath));
         var vm = new ResultsViewModel(store, new FakeReportService(), attestation: service);
         await vm.OpenRunByIdAsync(run.RunId);
+        await vm.WaitForReportVerificationAsync();
 
         await vm.ExportPackageCommand.ExecuteAsync();
 
@@ -86,6 +88,7 @@ public sealed class SelectedIssuedEvidenceTests : IDisposable
         var targets = new ExportTargetService(new AppSettings { ExportDirectory = output }, _root, removableRoots: () => []);
         var vm = new ResultsViewModel(store, new FakeReportService(), exportTargets: targets);
         await vm.OpenRunByIdAsync(run.RunId);
+        await vm.WaitForReportVerificationAsync();
         await vm.ExportPackageCommand.ExecuteAsync();
 
         var name = "certification.attestation.json";
@@ -131,6 +134,7 @@ public sealed class SelectedIssuedEvidenceTests : IDisposable
         var targets = new ExportTargetService(new AppSettings { ExportDirectory = output }, _root, removableRoots: () => []);
         var vm = new ResultsViewModel(store, new FakeReportService(), exportTargets: targets);
         await vm.OpenRunByIdAsync(run.RunId);
+        await vm.WaitForReportVerificationAsync();
         await vm.ExportPackageCommand.ExecuteAsync();
 
         Assert.Contains("Exported package", vm.Status, StringComparison.Ordinal);
@@ -168,6 +172,7 @@ public sealed class SelectedIssuedEvidenceTests : IDisposable
         });
         var vm = new ResultsViewModel(store, new FakeReportService(), exportTargets: targets, attestation: service);
         await vm.OpenRunByIdAsync(run.RunId);
+        await vm.WaitForReportVerificationAsync();
         Assert.True(ReportAttestationService.HasIntactIssuedFiles(run, older));
 
         interleave = true;
@@ -261,9 +266,11 @@ public sealed class SelectedIssuedEvidenceTests : IDisposable
         string? printed = null;
         results.CertifiedPrintReady += (_, path) => printed = path;
         await results.RequestCertifiedPrintAsync(upper);
+        await results.WaitForReportVerificationAsync();
         Assert.Null(printed);
         Assert.Contains("Verification failed", results.Status, StringComparison.Ordinal);
         await results.RequestCertifiedPrintAsync(old.PdfPath);
+        await results.WaitForReportVerificationAsync();
         Assert.Equal(old.PdfPath, printed);
         Assert.False(results.ShowAttestationPrompt);
         var printer = new CapturingPrinter();

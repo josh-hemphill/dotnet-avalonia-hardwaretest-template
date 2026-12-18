@@ -219,8 +219,8 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
         var gate = EvaluateHealth(program);
         if (!CanBeginWithHealth(gate)) return;
 
-        var selectionPath = selectionOnly ? _stepTree.SelectedStep?.Path : null;
-        var selectionName = selectionOnly ? _stepTree.SelectedStep?.Name : null;
+        var target = selectionOnly && _stepTree.SelectedStep is { } step ? new SelectionTarget(step.Id, step.Path, step.Name) : null;
+        var selectionPath = target?.Path;
         var stagePath = _stepTree.SelectedStage?.Path;
         if (selectionOnly)
         {
@@ -251,10 +251,19 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
             }
         }
 
+        var overlay = selectionOnly ? CaptureOverlay(program) : null;
+        // Even a ready plan replays saved parameters during preparation. Refuse
+        // incomplete inputs before replay can replace a live temporary value.
+        // PrepareStation rechecks the selection and inputs after loading.
+        if (overlay is not null && !_stationOverrides.CanPrepareDebugPatch())
+        {
+            BlockStart(RunBannerSeverity.Error, $"The debug overlay could not be applied. {_host.Status}");
+            return;
+        }
         var healthEvidence = gate?.Evidence;
         if (gate is { CanRequestVariance: true, Evidence: { } expired })
         {
-            healthEvidence = await ConfirmExpiredAsync(program, gate, expired, selectionOnly, selectionPath);
+            healthEvidence = await ConfirmExpiredAsync(program, gate, expired, target);
             if (healthEvidence is null) return;
         }
 
@@ -276,7 +285,7 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
 
         try
         {
-            await RunPipelineAsync(selectionOnly, selectionPath, selectionName, stagePath, program, gate, healthEvidence, cts.Token);
+            await RunPipelineAsync(target, stagePath, program, overlay, gate, healthEvidence, cts.Token);
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
@@ -321,15 +330,18 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
     }
 
     private async Task RunPipelineAsync(
-        bool selectionOnly,
-        string? selectionPath,
-        string? selectionName,
+        SelectionTarget? target,
         string? stagePath,
         ProgramItemViewModel program,
+        DebugSelection? overlay,
         StationHealthGateResult? gate,
         StationHealthUse? healthEvidence,
         CancellationToken cancellationToken)
     {
+        var selectionOnly = target is not null;
+        var selectionPath = target?.Path;
+        if (overlay is not null && target is not null)
+            overlay = await PreserveBlankMeasurementsAsync(program, target, overlay, cancellationToken);
         await _host.LoadSelectedProgramAsync(stagePath, selectionPath, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         if (_host is RunTestViewModel loadedBoard && !loadedBoard.IsProgramReadyFor(program))
@@ -338,19 +350,8 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
                 .ConfigureAwait(false);
             return;
         }
-        var station = _stationOverrides.BuildStationProfile();
-        if (_host.IsEngineerDebugMode && !string.IsNullOrWhiteSpace(selectionPath) && program.ReferenceRules.Count == 0)
-        {
-            _stepTree.SelectedStep = _stepTree.FindByPath(selectionPath) ?? _stepTree.SelectedStep;
-            if (_stepTree.SelectedStep is not null && _stationOverrides.TryApplyDebugPatchForRunPreparation())
-            {
-                var resources = new Dictionary<string, string>(station.SlotToResource, StringComparer.OrdinalIgnoreCase)
-                {
-                    [_stationOverrides.DebugSlotName!] = _stationOverrides.DebugResource.Trim(),
-                };
-                station = new StationProfile(resources);
-            }
-        }
+        var station = PrepareStation(target, overlay);
+        if (station is null) return;
 
         var snapshots = _station.InstrumentSlots.Where(s => !selectionOnly || string.IsNullOrEmpty(s.StationSerialSlot)).Select(s =>
         {
@@ -504,7 +505,7 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
             or RunResult.Error or RunResult.Cancelled;
         await _host.RunOnUiAsync(() =>
         {
-            PublishRunOutcome(selectionOnly, selectionPath, selectionName, summary);
+            PublishRunOutcome(selectionOnly, selectionPath, target?.Name, summary);
             if (_host is RunTestViewModel outcomeBoard)
                 outcomeBoard.SetReferenceOutcome(references, referenceEvaluations, backendResult);
             if (references?.IsAcquisition == true)

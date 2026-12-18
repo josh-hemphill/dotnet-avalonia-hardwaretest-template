@@ -56,6 +56,33 @@ public sealed class RunTestViewModelTests
         await vm.SessionPanel.ConfirmSessionCommand.ExecuteAsync();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Worker_notifications_publish_stop_and_clear_only_on_the_ui_scheduler(bool safety)
+    {
+        var session = new FakeOpenTapSession();
+        var control = new FakeRunControl();
+        var vm = CreateVm(session, runControl: control);
+        var pending = new Queue<Action>();
+        vm.UiScheduler = pending.Enqueue;
+        var changed = new List<string?>();
+        vm.PropertyChanged += (_, args) => changed.Add(args.PropertyName);
+
+        if (safety) control.RequestSafetyStop();
+        else session.IsAwaitingOperator = true;
+        Assert.DoesNotContain(nameof(vm.HeaderStopLabel), changed);
+        Assert.DoesNotContain(nameof(vm.CanClearRun), changed);
+        Assert.False(vm.CanClearRun);
+        while (pending.TryDequeue(out var publish)) publish();
+        Assert.Contains(nameof(vm.HeaderStopLabel), changed);
+        Assert.Contains(nameof(vm.HeaderStopTip), changed);
+        Assert.Contains(nameof(vm.CanSafetyStop), changed);
+        Assert.Contains(nameof(vm.ShowHeaderStop), changed);
+        Assert.Contains(nameof(vm.ShowHeaderRun), changed);
+        Assert.Contains(nameof(vm.CanClearRun), changed);
+    }
+
     [Fact]
     public async Task Run_selected_uses_selection_path()
     {
@@ -382,6 +409,210 @@ public sealed class RunTestViewModelTests
         Assert.Equal(record.ExecutionScopeText, listed.ExecutionScopeText);
     }
 
+    [Fact]
+    public async Task Saved_disabled_guard_group_replays_only_an_unchanged_setting_in_the_worker()
+    {
+        var directory = Directory.CreateTempSubdirectory("saved-guard-");
+        try
+        {
+            var plan = StationHealthDemoProgramFactory.Create();
+            var group = plan.ChildTestSteps[0].ChildTestSteps[1];
+            group.Enabled = false;
+            var path = Path.Combine(directory.FullName, "guarded.TapPlan");
+            plan.Save(path);
+            var settings = new AppSettings { UseMockVisa = true, DataDirectory = directory.FullName, CrashEnabled = false };
+            var key = OpenTapParameterInfo.FormatStepMemberKey(group.Id.ToString(), "Enabled");
+            var setting = new PlanParameterOverride { PlanId = "guarded", MemberKey = key, Value = "False" };
+            settings.PlanParameterOverrides.Add(setting);
+            using var worker = new HardwareTest.OpenTap.Host.Worker.OpenTapWorkerClient(settings);
+            var overrides = new StationOverridesViewModel(worker, worker, settings, null, _ => { });
+            for (var load = 0; load < 2; load++)
+            {
+                await worker.LoadPlanAsync(path);
+                await overrides.ApplySavedParameterOverridesAsync("guarded", CancellationToken.None);
+                Assert.False(Assert.Single(worker.StepTree).Children[1].Enabled);
+            }
+            setting.Value = "true";
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                overrides.ApplySavedParameterOverridesAsync("guarded", CancellationToken.None));
+            Assert.Contains(key, error.Message);
+            Assert.False(Assert.Single(worker.StepTree).Children[1].Enabled);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    public sealed class ReadOnlyAddress : global::OpenTap.Instrument
+    {
+        public string VisaAddress => "MOCK::RAW";
+        public string ResourceName { get; set; } = "MOCK::SECONDARY";
+        public override void Open() => throw new InvalidOperationException("No I/O expected.");
+    }
+
+    public sealed class ReadOnlyAddressStep : global::OpenTap.TestStep
+    {
+        public ReadOnlyAddress Resource { get; set; } = null!;
+        public override void Run() => throw new InvalidOperationException("No dispatch expected.");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Read_only_resource_refuses_overlay_without_changing_mask_or_acquisition(bool runSelected)
+    {
+        var settings = new AppSettings { UseMockVisa = true, IsEngineerDebugMode = true };
+        var host = new OpenTapSession(settings);
+        var plan = SampleProgramFactory.Create();
+        var instrument = new ReadOnlyAddress { Name = "split" };
+        plan.ChildTestSteps[0].ChildTestSteps.Add(new ReadOnlyAddressStep { Name = "Read only", Resource = instrument });
+        typeof(OpenTapSession).GetMethod("BindPlan", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .Invoke(host, [plan, SampleProgramFactory.EmbeddedName, "Sample Hardware Suite", null, null]);
+        var runs = new FakeOpenTapSession();
+        using var store = new FakeRunStore();
+        var vm = new RunTestViewModel(host, runs, host, new OperatorSession(), new FakeRunControl(),
+            new FakeReportService(), store, settings) { IsEngineerDebugMode = true, UiScheduler = action => action() };
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm);
+        var slot = host.InstrumentSlots.Single(item => item.Name == "split");
+        var leaf = Flatten(vm.StepTree.Hierarchy).Single(step => step.Id == SampleProgramFactory.AcquireStepId.ToString());
+        vm.StepTree.SelectedStep = leaf;
+        vm.StationOverrides.DebugSlotName = slot.Name;
+        vm.StationOverrides.DebugResource = "MOCK::OVERRIDE";
+        vm.StationOverrides.DebugStepEnabled = false;
+        vm.StationOverrides.DebugSampleCount = 617;
+        var key = OpenTapParameterInfo.FormatStepMemberKey(leaf.Id, "SampleCount");
+        Assert.True(host.TryGetParameter(key, out var before));
+        if (runSelected) await vm.Run.RunSelectedCommand.ExecuteAsync();
+        else vm.StationOverrides.ApplyDebugPatch();
+
+        Assert.Equal("MOCK::RAW", host.InstrumentSlots.Single(item => item.Name == "split").ResourceName);
+        Assert.Contains("resource", vm.Status, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("MOCK::SECONDARY", instrument.ResourceName);
+        Assert.True(leaf.Enabled && leaf.Node.Enabled);
+        Assert.True(host.TryGetParameter(key, out var after));
+        Assert.Equal(before, after);
+        Assert.Equal(0, runs.SelectionRunCount);
+        Assert.Empty(await store.ListAsync());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task Failed_overlay_restore_requires_a_fresh_load_before_either_run(bool runSelected)
+        => CheckOverlayRecoveryAsync(runSelected, restoreFailed: true);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task Even_a_restored_mask_needs_reload_after_an_unconfirmed_slot_write(bool runSelected)
+        => CheckOverlayRecoveryAsync(runSelected, restoreFailed: false);
+
+    private static async Task CheckOverlayRecoveryAsync(bool runSelected, bool restoreFailed)
+    {
+        var openTap = new FakeOpenTapSession { RejectSlotEdit = true, RejectStepRestore = restoreFailed };
+        var settings = new AppSettings { IsEngineerDebugMode = true, UseMockVisa = true };
+        var vm = CreateVm(openTap, settings: settings);
+        vm.IsEngineerDebugMode = true;
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm, "SN-DEBUG-RESTORE");
+        var leaf = Flatten(vm.StepTree.Hierarchy).First(node => node.Name.Contains("Acquire", StringComparison.OrdinalIgnoreCase));
+        vm.StepTree.SelectedStep = leaf;
+        vm.StationOverrides.DebugSlotName = openTap.InstrumentSlots[0].Name;
+        vm.StationOverrides.DebugResource = "MOCK::REFUSED";
+        vm.StationOverrides.DebugStepEnabled = false;
+        if (runSelected) await vm.Run.RunSelectedCommand.ExecuteAsync();
+        else vm.StationOverrides.ApplyDebugPatch();
+
+        Assert.Equal(!restoreFailed, OpenTapStepNode.Resolve(openTap.StepTree, leaf.Path)!.Enabled);
+        openTap.RejectSlotEdit = openTap.RejectStepRestore = false;
+        vm.StationOverrides.DebugSlotName = null;
+        await vm.Run.RunCommand.ExecuteAsync();
+        await vm.Run.RunSelectedCommand.ExecuteAsync();
+        Assert.Equal(0, openTap.RunCount);
+        Assert.Equal(0, openTap.SelectionRunCount);
+        Assert.Null(openTap.LastStation);
+        Assert.False(vm.IsSelectedProgramReady);
+        Assert.Contains("Reload the plan", vm.ProgramAvailabilityMessage);
+
+        openTap.ThrowOnLoad = true;
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        Assert.False(vm.IsSelectedProgramReady);
+        Assert.Equal(!restoreFailed, OpenTapStepNode.Resolve(openTap.StepTree, leaf.Path)!.Enabled);
+        openTap.ThrowOnLoad = false;
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        Assert.True(vm.IsSelectedProgramReady);
+        Assert.True(OpenTapStepNode.Resolve(openTap.StepTree, leaf.Path)!.Enabled);
+        await ConfirmReadyAsync(vm, "SN-DEBUG-RESTORED");
+        await vm.Run.RunCommand.ExecuteAsync();
+        Assert.Equal(1, openTap.RunCount);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Reused_step_path_cannot_retarget_run_selected_with_or_without_a_slot(bool explicitSlot)
+    {
+        var openTap = new FakeOpenTapSession();
+        var settings = new AppSettings { IsEngineerDebugMode = true, UseMockVisa = true };
+        var vm = CreateVm(openTap, settings: settings);
+        vm.IsEngineerDebugMode = true;
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm, "SN-DEBUG-RENAME");
+        var leaf = Flatten(vm.StepTree.Hierarchy).First(node => node.Name.Contains("Acquire", StringComparison.OrdinalIgnoreCase));
+        vm.StepTree.SelectedStep = leaf;
+        vm.StationOverrides.DebugSlotName = explicitSlot ? openTap.InstrumentSlots[0].Name : null;
+        openTap.Tree.Clear();
+        openTap.Tree.Add(new OpenTapStepNode { Id = "new-owner", Name = leaf.Name, Path = leaf.Path });
+
+        await vm.Run.RunSelectedCommand.ExecuteAsync();
+
+        Assert.Equal(0, openTap.SelectionRunCount);
+        Assert.Null(openTap.LastStepEnabledPatch);
+        Assert.Null(openTap.LastStation);
+        Assert.Contains("changed", vm.Status, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("step")]
+    [InlineData("resource")]
+    [InlineData("restore")]
+    [InlineData("missing")]
+    public async Task Rejected_debug_overlay_blocks_run_before_station_preparation(string denial)
+    {
+        var openTap = new FakeOpenTapSession();
+        var settings = new AppSettings { IsEngineerDebugMode = true, UseMockVisa = true };
+        var vm = CreateVm(openTap, settings: settings);
+        vm.IsEngineerDebugMode = true;
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm, "SN-DEBUG-REFUSED");
+        var leaf = Flatten(vm.StepTree.Hierarchy).First(node => node.Name.Contains("Acquire", StringComparison.OrdinalIgnoreCase));
+        vm.StepTree.SelectedStep = leaf;
+        var slot = openTap.InstrumentSlots[0];
+        var original = slot.ResourceName;
+        vm.StationOverrides.DebugSlotName = denial == "missing" ? "NO SUCH SLOT" : slot.Name;
+        vm.StationOverrides.DebugResource = "MOCK::REFUSED";
+        vm.StationOverrides.DebugStepEnabled = false;
+        openTap.RejectStepEdit = denial == "step";
+        openTap.RejectSlotEdit = denial is "resource" or "restore";
+        openTap.RejectStepRestore = denial == "restore";
+
+        await vm.Run.RunSelectedCommand.ExecuteAsync();
+
+        Assert.Equal(0, openTap.SelectionRunCount);
+        Assert.Equal(0, openTap.RunCount);
+        Assert.Null(openTap.LastStation);
+        Assert.Null(openTap.LastAcquirePatch);
+        Assert.Null(openTap.LastThresholdPatch);
+        Assert.True(leaf.Enabled);
+        Assert.Equal(original, openTap.InstrumentSlots[0].ResourceName);
+        if (denial == "resource") Assert.Equal((leaf.Path, true), openTap.LastStepEnabledPatch);
+        if (denial == "restore") Assert.Contains("Reload the plan", vm.BannerMessage);
+        Assert.True(vm.HasBanner);
+        Assert.Contains("overlay", vm.BannerMessage, StringComparison.OrdinalIgnoreCase);
+    }
+
     [Theory]
     [InlineData(true, "MockDmmInstrument", "TCPIP0::192.0.2.2::INSTR", "MOCK::selected-debug", "MOCK::saved-A")]
     [InlineData(false, "ScpiInstrument", "MOCK::saved-conflict", "TCPIP0::192.0.2.2::INSTR", "TCPIP0::192.0.2.1::INSTR")]
@@ -414,7 +645,7 @@ public sealed class RunTestViewModelTests
         Assert.Equal(1, openTap.SelectionRunCount);
         Assert.Equal((leaf.Path, false), openTap.LastStepEnabledPatch);
         Assert.Equal((leaf.Path, 7, 3), openTap.LastAcquirePatch);
-        Assert.Equal((leaf.Path, 1.5), openTap.LastThresholdPatch);
+        Assert.Null(openTap.LastThresholdPatch); // The acquisition step does not own a mean threshold.
         Assert.Equal(savedOtherResource, openTap.Slots.Single(slot => slot.Name == "DMM-A").ResourceName);
         Assert.Equal(debugResource, openTap.Slots.Single(slot => slot.Name == "DMM-B").ResourceName);
         Assert.Equal(savedOtherResource, openTap.LastStation!.SlotToResource["DMM-A"]);
@@ -681,9 +912,20 @@ public sealed class RunTestViewModelTests
             });
         };
 
+        void DispatchCurrentBatch()
+        {
+            if (publishImmediately) return;
+            // The worker posts Stop and Clear state as well as the acknowledgement.
+            // Run only the callbacks already queued. The next prompt must wait.
+            var count = queued.Count;
+            Assert.NotEmpty(queued);
+            for (var index = 0; index < count; index++) queued.Dequeue()();
+        }
+
         var continuing = vm.ContinueOperatorAttentionAsync();
-        if (!publishImmediately) queued.Dequeue()();
+        DispatchCurrentBatch();
         await continuing.WaitAsync(TimeSpan.FromSeconds(5));
+        if (!publishImmediately) Assert.NotEmpty(queued);
         while (queued.TryDequeue(out var update)) update();
 
         Assert.Equal(first.Id, acknowledged);
@@ -692,7 +934,7 @@ public sealed class RunTestViewModelTests
         Assert.Equal(second.Message, vm.Interaction.OperatorPromptMessage);
 
         var finishing = vm.ContinueOperatorAttentionAsync();
-        if (!publishImmediately) queued.Dequeue()();
+        DispatchCurrentBatch();
         await finishing.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(second.Id, openTap.LastInteractionResponse?.RequestId);
         Assert.False(vm.Interaction.IsAwaitingOperator);
@@ -1188,6 +1430,522 @@ public sealed class RunTestViewModelTests
         Assert.True(openTap.IsAwaitingOperator);
         Assert.Contains("required", vm.Interaction.InteractionValidationError, StringComparison.OrdinalIgnoreCase);
         Assert.Null(openTap.LastInteractionResponse);
+    }
+
+    [Fact]
+    public async Task Rebuilt_selection_during_program_preparation_cannot_change_the_original_step_id()
+    {
+        var host = new FakeOpenTapSession();
+        var settings = new AppSettings { UseMockVisa = true };
+        var vm = CreateVm(host, settings: settings);
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm, "SN-REBUILT");
+        var acquire = Flatten(vm.StepTree.Hierarchy).Single(node => node.Id == SampleProgramFactory.AcquireStepId.ToString());
+        vm.StepTree.SelectedStep = acquire;
+        var group = host.Tree[0].Children.Single(node => node.Id == "sweep");
+        settings.PlanParameterOverrides.Add(new PlanParameterOverride
+        {
+            PlanId = vm.ProgramSelection.SelectedProgram!.Id,
+            MemberKey = OpenTapParameterInfo.FormatStepMemberKey(group.Id, "Enabled"),
+            Value = "true",
+        });
+        host.BeforeParameterOverride = _ =>
+        {
+            group.Children[0] = new OpenTapStepNode { Id = "replacement", Name = acquire.Name, Path = acquire.Path };
+            vm.StepTree.RebuildFromHost(preserveStepPath: acquire.Path);
+            return Task.CompletedTask;
+        };
+        await vm.Run.RunSelectedCommand.ExecuteAsync();
+        Assert.Equal("replacement", vm.StepTree.SelectedStep?.Id);
+        Assert.Contains("changed", vm.Status, StringComparison.OrdinalIgnoreCase);
+        Assert.Null(host.LastStation);
+        Assert.Equal(0, host.SelectionRunCount);
+    }
+
+    [Fact]
+    public async Task Previously_ambiguous_path_cannot_switch_selection_to_the_remaining_sibling()
+    {
+        var host = new FakeOpenTapSession();
+        var siblings = host.Tree[0].Children.Single(group => group.Id == "sweep").Children;
+        var original = siblings[0];
+        siblings.Add(new OpenTapStepNode { Id = "renamed", Path = original.Path, Name = original.Name });
+        var vm = CreateVm(host, settings: new AppSettings { UseMockVisa = true });
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm, "SN-AMBIGUOUS");
+        var second = Flatten(vm.StepTree.Hierarchy).Single(step => step.Id == "renamed");
+        siblings[^1] = new OpenTapStepNode { Id = "renamed", Path = original.Path + " B", Name = original.Name + " B" };
+        vm.StepTree.SelectedStep = second;
+        Assert.True(vm.StepTree.IsSelectedStepVisible());
+        Assert.Equal(original.Id, OpenTapStepNode.Resolve(host.StepTree, second.Path)!.Id);
+        await vm.Run.RunSelectedCommand.ExecuteAsync();
+        Assert.Equal(0, host.SelectionRunCount);
+        Assert.Null(host.LastStation);
+        Assert.Contains("changed", vm.Status, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("before-display")]
+    [InlineData("before-save")]
+    [InlineData("wrong-member")]
+    [InlineData("wrong-step")]
+    public async Task Station_fields_must_match_the_displayed_owner_before_read_and_save(string change)
+    {
+        var host = new FakeOpenTapSession();
+        var store = new FakeSettingsStore { AppSettings = { IsEngineerDebugMode = true, UseMockVisa = true } };
+        var vm = CreateVm(host, settings: store.AppSettings, settingsStore: store);
+        vm.IsEngineerDebugMode = true;
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm, "SN-STALE-FIELDS");
+        var acquire = Flatten(vm.StepTree.Hierarchy).Single(node => node.Id == SampleProgramFactory.AcquireStepId.ToString());
+        var siblings = host.Tree[0].Children.Single(group => group.Id == "sweep").Children;
+        var other = siblings[1];
+        void Exchange()
+        {
+            siblings[0] = new OpenTapStepNode { Id = acquire.Id, Name = other.Name, Path = other.Path };
+            siblings[1] = new OpenTapStepNode { Id = other.Id, Name = acquire.Name, Path = acquire.Path };
+        }
+
+        if (change == "before-display") Exchange();
+        if (change is "wrong-step" or "wrong-member")
+            host.ParameterCatalog.Add(new OpenTapParameterInfo
+            {
+                MemberKey = OpenTapParameterInfo.FormatStepMemberKey(change == "wrong-member" ? other.Id : acquire.Id, "Enabled"),
+                StepId = change == "wrong-step" ? other.Id : acquire.Id,
+                StepPath = acquire.Path,
+                DisplayName = "Enabled",
+                Value = "false",
+            });
+        vm.StepTree.SelectedStep = acquire;
+        vm.StationOverrides.RefreshParameterFields();
+        if (change == "before-save")
+        {
+            Assert.True(vm.StationOverrides.HasParameterFields);
+            Exchange();
+        }
+        else Assert.Empty(vm.StationOverrides.ParameterFields);
+        await vm.StationOverrides.ApplyParametersCommand.ExecuteAsync();
+        Assert.Empty(host.ParameterValues);
+        Assert.Empty(store.AppSettings.PlanParameterOverrides);
+        Assert.Equal(0, store.SaveAppCount);
+        Assert.All(siblings, node => Assert.True(node.Enabled));
+    }
+
+    [Theory]
+    [InlineData("display")]
+    [InlineData("parameters")]
+    [InlineData("overlay")]
+    public async Task Unavailable_program_cannot_borrow_the_previous_programs_step_settings(string action)
+    {
+        var host = new FakeOpenTapSession();
+        var store = new FakeSettingsStore { AppSettings = { IsEngineerDebugMode = true, UseMockVisa = true } };
+        var vm = CreateVm(host, settings: store.AppSettings, settingsStore: store);
+        vm.IsEngineerDebugMode = true;
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm, "SN-UNAVAILABLE");
+        var original = vm.ProgramSelection.SelectedProgram!;
+        var step = Flatten(vm.StepTree.Hierarchy).Single(node => node.Id == SampleProgramFactory.AcquireStepId.ToString());
+        vm.StepTree.SelectedStep = step;
+        Assert.True(vm.StationOverrides.HasParameterFields);
+        var slot = Assert.Single(host.Slots);
+        var resource = slot.ResourceName;
+        vm.ProgramSelection.SelectedProgram = new ProgramItemViewModel
+        {
+            Id = "invalid-sidecar",
+            DisplayName = "Invalid sidecar",
+            Path = original.Path,
+            LoadKind = original.LoadKind,
+            ReportDeclarationError = "Invalid report declaration.",
+        };
+        await ((IRunBoardHost)vm).LoadSelectedProgramAsync();
+        await vm.SessionPanel.ConfirmSessionCommand.ExecuteAsync();
+        Assert.False(vm.IsSelectedProgramReady);
+        Assert.False(vm.SessionPanel.SessionBlocked);
+        Assert.Contains("Invalid report declaration", vm.ProgramDetailsText);
+        vm.StepTree.SelectedStep = null;
+        vm.StepTree.SelectedStep = step;
+        vm.OpenSelectedStepDetail();
+        if (action == "parameters")
+            await vm.StationOverrides.ApplyParametersCommand.ExecuteAsync();
+        if (action == "overlay")
+        {
+            vm.StationOverrides.DebugStepEnabled = false;
+            vm.StationOverrides.DebugSlotName = slot.Name;
+            vm.StationOverrides.DebugResource = "MOCK::WRONG";
+            vm.StationOverrides.ApplyDebugPatch();
+        }
+
+        Assert.Empty(host.ParameterValues);
+        Assert.Empty(store.AppSettings.PlanParameterOverrides);
+        Assert.Equal(0, store.SaveAppCount);
+        Assert.True(OpenTapStepNode.Resolve(host.StepTree, step.Path)!.Enabled);
+        Assert.Equal(resource, slot.ResourceName);
+        Assert.Empty(vm.StationOverrides.ParameterFields);
+        Assert.False(vm.StationOverrides.HasParameterFields);
+        Assert.Empty(vm.StepDetail.ConditionSummary);
+
+        vm.ProgramSelection.SelectedProgram = original;
+        await ((IRunBoardHost)vm).LoadSelectedProgramAsync();
+        Assert.True(vm.IsSelectedProgramReady);
+        vm.StepTree.SelectedStep = Flatten(vm.StepTree.Hierarchy).Single(node => node.Id == step.Id);
+        Assert.True(vm.StationOverrides.HasParameterFields);
+        Assert.Contains("Samples=", vm.StepDetail.ConditionSummary);
+        await vm.StationOverrides.ApplyParametersCommand.ExecuteAsync();
+        Assert.Equal(1, store.SaveAppCount);
+        Assert.NotEmpty(store.AppSettings.PlanParameterOverrides);
+        Assert.All(store.AppSettings.PlanParameterOverrides, item => Assert.Equal(original.Id, item.PlanId));
+    }
+
+    [Fact]
+    public async Task Exchanged_step_names_cannot_display_another_steps_setup_conditions()
+    {
+        var host = new FakeOpenTapSession();
+        var vm = CreateVm(host, settings: new AppSettings { IsEngineerDebugMode = true, UseMockVisa = true });
+        vm.IsEngineerDebugMode = true;
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        var step = Flatten(vm.StepTree.Hierarchy).Single(node => node.Id == SampleProgramFactory.AcquireStepId.ToString());
+        vm.StepTree.SelectedStep = step;
+        Assert.Contains("Samples=", vm.StepDetail.ConditionSummary);
+        var siblings = host.Tree[0].Children.Single(group => group.Id == "sweep").Children;
+        var other = siblings[1];
+        siblings[0] = new OpenTapStepNode { Id = step.Id, Name = other.Name, Path = other.Path };
+        siblings[1] = new OpenTapStepNode { Id = other.Id, Name = step.Name, Path = step.Path };
+        vm.OpenSelectedStepDetail();
+        Assert.Empty(vm.StepDetail.ConditionSummary);
+        vm.StepTree.SelectedStep = null;
+        vm.StepTree.SelectedStep = step;
+        Assert.Empty(vm.StepDetail.ConditionSummary);
+        Assert.Empty(vm.StationOverrides.ParameterFields);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Saving_sample_count_keeps_optional_numbers_blank_on_the_actual_plan(bool isolated)
+    {
+        var directory = Directory.CreateTempSubdirectory("optional-limit-");
+        try
+        {
+            var settings = new FakeSettingsStore
+            {
+                AppSettings = { IsEngineerDebugMode = true, UseMockVisa = true, CrashEnabled = false, DataDirectory = directory.FullName },
+            };
+            using var worker = isolated ? new HardwareTest.OpenTap.Host.Worker.OpenTapWorkerClient(settings.AppSettings) : null;
+            IOpenTapSession host = isolated ? worker! : new OpenTapSession(settings.AppSettings);
+            using var store = new FakeRunStore();
+            var vm = new RunTestViewModel(host, host, host, new OperatorSession(), new FakeRunControl(),
+                new FakeReportService(), store, settings.AppSettings, settings) { IsEngineerDebugMode = true, UiScheduler = action => action() };
+            var panel = vm.StationOverrides;
+            await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+            var step = Flatten(vm.StepTree.Hierarchy).Single(node => node.Id == SampleProgramFactory.AcquireStepId.ToString());
+            vm.StepTree.SelectedStep = step;
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            while (!panel.HasParameterFields) await Task.Delay(10, timeout.Token);
+            InteractionFieldViewModel Field(string member) => panel.ParameterFields.Single(f => f.Id == OpenTapParameterInfo.FormatStepMemberKey(step.Id, member));
+            Assert.Empty(Field("LimitLow").Value);
+            Assert.Empty(Field("LimitHigh").Value);
+            Assert.Empty(Field("DwellLimitMs").Value);
+            Field("SampleCount").Value = "24";
+            await panel.ApplyParametersCommand.ExecuteAsync();
+            Assert.True(vm.IsSelectedProgramReady, vm.Status);
+            Assert.Equal(1, settings.SaveAppCount);
+            Assert.DoesNotContain(settings.AppSettings.PlanParameterOverrides, ov => ov.MemberKey == Field("LimitHigh").Id);
+            Field("LimitLow").Value = "1.25";
+            await panel.ApplyParametersCommand.ExecuteAsync();
+            Assert.True(vm.IsSelectedProgramReady, vm.Status);
+            Assert.Equal(2, settings.SaveAppCount);
+            await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+            Assert.True(vm.IsSelectedProgramReady, vm.ProgramDetailsText);
+            vm.StepTree.SelectedStep = Flatten(vm.StepTree.Hierarchy).Single(node => node.Id == step.Id);
+            while (!panel.HasParameterFields) await Task.Delay(10, timeout.Token);
+            Assert.Equal("24", Field("SampleCount").Value);
+            Assert.Equal("1.25", Field("LimitLow").Value);
+            Assert.Empty(Field("LimitHigh").Value);
+            Assert.Empty(Field("DwellLimitMs").Value);
+
+            Field("LimitLow").Value = "invalid";
+            await panel.ApplyParametersCommand.ExecuteAsync();
+            Assert.False(vm.IsSelectedProgramReady);
+            Assert.Equal(2, settings.SaveAppCount);
+            Assert.Equal("1.25", settings.AppSettings.PlanParameterOverrides.Single(ov => ov.MemberKey.EndsWith("/LimitLow", StringComparison.Ordinal)).Value);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public Task Preserve_live_measurements_on_resource_change_despite_saved_parameter_replay(bool isolated, bool acquire) =>
+        CheckResourceReplayAsync(isolated, acquire, refusal: null);
+
+    [Theory]
+    [InlineData(false, false, "resource")]
+    [InlineData(false, false, "number")]
+    [InlineData(false, true, "resource")]
+    [InlineData(false, true, "number")]
+    [InlineData(true, false, "resource")]
+    [InlineData(true, false, "number")]
+    [InlineData(true, true, "resource")]
+    [InlineData(true, true, "number")]
+    public Task Refused_overlay_keeps_the_live_measurement_for_a_corrected_retry(bool isolated, bool acquire, string refusal) =>
+        CheckResourceReplayAsync(isolated, acquire, refusal);
+
+    private static async Task CheckResourceReplayAsync(bool isolated, bool acquire, string? refusal)
+    {
+        var directory = Directory.CreateTempSubdirectory("live-measurements-");
+        try
+        {
+            var settings = new FakeSettingsStore
+            {
+                AppSettings = { IsEngineerDebugMode = true, UseMockVisa = true, CrashEnabled = false, DataDirectory = directory.FullName },
+            };
+            using var worker = isolated ? new HardwareTest.OpenTap.Host.Worker.OpenTapWorkerClient(settings.AppSettings) : null;
+            IOpenTapSession host = isolated ? worker! : new OpenTapSession(settings.AppSettings);
+            using var store = new FakeRunStore();
+            var vm = new RunTestViewModel(host, host, host, new OperatorSession(), new FakeRunControl(),
+                new FakeReportService(), store, settings.AppSettings, settings) { IsEngineerDebugMode = true, UiScheduler = action => action() };
+            await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+            await ConfirmReadyAsync(vm, "SN-LIVE");
+            var id = (acquire ? SampleProgramFactory.AcquireStepId : SampleProgramFactory.MeanGteStepId).ToString();
+            var key = OpenTapParameterInfo.FormatStepMemberKey(id, acquire ? "SampleCount" : "Threshold");
+            var saved = acquire ? "24" : "100";
+            var entry = new PlanParameterOverride { PlanId = vm.ProgramSelection.SelectedProgram!.Id, MemberKey = key, Value = saved };
+            settings.AppSettings.PlanParameterOverrides.Add(entry);
+            Assert.True(host.TrySetParameter(key, saved));
+            var step = Flatten(vm.StepTree.Hierarchy).Single(node => node.Id == id);
+            vm.StepTree.SelectedStep = step;
+            var panel = vm.StationOverrides;
+            panel.DebugSlotName = "DMM";
+            panel.DebugResource = "MOCK::FIRST";
+            if (acquire) panel.DebugSampleCount = 7;
+            else panel.DebugThreshold = -100;
+            panel.ApplyDebugPatch();
+            var temporary = acquire ? "7" : "-100";
+            Assert.True(host.TryGetParameter(key, out var live));
+            Assert.Equal(temporary, live);
+            panel.DebugSampleCountText = panel.DebugThresholdText = string.Empty;
+            if (refusal is not null)
+            {
+                var setup = vm.StepDetail.ConditionSummary;
+                if (refusal == "resource") panel.DebugResource = "  ";
+                else if (acquire) panel.DebugSampleCountText = "bad";
+                else panel.DebugThresholdText = "bad";
+                await vm.Run.RunSelectedCommand.ExecuteAsync();
+                Assert.True(string.IsNullOrWhiteSpace(vm.LastRunId), vm.Status);
+                Assert.True(vm.IsSelectedProgramReady, vm.Status);
+                Assert.True(host.TryGetParameter(key, out var untouched));
+                Assert.Equal(temporary, untouched);
+                Assert.Equal(setup, vm.StepDetail.ConditionSummary);
+                Assert.Equal("MOCK::FIRST", host.InstrumentSlots.Single(slot => slot.Name == "DMM").ResourceName);
+                panel.DebugSampleCountText = panel.DebugThresholdText = string.Empty;
+            }
+            panel.DebugResource = "MOCK::SECOND";
+            await vm.Run.RunSelectedCommand.ExecuteAsync();
+            Assert.False(string.IsNullOrWhiteSpace(vm.LastRunId), vm.Status);
+            var record = Assert.IsType<TestRunRecord>(await store.LoadAsync(vm.LastRunId!));
+            var readings = record.Samples.Count(sample => sample.MetricKey == "VDC");
+            Assert.True(host.TryGetParameter(key, out var current));
+            Assert.True(current == temporary && record.Result == RunResult.Passed && (!acquire || readings == 7),
+                $"Saved={saved}, requested={temporary}, actual={current}, readings={readings}, verdict={record.Result}. {vm.Status}");
+            Assert.Equal("MOCK::SECOND", host.InstrumentSlots.Single(slot => slot.Name == "DMM").ResourceName);
+            Assert.True(host.TryGetStepConditionSummary(step.Path, out var summary));
+            Assert.Equal(summary, vm.StepDetail.ConditionSummary);
+            Assert.Equal(saved, entry.Value);
+            await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+            Assert.True(host.TryGetParameter(key, out var reloaded));
+            Assert.Equal(saved, reloaded);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Invalid_saved_acquisition_count_blocks_replay_until_corrected(bool isolated)
+    {
+        var directory = Directory.CreateTempSubdirectory("saved-count-");
+        try
+        {
+            var settings = new FakeSettingsStore
+            {
+                AppSettings = { IsEngineerDebugMode = true, UseMockVisa = true, CrashEnabled = false, DataDirectory = directory.FullName },
+            };
+            using var worker = isolated ? new HardwareTest.OpenTap.Host.Worker.OpenTapWorkerClient(settings.AppSettings) : null;
+            IOpenTapSession host = isolated ? worker! : new OpenTapSession(settings.AppSettings);
+            using var store = new FakeRunStore();
+            var vm = new RunTestViewModel(host, host, host, new OperatorSession(), new FakeRunControl(),
+                new FakeReportService(), store, settings.AppSettings, settings) { IsEngineerDebugMode = true, UiScheduler = action => action() };
+            await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+            var entry = new PlanParameterOverride
+            {
+                PlanId = vm.ProgramSelection.SelectedProgram!.Id,
+                MemberKey = OpenTapParameterInfo.FormatStepMemberKey(SampleProgramFactory.AcquireStepId.ToString(), "SampleCount"),
+                Value = "0",
+            };
+            settings.AppSettings.PlanParameterOverrides.Add(entry);
+            await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+            Assert.False(vm.IsSelectedProgramReady);
+            Assert.Contains("SampleCount", vm.ProgramDetailsText);
+            Assert.False(vm.CanStartRun);
+            entry.Value = "1";
+            await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+            Assert.True(vm.IsSelectedProgramReady, vm.ProgramDetailsText);
+            Assert.True(host.TryGetParameter(entry.MemberKey, out var count));
+            Assert.Equal("1", count);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(true, "SampleCount", "0")]
+    [InlineData(false, "SampleCount", "0")]
+    [InlineData(true, "SampleCount", "-1")]
+    [InlineData(false, "SampleCount", "-1")]
+    [InlineData(true, "IntervalMs", "-1")]
+    [InlineData(false, "IntervalMs", "-1")]
+    [InlineData(true, "DwellLimitMs", "-1")]
+    [InlineData(false, "DwellLimitMs", "-1")]
+    [InlineData(false, "LimitLow", "NaN")]
+    [InlineData(true, "LimitLow", "NaN")]
+    [InlineData(false, "LimitHigh", "1e999")]
+    [InlineData(true, "LimitHigh", "1e999")]
+    [InlineData(false, "SampleCount", "24.9")]
+    [InlineData(true, "SampleCount", "24.9")]
+    [InlineData(false, "SampleCount", "2147483648")]
+    [InlineData(true, "SampleCount", "2147483648")]
+    public async Task Invalid_numeric_override_never_replaces_saved_measurement_settings(bool isolated, string member, string invalid)
+    {
+        var directory = Directory.CreateTempSubdirectory("invalid-number-");
+        try
+        {
+            var settings = new FakeSettingsStore
+            {
+                AppSettings = { IsEngineerDebugMode = true, UseMockVisa = true, CrashEnabled = false, DataDirectory = directory.FullName },
+            };
+            using var worker = isolated ? new HardwareTest.OpenTap.Host.Worker.OpenTapWorkerClient(settings.AppSettings) : null;
+            IOpenTapSession host = isolated ? worker! : new OpenTapSession(settings.AppSettings);
+            using var store = new FakeRunStore();
+            var vm = new RunTestViewModel(host, host, host, new OperatorSession(), new FakeRunControl(),
+                new FakeReportService(), store, settings.AppSettings, settings) { IsEngineerDebugMode = true, UiScheduler = action => action() };
+            var panel = vm.StationOverrides;
+            var id = SampleProgramFactory.AcquireStepId.ToString();
+            async Task ReloadAsync()
+            {
+                await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+                Assert.True(vm.IsSelectedProgramReady, vm.ProgramDetailsText);
+                vm.StepTree.SelectedStep = Flatten(vm.StepTree.Hierarchy).Single(node => node.Id == id);
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                while (!panel.HasParameterFields) await Task.Delay(10, timeout.Token);
+            }
+
+            InteractionFieldViewModel Field(string name) => panel.ParameterFields.Single(f => f.Id == OpenTapParameterInfo.FormatStepMemberKey(id, name));
+            await ReloadAsync();
+            Field("LimitLow").Value = "1.5";
+            Field("SampleCount").Value = "24";
+            await panel.ApplyParametersCommand.ExecuteAsync();
+            Assert.True(vm.IsSelectedProgramReady, vm.Status);
+            var saved = settings.AppSettings.PlanParameterOverrides.Select(ov => (ov.MemberKey, ov.Value)).ToArray();
+            Field("IntervalMs").Value = "15";
+            Field(member).Value = invalid;
+            await panel.ApplyParametersCommand.ExecuteAsync();
+            Assert.False(vm.IsSelectedProgramReady, vm.Status);
+            Assert.Equal(1, settings.SaveAppCount);
+            Assert.Equal(saved, settings.AppSettings.PlanParameterOverrides.Select(ov => (ov.MemberKey, ov.Value)));
+            await ReloadAsync();
+            Assert.Equal("5", Field("IntervalMs").Value);
+            Assert.Equal("1.5", Field("LimitLow").Value);
+            Assert.Empty(Field("LimitHigh").Value);
+            Assert.Equal("24", Field("SampleCount").Value);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Unconfirmed_measurement_setting_blocks_every_dispatch_until_reload(bool acquire, bool runSelected)
+    {
+        var host = new FakeOpenTapSession { LoseMeasurementReply = true };
+        var vm = CreateVm(host, settings: new AppSettings { IsEngineerDebugMode = true, UseMockVisa = true });
+        vm.IsEngineerDebugMode = true;
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm);
+        var id = acquire ? SampleProgramFactory.AcquireStepId : SampleProgramFactory.MeanGteStepId;
+        var step = Flatten(vm.StepTree.Hierarchy).Single(node => node.Id == id.ToString());
+        vm.StepTree.SelectedStep = step;
+        var panel = vm.StationOverrides;
+        panel.DebugSlotName = host.InstrumentSlots[0].Name;
+        panel.DebugSampleCount = 51;
+        panel.DebugIntervalMs = 5;
+        panel.DebugThreshold = 2.5;
+        if (runSelected) await vm.Run.RunSelectedCommand.ExecuteAsync();
+        else panel.ApplyDebugPatch();
+        if (acquire) Assert.Equal((step.Path, 51, 5), host.LastAcquirePatch);
+        else Assert.Equal((step.Path, 2.5), host.LastThresholdPatch);
+        Assert.False(vm.IsSelectedProgramReady);
+        Assert.Contains("Reload the plan", vm.Status);
+        host.LoseMeasurementReply = false;
+        await vm.Run.RunSelectedCommand.ExecuteAsync();
+        await vm.Run.RunCommand.ExecuteAsync();
+        Assert.Null(host.LastStation);
+        Assert.Equal(0, host.RunCount);
+        Assert.Equal(0, host.SelectionRunCount);
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        Assert.True(vm.IsSelectedProgramReady);
+    }
+
+    [Fact]
+    public async Task Unconfirmed_parameter_mask_write_blocks_both_runs_and_does_not_save_partial_settings()
+    {
+        var host = new FakeOpenTapSession { LoseEnabledReply = true };
+        var store = new FakeSettingsStore { AppSettings = { IsEngineerDebugMode = true, UseMockVisa = true } };
+        var vm = CreateVm(host, settings: store.AppSettings, settingsStore: store);
+        vm.IsEngineerDebugMode = true;
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm, "SN-UNCONFIRMED");
+        var acquire = Flatten(vm.StepTree.Hierarchy).Single(node => node.Id == SampleProgramFactory.AcquireStepId.ToString());
+        vm.StepTree.SelectedStep = acquire;
+        vm.StationOverrides.ParameterFields.Single(field => field.Id.EndsWith("/Enabled", StringComparison.Ordinal)).BoolValue = false;
+        await vm.StationOverrides.ApplyParametersCommand.ExecuteAsync();
+        Assert.False(OpenTapStepNode.Resolve(host.StepTree, acquire.Path)!.Enabled);
+        Assert.Empty(vm.StationOverrides.ParameterFields);
+        var slot = Assert.Single(host.Slots);
+        var resource = slot.ResourceName;
+        vm.StationOverrides.DebugSlotName = slot.Name;
+        vm.StationOverrides.DebugResource = "MOCK::REFUSED";
+        vm.StationOverrides.DebugStepEnabled = true;
+        vm.StationOverrides.ApplyDebugPatch();
+        await vm.StationOverrides.ApplyParametersCommand.ExecuteAsync();
+        Assert.False(OpenTapStepNode.Resolve(host.StepTree, acquire.Path)!.Enabled);
+        Assert.Equal(resource, slot.ResourceName);
+        await vm.Run.RunCommand.ExecuteAsync();
+        await vm.Run.RunSelectedCommand.ExecuteAsync();
+        Assert.Equal(0, host.RunCount);
+        Assert.Equal(0, host.SelectionRunCount);
+        Assert.Null(host.LastStation);
+        Assert.Empty(store.AppSettings.PlanParameterOverrides);
+        Assert.Equal(0, store.SaveAppCount);
+        Assert.False(vm.IsSelectedProgramReady);
+        Assert.Contains("Reload the plan", vm.ProgramAvailabilityMessage);
+        host.ThrowOnLoad = true;
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        Assert.False(vm.IsSelectedProgramReady);
+        host.LoseEnabledReply = host.ThrowOnLoad = false;
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        Assert.True(vm.IsSelectedProgramReady);
+        Assert.True(OpenTapStepNode.Resolve(host.StepTree, acquire.Path)!.Enabled);
     }
 
     [Fact]

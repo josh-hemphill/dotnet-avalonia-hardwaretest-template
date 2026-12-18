@@ -32,6 +32,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
     private HardwareDut? _dut;
     private DutIdentity? _dutIdentity;
     private List<OpenTapStepNode> _stepTree = [];
+    private OpenTapStepTree.RootPathHistory _rootPaths = new();
     private List<OpenTapInstrumentSlot> _slots = [];
     private readonly IBenchOperationCoordinator? _bench;
     private readonly bool _cancelExecuteWithToken;
@@ -297,6 +298,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             var tree = OpenTapStepTree.Build(plan);
             var slots = InstrumentSlotCollector.FromPlan(plan, null, null, _serialEndpoints, _catalog.Simulation is not null).ToList();
             _referenceAcceptancePrepared = false; _referenceAcquisition = false;
+            _rootPaths = new();
             _plan = plan; _bindingRestoreFailure = null;
             _stationSlotAddresses = FrozenDictionary<string, string>.Empty;
             _simulationScenario = simulationScenario;
@@ -396,7 +398,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
                 }
             }
 
-            RefreshTreeEnabled();
+            RefreshTreeSettings();
             selectedOutcome = await RunAsyncCoreUnderGate(restoration, progress, cancellationToken, resetStepIds, runId, workerControl).ConfigureAwait(false);
             return selectedOutcome;
         }
@@ -406,7 +408,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             List<Exception>? failures = null;
             foreach (var entry in mask)
                 try { entry.Step.Enabled = entry.Enabled; } catch (Exception error) { (failures ??= []).Add(error); }
-            try { RefreshTreeEnabled(); } catch (Exception error) { (failures ??= []).Add(error); }
+            try { RefreshTreeSettings(); } catch (Exception error) { (failures ??= []).Add(error); }
             if (failures is not null)
             {
                 if (selectionFailure is not null) failures.Insert(0, selectionFailure);
@@ -777,40 +779,19 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
 
     private ITestStep? FindStepByPath(string stepPath)
     {
-        if (_plan is null || string.IsNullOrWhiteSpace(stepPath))
-        {
-            return null;
-        }
-
-        return OpenTapStepTree.Flatten(_plan).FirstOrDefault(s =>
-        {
-            var node = OpenTapStepTree.FindNode(_stepTree, s.Id.ToString());
-            return (node is not null && string.Equals(node.Path, stepPath, StringComparison.OrdinalIgnoreCase))
-                   || string.Equals(s.Name, stepPath, StringComparison.OrdinalIgnoreCase);
-        });
+        if (_plan is null || OpenTapStepNode.Resolve(_stepTree, stepPath) is not { } node) return null;
+        var matches = OpenTapStepTree.Flatten(_plan).Where(step => step.Id.ToString() == node.Id).Take(2).ToArray();
+        return matches.Length == 1 ? matches[0] : null;
     }
 
-    private void RefreshTreeEnabled()
+    private void RefreshTreeSettings()
     {
         if (_plan is null)
         {
             return;
         }
 
-        static void Sync(OpenTapStepNode node, ITestStep step)
-        {
-            node.Enabled = step.Enabled;
-            for (var i = 0; i < Math.Min(node.Children.Count, step.ChildTestSteps.Count); i++)
-            {
-                Sync(node.Children[i], step.ChildTestSteps[i]);
-            }
-        }
-
-        for (var i = 0; i < Math.Min(_stepTree.Count, _plan.ChildTestSteps.Count); i++)
-        {
-            Sync(_stepTree[i], _plan.ChildTestSteps[i]);
-        }
-
+        OpenTapStepTree.RefreshSettings(_plan, _stepTree, _rootPaths);
         Raise(nameof(StepTree));
     }
 

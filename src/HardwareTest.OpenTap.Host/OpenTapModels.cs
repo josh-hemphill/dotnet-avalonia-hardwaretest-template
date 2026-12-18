@@ -173,8 +173,16 @@ public sealed record OpenTapRunSummary
     public string Verdict { get; init; } = "NotSet";
 }
 
+/// Sample-only measurement controls. Missing metadata from an older Worker
+/// must be distinguishable from a step that has no measurement controls.
+public enum DebugMeasurementSettings { Unknown, None, Acquisition, MeanThreshold }
+
 public sealed class OpenTapStepNode
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public DebugMeasurementSettings MeasurementSettings { get; init; }
+    [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool RequiresFullPath { get; internal set; }
     public required string Id { get; init; }
     public required string Name { get; init; }
     public required string Path { get; init; }
@@ -184,4 +192,30 @@ public sealed class OpenTapStepNode
     public string? KeyValue { get; set; }
     public bool IsStage { get; set; }
     public List<OpenTapStepNode> Children { get; init; } = [];
+
+    /// Resolve exactly one full path. A path that disappeared after a rename
+    /// must never fall back to a literal name containing the path separator.
+    public static OpenTapStepNode? Resolve(IEnumerable<OpenTapStepNode> roots, string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        OpenTapStepNode? exact = null;
+        OpenTapStepNode? byName = null;
+        var ambiguousName = false;
+        var pending = new Stack<OpenTapStepNode>(roots);
+        while (pending.TryPop(out var node))
+        {
+            if (string.Equals(node.Path, path, StringComparison.OrdinalIgnoreCase))
+            {
+                if (exact is not null) return null;
+                exact = node;
+            }
+            if (string.Equals(node.Name, path, StringComparison.OrdinalIgnoreCase))
+            {
+                ambiguousName |= byName is not null;
+                byName = node;
+            }
+            foreach (var child in node.Children) pending.Push(child);
+        }
+        return exact ?? (ambiguousName || path.Contains('/') || byName?.RequiresFullPath == true ? null : byName);
+    }
 }

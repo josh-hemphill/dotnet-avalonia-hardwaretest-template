@@ -85,7 +85,55 @@ public sealed class RunBoardChildViewModelTests
     };
 
     private static HierarchyStepViewModel Leaf(string name = "Acquire VDC")
-        => new(new OpenTapStepNode { Id = "leaf", Name = name, Path = $"Suite/{name}" });
+        => new(new OpenTapStepNode { Id = "leaf", Name = name, Path = $"Suite/{name}", MeasurementSettings = DebugMeasurementSettings.Acquisition });
+
+    [Fact]
+    public async Task Stale_debug_step_must_leave_the_resource_and_view_unchanged()
+    {
+        var settings = new AppSettings { UseMockVisa = true };
+        var session = new OpenTapSession(settings);
+        await session.LoadSampleProgramAsync();
+        var slot = session.InstrumentSlots.First(item => string.IsNullOrEmpty(item.StationSerialSlot));
+        var original = slot.ResourceName;
+        var step = Leaf("Missing after reload");
+        Assert.True(step.Enabled);
+        Assert.False(session.TrySetStepEnabled(step.Path, false));
+        string? status = null;
+        var overlay = new StationOverridesViewModel(session, session, settings, null, text => status = text,
+            isEngineerDebugMode: () => true, getSelectedStep: () => step);
+        overlay.RefreshStationSlotSummary();
+        overlay.DebugSlotName = slot.Name;
+        overlay.DebugResource = "MOCK::STALE";
+        overlay.DebugStepEnabled = false;
+        var applied = overlay.TryApplyDebugPatchForRunPreparation();
+        var after = session.InstrumentSlots.Single(item => item.Name == slot.Name).ResourceName;
+        Assert.True(!applied && step.Enabled && after == original,
+            $"Rejected by host, overlay applied={applied}, view enabled={step.Enabled}, before={original}, after={after}, status={status}");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Guarded_debug_edit_must_leave_the_slot_and_step_intact(bool parent)
+    {
+        var settings = new AppSettings { UseMockVisa = true };
+        var session = new OpenTapSession(settings);
+        await session.LoadStationHealthDemoProgramAsync();
+        var slot = Assert.Single(session.InstrumentSlots);
+        var safety = Assert.Single(session.StepTree).Children[1];
+        var step = new HierarchyStepViewModel(parent ? safety : Assert.Single(safety.Children));
+        string? status = null;
+        var overlay = new StationOverridesViewModel(session, session, settings, null, text => status = text,
+            isEngineerDebugMode: () => true, getSelectedStep: () => step);
+        overlay.RefreshStationSlotSummary();
+        overlay.DebugSlotName = slot.Name;
+        overlay.DebugResource = "MOCK::STALE";
+        overlay.DebugStepEnabled = false;
+        overlay.ApplyDebugPatch();
+        Assert.Contains("protected", status);
+        Assert.True(step.Enabled);
+        Assert.Equal(slot.ResourceName, Assert.Single(session.InstrumentSlots).ResourceName);
+    }
 
     [Fact]
     public void StepDetail_show_populates_key_values_and_chip()
@@ -647,11 +695,87 @@ public sealed class RunBoardChildViewModelTests
         Assert.False(programs.IsBusy);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Stale_or_ambiguous_path_does_not_retarget_a_debug_edit(bool ambiguous)
+    {
+        var step = Leaf();
+        var openTap = new FakeOpenTapSession();
+        if (ambiguous) openTap.Tree.Add(step.Node);
+        openTap.Tree.Add(new OpenTapStepNode { Id = "replacement", Name = step.Name, Path = step.Path });
+        string? status = null;
+        var overlay = new StationOverridesViewModel(openTap, openTap, new AppSettings(), null,
+            text => status = text, isEngineerDebugMode: () => true, getSelectedStep: () => step)
+        {
+            DebugSlotName = "DMM",
+            DebugResource = "MOCK::STALE",
+            DebugStepEnabled = false,
+        };
+        Assert.False(overlay.TryApplyDebugPatchForRunPreparation());
+        Assert.Contains("ambiguous", status);
+        Assert.Null(openTap.LastStepEnabledPatch);
+        Assert.Equal("MOCK::INSTR0", Assert.Single(openTap.Slots).ResourceName);
+    }
+
+    [Fact]
+    public void Refused_slot_restores_the_session_setting_even_with_an_outdated_view()
+    {
+        var step = Leaf();
+        var openTap = new FakeOpenTapSession { RejectSlotEdit = true };
+        openTap.Tree.Add(new OpenTapStepNode { Id = step.Id, Name = step.Name, Path = step.Path, Enabled = false, MeasurementSettings = DebugMeasurementSettings.Acquisition });
+        var overlay = new StationOverridesViewModel(openTap, openTap, new AppSettings(), null,
+            _ => { }, isEngineerDebugMode: () => true, getSelectedStep: () => step)
+        {
+            DebugSlotName = "DMM",
+            DebugResource = "MOCK::REFUSED",
+            DebugStepEnabled = true,
+        };
+        Assert.False(overlay.TryApplyDebugPatchForRunPreparation());
+        Assert.Equal((step.Path, false), openTap.LastStepEnabledPatch);
+        Assert.False(openTap.Tree[^1].Enabled);
+    }
+
+    [Theory]
+    [InlineData(DebugMeasurementSettings.Unknown, false)]
+    [InlineData((DebugMeasurementSettings)99, false)]
+    [InlineData(DebugMeasurementSettings.None, true)]
+    [InlineData(DebugMeasurementSettings.MeanThreshold, true)]
+    public void Apply_checks_measurement_support_before_editing_and_never_guesses_from_the_name(
+        DebugMeasurementSettings kind, bool supported)
+    {
+        var session = new FakeOpenTapSession();
+        var node = new OpenTapStepNode { Id = "leaf", Name = "Acquire VDC", Path = "Suite/Acquire VDC", MeasurementSettings = kind };
+        session.Tree.Add(node);
+        var step = new HierarchyStepViewModel(node);
+        var overlay = new StationOverridesViewModel(session, session, new AppSettings(), null,
+            _ => { }, isEngineerDebugMode: () => true, getSelectedStep: () => step)
+        {
+            DebugSlotName = "DMM",
+            DebugResource = "MOCK::CHOSEN",
+            DebugThreshold = 1.5,
+        };
+        if (kind == DebugMeasurementSettings.MeanThreshold)
+        {
+            overlay.DebugThreshold = double.NaN;
+            Assert.False(overlay.TryApplyDebugPatchForRunPreparation());
+            Assert.Null(session.LastStepEnabledPatch);
+            overlay.DebugThreshold = 1.5;
+        }
+        Assert.Equal(supported, overlay.TryApplyDebugPatchForRunPreparation());
+        Assert.Equal(supported, session.LastStepEnabledPatch is not null);
+        Assert.Equal(supported ? "MOCK::CHOSEN" : "MOCK::INSTR0", Assert.Single(session.Slots).ResourceName);
+        Assert.Null(session.LastAcquirePatch);
+        if (kind == DebugMeasurementSettings.MeanThreshold) Assert.Equal((node.Path, 1.5), session.LastThresholdPatch);
+        else Assert.Null(session.LastThresholdPatch);
+    }
+
     [Fact]
     public void StationOverrides_apply_debug_patch_clamps_knobs()
     {
         var step = Leaf();
         var openTap = new FakeOpenTapSession();
+        openTap.Tree.Add(step.Node);
         var overrides = new StationOverridesViewModel(
             openTap,
             openTap,
@@ -680,6 +804,7 @@ public sealed class RunBoardChildViewModelTests
     {
         var step = Leaf();
         var openTap = new FakeOpenTapSession();
+        openTap.Tree.Add(step.Node);
         openTap.Slots.Clear();
         openTap.Slots.Add(new OpenTapInstrumentSlot { Name = "DMM-A", TypeName = "MockDmmInstrument", RoleHint = "dmm", ResourceName = "MOCK::A" });
         openTap.Slots.Add(new OpenTapInstrumentSlot { Name = "DMM-B", TypeName = "MockDmmInstrument", RoleHint = "dmm", ResourceName = "MOCK::B" });
@@ -708,6 +833,7 @@ public sealed class RunBoardChildViewModelTests
     {
         var step = Leaf();
         var openTap = new FakeOpenTapSession();
+        openTap.Tree.Add(step.Node);
         openTap.Slots.Clear();
         openTap.Slots.Add(new OpenTapInstrumentSlot { Name = "DUT", TypeName = "Serial DUT", RoleHint = "serial", ResourceName = "MOCK::SERIAL", StationSerialSlot = "fixture" });
         string? status = null;
@@ -744,6 +870,7 @@ public sealed class RunBoardChildViewModelTests
     {
         var step = Leaf();
         var openTap = new FakeOpenTapSession();
+        openTap.Tree.Add(step.Node);
         openTap.Slots.Clear();
         openTap.Slots.Add(new OpenTapInstrumentSlot { Name = "DMM-A", TypeName = "MockDmmInstrument", RoleHint = "dmm", ResourceName = "MOCK::A" });
         openTap.Slots.Add(new OpenTapInstrumentSlot { Name = "DMM-B", TypeName = "MockDmmInstrument", RoleHint = "dmm", ResourceName = "MOCK::B" });
