@@ -62,10 +62,13 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
             foreach (var member in committed.PlanRuns)
             {
                 var incoming = candidate.PlanRuns.FirstOrDefault(r => r.RunId == member.RunId);
+                if (incoming is null && member.IsDiagnosticSelection && !string.IsNullOrWhiteSpace(candidate.ReportPdfPath))
+                    throw new InvalidOperationException("Suite report omits a saved diagnostic member. Reload the suite before reporting.");
                 if (incoming is null) candidate.PlanRuns.Add(ReportRevisions.Clone(member));
                 else ReportRevisions.MergeHistory(incoming, member);
             }
         }
+        ReportEvidenceWriteGuard.RequireDistinctRunDirectories(candidate);
         using var members = await ReportRevisions.LockAllAsync(candidate.PlanRuns.Select(r => _runStore.GetRunDirectory(r.RunId)),
             cancellationToken).ConfigureAwait(false);
         var path = Path.Combine(dir, "suite-run.json");
@@ -86,6 +89,7 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
             await CurrentDocumentFile.ValidateWriteDestinationAsync(Path.Combine(_runStore.GetRunDirectory(child.RunId), "run.json"),
                 AppJsonContext.Default.TestRunRecord, SchemaDocumentTypes.TestRunRecord, SchemaVersions.TestRunRecord,
                 cancellationToken).ConfigureAwait(false);
+            RunExecutionScopes.RequireConsistentEvidence(child);
             StationHealthEvidence.Validate(child, seal: true);
             _ = CommissioningKey.Resolve(child);
             await ReportRevisions.RefreshHistoryAsync(child, _runStore, cancellationToken).ConfigureAwait(false);
@@ -116,6 +120,7 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
         foreach (var child in suite.PlanRuns)
         {
             _ = CommissioningKey.Resolve(child);
+            RunExecutionScopes.RequireConsistentEvidence(child);
             StationHealthEvidence.Validate(child);
             child.StoredSchemaVersion = child.SchemaVersion;
             child.IsSchemaReadOnly = DocumentSchemaGate.Evaluate(

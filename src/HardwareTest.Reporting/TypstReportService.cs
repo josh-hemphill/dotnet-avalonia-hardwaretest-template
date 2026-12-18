@@ -65,6 +65,7 @@ public sealed class TypstReportService(
         ReportEvidenceWriteGuard.RequireReportWritable(run, _runStore.GetRunDirectory(run.RunId));
         using var operation = await ReportRevisions.LockAsync(_runStore.GetRunDirectory(run.RunId), cancellationToken).ConfigureAwait(false);
         var (candidate, baseline) = await ReportRevisions.CaptureInputsAsync(run, _runStore, cancellationToken).ConfigureAwait(false);
+        RequireMatchingScope(run, baseline?.Run);
         if (useSuiteAggregate)
         {
             candidate = ReportRevisions.Clone(run);
@@ -94,7 +95,7 @@ public sealed class TypstReportService(
         {
             var title = KindTitle(kind);
             var pdfBytes = await Task.Run(
-                    () => CompileTemplateCore(run, kind, history, title, cancellationToken, compileIdentity, plotPolicy),
+                    () => CompileTemplateCore(ReportRevisions.Clone(run), kind, history, title, cancellationToken, compileIdentity, plotPolicy),
                     cancellationToken)
                 .ConfigureAwait(false);
             compiled.Add((kind, title, pdfBytes, plotPolicy));
@@ -153,11 +154,20 @@ public sealed class TypstReportService(
         }
     }
 
+    private static void RequireMatchingScope(TestRunRecord run, TestRunRecord? stored)
+    {
+        if (stored is not null && stored.IsDiagnosticSelection != run.IsDiagnosticSelection)
+            throw new InvalidOperationException("The saved diagnostic scope differs. Reload the original evidence before reporting.");
+    }
+
     public async Task<string> GenerateSuitePdfAsync(SuiteRunRecord suiteRun, CancellationToken cancellationToken = default)
     {
+        ReportEvidenceWriteGuard.RequireDistinctRunDirectories(suiteRun);
         foreach (var child in suiteRun.PlanRuns)
         {
             ReportEvidenceWriteGuard.RequireReportWritable(child, _runStore.GetRunDirectory(child.RunId));
+            var stored = await _runStore.LoadAsync(child.RunId, cancellationToken).ConfigureAwait(false);
+            RequireMatchingScope(child, stored);
         }
         if (suiteRun.IsSchemaReadOnly)
         {
@@ -174,6 +184,13 @@ public sealed class TypstReportService(
             _suiteRunStore is null ? null : Path.Combine(_suiteRunStore.GetSuiteRunDirectory(suiteRun.SuiteRunId), "suite-run.json"));
         if (_suiteRunStore is not null)
         {
+            var previous = await _suiteRunStore.LoadAsync(suiteRun.SuiteRunId, cancellationToken).ConfigureAwait(false);
+            if (previous is not null)
+            {
+                var included = suiteRun.PlanRuns.Where(child => child.IsDiagnosticSelection).Select(child => child.RunId).ToHashSet(StringComparer.Ordinal);
+                if (previous.PlanRuns.Any(child => child.IsDiagnosticSelection && !included.Contains(child.RunId)))
+                    throw new InvalidOperationException("A diagnostic member is missing from the suite. Reload it before reporting.");
+            }
             await CurrentDocumentFile.ValidateWriteDestinationAsync(
                 Path.Combine(_suiteRunStore.GetSuiteRunDirectory(suiteRun.SuiteRunId), "suite-run.json"),
                 AppJsonContext.Default.SuiteRunRecord, SchemaDocumentTypes.SuiteRunRecord, SchemaVersions.SuiteRunRecord,
@@ -189,6 +206,7 @@ public sealed class TypstReportService(
             PlanName = suiteRun.SuiteName,
             StartedAt = suiteRun.StartedAt,
             CompletedAt = suiteRun.CompletedAt,
+            ExecutionScope = suiteRun.PlanRuns.Any(run => run.IsDiagnosticSelection) ? RunExecutionScopes.DiagnosticSelection : null,
             Simulation = suiteRun.PlanRuns.Select(run => run.Simulation).FirstOrDefault(mode => mode is not null),
             SuiteHealthVariances = suiteRun.PlanRuns.Where(run => run.StationHealth is { VariancePending: true })
                 .ToDictionary(run => run.RunId, run => run.StationHealth!),
@@ -216,14 +234,7 @@ public sealed class TypstReportService(
     }
 
     public Task<byte[]> CompileTemplateAsync(TestRunRecord run, CancellationToken cancellationToken = default)
-        => Task.Run(
-            () => CompileTemplateCore(
-                run,
-                ReportKinds.Status,
-                history: null,
-                KindTitle(ReportKinds.Status),
-                cancellationToken),
-            cancellationToken);
+        => CompileReportAsync(run, ReportKinds.Status, cancellationToken);
 
     public Task<byte[]> CompileReportAsync(
         TestRunRecord run,
@@ -233,15 +244,16 @@ public sealed class TypstReportService(
     {
         var normalized = NormalizeKinds([kind]);
         var resolved = normalized[0];
-        return Task.Run(
-            () => CompileTemplateCore(
-                run,
-                resolved,
-                history: null,
-                KindTitle(resolved),
-                cancellationToken,
-                compileIdentity),
-            cancellationToken);
+        return Task.Run(async () =>
+        {
+            var snapshot = ReportRevisions.Clone(run);
+            if (!string.IsNullOrWhiteSpace(snapshot.RunId))
+            {
+                var stored = await _runStore.LoadAsync(snapshot.RunId, cancellationToken).ConfigureAwait(false);
+                RequireMatchingScope(snapshot, stored);
+            }
+            return CompileTemplateCore(snapshot, resolved, history: null, KindTitle(resolved), cancellationToken, compileIdentity);
+        }, cancellationToken);
     }
 
     /// Replaces working artifacts for regenerated kinds; issued copies stay frozen.
@@ -314,25 +326,26 @@ public sealed class TypstReportService(
         ReportPlotPolicy? plotPolicy = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        RunExecutionScopes.RequireConsistentEvidence(run);
         StationHealthEvidence.Validate(run);
         _ = CommissioningKey.Resolve(run);
         if (run.Simulation is not null && kind != ReportKinds.Status)
             throw new InvalidDataException("Simulation runs support diagnostic reports only.");
 
-        var assets = run.Simulation is not null
+        if (run.IsDiagnosticSelection && (kind != ReportKinds.Status || compileIdentity is not null))
+            throw new InvalidDataException("Diagnostic selections support unsigned status reports only.");
+
+        var assets = run.IsDiagnosticSelection || run.Simulation is not null
             ? TypstReportAssets.Load("test-report.typ", dataDirectory: null, cancellationToken)
             : run.ReportTemplates.TryGetValue(kind, out var template)
             ? ReportTemplateSnapshot.Read(_runStore.GetRunDirectory(run.RunId), kind, template, cancellationToken)
             : kind is ReportKinds.Status or ReportKinds.Certification
                 ? TypstReportAssets.Load(ResolveTemplateName(kind), _settings.DataDirectory, cancellationToken)
                 : throw new InvalidDataException($"Report kind '{kind}' has no saved Typst template.");
-        var snapshot = JsonSerializer.Deserialize(
-            JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord),
-            AppJsonContext.Default.TestRunRecord)
-            ?? throw new InvalidOperationException("Could not snapshot the run for Typst.");
-        _ = snapshot.Attestations.RemoveAll(a =>
+        // The caller supplied a private snapshot for this one template.
+        _ = run.Attestations.RemoveAll(a =>
             string.Equals(a.ReportKind, kind, StringComparison.OrdinalIgnoreCase));
-        var resultJson = JsonSerializer.Serialize(snapshot, AppJsonContext.Default.TestRunRecord);
+        var resultJson = JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord);
         var working = run.Reports.LastOrDefault(report => ReportArtifactRoles.IsWorking(report.Role)
             && string.Equals(report.Kind, kind, StringComparison.OrdinalIgnoreCase));
         plotPolicy ??= working?.PlotPolicy ?? (working is null

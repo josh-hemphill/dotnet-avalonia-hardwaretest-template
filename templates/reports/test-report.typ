@@ -33,7 +33,10 @@
   #sys.inputs.measurementOutcomes
 ]
 
-#if sys.inputs.executionScopeKind == "reference-acquisition" [
+#if sys.inputs.executionScopeKind == "diagnostic-selection" [
+  #text(fill: orange)[*DIAGNOSTIC SELECTION ONLY*]
+  This run cannot certify production acceptance.
+] else if sys.inputs.executionScopeKind == "reference-acquisition" [
   #text(fill: orange)[*REFERENCE ACQUISITION ONLY*]
   Dependent reference acceptance was not evaluated. This is not production acceptance.
 ] else if sys.inputs.at("stationHealthVariance", default: "") == "pending" [

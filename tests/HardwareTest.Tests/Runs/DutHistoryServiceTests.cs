@@ -1,10 +1,43 @@
 using HardwareTest.Core.Runs;
+using HardwareTest.Tests.Fixtures;
 using Xunit;
 
 namespace HardwareTest.Tests.Runs;
 
 public sealed class DutHistoryServiceTests
 {
+    [Theory]
+    [InlineData(RunExecutionScopes.FullSuite, RunExecutionScopes.DiagnosticSelection)]
+    [InlineData(RunExecutionScopes.DiagnosticSelection, RunExecutionScopes.FullSuite)]
+    public async Task Previous_and_trend_baselines_keep_diagnostics_separate(string scope, string otherScope)
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var start = DateTimeOffset.UtcNow.AddHours(-1);
+        TestRunRecord Record(string id, int index, string executionScope, double value) => new()
+        {
+            RunId = id,
+            PlanId = "sample",
+            PlanName = "Sample Hardware Suite",
+            DutSerial = "SN-HIST",
+            ExecutionScope = executionScope,
+            StartedAt = start.AddMinutes(index),
+            CompletedAt = start.AddMinutes(index + 1),
+            Result = RunResult.Passed,
+            Samples = [new StoredSample { Channel = "VDC", MetricKey = "VDC", HistoryEnabled = true, Value = value, Timestamp = start.AddMinutes(index) }],
+        };
+        await store.SaveAsync(Record("eligible", 1, scope, 10));
+        await store.SaveAsync(Record("different", 2, otherScope, 100));
+        var current = Record("current", 3, scope, 10);
+        await store.SaveAsync(current);
+        var trend = await new DutHistoryService(store, priorLimit: 1).AnalyzeAsync(current);
+        Assert.Equal(1, trend.PriorRunCount);
+        Assert.Equal(10d, Assert.Single(trend.Metrics).PriorMean);
+        var comparisons = new RunComparisonService(store);
+        Assert.Equal("eligible", (await comparisons.CompareToPreviousAsync(current)).PreviousRunId);
+        Assert.Empty((await comparisons.CompareAsync(current.RunId, "different")).Metrics);
+    }
+
     [Fact]
     public async Task Analyze_flags_watch_when_channel_mean_shifts_over_5_percent()
     {

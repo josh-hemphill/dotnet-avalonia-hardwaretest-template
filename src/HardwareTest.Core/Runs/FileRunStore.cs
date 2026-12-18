@@ -205,6 +205,7 @@ public sealed class FileRunStore : IRunStore
     {
         StationHealthEvidence.Validate(run);
         _ = CommissioningKey.Resolve(run);
+        RunExecutionScopes.RequireConsistentEvidence(run);
         if (_scriptedRuns is { } scripted && scripted != (run.Simulation is not null))
             throw new InvalidDataException("This evidence belongs to a different execution mode. Open the station with the matching production or scripted profile.");
 

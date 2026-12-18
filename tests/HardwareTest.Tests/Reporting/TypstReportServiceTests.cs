@@ -534,7 +534,7 @@ public sealed class TypstReportServiceTests
     [Theory]
     [InlineData(0, false)]
     [InlineData(3, false)]
-    [InlineData(6, false)]
+    [InlineData(SchemaVersions.TestRunRecord + 1, false)]
     [InlineData(4, true)]
     public async Task GenerateReportsAsync_rejected_run_preserves_pdf_and_attestation(int version, bool readOnly)
     {
@@ -565,7 +565,7 @@ public sealed class TypstReportServiceTests
     [Theory]
     [InlineData(0)]
     [InlineData(3)]
-    [InlineData(6)]
+    [InlineData(SchemaVersions.TestRunRecord + 1)]
     public async Task GenerateReportsAsync_current_candidate_cannot_mutate_blocked_destination(int storedVersion)
     {
         using var temp = new TempDataDirectory();

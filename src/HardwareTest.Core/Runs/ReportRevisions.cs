@@ -107,6 +107,9 @@ public static class ReportRevisions
             SchemaDocumentTypes.TestRunRecord, committed.StoredSchemaVersion, SchemaVersions.TestRunRecord, committed.AppVersion));
         }
 
+        if (run.IsDiagnosticSelection != committed.IsDiagnosticSelection)
+            throw new InvalidOperationException("The saved diagnostic scope cannot be changed. Reload the original run.");
+
         var issued = committed.Reports.Where(r => ReportArtifactRoles.IsIssued(r.Role)).ToList();
         issued.AddRange(run.Reports.Where(r => ReportArtifactRoles.IsIssued(r.Role)
             && !issued.Any(c => c.RevisionId == r.RevisionId && (r.RevisionId is not null || c.PdfPath == r.PdfPath)
@@ -181,6 +184,7 @@ public sealed class FileReportRevisionStore(IRunStore runs, IClock? clock = null
             throw new ArgumentException("Report kind must be a portable filename.", nameof(kind));
         ReportEvidenceWriteGuard.RequireReportWritable(run, runs.GetRunDirectory(run.RunId));
         ReportEvidenceWriteGuard.RequireCompletedAttempt(run);
+        if (run.IsDiagnosticSelection) throw new InvalidOperationException("Diagnostic selections cannot be certified.");
         if (run.Simulation is not null) throw new InvalidOperationException("Simulation reports support diagnostic use only.");
         var candidate = ReportRevisions.Clone(run);
         await ReportRevisions.RefreshHistoryAsync(candidate, runs, cancellationToken).ConfigureAwait(false);

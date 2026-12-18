@@ -25,13 +25,25 @@ public enum RunResult
 public static class RunExecutionScopes
 {
     public const string FullSuite = "full-suite";
+    public const string DiagnosticSelection = "diagnostic-selection";
     public const string SelectedStep = "selected-step";
     public const string ReferenceAcquisition = "reference-acquisition";
+
+    public static void RequireConsistentEvidence(TestRunRecord run)
+    {
+        if (!run.IsDiagnosticSelection) return;
+        if (run.SchemaVersion < 6)
+            throw new InvalidDataException("Diagnostic selections require run schema 6 or later.");
+        if (run.Attestations is not { Count: 0 } || run.Reports is null || run.Reports.Any(report =>
+                report is null || report.Kind != ReportKinds.Status || !ReportArtifactRoles.IsWorking(report.Role)))
+            throw new InvalidDataException("Diagnostic selections support unsigned working status reports only.");
+    }
 
     public static string Describe(string? scope, string? selectedStepPath)
         => scope switch
         {
             FullSuite => "Full suite",
+            DiagnosticSelection => "Diagnostic selection (cannot certify)",
             SelectedStep when !string.IsNullOrWhiteSpace(selectedStepPath)
                 => $"Selected step only: {selectedStepPath}",
             SelectedStep => "Selected step only",
@@ -54,6 +66,8 @@ public sealed class TestRunRecord
     public string PlanName { get; set; } = string.Empty;
     /// Explicit execution scope; missing on older records and never inferred from their verdict.
     public string? ExecutionScope { get; set; }
+    [JsonIgnore]
+    public bool IsDiagnosticSelection => ExecutionScope == RunExecutionScopes.DiagnosticSelection;
     public string? SelectedStepPath { get; set; }
     [JsonIgnore]
     public string ExecutionScopeText => Simulation is null ? RunExecutionScopes.Describe(ExecutionScope, SelectedStepPath)

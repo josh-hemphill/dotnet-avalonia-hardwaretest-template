@@ -44,6 +44,13 @@ public partial class ResultsViewModel
         string reportKind,
         string pendingAction)
     {
+        if (run.IsDiagnosticSelection)
+        {
+            if (pendingAction == PendingPrint && reportKind == ReportKinds.Status
+                && ReportAttestationService.PathEquals(ReportAttestationService.ResolveWorkingPdfPath(run, reportKind), _pendingPrintPath)) return true;
+            Status = "Diagnostic selections support unsigned status PDFs only.";
+            return false;
+        }
         if (_attestation is null || !_attestation.NeedsAttestation(run, reportKind))
         {
             return true;

@@ -5,6 +5,18 @@ namespace HardwareTest.Core.Runs;
 
 internal static class ReportEvidenceWriteGuard
 {
+    // Suite PDFs are also published under runs/<suite id>. Check every
+    // destination before a mixed-scope save can publish its first member.
+    public static void RequireDistinctRunDirectories(SuiteRunRecord suite)
+    {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var id in suite.PlanRuns.Select(child => child.RunId).Prepend(suite.SuiteRunId))
+        {
+            if (!names.Add(PortableFileNames.Sanitize(id).TrimEnd('.')))
+                throw new InvalidDataException("Suite and child run IDs must resolve to distinct run directories.");
+        }
+    }
+
     public static void RequireCompletedAttempt(TestRunRecord run)
     {
         if (run.IsInProgress) throw new InvalidOperationException("Wait for the run to finish before generating, certifying, or exporting reports.");
@@ -23,6 +35,7 @@ internal static class ReportEvidenceWriteGuard
             }
             throw new InvalidOperationException("This run is read-only; reports cannot be changed.");
         }
+        RunExecutionScopes.RequireConsistentEvidence(run);
         StationHealthEvidence.Validate(run);
         _ = CommissioningKey.Resolve(run);
         DocumentSchemaGate.RequireWritable(SchemaDocumentTypes.TestRunRecord, run.SchemaVersion,

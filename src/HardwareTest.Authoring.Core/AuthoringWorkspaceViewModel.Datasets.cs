@@ -120,6 +120,7 @@ public sealed partial class AuthoringWorkspaceViewModel
         var label = string.IsNullOrWhiteSpace(dataset.Run.DutSerial)
             ? id
             : $"{id} ({dataset.Run.DutSerial})";
+        if (dataset.Identity?.IsDiagnosticSelection == true) label += " · diagnostic selection";
         return label + (dataset.Run.IsSchemaReadOnly ? " · read-only" : string.Empty);
     }
 

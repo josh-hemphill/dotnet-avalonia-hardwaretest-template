@@ -1359,8 +1359,10 @@ public sealed class ResultsViewModelTests
         finally { Directory.Delete(root, recursive: true); }
     }
 
-    [Fact]
-    public async Task Saved_passing_simulation_cannot_enter_production_package_export()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Saved_diagnostic_or_simulation_run_cannot_enter_production_package_export(bool diagnostic)
     {
         using var store = new FakeRunStore();
         var run = new TestRunRecord
@@ -1369,7 +1371,8 @@ public sealed class ResultsViewModelTests
             PlanId = "sample",
             CompletedAt = DateTimeOffset.UtcNow,
             Result = RunResult.Passed,
-            Simulation = new("native-gpib", "digest", "training"),
+            ExecutionScope = diagnostic ? RunExecutionScopes.DiagnosticSelection : RunExecutionScopes.FullSuite,
+            Simulation = diagnostic ? null : new("native-gpib", "digest", "training"),
         };
         store.Seed(run);
         var dir = store.GetRunDirectory(run.RunId);
@@ -1385,7 +1388,7 @@ public sealed class ResultsViewModelTests
 
         Assert.Null(export.LastPackageDir);
         Assert.False(vm.ShowAttestationPrompt);
-        Assert.Contains("diagnostic reports", vm.Status, StringComparison.Ordinal);
+        Assert.Contains(diagnostic ? "unsigned status" : "diagnostic reports", vm.Status, StringComparison.Ordinal);
     }
 
     [Theory]

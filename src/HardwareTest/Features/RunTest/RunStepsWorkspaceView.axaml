@@ -4,7 +4,7 @@
              xmlns:shell="using:HardwareTest.Features.Shell"
              x:Class="HardwareTest.Features.RunTest.RunStepsWorkspaceView"
              x:DataType="vm:RunTestViewModel">
-  <Grid RowDefinitions="Auto,Auto,Auto,*" RowSpacing="6">
+  <Grid RowDefinitions="Auto,Auto,Auto,*" RowSpacing="4">
     <StackPanel>
     <ListBox ItemsSource="{Binding StepTree.Stages}"
              SelectedItem="{Binding StepTree.SelectedStage}"

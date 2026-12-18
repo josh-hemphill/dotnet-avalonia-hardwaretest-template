@@ -245,7 +245,8 @@ public partial class ReportPreviewViewModel : ReactiveObject
                     await RunOnUiAsync(() => { if (version == _selectionVersion) Status = "This run is read-only; its working report is unavailable."; }).ConfigureAwait(false);
                     return;
                 }
-                var kinds = run.RequestedReportKinds.Count > 0 ? run.RequestedReportKinds : ProgramCatalog.ResolveReportKinds(run.PlanId);
+                IReadOnlyList<string> kinds = run.IsDiagnosticSelection ? [ReportKinds.Status]
+                    : run.RequestedReportKinds.Count > 0 ? run.RequestedReportKinds : ProgramCatalog.ResolveReportKinds(run.PlanId);
                 _ = await _reportService.GenerateReportsAsync(run, kinds).ConfigureAwait(false);
                 path = ReportAttestationService.ResolveDefaultWorkingPdfPath(run, run.DefaultReportKind ?? ProgramCatalog.ResolveDefaultReportKind(run.PlanId));
             }

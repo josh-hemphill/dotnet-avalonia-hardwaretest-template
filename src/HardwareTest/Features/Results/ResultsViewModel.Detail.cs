@@ -560,7 +560,8 @@ public partial class ResultsViewModel
                     .Select(r => r.Kind)
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .ToArray();
-                if (kinds.Count == 0)
+                if (run.IsDiagnosticSelection) kinds = [ReportKinds.Status];
+                else if (kinds.Count == 0)
                 {
                     kinds = run.RequestedReportKinds.Count > 0 ? run.RequestedReportKinds : ProgramCatalog.ResolveReportKinds(run.PlanId);
                 }
