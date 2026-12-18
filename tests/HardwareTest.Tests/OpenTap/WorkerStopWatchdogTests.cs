@@ -308,6 +308,29 @@ public sealed class WorkerStopWatchdogTests
     }
 
     [Fact]
+    public void Normal_completion_releases_the_reserved_thread_without_contacting_the_parent()
+    {
+        Thread? deadline = null;
+        var calls = 0;
+        var watchdog = new WorkerStopWatchdog(2, "2", TimeSpan.FromSeconds(1), (_, _) =>
+        {
+            Interlocked.Increment(ref calls);
+            return Task.FromResult<WorkerStopReceipt?>(null);
+        }, () => Interlocked.Increment(ref calls), launch: thread =>
+        {
+            deadline = thread;
+            thread.UnsafeStart();
+        });
+        Assert.NotNull(deadline);
+        Assert.True(deadline.IsAlive);
+        watchdog.Complete();
+        Assert.True(deadline.Join(TimeSpan.FromSeconds(3)));
+        watchdog.Start();
+        Assert.Equal(0, Volatile.Read(ref calls));
+        Assert.Equal(TimeSpan.Zero, watchdog.Remaining);
+    }
+
+    [Fact]
     public async Task Completion_cannot_be_reopened_by_a_late_reply_or_stop()
     {
         var pending = new TaskCompletionSource<WorkerStopReceipt?>(TaskCreationOptions.RunContinuationsAsynchronously);

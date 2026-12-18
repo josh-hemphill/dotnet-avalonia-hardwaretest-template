@@ -183,6 +183,53 @@ public sealed class WorkerConfigurationTests
         Assert.True(retried.Applied, retried.Reason); Assert.False(retried.EffectiveUseMockVisa);
     }
 
+    [Theory]
+    [InlineData(WorkerProtocol.Run)]
+    [InlineData(WorkerProtocol.RunSelection)]
+    public async Task Deadline_launch_failure_refuses_admission_without_stranding_the_next_run(string method)
+    {
+        var launches = 0;
+        var dispatches = 0;
+        Thread? deadline = null;
+        var cancelled = false;
+        await using var host = await RpcHarness.Create(_ => NoHardware, control =>
+        {
+            Interlocked.Increment(ref dispatches);
+            control.Abort();
+            cancelled = control.IsCancellationRequested;
+        }, acknowledgeProgress: true, launchDeadline: thread =>
+        {
+            if (Interlocked.Increment(ref launches) != 2) throw new OutOfMemoryException("Injected thread limit");
+            deadline = thread;
+            thread.UnsafeStart();
+        });
+        Assert.True((await host.Send(WorkerProtocol.Init, new WorkerInitRequest { Settings = new() { UseMockVisa = true } },
+            WorkerJsonContext.Default.WorkerInitRequest)).Ok);
+        Assert.True((await host.Send(WorkerProtocol.LoadSample)).Ok);
+        var refused = await host.SendEnvelope(new() { Method = method, RunAttempt = "1" });
+        Assert.False(refused.Ok);
+        Assert.Contains("watchdog", refused.Error, StringComparison.Ordinal);
+        Assert.Null(refused.Payload);
+        Assert.Equal(0, Volatile.Read(ref dispatches));
+        foreach (var command in new[] { WorkerProtocol.Abort, WorkerProtocol.GetRunAttemptState })
+            Assert.False((await host.SendEnvelope(new() { Method = command, RunAttempt = "1" })).Ok);
+
+        var next = await host.SendEnvelope(new()
+        {
+            Method = WorkerProtocol.Run,
+            RunAttempt = "1",
+            Payload = WorkerProtocol.SerializePayload(new WorkerRunRequest(), WorkerJsonContext.Default.WorkerRunRequest)
+        });
+        Assert.True(next.Ok, next.Error);
+        Assert.True(cancelled);
+        Assert.Equal(HardwareTest.Core.Runs.RunResult.Cancelled,
+            WorkerProtocol.ReadPayload(next, WorkerJsonContext.Default.WorkerRunResult)!.Summary!.Result);
+        Assert.Equal(1, dispatches);
+        Assert.Equal(2, launches);
+        Assert.NotNull(deadline);
+        Assert.True(deadline.Join(TimeSpan.FromSeconds(3)));
+    }
+
     [Fact]
     public async Task Actual_run_terminal_precedes_accepted_abort_callback_drain()
     {
@@ -414,12 +461,13 @@ public sealed class WorkerConfigurationTests
         private long _next;
         private RpcHarness(NamedPipeServerStream server, NamedPipeClientStream client, JsonRpc rpc, Task completion)
         { _server = server; _client = client; _rpc = rpc; ServerCompletion = completion; }
-        internal static async Task<RpcHarness> Create(Func<AppSettings, WorkerTransportComposition> compose, Action<OpenTapRunControlState>? beforeRun = null, bool acknowledgeProgress = false)
+        internal static async Task<RpcHarness> Create(Func<AppSettings, WorkerTransportComposition> compose, Action<OpenTapRunControlState>? beforeRun = null, bool acknowledgeProgress = false,
+            Action<Thread>? launchDeadline = null)
         {
             var name = "helper-config-" + Guid.NewGuid().ToString("N"); var server = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
             var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
             var accepted = server.WaitForConnectionAsync(); await client.ConnectAsync(5000); await accepted;
-            var completion = OpenTapWorkerServer.RunAsync(server, server, CancellationToken.None, compose, beforeRun);
+            var completion = OpenTapWorkerServer.RunAsync(server, server, CancellationToken.None, compose, beforeRun, launchDeadline);
             var rpc = new JsonRpc(new HeaderDelimitedMessageHandler(client, client, WorkerProtocol.CreateFormatter()));
             if (acknowledgeProgress) rpc.AddLocalRpcTarget(new PositiveProgressAck());
             rpc.StartListening();

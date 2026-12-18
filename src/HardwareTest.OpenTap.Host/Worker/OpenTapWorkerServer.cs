@@ -20,17 +20,19 @@ public static class OpenTapWorkerServer
         => RunCoreAsync(input, output, CancellationToken.None, fixtureComposition, null, expire);
 
     internal static Task RunAsync(Stream input, Stream output, CancellationToken cancellationToken,
-        Func<AppSettings, WorkerTransportComposition> fixtureComposition, Action<OpenTapRunControlState>? beforeRunDispatch = null)
+        Func<AppSettings, WorkerTransportComposition> fixtureComposition, Action<OpenTapRunControlState>? beforeRunDispatch = null,
+        Action<Thread>? launchDeadline = null)
     {
         ArgumentNullException.ThrowIfNull(fixtureComposition);
-        return RunCoreAsync(input, output, cancellationToken, fixtureComposition, beforeRunDispatch);
+        return RunCoreAsync(input, output, cancellationToken, fixtureComposition, beforeRunDispatch, launchDeadline: launchDeadline);
     }
     private static async Task RunCoreAsync(Stream input, Stream output, CancellationToken cancellationToken,
-        Func<AppSettings, WorkerTransportComposition>? fixtureComposition, Action<OpenTapRunControlState>? beforeRunDispatch, Action? expire = null)
+        Func<AppSettings, WorkerTransportComposition>? fixtureComposition, Action<OpenTapRunControlState>? beforeRunDispatch, Action? expire = null,
+        Action<Thread>? launchDeadline = null)
     {
         var handler = new HeaderDelimitedMessageHandler(output, input, WorkerProtocol.CreateFormatter());
         using var rpc = new JsonRpc(handler);
-        var target = new RpcTarget(rpc, fixtureComposition, beforeRunDispatch, expire);
+        var target = new RpcTarget(rpc, fixtureComposition, beforeRunDispatch, expire, launchDeadline);
         rpc.AddLocalRpcTarget(target);
         rpc.Disconnected += (_, _) => target.Disconnect();
         rpc.StartListening();
@@ -504,7 +506,8 @@ public static class OpenTapWorkerServer
         catch { return "Unformattable error: " + error.GetType().FullName; }
     }
 
-    private sealed class RpcTarget(JsonRpc rpc, Func<AppSettings, WorkerTransportComposition>? fixtureComposition, Action<OpenTapRunControlState>? beforeRunDispatch, Action? expire)
+    private sealed class RpcTarget(JsonRpc rpc, Func<AppSettings, WorkerTransportComposition>? fixtureComposition, Action<OpenTapRunControlState>? beforeRunDispatch,
+        Action? expire, Action<Thread>? launchDeadline)
     {
         private readonly ILogger _log = Log.ForContext(typeof(OpenTapWorkerServer));
         private OpenTapSession? _session;
@@ -664,12 +667,19 @@ public static class OpenTapWorkerServer
                         admittedAt = origin;
                         timeout = TimeSpan.FromTicks(ticks);
                     }
-                    admittedControl!.StopWatchdog = new(envelope.Id, envelope.RunAttempt!, timeout,
-                        (notice, stop) => WorkerStopWatchdog.RequestAsync(rpc, notice, stop), expire, admittedAt);
-                    admittedControl.BeginRun(runCancellation.Token);
+                    admittedControl!.BeginRun(runCancellation.Token);
+                    var pending = new AcceptedRun(envelope.RunAttempt!, runCancellation, admittedControl);
+                    try
+                    {
+                        admittedControl.StopWatchdog = new(envelope.Id, envelope.RunAttempt!, timeout,
+                            (notice, stop) => WorkerStopWatchdog.RequestAsync(rpc, notice, stop), expire, admittedAt, launchDeadline);
+                    }
+                    catch (Exception)
+                    {
+                        return Refuse(envelope, "Cannot start the worker stop watchdog. No run was admitted. Check system resources and restart Operator.");
+                    }
                     _attemptHighWater = sequence;
-                    ownedRun = new AcceptedRun(envelope.RunAttempt!, runCancellation, admittedControl!);
-                    _admittedRun = ownedRun;
+                    _admittedRun = ownedRun = pending;
                 }
                 else if (isRunControl)
                 {
