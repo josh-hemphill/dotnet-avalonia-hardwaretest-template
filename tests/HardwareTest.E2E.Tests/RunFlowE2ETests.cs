@@ -5,6 +5,7 @@ using Avalonia.VisualTree;
 using HardwareTest.Core.Runs;
 using HardwareTest.Features.RunTest;
 using HardwareTest.OpenTap.Host;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace HardwareTest.E2E.Tests;
@@ -152,6 +153,69 @@ public sealed class RunFlowE2ETests
         Assert.False(string.IsNullOrWhiteSpace(runVm.LastRunId));
         Assert.Contains("Attempt #", runVm.Status, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Results", runVm.Status, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Resource_change_does_not_restore_conflicting_station_values_on_Run_Selected(bool acquire)
+    {
+        var services = E2EHarness.RequireApp().Services;
+        var settings = services.GetRequiredService<Core.Settings.ISettingsStore>().AppSettings;
+        var host = new OpenTapSession(new Core.Settings.AppSettings { UseMockVisa = true, IsEngineerDebugMode = true });
+        using var shown = E2EHarness.ShowMainWindowWithSession(host);
+        shown.Main.NavigateToPageId("RunTest");
+        var vm = E2EHarness.RunTestVm(shown.Main);
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        vm.IsEngineerDebugMode = true;
+        vm.SessionPanel.DutSerialInput = "SN-TEMP";
+        vm.SessionPanel.OperatorInput = "E2E-Tech";
+        await vm.SessionPanel.ConfirmSessionCommand.ExecuteAsync();
+        var id = (acquire ? SampleProgramFactory.AcquireStepId : SampleProgramFactory.MeanGteStepId).ToString();
+        var key = OpenTapParameterInfo.FormatStepMemberKey(id, acquire ? "SampleCount" : "Threshold");
+        var step = Flatten(vm.StepTree.Hierarchy).Single(node => node.Id == id);
+        vm.StepTree.SelectedStep = step;
+        vm.Workspace.OpenDetails();
+        vm.StepDetail.SelectedPane = StepDetailPane.Setup;
+        var panel = vm.StationOverrides;
+        await E2EHarness.WaitUntilAsync(() => panel.HasParameterFields && panel.ParameterFields.Any(field => field.Id == key));
+        settings.IsEngineerDebugMode = true;
+        var saved = acquire ? "24" : "100";
+        panel.ParameterFields.Single(field => field.Id == key).Value = saved;
+        await panel.ApplyParametersCommand.ExecuteAsync();
+        Assert.True(vm.IsSelectedProgramReady, vm.Status);
+        var details = Assert.Single(shown.Window.GetVisualDescendants().OfType<RunDetailsWorkspaceView>(), view => view.IsEffectivelyVisible);
+        TextBox Field(string hint) => Assert.Single(details.GetVisualDescendants().OfType<TextBox>(), box => box.PlaceholderText == hint);
+        panel.DebugSlotName = "DMM";
+        Field("Resource").Text = "MOCK::FIRST";
+        var control = Field(acquire ? "Sample count" : "Mean threshold");
+        var temporary = acquire ? "7" : "-100";
+        control.Text = temporary;
+        if (acquire) Field("Interval (ms)").Text = "3";
+        Dispatcher.UIThread.RunJobs();
+        panel.ApplyDebugPatch();
+        Assert.True(host.TryGetParameter(key, out var applied));
+        Assert.Equal(temporary, applied);
+        control.Text = string.Empty;
+        if (acquire) Field("Interval (ms)").Text = string.Empty;
+        Field("Resource").Text = "MOCK::SECOND";
+        Dispatcher.UIThread.RunJobs();
+        await vm.Run.RunSelectedCommand.ExecuteAsync();
+        Assert.False(string.IsNullOrWhiteSpace(vm.LastRunId), vm.Status);
+        var record = Assert.IsType<TestRunRecord>(await services.GetRequiredService<Core.Runs.IRunStore>().LoadAsync(vm.LastRunId!));
+        var readings = record.Samples.Count(sample => sample.MetricKey == "VDC");
+        Assert.True(host.TryGetParameter(key, out var current));
+        Assert.True(current == temporary && record.Result == RunResult.Passed && (!acquire || readings == 7),
+            $"Saved={saved}, requested={temporary}, actual={current}, readings={readings}, verdict={record.Result}. {vm.Status}");
+        if (acquire)
+        {
+            Assert.True(host.TryGetParameter(OpenTapParameterInfo.FormatStepMemberKey(id, "IntervalMs"), out var interval));
+            Assert.Equal("3", interval);
+        }
+        Assert.True(host.TryGetStepConditionSummary(step.Path, out var summary));
+        Assert.Equal(summary, vm.StepDetail.ConditionSummary);
+        Assert.Equal("MOCK::SECOND", host.InstrumentSlots.Single(slot => slot.Name == "DMM").ResourceName);
+        Assert.Equal(saved, settings.PlanParameterOverrides.Single(entry => entry.MemberKey == key).Value);
     }
 
     [AvaloniaTheory]

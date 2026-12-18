@@ -150,6 +150,8 @@
           <TextBlock Text="{Binding StationOverrides.TemporaryDebugOverlayHint}" IsVisible="{Binding StationOverrides.TemporaryDebugOverlayHint, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" TextWrapping="Wrap"/>
           <TextBlock Text="Leave measurement fields blank to keep current settings." TextWrapping="Wrap"
                      IsVisible="{Binding StationOverrides.AllowsTemporaryDebugOverlay}" />
+          <TextBlock Text="Temporary values are limited to 1–4096 samples and 1–60000 ms between samples." TextWrapping="Wrap"
+                     IsVisible="{Binding StationOverrides.ShowAcquisitionSettings}" />
           <WrapPanel Orientation="Horizontal" IsEnabled="{Binding StationOverrides.AllowsTemporaryDebugOverlay}">
             <TextBlock Text="Debug overlay" FontWeight="SemiBold" VerticalAlignment="Center" />
             <CheckBox Content="Enabled" IsChecked="{Binding StationOverrides.DebugStepEnabled}" />

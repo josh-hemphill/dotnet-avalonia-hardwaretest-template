@@ -1637,6 +1637,64 @@ public sealed class RunTestViewModelTests
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Preserve_live_measurements_on_resource_change_despite_saved_parameter_replay(bool isolated, bool acquire)
+    {
+        var directory = Directory.CreateTempSubdirectory("live-measurements-");
+        try
+        {
+            var settings = new FakeSettingsStore
+            {
+                AppSettings = { IsEngineerDebugMode = true, UseMockVisa = true, CrashEnabled = false, DataDirectory = directory.FullName },
+            };
+            using var worker = isolated ? new HardwareTest.OpenTap.Host.Worker.OpenTapWorkerClient(settings.AppSettings) : null;
+            IOpenTapSession host = isolated ? worker! : new OpenTapSession(settings.AppSettings);
+            using var store = new FakeRunStore();
+            var vm = new RunTestViewModel(host, host, host, new OperatorSession(), new FakeRunControl(),
+                new FakeReportService(), store, settings.AppSettings, settings) { IsEngineerDebugMode = true, UiScheduler = action => action() };
+            await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+            await ConfirmReadyAsync(vm, "SN-LIVE");
+            var id = (acquire ? SampleProgramFactory.AcquireStepId : SampleProgramFactory.MeanGteStepId).ToString();
+            var key = OpenTapParameterInfo.FormatStepMemberKey(id, acquire ? "SampleCount" : "Threshold");
+            var saved = acquire ? "24" : "100";
+            var entry = new PlanParameterOverride { PlanId = vm.ProgramSelection.SelectedProgram!.Id, MemberKey = key, Value = saved };
+            settings.AppSettings.PlanParameterOverrides.Add(entry);
+            Assert.True(host.TrySetParameter(key, saved));
+            var step = Flatten(vm.StepTree.Hierarchy).Single(node => node.Id == id);
+            vm.StepTree.SelectedStep = step;
+            var panel = vm.StationOverrides;
+            panel.DebugSlotName = "DMM";
+            panel.DebugResource = "MOCK::FIRST";
+            if (acquire) panel.DebugSampleCount = 7;
+            else panel.DebugThreshold = -100;
+            panel.ApplyDebugPatch();
+            var temporary = acquire ? "7" : "-100";
+            Assert.True(host.TryGetParameter(key, out var live));
+            Assert.Equal(temporary, live);
+            panel.DebugSampleCountText = panel.DebugThresholdText = string.Empty;
+            panel.DebugResource = "MOCK::SECOND";
+            await vm.Run.RunSelectedCommand.ExecuteAsync();
+            Assert.False(string.IsNullOrWhiteSpace(vm.LastRunId), vm.Status);
+            var record = Assert.IsType<TestRunRecord>(await store.LoadAsync(vm.LastRunId!));
+            var readings = record.Samples.Count(sample => sample.MetricKey == "VDC");
+            Assert.True(host.TryGetParameter(key, out var current));
+            Assert.True(current == temporary && record.Result == RunResult.Passed && (!acquire || readings == 7),
+                $"Saved={saved}, requested={temporary}, actual={current}, readings={readings}, verdict={record.Result}. {vm.Status}");
+            Assert.Equal("MOCK::SECOND", host.InstrumentSlots.Single(slot => slot.Name == "DMM").ResourceName);
+            Assert.True(host.TryGetStepConditionSummary(step.Path, out var summary));
+            Assert.Equal(summary, vm.StepDetail.ConditionSummary);
+            Assert.Equal(saved, entry.Value);
+            await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+            Assert.True(host.TryGetParameter(key, out var reloaded));
+            Assert.Equal(saved, reloaded);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Invalid_saved_acquisition_count_blocks_replay_until_corrected(bool isolated)

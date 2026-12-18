@@ -332,6 +332,8 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
     {
         var selectionOnly = target is not null;
         var selectionPath = target?.Path;
+        if (overlay is not null && target is not null)
+            overlay = await PreserveBlankMeasurementsAsync(program, target, overlay, cancellationToken);
         await _host.LoadSelectedProgramAsync(stagePath, selectionPath, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         if (_host is RunTestViewModel loadedBoard && !loadedBoard.IsProgramReadyFor(program))

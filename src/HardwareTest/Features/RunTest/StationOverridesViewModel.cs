@@ -262,7 +262,8 @@ public partial class StationOverridesViewModel : ReactiveObject
 
     public void ApplyDebugPatch() => ApplyDebugPatchCore(preparingRun: false);
 
-    internal bool TryApplyDebugPatchForRunPreparation() => ApplyDebugPatchCore(preparingRun: true);
+    internal bool TryApplyDebugPatchForRunPreparation(IReadOnlyList<OpenTapParameterInfo>? preserved = null)
+        => ApplyDebugPatchCore(preparingRun: true, preserved);
 
     internal OpenTapStepNode? ResolveLiveStep(HierarchyStepViewModel? step)
     {
@@ -277,7 +278,7 @@ public partial class StationOverridesViewModel : ReactiveObject
             ? summary
             : string.Empty;
 
-    private bool ApplyDebugPatchCore(bool preparingRun)
+    private bool ApplyDebugPatchCore(bool preparingRun, IReadOnlyList<OpenTapParameterInfo>? preserved = null)
     {
         if (!AllowsTemporaryDebugOverlay)
         {
@@ -351,6 +352,16 @@ public partial class StationOverridesViewModel : ReactiveObject
             var restored = enabled == DebugStepEnabled || _plan.TrySetStepEnabled(step.Path, enabled);
             return RefuseEdit(restored ? "Check the resource for this instrument slot before applying the debug overlay."
                 : "The worker could not restore the original step.");
+        }
+        if (preserved is not null)
+        {
+            foreach (var measurement in preserved)
+            {
+                if (measurement.StepId != step.Id || measurement.StepPath != step.Path
+                    || !_station.TryGetParameter(measurement.MemberKey, out var actual)
+                    || (actual != measurement.Value && !_station.TrySetParameter(measurement.MemberKey, measurement.Value)))
+                    return RefuseEdit($"Could not preserve {measurement.DisplayName} after applying the station settings.");
+            }
         }
         ClampDebugKnobs();
         if (current.MeasurementSettings == DebugMeasurementSettings.Acquisition
