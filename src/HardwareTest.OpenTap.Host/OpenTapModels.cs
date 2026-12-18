@@ -173,8 +173,14 @@ public sealed record OpenTapRunSummary
     public string Verdict { get; init; } = "NotSet";
 }
 
+/// Sample-only measurement controls. Missing metadata from an older Worker
+/// must be distinguishable from a step that has no measurement controls.
+public enum DebugMeasurementSettings { Unknown, None, Acquisition, MeanThreshold }
+
 public sealed class OpenTapStepNode
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public DebugMeasurementSettings MeasurementSettings { get; init; }
     public required string Id { get; init; }
     public required string Name { get; init; }
     public required string Path { get; init; }

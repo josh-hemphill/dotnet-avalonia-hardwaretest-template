@@ -104,6 +104,7 @@ public partial class StationOverridesViewModel : ReactiveObject
             : "Station: " + string.Join(", ", _station.InstrumentSlots.Select(s => $"{s.Name}→{s.ResourceName}"));
     }
 
+    private readonly HashSet<string> _unsetNumbers = new(StringComparer.Ordinal);
     private long _parameterRefreshVersion;
     private HierarchyStepViewModel? _parameterOwner;
     private ProgramItemViewModel? _parameterProgram;
@@ -120,6 +121,7 @@ public partial class StationOverridesViewModel : ReactiveObject
         this.RaisePropertyChanged(nameof(TemporaryDebugOverlayHint));
         _parameterOwner = null;
         _parameterProgram = null;
+        _unsetNumbers.Clear();
         ParameterFields.Clear();
         var step = _getSelectedStep();
         var program = _getSelectedProgram();
@@ -154,6 +156,8 @@ public partial class StationOverridesViewModel : ReactiveObject
         _parameterProgram = program;
         foreach (var parameter in parameters)
         {
+            if (parameter.Kind == OperatorInteractionFieldKind.Number && string.IsNullOrEmpty(parameter.Value))
+                _ = _unsetNumbers.Add(parameter.MemberKey);
             ParameterFields.Add(new InteractionFieldViewModel(
                 new OperatorInteractionField
                 {
@@ -276,6 +280,16 @@ public partial class StationOverridesViewModel : ReactiveObject
             _setStatus("This step changed or its path is ambiguous. Refresh the selection and check the plan.");
             return false;
         }
+        if (current.MeasurementSettings is not (DebugMeasurementSettings.None or DebugMeasurementSettings.Acquisition or DebugMeasurementSettings.MeanThreshold))
+        {
+            _setStatus("Cannot identify the step settings. Install matching Operator and Worker versions before applying a debug overlay.");
+            return false;
+        }
+        if (current.MeasurementSettings == DebugMeasurementSettings.MeanThreshold && !double.IsFinite(DebugThreshold))
+        {
+            _setStatus("Enter a finite mean threshold before applying the debug overlay.");
+            return false;
+        }
         // A timeout and a definitive refusal both return false. A late
         // Worker edit can still commit after that response, even if the
         // visible step looks unchanged. Never reuse this plan on failure.
@@ -289,9 +303,13 @@ public partial class StationOverridesViewModel : ReactiveObject
                 : "The worker could not restore the original step.");
         }
         ClampDebugKnobs();
+        if (current.MeasurementSettings == DebugMeasurementSettings.Acquisition
+            && !_station.TrySetAcquireSettings(step.Path, DebugSampleCount, DebugIntervalMs))
+            return RefuseEdit("The worker did not confirm the acquisition settings.");
+        if (current.MeasurementSettings == DebugMeasurementSettings.MeanThreshold
+            && !_station.TrySetMeanGteThreshold(step.Path, DebugThreshold))
+            return RefuseEdit("The worker did not confirm the mean threshold.");
         step.Enabled = DebugStepEnabled;
-        _ = _station.TrySetAcquireSettings(step.Path, DebugSampleCount, DebugIntervalMs);
-        _ = _station.TrySetMeanGteThreshold(step.Path, DebugThreshold);
         RefreshParameterFields();
         _setStatus($"Applied debug overlay to {step.Name} (not saved to golden plan).");
         return true;
@@ -345,7 +363,10 @@ public partial class StationOverridesViewModel : ReactiveObject
         // Publish station settings only after every write was confirmed.
         var version = Volatile.Read(ref _parameterRefreshVersion);
         var edits = ParameterFields.Where(field => !field.IsReadOnly)
-            .Select(field => (field.Id, field.Label, Value: field.ToResponseValue())).ToArray();
+            .Select(field => (field.Id, field.Label, Value: field.ToResponseValue()))
+            // An unset optional limit is not an override. An emptied existing
+            // limit still goes through the normal validation and refusal path.
+            .Where(edit => edit.Value.Length != 0 || !_unsetNumbers.Contains(edit.Id)).ToArray();
         foreach (var edit in edits)
         {
             if (!_station.TrySetParameter(edit.Id, edit.Value))
@@ -354,7 +375,11 @@ public partial class StationOverridesViewModel : ReactiveObject
                 return;
             }
         }
-        foreach (var edit in edits) UpsertParameterOverride(program.Id, edit.Id, edit.Value);
+        foreach (var edit in edits)
+        {
+            _ = _unsetNumbers.Remove(edit.Id);
+            UpsertParameterOverride(program.Id, edit.Id, edit.Value);
+        }
 
         if (_settingsStore is not null)
         {

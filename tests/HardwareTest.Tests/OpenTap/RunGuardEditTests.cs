@@ -17,6 +17,26 @@ public sealed class RunGuardEditTests
     public RunGuardEditTests() => _ = PublishedLibraryMetadataFixture.Assembly;
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Measurement_controls_follow_step_types_across_snapshots(bool isolated)
+    {
+        using var temp = new TempDataDirectory();
+        var settings = new AppSettings { DataDirectory = temp.Path, UseMockVisa = true, CrashEnabled = false };
+        using var worker = isolated ? new OpenTapWorkerClient(settings) : null;
+        IOpenTapSession session = isolated ? worker! : new OpenTapSession(settings);
+        await session.LoadSampleProgramAsync();
+        foreach (var (id, kind) in new[] { (SampleProgramFactory.AcquireStepId, DebugMeasurementSettings.Acquisition),
+                                         (SampleProgramFactory.MeanGteStepId, DebugMeasurementSettings.MeanThreshold) })
+        {
+            var node = OpenTapStepTree.FindNode(session.StepTree, id.ToString())!;
+            Assert.Equal(kind, node.MeasurementSettings);
+            Assert.True(session.TrySetStepEnabled(node.Path, true));
+            Assert.Equal(kind, OpenTapStepNode.Resolve(session.StepTree, node.Path)!.MeasurementSettings);
+        }
+    }
+
+    [Theory]
     [InlineData(false, "rename")]
     [InlineData(true, "rename")]
     [InlineData(false, "collision")]
@@ -69,6 +89,8 @@ public sealed class RunGuardEditTests
             Assert.True(session.TrySetStepEnabled("Group/Temp/Inner", false));
             var target = Assert.Single(session.StepTree[0].Children, node => node.Id == first);
             Assert.Equal("Temp", target.Name);
+            Assert.Equal(DebugMeasurementSettings.None, target.MeasurementSettings);
+            Assert.Equal(DebugMeasurementSettings.None, Assert.Single(target.Children).MeasurementSettings);
             Assert.Equal("Group/Temp/Inner", Assert.Single(target.Children).Path);
             Assert.False(target.Children[0].Enabled);
         }

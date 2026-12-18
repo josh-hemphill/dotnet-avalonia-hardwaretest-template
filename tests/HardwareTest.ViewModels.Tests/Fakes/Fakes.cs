@@ -392,6 +392,7 @@ public sealed class FakeOpenTapSession : IOpenTapSession
     private static OpenTapStepNode BuildSampleTree() => new()
     {
         Id = "root",
+        MeasurementSettings = DebugMeasurementSettings.None,
         Name = "Sample Hardware Suite",
         Path = "Sample Hardware Suite",
         IsStage = true,
@@ -423,6 +424,7 @@ public sealed class FakeOpenTapSession : IOpenTapSession
             new()
             {
                 Id = "sweep",
+                MeasurementSettings = DebugMeasurementSettings.None,
                 Name = "Voltage Sweep",
                 Path = "Sample Hardware Suite/Voltage Sweep",
                 IsStage = true,
@@ -431,12 +433,14 @@ public sealed class FakeOpenTapSession : IOpenTapSession
                     new()
                     {
                         Id = SampleProgramFactory.AcquireStepId.ToString(),
+                        MeasurementSettings = DebugMeasurementSettings.Acquisition,
                         Name = "Acquire VDC",
                         Path = "Sample Hardware Suite/Voltage Sweep/Acquire VDC",
                     },
                     new()
                     {
                         Id = SampleProgramFactory.MeanGteStepId.ToString(),
+                        MeasurementSettings = DebugMeasurementSettings.MeanThreshold,
                         Name = "Mean GTE",
                         Path = "Sample Hardware Suite/Voltage Sweep/Mean GTE",
                     },
@@ -1231,6 +1235,7 @@ public sealed class FakeOpenTapSession : IOpenTapSession
     public (string StepPath, int? SampleCount, int? IntervalMs)? LastAcquirePatch { get; private set; }
     public (string StepPath, double Threshold)? LastThresholdPatch { get; private set; }
 
+    public bool LoseMeasurementReply { get; set; }
     public bool RejectStepEdit { get; set; }
     public bool RejectSlotEdit { get; set; }
     public bool RejectStepRestore { get; set; }
@@ -1248,14 +1253,14 @@ public sealed class FakeOpenTapSession : IOpenTapSession
     {
         if (IsExecuting) return false;
         LastAcquirePatch = (stepPath, sampleCount, intervalMs);
-        return true;
+        return !LoseMeasurementReply;
     }
 
     public bool TrySetMeanGteThreshold(string stepPath, double threshold)
     {
         if (IsExecuting) return false;
         LastThresholdPatch = (stepPath, threshold);
-        return true;
+        return !LoseMeasurementReply;
     }
 
     public bool TryGetStepConditionSummary(string stepPath, out string? summary)

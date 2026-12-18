@@ -85,7 +85,7 @@ public sealed class RunBoardChildViewModelTests
     };
 
     private static HierarchyStepViewModel Leaf(string name = "Acquire VDC")
-        => new(new OpenTapStepNode { Id = "leaf", Name = name, Path = $"Suite/{name}" });
+        => new(new OpenTapStepNode { Id = "leaf", Name = name, Path = $"Suite/{name}", MeasurementSettings = DebugMeasurementSettings.Acquisition });
 
     [Fact]
     public async Task Stale_debug_step_must_leave_the_resource_and_view_unchanged()
@@ -723,7 +723,7 @@ public sealed class RunBoardChildViewModelTests
     {
         var step = Leaf();
         var openTap = new FakeOpenTapSession { RejectSlotEdit = true };
-        openTap.Tree.Add(new OpenTapStepNode { Id = step.Id, Name = step.Name, Path = step.Path, Enabled = false });
+        openTap.Tree.Add(new OpenTapStepNode { Id = step.Id, Name = step.Name, Path = step.Path, Enabled = false, MeasurementSettings = DebugMeasurementSettings.Acquisition });
         var overlay = new StationOverridesViewModel(openTap, openTap, new AppSettings(), null,
             _ => { }, isEngineerDebugMode: () => true, getSelectedStep: () => step)
         {
@@ -734,6 +734,40 @@ public sealed class RunBoardChildViewModelTests
         Assert.False(overlay.TryApplyDebugPatchForRunPreparation());
         Assert.Equal((step.Path, false), openTap.LastStepEnabledPatch);
         Assert.False(openTap.Tree[^1].Enabled);
+    }
+
+    [Theory]
+    [InlineData(DebugMeasurementSettings.Unknown, false)]
+    [InlineData((DebugMeasurementSettings)99, false)]
+    [InlineData(DebugMeasurementSettings.None, true)]
+    [InlineData(DebugMeasurementSettings.MeanThreshold, true)]
+    public void Apply_checks_measurement_support_before_editing_and_never_guesses_from_the_name(
+        DebugMeasurementSettings kind, bool supported)
+    {
+        var session = new FakeOpenTapSession();
+        var node = new OpenTapStepNode { Id = "leaf", Name = "Acquire VDC", Path = "Suite/Acquire VDC", MeasurementSettings = kind };
+        session.Tree.Add(node);
+        var step = new HierarchyStepViewModel(node);
+        var overlay = new StationOverridesViewModel(session, session, new AppSettings(), null,
+            _ => { }, isEngineerDebugMode: () => true, getSelectedStep: () => step)
+        {
+            DebugSlotName = "DMM",
+            DebugResource = "MOCK::CHOSEN",
+            DebugThreshold = 1.5,
+        };
+        if (kind == DebugMeasurementSettings.MeanThreshold)
+        {
+            overlay.DebugThreshold = double.NaN;
+            Assert.False(overlay.TryApplyDebugPatchForRunPreparation());
+            Assert.Null(session.LastStepEnabledPatch);
+            overlay.DebugThreshold = 1.5;
+        }
+        Assert.Equal(supported, overlay.TryApplyDebugPatchForRunPreparation());
+        Assert.Equal(supported, session.LastStepEnabledPatch is not null);
+        Assert.Equal(supported ? "MOCK::CHOSEN" : "MOCK::INSTR0", Assert.Single(session.Slots).ResourceName);
+        Assert.Null(session.LastAcquirePatch);
+        if (kind == DebugMeasurementSettings.MeanThreshold) Assert.Equal((node.Path, 1.5), session.LastThresholdPatch);
+        else Assert.Null(session.LastThresholdPatch);
     }
 
     [Fact]

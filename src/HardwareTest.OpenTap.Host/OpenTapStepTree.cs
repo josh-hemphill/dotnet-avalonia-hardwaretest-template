@@ -141,6 +141,7 @@ internal static class OpenTapStepTree
                         Name = step.Name,
                         Path = StepPath(parentPath, step.Name),
                         IsStage = node.IsStage,
+                        MeasurementSettings = node.MeasurementSettings,
                         Children = node.Children,
                         Verdict = node.Verdict,
                         StatusText = node.StatusText,
@@ -170,6 +171,12 @@ internal static class OpenTapStepTree
                 Path = path,
                 Enabled = step.Enabled,
                 IsStage = step is TestGroupStep || step.ChildTestSteps.Count > 0,
+                MeasurementSettings = step switch
+                {
+                    AcquireVoltageStep => DebugMeasurementSettings.Acquisition,
+                    MeanGteStep => DebugMeasurementSettings.MeanThreshold,
+                    _ => DebugMeasurementSettings.None,
+                },
             };
             foreach (var child in step.ChildTestSteps)
             {

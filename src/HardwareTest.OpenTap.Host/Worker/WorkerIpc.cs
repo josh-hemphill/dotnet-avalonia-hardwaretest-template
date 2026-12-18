@@ -129,6 +129,7 @@ public sealed class WorkerSnapshot
             StatusText = node.StatusText,
             KeyValue = node.KeyValue,
             IsStage = node.IsStage,
+            MeasurementSettings = node.MeasurementSettings,
             Children = CloneTree(node.Children),
         };
 
