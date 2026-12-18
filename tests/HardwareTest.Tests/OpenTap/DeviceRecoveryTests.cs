@@ -17,7 +17,7 @@ using Xunit;
 namespace HardwareTest.Tests.OpenTap;
 
 [Collection("OpenTapSerial")]
-public sealed class DeviceRecoveryTests
+public sealed partial class DeviceRecoveryTests
 {
     private const string Address = "GPIB218::7::INSTR";
     private const string Grant = """[["GPIB218::7::INSTR","keysight.34401a","DmmMeasureVoltageDc"]]""";
@@ -523,6 +523,8 @@ public sealed class DeviceRecoveryTests
         }, """[["GPIB218::7::INSTR","keysight.34980a","SwitchOpenChannel"]]""");
         Assert.Equal(expected, run.Result);
         Assert.Equal(retryChannel == 1, run.Events.Any(mark => mark.Name == "DeviceFaultResolved"));
+        Assert.All(run.Events.Where(mark => mark.Name.StartsWith("Device", StringComparison.Ordinal)),
+            mark => Assert.Equal(1u, JsonSerializer.Deserialize(mark.Label!, DeviceAuditJson.Default.DeviceAuditEvent)!.Channel));
         Assert.Equal(new[]
         {
             "*STB?", ":SYST:ABUS:INT:SIM?", ":ROUT:OPEN (@1001)", "addressed clear",

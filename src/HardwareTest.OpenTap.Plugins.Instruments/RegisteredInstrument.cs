@@ -313,14 +313,13 @@ public sealed partial class RegisteredInstrument : Instrument
         bool journaled = false;
         try
         {
-            return ExecuteTracked(request, authoredLogicalSlot ?? Name, null, cancellationToken, (connection, token) =>
+            return ExecuteTracked(request, authoredLogicalSlot ?? Name, null, cancellationToken, out journaled, (connection, token) =>
             {
                 DeviceHandle? handle; SyncDeviceClient? client; DeviceBinding binding; DeviceExecutionPolicy policy;
                 lock (_sync)
                 {
                     EnsureAvailable();
                     if (!ReferenceEquals(connection, _connection)) throw new InvalidOperationException("Device generation changed before dispatch.");
-                    journaled = connection.Journal is not null;
                     handle = _handle; client = _client; binding = _openedBinding!; policy = _openedPolicy;
                 }
                 var presentation = Presentation(binding, policy, authoredLogicalSlot);

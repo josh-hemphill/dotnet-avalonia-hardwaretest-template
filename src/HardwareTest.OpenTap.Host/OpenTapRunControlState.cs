@@ -15,6 +15,13 @@ public sealed class OpenTapRunControlState : IDisposable
     private readonly HashSet<CancellationTokenSource> _retired = [];
     private readonly ManualResetEventSlim _pauseGate = new(true);
     private bool _disposed;
+    private bool _manualPause;
+
+    // A readout belongs to the synchronous callback only. Neither a sibling
+    // step nor a queued continuation may inherit admission through the prompt.
+    private sealed record Readout(OpenTapRunControlState Control, string Id, TaskCompletionSource<OperatorInteractionResponse> Completion);
+    [ThreadStatic] private static Readout? _readout;
+    internal sealed class ReadoutEndedException : OperationCanceledException;
 
     public bool IsPaused
     {
@@ -108,6 +115,7 @@ public sealed class OpenTapRunControlState : IDisposable
     {
         lock (_sync)
         {
+            _manualPause = true;
             IsPaused = true;
             _pauseGate.Reset();
         }
@@ -132,7 +140,7 @@ public sealed class OpenTapRunControlState : IDisposable
             IsAwaitingOperator = false;
             OperatorPromptMessage = null;
             PendingInteraction = null;
-            IsPaused = false;
+            _manualPause = IsPaused = false;
             _pauseGate.Set();
         }
 
@@ -157,7 +165,7 @@ public sealed class OpenTapRunControlState : IDisposable
             // During a run, OnRunCancelled opens the pause gate after the token is signalled.
             if (cancellation is null)
             {
-                IsPaused = false;
+                _manualPause = IsPaused = false;
                 _pauseGate.Set();
             }
             else
@@ -204,6 +212,39 @@ public sealed class OpenTapRunControlState : IDisposable
             }
 
             _ = _pauseGate.Wait(50, stop);
+        }
+    }
+
+    internal double? ReadPending(string id, Func<CancellationToken, double?> read)
+    {
+        var previous = _readout;
+        CancellationToken token;
+        lock (_sync)
+        {
+            if (_manualPause || PendingInteraction?.Id != id || _cts is null || _cts.IsCancellationRequested
+                || !_interactions.TryGetValue(id, out var completion) || completion.Task.IsCompleted) return null;
+            token = _cts.Token;
+            _readout = new(this, id, completion);
+        }
+        try { return read(token); }
+        finally { _readout = previous; }
+    }
+
+    internal void WaitForDevice(CancellationToken stop, bool measurement)
+    {
+        if (_readout is not { } scope || scope.Control != this)
+        {
+            WaitIfPaused(stop);
+            return;
+        }
+
+        lock (_sync)
+        {
+            stop.ThrowIfCancellationRequested();
+            if (_manualPause || scope.Completion.Task.IsCompleted || PendingInteraction?.Id != scope.Id
+                || _interactions.GetValueOrDefault(scope.Id) != scope.Completion) throw new ReadoutEndedException();
+            if (!measurement)
+                throw new InvalidOperationException("Live readouts allow only scalar measurements. Finish the prompt before changing state or recovering a device.");
         }
     }
 
@@ -298,7 +339,7 @@ public sealed class OpenTapRunControlState : IDisposable
             IsAwaitingOperator = false;
             OperatorPromptMessage = null;
             PendingInteraction = null;
-            IsPaused = false;
+            _manualPause = IsPaused = false;
             _pauseGate.Set();
             retired = DetachCts_NoLock();
         }
@@ -320,7 +361,7 @@ public sealed class OpenTapRunControlState : IDisposable
             IsAwaitingOperator = false;
             OperatorPromptMessage = null;
             PendingInteraction = null;
-            IsPaused = false;
+            _manualPause = IsPaused = false;
             _pauseGate.Set();
         }
     }

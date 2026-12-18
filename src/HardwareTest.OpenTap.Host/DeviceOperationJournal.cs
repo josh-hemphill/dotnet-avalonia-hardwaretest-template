@@ -16,7 +16,7 @@ namespace HardwareTest.OpenTap.Host;
 /// <summary>Per-attempt accounting. Broker observations are evidence, not another
 /// vote against the same operation. An unmatched observation remains fatal.</summary>
 internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, DeviceRecoveryPolicy policy, IClock clock,
-    DateTimeOffset started, CancellationToken runStop, Action<CancellationToken> waitForExecution, Action<string> permanentFailure) : IDeviceOperationJournal
+    DateTimeOffset started, CancellationToken runStop, Action<CancellationToken, bool> waitForExecution, Action<string> permanentFailure) : IDeviceOperationJournal
 {
     private readonly object _sync = new();
     private readonly List<Failure> _failures = [];
@@ -164,12 +164,14 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
         }
     }
 
-    public CancellationTokenSource EnterForward(CancellationToken stop)
+    public CancellationTokenSource EnterForward(CancellationToken stop) => EnterForward(stop, measurement: false);
+
+    private CancellationTokenSource EnterForward(CancellationToken stop, bool measurement)
     {
         var linked = CancellationTokenSource.CreateLinkedTokenSource(stop, runStop, TapThread.Current.AbortToken);
         try
         {
-            waitForExecution(linked.Token);
+            waitForExecution(linked.Token, measurement);
             CheckCancellation(linked.Token);
             return linked;
         }
@@ -182,13 +184,16 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
         ArgumentNullException.ThrowIfNull(request);
         var step = CurrentStep();
         Failure? retry = null;
+        bool measurement;
         long sequence;
         lock (_sync)
         {
             if (_finished) throw new InvalidOperationException("Device attempt already ended.");
             sequence = ++_sequence;
             _lastStarted[connection.Id] = sequence;
-            if (_latest.Remove(connection.Id, out var previous) && previous.Cleared
+            _latest.Remove(connection.Id, out var previous);
+            measurement = previous is null && _transfer is null && IsReadout(request.Operation);
+            if (previous is { Cleared: true }
                 && previous.Replacement == reservation && step is not null && ReferenceEquals(previous.Step, step)
                 && previous.Request == request && previous.Slot == slot)
             {
@@ -199,13 +204,15 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
                 Record(previous, "DeviceRetryRejected", sequence, "Next operation did not match the original step, request, slot or reservation.");
         }
 
+        var dispatched = false;
         var outer = _transfer;
         var transfer = _transfer = new(this, connection);
         try
         {
             // Forward admission is independent of whether this call qualifies
             // as a retry. A changed channel or slot must still honor Pause/Stop.
-            using var linked = EnterForward(stop);
+            using var linked = EnterForward(stop, measurement);
+            dispatched = true;
             var result = invoke(linked.Token);
             if (retry is not null)
             {
@@ -222,6 +229,9 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
         }
         catch (Exception error)
         {
+            // A prompt can close between sampling ticks and admission. No
+            // transfer began, and no existing fault can be resolved here.
+            if (!dispatched && error is OpenTapRunControlState.ReadoutEndedException) throw;
             if (runStop.IsCancellationRequested && IsCancellation(error))
             {
                 if (retry is not null) lock (_sync) Record(retry, "DeviceRetryFailed", sequence, error.Message);
@@ -256,6 +266,33 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
         }
     }
 
+    // A numeric reply alone is insufficient. Several programming commands
+    // return a number too. Newly added operations need an explicit review.
+    internal static bool IsReadout(CatalogOperation operation) => operation is
+        CatalogOperation.DmmMeasureVoltageDc or CatalogOperation.DmmMeasureVoltageAc
+        or CatalogOperation.DmmMeasureCurrentDc or CatalogOperation.DmmMeasureCurrentAc
+        or CatalogOperation.DmmMeasureResistance or CatalogOperation.DmmMeasureResistance2Wire
+        or CatalogOperation.DmmMeasureResistance4Wire or CatalogOperation.DmmMeasureTemperature
+        or CatalogOperation.DmmFetch or CatalogOperation.DmmRead or CatalogOperation.DmmPollVoltageDc
+        or CatalogOperation.DmmReadAcBandwidth or CatalogOperation.DmmReadNplc or CatalogOperation.DmmReadAutoZero
+        or CatalogOperation.DmmReadDisplayEnabled or CatalogOperation.DmmReadMathEnabled
+        or CatalogOperation.DcPowerSupplyReadVoltage or CatalogOperation.DcPowerSupplyReadCurrent
+        or CatalogOperation.DcPowerSupplyChannelCount or CatalogOperation.DcPowerSupplyOutputStateQuery or CatalogOperation.DcPowerSupplyOvpQuery
+        or CatalogOperation.FunctionGeneratorReadFrequency or CatalogOperation.FunctionGeneratorReadAmplitude
+        or CatalogOperation.FunctionGeneratorReadOffset or CatalogOperation.FunctionGeneratorReadPulseWidth or CatalogOperation.FunctionGeneratorReadRampSymmetry
+        or CatalogOperation.OscilloscopeMeasureVpp or CatalogOperation.OscilloscopeMeasureFrequency
+        or CatalogOperation.OscilloscopeReadTimebaseScale or CatalogOperation.OscilloscopeReadChannelPosition
+        or CatalogOperation.OscilloscopeReadTriggerHoldoff or CatalogOperation.OscilloscopeReadDelayedTimebaseScale
+        or CatalogOperation.OscilloscopeReadHorizontalPosition or CatalogOperation.OscilloscopeReadProbeFactor
+        or CatalogOperation.SwitchIsClosed or CatalogOperation.SwitchChannelIsClosed or CatalogOperation.SwitchChannelsAreClosed
+        or CatalogOperation.CounterMeasureFrequency or CatalogOperation.CounterMeasurePeriod or CatalogOperation.CounterReadTotalize
+        or CatalogOperation.CounterMeasureTimeInterval or CatalogOperation.CounterMeasureFrequencyChannel or CatalogOperation.CounterMeasurePeriodChannel
+        or CatalogOperation.CounterMeasurePulseWidthChannel or CatalogOperation.CounterMeasureDutyCycleChannel or CatalogOperation.CounterReadTotalizeChannel
+        or CatalogOperation.PowerMeterFetch or CatalogOperation.PowerMeterRead or CatalogOperation.DataAcquisitionMeasureVoltageDc
+        or CatalogOperation.SpectrumAnalyzerMarkerX or CatalogOperation.SpectrumAnalyzerMarkerY or CatalogOperation.SpectrumAnalyzerReadSweepComplete
+        or CatalogOperation.RfSignalGeneratorOutputStateQuery or CatalogOperation.RfReceiverMeasureFrequency or CatalogOperation.RfReceiverMeasurePower
+        or CatalogOperation.DigitalIoReadByte or CatalogOperation.DigitalIoReadClockFrequency or CatalogOperation.DigitalIoReadClockLevel or CatalogOperation.DigitalIoReadClockEnabled;
+
     private static bool IsSetupOrCleanup(ITestStep step)
     {
         for (ITestStep? current = step; current is not null; current = current.Parent as ITestStep)
@@ -283,7 +320,7 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
             CheckCancellation(runStop);
             if (IsSetupOrCleanup(_steps[fault.Step!.TestStepId]) || !policy.Allows(connection.Endpoint, connection.DriverId, fault.Request.Operation))
                 throw new UnauthorizedAccessException("The station has not authorized addressed recovery for this endpoint, driver and operation.");
-            waitForExecution(stop);
+            waitForExecution(stop, false);
             CheckCancellation(stop);
             var replacement = clear(() =>
             {
@@ -320,8 +357,15 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
     private void Record(Failure fault, string name, long sequence, string? detail = null)
     {
         var now = clock.UtcNow;
+        uint? channel = fault.Request switch
+        {
+            SwitchOpenChannelRequest open => open.Channel,
+            SwitchCloseChannelRequest close => close.Channel,
+            SwitchChannelIsClosedRequest query => query.Channel,
+            _ => null
+        };
         var data = new DeviceAuditEvent(attempt, fault.Owner.Id, fault.Owner.Owner, fault.Owner.Endpoint, fault.Owner.DriverId,
-            fault.Slot, fault.Request.Operation.ToString(), fault.Sequence, sequence, fault.Reservation, fault.Replacement, detail);
+            fault.Slot, fault.Request.Operation.ToString(), fault.Sequence, sequence, fault.Reservation, fault.Replacement, detail, channel);
         _events.Add(new()
         {
             Name = name, Timestamp = now, ElapsedMs = (now - started).TotalMilliseconds,
@@ -368,7 +412,7 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
 }
 
 internal sealed record DeviceAuditEvent(Guid Attempt, Guid Generation, string Owner, string Endpoint, string Driver,
-    string Slot, string Operation, long FaultSequence, long Sequence, Guid? Reservation, Guid? Replacement, string? Detail);
+    string Slot, string Operation, long FaultSequence, long Sequence, Guid? Reservation, Guid? Replacement, string? Detail, uint? Channel);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(DeviceAuditEvent))]

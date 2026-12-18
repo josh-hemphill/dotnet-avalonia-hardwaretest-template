@@ -120,7 +120,7 @@ public sealed class DeviceProcedure : IDisposable
             CheckForwardOwnership();
             var entry = Find(resource);
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _reservationStop);
-            return resource.ExecuteTracked(request, resource.Name, entry.ReservationId, linked.Token,
+            return resource.ExecuteTracked(request, resource.Name, entry.ReservationId, linked.Token, out _,
                 (_, token) => entry.Reservation.Invoke(request, token), reply => reply);
         }
         finally { Leave(); }

@@ -153,9 +153,11 @@ public sealed partial class RegisteredInstrument
             throw new WorkflowException(WorkflowErrorCode.Reserved, "An active procedure owns this registered device.");
     }
 
-    internal T ExecuteTracked<T>(CatalogRequest request, string slot, Guid? reservation, CancellationToken stop,
+    internal T ExecuteTracked<T>(CatalogRequest request, string slot, Guid? reservation, CancellationToken stop, out bool journaled,
         Func<RegisteredConnection, CancellationToken, T> dispatch, Func<T, CatalogReply> reply)
     {
+        journaled = false;
+        ArgumentNullException.ThrowIfNull(request);
         RegisteredConnection connection;
         lock (_sync)
         {
@@ -167,7 +169,10 @@ public sealed partial class RegisteredInstrument
         try
         {
             if (connection.Journal is { } journal)
+            {
+                journaled = true;
                 return journal.Execute(connection, reservation, request, slot, stop, token => dispatch(connection, token), reply);
+            }
             return dispatch(connection, stop);
         }
         finally { lock (_sync) connection.Active--; }
