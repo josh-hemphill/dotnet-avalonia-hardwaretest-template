@@ -243,11 +243,11 @@ public sealed class WorkerConfigurationTests
         });
         Assert.True((await host.Send(WorkerProtocol.Init, new WorkerInitRequest(), WorkerJsonContext.Default.WorkerInitRequest)).Ok);
 
-        async Task AssertRefused(string? attempt, string reason)
+        async Task AssertRefused(string? attempt, string reason, long? watchdog = null)
         {
             foreach (var method in new[] { WorkerProtocol.Run, WorkerProtocol.RunSelection })
             {
-                var refused = await host.SendEnvelope(new() { Method = method, RunAttempt = attempt });
+                var refused = await host.SendEnvelope(new() { Method = method, RunAttempt = attempt, WatchdogTicks = watchdog });
                 Assert.False(refused.Ok);
                 Assert.Null(refused.Payload);
                 Assert.Contains(reason, refused.Error, StringComparison.Ordinal);
@@ -256,6 +256,8 @@ public sealed class WorkerConfigurationTests
 
         foreach (var invalid in new string?[] { null, "", "0", "01", "-1", "x", "18446744073709551616", "1 ", "١" })
             await AssertRefused(invalid, "fresh monotone");
+        foreach (var ticks in new[] { -1L, 0L, WorkerProtocol.MaxWatchdogTicks + 1, long.MaxValue })
+            await AssertRefused("2", "watchdog duration", ticks);
         Assert.Equal(0, Volatile.Read(ref dispatches));
         var run = host.SendEnvelope(new() { Method = WorkerProtocol.Run, RunAttempt = "2", Payload = JsonSerializer.SerializeToElement(new[] { "malformed" }) });
         Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));

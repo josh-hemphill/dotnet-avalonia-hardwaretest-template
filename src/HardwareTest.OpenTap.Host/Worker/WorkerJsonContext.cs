@@ -12,6 +12,8 @@ namespace HardwareTest.OpenTap.Host.Worker;
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     UseStringEnumConverter = true)]
 [JsonSerializable(typeof(WorkerEnvelope))]
+[JsonSerializable(typeof(WorkerStopNotice))]
+[JsonSerializable(typeof(WorkerStopReceipt))]
 [JsonSerializable(typeof(WorkerSnapshot))]
 [JsonSerializable(typeof(WorkerSettingsApplyResult))]
 [JsonSerializable(typeof(WorkerInitRequest))]

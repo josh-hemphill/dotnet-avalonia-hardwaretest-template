@@ -27,7 +27,12 @@ public static class Program
         {
             using var input = Console.OpenStandardInput();
             using var output = Console.OpenStandardOutput();
-            await OpenTapWorkerServer.RunAsync(input, output, CancellationToken.None).ConfigureAwait(false);
+            await OpenTapWorkerServer.RunIsolatedAsync(input, output, static () =>
+            {
+                // A wedged driver can also block process-exit handlers.
+                using var worker = System.Diagnostics.Process.GetCurrentProcess();
+                worker.Kill();
+            }).ConfigureAwait(false);
             return 0;
         }
         catch (Exception ex)

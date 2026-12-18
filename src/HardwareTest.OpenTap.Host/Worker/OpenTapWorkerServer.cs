@@ -15,6 +15,9 @@ public static class OpenTapWorkerServer
 {
     public static Task RunAsync(Stream input, Stream output, CancellationToken cancellationToken)
         => RunCoreAsync(input, output, cancellationToken, null, null);
+    internal static Task RunIsolatedAsync(Stream input, Stream output, Action expire)
+        => RunCoreAsync(input, output, CancellationToken.None, null, null, expire);
+
     internal static Task RunAsync(Stream input, Stream output, CancellationToken cancellationToken,
         Func<AppSettings, WorkerTransportComposition> fixtureComposition, Action<OpenTapRunControlState>? beforeRunDispatch = null)
     {
@@ -22,11 +25,11 @@ public static class OpenTapWorkerServer
         return RunCoreAsync(input, output, cancellationToken, fixtureComposition, beforeRunDispatch);
     }
     private static async Task RunCoreAsync(Stream input, Stream output, CancellationToken cancellationToken,
-        Func<AppSettings, WorkerTransportComposition>? fixtureComposition, Action<OpenTapRunControlState>? beforeRunDispatch)
+        Func<AppSettings, WorkerTransportComposition>? fixtureComposition, Action<OpenTapRunControlState>? beforeRunDispatch, Action? expire = null)
     {
         var handler = new HeaderDelimitedMessageHandler(output, input, WorkerProtocol.CreateFormatter());
         using var rpc = new JsonRpc(handler);
-        var target = new RpcTarget(rpc, fixtureComposition, beforeRunDispatch);
+        var target = new RpcTarget(rpc, fixtureComposition, beforeRunDispatch, expire);
         rpc.AddLocalRpcTarget(target);
         rpc.Disconnected += (_, _) => target.Disconnect();
         rpc.StartListening();
@@ -499,7 +502,7 @@ public static class OpenTapWorkerServer
         catch { return "Unformattable error: " + error.GetType().FullName; }
     }
 
-    private sealed class RpcTarget(JsonRpc rpc, Func<AppSettings, WorkerTransportComposition>? fixtureComposition, Action<OpenTapRunControlState>? beforeRunDispatch)
+    private sealed class RpcTarget(JsonRpc rpc, Func<AppSettings, WorkerTransportComposition>? fixtureComposition, Action<OpenTapRunControlState>? beforeRunDispatch, Action? expire)
     {
         private readonly ILogger _log = Log.ForContext(typeof(OpenTapWorkerServer));
         private OpenTapSession? _session;
@@ -521,7 +524,13 @@ public static class OpenTapWorkerServer
             internal readonly string Id = id;
             internal readonly CancellationTokenSource Cancellation = cancellation;
             internal readonly OpenTapRunControlState Control = control;
-            internal bool Terminal;
+            internal bool Terminal { get; private set; }
+            internal void MarkTerminal()
+            {
+                Control.StopWatchdog!.Complete();
+                Terminal = true;
+                if (Controls == 0) _ = ControlsDrained.TrySetResult();
+            }
             internal int Controls;
             internal readonly TaskCompletionSource ControlsDrained = new(TaskCreationOptions.RunContinuationsAsynchronously);
         }
@@ -534,7 +543,11 @@ public static class OpenTapWorkerServer
                 if (_disconnected) return;
                 _disconnected = true;
                 active = _admittedRun is { Terminal: false } run ? run : null;
-                if (active is not null) active.Controls++;
+                if (active is not null)
+                {
+                    active.Controls++;
+                    active.Control.StopWatchdog!.Disconnect();
+                }
             }
             if (active is not null)
             {
@@ -580,7 +593,6 @@ public static class OpenTapWorkerServer
             using var progressPump = envelope.Method is WorkerProtocol.Run or WorkerProtocol.RunSelection ? new ProgressPump(rpc) : null;
             using var runCancellation = progressPump is null ? null : new CancellationTokenSource();
             using var admittedControl = progressPump is null ? null : new OpenTapRunControlState();
-            admittedControl?.BeginRun(runCancellation!.Token);
             AcceptedRun? ownedRun = null;
             AcceptedRun? controlTarget = null;
             var idleAbort = false;
@@ -637,6 +649,19 @@ public static class OpenTapWorkerServer
                     if (_admittedRun is not null || _settingsUpdating) return Refuse(envelope, "A run or settings transaction is already in progress.");
                     if (!ValidAttempt(envelope.RunAttempt, out var sequence) || sequence <= _attemptHighWater)
                         return Refuse(envelope, "A fresh monotone private attempt sequence is required.");
+                    // An older caller sends no override. Use the admitted settings
+                    // for that case, and never trust an unbounded wire duration.
+                    var timeout = TimeSpan.FromMilliseconds(Math.Clamp(_settings.OpenTapWorkerKillTimeoutMilliseconds,
+                        AppSettings.MinOpenTapWorkerKillTimeoutMilliseconds, AppSettings.MaxOpenTapWorkerKillTimeoutMilliseconds));
+                    if (envelope.WatchdogTicks is { } ticks)
+                    {
+                        if (ticks <= 0 || ticks > WorkerProtocol.MaxWatchdogTicks)
+                            return Refuse(envelope, "Invalid worker watchdog duration.");
+                        timeout = TimeSpan.FromTicks(ticks);
+                    }
+                    admittedControl!.StopWatchdog = new(envelope.Id, envelope.RunAttempt!, timeout,
+                        (notice, stop) => WorkerStopWatchdog.RequestAsync(rpc, notice, stop), expire);
+                    admittedControl.BeginRun(runCancellation.Token);
                     _attemptHighWater = sequence;
                     ownedRun = new AcceptedRun(envelope.RunAttempt!, runCancellation, admittedControl!);
                     _admittedRun = ownedRun;
@@ -680,6 +705,7 @@ public static class OpenTapWorkerServer
                             else if (envelope.Method == WorkerProtocol.Abort)
                             {
                                 var request = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerAbortRequest);
+                                controlTarget!.Control.StopWatchdog!.Start();
                                 // The linked token is the one the engine consults when it classifies device errors.
                                 if (request?.SafetyStop == true)
                                     controlTarget!.Control.LatchSafetyStop(RequireSession().RequestNativeGpibSafetyStop);
@@ -726,8 +752,7 @@ public static class OpenTapWorkerServer
                         lock (_runAdmission)
                         {
                             if (ownedRun is null || !ReferenceEquals(_admittedRun, ownedRun)) throw new InvalidOperationException("Terminal progress has no owning attempt.");
-                            ownedRun.Terminal = true;
-                            if (ownedRun.Controls == 0) _ = ownedRun.ControlsDrained.TrySetResult();
+                            ownedRun.MarkTerminal();
                         }
                     }
                     (progressPump ?? throw new InvalidOperationException("Progress requires a run request.")).Enqueue(id, method, progress);
@@ -753,9 +778,8 @@ public static class OpenTapWorkerServer
                             // stop callback cannot postpone terminal observation.
                             lock (_runAdmission)
                             {
-                                ownedRun!.Terminal = true;
+                                ownedRun!.MarkTerminal();
                                 _latestTerminalAttempt = ownedRun.Id;
-                                if (ownedRun.Controls == 0) _ = ownedRun.ControlsDrained.TrySetResult();
                             }
                         }
                     });
@@ -770,6 +794,7 @@ public static class OpenTapWorkerServer
                                 if (!ownedRun!.Terminal)
                                 {
                                     ownedRun.Controls++;
+                                    ownedRun.Control.StopWatchdog!.Start();
                                     stop = Task.Run(() =>
                                     {
                                         try { runCancellation!.Cancel(); }

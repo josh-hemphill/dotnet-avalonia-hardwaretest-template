@@ -10,6 +10,7 @@ namespace HardwareTest.OpenTap.Host.Worker;
 public static class WorkerProtocol
 {
     public const int SchemaVersion = 1;
+    internal const long MaxWatchdogTicks = (uint.MaxValue - 1L) * TimeSpan.TicksPerMillisecond;
 
     public const string Init = "init";
     public const string ApplySettings = "applySettings";
@@ -43,6 +44,7 @@ public static class WorkerProtocol
     public const string ListInstalledPackages = "listInstalledPackages";
     public const string ListDiscoveredDeviceAddresses = "listDiscoveredDeviceAddresses";
     public const string Progress = "progress";
+    internal const string ArmStopWatchdog = "armStopWatchdog";
 
     public static SystemTextJsonFormatter CreateFormatter()
     {
@@ -70,6 +72,7 @@ public sealed class WorkerEnvelope
 {
     public long Id { get; set; }
     public string? RunAttempt { get; set; }
+    public long? WatchdogTicks { get; set; }
     public string Method { get; set; } = string.Empty;
     public bool Ok { get; set; } = true;
     public string? Error { get; set; }

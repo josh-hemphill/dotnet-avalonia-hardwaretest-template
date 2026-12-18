@@ -5,6 +5,7 @@
     <CreateOpenTapPackage>false</CreateOpenTapPackage>
     <IsAotCompatible>false</IsAotCompatible>
   </PropertyGroup>
+  <ItemGroup><InternalsVisibleTo Include="HardwareTest.OpenTap.Worker" /></ItemGroup>
   <ItemGroup><InternalsVisibleTo Include="HardwareTest.OpenTap.WorkerFixture" /></ItemGroup>
   <ItemGroup><InternalsVisibleTo Include="HardwareTest.E2E.Tests" /></ItemGroup>
   <ItemGroup>

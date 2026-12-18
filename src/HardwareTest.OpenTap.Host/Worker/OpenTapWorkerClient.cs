@@ -31,7 +31,9 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
     private readonly BuildInfo? _buildInfo;
     private readonly IClock _clock;
     private readonly TimeSpan _killTimeout;
-    private static readonly TimeSpan SafetyCallbackGrace = TimeSpan.FromSeconds(4);
+    private Timer? _killTimer;
+    private long _killStarted;
+    private bool _terminalProgress;
     private readonly OpenTapWorkerProcess _process;
     private readonly object _killLock = new();
     private List<OpenTapStepNode> _stepTree = [];
@@ -96,6 +98,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
                 settings.OpenTapWorkerKillTimeoutMilliseconds,
                 AppSettings.MinOpenTapWorkerKillTimeoutMilliseconds,
                 AppSettings.MaxOpenTapWorkerKillTimeoutMilliseconds));
+        if (_killTimeout.Ticks > WorkerProtocol.MaxWatchdogTicks) throw new ArgumentOutOfRangeException(nameof(killTimeout));
         _process = new OpenTapWorkerProcess(_logger, executablePath, initializationTimeout) { LostConnectionRetirement = RetireLostConnectionAsync };
     }
 
@@ -296,7 +299,11 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             _ = _pausedBeforeRun?.TrySetResult(); _pausedBeforeRun = null;
             startup = _runStartup; generation = _runGate == 0 ? Interlocked.Read(ref _currentGeneration) : _runGeneration;
             version = _runVersion; attempt = _runGate == 0 ? string.Empty : _runAttempt;
-            if (_runGate != 0) _startupStopRequested = true;
+            if (_runGate != 0)
+            {
+                _startupStopRequested = true;
+                if (_killEligible) _ = ArmKillTimer(version, generation);
+            }
             if (safetyStop && _runGate != 0 && !_runRetiring && _runSafety is null && _safety is not NoOpSafetyController)
             {
                 permit = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -318,7 +325,6 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
                     CancellationToken.None, runAttempt: attempt));
             }
             catch (Exception error) { _logger.Warning(error, "OpenTAP worker cooperative abort failed."); }
-            if (attempt != string.Empty) ArmKillTimer(version, generation);
         }
         finally
         {
@@ -634,8 +640,12 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
                                 if (paused is null && IsExecuting)
                                 {
                                     // Queue Run under the same lock that owns pre-dispatch Abort.
-                                    requestTask = _process.RequestGeneration(_runGeneration, method, payload, typeInfo, CancellationToken.None,
-                                        onEvent: ev => HandleRunEvent(ev, progress), runAttempt: _runAttempt);
+                                    var version = _runVersion;
+                                    var generation = _runGeneration;
+                                    _terminalProgress = false;
+                                    requestTask = _process.RequestGeneration(generation, method, payload, typeInfo, CancellationToken.None,
+                                        onEvent: ev => HandleRunEvent(ev, progress), runAttempt: _runAttempt,
+                                        watchdog: _killTimeout, onStop: started => ArmKillTimer(version, generation, started));
                                     dispatched = true;
                                     _killEligible = true;
                                     _runStartup = null;
@@ -723,6 +733,10 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             return;
         }
 
+        if (reported.IsCompleted)
+        {
+            lock (_killLock) _terminalProgress = true;
+        }
         ApplyFromProgress(reported);
         progress?.Report(reported);
     }
@@ -930,23 +944,46 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         return true;
     }
 
-    private void ArmKillTimer(long version, long generation)
+    private long? ArmKillTimer(long version, long generation, long? workerStop = null)
     {
         lock (_killLock)
         {
-            if (_disposed != 0 || !_killEligible || _killCts is not null || _runVersion != version || _runGeneration != generation)
+            if (_disposed != 0 || !_killEligible || _runGate == 0 || _runVersion != version
+                || _runGeneration != generation || (workerStop.HasValue && (_terminalProgress
+                    || _process.Generation != generation || _escalationGeneration == generation)))
+                return null;
+            TimeSpan Remaining()
             {
-                return;
+                var left = _killTimeout - System.Diagnostics.Stopwatch.GetElapsedTime(_killStarted);
+                return left > TimeSpan.Zero ? left : TimeSpan.Zero;
             }
 
+            if (_killCts is not null)
+            {
+                if (_killCts.IsCancellationRequested || _killTask.IsCompleted) return null;
+                // A local Stop can overtake an earlier worker notice on the pipe.
+                // Only shorten the existing deadline. Never replace its owner.
+                if (workerStop is { } earlier && earlier < _killStarted)
+                {
+                    _killStarted = earlier;
+                    _ = _killTimer!.Change(Remaining(), Timeout.InfiniteTimeSpan);
+                }
+                return _killStarted;
+            }
+
+            // Start the delay before acknowledging. The callback uses the same
+            // local monotonic clock and charges RPC transit to this attempt.
+            _killStarted = workerStop ?? System.Diagnostics.Stopwatch.GetTimestamp();
             var cts = new CancellationTokenSource();
+            var deadline = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _killTimer = new Timer(_ => deadline.TrySetResult(), null, Remaining(), Timeout.InfiniteTimeSpan);
             var attempt = _runAttempt;
             _killCts = cts;
             _killTask = Task.Run(async () =>
             {
                 try
                 {
-                    await Task.Delay(_killTimeout, cts.Token).ConfigureAwait(false);
+                    await deadline.Task.WaitAsync(cts.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
@@ -958,7 +995,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
                 try
                 {
                     using var probe = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
-                    probe.CancelAfter(TimeSpan.FromSeconds(1));
+                    probe.CancelAfter(WorkerStopWatchdog.ProbeTimeout);
                     var reply = await _process.RequestGeneration(generation, WorkerProtocol.GetRunAttemptState,
                         new WorkerResumeRequest(), WorkerJsonContext.Default.WorkerResumeRequest, probe.Token, runAttempt: attempt)
                         .WaitAsync(probe.Token).ConfigureAwait(false);
@@ -982,6 +1019,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
                 }
                 await RetireUnresponsiveWorkerAsync(generation, timedOut: true).ConfigureAwait(false);
             });
+            return _killStarted;
         }
     }
 
@@ -1016,6 +1054,8 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             _killEligible = false;
             cts = _killCts;
             _killCts = null;
+            _killTimer?.Dispose();
+            _killTimer = null;
             task = _killTask;
             // Every concurrent joiner observes the same escalation drain task.
         }
@@ -1049,7 +1089,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         }
         try
         {
-            var graceExpired = await Task.WhenAny(safety, Task.Delay(SafetyCallbackGrace)).ConfigureAwait(false) != safety;
+            var graceExpired = await Task.WhenAny(safety, Task.Delay(WorkerStopWatchdog.SafetyGrace)).ConfigureAwait(false) != safety;
             RunRetirementCallback(() =>
             {
                 var stderr = _process.StderrTail;
