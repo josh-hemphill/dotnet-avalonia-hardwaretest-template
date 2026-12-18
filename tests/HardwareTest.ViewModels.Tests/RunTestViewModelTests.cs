@@ -912,9 +912,20 @@ public sealed class RunTestViewModelTests
             });
         };
 
+        void DispatchCurrentBatch()
+        {
+            if (publishImmediately) return;
+            // The worker posts Stop and Clear state as well as the acknowledgement.
+            // Run only the callbacks already queued. The next prompt must wait.
+            var count = queued.Count;
+            Assert.NotEmpty(queued);
+            for (var index = 0; index < count; index++) queued.Dequeue()();
+        }
+
         var continuing = vm.ContinueOperatorAttentionAsync();
-        if (!publishImmediately) queued.Dequeue()();
+        DispatchCurrentBatch();
         await continuing.WaitAsync(TimeSpan.FromSeconds(5));
+        if (!publishImmediately) Assert.NotEmpty(queued);
         while (queued.TryDequeue(out var update)) update();
 
         Assert.Equal(first.Id, acknowledged);
@@ -923,7 +934,7 @@ public sealed class RunTestViewModelTests
         Assert.Equal(second.Message, vm.Interaction.OperatorPromptMessage);
 
         var finishing = vm.ContinueOperatorAttentionAsync();
-        if (!publishImmediately) queued.Dequeue()();
+        DispatchCurrentBatch();
         await finishing.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(second.Id, openTap.LastInteractionResponse?.RequestId);
         Assert.False(vm.Interaction.IsAwaitingOperator);
