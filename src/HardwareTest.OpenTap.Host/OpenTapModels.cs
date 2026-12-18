@@ -191,7 +191,8 @@ public sealed class OpenTapStepNode
     public bool IsStage { get; set; }
     public List<OpenTapStepNode> Children { get; init; } = [];
 
-    /// Resolve exactly one full path. Only use a short name when no path matches.
+    /// Resolve exactly one full path. A path that disappeared after a rename
+    /// must never fall back to a literal name containing the path separator.
     public static OpenTapStepNode? Resolve(IEnumerable<OpenTapStepNode> roots, string path)
     {
         if (string.IsNullOrWhiteSpace(path)) return null;
@@ -213,6 +214,6 @@ public sealed class OpenTapStepNode
             }
             foreach (var child in node.Children) pending.Push(child);
         }
-        return exact ?? (ambiguousName ? null : byName);
+        return exact ?? (ambiguousName || path.Contains('/') ? null : byName);
     }
 }

@@ -143,6 +143,10 @@ public sealed class RunGuardEditTests
     [InlineData(true, "collision")]
     [InlineData(false, "exchange")]
     [InlineData(true, "exchange")]
+    [InlineData(false, "literal-edit")]
+    [InlineData(true, "literal-edit")]
+    [InlineData(false, "literal-run")]
+    [InlineData(true, "literal-run")]
     public async Task Forwarded_names_resolve_only_current_step_identities(bool isolated, string change)
     {
         using var temp = new TempDataDirectory();
@@ -157,6 +161,12 @@ public sealed class RunGuardEditTests
             _ = TypeData.GetTypeData(child).GetMember(nameof(ITestStep.Name))
                 .Parameterize(target: plan, source: child, name: "Rename" + name);
         }
+        if (change.StartsWith("literal-", StringComparison.Ordinal))
+        {
+            var other = new TestGroupStep { Name = "Other" };
+            other.ChildTestSteps.Add(new TestGroupStep { Name = "Group/A" });
+            plan.ChildTestSteps.Add(other);
+        }
         var path = Path.Combine(temp.Path, "renamed.TapPlan");
         plan.Save(path);
         var settings = new AppSettings { DataDirectory = temp.Path, UseMockVisa = true, CrashEnabled = false };
@@ -168,7 +178,21 @@ public sealed class RunGuardEditTests
         void Rename(string key, string value)
             => Assert.True(session.TrySetParameter(OpenTapParameterBridge.FormatPlanMemberKey("Rename" + key), value));
         Rename("A", change == "collision" ? "b" : "Temp");
-        if (change == "collision")
+        if (change.StartsWith("literal-", StringComparison.Ordinal))
+        {
+            const string stale = "Group/A";
+            const string current = "Other/Group/A";
+            if (change == "literal-run")
+                await Assert.ThrowsAsync<InvalidOperationException>(() => session.RunSelectionAsync(stale));
+            else
+                Assert.False(session.TrySetStepEnabled(stale, false));
+            Assert.Null(OpenTapStepNode.Resolve(session.StepTree, stale));
+            Assert.True(Assert.Single(session.StepTree[1].Children).Enabled);
+            Assert.True(session.TrySetStepEnabled(current, false));
+            Assert.False(Assert.Single(session.StepTree[1].Children).Enabled);
+            Assert.True(session.TrySetStepEnabled("Group/Temp", false));
+        }
+        else if (change == "collision")
         {
             Assert.False(session.TrySetStepEnabled("Group/B", false));
             Assert.False(session.TrySetStepEnabled("B", false));
