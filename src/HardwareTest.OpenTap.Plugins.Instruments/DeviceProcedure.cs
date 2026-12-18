@@ -13,9 +13,20 @@ public sealed class DeviceProcedure : IDisposable
     private readonly Entry[] _entries;
     private readonly WorkflowOptions _options;
     private int _busy, _disposed;
-    private sealed record Entry(RegisteredInstrument Resource, RegisteredInstrument.ProcedurePin Pin,
-        IReadOnlyList<CatalogOperation> Required, DeviceReservation Reservation);
-    private DeviceProcedure(Entry[] entries, WorkflowOptions options) { _entries = entries; _options = options; }
+    private readonly CancellationToken _reservationStop;
+    private sealed class Entry(RegisteredInstrument resource, RegisteredInstrument.ProcedurePin pin,
+        IReadOnlyList<CatalogOperation> required, DeviceReservation reservation)
+    {
+        internal RegisteredInstrument Resource { get; } = resource;
+        internal RegisteredInstrument.ProcedurePin Pin { get; } = pin;
+        internal IReadOnlyList<CatalogOperation> Required { get; } = required;
+        internal DeviceReservation Reservation { get; set; } = reservation;
+        internal Guid ReservationId { get; set; } = Guid.NewGuid();
+        internal bool Detached { get; set; }
+        internal List<DispatchReceipt> Retired { get; } = [];
+    }
+    private DeviceProcedure(Entry[] entries, WorkflowOptions options, CancellationToken stop)
+    { _entries = entries; _options = options; _reservationStop = stop; }
 
     /// <summary>Pin every host resource, then reserve in immutable client-ID order. Failure rolls back
     /// untouched logical reservations without sending commands. All resources must already be open.</summary>
@@ -69,7 +80,7 @@ public sealed class DeviceProcedure : IDisposable
                 var reservation = pin.Client.Reserve(participant.RequiredOperations, options, cancellationToken);
                 entries.Add(new(participant.Resource, pin, participant.RequiredOperations, reservation));
             }
-            return new([.. entries], options);
+            return new([.. entries], options, cancellationToken);
         }
         catch
         {
@@ -104,22 +115,144 @@ public sealed class DeviceProcedure : IDisposable
     public CatalogReply Invoke(RegisteredInstrument resource, CatalogRequest request, CancellationToken cancellationToken = default)
     {
         Enter();
-        try { CheckForwardOwnership(); return Find(resource).Reservation.Invoke(request, cancellationToken); }
+        try
+        {
+            CheckForwardOwnership();
+            var entry = Find(resource);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _reservationStop);
+            return resource.ExecuteTracked(request, resource.Name, entry.ReservationId, linked.Token, out _,
+                (_, token) => entry.Reservation.Invoke(request, token), reply => reply, _options);
+        }
         finally { Leave(); }
+    }
+
+    /// <summary>Retire only the faulted participant. The replacement reservation inherits
+    /// the original cancellation, declared operations and forward deadline.</summary>
+    public void RecoverSession(RegisteredInstrument resource, Exception failure, CancellationToken cancellationToken = default)
+    {
+        Enter();
+        DeviceReservation? pending = null;
+        try
+        {
+            var entry = Find(resource);
+            var replacementId = Guid.NewGuid();
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _reservationStop);
+            resource.Recover(failure, entry.ReservationId, (token, retired) =>
+            {
+                // The SDK retirement API has no forward budget. Check the same
+                // origin after the pause gate, before admitting any clear.
+                var elapsed = _options.Clock.Now - _options.ForwardOrigin!.Value;
+                if (elapsed < TimeSpan.Zero)
+                    throw new WorkflowException(WorkflowErrorCode.InvalidPlan, "Procedure clock precedes its forward origin.");
+                if (elapsed >= _options.Timeout)
+                    throw new WorkflowException(WorkflowErrorCode.Deadline, "Procedure deadline expired before addressed recovery.");
+                token.ThrowIfCancellationRequested();
+                try { entry.Reservation.RetireOwnedState(addressedDeviceClearAuthorized: true, token); }
+                finally
+                {
+                    // The SDK may have completed retirement before reporting a
+                    // late cancellation. An idle pinned client has no live owner.
+                    entry.Detached = entry.Pin.Client.Snapshot.Health == ClientHealth.Idle;
+                    if (entry.Detached) retired();
+                }
+                // Successful retirement invalidated this owner and every sub-owner.
+                entry.Reservation.Dispose();
+                token.ThrowIfCancellationRequested();
+                pending = entry.Pin.Client.Reserve(entry.Required, _options, _reservationStop);
+                token.ThrowIfCancellationRequested();
+                return replacementId;
+            }, linked.Token, _options);
+            // Publish only after the registered owner and journal have both
+            // accepted recovery. A late failure must leave no forward authority.
+            lock (entry)
+            {
+                entry.Retired.AddRange(entry.Reservation.Dispatches);
+                entry.Reservation = pending ?? throw new InvalidOperationException("Recovery did not replace the reservation.");
+                entry.ReservationId = replacementId;
+                entry.Detached = false;
+                pending = null;
+            }
+        }
+        finally
+        {
+            try { pending?.Dispose(); }
+            finally { Leave(); }
+        }
     }
     /// <summary>Delay with the logical reservation held, without a provider transaction or board lease.</summary>
     public void Delay(RegisteredInstrument resource, TimeSpan delay, CancellationToken cancellationToken = default)
     { Enter(); try { CheckForwardOwnership(); Find(resource).Reservation.Delay(delay, cancellationToken); } finally { Leave(); } }
     public BindingContext Binding(RegisteredInstrument resource) => Find(resource).Pin.Client.Binding;
-    public IReadOnlyList<DispatchReceipt> Dispatches(RegisteredInstrument resource) => Find(resource).Reservation.Dispatches;
+    public IReadOnlyList<DispatchReceipt> Dispatches(RegisteredInstrument resource)
+    {
+        var entry = Find(resource);
+        lock (entry) return [.. entry.Retired, .. entry.Reservation.Dispatches];
+    }
     /// <summary>Finite safe cleanup uses the core runner's fresh budget, live transitive claims and independent healthy actions.
     /// It cannot bypass the station broker's outer run cancellation authority.</summary>
     public IReadOnlyList<CleanupOutcome> Cleanup(CleanupPlan plan, CancellationToken cancellationToken = default)
     {
         Enter();
-        try { return CleanupRunner.Run(plan, _entries.Select(entry => CleanupParticipant.From(entry.Reservation)), _options, cancellationToken); }
+        try
+        {
+            foreach (var entry in _entries) entry.Resource.InterruptRetry();
+            var outcomes = CleanupCurrentOwners(plan, cancellationToken);
+            foreach (var outcome in outcomes.Where(item => !item.Succeeded))
+                RegisteredDevices.ReportFailure("Procedure cleanup / " + outcome.Step,
+                    outcome.Failure ?? new InvalidOperationException(outcome.SkipReason ?? outcome.Disposition.ToString()),
+                    _entries.Single(entry => entry.Pin.Client.Binding.ClientId == outcome.TargetBinding?.ClientId).Pin.Journal);
+            return outcomes;
+        }
+        catch (Exception error)
+        {
+            RegisteredDevices.ReportFailure("Procedure cleanup", error, _entries[0].Pin.Journal);
+            throw;
+        }
         finally { Leave(); }
     }
+    private IReadOnlyList<CleanupOutcome> CleanupCurrentOwners(CleanupPlan plan, CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        var participants = _entries.Where(entry => !entry.Detached).Select(entry => CleanupParticipant.From(entry.Reservation));
+        if (!_entries.Any(entry => entry.Detached)) return CleanupRunner.Run(plan, participants, _options, token);
+
+        // The SDK claims all participants up front. A structurally stale owner
+        // would prevent even independent source-off actions from running.
+        var entries = _entries.ToDictionary(entry => entry.Pin.Client.Binding.ClientId);
+        var outcomes = new Dictionary<string, CleanupOutcome>(StringComparer.Ordinal);
+        var live = new List<CleanupStep>();
+        foreach (var step in plan.Steps)
+        {
+            // Preserve whole-plan validation, even for actions excluded below.
+            if (!entries.TryGetValue(step.ClientId, out var entry) || !entry.Required.Contains(CleanupOperation(step.Action)))
+                throw new WorkflowException(WorkflowErrorCode.InvalidPlan, "Cleanup target or operation was not declared in its reservation.");
+            if (entry.Detached)
+                outcomes.Add(step.Id, new(step.Id, false, false, "Reservation retired without replacement.", null,
+                    CleanupDisposition.Unknown, TargetBinding: entry.Pin.Client.Binding));
+            else if (step.RequiresSucceeded.Any(outcomes.ContainsKey))
+                outcomes.Add(step.Id, new(step.Id, false, false, "A prerequisite has no live cleanup authority.", null,
+                    CleanupDisposition.SkippedUnsafe, TargetBinding: entry.Pin.Client.Binding));
+            else live.Add(step);
+        }
+
+        // One SDK run retains its shared budget and transitive authority checks.
+        foreach (var outcome in CleanupRunner.Run(new CleanupPlan(live), participants, _options, token))
+            outcomes.Add(outcome.Step, outcome);
+        return Array.AsReadOnly(plan.Steps.Select(step => outcomes[step.Id]).ToArray());
+    }
+
+    private static CatalogOperation CleanupOperation(CleanupAction action) => action switch
+    {
+        CleanupAction.DisableDcOutput => CatalogOperation.DcPowerSupplyOutputEnable,
+        CleanupAction.VerifyDcOutputOff => CatalogOperation.DcPowerSupplyOutputStateQuery,
+        CleanupAction.DisableRfOutput => CatalogOperation.RfSignalGeneratorOutputEnable,
+        CleanupAction.VerifyRfOutputOff => CatalogOperation.RfSignalGeneratorOutputStateQuery,
+        CleanupAction.DisableFunctionOutput => CatalogOperation.FunctionGeneratorOutputEnable,
+        CleanupAction.OpenChannels => CatalogOperation.SwitchOpenChannels,
+        CleanupAction.VerifyChannelOpen => CatalogOperation.SwitchChannelIsClosed,
+        _ => throw new WorkflowException(WorkflowErrorCode.InvalidPlan, "Unrecognized cleanup operation.")
+    };
+
     public void Complete()
     {
         Enter();

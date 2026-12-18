@@ -165,7 +165,7 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
             double? value = null;
             try
             {
-                value = read(Control.Token);
+                value = Control.ReadPending(request.Id, read);
             }
             catch (Exception error) when (error is not (OutOfMemoryException or StackOverflowException))
             {
@@ -326,6 +326,10 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
                 _commissioning,
                 _commissioningUses);
 
+            var journal = new DeviceOperationJournal(plan, Guid.NewGuid(),
+                DeviceRecoveryPolicy.Read(Environment.GetEnvironmentVariable(DeviceRecoveryPolicy.Variable), _logger),
+                _clock, started, Control.Token, Control, deviceFailures.Enqueue);
+            var abortedRetries = new List<string>();
             var inheritedConnector = global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.Connector;
             var inheritedResolver = global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.BindingResolver;
             var planRun = await RunInEngineContextAsync(() =>
@@ -334,6 +338,8 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
                     global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.BindingResolver = inheritedResolver;
                     InstallExecutionTransport?.Invoke();
                     global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.CompositionOwner = compositionOwner;
+                    var previousJournal = RegisteredDevices.Journal;
+                    RegisteredDevices.Journal = journal;
                     var previousRecorder = RegisteredDevices.RegisterCommissioning;
                     RegisteredDevices.RegisterCommissioning = listener.RegisterCommissioning;
                     var previousSlots = global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.AuthoredSlots;
@@ -344,17 +350,7 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
                     var previousOperationFailure = global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.OperationFailure;
                     var previousExecutionGate = global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.WaitForExecution;
                     global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.WaitForExecution = WaitIfPaused;
-                    global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.OperationFailure = (operation, error) =>
-                    {
-                        if (error is not global::HardwareTest.OpenTap.Plugins.Instruments.WorkflowExecutionException
-                            && Control.IsCancellationRequested && (error.GetBaseException() is OperationCanceledException
-                                or InstrumentComponents.Drivers.DriverException { Kind: InstrumentComponents.Drivers.DriverErrorKind.Cancelled or InstrumentComponents.Drivers.DriverErrorKind.CancelledBeforeDispatch }))
-                        {
-                            return;
-                        }
-
-                        deviceFailures.Enqueue(operation + ": " + error.Message);
-                    };
+                    RegisteredDevices.OperationFailure = journal.ReportPermanent;
                     BrokerDeviceConnector.OnDeviceFailure = deviceFailures.Enqueue;
                     BrokerDeviceConnector.RunCancellation = Control.Token;
                     global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.RunCancellation = Control.Token;
@@ -370,8 +366,14 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
                         var engineThread = TapThread.Current;
                         using var abort = _cancelExecuteWithToken ? Control.Token.Register(() => engineThread.Abort()) : default;
                         _interventionEngine = engineThread;
+                        plan.BreakOffered += journal.Starting;
                         try { return plan.Execute(listeners, []); }
-                        finally { _interventionEngine = null; }
+                        finally
+                        {
+                            plan.BreakOffered -= journal.Starting;
+                            _interventionEngine = null;
+                            journal.Finish(listener, _events, abortedRetries);
+                        }
                     }
                     catch (Exception error) { executionFailure = error; throw; }
                     finally
@@ -381,6 +383,7 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
                         { throw new AggregateException("Execution and runtime detachment both failed.", executionFailure, cleanup); }
                         finally
                         {
+                            RegisteredDevices.Journal = previousJournal;
                             RegisteredDevices.RegisterCommissioning = previousRecorder;
                             global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.AuthoredSlots = previousSlots;
                             BrokerDeviceConnector.RunCancellation = previousDeviceCancellation;
@@ -396,8 +399,21 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
             var guidance = _events.LastOrDefault(mark => string.Equals(mark.Name, "OperatorGuidance", StringComparison.OrdinalIgnoreCase))?.Label;
 
             var verdict = planRun.Verdict;
-            if (!deviceFailures.IsEmpty) verdict = Verdict.Error;
-            var result = !deviceFailures.IsEmpty ? RunResult.Error : MapVerdict(verdict, cancelled: Control.IsCancellationRequested);
+            var result = MapVerdict(verdict, cancelled: Control.IsCancellationRequested);
+            // An aborted child does not prove recovery. A parent can replace
+            // that verdict, so preserve cancellation only for an actual stop.
+            if (result != RunResult.Cancelled)
+                foreach (var fault in abortedRetries) deviceFailures.Enqueue(fault);
+            if (!deviceFailures.IsEmpty)
+            {
+                verdict = Verdict.Error;
+                result = RunResult.Error;
+            }
+            else if (result == RunResult.Passed && journal.RecoveredStepFailed)
+            {
+                verdict = Verdict.Fail;
+                result = RunResult.Failed;
+            }
             var summary = BuildSummary(
                 runId,
                 planDisplayName ?? plan.Name,

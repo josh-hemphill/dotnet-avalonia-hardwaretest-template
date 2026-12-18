@@ -52,6 +52,16 @@ internal sealed partial class ProgressResultListener
         sample.LoopPath = execution.Loop;
         sample.IterationIndex = execution.Iteration;
     }
+    internal Verdict? RecoveryVerdict(TestStepRun run)
+    {
+        var verdict = run.Verdict;
+        return _executions.TryGetValue(run.Id, out var execution) && execution.Producer == run.TestStepId
+            && verdict is Verdict.Pass or Verdict.Fail && _completedVerdicts.GetValueOrDefault(run.Id) == verdict.ToString()
+            ? verdict : null;
+    }
+
+    internal void StampDeviceEvent(StoredEvent mark, Guid stepRunId) => StampExecution(mark, stepRunId);
+
     private void StampExecution(StoredEvent mark, Guid stepRunId)
     {
         if (!_executions.TryGetValue(stepRunId, out var execution)) return;

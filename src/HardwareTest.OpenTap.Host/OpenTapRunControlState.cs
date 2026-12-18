@@ -1,4 +1,5 @@
 using HardwareTest.OpenTap.Plugins.Basic;
+using InstrumentComponents.Workflows;
 
 namespace HardwareTest.OpenTap.Host;
 
@@ -15,6 +16,13 @@ public sealed class OpenTapRunControlState : IDisposable
     private readonly HashSet<CancellationTokenSource> _retired = [];
     private readonly ManualResetEventSlim _pauseGate = new(true);
     private bool _disposed;
+    private bool _manualPause;
+
+    // A readout belongs to the synchronous callback only. Neither a sibling
+    // step nor a queued continuation may inherit admission through the prompt.
+    private sealed record Readout(OpenTapRunControlState Control, string Id, TaskCompletionSource<OperatorInteractionResponse> Completion);
+    [ThreadStatic] private static Readout? _readout;
+    internal sealed class ReadoutEndedException : OperationCanceledException;
 
     public bool IsPaused
     {
@@ -108,6 +116,7 @@ public sealed class OpenTapRunControlState : IDisposable
     {
         lock (_sync)
         {
+            _manualPause = true;
             IsPaused = true;
             _pauseGate.Reset();
         }
@@ -132,7 +141,7 @@ public sealed class OpenTapRunControlState : IDisposable
             IsAwaitingOperator = false;
             OperatorPromptMessage = null;
             PendingInteraction = null;
-            IsPaused = false;
+            _manualPause = IsPaused = false;
             _pauseGate.Set();
         }
 
@@ -157,7 +166,7 @@ public sealed class OpenTapRunControlState : IDisposable
             // During a run, OnRunCancelled opens the pause gate after the token is signalled.
             if (cancellation is null)
             {
-                IsPaused = false;
+                _manualPause = IsPaused = false;
                 _pauseGate.Set();
             }
             else
@@ -187,20 +196,85 @@ public sealed class OpenTapRunControlState : IDisposable
         RaiseOperatorState();
     }
 
-    public void WaitIfPaused()
+    public void WaitIfPaused() => WaitIfPaused(CancellationToken.None);
+
+    private void WaitIfPaused(CancellationToken stop, WorkflowOptions? options = null)
     {
+        var origin = options?.ForwardOrigin;
+        TimeSpan? last = null;
         while (true)
         {
+            bool paused;
             lock (_sync)
             {
+                stop.ThrowIfCancellationRequested();
                 _cts?.Token.ThrowIfCancellationRequested();
-                if (!IsPaused)
-                {
-                    return;
-                }
+                paused = IsPaused;
             }
 
-            _ = _pauseGate.Wait(50);
+            // Never call a product clock under the control lock. A pause must
+            // not strand a procedure before its independent cleanup can run.
+            if (!paused && last is null) return;
+            var waitMs = 50;
+            if (options is not null)
+            {
+                var now = options.Clock.Now;
+                stop.ThrowIfCancellationRequested();
+                origin ??= now;
+                if (now < TimeSpan.Zero || now < origin || now < last)
+                    throw new WorkflowException(WorkflowErrorCode.InvalidPlan, "Workflow clock regressed during pause.");
+                last = now;
+                var remaining = options.Timeout - (now - origin.Value);
+                if (remaining <= TimeSpan.Zero)
+                    throw new WorkflowException(WorkflowErrorCode.Deadline, "Workflow forward deadline expired during pause.");
+                waitMs = Math.Min(waitMs, (int)Math.Ceiling(remaining.TotalMilliseconds));
+            }
+            // A clock callback can race a new Pause during the final sample.
+            if (!paused)
+            {
+                lock (_sync)
+                {
+                    stop.ThrowIfCancellationRequested();
+                    _cts?.Token.ThrowIfCancellationRequested();
+                    if (!IsPaused) return;
+                }
+            }
+            _ = _pauseGate.Wait(waitMs, stop);
+        }
+    }
+
+    internal double? ReadPending(string id, Func<CancellationToken, double?> read)
+    {
+        var previous = _readout;
+        CancellationToken token;
+        lock (_sync)
+        {
+            if (_manualPause || PendingInteraction?.Id != id || _cts is null || _cts.IsCancellationRequested
+                || !_interactions.TryGetValue(id, out var completion) || completion.Task.IsCompleted) return null;
+            token = _cts.Token;
+            _readout = new(this, id, completion);
+        }
+        try { return read(token); }
+        finally { _readout = previous; }
+    }
+
+    internal bool InReadout => _readout?.Control == this;
+
+    internal void WaitForDevice(CancellationToken stop, bool measurement, WorkflowOptions? options = null)
+    {
+        if (_readout is not { } scope || scope.Control != this)
+        {
+            WaitIfPaused(stop, options);
+            return;
+        }
+
+        lock (_sync)
+        {
+            stop.ThrowIfCancellationRequested();
+            if (_manualPause || scope.Completion.Task.IsCompleted || PendingInteraction?.Id != scope.Id
+                || _interactions.GetValueOrDefault(scope.Id) != scope.Completion) throw new ReadoutEndedException();
+            if (!measurement)
+                throw new InvalidOperationException("Live readouts require an approved 34401A DC voltage measurement. Finish the prompt before other operations or recovery.");
         }
     }
 
@@ -295,7 +369,7 @@ public sealed class OpenTapRunControlState : IDisposable
             IsAwaitingOperator = false;
             OperatorPromptMessage = null;
             PendingInteraction = null;
-            IsPaused = false;
+            _manualPause = IsPaused = false;
             _pauseGate.Set();
             retired = DetachCts_NoLock();
         }
@@ -317,7 +391,7 @@ public sealed class OpenTapRunControlState : IDisposable
             IsAwaitingOperator = false;
             OperatorPromptMessage = null;
             PendingInteraction = null;
-            IsPaused = false;
+            _manualPause = IsPaused = false;
             _pauseGate.Set();
         }
     }
