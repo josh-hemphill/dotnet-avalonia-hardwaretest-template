@@ -502,8 +502,9 @@ public partial class ResultsViewModel
                     return;
                 }
 
+                var openedKind = run.Reports.First(report => ReportArtifactRoles.IsWorking(report.Role) && report.PdfPath == path).Kind;
                 ReportOpened?.Invoke(this, path);
-                Status = $"Opened default report ({run.DefaultReportKind ?? ProgramCatalog.ResolveDefaultReportKind(run.PlanId)}).";
+                Status = $"Opened default report ({openedKind}).";
             }).ConfigureAwait(false);
         }
         catch (Exception error) when (error is InvalidDataException or IOException or System.Text.Json.JsonException or UnauthorizedAccessException)

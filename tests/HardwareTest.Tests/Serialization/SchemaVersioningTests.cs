@@ -40,6 +40,9 @@ public sealed class SchemaVersioningTests
     [InlineData("other?", "other*")]
     [InlineData("other", "mixed")]
     [InlineData("other", "other.")]
+    [InlineData("other", "other .")]
+    [InlineData("other", "other. .")]
+    [InlineData("other", "...")]
     public async Task Mixed_scopes_cannot_publish_the_same_run_twice(string ordinary, string diagnostic)
     {
         using var temp = new TempDataDirectory();

@@ -74,6 +74,7 @@ public static class ReportRevisions
     {
         var baseline = await store.LoadEvidenceSnapshotAsync(run.RunId, cancellationToken).ConfigureAwait(false);
         var candidate = Clone(baseline?.Run ?? run);
+        await FileSuiteRunStore.RequireCompatibleAggregateAsync(candidate, store, cancellationToken).ConfigureAwait(false);
         if (baseline is null) await RefreshHistoryAsync(candidate, store, cancellationToken).ConfigureAwait(false);
         StationHealthEvidence.Validate(candidate, seal: true);
         return (candidate, baseline);
@@ -187,6 +188,7 @@ public sealed class FileReportRevisionStore(IRunStore runs, IClock? clock = null
         if (run.IsDiagnosticSelection) throw new InvalidOperationException("Diagnostic selections cannot be certified.");
         if (run.Simulation is not null) throw new InvalidOperationException("Simulation reports support diagnostic use only.");
         var candidate = ReportRevisions.Clone(run);
+        await FileSuiteRunStore.RequireCompatibleAggregateAsync(candidate, runs, cancellationToken).ConfigureAwait(false);
         await ReportRevisions.RefreshHistoryAsync(candidate, runs, cancellationToken).ConfigureAwait(false);
         var snapshot = JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord);
         var id = Guid.NewGuid().ToString("N");

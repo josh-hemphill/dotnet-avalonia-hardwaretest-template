@@ -63,7 +63,9 @@ public sealed class TypstReportService(
         bool useSuiteAggregate, CancellationToken cancellationToken)
     {
         ReportEvidenceWriteGuard.RequireReportWritable(run, _runStore.GetRunDirectory(run.RunId));
-        using var operation = await ReportRevisions.LockAsync(_runStore.GetRunDirectory(run.RunId), cancellationToken).ConfigureAwait(false);
+        // The suite store already holds this gate together with its members.
+        using var operation = useSuiteAggregate ? null
+            : await ReportRevisions.LockAsync(_runStore.GetRunDirectory(run.RunId), cancellationToken).ConfigureAwait(false);
         var (candidate, baseline) = await ReportRevisions.CaptureInputsAsync(run, _runStore, cancellationToken).ConfigureAwait(false);
         RequireMatchingScope(run, baseline?.Run);
         if (useSuiteAggregate)
@@ -163,39 +165,18 @@ public sealed class TypstReportService(
     public async Task<string> GenerateSuitePdfAsync(SuiteRunRecord suiteRun, CancellationToken cancellationToken = default)
     {
         ReportEvidenceWriteGuard.RequireDistinctRunDirectories(suiteRun);
-        foreach (var child in suiteRun.PlanRuns)
+        var store = _suiteRunStore switch
         {
-            ReportEvidenceWriteGuard.RequireReportWritable(child, _runStore.GetRunDirectory(child.RunId));
-            var stored = await _runStore.LoadAsync(child.RunId, cancellationToken).ConfigureAwait(false);
-            RequireMatchingScope(child, stored);
-        }
-        if (suiteRun.IsSchemaReadOnly)
-        {
-            var storedVersion = Math.Max(suiteRun.StoredSchemaVersion, suiteRun.SchemaVersion);
-            if (storedVersion > SchemaVersions.SuiteRunRecord)
-            {
-                throw new SchemaReadOnlyException(DocumentSchemaGate.Evaluate(
-                    SchemaDocumentTypes.SuiteRunRecord, storedVersion, SchemaVersions.SuiteRunRecord));
-            }
-            throw new InvalidOperationException("This suite run is read-only; reports cannot be regenerated.");
-        }
-        DocumentSchemaGate.RequireWritable(SchemaDocumentTypes.SuiteRunRecord, suiteRun.SchemaVersion,
-            SchemaVersions.SuiteRunRecord,
-            _suiteRunStore is null ? null : Path.Combine(_suiteRunStore.GetSuiteRunDirectory(suiteRun.SuiteRunId), "suite-run.json"));
-        if (_suiteRunStore is not null)
-        {
-            var previous = await _suiteRunStore.LoadAsync(suiteRun.SuiteRunId, cancellationToken).ConfigureAwait(false);
-            if (previous is not null)
-            {
-                var included = suiteRun.PlanRuns.Where(child => child.IsDiagnosticSelection).Select(child => child.RunId).ToHashSet(StringComparer.Ordinal);
-                if (previous.PlanRuns.Any(child => child.IsDiagnosticSelection && !included.Contains(child.RunId)))
-                    throw new InvalidOperationException("A diagnostic member is missing from the suite. Reload it before reporting.");
-            }
-            await CurrentDocumentFile.ValidateWriteDestinationAsync(
-                Path.Combine(_suiteRunStore.GetSuiteRunDirectory(suiteRun.SuiteRunId), "suite-run.json"),
-                AppJsonContext.Default.SuiteRunRecord, SchemaDocumentTypes.SuiteRunRecord, SchemaVersions.SuiteRunRecord,
-                cancellationToken).ConfigureAwait(false);
-        }
+            FileSuiteRunStore files => files,
+            null => new FileSuiteRunStore(_runStore, Path.GetDirectoryName(_runStore.GetRunDirectory(suiteRun.SuiteRunId))!),
+            _ => throw new InvalidOperationException("Suite reporting requires a store that locks the complete suite during publication."),
+        };
+        return await store.PublishReportAsync(suiteRun, _runStore, candidate => RenderSuiteAsync(candidate, cancellationToken),
+            persistSuite: _suiteRunStore is not null, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<string> RenderSuiteAsync(SuiteRunRecord suiteRun, CancellationToken cancellationToken)
+    {
         // Each child has already passed RequireReportWritable independently. Preserve its
         // boundaries in the flattened report because another plan may reuse its step IDs.
         var aggregate = new TestRunRecord
@@ -223,14 +204,7 @@ public sealed class TypstReportService(
 
         var reports = await GenerateReportsAsync(aggregate, [ReportKinds.Status], history: null, compileIdentity: null,
             useSuiteAggregate: true, cancellationToken).ConfigureAwait(false);
-        var path = reports.Single().PdfPath;
-        suiteRun.ReportPdfPath = path;
-        if (_suiteRunStore is not null)
-        {
-            await _suiteRunStore.SaveAsync(suiteRun, CancellationToken.None).ConfigureAwait(false);
-        }
-
-        return path;
+        return reports.Single().PdfPath;
     }
 
     public Task<byte[]> CompileTemplateAsync(TestRunRecord run, CancellationToken cancellationToken = default)
@@ -251,6 +225,7 @@ public sealed class TypstReportService(
             {
                 var stored = await _runStore.LoadAsync(snapshot.RunId, cancellationToken).ConfigureAwait(false);
                 RequireMatchingScope(snapshot, stored);
+                await FileSuiteRunStore.RequireCompatibleAggregateAsync(snapshot, _runStore, cancellationToken).ConfigureAwait(false);
             }
             return CompileTemplateCore(snapshot, resolved, history: null, KindTitle(resolved), cancellationToken, compileIdentity);
         }, cancellationToken);

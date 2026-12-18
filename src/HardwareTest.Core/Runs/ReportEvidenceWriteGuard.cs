@@ -12,7 +12,8 @@ internal static class ReportEvidenceWriteGuard
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var id in suite.PlanRuns.Select(child => child.RunId).Prepend(suite.SuiteRunId))
         {
-            if (!names.Add(PortableFileNames.Sanitize(id).TrimEnd('.')))
+            var directory = PortableFileNames.Sanitize(id).TrimEnd('.', ' ');
+            if (directory.Length == 0 || !names.Add(directory))
                 throw new InvalidDataException("Suite and child run IDs must resolve to distinct run directories.");
         }
     }
