@@ -112,3 +112,34 @@ syncBuiltinESMExports();
     await fs.rm(directory, { recursive: true, force: true });
   }
 });
+
+test("CI builds narrow graphs only for their intended suites and publishes independently", { skip: process.platform === "win32" }, async () => {
+  const yaml = await readTextFile(new URL("../../.github/workflows/ci-suite.yml", import.meta.url));
+  const build = yaml.split("id: build\n")[1]!.split("\n      - name:")[0]!;
+  assertStringIncludes(build, "if: inputs.suite != 'publish'");
+  const script = build.split("run: |\n")[1]!;
+  const common = "exec node tools/ci/main.ts build --rid ";
+  const targeted = "dotnet build tests/HardwareTest.";
+  for (const [suite, expected] of Object.entries({
+    host: common + "linux-x64 --skip-provisioning-check --host-part authoring",
+    ui: common + "linux-x64 --skip-provisioning-check",
+    vm: common + "linux-x64 --skip-provisioning-check",
+    quality: common + "linux-x64",
+    windows: common + "win-x64",
+    "windows-smoke": common + "win-x64 --skip-provisioning-check",
+    "windows-authoring-build": common + "win-x64 --skip-provisioning-check --host-part build",
+    "windows-ui": targeted + "Authoring.UI.Tests/HardwareTest.Authoring.UI.Tests.csproj -c Release -r win-x64",
+    "windows-e2e": targeted + "E2E.Tests/HardwareTest.E2E.Tests.csproj -c Release -r win-x64",
+  })) {
+    const result = await runCapture(["bash", "-c", `
+      pnpm() { echo "$@"; }
+      dotnet() { echo dotnet "$@"; }
+      ${script}
+    `], {env: {CI_SUITE: suite, CI_RID: suite.startsWith("windows") ? "win-x64" : "linux-x64"}});
+    assertEquals(result.code, 0, result.stderr);
+    assertEquals(result.stdout.trim(), expected, suite);
+  }
+  const publish = yaml.split("- name: Publish and verify")[1]!.split("\n      - name:")[0]!;
+  assertStringIncludes(publish, "if: inputs.suite == 'publish'");
+  assertStringIncludes(publish, 'main.ts publish --rid "$CI_RID"\n          pnpm exec node tools/ci/main.ts verify --rid "$CI_RID"');
+});

@@ -43,10 +43,16 @@ test("A partition cannot silently narrow the wrong command or profile", async ()
         ["test:host", "windows-smoke", "library"],
         ["test:host", "full", "typo"],
         ["build", "full", "core"],
+        ["build", "fast", "authoring"],
+        ["test:host", "windows-smoke", "authoring"],
     ]) {
         await assert.rejects(
             main([task, "--rid", "win-x64", "--profile", profile, "--host-part", part]),
             /Invalid --host-part/,
         );
     }
+});
+
+test("local all cannot opt out of package qualification", async () => {
+    await assert.rejects(main(["all", "--skip-provisioning-check"]), /requires build/);
 });

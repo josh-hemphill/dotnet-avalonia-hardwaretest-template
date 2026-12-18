@@ -71,7 +71,7 @@ test("external product fails locally for unavailable source and unapproved instr
     await git(["init"]);
     await fs.writeFile(join(local, "marker"), "approved checkout");
     await git(["add", "marker"]);
-    await git(["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "Approved source"]);
+    await git(["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--no-gpg-sign", "-m", "Approved source"]);
     const head = await git(["rev-parse", "HEAD"]);
     const locked = (commit: string) =>
       fs.writeFile(join(product, "hardwaretest-source.json"), JSON.stringify({ schemaVersion: 1, product: "SignalBoard", commit }));
@@ -146,7 +146,7 @@ test("local source export ignores checkout edits and local export attributes", a
     await localGitValue(checkout, ["init"]);
     await fs.writeFile(join(checkout, "build.props"), "committed build settings");
     await localGitValue(checkout, ["add", "build.props"]);
-    await localGitValue(checkout, ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "Pin source"]);
+    await localGitValue(checkout, ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--no-gpg-sign", "-m", "Pin source"]);
     const head = await localGitValue(checkout, ["rev-parse", "HEAD"]);
     const info = join(checkout, ".git", "info", "attributes");
     await fs.writeFile(join(checkout, "build.props"), "working build settings");

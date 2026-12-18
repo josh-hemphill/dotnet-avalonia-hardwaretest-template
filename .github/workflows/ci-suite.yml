@@ -27,6 +27,12 @@ jobs:
       CI_RID: ${{ inputs.rid }}
       CI_SUITE: ${{ inputs.suite }}
       CI_PROFILE: ${{ inputs.profile }}
+      CACHE_TEST_PROJECTS: >-
+        ${{ inputs.suite == 'windows-ui' && 'tests/HardwareTest.Authoring.UI.Tests/*.csproj' ||
+            inputs.suite == 'windows-e2e' && 'tests/HardwareTest.E2E.Tests/*.csproj' ||
+            (inputs.suite == 'host' || startsWith(inputs.suite, 'windows-authoring-')) && 'tests/HardwareTest.Authoring.Tests/*.csproj' ||
+            inputs.suite == 'publish' && 'tests/HardwareTest.StandaloneVisa.CliFixture/*.csproj' ||
+            'tests/**/*.csproj' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -41,14 +47,14 @@ jobs:
         with:
           dotnet-version: "10.0.302"
           cache: true
-          # Include the partition definition only on the narrow builds. Otherwise
-          # these jobs extract the same multi-GB NuGet cache as a full build.
+          # Keep the reduced test graphs separate from full and self-contained restores.
           cache-dependency-path: |
-            **/*.csproj
+            src/**/*.csproj
             **/packages.lock.json
             Directory.Build.props
+            Directory.Packages.props
             dirs.proj
-            ${{ startsWith(inputs.suite, 'windows-authoring-') && 'tools/ci/lib/windows.ts' || '' }}
+            ${{ env.CACHE_TEST_PROJECTS }}
 
       - name: Record isolated .NET SDK identity
         shell: pwsh
@@ -83,14 +89,27 @@ jobs:
 
       - name: Build and qualify package provisioning once per OS
         id: build
+        if: inputs.suite != 'publish'
         shell: bash
         run: |
           set -euo pipefail
+          # These Windows suites only need their own project references in CI.
+          case "$CI_SUITE" in
+            windows-ui) project=HardwareTest.Authoring.UI.Tests ;;
+            windows-e2e) project=HardwareTest.E2E.Tests ;;
+            *) project='' ;;
+          esac
+          if [[ -n "$project" ]]; then
+            dotnet build "tests/$project/$project.csproj" -c Release -r "$CI_RID"
+            exit 0
+          fi
           args=()
           if [[ "$CI_SUITE" != quality && "$CI_SUITE" != windows ]]; then
             args+=(--skip-provisioning-check)
           fi
-          if [[ "$CI_SUITE" == windows-authoring-* ]]; then
+          if [[ "$CI_SUITE" == host ]]; then
+            args+=(--host-part authoring)
+          elif [[ "$CI_SUITE" == windows-authoring-* ]]; then
             args+=(--host-part "${CI_SUITE#windows-authoring-}")
           fi
           pnpm exec node tools/ci/main.ts build --rid "$CI_RID" "${args[@]}"
@@ -149,12 +168,17 @@ jobs:
               pnpm exec node tools/ci/main.ts test:host --rid "$CI_RID" --profile windows-smoke --host-part smoke
               pnpm exec node tools/ci/main.ts test:authoring-ui --rid "$CI_RID" --profile windows-smoke
               ;;
-            publish)
-              pnpm exec node tools/ci/main.ts publish --rid "$CI_RID"
-              pnpm exec node tools/ci/main.ts verify --rid "$CI_RID"
-              ;;
             *) echo "Unknown suite: $CI_SUITE" >&2; exit 1 ;;
           esac
+
+      # dotnet publish builds the shipped graph. Verification builds its own CLI fixture.
+      - name: Publish and verify from a clean checkout
+        if: inputs.suite == 'publish'
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm exec node tools/ci/main.ts publish --rid "$CI_RID"
+          pnpm exec node tools/ci/main.ts verify --rid "$CI_RID"
 
       - name: Require blocking test results
         if: ${{ !cancelled() && inputs.suite != 'quality' && inputs.suite != 'publish' }}
