@@ -154,7 +154,7 @@
                                   <TextBlock Text="Outputs"/>
                                   <TextBox Text="{Binding Outputs}" AutomationProperties.Name="Native GPIB outputs"/>
                                   <TextBlock Text="Commissioning"/>
-                                  <TextBox Text="{Binding Commissioning}" AutomationProperties.Name="Native GPIB commissioning" TextWrapping="Wrap" AcceptsReturn="True"/>
+                                  <TextBox Text="{Binding Commissioning}" AutomationProperties.Name="Native GPIB commissioning" TextWrapping="Wrap" AcceptsReturn="True" MaxHeight="220" ScrollViewer.VerticalScrollBarVisibility="Auto"/>
                                   <TextBlock Text="HP 3585B sweep timeout (ms)"/>
                                   <TextBox Text="{Binding SweepTimeoutMilliseconds}" PlaceholderText="Leave blank to use the driver default" AutomationProperties.Name="Native GPIB sweep timeout"/>
                                   <CheckBox IsThreeState="True" IsChecked="{Binding UngatedZeroSpanNormalModeConfirmed}"
