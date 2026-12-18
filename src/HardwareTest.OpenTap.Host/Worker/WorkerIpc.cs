@@ -9,7 +9,8 @@ namespace HardwareTest.OpenTap.Host.Worker;
 /// Worker method names and source-generated payload serialization.
 public static class WorkerProtocol
 {
-    public const int SchemaVersion = 1;
+    public const int SchemaVersion = 2;
+    internal const long MaxWatchdogTicks = (uint.MaxValue - 1L) * TimeSpan.TicksPerMillisecond;
 
     public const string Init = "init";
     public const string ApplySettings = "applySettings";
@@ -43,6 +44,7 @@ public static class WorkerProtocol
     public const string ListInstalledPackages = "listInstalledPackages";
     public const string ListDiscoveredDeviceAddresses = "listDiscoveredDeviceAddresses";
     public const string Progress = "progress";
+    internal const string ArmStopWatchdog = "armStopWatchdog";
 
     public static SystemTextJsonFormatter CreateFormatter()
     {
@@ -70,6 +72,8 @@ public sealed class WorkerEnvelope
 {
     public long Id { get; set; }
     public string? RunAttempt { get; set; }
+    public long? WatchdogAdmission { get; set; }
+    public long? WatchdogTicks { get; set; }
     public string Method { get; set; } = string.Empty;
     public bool Ok { get; set; } = true;
     public string? Error { get; set; }
@@ -85,6 +89,7 @@ public sealed class WorkerSettingsApplyResult
 }
 public sealed class WorkerSnapshot
 {
+    public int? IsolatedWatchdogVersion { get; set; }
     public bool? EffectiveUseMockVisa { get; set; }
     public string? EffectiveNativeGpibSimulationDigest { get; set; }
     public bool? EffectiveNativeGpibInterfaceClear { get; set; }
@@ -143,6 +148,7 @@ public sealed class WorkerSnapshot
 
 public sealed class WorkerInitRequest
 {
+    [System.Text.Json.Serialization.JsonRequired]
     public int ProtocolVersion { get; set; } = WorkerProtocol.SchemaVersion;
     public AppSettings Settings { get; set; } = new();
 }
@@ -177,6 +183,7 @@ public sealed class WorkerResumeRequest
 
 public sealed class WorkerAbortRequest
 {
+    public long? WatchdogArmedAt { get; set; }
     public bool SafetyStop { get; set; }
 }
 

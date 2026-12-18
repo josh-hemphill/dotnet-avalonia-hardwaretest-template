@@ -148,8 +148,11 @@ public sealed class OpenTapRunControlState : IDisposable
         RaiseOperatorState();
     }
 
+    internal Worker.WorkerStopWatchdog? StopWatchdog { get; set; }
+
     public void Abort()
     {
+        StopWatchdog?.Start();
         CancellationTokenSource? cancellation;
         lock (_sync)
         {
@@ -379,7 +382,8 @@ public sealed class OpenTapRunControlState : IDisposable
     public void Dispose()
     {
         lock (_sync) { if (_disposed) return; _disposed = true; }
-        CompleteRun();
+        try { CompleteRun(); }
+        finally { StopWatchdog?.Complete(); }
     }
 
     private void OnRunCancelled(CancellationTokenSource source)

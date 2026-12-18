@@ -50,6 +50,42 @@ public sealed class WorkerConfigurationTests
     }
 
     [Theory]
+    [InlineData(null)]
+    [InlineData("{}")]
+    [InlineData("{\"protocolVersion\":1}")]
+    [InlineData("{\"protocolVersion\":3}")]
+    public async Task Init_refuses_unversioned_or_mismatched_parents_before_composing_transports(string? payload)
+    {
+        var calls = 0;
+        await using var host = await RpcHarness.Create(_ => { Interlocked.Increment(ref calls); return NoHardware; });
+        var reply = await host.SendEnvelope(new()
+        {
+            Method = WorkerProtocol.Init,
+            Payload = payload is null ? null : JsonSerializer.Deserialize(payload, WorkerJsonContext.Default.JsonElement)
+        });
+        Assert.False(reply.Ok);
+        Assert.Null(reply.Payload);
+        Assert.False((await host.Send(WorkerProtocol.LoadSample)).Ok);
+        Assert.Equal(0, Volatile.Read(ref calls));
+    }
+
+    [Fact]
+    public async Task In_process_server_cannot_claim_an_isolated_watchdog()
+    {
+        await using var host = await RpcHarness.Create(_ => NoHardware);
+        var reply = await host.Send(WorkerProtocol.Init, new WorkerInitRequest(), WorkerJsonContext.Default.WorkerInitRequest);
+        Assert.True(reply.Ok, reply.Error);
+        var snapshot = WorkerProtocol.ReadPayload(reply, WorkerJsonContext.Default.WorkerSnapshot)!;
+        Assert.Null(snapshot.IsolatedWatchdogVersion);
+        Assert.Throws<InvalidOperationException>(() => OpenTapWorkerProcess.RequireIsolatedWatchdog(reply));
+        snapshot.IsolatedWatchdogVersion = WorkerProtocol.SchemaVersion + 1;
+        reply.Payload = WorkerProtocol.SerializePayload(snapshot, WorkerJsonContext.Default.WorkerSnapshot);
+        Assert.Throws<InvalidOperationException>(() => OpenTapWorkerProcess.RequireIsolatedWatchdog(reply));
+        reply.Payload = null;
+        Assert.Throws<InvalidOperationException>(() => OpenTapWorkerProcess.RequireIsolatedWatchdog(reply));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Init_is_one_shot_even_while_pending_and_failure_is_terminal(bool fail)
@@ -145,6 +181,103 @@ public sealed class WorkerConfigurationTests
         Assert.True((await host.Send(WorkerProtocol.Ping)).Ok);
         var retried = WorkerProtocol.ReadPayload(await host.Send(WorkerProtocol.ApplySettings, settings, WorkerJsonContext.Default.AppSettings), WorkerJsonContext.Default.WorkerSettingsApplyResult)!;
         Assert.True(retried.Applied, retried.Reason); Assert.False(retried.EffectiveUseMockVisa);
+    }
+
+    [Theory]
+    [InlineData(WorkerProtocol.Run)]
+    [InlineData(WorkerProtocol.RunSelection)]
+    public async Task Deadline_launch_failure_refuses_admission_without_stranding_the_next_run(string method)
+    {
+        var launches = 0;
+        var dispatches = 0;
+        Thread? deadline = null;
+        var cancelled = false;
+        await using var host = await RpcHarness.Create(_ => NoHardware, control =>
+        {
+            Interlocked.Increment(ref dispatches);
+            control.Abort();
+            cancelled = control.IsCancellationRequested;
+        }, acknowledgeProgress: true, launchDeadline: thread =>
+        {
+            if (Interlocked.Increment(ref launches) != 2) throw new OutOfMemoryException("Injected thread limit");
+            deadline = thread;
+            thread.UnsafeStart();
+        });
+        Assert.True((await host.Send(WorkerProtocol.Init, new WorkerInitRequest { Settings = new() { UseMockVisa = true } },
+            WorkerJsonContext.Default.WorkerInitRequest)).Ok);
+        Assert.True((await host.Send(WorkerProtocol.LoadSample)).Ok);
+        var refused = await host.SendEnvelope(new() { Method = method, RunAttempt = "1" });
+        Assert.False(refused.Ok);
+        Assert.Contains("watchdog", refused.Error, StringComparison.Ordinal);
+        Assert.Null(refused.Payload);
+        Assert.Equal(0, Volatile.Read(ref dispatches));
+        foreach (var command in new[] { WorkerProtocol.Abort, WorkerProtocol.GetRunAttemptState })
+            Assert.False((await host.SendEnvelope(new() { Method = command, RunAttempt = "1" })).Ok);
+
+        var next = await host.SendEnvelope(new()
+        {
+            Method = WorkerProtocol.Run,
+            RunAttempt = "1",
+            Payload = WorkerProtocol.SerializePayload(new WorkerRunRequest(), WorkerJsonContext.Default.WorkerRunRequest)
+        });
+        Assert.True(next.Ok, next.Error);
+        Assert.True(cancelled);
+        Assert.Equal(HardwareTest.Core.Runs.RunResult.Cancelled,
+            WorkerProtocol.ReadPayload(next, WorkerJsonContext.Default.WorkerRunResult)!.Summary!.Result);
+        Assert.Equal(1, dispatches);
+        Assert.Equal(2, launches);
+        Assert.NotNull(deadline);
+        Assert.True(deadline.Join(TimeSpan.FromSeconds(3)));
+    }
+
+    [Fact]
+    public async Task Expired_parent_stop_does_not_prevent_in_process_terminal_drain()
+    {
+        using var release = new ManualResetEventSlim();
+        var entered = new TaskCompletionSource<OpenTapRunControlState>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var host = await RpcHarness.Create(_ => NoHardware, control =>
+        {
+            entered.SetResult(control);
+            Assert.True(release.Wait(TimeSpan.FromSeconds(10)));
+        }, acknowledgeProgress: true);
+        Assert.True((await host.Send(WorkerProtocol.Init, new WorkerInitRequest { Settings = new() { UseMockVisa = true } },
+            WorkerJsonContext.Default.WorkerInitRequest)).Ok);
+        Assert.True((await host.Send(WorkerProtocol.LoadSample)).Ok);
+        var second = System.Diagnostics.Stopwatch.Frequency;
+        var now = System.Diagnostics.Stopwatch.GetTimestamp();
+        var run = host.SendEnvelope(new()
+        {
+            Method = WorkerProtocol.Run,
+            RunAttempt = "1",
+            WatchdogTicks = TimeSpan.TicksPerSecond,
+            WatchdogAdmission = now - 10 * second,
+            Payload = WorkerProtocol.SerializePayload(new WorkerRunRequest(), WorkerJsonContext.Default.WorkerRunRequest)
+        });
+        var control = await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        try
+        {
+            var stop = await host.SendEnvelope(new()
+            {
+                Method = WorkerProtocol.Abort,
+                RunAttempt = "1",
+                Payload = WorkerProtocol.SerializePayload(new WorkerAbortRequest { WatchdogArmedAt = now - 7 * second },
+                    WorkerJsonContext.Default.WorkerAbortRequest)
+            });
+            Assert.True(stop.Ok, stop.Error);
+            Assert.True(control.IsCancellationRequested);
+            Assert.False(await control.StopWatchdog!.Confirmation.WaitAsync(TimeSpan.FromSeconds(3)));
+            Assert.Equal(TimeSpan.Zero, control.StopWatchdog.Remaining);
+        }
+        finally { release.Set(); }
+
+        var result = await run.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal(HardwareTest.Core.Runs.RunResult.Cancelled,
+            WorkerProtocol.ReadPayload(result, WorkerJsonContext.Default.WorkerRunResult)!.Summary!.Result);
+        var terminal = await host.SendEnvelope(new() { Method = WorkerProtocol.GetRunAttemptState, RunAttempt = "1" });
+        Assert.True(terminal.Ok, terminal.Error);
+        Assert.True(WorkerProtocol.ReadPayload(terminal, WorkerJsonContext.Default.WorkerBoolResult)!.Ok);
+        Assert.True((await host.Send(WorkerProtocol.LoadSample)).Ok);
     }
 
     [Fact]
@@ -243,11 +376,11 @@ public sealed class WorkerConfigurationTests
         });
         Assert.True((await host.Send(WorkerProtocol.Init, new WorkerInitRequest(), WorkerJsonContext.Default.WorkerInitRequest)).Ok);
 
-        async Task AssertRefused(string? attempt, string reason)
+        async Task AssertRefused(string? attempt, string reason, long? watchdog = null, long? admitted = null)
         {
             foreach (var method in new[] { WorkerProtocol.Run, WorkerProtocol.RunSelection })
             {
-                var refused = await host.SendEnvelope(new() { Method = method, RunAttempt = attempt });
+                var refused = await host.SendEnvelope(new() { Method = method, RunAttempt = attempt, WatchdogTicks = watchdog, WatchdogAdmission = admitted });
                 Assert.False(refused.Ok);
                 Assert.Null(refused.Payload);
                 Assert.Contains(reason, refused.Error, StringComparison.Ordinal);
@@ -256,6 +389,10 @@ public sealed class WorkerConfigurationTests
 
         foreach (var invalid in new string?[] { null, "", "0", "01", "-1", "x", "18446744073709551616", "1 ", "١" })
             await AssertRefused(invalid, "fresh monotone");
+        foreach (var ticks in new[] { -1L, 0L, WorkerProtocol.MaxWatchdogTicks + 1, long.MaxValue })
+            await AssertRefused("2", "watchdog duration", ticks);
+        foreach (var origin in new long?[] { null, 0, -1, long.MaxValue })
+            await AssertRefused("2", "watchdog admission", TimeSpan.TicksPerSecond, origin);
         Assert.Equal(0, Volatile.Read(ref dispatches));
         var run = host.SendEnvelope(new() { Method = WorkerProtocol.Run, RunAttempt = "2", Payload = JsonSerializer.SerializeToElement(new[] { "malformed" }) });
         Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
@@ -374,12 +511,13 @@ public sealed class WorkerConfigurationTests
         private long _next;
         private RpcHarness(NamedPipeServerStream server, NamedPipeClientStream client, JsonRpc rpc, Task completion)
         { _server = server; _client = client; _rpc = rpc; ServerCompletion = completion; }
-        internal static async Task<RpcHarness> Create(Func<AppSettings, WorkerTransportComposition> compose, Action<OpenTapRunControlState>? beforeRun = null, bool acknowledgeProgress = false)
+        internal static async Task<RpcHarness> Create(Func<AppSettings, WorkerTransportComposition> compose, Action<OpenTapRunControlState>? beforeRun = null, bool acknowledgeProgress = false,
+            Action<Thread>? launchDeadline = null)
         {
             var name = "helper-config-" + Guid.NewGuid().ToString("N"); var server = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
             var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
             var accepted = server.WaitForConnectionAsync(); await client.ConnectAsync(5000); await accepted;
-            var completion = OpenTapWorkerServer.RunAsync(server, server, CancellationToken.None, compose, beforeRun);
+            var completion = OpenTapWorkerServer.RunAsync(server, server, CancellationToken.None, compose, beforeRun, launchDeadline);
             var rpc = new JsonRpc(new HeaderDelimitedMessageHandler(client, client, WorkerProtocol.CreateFormatter()));
             if (acknowledgeProgress) rpc.AddLocalRpcTarget(new PositiveProgressAck());
             rpc.StartListening();

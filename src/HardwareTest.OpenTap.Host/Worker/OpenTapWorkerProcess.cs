@@ -166,7 +166,7 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
                 var handler = new HeaderDelimitedMessageHandler(process.StandardInput.BaseStream, process.StandardOutput.BaseStream, WorkerProtocol.CreateFormatter());
                 var rpc = new JsonRpc(handler);
                 _rpc = rpc;
-                rpc.AddLocalRpcTarget(new CallbackTarget(this));
+                rpc.AddLocalRpcTarget(new CallbackTarget(this, generation.Value));
                 rpc.StartListening();
             }
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -176,17 +176,16 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
                 var init = await RequestGeneration(generation.Value, WorkerProtocol.Init, startup.InitPayload,
                     WorkerJsonContext.Default.JsonElement, deadline.Token).WaitAsync(deadline.Token).ConfigureAwait(false);
                 if (!init.Ok) throw new InvalidOperationException(init.Error ?? "OpenTAP worker init failed.");
+                var snapshot = RequireIsolatedWatchdog(init);
                 if (startup.SimulationDigest is { } digest)
                 {
-                    var snapshot = WorkerProtocol.ReadPayload(init, WorkerJsonContext.Default.WorkerSnapshot);
-                    if (snapshot?.EffectiveUseMockVisa != true
+                    if (snapshot.EffectiveUseMockVisa != true
                         || !string.Equals(snapshot.EffectiveNativeGpibSimulationDigest, digest, StringComparison.OrdinalIgnoreCase))
                     {
                         throw new InvalidOperationException("The installed Worker did not confirm the approved native GPIB simulation transcript.");
                     }
                 }
-                if (startup.InterfaceClearEnabled
-                    && WorkerProtocol.ReadPayload(init, WorkerJsonContext.Default.WorkerSnapshot)?.EffectiveNativeGpibInterfaceClear != true)
+                if (startup.InterfaceClearEnabled && snapshot.EffectiveNativeGpibInterfaceClear != true)
                 {
                     throw new InvalidOperationException("The installed Worker did not confirm the native GPIB interface-clear configuration.");
                 }
@@ -209,6 +208,14 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
         }
     }
 
+    internal static WorkerSnapshot RequireIsolatedWatchdog(WorkerEnvelope init)
+    {
+        var snapshot = WorkerProtocol.ReadPayload(init, WorkerJsonContext.Default.WorkerSnapshot);
+        if (snapshot?.IsolatedWatchdogVersion != WorkerProtocol.SchemaVersion)
+            throw new InvalidOperationException("Worker did not confirm the isolated stop watchdog. Install matching Operator and Worker versions.");
+        return snapshot;
+    }
+
     public Task<WorkerEnvelope> Request(string method, CancellationToken cancellationToken)
         => RequestCore<object?>(method, null, null, cancellationToken, onEvent: null);
 
@@ -225,8 +232,9 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
 
     internal Task<WorkerEnvelope> RequestGeneration<T>(long generation, string method, T payload,
         System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> type, CancellationToken stop,
-        Action<WorkerEnvelope>? onEvent = null, string? runAttempt = null)
-        => RequestCore(method, payload, type, stop, onEvent, generation, runAttempt);
+        Action<WorkerEnvelope>? onEvent = null, string? runAttempt = null,
+        TimeSpan? watchdog = null, Func<long, long?>? onStop = null)
+        => RequestCore(method, payload, type, stop, onEvent, generation, runAttempt, watchdog, onStop);
 
     internal void RequireRetirementComplete()
     {
@@ -276,7 +284,8 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
         TPayload? payload,
         System.Text.Json.Serialization.Metadata.JsonTypeInfo<TPayload>? payloadType,
         CancellationToken cancellationToken,
-        Action<WorkerEnvelope>? onEvent, long? expectedGeneration = null, string? runAttempt = null)
+        Action<WorkerEnvelope>? onEvent, long? expectedGeneration = null, string? runAttempt = null,
+        TimeSpan? watchdog = null, Func<long, long?>? onStop = null)
     {
         JsonRpc? rpc; long generation;
         lock (_lifecycleSync)
@@ -293,13 +302,18 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
         }
 
         var id = Interlocked.Increment(ref _nextId);
-        var envelope = new WorkerEnvelope { Id = id, Method = method, Ok = true, RunAttempt = runAttempt };
+        var envelope = new WorkerEnvelope { Id = id, Method = method, Ok = true, RunAttempt = runAttempt, WatchdogTicks = watchdog?.Ticks };
         if (payload is not null && payloadType is not null)
         {
             envelope.Payload = WorkerProtocol.SerializePayload(payload, payloadType);
         }
 
-        if (onEvent is not null) _eventHandlers[id] = new ProgressAdmission(onEvent);
+        if (onEvent is not null)
+        {
+            var admission = new ProgressAdmission(onEvent, generation, runAttempt, watchdog, onStop);
+            if (watchdog.HasValue) envelope.WatchdogAdmission = admission.AdmittedAt;
+            _eventHandlers[id] = admission;
+        }
         try
         {
             var response = await rpc.InvokeWithCancellationAsync<WorkerEnvelope>(
@@ -404,7 +418,16 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
         }
     }
 
-    private WorkerEnvelope DispatchProgress(WorkerEnvelope envelope)
+    internal WorkerStopReceipt? ArmStopWatchdog(long source, WorkerStopNotice? notice)
+    {
+        if (source != Generation || notice is not { StartedAt: > 0, Id: > 0 }
+            || notice.StartedAt > Stopwatch.GetTimestamp() || string.IsNullOrEmpty(notice.RunAttempt)
+            || !_eventHandlers.TryGetValue(notice.Id, out var handler) || !handler.TryEnter()) return null;
+        try { return handler.TryArm(source, notice); }
+        finally { handler.Leave(); }
+    }
+
+    private async Task<WorkerEnvelope> DispatchProgress(WorkerEnvelope envelope)
     {
         var acknowledgement = new WorkerEnvelope { Id = envelope.Id, Method = WorkerProtocol.Progress, Ok = true };
         if (!_eventHandlers.TryGetValue(envelope.Id, out var handler) || !handler.TryEnter())
@@ -416,6 +439,9 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
 
         try
         {
+            // Retain admission until the caller returns but free the RPC reader
+            // to handle stop notifications while user progress is blocked.
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
             handler.Callback(envelope);
         }
         catch (Exception ex)
@@ -429,13 +455,20 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
         return acknowledgement;
     }
 
-    private sealed class ProgressAdmission(Action<WorkerEnvelope> callback)
+    private sealed class ProgressAdmission(Action<WorkerEnvelope> callback, long generation, string? attempt,
+        TimeSpan? watchdog, Func<long, long?>? onStop)
     {
+        internal long AdmittedAt { get; } = Stopwatch.GetTimestamp();
         private readonly object _sync = new();
         private readonly TaskCompletionSource _drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private bool _closed;
         private int _active;
         internal Action<WorkerEnvelope> Callback { get; } = callback;
+        internal WorkerStopReceipt? TryArm(long source, WorkerStopNotice notice)
+            => generation == source && attempt == notice.RunAttempt && notice.StartedAt >= AdmittedAt
+               && watchdog?.Ticks == notice.TimeoutTicks
+               && onStop?.Invoke(notice.StartedAt) is { } origin ? new(notice, origin) : null;
+
         internal bool TryEnter()
         {
             lock (_sync) { if (_closed) return false; _active++; return true; }
@@ -463,10 +496,13 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
         }
     }
 
-    private sealed class CallbackTarget(OpenTapWorkerProcess owner)
+    private sealed class CallbackTarget(OpenTapWorkerProcess owner, long source)
     {
+        [JsonRpcMethod(WorkerProtocol.ArmStopWatchdog)]
+        public WorkerStopReceipt? ArmStopWatchdog(WorkerStopNotice notice) => owner.ArmStopWatchdog(source, notice);
+
         [JsonRpcMethod("progress")]
-        public WorkerEnvelope Progress(WorkerEnvelope envelope)
+        public Task<WorkerEnvelope> Progress(WorkerEnvelope envelope)
             => owner.DispatchProgress(envelope);
     }
 }
