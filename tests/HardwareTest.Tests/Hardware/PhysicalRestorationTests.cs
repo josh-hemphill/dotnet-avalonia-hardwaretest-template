@@ -80,6 +80,29 @@ public sealed class PhysicalRestorationTests
     }
 
     [Fact]
+    public async Task A_pinned_supervisor_with_email_only_usage_cannot_retire_a_pending_action()
+    {
+        using var temp = new TempDataDirectory();
+        RestorationNotice duty;
+        using (var owner = RestorationAttempt.Admit(temp.Path)!) duty = Notice(owner);
+        using var key = RSA.Create(2048);
+        var request = new CertificateRequest("CN=Email supervisor", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.NonRepudiation, true));
+        request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension([new Oid("1.3.6.1.5.5.7.3.4")], false));
+        using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+        var fingerprint = Convert.ToHexStringLower(SHA256.HashData(certificate.RawData));
+        var recovery = new RestorationRecovery(new SerialOwnershipTests.SupervisorBadge(certificate, key),
+            new BenchOperationCoordinator(), SystemClock.Instance, [fingerprint], [], [], []);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            recovery.ClearAsync(temp.Path, duty, true, "Verified", null));
+
+        Assert.Contains("extended key usage", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(duty, Assert.Single(RestorationRecovery.ReadyForClearance(temp.Path)));
+        _ = Assert.Throws<InvalidOperationException>(() => RestorationAttempt.Admit(temp.Path));
+    }
+
+    [Fact]
     public async Task Only_signed_matching_restoration_can_retire_a_pending_action()
     {
         using var temp = new TempDataDirectory();

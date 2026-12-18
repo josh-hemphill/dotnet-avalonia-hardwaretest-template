@@ -40,10 +40,58 @@ public sealed class SigningPolicyTests
     [Theory]
     [InlineData("1.3.6.1.5.5.7.3.36", true)]
     [InlineData("1.3.6.1.4.1.311.10.3.12", true)]
+    [InlineData("2.5.29.37.0", true)]
+    [InlineData("1.3.6.1.5.5.7.3.4", false)]
     [InlineData("1.3.6.1.5.5.7.3.1", false)]
     [InlineData("1.3.6.1.5.5.7.3.2", false)]
     public async Task Explicit_extended_usage_must_permit_document_signing(string oid, bool accepted)
         => await CheckProfileAsync(new X509EnhancedKeyUsageExtension([new Oid(oid)], true), Epoch, accepted);
+
+    [Theory]
+    [InlineData("1.3.6.1.5.5.7.3.2", false)]
+    [InlineData("1.3.6.1.5.5.7.3.36", true)]
+    [InlineData("1.3.6.1.4.1.311.10.3.12", true)]
+    [InlineData("2.5.29.37.0", true)]
+    public async Task Email_protection_needs_a_permitted_usage_in_the_same_list(string additional, bool accepted)
+        => await CheckProfileAsync(new X509EnhancedKeyUsageExtension(
+            [new Oid("1.3.6.1.5.5.7.3.4"), new Oid(additional)], false), Epoch, accepted);
+
+    [Fact]
+    public async Task Report_pin_cannot_override_email_only_usage_or_downgrade_to_presence()
+    {
+        using var temp = new TempDataDirectory();
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var request = new CertificateRequest("CN=Email signing fixture", key, HashAlgorithmName.SHA256);
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.NonRepudiation, true));
+        request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension([new Oid("1.3.6.1.5.5.7.3.4")], false));
+        using var cert = request.CreateSelfSigned(Epoch, Epoch.AddHours(1));
+        var credential = new OperatorCredential { Thumbprint = cert.Thumbprint, Serial = "fixture" };
+        var clock = new FakeClock(Epoch);
+        var native = new WindowsSigningTests.Native(null, key);
+        var windows = new WindowsOperatorCredentialBroker(native, new WindowsSigningTests.Source(cert.RawData),
+            new WindowsSigningTests.Owner(), clock, isWindows: () => true, signPdf: PadesSignature.TrySign);
+        using var token = new PreparedPkcs11Tests.TestToken(true, 256) { PublicDer = cert.RawData };
+        var settings = new AppSettings { AllowPresenceInLieuOfSigning = true, ApprovedReportSignerThumbprints = [cert.Thumbprint] };
+        var store = new FileRunStore(temp.RunsDirectory);
+        foreach (var broker in new IOperatorCredentialBroker[] { windows, Pkcs(token, clock) })
+        {
+            var run = new TestRunRecord { RunId = "email-only", PlanName = "test", StartedAt = Epoch, Result = RunResult.Passed };
+            var service = new ReportAttestationService(broker, store, settings, clock);
+            var result = await service.AttestAsync(run, ReportKinds.Certification, credential, "1234");
+            Assert.False(result.Succeeded);
+            Assert.Contains("extended key usage", result.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Empty(run.Attestations);
+            Assert.Empty(run.Reports);
+        }
+        Assert.Equal(0, native.AcquireCount);
+        Assert.Equal(0, token.LoginCount);
+        Assert.Equal(0, native.SignCount);
+        Assert.Equal(0, token.SignCount);
+    }
+
+    [Fact]
+    public async Task A_certificate_authority_cannot_sign_as_a_badge()
+        => await CheckProfileAsync(new X509BasicConstraintsExtension(true, false, 0, true), Epoch, false);
 
     [Fact]
     public async Task Broken_extended_usage_is_terminal()
