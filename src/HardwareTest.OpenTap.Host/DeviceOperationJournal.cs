@@ -33,6 +33,7 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
         .GroupBy(step => step.Id).Where(group => group.Count() == 1).ToDictionary(group => group.Key, group => group.Single());
     private long _sequence;
     private bool _finished;
+    internal bool RecoveredStepFailed { get; private set; }
 
     // BreakOffered is synchronous. Listener callbacks are queued and can lag
     // behind a later iteration or a sibling on another thread.
@@ -404,7 +405,7 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
             _manual.Clear();
             foreach (var failure in _failures)
             {
-                if (failure.Retried && failure.Step is { } step && listener.AcceptedRecovery(step))
+                if (failure.Retried && failure.Step is { } step && listener.RecoveryVerdict(step) is { } verdict)
                 {
                     if (usedManualReservation)
                     {
@@ -412,7 +413,12 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
                         Record(failure, "DeviceRecoveryUnverified", failure.Sequence, reason);
                         permanentFailure(failure.Message + " " + reason);
                     }
-                    else Record(failure, "DeviceFaultResolved", failure.Sequence);
+                    else
+                    {
+                        // Resolving the transfer is independent of the DUT verdict.
+                        RecoveredStepFailed |= verdict == Verdict.Fail;
+                        Record(failure, "DeviceFaultResolved", failure.Sequence, verdict.ToString());
+                    }
                 }
                 else if (failure.Retried && failure.Step is { Verdict: Verdict.Aborted })
                 {

@@ -409,6 +409,11 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
                 verdict = Verdict.Error;
                 result = RunResult.Error;
             }
+            else if (result == RunResult.Passed && journal.RecoveredStepFailed)
+            {
+                verdict = Verdict.Fail;
+                result = RunResult.Failed;
+            }
             var summary = BuildSummary(
                 runId,
                 planDisplayName ?? plan.Name,

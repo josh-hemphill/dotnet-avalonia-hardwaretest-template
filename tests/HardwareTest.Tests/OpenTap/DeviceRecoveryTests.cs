@@ -799,16 +799,23 @@ public sealed partial class DeviceRecoveryTests
     }
 
     [Theory]
-    [InlineData(Verdict.Pass, RunResult.Error)]
-    [InlineData(Verdict.Fail, RunResult.Error)]
-    [InlineData(Verdict.Aborted, RunResult.Cancelled)]
-    public async Task Parent_cannot_certify_an_aborted_child_retry(Verdict aggregate, RunResult expected)
+    [InlineData(Verdict.Pass, Verdict.Pass, RunResult.Passed, "Pass")]
+    [InlineData(Verdict.Pass, Verdict.Fail, RunResult.Failed, "Fail")]
+    [InlineData(Verdict.Fail, Verdict.Pass, RunResult.Failed, "Fail")]
+    [InlineData(Verdict.Fail, Verdict.Fail, RunResult.Failed, "Fail")]
+    [InlineData(Verdict.Fail, Verdict.Error, RunResult.Error, "Error")]
+    [InlineData(Verdict.Fail, Verdict.Aborted, RunResult.Cancelled, "Aborted")]
+    [InlineData(Verdict.Error, Verdict.Pass, RunResult.Error, "Error")]
+    [InlineData(Verdict.Aborted, Verdict.Pass, RunResult.Error, "Error")]
+    [InlineData(Verdict.Aborted, Verdict.Fail, RunResult.Error, "Error")]
+    [InlineData(Verdict.Aborted, Verdict.Aborted, RunResult.Cancelled, "Aborted")]
+    public async Task A_parent_cannot_upgrade_a_retried_child_verdict(Verdict childVerdict, Verdict aggregate, RunResult expected, string verdict)
     {
         var parent = new AggregatingStep { Instrument = Dmm(), Outcome = aggregate };
         var child = new RecoveryStep
         {
             Instrument = parent.Instrument,
-            Outcome = Verdict.Aborted,
+            Outcome = childVerdict,
             Body = meter =>
             {
                 meter.RecoverSession(Fail(meter));
@@ -818,14 +825,34 @@ public sealed partial class DeviceRecoveryTests
         parent.ChildTestSteps.Add(child);
         var run = await Run(new(), parent);
         Assert.Null(child.Unexpected);
-        Assert.Equal(Verdict.Aborted, parent.ChildVerdict);
-        var aborted = Assert.Single(run.Events, mark => mark.Name == "DeviceRetryAborted");
-        Assert.Equal(child.Id, aborted.ProducerStepId);
-        Assert.DoesNotContain(run.Events, mark => mark.Name == "DeviceFaultResolved");
-        Assert.False(StationHealthRecorder.ShouldPersist(ProgramKinds.StationHealth, run.Result,
-            [new() { MetricKey = StationHealthRecorder.OffsetMetric, RowVerdict = "Pass" }]));
+        Assert.Equal(childVerdict, parent.ChildVerdict);
         Assert.Equal(expected, run.Result);
-        if (expected == RunResult.Error) Assert.Contains("scripted transfer timeout", run.ErrorMessage);
+        Assert.Equal(verdict, run.Verdict);
+        if (childVerdict is Verdict.Pass or Verdict.Fail)
+        {
+            var resolved = Assert.Single(run.Events, mark => mark.Name == "DeviceFaultResolved");
+            Assert.Equal(child.Id, resolved.ProducerStepId);
+            Assert.Equal(childVerdict.ToString(), JsonSerializer.Deserialize(resolved.Label!, DeviceAuditJson.Default.DeviceAuditEvent)!.Detail);
+        }
+        else
+        {
+            Assert.DoesNotContain(run.Events, mark => mark.Name == "DeviceFaultResolved");
+            if (childVerdict == Verdict.Aborted)
+                Assert.Equal(child.Id, Assert.Single(run.Events, mark => mark.Name == "DeviceRetryAborted").ProducerStepId);
+            if (expected == RunResult.Error) Assert.Contains("scripted transfer timeout", run.ErrorMessage);
+        }
+
+        // An independent passing metric must never qualify a failed or aborted child.
+        StoredSample[] samples = [new() { MetricKey = StationHealthRecorder.OffsetMetric, RowVerdict = "Pass" }];
+        Assert.Equal(expected is RunResult.Passed or RunResult.Failed,
+            StationHealthRecorder.ShouldPersist(ProgramKinds.StationHealth, run.Result, samples));
+        var health = StationHealthRecorder.Create("station", "health", "run", run.Result, samples, HardwareTest.Core.Time.SystemClock.Instance);
+        Assert.Equal(expected switch
+        {
+            RunResult.Passed => StationHealthVerdicts.Pass,
+            RunResult.Failed => StationHealthVerdicts.Fail,
+            _ => StationHealthVerdicts.Error
+        }, health.Verdict);
     }
 
     [Fact]
