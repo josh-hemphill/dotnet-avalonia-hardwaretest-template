@@ -13,6 +13,7 @@ using HardwareTest.Core.Time;
 using HardwareTest.Features.Home;
 using HardwareTest.Features.Settings;
 using HardwareTest.OpenTap.Host;
+using HardwareTest.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
@@ -69,6 +70,35 @@ public sealed class OperatorSettingsWorkflowTests
     }
 
     [AvaloniaFact]
+    public async Task Commissioning_editor_scrolls_and_saves_the_full_station_inventory()
+    {
+        using var shown = E2EHarness.ShowMainWindow();
+        shown.Window.Width = 960;
+        shown.Window.Height = 600;
+        shown.Main.NavigateToPageId("Settings");
+        await E2EHarness.PumpUiAsync();
+        var settings = Assert.IsType<SettingsViewModel>(shown.Main.CurrentPage);
+        var view = Assert.Single(shown.Window.GetVisualDescendants().OfType<SettingsView>());
+        settings.IsEngineerDebugMode = true;
+        await ExpandAsync(view, "Engineer settings");
+        await ExpandAsync(view, "Native GPIB endpoints");
+        await settings.AddNativeGpibEndpointCommand.ExecuteAsync();
+        await E2EHarness.PumpUiAsync();
+        await ExpandAsync(view, "Station driver defaults (optional)");
+        Field(view, "Native GPIB address").Text = "GPIB0::7::INSTR";
+        Field(view, "Native GPIB catalog driver ID").Text = "keysight.34980a";
+        var inventory = CommissioningEditorChecks.Inventory();
+        await CommissioningEditorChecks.PasteAndScrollAsync(Field(view, "Native GPIB commissioning"), inventory);
+        Assert.True(Field(view, "Native GPIB sweep timeout").Focus());
+        await settings.SaveCommand.ExecuteAsync();
+        Assert.Contains("Restart Operator", settings.Status);
+        var store = E2EHarness.RequireApp().Services.GetRequiredService<ISettingsStore>();
+        var reopened = new SettingsStore(store.RootDirectory, store.SettingsPath);
+        await reopened.LoadAsync();
+        Assert.Equal(inventory, Assert.Single(reopened.AppSettings.NativeGpibEndpoints).Commissioning);
+    }
+
+    [AvaloniaFact]
     public async Task Operator_stages_station_settings_invalidates_bad_plot_input_and_saves_the_corrected_draft()
     {
         using var shown = E2EHarness.ShowMainWindow();
@@ -78,24 +108,24 @@ public sealed class OperatorSettingsWorkflowTests
         var settings = Assert.IsType<SettingsViewModel>(main.CurrentPage);
         var view = Assert.Single(shown.Window.GetVisualDescendants().OfType<SettingsView>());
 
-        await ExpandAsync("Report plot settings");
-        await ExpandAsync("Engineer settings");
+        await ExpandAsync(view, "Report plot settings");
+        await ExpandAsync(view, "Engineer settings");
         var engineerMode = Assert.Single(view.GetVisualDescendants().OfType<CheckBox>(),
             control => Equals(control.Content, "Engineer / debug mode"));
         engineerMode.IsChecked = true;
         await E2EHarness.PumpUiAsync();
-        await ExpandAsync("Native GPIB endpoints");
-        Field("Native preset VISA address").Text = "GPIB0::18::INSTR";
+        await ExpandAsync(view, "Native GPIB endpoints");
+        Field(view, "Native preset VISA address").Text = "GPIB0::18::INSTR";
         await E2EHarness.PumpUiAsync();
         Press("Stage HP 3585B preset");
         Assert.Equal("GPIB0::18::INSTR", Assert.Single(settings.NativeGpibEndpoints).Address);
 
-        await ExpandAsync("Station serial ports");
+        await ExpandAsync(view, "Station serial ports");
         Press("Add serial mapping");
         await E2EHarness.PumpUiAsync();
-        Field("Serial station slot").Text = "Fixture serial";
-        Field("Serial port address").Text = "COM3";
-        var cap = Field("Report plot limit");
+        Field(view, "Serial station slot").Text = "Fixture serial";
+        Field(view, "Serial port address").Text = "COM3";
+        var cap = Field(view, "Report plot limit");
         cap.Text = "65";
         await E2EHarness.PumpUiAsync();
         Press("Save all settings");
@@ -107,19 +137,6 @@ public sealed class OperatorSettingsWorkflowTests
         Press("Save all settings");
         await E2EHarness.WaitUntilAsync(() => settings.Status.Contains("Restart Operator", StringComparison.Ordinal));
 
-        async Task ExpandAsync(string label)
-        {
-            var expander = Assert.Single(view.GetVisualDescendants().OfType<Expander>(), control => Equals(control.Header, label) || Avalonia.Automation.AutomationProperties.GetName(control) == label);
-            expander.IsExpanded = true;
-            await E2EHarness.PumpUiAsync();
-        }
-
-        TextBox Field(string name)
-        {
-            return Assert.Single(view.GetVisualDescendants().OfType<TextBox>(),
-                control => Avalonia.Automation.AutomationProperties.GetName(control) == name);
-        }
-
         void Press(string label)
         {
             var button = Assert.Single(view.GetVisualDescendants().OfType<Button>(), control => Equals(control.Content, label));
@@ -127,6 +144,18 @@ public sealed class OperatorSettingsWorkflowTests
             button.Command!.Execute(button.CommandParameter);
         }
     }
+
+    private static async Task ExpandAsync(SettingsView view, string label)
+    {
+        var expander = Assert.Single(view.GetVisualDescendants().OfType<Expander>(),
+            control => Equals(control.Header, label) || Avalonia.Automation.AutomationProperties.GetName(control) == label);
+        expander.IsExpanded = true;
+        await E2EHarness.PumpUiAsync();
+    }
+
+    private static TextBox Field(SettingsView view, string name)
+        => Assert.Single(view.GetVisualDescendants().OfType<TextBox>(),
+            control => Avalonia.Automation.AutomationProperties.GetName(control) == name);
 
     [AvaloniaTheory]
     [InlineData(14)]

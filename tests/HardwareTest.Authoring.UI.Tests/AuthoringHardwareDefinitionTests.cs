@@ -1,12 +1,49 @@
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
 using Avalonia.VisualTree;
+using HardwareTest.Tests;
 using Xunit;
 
 namespace HardwareTest.Authoring.UI.Tests;
 
 public sealed class AuthoringHardwareDefinitionTests
 {
+    [AvaloniaFact]
+    public async Task Commissioning_editors_scroll_and_preserve_a_large_inventory_when_reopened()
+    {
+        using var fixture = new AuthoringUiFixture(rememberWorkspace: true);
+        var window = fixture.Show(960, 600);
+        fixture.OpenRememberedWorkspace();
+        await fixture.WaitForReadinessAsync();
+        CurrentHardwareUiFixture.Prepare(fixture);
+        await fixture.WaitForReadinessAsync();
+        fixture.NavigateTask(1);
+        var vm = fixture.ViewModel;
+        var inventory = CommissioningEditorChecks.Inventory();
+        Click(fixture, "Open add instrument");
+        vm.NewDeviceDriver = vm.DeviceDriverChoices.Single(driver => driver.Id == "keysight.34980a");
+        AuthoringUiFixture.Drain();
+        fixture.Type(fixture.Control<TextBox>("Add instrument slot"), "Mux");
+        fixture.Type(fixture.Control<TextBox>("New slot VISA"), "GPIB0::7::INSTR");
+        await CommissioningEditorChecks.PasteAndScrollAsync(fixture.Control<TextBox>("New device commissioning"), inventory);
+        Click(fixture, "Add instrument slot");
+        Assert.Equal(inventory, vm.SelectedInstrument!.Settings["Commissioning"]);
+
+        Click(fixture, "Load selected binding");
+        var edit = fixture.Control<TextBox>("Edit device commissioning");
+        Assert.Equal(inventory, edit.Text);
+        var revised = inventory.Replace(",\n", ",\n  ", StringComparison.Ordinal);
+        await CommissioningEditorChecks.PasteAndScrollAsync(edit, revised);
+        Click(fixture, "Review binding change");
+        AuthoringUiFixture.Click(fixture.Control<Button>("Apply reviewed binding", Assert.Single(window.OwnedWindows)));
+        Assert.Equal(revised, vm.SelectedInstrument!.Settings["Commissioning"]);
+        Assert.True(vm.SaveAll().Succeeded, vm.Error);
+        var reopened = new AuthoringWorkspaceViewModel(preferences: fixture.Preferences) { OpenTapHomeOverride = vm.OpenTapHomeOverride };
+        reopened.Open(fixture.WorkspaceRoot);
+        reopened.SelectProgram(vm.SelectedProgram!.PlanId);
+        Assert.Equal(revised, reopened.Instruments.Single(slot => slot.SlotName == "Mux").Settings["Commissioning"]);
+    }
+
     [AvaloniaFact]
     public async Task Visible_adapter_binding_review_cancel_apply_history_and_save_reopen_preserve_type_address_and_step_ids()
     {
