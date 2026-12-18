@@ -65,6 +65,8 @@ node tools/ci/source-deployment.ts station ../hardwaretest-kit ../my-test-set/st
 
 The output contains `payload/`, the installed `station/`, and `evidence/` if the recipe has a mock scenario. The command performs strict workspace validation and packing offline, verifies the installed files and runs the matching Worker. Open the workspace in the built Authoring application under `station/app/authoring/`. Use the kit's `deploy/HardwareTest.Deploy launch ../station-output/station` command to open Operator (`HardwareTest.Deploy.exe` on Windows).
 
+The verified launcher removes inherited `HARDWARETEST_*` overrides and supplies the verified plug-in paths. [Addressed device recovery](registered-device-recovery.md#commission-the-route) therefore stays disabled on this launch path. Keep the verified launcher in place for these installations.
+
 ### Start an advanced product test set
 
 From an approved HardwareTest checkout, run `node tools/ci/advanced-test-set.ts SignalBoard` to create `examples/SignalBoard`. The generated guide walks through the Plugin, Runner and Program builds, signed-limit editing in Authoring, the measured/golden comparison and the nested Typst report. Use the same checkout-relative layout for locked builds and pass the generated Plugin project to `station --build-project`. Keep the full Advanced Procedure as the scale reference. [Advanced Procedure](../examples/AdvancedProcedure/README.md#start-a-product-test-set)
