@@ -32,6 +32,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
     private HardwareDut? _dut;
     private DutIdentity? _dutIdentity;
     private List<OpenTapStepNode> _stepTree = [];
+    private OpenTapStepTree.RootPathHistory _rootPaths = new();
     private List<OpenTapInstrumentSlot> _slots = [];
     private readonly IBenchOperationCoordinator? _bench;
     private readonly bool _cancelExecuteWithToken;
@@ -297,6 +298,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             var tree = OpenTapStepTree.Build(plan);
             var slots = InstrumentSlotCollector.FromPlan(plan, null, null, _serialEndpoints, _catalog.Simulation is not null).ToList();
             _referenceAcceptancePrepared = false; _referenceAcquisition = false;
+            _rootPaths = new();
             _plan = plan; _bindingRestoreFailure = null;
             _stationSlotAddresses = FrozenDictionary<string, string>.Empty;
             _simulationScenario = simulationScenario;
@@ -789,7 +791,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             return;
         }
 
-        OpenTapStepTree.RefreshSettings(_plan, _stepTree);
+        OpenTapStepTree.RefreshSettings(_plan, _stepTree, _rootPaths);
         Raise(nameof(StepTree));
     }
 

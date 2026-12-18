@@ -181,6 +181,8 @@ public sealed class OpenTapStepNode
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public DebugMeasurementSettings MeasurementSettings { get; init; }
+    [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool RequiresFullPath { get; internal set; }
     public required string Id { get; init; }
     public required string Name { get; init; }
     public required string Path { get; init; }
@@ -214,6 +216,6 @@ public sealed class OpenTapStepNode
             }
             foreach (var child in node.Children) pending.Push(child);
         }
-        return exact ?? (ambiguousName || path.Contains('/') ? null : byName);
+        return exact ?? (ambiguousName || path.Contains('/') || byName?.RequiresFullPath == true ? null : byName);
     }
 }

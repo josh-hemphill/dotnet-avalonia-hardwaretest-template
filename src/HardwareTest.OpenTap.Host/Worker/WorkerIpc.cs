@@ -130,6 +130,7 @@ public sealed class WorkerSnapshot
             KeyValue = node.KeyValue,
             IsStage = node.IsStage,
             MeasurementSettings = node.MeasurementSettings,
+            RequiresFullPath = node.RequiresFullPath,
             Children = CloneTree(node.Children),
         };
 

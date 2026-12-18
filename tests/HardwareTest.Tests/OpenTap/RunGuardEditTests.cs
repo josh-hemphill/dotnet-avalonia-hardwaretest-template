@@ -220,6 +220,93 @@ public sealed class RunGuardEditTests
         }
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Renamed_root_never_redirects_a_request_to_a_nested_step(bool isolated, bool run)
+    {
+        using var temp = new TempDataDirectory();
+        var plan = new TestPlan();
+        var root = new TestGroupStep { Name = "A" };
+        var other = new TestGroupStep { Name = "Other" };
+        other.ChildTestSteps.Add(new TestGroupStep { Name = "A" });
+        other.ChildTestSteps.Add(new TestGroupStep { Name = "Intermediate" });
+        other.ChildTestSteps.Add(new TestGroupStep { Name = "Unrelated" });
+        plan.ChildTestSteps.Add(root);
+        plan.ChildTestSteps.Add(other);
+        _ = TypeData.GetTypeData(root).GetMember(nameof(ITestStep.Name))
+            .Parameterize(target: plan, source: root, name: "RenameRoot");
+        var key = OpenTapParameterBridge.FormatPlanMemberKey("RenameRoot");
+        var path = Path.Combine(temp.Path, "root.TapPlan");
+        plan.Save(path);
+        var settings = new AppSettings { DataDirectory = temp.Path, UseMockVisa = true, CrashEnabled = false };
+        using var worker = isolated ? new OpenTapWorkerClient(settings) : null;
+        IOpenTapSession session = isolated ? worker! : new OpenTapSession(settings);
+        await session.LoadPlanAsync(path);
+        Assert.Equal(root.Id.ToString(), OpenTapStepNode.Resolve(session.StepTree, "A")?.Id);
+        Assert.True(session.TrySetParameter(key, "Intermediate"));
+        Assert.True(session.TrySetParameter(key, "Temp"));
+        var progress = new TraceProgress();
+        foreach (var stale in new[] { "a", "INTERMEDIATE" })
+        {
+            if (run)
+                await Assert.ThrowsAsync<InvalidOperationException>(() => session.RunSelectionAsync(stale, progress));
+            else
+                Assert.False(session.TrySetStepEnabled(stale, false));
+            Assert.Null(OpenTapStepNode.Resolve(session.StepTree, stale));
+        }
+        Assert.Equal(0, progress.Count);
+        Assert.All(session.StepTree[1].Children, node => Assert.True(node.Enabled));
+        Assert.True(session.TrySetStepEnabled("Other/A", false));
+        Assert.False(session.StepTree[1].Children[0].Enabled);
+        Assert.True(session.TrySetStepEnabled("Unrelated", false));
+        Assert.False(session.StepTree[1].Children[2].Enabled);
+        Assert.True(session.TrySetStepEnabled("Temp", false));
+        Assert.False(session.StepTree[0].Enabled);
+
+        await session.LoadPlanAsync(path);
+        Assert.True(session.TrySetStepEnabled("Intermediate", false));
+        Assert.False(session.StepTree[1].Children[1].Enabled);
+        Assert.True(session.TrySetStepEnabled("A", false));
+        Assert.False(session.StepTree[0].Enabled);
+        Assert.True(session.StepTree[1].Children[0].Enabled);
+    }
+
+    [Fact]
+    public void Retired_root_names_apply_to_earlier_siblings_and_excessive_renames_require_full_paths()
+    {
+        var plan = new TestPlan();
+        var first = new TestGroupStep { Name = "First" };
+        first.ChildTestSteps.Add(new TestGroupStep { Name = "Target" });
+        first.ChildTestSteps.Add(new TestGroupStep { Name = "Unrelated" });
+        plan.ChildTestSteps.Add(first);
+        var last = new TestGroupStep { Name = "Target" };
+        plan.ChildTestSteps.Add(last);
+        var tree = OpenTapStepTree.Build(plan);
+        var history = new OpenTapStepTree.RootPathHistory();
+        last.Name = "Moved";
+        OpenTapStepTree.RefreshSettings(plan, tree, history);
+        Assert.Null(OpenTapStepNode.Resolve(tree, "Target"));
+        Assert.Same(tree[0].Children[1], OpenTapStepNode.Resolve(tree, "Unrelated"));
+
+        for (var i = 0; i < 1024; i++)
+        {
+            last.Name = $"Rename {i}";
+            OpenTapStepTree.RefreshSettings(plan, tree, history);
+        }
+        Assert.Null(OpenTapStepNode.Resolve(tree, "Unrelated"));
+        Assert.Same(tree[0].Children[1], OpenTapStepNode.Resolve(tree, "First/Unrelated"));
+        Assert.Same(tree[1], OpenTapStepNode.Resolve(tree, last.Name));
+    }
+
+    private sealed class TraceProgress : IProgress<OpenTapProgress>
+    {
+        public int Count { get; private set; }
+        public void Report(OpenTapProgress value) => Count++;
+    }
+
     [Fact]
     public async Task Forwarded_name_cannot_rename_a_guard_group()
     {
