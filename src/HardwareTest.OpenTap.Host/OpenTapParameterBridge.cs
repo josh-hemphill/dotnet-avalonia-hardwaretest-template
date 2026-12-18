@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Globalization;
+using System.Numerics;
 using HardwareTest.OpenTap.Plugins.Basic;
 using OpenTap;
 
@@ -408,49 +409,28 @@ internal static class OpenTapParameterBridge
                 parsed = b;
                 return true;
             case OperatorInteractionFieldKind.Number:
-                if (type == typeof(int) && int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var i))
-                {
-                    parsed = i;
-                    return true;
-                }
-
-                if (type == typeof(long) && long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var l))
-                {
-                    parsed = l;
-                    return true;
-                }
-
-                if (type == typeof(float) && float.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var fl))
-                {
-                    parsed = fl;
-                    return true;
-                }
-
-                if (type == typeof(decimal) && decimal.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var dec))
-                {
-                    parsed = dec;
-                    return true;
-                }
-
-                if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var d))
-                {
-                    parsed = type == typeof(float) ? (float)d : d;
-                    if (type == typeof(int))
-                    {
-                        parsed = (int)d;
-                    }
-                    else if (type == typeof(long))
-                    {
-                        parsed = (long)d;
-                    }
-
-                    return true;
-                }
-
-                return false;
+                // Parse in the actual destination type. A double fallback can
+                // truncate counts, overflow integers or install NaN as a limit.
+                if (text.Contains('\0')) return false;
+                if (type == typeof(byte)) return TryNumber<byte>(text, out parsed);
+                if (type == typeof(short)) return TryNumber<short>(text, out parsed);
+                if (type == typeof(int)) return TryNumber<int>(text, out parsed);
+                if (type == typeof(long)) return TryNumber<long>(text, out parsed);
+                if (type == typeof(float)) return TryNumber<float>(text, out parsed);
+                if (type == typeof(double)) return TryNumber<double>(text, out parsed);
+                return type == typeof(decimal) && TryNumber<decimal>(text, out parsed);
             default:
                 parsed = text;
                 return true;
         }
+    }
+
+    private static bool TryNumber<T>(string text, out object? parsed) where T : struct, INumberBase<T>
+    {
+        parsed = null;
+        if (!T.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var number) || !T.IsFinite(number))
+            return false;
+        parsed = number;
+        return true;
     }
 }

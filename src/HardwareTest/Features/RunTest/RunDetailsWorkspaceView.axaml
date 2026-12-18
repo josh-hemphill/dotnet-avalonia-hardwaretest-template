@@ -148,13 +148,25 @@
             </ItemsControl>
           </StackPanel>
           <TextBlock Text="{Binding StationOverrides.TemporaryDebugOverlayHint}" IsVisible="{Binding StationOverrides.TemporaryDebugOverlayHint, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" TextWrapping="Wrap"/>
+          <TextBlock Text="Leave measurement fields blank to keep current settings." TextWrapping="Wrap"
+                     IsVisible="{Binding StationOverrides.AllowsTemporaryDebugOverlay}" />
           <WrapPanel Orientation="Horizontal" IsEnabled="{Binding StationOverrides.AllowsTemporaryDebugOverlay}">
             <TextBlock Text="Debug overlay" FontWeight="SemiBold" VerticalAlignment="Center" />
             <CheckBox Content="Enabled" IsChecked="{Binding StationOverrides.DebugStepEnabled}" />
             <ComboBox ItemsSource="{Binding StationOverrides.DebugSlotNames}" SelectedItem="{Binding StationOverrides.DebugSlotName}" PlaceholderText="Select slot" Width="140" />
             <TextBox PlaceholderText="Resource" Text="{Binding StationOverrides.DebugResource}" Width="140" />
-            <NumericUpDown Value="{Binding StationOverrides.DebugSampleCount}" Minimum="1" Maximum="4096" Width="90" FormatString="0" />
-            <NumericUpDown Value="{Binding StationOverrides.DebugIntervalMs}" Minimum="1" Maximum="60000" Width="90" FormatString="0" />
+            <TextBox PlaceholderText="Sample count" Width="134"
+                     AutomationProperties.Name="Temporary sample count"
+                     IsVisible="{Binding StationOverrides.ShowAcquisitionSettings}"
+                     Text="{Binding StationOverrides.DebugSampleCountText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+            <TextBox PlaceholderText="Interval (ms)" Width="134"
+                     AutomationProperties.Name="Temporary interval in milliseconds"
+                     IsVisible="{Binding StationOverrides.ShowAcquisitionSettings}"
+                     Text="{Binding StationOverrides.DebugIntervalText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+            <TextBox PlaceholderText="Mean threshold" Width="155"
+                     AutomationProperties.Name="Temporary mean threshold"
+                     IsVisible="{Binding StationOverrides.ShowThresholdSetting}"
+                     Text="{Binding StationOverrides.DebugThresholdText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
             <Button Content="Apply" Command="{Binding StationOverrides.ApplyDebugPatchCommand}" IsEnabled="{Binding StationOverrides.AllowsTemporaryDebugOverlay}" Classes="operator" />
           </WrapPanel>
         </StackPanel>

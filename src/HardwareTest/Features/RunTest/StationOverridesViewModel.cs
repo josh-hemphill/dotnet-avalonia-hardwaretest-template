@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -71,11 +72,51 @@ public partial class StationOverridesViewModel : ReactiveObject
     [Reactive] private bool _hasParameterFields;
     [Reactive] private string? _debugSlotName;
     [Reactive] private string _debugResource = "MOCK::INSTR0";
-    [Reactive] private int _debugSampleCount = 32;
-    [Reactive] private int _debugIntervalMs = 5;
-    [Reactive] private double _debugThreshold;
+    [Reactive] private string _debugSampleCountText = string.Empty;
+    [Reactive] private string _debugIntervalText = string.Empty;
+    [Reactive] private string _debugThresholdText = string.Empty;
+    [Reactive] private bool _showAcquisitionSettings;
+    [Reactive] private bool _showThresholdSetting;
     [Reactive] private bool _debugStepEnabled = true;
     [Reactive] private string _stationSlotSummary = "Station: (load program)";
+
+    // Keep raw edits until Apply. An empty setting leaves the current
+    // instrument value untouched, including a saved station override.
+    public int? DebugSampleCount
+    {
+        get => ParseCount(DebugSampleCountText);
+        set => DebugSampleCountText = Format(value);
+    }
+
+    public int? DebugIntervalMs
+    {
+        get => ParseCount(DebugIntervalText);
+        set => DebugIntervalText = Format(value);
+    }
+
+    public double? DebugThreshold
+    {
+        get => double.TryParse(DebugThresholdText, NumberStyles.Float, CultureInfo.InvariantCulture, out var value)
+            && double.IsFinite(value) ? value : null;
+        set => DebugThresholdText = Format(value);
+    }
+
+    private static int? ParseCount(string text)
+        => int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) ? value : null;
+
+    private static string Format(IFormattable? value) => value?.ToString(null, CultureInfo.InvariantCulture) ?? string.Empty;
+
+    private (ProgramItemViewModel? Program, string? Id)? _measurementOwner;
+
+    private void RefreshMeasurementControls(ProgramItemViewModel? program, HierarchyStepViewModel? step)
+    {
+        if (!_isEngineerDebugMode() || (_measurementOwner is { } previous && previous != (program, step?.Id)))
+            DebugSampleCountText = DebugIntervalText = DebugThresholdText = string.Empty;
+        _measurementOwner = (program, step?.Id);
+        var kind = _isEngineerDebugMode() ? ResolveLiveStep(step)?.MeasurementSettings : null;
+        ShowAcquisitionSettings = kind == DebugMeasurementSettings.Acquisition;
+        ShowThresholdSetting = kind == DebugMeasurementSettings.MeanThreshold;
+    }
 
     public ObservableCollection<string> DebugSlotNames { get; } = [];
     private bool OnlyStationSerialSlots => _station.InstrumentSlots.Count > 0
@@ -125,6 +166,7 @@ public partial class StationOverridesViewModel : ReactiveObject
         ParameterFields.Clear();
         var step = _getSelectedStep();
         var program = _getSelectedProgram();
+        RefreshMeasurementControls(program, step);
         if (!_isEngineerDebugMode() || step is null || step.IsReadOnlyEvidence || ResolveLiveStep(step) is null)
         {
             HasParameterFields = false;
@@ -285,7 +327,15 @@ public partial class StationOverridesViewModel : ReactiveObject
             _setStatus("Cannot identify the step settings. Install matching Operator and Worker versions before applying a debug overlay.");
             return false;
         }
-        if (current.MeasurementSettings == DebugMeasurementSettings.MeanThreshold && !double.IsFinite(DebugThreshold))
+        if (current.MeasurementSettings == DebugMeasurementSettings.Acquisition
+            && ((!string.IsNullOrWhiteSpace(DebugSampleCountText) && DebugSampleCount is null)
+                || (!string.IsNullOrWhiteSpace(DebugIntervalText) && DebugIntervalMs is null)))
+        {
+            _setStatus("Enter whole numbers for sample count and interval or leave them blank.");
+            return false;
+        }
+        if (current.MeasurementSettings == DebugMeasurementSettings.MeanThreshold
+            && !string.IsNullOrWhiteSpace(DebugThresholdText) && DebugThreshold is null)
         {
             _setStatus("Enter a finite mean threshold before applying the debug overlay.");
             return false;
@@ -304,10 +354,11 @@ public partial class StationOverridesViewModel : ReactiveObject
         }
         ClampDebugKnobs();
         if (current.MeasurementSettings == DebugMeasurementSettings.Acquisition
+            && (DebugSampleCount.HasValue || DebugIntervalMs.HasValue)
             && !_station.TrySetAcquireSettings(step.Path, DebugSampleCount, DebugIntervalMs))
             return RefuseEdit("The worker did not confirm the acquisition settings.");
         if (current.MeasurementSettings == DebugMeasurementSettings.MeanThreshold
-            && !_station.TrySetMeanGteThreshold(step.Path, DebugThreshold))
+            && DebugThreshold is { } threshold && !_station.TrySetMeanGteThreshold(step.Path, threshold))
             return RefuseEdit("The worker did not confirm the mean threshold.");
         step.Enabled = DebugStepEnabled;
         RefreshParameterFields();
@@ -416,7 +467,7 @@ public partial class StationOverridesViewModel : ReactiveObject
 
     private void ClampDebugKnobs()
     {
-        DebugSampleCount = Math.Clamp(DebugSampleCount, 1, MaxDebugSampleCount);
-        DebugIntervalMs = Math.Max(MinDebugIntervalMs, DebugIntervalMs);
+        if (DebugSampleCount is { } count) DebugSampleCount = Math.Clamp(count, 1, MaxDebugSampleCount);
+        if (DebugIntervalMs is { } interval) DebugIntervalMs = Math.Clamp(interval, MinDebugIntervalMs, 60_000);
     }
 }

@@ -154,6 +154,121 @@ public sealed class RunFlowE2ETests
         Assert.Contains("Results", runVm.Status, StringComparison.OrdinalIgnoreCase);
     }
 
+    [AvaloniaTheory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Resource_only_overlay_preserves_live_measurement_settings(bool acquire, bool runSelected)
+    {
+        var host = new OpenTapSession(new Core.Settings.AppSettings { UseMockVisa = true, IsEngineerDebugMode = true });
+        using var shown = E2EHarness.ShowMainWindowWithSession(host);
+        shown.Main.NavigateToPageId("RunTest");
+        var vm = E2EHarness.RunTestVm(shown.Main);
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        vm.IsEngineerDebugMode = true;
+        vm.SessionPanel.DutSerialInput = "E2E-MEASUREMENT";
+        vm.SessionPanel.OperatorInput = "E2E-Tech";
+        await vm.SessionPanel.ConfirmSessionCommand.ExecuteAsync();
+        var id = (acquire ? SampleProgramFactory.AcquireStepId : SampleProgramFactory.MeanGteStepId).ToString();
+        var key = OpenTapParameterInfo.FormatStepMemberKey(id, acquire ? "SampleCount" : "Threshold");
+        var expected = acquire ? "7" : "1.25";
+        Assert.True(host.TrySetParameter(key, expected));
+        vm.StepTree.SelectedStep = Flatten(vm.StepTree.Hierarchy).Single(node => node.Id == id);
+        vm.Workspace.OpenDetails();
+        vm.StepDetail.SelectedPane = StepDetailPane.Setup;
+        Dispatcher.UIThread.RunJobs();
+        var details = Assert.Single(shown.Window.GetVisualDescendants().OfType<RunDetailsWorkspaceView>(), view => view.IsEffectivelyVisible);
+        var picker = Assert.Single(details.GetVisualDescendants().OfType<ComboBox>(), box => box.PlaceholderText == "Select slot");
+        picker.SelectedItem = "DMM";
+        Assert.Equal("DMM", vm.StationOverrides.DebugSlotName);
+        var resource = Assert.Single(details.GetVisualDescendants().OfType<TextBox>(), box => box.PlaceholderText == "Resource");
+        resource.Text = "MOCK::BENCH";
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal("MOCK::BENCH", vm.StationOverrides.DebugResource);
+        if (runSelected)
+        {
+            await vm.Run.RunSelectedCommand.ExecuteAsync();
+            Assert.False(string.IsNullOrWhiteSpace(vm.LastRunId), vm.Status);
+        }
+        else
+        {
+            var apply = Assert.Single(details.GetVisualDescendants().OfType<Button>(), button => Equals(button.Content, "Apply"));
+            Assert.True(apply.IsEffectivelyEnabled && apply.IsEffectivelyVisible);
+            apply.Command!.Execute(null);
+        }
+        Assert.Equal("MOCK::BENCH", host.InstrumentSlots.Single(slot => slot.Name == "DMM").ResourceName);
+        Assert.True(host.TryGetParameter(key, out var value));
+        Assert.Equal(expected, value);
+    }
+
+    [AvaloniaFact]
+    public async Task Temporary_measurement_controls_follow_the_step_and_reject_invalid_text_before_edits()
+    {
+        var host = new OpenTapSession(new Core.Settings.AppSettings { UseMockVisa = true, IsEngineerDebugMode = true });
+        using var shown = E2EHarness.ShowMainWindowWithSession(host);
+        shown.Main.NavigateToPageId("RunTest");
+        var vm = E2EHarness.RunTestVm(shown.Main);
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        vm.IsEngineerDebugMode = true;
+        vm.SessionPanel.DutSerialInput = "E2E-MEASUREMENT";
+        vm.SessionPanel.OperatorInput = "E2E-Tech";
+        await vm.SessionPanel.ConfirmSessionCommand.ExecuteAsync();
+        void Select(Guid id)
+        {
+            vm.StepTree.SelectedStep = Flatten(vm.StepTree.Hierarchy).Single(node => node.Id == id.ToString());
+            vm.Workspace.OpenDetails();
+            vm.StepDetail.SelectedPane = StepDetailPane.Setup;
+            Dispatcher.UIThread.RunJobs();
+        }
+        Select(SampleProgramFactory.MeanGteStepId);
+        var details = Assert.Single(shown.Window.GetVisualDescendants().OfType<RunDetailsWorkspaceView>(), view => view.IsEffectivelyVisible);
+        TextBox Field(string hint) => Assert.Single(details.GetVisualDescendants().OfType<TextBox>(), box => box.PlaceholderText == hint);
+        var apply = Assert.Single(details.GetVisualDescendants().OfType<Button>(), button => Equals(button.Content, "Apply"));
+        Assert.True(Field("Mean threshold").IsEffectivelyVisible);
+        Assert.False(Field("Sample count").IsEffectivelyVisible);
+        Assert.False(Field("Interval (ms)").IsEffectivelyVisible);
+        vm.StationOverrides.DebugSlotName = "DMM";
+        Field("Resource").Text = "MOCK::ALTERNATE";
+        var original = host.InstrumentSlots.Single(slot => slot.Name == "DMM").ResourceName;
+        var threshold = OpenTapParameterInfo.FormatStepMemberKey(SampleProgramFactory.MeanGteStepId.ToString(), "Threshold");
+        foreach (var badInput in new[] { "NaN", "-Infinity", "1e999", "1.2.3" })
+        {
+            Field("Mean threshold").Text = badInput;
+            Dispatcher.UIThread.RunJobs();
+            apply.Command!.Execute(null);
+            Assert.Contains("finite mean threshold", vm.Status);
+            Assert.Equal(original, host.InstrumentSlots.Single(slot => slot.Name == "DMM").ResourceName);
+            Assert.True(host.TryGetParameter(threshold, out var unchanged));
+            Assert.Equal("0", unchanged);
+        }
+        Field("Mean threshold").Text = "-1.25";
+        Dispatcher.UIThread.RunJobs();
+        OperatorWorkflowUiTests.Click(apply);
+        Assert.True(host.TryGetParameter(threshold, out var changed));
+        Assert.Equal("-1.25", changed);
+
+        Select(SampleProgramFactory.AcquireStepId);
+        Assert.False(Field("Mean threshold").IsEffectivelyVisible);
+        Assert.True(Field("Sample count").IsEffectivelyVisible);
+        Assert.True(Field("Interval (ms)").IsEffectivelyVisible);
+        Field("Sample count").Text = "2.5";
+        Dispatcher.UIThread.RunJobs();
+        apply.Command!.Execute(null);
+        Assert.Contains("whole numbers", vm.Status);
+        Field("Sample count").Text = "12";
+        Dispatcher.UIThread.RunJobs();
+        apply.Command!.Execute(null);
+        var count = OpenTapParameterInfo.FormatStepMemberKey(SampleProgramFactory.AcquireStepId.ToString(), "SampleCount");
+        Assert.True(host.TryGetParameter(count, out var samples));
+        Assert.Equal("12", samples);
+        Assert.True(host.TryGetParameter(OpenTapParameterInfo.FormatStepMemberKey(SampleProgramFactory.AcquireStepId.ToString(), "IntervalMs"), out var interval));
+        Assert.Equal("5", interval);
+        Select(SampleProgramFactory.MeanGteStepId);
+        Assert.True(string.IsNullOrEmpty(Field("Mean threshold").Text));
+        Assert.True(string.IsNullOrEmpty(Field("Sample count").Text));
+    }
+
     [AvaloniaFact]
     public async Task Inspect_page_loads_hierarchy_tree()
     {

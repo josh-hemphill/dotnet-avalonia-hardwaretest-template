@@ -40,14 +40,14 @@ public sealed partial class RunExecutionViewModel
     }
 
     private sealed record DebugSelection(string SlotName, string Resource, bool Enabled,
-        int SampleCount, int IntervalMs, double Threshold);
+        string SampleCount, string IntervalMs, string Threshold);
 
     private DebugSelection? CaptureOverlay(ProgramItemViewModel program)
     {
         var slot = _stationOverrides.DebugSlotName;
         if (!_host.IsEngineerDebugMode || program.ReferenceRules.Count != 0 || string.IsNullOrWhiteSpace(slot)) return null;
         return new DebugSelection(slot, _stationOverrides.DebugResource, _stationOverrides.DebugStepEnabled,
-            _stationOverrides.DebugSampleCount, _stationOverrides.DebugIntervalMs, _stationOverrides.DebugThreshold);
+            _stationOverrides.DebugSampleCountText, _stationOverrides.DebugIntervalText, _stationOverrides.DebugThresholdText);
     }
 
     private StationProfile? PrepareStation(SelectionTarget? target, DebugSelection? overlay)
@@ -64,8 +64,8 @@ public sealed partial class RunExecutionViewModel
         if (!_host.IsEngineerDebugMode || target is null
             || !string.Equals(_stationOverrides.DebugSlotName, overlay.SlotName, StringComparison.OrdinalIgnoreCase)
             || _stationOverrides.DebugResource != overlay.Resource
-            || _stationOverrides.DebugSampleCount != overlay.SampleCount || _stationOverrides.DebugIntervalMs != overlay.IntervalMs
-            || !_stationOverrides.DebugThreshold.Equals(overlay.Threshold))
+            || _stationOverrides.DebugSampleCountText != overlay.SampleCount || _stationOverrides.DebugIntervalText != overlay.IntervalMs
+            || _stationOverrides.DebugThresholdText != overlay.Threshold)
         {
             BlockStart(RunBannerSeverity.Error, "The debug overlay changed or no longer matches the selection. Check the step and instrument slot before running.");
             return null;

@@ -1637,6 +1637,65 @@ public sealed class RunTestViewModelTests
     }
 
     [Theory]
+    [InlineData(false, "LimitLow", "NaN")]
+    [InlineData(true, "LimitLow", "NaN")]
+    [InlineData(false, "LimitHigh", "1e999")]
+    [InlineData(true, "LimitHigh", "1e999")]
+    [InlineData(false, "SampleCount", "24.9")]
+    [InlineData(true, "SampleCount", "24.9")]
+    [InlineData(false, "SampleCount", "2147483648")]
+    [InlineData(true, "SampleCount", "2147483648")]
+    public async Task Invalid_numeric_override_never_replaces_saved_measurement_settings(bool isolated, string member, string invalid)
+    {
+        var directory = Directory.CreateTempSubdirectory("invalid-number-");
+        try
+        {
+            var settings = new FakeSettingsStore
+            {
+                AppSettings = { IsEngineerDebugMode = true, UseMockVisa = true, CrashEnabled = false, DataDirectory = directory.FullName },
+            };
+            using var worker = isolated ? new HardwareTest.OpenTap.Host.Worker.OpenTapWorkerClient(settings.AppSettings) : null;
+            IOpenTapSession host = isolated ? worker! : new OpenTapSession(settings.AppSettings);
+            using var store = new FakeRunStore();
+            var vm = new RunTestViewModel(host, host, host, new OperatorSession(), new FakeRunControl(),
+                new FakeReportService(), store, settings.AppSettings, settings) { IsEngineerDebugMode = true, UiScheduler = action => action() };
+            var panel = vm.StationOverrides;
+            var id = SampleProgramFactory.AcquireStepId.ToString();
+            async Task ReloadAsync()
+            {
+                await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+                Assert.True(vm.IsSelectedProgramReady, vm.ProgramDetailsText);
+                vm.StepTree.SelectedStep = Flatten(vm.StepTree.Hierarchy).Single(node => node.Id == id);
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                while (!panel.HasParameterFields) await Task.Delay(10, timeout.Token);
+            }
+
+            InteractionFieldViewModel Field(string name) => panel.ParameterFields.Single(f => f.Id == OpenTapParameterInfo.FormatStepMemberKey(id, name));
+            await ReloadAsync();
+            Field("LimitLow").Value = "1.5";
+            Field("SampleCount").Value = "24";
+            await panel.ApplyParametersCommand.ExecuteAsync();
+            Assert.True(vm.IsSelectedProgramReady, vm.Status);
+            var saved = settings.AppSettings.PlanParameterOverrides.Select(ov => (ov.MemberKey, ov.Value)).ToArray();
+            Field("IntervalMs").Value = "15";
+            Field(member).Value = invalid;
+            await panel.ApplyParametersCommand.ExecuteAsync();
+            Assert.False(vm.IsSelectedProgramReady, vm.Status);
+            Assert.Equal(1, settings.SaveAppCount);
+            Assert.Equal(saved, settings.AppSettings.PlanParameterOverrides.Select(ov => (ov.MemberKey, ov.Value)));
+            await ReloadAsync();
+            Assert.Equal("5", Field("IntervalMs").Value);
+            Assert.Equal("1.5", Field("LimitLow").Value);
+            Assert.Empty(Field("LimitHigh").Value);
+            Assert.Equal("24", Field("SampleCount").Value);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, false)]
@@ -1654,6 +1713,7 @@ public sealed class RunTestViewModelTests
         var panel = vm.StationOverrides;
         panel.DebugSlotName = host.InstrumentSlots[0].Name;
         panel.DebugSampleCount = 51;
+        panel.DebugIntervalMs = 5;
         panel.DebugThreshold = 2.5;
         if (runSelected) await vm.Run.RunSelectedCommand.ExecuteAsync();
         else panel.ApplyDebugPatch();

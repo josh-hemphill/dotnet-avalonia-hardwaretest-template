@@ -16,6 +16,37 @@ public sealed class RunGuardEditTests
 {
     public RunGuardEditTests() => _ = PublishedLibraryMetadataFixture.Assembly;
 
+    public sealed class MeasurementSettings
+    {
+        public byte Channel { get; set; }
+        public short Offset { get; set; }
+        public int Count { get; set; }
+        public long Pulses { get; set; }
+        public float Gain { get; set; }
+        public double? Limit { get; set; }
+        public decimal Scale { get; set; }
+    }
+
+    [Theory]
+    [InlineData("Channel", "255", "256")]
+    [InlineData("Offset", "-32768", "-32769")]
+    [InlineData("Count", "24.0", "24.9")]
+    [InlineData("Count", "24", "24\0")]
+    [InlineData("Pulses", "9223372036854775807", "9223372036854775808")]
+    [InlineData("Pulses", "9007199254740993", "9007199254740992.5")]
+    [InlineData("Gain", "1.25", "3.5e38")]
+    [InlineData("Gain", "1.25", "-Infinity")]
+    [InlineData("Limit", "-1.25", "NaN")]
+    [InlineData("Scale", "1.25", "1e31")]
+    public void Measurement_numbers_are_finite_and_exact_in_the_declared_type(string key, string valid, string invalid)
+    {
+        var owner = new MeasurementSettings();
+        Assert.True(OpenTapParameterBridge.TrySet(owner, key, valid, out _));
+        Assert.False(OpenTapParameterBridge.TrySet(owner, key, invalid, out _));
+        Assert.True(OpenTapParameterBridge.TryGet(owner, key, out var actual));
+        Assert.Equal(valid == "24.0" ? "24" : valid, actual);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
