@@ -15,6 +15,34 @@ public sealed class WorkerStopWatchdogTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task Safety_thread_refusal_cannot_suppress_stop_or_retirement(bool safetyStop)
+    {
+        using var temp = new TempDataDirectory();
+        var safety = new Safety();
+        var scheduler = new RefusingScheduler();
+        using var client = new OpenTapWorkerClient(Settings(temp.Path), safety: safety, killTimeout: TimeSpan.FromSeconds(1))
+        {
+            SafetyScheduler = scheduler
+        };
+        await client.LoadPlanShapeAsync(PlanShapeFixtures.HangForeverName);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var run = client.RunAsync(new Progress<OpenTapProgress>(message =>
+        {
+            if (message.Event?.Name == "hang-entered") entered.TrySetResult();
+        }));
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        client.Abort(safetyStop);
+        Assert.Equal(RunResult.Cancelled, (await run.WaitAsync(TimeSpan.FromSeconds(15))).Result);
+        Assert.Equal(1, scheduler.Attempts);
+        Assert.Equal(1, safety.Calls);
+        await client.LoadPlanShapeAsync(PlanShapeFixtures.FlatLeavesName);
+        Assert.Equal(RunResult.Passed, (await client.RunAsync()).Result);
+        Assert.Equal(1, safety.Calls);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task Rejected_progress_arms_the_parent_without_an_operator_stop(bool selected)
     {
         using var temp = new TempDataDirectory();
@@ -401,6 +429,18 @@ public sealed class WorkerStopWatchdogTests
         DataDirectory = directory,
         OpenTapWorkerKillTimeoutMilliseconds = AppSettings.MaxOpenTapWorkerKillTimeoutMilliseconds
     };
+
+    internal sealed class RefusingScheduler : TaskScheduler
+    {
+        internal int Attempts;
+        protected override void QueueTask(Task task)
+        {
+            _ = Interlocked.Increment(ref Attempts);
+            throw new OutOfMemoryException("Injected dedicated thread refusal");
+        }
+        protected override bool TryExecuteTaskInline(Task task, bool taskWasPreviouslyQueued) => false;
+        protected override IEnumerable<Task> GetScheduledTasks() => [];
+    }
 
     private sealed class RejectHang : IProgress<OpenTapProgress>
     {

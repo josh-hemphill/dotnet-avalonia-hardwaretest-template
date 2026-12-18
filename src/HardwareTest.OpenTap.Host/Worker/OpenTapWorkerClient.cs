@@ -1114,14 +1114,39 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         }
     }
 
+    internal TaskScheduler SafetyScheduler { get; init; } = TaskScheduler.Default;
+
     private Task StartSafetyCallback(long generation, Task permit)
     {
         if (_safety is NoOpSafetyController) return Task.CompletedTask;
-        return Task.Factory.StartNew(() =>
+        void Invoke(Exception? schedulingError = null) => RunRetirementCallback(() =>
         {
-            permit.GetAwaiter().GetResult();
-            RunRetirementCallback(() => TrySafeIdle(generation, "ISafetyController.SafeIdle failed during Worker stop."));
-        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            TrySafeIdle(generation, "ISafetyController.SafeIdle failed during Worker stop.");
+            if (schedulingError is null) return;
+            try { _logger.Warning(schedulingError, "Station safety callback used the thread pool after dedicated scheduling failed."); }
+            catch { /* Diagnostics cannot interrupt retirement. */ }
+        });
+        try
+        {
+            return Task.Factory.StartNew(() =>
+            {
+                permit.GetAwaiter().GetResult();
+                Invoke();
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, SafetyScheduler);
+        }
+        catch (Exception error) when (error is TaskSchedulerException or OutOfMemoryException)
+        {
+            // A refused dedicated thread must not prevent the cooperative Stop
+            // or fault the timer before child retirement. Retain the same permit,
+            // grace and bench ownership while using the default pool instead.
+            return RunOnPoolAsync(error);
+        }
+
+        async Task RunOnPoolAsync(Exception error)
+        {
+            await permit.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+            Invoke(error);
+        }
     }
 
     private void RunRetirementCallback(Action callback)

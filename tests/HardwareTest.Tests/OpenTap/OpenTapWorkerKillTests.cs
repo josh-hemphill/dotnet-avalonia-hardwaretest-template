@@ -15,13 +15,17 @@ public sealed class OpenTapWorkerKillTests
     [InlineData("watchdog-first")]
     [InlineData("eof-first")]
     [InlineData("dispose-in-eof")]
+    [InlineData("fallback-in-eof")]
     public async Task Competing_retirement_paths_join_one_committed_safety_callback(string mode)
     {
         using var temp = new TempDataDirectory(); using var progress = new HeldHangProgress(); using var safety = new HeldSafety();
         var bench = new Core.Hardware.BenchOperationCoordinator();
         using var client = new OpenTapWorkerClient(new AppSettings { UseMockVisa = true, CrashEnabled = false, DataDirectory = temp.Path },
-            safety: safety, bench: bench, killTimeout: TimeSpan.FromMilliseconds(750));
-        if (mode == "dispose-in-eof") safety.Reenter = client.Dispose;
+            safety: safety, bench: bench, killTimeout: TimeSpan.FromMilliseconds(750))
+        {
+            SafetyScheduler = mode == "fallback-in-eof" ? new WorkerStopWatchdogTests.RefusingScheduler() : TaskScheduler.Default
+        };
+        if (mode is "dispose-in-eof" or "fallback-in-eof") safety.Reenter = client.Dispose;
         var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
         var process = (OpenTapWorkerProcess)typeof(OpenTapWorkerClient).GetField("_process", flags)!.GetValue(client)!;
         await client.LoadPlanShapeAsync(PlanShapeFixtures.HangForeverName);
@@ -64,14 +68,19 @@ public sealed class OpenTapWorkerKillTests
         Assert.Equal(RunResult.Cancelled, result.Result); Assert.Equal(mode, result.RunId); Assert.Null(bench.Current); Assert.Equal(1, safety.Calls);
     }
 
-    [Fact]
-    public async Task Watchdog_retires_the_child_while_a_stalled_interlock_retains_parent_bench_ownership()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Watchdog_retires_the_child_while_a_stalled_interlock_retains_parent_bench_ownership(bool refuseThread)
     {
         using var temp = new TempDataDirectory();
         using var safety = new HeldSafety();
         var bench = new Core.Hardware.BenchOperationCoordinator();
         using var worker = new OpenTapWorkerClient(new AppSettings { UseMockVisa = true, CrashEnabled = false, DataDirectory = temp.Path },
-            safety: safety, bench: bench, killTimeout: TimeSpan.FromMilliseconds(400));
+            safety: safety, bench: bench, killTimeout: TimeSpan.FromMilliseconds(400))
+        {
+            SafetyScheduler = refuseThread ? new WorkerStopWatchdogTests.RefusingScheduler() : TaskScheduler.Default
+        };
         await worker.LoadPlanShapeAsync(PlanShapeFixtures.HangForeverName);
         var process = (OpenTapWorkerProcess)typeof(OpenTapWorkerClient).GetField("_process",
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(worker)!;
@@ -126,14 +135,19 @@ public sealed class OpenTapWorkerKillTests
         Assert.Null(bench.Current);
     }
 
-    [Fact]
-    public async Task Cooperative_safety_stop_joins_the_same_interlock_before_reopening_the_bench()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Cooperative_safety_stop_joins_the_same_interlock_before_reopening_the_bench(bool refuseThread)
     {
         using var temp = new TempDataDirectory();
         using var safety = new HeldSafety();
         var bench = new Core.Hardware.BenchOperationCoordinator();
         using var worker = new OpenTapWorkerClient(new AppSettings { UseMockVisa = true, CrashEnabled = false, DataDirectory = temp.Path },
-            safety: safety, bench: bench, killTimeout: TimeSpan.FromSeconds(15));
+            safety: safety, bench: bench, killTimeout: TimeSpan.FromSeconds(15))
+        {
+            SafetyScheduler = refuseThread ? new WorkerStopWatchdogTests.RefusingScheduler() : TaskScheduler.Default
+        };
         OpenTapPluginSearch.SearchSerialized();
         var plan = new global::OpenTap.TestPlan();
         plan.ChildTestSteps.Add(new HardwareTest.OpenTap.Plugins.Basic.OperatorPromptStep { Message = "Wait for safety stop" });
