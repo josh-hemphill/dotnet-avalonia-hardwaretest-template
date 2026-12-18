@@ -369,8 +369,19 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
             SwitchChannelIsClosedRequest query => query.Channel,
             _ => null
         };
+        double? range = fault.Request switch
+        {
+            DmmMeasureVoltageDcRequest dc => dc.Range,
+            DmmMeasureVoltageAcRequest ac => ac.Range,
+            DmmMeasureCurrentDcRequest dc => dc.Range,
+            DmmMeasureCurrentAcRequest ac => ac.Range,
+            DmmMeasureResistanceRequest resistance => resistance.Range,
+            DmmMeasureResistance2WireRequest twoWire => twoWire.Range,
+            DmmMeasureResistance4WireRequest fourWire => fourWire.Range,
+            _ => null
+        };
         var data = new DeviceAuditEvent(attempt, fault.Owner.Id, fault.Owner.Owner, fault.Owner.Endpoint, fault.Owner.DriverId,
-            fault.Slot, fault.Request.Operation.ToString(), fault.Sequence, sequence, fault.Reservation, fault.Replacement, detail, channel);
+            fault.Slot, fault.Request.Operation.ToString(), fault.Sequence, sequence, fault.Reservation, fault.Replacement, detail, channel, range);
         _events.Add(new()
         {
             Name = name, Timestamp = now, ElapsedMs = (now - started).TotalMilliseconds,
@@ -379,7 +390,7 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
         });
     }
 
-    internal void Finish(ProgressResultListener listener, List<StoredEvent> events)
+    internal void Finish(ProgressResultListener listener, List<StoredEvent> events, List<string> abortedRetries)
     {
         lock (_sync)
         {
@@ -404,7 +415,10 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
                     else Record(failure, "DeviceFaultResolved", failure.Sequence);
                 }
                 else if (failure.Retried && failure.Step is { Verdict: Verdict.Aborted })
+                {
                     Record(failure, "DeviceRetryAborted", failure.Sequence);
+                    abortedRetries.Add(failure.Message);
+                }
                 else permanentFailure(failure.Message);
             }
             foreach (var mark in _events)
@@ -417,7 +431,8 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
 }
 
 internal sealed record DeviceAuditEvent(Guid Attempt, Guid Generation, string Owner, string Endpoint, string Driver,
-    string Slot, string Operation, long FaultSequence, long Sequence, Guid? Reservation, Guid? Replacement, string? Detail, uint? Channel);
+    string Slot, string Operation, long FaultSequence, long Sequence, Guid? Reservation, Guid? Replacement, string? Detail, uint? Channel,
+    [property: JsonNumberHandling(JsonNumberHandling.AllowNamedFloatingPointLiterals)] double? Range);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(DeviceAuditEvent))]

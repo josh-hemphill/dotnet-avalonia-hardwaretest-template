@@ -203,7 +203,6 @@ public sealed partial class DeviceRecoveryTests
     [InlineData("caught")]
     [InlineData("raw clear")]
     [InlineData("no retry")]
-    [InlineData("wrong range")]
     [InlineData("wrong slot")]
     [InlineData("manual")]
     [InlineData("overload")]
@@ -222,7 +221,6 @@ public sealed partial class DeviceRecoveryTests
                 if (mode == "raw clear") meter.Invoke(new DeviceClearRequest());
                 else meter.RecoverSession(error);
                 if (mode == "no retry") return;
-                if (mode == "wrong range") meter.Invoke(new DmmMeasureVoltageDcRequest(10));
                 if (mode == "wrong slot") meter.Execute(Read, authoredLogicalSlot: "Different");
                 if (mode == "manual")
                 {
@@ -240,6 +238,44 @@ public sealed partial class DeviceRecoveryTests
         Assert.Equal(mode == "second fault" ? 1 : 0, run.Events.Count(e => e.Name == "DeviceFaultResolved"));
         if (mode == "retry failed") Assert.Contains(run.Events, e => e.Name == "DeviceRetryFailed");
         if (mode == "overload") Assert.Contains(run.Events, e => e.Name == "DeviceRetryRejected");
+    }
+
+    [Theory]
+    [InlineData(null, 10d)]
+    [InlineData(10d, null)]
+    public async Task A_changed_range_cannot_resolve_a_fault_and_the_audit_retains_the_original(double? original, double? changed)
+    {
+        var run = await Run(new(), new()
+        {
+            Instrument = Dmm(),
+            Body = meter =>
+            {
+                var read = new DmmMeasureVoltageDcRequest(original);
+                var error = Assert.Throws<DriverException>(() => meter.Invoke(read));
+                Assert.Equal(DriverErrorKind.Timeout, error.Kind);
+                meter.RecoverSession(error);
+                meter.Invoke(new DmmMeasureVoltageDcRequest(changed));
+                meter.Invoke(read);
+            }
+        });
+        Assert.Equal(RunResult.Error, run.Result);
+        Assert.Single(run.Events, mark => mark.Name == "DeviceRetryRejected");
+        Assert.DoesNotContain(run.Events, mark => mark.Name == "DeviceFaultResolved");
+        Assert.All(run.Events, mark =>
+            Assert.Equal(original, JsonSerializer.Deserialize(mark.Label!, DeviceAuditJson.Default.DeviceAuditEvent)!.Range));
+    }
+
+    [Fact]
+    public async Task Invalid_range_cannot_break_fault_recording()
+    {
+        var run = await Run(new(), new()
+        {
+            Instrument = Dmm(),
+            Body = meter => Assert.Throws<DriverException>(() => meter.Invoke(new DmmMeasureVoltageDcRequest(double.NaN)))
+        });
+        Assert.Equal(RunResult.Error, run.Result);
+        var failed = Assert.Single(run.Events, mark => mark.Name == "DeviceOperationFailed");
+        Assert.Equal(double.NaN, JsonSerializer.Deserialize(failed.Label!, DeviceAuditJson.Default.DeviceAuditEvent)!.Range);
     }
 
     [Theory]
@@ -749,6 +785,47 @@ public sealed partial class DeviceRecoveryTests
     public sealed class PassiveStep : TestStep
     {
         public override void Run() => UpgradeVerdict(Verdict.Pass);
+    }
+
+    [AllowAnyChild]
+    public sealed class AggregatingStep : RecoveryStep
+    {
+        internal Verdict ChildVerdict;
+        public override void Run()
+        {
+            ChildVerdict = RunChildStep(ChildTestSteps.Single(), false).Verdict;
+            Verdict = Outcome;
+        }
+    }
+
+    [Theory]
+    [InlineData(Verdict.Pass, RunResult.Error)]
+    [InlineData(Verdict.Fail, RunResult.Error)]
+    [InlineData(Verdict.Aborted, RunResult.Cancelled)]
+    public async Task Parent_cannot_certify_an_aborted_child_retry(Verdict aggregate, RunResult expected)
+    {
+        var parent = new AggregatingStep { Instrument = Dmm(), Outcome = aggregate };
+        var child = new RecoveryStep
+        {
+            Instrument = parent.Instrument,
+            Outcome = Verdict.Aborted,
+            Body = meter =>
+            {
+                meter.RecoverSession(Fail(meter));
+                meter.Invoke(Read);
+            }
+        };
+        parent.ChildTestSteps.Add(child);
+        var run = await Run(new(), parent);
+        Assert.Null(child.Unexpected);
+        Assert.Equal(Verdict.Aborted, parent.ChildVerdict);
+        var aborted = Assert.Single(run.Events, mark => mark.Name == "DeviceRetryAborted");
+        Assert.Equal(child.Id, aborted.ProducerStepId);
+        Assert.DoesNotContain(run.Events, mark => mark.Name == "DeviceFaultResolved");
+        Assert.False(StationHealthRecorder.ShouldPersist(ProgramKinds.StationHealth, run.Result,
+            [new() { MetricKey = StationHealthRecorder.OffsetMetric, RowVerdict = "Pass" }]));
+        Assert.Equal(expected, run.Result);
+        if (expected == RunResult.Error) Assert.Contains("scripted transfer timeout", run.ErrorMessage);
     }
 
     [Fact]

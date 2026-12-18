@@ -329,6 +329,7 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
             var journal = new DeviceOperationJournal(plan, Guid.NewGuid(),
                 DeviceRecoveryPolicy.Read(Environment.GetEnvironmentVariable(DeviceRecoveryPolicy.Variable), _logger),
                 _clock, started, Control.Token, Control, deviceFailures.Enqueue);
+            var abortedRetries = new List<string>();
             var inheritedConnector = global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.Connector;
             var inheritedResolver = global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.BindingResolver;
             var planRun = await RunInEngineContextAsync(() =>
@@ -371,7 +372,7 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
                         {
                             plan.BreakOffered -= journal.Starting;
                             _interventionEngine = null;
-                            journal.Finish(listener, _events);
+                            journal.Finish(listener, _events, abortedRetries);
                         }
                     }
                     catch (Exception error) { executionFailure = error; throw; }
@@ -398,8 +399,16 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
             var guidance = _events.LastOrDefault(mark => string.Equals(mark.Name, "OperatorGuidance", StringComparison.OrdinalIgnoreCase))?.Label;
 
             var verdict = planRun.Verdict;
-            if (!deviceFailures.IsEmpty) verdict = Verdict.Error;
-            var result = !deviceFailures.IsEmpty ? RunResult.Error : MapVerdict(verdict, cancelled: Control.IsCancellationRequested);
+            var result = MapVerdict(verdict, cancelled: Control.IsCancellationRequested);
+            // An aborted child does not prove recovery. A parent can replace
+            // that verdict, so preserve cancellation only for an actual stop.
+            if (result != RunResult.Cancelled)
+                foreach (var fault in abortedRetries) deviceFailures.Enqueue(fault);
+            if (!deviceFailures.IsEmpty)
+            {
+                verdict = Verdict.Error;
+                result = RunResult.Error;
+            }
             var summary = BuildSummary(
                 runId,
                 planDisplayName ?? plan.Name,
