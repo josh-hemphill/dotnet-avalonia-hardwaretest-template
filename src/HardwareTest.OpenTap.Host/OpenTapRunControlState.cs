@@ -187,12 +187,15 @@ public sealed class OpenTapRunControlState : IDisposable
         RaiseOperatorState();
     }
 
-    public void WaitIfPaused()
+    public void WaitIfPaused() => WaitIfPaused(CancellationToken.None);
+
+    internal void WaitIfPaused(CancellationToken stop)
     {
         while (true)
         {
             lock (_sync)
             {
+                stop.ThrowIfCancellationRequested();
                 _cts?.Token.ThrowIfCancellationRequested();
                 if (!IsPaused)
                 {
@@ -200,7 +203,7 @@ public sealed class OpenTapRunControlState : IDisposable
                 }
             }
 
-            _ = _pauseGate.Wait(50);
+            _ = _pauseGate.Wait(50, stop);
         }
     }
 

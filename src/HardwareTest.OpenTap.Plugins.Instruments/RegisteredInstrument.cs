@@ -390,7 +390,7 @@ public sealed partial class RegisteredInstrument : Instrument
         lock (_sync)
         {
             EnsureUnchanged();
-            if (_opening || _closing || _connection is { Recovering: true } || _procedurePins != 0 || _client is null || _client.Snapshot.Health != ClientHealth.Idle)
+            if (_opening || _closing || _connection is not { Active: 0, Recovering: false } || _procedurePins != 0 || _client is null || _client.Snapshot.Health != ClientHealth.Idle)
                 throw new InvalidOperationException("Procedure participants must be opened, idle OwnedWorkflows resources.");
             InterruptRetry();
             _procedurePins++; return new(this, _client, _openedBinding ?? throw new InvalidOperationException("Missing opened binding."));

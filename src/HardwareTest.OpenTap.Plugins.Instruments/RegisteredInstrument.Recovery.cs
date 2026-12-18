@@ -25,14 +25,30 @@ internal interface IDeviceOperationJournal
     T Execute<T>(RegisteredConnection connection, Guid? reservation, CatalogRequest request, string slot,
         CancellationToken stop, Func<CancellationToken, T> invoke, Func<T, CatalogReply> reply);
     void TrackManual(RegisteredConnection connection, DeviceReservation reservation);
+    bool FirstWorkflowFailure(object report);
     void Interrupt(RegisteredConnection connection);
-    void Recover(RegisteredConnection connection, Guid? reservation, Exception cause, Func<Guid?> clear);
+    void Recover(RegisteredConnection connection, Guid? reservation, Exception cause, CancellationToken stop, Func<Action, Guid?> clear);
 }
 
 public static partial class RegisteredDevices
 {
     private static readonly SessionLocal<IDeviceOperationJournal?> Audit = new(null, autoDispose: false);
     internal static IDeviceOperationJournal? Journal { get => Audit.Value; set => Audit.Value = value; }
+
+    // A built-in workflow step requires the same report already observed on
+    // the registered client. Keep custom caught reports fatal without doubling it.
+    internal static WorkflowExecutionException ReportWorkflow<T>(string owner, WorkflowReport<T> report)
+    {
+        var error = new WorkflowExecutionException(report.Termination, report.CallerCancellationAtPrimaryFailure, report.PrimaryFailure);
+        if (Journal?.FirstWorkflowFailure(report) != false)
+        {
+            var primary = report.PrimaryFailure is { } cause ? " / " + cause.Message : "";
+            var cleanup = string.Concat(report.Cleanup.Where(item => !item.Succeeded).Select(item =>
+                $" / cleanup {item.Step} {item.Disposition} {item.Failure?.Message ?? item.SkipReason}"));
+            ReportFailure(owner + " / workflow" + primary + cleanup, error);
+        }
+        return error;
+    }
 
     internal static void ReportFailure(string operation, Exception error)
     {
@@ -58,7 +74,7 @@ public sealed partial class RegisteredInstrument
     public void RecoverSession(Exception failure, CancellationToken cancellationToken = default)
         => Recover(failure, null, null, cancellationToken);
 
-    internal void Recover(Exception failure, Guid? reservation, Func<CancellationToken, Guid>? replace,
+    internal void Recover(Exception failure, Guid? reservation, Func<CancellationToken, Action, Guid>? replace,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(failure);
@@ -78,11 +94,11 @@ public sealed partial class RegisteredInstrument
         }
         try
         {
-            connection.Journal.Recover(connection, reservation, failure, () =>
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+                RegisteredDevices.RunCancellation, TapThread.Current.AbortToken, cancellationToken);
+            var stop = linked.Token;
+            connection.Journal.Recover(connection, reservation, failure, stop, retired =>
             {
-                using var linked = CancellationTokenSource.CreateLinkedTokenSource(
-                    RegisteredDevices.RunCancellation, TapThread.Current.AbortToken, cancellationToken);
-                var stop = linked.Token;
                 stop.ThrowIfCancellationRequested();
                 lock (_sync) EnsureUnchanged();
                 Guid? next = null;
@@ -90,7 +106,7 @@ public sealed partial class RegisteredInstrument
                 {
                     if (client.Snapshot is not { Health: ClientHealth.Quarantined, CallActive: false })
                         throw new InvalidOperationException("No idle quarantined session to retire.");
-                    if (replace is not null) next = replace(stop);
+                    if (replace is not null) next = replace(stop, retired);
                     else client.RetireOwnedState(addressedDeviceClearAuthorized: true, stop);
                     if (client.Snapshot is not { Backend: BackendOwnership.None, CallActive: false } state
                         || state.Health != (next.HasValue ? ClientHealth.Reserved : ClientHealth.Idle))
@@ -111,6 +127,14 @@ public sealed partial class RegisteredInstrument
         finally { lock (_sync) connection.Recovering = false; }
     }
 
+    // The SDK releases its owner on retirement. The host pin spans the
+    // replacement gap, including failure and cleanup, until procedure disposal.
+    private void RequireUnpinned()
+    {
+        if (_procedurePins != 0)
+            throw new WorkflowException(WorkflowErrorCode.Reserved, "An active procedure owns this registered device.");
+    }
+
     internal T ExecuteTracked<T>(CatalogRequest request, string slot, Guid? reservation, CancellationToken stop,
         Func<RegisteredConnection, CancellationToken, T> dispatch, Func<T, CatalogReply> reply)
     {
@@ -118,6 +142,7 @@ public sealed partial class RegisteredInstrument
         lock (_sync)
         {
             EnsureAvailable();
+            if (!reservation.HasValue) RequireUnpinned();
             connection = _connection!;
             connection.Active++;
         }
@@ -139,6 +164,7 @@ public sealed partial class RegisteredInstrument
         DeviceBinding binding;
         lock (_sync)
         {
+            RequireUnpinned();
             client = Owned();
             binding = _openedBinding!;
             connection = _connection!;
@@ -161,11 +187,10 @@ public sealed partial class RegisteredInstrument
 
     private WorkflowReport<T> Observe<T>(WorkflowReport<T> report)
     {
-        if (report.Termination != WorkflowTermination.Complete
+        if (RegisteredDevices.Journal is not null && report.Termination != WorkflowTermination.Complete
             && !(report.Termination == WorkflowTermination.Cancelled && report.CallerCancellationAtPrimaryFailure != false
                 && RegisteredDevices.RunCancellation.IsCancellationRequested && report.Cleanup.All(outcome => outcome.Succeeded)))
-            RegisteredDevices.ReportFailure(Name + " / workflow",
-                new WorkflowExecutionException(report.Termination, report.CallerCancellationAtPrimaryFailure, report.PrimaryFailure));
+            _ = RegisteredDevices.ReportWorkflow(Name, report);
         return report;
     }
 

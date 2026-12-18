@@ -118,7 +118,8 @@ public sealed class DeviceProcedure : IDisposable
         {
             CheckForwardOwnership();
             var entry = Find(resource);
-            return resource.ExecuteTracked(request, resource.Name, entry.ReservationId, cancellationToken,
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _reservationStop);
+            return resource.ExecuteTracked(request, resource.Name, entry.ReservationId, linked.Token,
                 (_, token) => entry.Reservation.Invoke(request, token), reply => reply);
         }
         finally { Leave(); }
@@ -132,15 +133,23 @@ public sealed class DeviceProcedure : IDisposable
         try
         {
             var entry = Find(resource);
-            resource.Recover(failure, entry.ReservationId, token =>
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _reservationStop);
+            resource.Recover(failure, entry.ReservationId, (token, retired) =>
             {
-                using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, _reservationStop);
-                linked.Token.ThrowIfCancellationRequested();
-                entry.Reservation.RetireOwnedState(addressedDeviceClearAuthorized: true, linked.Token);
+                // The SDK retirement API has no forward budget. Check the same
+                // origin after the pause gate, before admitting any clear.
+                var elapsed = _options.Clock.Now - _options.ForwardOrigin!.Value;
+                if (elapsed < TimeSpan.Zero)
+                    throw new WorkflowException(WorkflowErrorCode.InvalidPlan, "Procedure clock precedes its forward origin.");
+                if (elapsed >= _options.Timeout)
+                    throw new WorkflowException(WorkflowErrorCode.Deadline, "Procedure deadline expired before addressed recovery.");
+                token.ThrowIfCancellationRequested();
+                entry.Reservation.RetireOwnedState(addressedDeviceClearAuthorized: true, token);
+                retired();
                 // Successful retirement invalidated this owner and every sub-owner.
                 var old = entry.Reservation;
                 old.Dispose();
-                linked.Token.ThrowIfCancellationRequested();
+                token.ThrowIfCancellationRequested();
                 var replacement = entry.Pin.Client.Reserve(entry.Required, _options, _reservationStop);
                 lock (entry)
                 {
@@ -148,9 +157,9 @@ public sealed class DeviceProcedure : IDisposable
                     entry.Reservation = replacement;
                     entry.ReservationId = Guid.NewGuid();
                 }
-                linked.Token.ThrowIfCancellationRequested();
+                token.ThrowIfCancellationRequested();
                 return entry.ReservationId;
-            }, cancellationToken);
+            }, linked.Token);
         }
         finally { Leave(); }
     }

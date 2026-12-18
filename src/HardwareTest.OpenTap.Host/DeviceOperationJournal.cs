@@ -16,13 +16,14 @@ namespace HardwareTest.OpenTap.Host;
 /// <summary>Per-attempt accounting. Broker observations are evidence, not another
 /// vote against the same operation. An unmatched observation remains fatal.</summary>
 internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, DeviceRecoveryPolicy policy, IClock clock,
-    DateTimeOffset started, CancellationToken runStop, Action<string> permanentFailure) : IDeviceOperationJournal
+    DateTimeOffset started, CancellationToken runStop, Action<CancellationToken> waitForExecution, Action<string> permanentFailure) : IDeviceOperationJournal
 {
     private readonly object _sync = new();
     private readonly List<Failure> _failures = [];
     private readonly List<StoredEvent> _events = [];
     private readonly Dictionary<Guid, Failure> _latest = [];
     private readonly Dictionary<RegisteredConnection, DeviceReservation> _manual = [];
+    private readonly HashSet<object> _workflowFailures = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<Guid, long> _lastStarted = [];
     private readonly ConcurrentDictionary<Thread, TestStepRun> _running = new();
     private readonly Dictionary<Guid, ITestStep> _steps = OpenTapStepTree.Flatten(plan)
@@ -101,6 +102,11 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
         }
     }
 
+    public bool FirstWorkflowFailure(object report)
+    {
+        lock (_sync) return _workflowFailures.Add(report);
+    }
+
     public void Interrupt(RegisteredConnection connection)
     {
         lock (_sync)
@@ -137,12 +143,12 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
         var transfer = _transfer = new(this, connection);
         try
         {
-            if (retry is not null)
-            {
-                RegisteredDevices.WaitForExecution?.Invoke();
-                CheckCancellation(stop);
-            }
             using var linked = retry is null ? null : CancellationTokenSource.CreateLinkedTokenSource(stop, runStop, TapThread.Current.AbortToken);
+            if (linked is not null)
+            {
+                waitForExecution(linked.Token);
+                CheckCancellation(linked.Token);
+            }
             var result = invoke(linked?.Token ?? stop);
             if (retry is not null)
             {
@@ -197,7 +203,7 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
         return false;
     }
 
-    public void Recover(RegisteredConnection connection, Guid? reservation, Exception cause, Func<Guid?> clear)
+    public void Recover(RegisteredConnection connection, Guid? reservation, Exception cause, CancellationToken stop, Func<Action, Guid?> clear)
     {
         Failure fault;
         lock (_sync)
@@ -216,10 +222,13 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
             CheckCancellation(runStop);
             if (IsSetupOrCleanup(_steps[fault.Step!.TestStepId]) || !policy.Allows(connection.Endpoint, connection.DriverId, fault.Request.Operation))
                 throw new UnauthorizedAccessException("The station has not authorized addressed recovery for this endpoint, driver and operation.");
-            RegisteredDevices.WaitForExecution?.Invoke();
-            CheckCancellation(runStop);
-            var replacement = clear();
-            CheckCancellation(runStop);
+            waitForExecution(stop);
+            CheckCancellation(stop);
+            var replacement = clear(() =>
+            {
+                lock (_sync) Record(fault, "DeviceReservationRetired", fault.Sequence);
+            });
+            CheckCancellation(stop);
             lock (_sync)
             {
                 fault.Replacement = replacement;

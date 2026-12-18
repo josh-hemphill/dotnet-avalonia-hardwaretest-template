@@ -45,10 +45,7 @@ public abstract partial class DeviceWorkflowStep : TestStep, IRegisteredDeviceTr
         if (report.Termination == WorkflowTermination.Complete) { stop.ThrowIfCancellationRequested(); return report.RequireComplete(); }
         if (report.Termination == WorkflowTermination.Cancelled && report.CallerCancellationAtPrimaryFailure != false && stop.IsCancellationRequested)
             throw new OperationCanceledException("Device workflow stopped; incomplete data was not published.", report.PrimaryFailure, stop);
-        var error = new WorkflowExecutionException(report.Termination, report.CallerCancellationAtPrimaryFailure, report.PrimaryFailure);
-        try { RegisteredDevices.OperationFailure?.Invoke($"{Instrument.Name} / {GetType().Name}", error); }
-        catch { /* Preserve the workflow primary outcome even when host diagnostics fail. */ }
-        throw error;
+        throw RegisteredDevices.ReportWorkflow(Instrument.Name, report);
     }
     protected void PublishSeries(WorkflowReport<ObservationSeries> report, CancellationToken stop)
     {

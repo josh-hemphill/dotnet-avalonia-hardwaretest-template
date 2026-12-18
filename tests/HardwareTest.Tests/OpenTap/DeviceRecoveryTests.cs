@@ -83,12 +83,14 @@ public sealed class DeviceRecoveryTests
     }
 
     private static async Task<OpenTapRunSummary> Run(Wire wire, RecoveryStep step, string? grant = Grant, RecoveryStep? second = null,
-        CancellationToken stop = default, IScpiConnector? transport = null)
+        CancellationToken stop = default, IScpiConnector? transport = null, Action<OpenTapRunContext>? attach = null,
+        TestStep? builtIn = null)
     {
         using var root = new TempDataDirectory();
         using var context = new OpenTapRunContext(new AppSettings { UseMockVisa = true, DataDirectory = root.Path }, Serilog.Log.Logger);
         var plan = new TestPlan();
-        plan.ChildTestSteps.Add(step);
+        attach?.Invoke(context);
+        plan.ChildTestSteps.Add(builtIn ?? step);
         if (second is not null) plan.ChildTestSteps.Add(second);
         var previous = RegisteredDevices.Connector;
         var authority = Environment.GetEnvironmentVariable(DeviceRecoveryPolicy.Variable);
@@ -378,7 +380,21 @@ public sealed class DeviceRecoveryTests
             }
         });
         Assert.Equal(RunResult.Error, run.Result);
-        Assert.Contains("workflow", run.ErrorMessage);
+        AssertWorkflowFailure(run);
+    }
+
+    private static void AssertWorkflowFailure(OpenTapRunSummary run)
+    {
+        Assert.Equal(RunResult.Error, run.Result);
+        Assert.Contains("scripted transfer timeout", run.ErrorMessage);
+        Assert.Equal(1, run.ErrorMessage!.Split("Device workflow ended").Length - 1);
+    }
+
+    [Fact]
+    public async Task Built_in_series_and_registered_owner_report_one_composite_failure()
+    {
+        var run = await Run(new(), new(), builtIn: new DeviceScalarSeriesStep { Instrument = Dmm(), Count = 1 });
+        AssertWorkflowFailure(run);
     }
 
     [Fact]
@@ -475,8 +491,10 @@ public sealed class DeviceRecoveryTests
         public ValueTask DelayAsync(TimeSpan delay, CancellationToken token) => throw new InvalidOperationException();
     }
 
-    [Fact]
-    public async Task Procedure_recovery_cannot_restart_the_forward_deadline()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Procedure_recovery_cannot_restart_the_forward_deadline(bool expireBeforeClear)
     {
         var clock = new ForwardClock();
         var wire = new Wire { OnClear = () => clock.Now = TimeSpan.FromSeconds(6) };
@@ -487,13 +505,61 @@ public sealed class DeviceRecoveryTests
             {
                 using var procedure = DeviceProcedure.Reserve([new(meter, [Read.Operation])], new(TimeSpan.FromSeconds(5), clock: clock));
                 var error = Assert.Throws<DriverException>(() => procedure.Invoke(meter, Read));
+                if (expireBeforeClear) clock.Now = TimeSpan.FromSeconds(6);
                 var expired = Assert.Throws<WorkflowException>(() => procedure.RecoverSession(meter, error));
                 Assert.Equal(WorkflowErrorCode.Deadline, expired.Code);
-                Assert.Equal(2, procedure.Dispatches(meter).Count);
+                Assert.Equal(expireBeforeClear ? 1 : 2, procedure.Dispatches(meter).Count);
+                var options = new WorkflowOptions(TimeSpan.FromSeconds(1));
+                Assert.Equal(WorkflowErrorCode.Reserved, Assert.Throws<WorkflowException>(() => meter.Invoke(Read)).Code);
+                Assert.Equal(WorkflowErrorCode.Reserved, Assert.Throws<WorkflowException>(() => meter.ReserveManual([Read.Operation], options)).Code);
+                Assert.Equal(WorkflowErrorCode.Reserved, Assert.Throws<WorkflowException>(() => meter.Sample(new(Read, Unit.Volt, 1, TimeSpan.Zero, options))).Code);
             }
         });
         Assert.Equal(RunResult.Error, run.Result);
-        Assert.Equal(2, wire.Calls.Count);
+        Assert.Equal(expireBeforeClear ? 1 : 2, wire.Calls.Count);
+        Assert.Equal(!expireBeforeClear, run.Events.Any(e => e.Name == "DeviceReservationRetired"));
         Assert.Equal("DeviceRecoveryFailed", run.Events.Last().Name);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Paused_clear_and_retry_observe_independent_cancellation_without_resume(bool cancelReservation, bool retry)
+    {
+        var wire = new Wire();
+        using var cancel = new CancellationTokenSource();
+        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        OpenTapRunContext context = null!;
+        var run = await Run(wire, new()
+        {
+            Instrument = Dmm(),
+            Body = meter =>
+            {
+                var caller = cancelReservation ? CancellationToken.None : cancel.Token;
+                using var procedure = DeviceProcedure.Reserve([new(meter, [Read.Operation])], new(TimeSpan.FromSeconds(30)),
+                    cancelReservation ? cancel.Token : CancellationToken.None);
+                var error = Assert.Throws<DriverException>(() => procedure.Invoke(meter, Read));
+                if (retry) procedure.RecoverSession(meter, error, caller);
+                context.Pause();
+                try
+                {
+                    cancel.CancelAfter(TimeSpan.FromMilliseconds(50));
+                    Assert.ThrowsAny<OperationCanceledException>(() =>
+                    {
+                        if (retry) procedure.Invoke(meter, Read, caller);
+                        else procedure.RecoverSession(meter, error, caller);
+                    });
+                    Assert.False(watchdog.IsCancellationRequested);
+                    Assert.True(context.Control.IsPaused);
+                }
+                finally { context.Resume(); }
+            }
+        }, stop: watchdog.Token, attach: host => context = host);
+        Assert.Equal(retry ? 2 : 1, wire.Calls.Count);
+        Assert.Equal(RunResult.Error, run.Result);
+        Assert.Contains(run.Events, e => e.Name == (retry ? "DeviceRetryFailed" : "DeviceRecoveryFailed"));
+        Assert.DoesNotContain(run.Events, e => e.Name == "DeviceFaultResolved");
     }
 }
