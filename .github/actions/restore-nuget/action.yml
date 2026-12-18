@@ -1,0 +1,45 @@
+name: Restore NuGet packages
+description: Restore the CI dependency graph without registering a post-job cache upload.
+inputs:
+  suite:
+    description: CI suite whose packages this job needs
+    required: true
+outputs:
+  writer:
+    description: The one CI suite per OS that populates this graph
+    value: ${{ steps.graph.outputs.writer }}
+  cache-hit:
+    description: Whether the exact cache key was restored
+    value: ${{ steps.restore.outputs.cache-hit }}
+  cache-key:
+    description: Key calculated from the checkout before the build
+    value: ${{ steps.restore.outputs.cache-primary-key }}
+runs:
+  using: composite
+  steps:
+    - id: graph
+      shell: bash
+      env:
+        SUITE: ${{ inputs.suite }}
+      run: |
+        case "$SUITE" in
+          ui|vm|quality)         writer=quality; project='**' ;;
+          windows|windows-smoke) writer=windows; project='**' ;;
+          host)                  writer=host; project=HardwareTest.Authoring.Tests ;;
+          windows-authoring-*)   writer=windows-authoring-build; project=HardwareTest.Authoring.Tests ;;
+          windows-ui)            writer=windows-ui; project=HardwareTest.Authoring.UI.Tests ;;
+          windows-e2e)           writer=windows-e2e; project=HardwareTest.E2E.Tests ;;
+          publish)               writer=publish; project=HardwareTest.StandaloneVisa.CliFixture ;;
+          *) echo "Unknown NuGet cache suite: $SUITE" >&2; exit 1 ;;
+        esac
+        echo "writer=$writer" >> "$GITHUB_OUTPUT"
+        echo "projects=tests/$project/*.csproj" >> "$GITHUB_OUTPUT"
+
+    - id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.nuget/packages
+        key: >-
+          nuget-${{ runner.os }}-${{ steps.graph.outputs.writer }}-${{
+          hashFiles('global.json', 'src/**/*.csproj', '**/packages.lock.json',
+          'Directory.Build.props', 'Directory.Packages.props', 'dirs.proj', steps.graph.outputs.projects) }}

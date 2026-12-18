@@ -3,6 +3,7 @@ name: HardwareTest release
 on:
   pull_request:
     paths:
+      - '.github/actions/restore-nuget/**'
       - '.github/workflows/release.yml'
       - 'tools/ci/release*.ts'
       - 'tools/ci/fixtures/native-gpib-installer/**'
@@ -64,11 +65,9 @@ jobs:
           DOTNET_INSTALL_DIR: ${{ runner.temp }}/hardwaretest-dotnet
         with:
           global-json-file: global.json
-          cache: true
-          cache-dependency-path: |
-            **/packages.lock.json
-            Directory.Packages.props
-            .github/workflows/release.yml
+      - uses: ./.github/actions/restore-nuget
+        with:
+          suite: publish
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - run: pnpm install --frozen-lockfile
       - name: Install Linux runtime dependencies
@@ -89,7 +88,7 @@ jobs:
           name: release-${{ matrix.rid }}
           path: artifacts/release-native/
           if-no-files-found: error
-          retention-days: 14
+          retention-days: ${{ github.event_name == 'pull_request' && 2 || 14 }}
 
   assemble:
     needs: native
