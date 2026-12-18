@@ -200,6 +200,8 @@ public sealed class RunFlowE2ETests
         Assert.Equal("MOCK::BENCH", host.InstrumentSlots.Single(slot => slot.Name == "DMM").ResourceName);
         Assert.True(host.TryGetParameter(key, out var value));
         Assert.Equal(expected, value);
+        Assert.True(host.TryGetStepConditionSummary(vm.StepTree.SelectedStep!.Path, out var applied));
+        Assert.Equal(applied, vm.StepDetail.ConditionSummary);
     }
 
     [AvaloniaFact]
@@ -248,6 +250,16 @@ public sealed class RunFlowE2ETests
         Assert.True(host.TryGetParameter(threshold, out var changed));
         Assert.Equal("-1.25", changed);
 
+        void CheckSummary()
+        {
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(host.TryGetStepConditionSummary(vm.StepTree.SelectedStep!.Path, out var applied));
+            Assert.False(string.IsNullOrWhiteSpace(applied));
+            Assert.Equal(applied, vm.StepDetail.ConditionSummary);
+            Assert.Contains(details.GetVisualDescendants().OfType<TextBlock>(),
+                label => label.IsEffectivelyVisible && label.Text == applied);
+        }
+        CheckSummary();
         Select(SampleProgramFactory.AcquireStepId);
         Assert.False(Field("Mean threshold").IsEffectivelyVisible);
         Assert.True(Field("Sample count").IsEffectivelyVisible);
@@ -264,6 +276,7 @@ public sealed class RunFlowE2ETests
         Assert.Equal("12", samples);
         Assert.True(host.TryGetParameter(OpenTapParameterInfo.FormatStepMemberKey(SampleProgramFactory.AcquireStepId.ToString(), "IntervalMs"), out var interval));
         Assert.Equal("5", interval);
+        CheckSummary();
         Select(SampleProgramFactory.MeanGteStepId);
         Assert.True(string.IsNullOrEmpty(Field("Mean threshold").Text));
         Assert.True(string.IsNullOrEmpty(Field("Sample count").Text));

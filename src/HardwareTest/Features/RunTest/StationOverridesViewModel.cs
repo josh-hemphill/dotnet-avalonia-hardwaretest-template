@@ -361,6 +361,8 @@ public partial class StationOverridesViewModel : ReactiveObject
             && DebugThreshold is { } threshold && !_station.TrySetMeanGteThreshold(step.Path, threshold))
             return RefuseEdit("The worker did not confirm the mean threshold.");
         step.Enabled = DebugStepEnabled;
+        if (ReferenceEquals(step, _getSelectedStep()))
+            _setConditionSummary(ConditionSummary(step));
         RefreshParameterFields();
         _setStatus($"Applied debug overlay to {step.Name} (not saved to golden plan).");
         return true;
