@@ -295,7 +295,7 @@ test("reusable workflow preserves platform gates, required aggregates and real p
 
 test("Linux schedules each blocking assembly once and keeps advisory E2E on UI", async () => {
   const workflow = await readTextFile(new URL("../../.github/workflows/ci-suite.yml", import.meta.url));
-  const cases = workflow.split('case "$CI_SUITE" in')[1]!;
+  const cases = workflow.split("- name: Run selected suite")[1]!;
   for (const [suite, tasks] of Object.entries({
     host: ["test:host --host-part authoring --profile \"$CI_PROFILE\""],
     ui: ["test:authoring-ui", "test:e2e --advisory-e2e"],

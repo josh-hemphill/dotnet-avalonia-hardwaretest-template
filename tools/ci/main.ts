@@ -84,7 +84,7 @@ Tasks:
 
 RID defaults to the host platform (${defaultRidSafe()}).
   --skip-provisioning-check  build only, when another job verifies package provisioning on the same OS
-  --host-part core|authoring|smoke|build|library|workflows|other  isolated test:host part, or targeted build of a full Authoring group
+  --host-part core|authoring|smoke|build|library|workflows|other  isolated test:host part, or targeted build of Authoring or a full Authoring group
   --profile full|fast|windows-smoke  authoring host/UI selection (default full)
   --advisory-e2e   treat test:e2e (and e2e inside all) as non-fatal
 `;
@@ -646,6 +646,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
         const part = opts.hostPart;
         const valid = opts.profile === "full" && (
             ((task === "build" || task === "test:host") && authoringGroups.includes(part))
+            || (task === "build" && part === "authoring")
             || (task === "test:host" && part === "core")
         ) || (task === "test:host" && part === "authoring" && opts.profile !== "windows-smoke")
             || (opts.profile === "windows-smoke" && part === "smoke" && task === "test:host");

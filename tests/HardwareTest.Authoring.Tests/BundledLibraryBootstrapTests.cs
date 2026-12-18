@@ -9,7 +9,7 @@ using Xunit;
 namespace HardwareTest.Authoring.Tests;
 
 [Collection("AuthoringOpenTap")]
-public sealed class BundledLibraryBootstrapTests : IDisposable
+public sealed class BundledLibraryBootstrapTests(BundledHomeFixture installed) : IDisposable, IClassFixture<BundledHomeFixture>
 {
     private readonly string root = Path.Combine(Path.GetTempPath(), "ht-bundled-tests-" + Guid.NewGuid().ToString("N"));
     private AuthoringWorkspace Workspace(string? version = null) => new(root, new AuthoringManifest
@@ -251,7 +251,7 @@ public sealed class BundledLibraryBootstrapTests : IDisposable
     [InlineData("old-adapter-version")]
     public void Invalid_installed_library_metadata_is_unavailable_and_failed_prepare_preserves_bytes(string invalid)
     {
-        var home = Prepare(Workspace());
+        var home = installed.CopyTo(root);
         File.WriteAllText(Path.Combine(home.Root, "unrelated.txt"), "selected home sentinel");
         var metadata = Path.Combine(home.Root, "Packages", PublishedInstrumentComponents.PackageName, "package.xml");
         var xml = System.Xml.Linq.XDocument.Load(metadata);
@@ -348,7 +348,7 @@ public sealed class BundledLibraryBootstrapTests : IDisposable
     [InlineData(true, "root-metadata-declaration")]
     public void Incomplete_or_invalid_custom_library_preserves_selected_home(bool unpacked, string invalid)
     {
-        var home = Prepare(Workspace());
+        var home = installed.CopyTo(root);
         File.WriteAllText(Path.Combine(home.Root, "unrelated.txt"), "selected home sentinel");
         var before = Files(home);
         var (path, _) = CustomReplacement(home, unpacked: true);

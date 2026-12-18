@@ -10,16 +10,14 @@ namespace HardwareTest.Authoring.UI.Tests;
 
 public sealed class AuthoringEnvironmentBuildWindowTests
 {
-    [AvaloniaTheory]
-    [InlineData("formula")]
-    [InlineData("corrupt")]
-    [InlineData("future")]
-    public async Task Real_GUI_import_and_pack_use_rendered_home_exclude_invalid_source_and_retain_checked_receipt_after_edit_failure_cancel_and_prepare(string sourceKind)
+    [AvaloniaFact]
+    public async Task Real_GUI_import_and_pack_use_rendered_home_exclude_invalid_source_and_retain_checked_receipt_after_edit_failure_cancel_and_prepare()
     {
         using var fixture = new AuthoringUiFixture(rememberWorkspace: true);
         var workspace = AuthoringWorkspaceLoader.Load(fixture.WorkspaceRoot);
         workspace.Manifest.Package.Name = "GUI Checked Program";
-        workspace.Manifest.ExcludedProgramIds.Add("blocked");
+        string[] excluded = ["blocked", "blocked-corrupt", "blocked-future"];
+        foreach (var id in excluded) workspace.Manifest.ExcludedProgramIds.Add(id);
         workspace.Manifest.Dependencies.Add(new() { Package = "Offline Fixture", Version = "^1.2.0" });
         // These synthetic archives prove generic two-package import and checked receipt behavior.
         // A supported hardware-library package must carry its actual validated DLL payload.
@@ -35,9 +33,9 @@ public sealed class AuthoringEnvironmentBuildWindowTests
             Measure = [new MetricNode(new MetricDraft("Unsupported deployment", "result", "scalar", "V", new LimitSpec(null, null, 0), null, new ExpressionAlgorithm([], "std(input)")))]
         };
         store.Save(AuthoringDocumentDto.FromDraft(blocked, 7));
-        var blockedPath = store.GetDocumentPath("blocked");
-        if (sourceKind != "formula") File.WriteAllText(blockedPath, sourceKind == "corrupt" ? "{" : "{\"schemaVersion\":999,\"planId\":\"blocked\"}");
-        var excludedBytes = File.ReadAllBytes(blockedPath);
+        File.WriteAllText(store.GetDocumentPath("blocked-corrupt"), "{");
+        File.WriteAllText(store.GetDocumentPath("blocked-future"), """{"schemaVersion":999,"planId":"blocked-future"}""");
+        var excludedBytes = excluded.Select(store.GetDocumentPath).ToDictionary(path => path, File.ReadAllBytes);
         var selectedHome = Path.Combine(fixture.WorkspaceRoot, "selected-home"); _ = Directory.CreateDirectory(selectedHome);
         File.WriteAllText(Path.Combine(selectedHome, "selected-home.marker"), "distinct rendered home");
         fixture.ViewModel.OpenTapHomeOverride = selectedHome;
@@ -46,15 +44,20 @@ public sealed class AuthoringEnvironmentBuildWindowTests
         var window = fixture.Show(packOutputPicker: outputPicker, offlinePackagePicker: offlinePicker); fixture.OpenRememberedWorkspace();
         fixture.ViewModel.ConfigureOperations(AuthoringChildProcessRunner.ForExecutable(Path.Combine(AppContext.BaseDirectory, "HardwareTest.Authoring.ProcessFixture.dll")), action => Dispatcher.UIThread.Post(action));
         Assert.False(fixture.ViewModel.Workspace!.IsReadOnly);
-        fixture.ViewModel.SetBuildProgramIncluded("blocked", true);
-        Assert.False(fixture.ViewModel.CanPack);
-        await fixture.WaitForReadinessAsync();
-        Assert.Contains("Repair incomplete", fixture.ViewModel.PackGuardText);
-        fixture.ViewModel.SetBuildProgramIncluded("blocked", false);
+        // Probe each invalid source independently, then carry all three through one real pack.
+        foreach (var id in excluded)
+        {
+            fixture.ViewModel.SetBuildProgramIncluded(id, true);
+            Assert.False(fixture.ViewModel.CanPack);
+            await fixture.WaitForReadinessAsync();
+            Assert.Contains("Repair incomplete", fixture.ViewModel.PackGuardText);
+            fixture.ViewModel.SetBuildProgramIncluded(id, false);
+            await fixture.WaitForReadinessAsync();
+        }
         Assert.True(fixture.ViewModel.SaveAll().Succeeded);
         fixture.ViewModel.Open(fixture.WorkspaceRoot);
         await fixture.WaitForReadinessAsync();
-        Assert.Equal(excludedBytes, File.ReadAllBytes(blockedPath));
+        foreach (var file in excludedBytes) Assert.Equal(file.Value, File.ReadAllBytes(file.Key));
         SelectTab(window, 3);
         AuthoringUiFixture.Click(fixture.Control<Button>("Show package sources and manual import"));
         Assert.Equal(selectedHome, fixture.Control<TextBlock>("Selected authoring home").Text);
@@ -100,7 +103,7 @@ public sealed class AuthoringEnvironmentBuildWindowTests
         Assert.Contains(receipt.RequiredChecks, f => f.Code == "BUILD_COMPAT_PROVIDER" && f.Message.Contains("Production in-process TuiCompatChecker"));
         Assert.Contains(receipt.Sources, s => s.PlanId == "sample" && s.SavedRevision == 31);
         Assert.Contains(receipt.Inputs, i => i.Path == Path.Combine(selectedHome, "selected-home.marker"));
-        Assert.Equal(["sample"], receipt.IncludedPlans); Assert.Equal(["blocked"], receipt.ExcludedPlans);
+        Assert.Equal(["sample"], receipt.IncludedPlans); Assert.Equal(excluded, receipt.ExcludedPlans.Order(StringComparer.Ordinal));
         Assert.Contains("Publishing checked artifacts", stages);
         Assert.False(fixture.ViewModel.CanPack); Assert.Contains("needs a new build", fixture.ViewModel.BuildReadinessText);
         Assert.Equal("Edited during checked build", fixture.ViewModel.DisplayName);
@@ -174,7 +177,7 @@ public sealed class AuthoringEnvironmentBuildWindowTests
         fixture.ViewModel.Open(fixture.WorkspaceRoot);
         await fixture.WaitForReadinessAsync();
         Assert.Null(fixture.ViewModel.LastBuildReceipt); Assert.Empty(fixture.ViewModel.BuildHistory);
-        Assert.Equal(excludedBytes, File.ReadAllBytes(blockedPath));
+        foreach (var file in excludedBytes) Assert.Equal(file.Value, File.ReadAllBytes(file.Key));
     }
 
     [AvaloniaFact]

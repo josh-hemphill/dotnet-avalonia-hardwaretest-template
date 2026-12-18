@@ -7,7 +7,7 @@ using Xunit;
 namespace HardwareTest.Authoring.Tests;
 
 [Collection("AuthoringOpenTap")]
-public sealed class StandaloneVisaBootstrapTests : IDisposable
+public sealed class StandaloneVisaBootstrapTests(BundledHomeFixture installed) : IDisposable, IClassFixture<BundledHomeFixture>
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "ht-counterpart-bootstrap-" + Guid.NewGuid().ToString("N"));
     private AuthoringWorkspace Workspace(bool library = true) => new(_root, new AuthoringManifest
@@ -133,7 +133,7 @@ public sealed class StandaloneVisaBootstrapTests : IDisposable
     [InlineData("hash-nested", false)]
     public void Unsupported_or_corrupt_selected_runtime_is_unavailable_and_prepare_preserves_bytes(string invalid, bool olderAssembly)
     {
-        var home = Prepare(Workspace());
+        var home = installed.CopyTo(_root);
         var metadata = Path.Combine(home.Root, "Packages", "OpenTAP", "package.xml");
         var xml = System.Xml.Linq.XDocument.Load(metadata);
         if (invalid.EndsWith(".dll", StringComparison.Ordinal))

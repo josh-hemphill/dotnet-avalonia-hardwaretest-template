@@ -35,7 +35,7 @@ permissions:
 
 concurrency:
   group: hardwaretest-release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.pull_request.number }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   native:
@@ -64,6 +64,11 @@ jobs:
           DOTNET_INSTALL_DIR: ${{ runner.temp }}/hardwaretest-dotnet
         with:
           global-json-file: global.json
+          cache: true
+          cache-dependency-path: |
+            **/packages.lock.json
+            Directory.Packages.props
+            .github/workflows/release.yml
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - run: pnpm install --frozen-lockfile
       - name: Install Linux runtime dependencies
