@@ -2,6 +2,7 @@ using System.Text.Json;
 using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Settings;
+using HardwareTest.Core.StationHealth;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Plugins.Basic;
 using HardwareTest.OpenTap.Plugins.Instruments;
@@ -38,6 +39,7 @@ public sealed class DeviceRecoveryTests
         internal Action? OnQuery { get; set; }
         internal string Response = "+1.25000000E+00";
         internal bool Timeout = true;
+        internal bool OutputOn;
         internal bool Addressed = true;
         public IMessageIo Open(DriverOpenContext context) { Opens++; return new Port(this); }
         private sealed class Port(Wire wire) : IMessageIo
@@ -56,7 +58,7 @@ public sealed class DeviceRecoveryTests
                 wire.Calls.Add(message);
                 if (message is "*STB?" or ":SYST:ABUS:INT:SIM?") return "0";
                 if (message == "*OPC?") return "1";
-                if (message == ":OUTP1?") return "0";
+                if (message == ":OUTP1?") return wire.OutputOn ? "1" : "0";
                 wire.OnQuery?.Invoke();
                 if (wire.Timeout) throw new DriverException(DriverErrorKind.Timeout, "scripted transfer timeout");
                 return wire.Response;
@@ -747,6 +749,69 @@ public sealed class DeviceRecoveryTests
         Assert.Contains("Procedure cleanup / open", run.ErrorMessage);
         Assert.Equal(new[] { "*STB?", ":SYST:ABUS:INT:SIM?", ":ROUT:OPEN (@1001)", "addressed clear", ":OUTP1 OFF", ":OUTP1?", ":OUTP1?" }, wire.Calls);
         Assert.DoesNotContain(run.Events, e => e.Name == "DeviceFaultResolved");
+    }
+
+    [Theory]
+    [InlineData("contradiction", RunResult.Error)]
+    [InlineData("denied", RunResult.Error)]
+    [InlineData("manual first", RunResult.Error)]
+    [InlineData("manual only", RunResult.Passed)]
+    [InlineData("procedure", RunResult.Passed)]
+    public async Task Raw_cleanup_receipts_cannot_prove_a_mixed_recovery(string mode, RunResult expected)
+    {
+        var wire = new Wire { OutputOn = mode == "contradiction" };
+        var run = await Run(wire, new()
+        {
+            Instrument = Dmm(),
+            Body = meter =>
+            {
+                void Recover()
+                {
+                    meter.RecoverSession(Fail(meter));
+                    meter.Invoke(Read);
+                }
+                if (mode is not ("manual first" or "manual only")) Recover();
+                var supply = new RegisteredInstrument
+                {
+                    Name = "Source", DriverId = "keysight.e3631a", Outputs = "psu:1",
+                    VisaAddress = "GPIB218::8::INSTR", ExecutionPolicy = DeviceExecutionPolicy.OwnedWorkflows
+                };
+                var options = new WorkflowOptions(TimeSpan.FromSeconds(5));
+                var operation = CatalogOperation.DcPowerSupplyOutputStateQuery;
+                CleanupPlan Plan(Guid id) => new([new("off", id, new CleanupAction.VerifyDcOutputOff(1), mode != "denied")]);
+                supply.Open();
+                try
+                {
+                    if (mode == "procedure")
+                    {
+                        using var procedure = DeviceProcedure.Reserve([new(supply, [operation])], options);
+                        Assert.True(Assert.Single(procedure.Cleanup(Plan(procedure.Binding(supply).ClientId))).Succeeded);
+                        procedure.Complete();
+                    }
+                    else
+                    {
+                        using var raw = supply.ReserveManual([operation], options);
+                        var outcomes = CleanupRunner.Run(Plan(raw.Snapshot.Binding.ClientId), [CleanupParticipant.From(raw)], options);
+                        Assert.Equal(mode is "manual first" or "manual only", Assert.Single(outcomes).Succeeded);
+                        if (mode == "denied") Assert.Empty(raw.Dispatches);
+                        else Assert.True(Assert.Single(raw.Dispatches).ValueValidated);
+                        raw.Complete();
+                    }
+                }
+                finally { supply.Close(); }
+                if (mode == "manual first") Recover();
+            }
+        });
+        Assert.Equal(expected, run.Result);
+        Assert.Equal(expected == RunResult.Passed, StationHealthRecorder.ShouldPersist(ProgramKinds.StationHealth, run.Result,
+            [new() { MetricKey = StationHealthRecorder.OffsetMetric, RowVerdict = "Pass" }]));
+        if (expected == RunResult.Error)
+        {
+            Assert.Contains("ReserveManual", run.ErrorMessage);
+            Assert.Contains("DeviceProcedure", run.ErrorMessage);
+            Assert.Single(run.Events, mark => mark.Name == "DeviceRecoveryUnverified");
+            Assert.DoesNotContain(run.Events, mark => mark.Name == "DeviceFaultResolved");
+        }
     }
 
     [Theory]

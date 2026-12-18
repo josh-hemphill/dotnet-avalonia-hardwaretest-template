@@ -300,12 +300,24 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
         {
             if (_finished) return;
             _finished = true;
+            // A raw SDK cleanup can fail after a validated transfer or skip
+            // without dispatching. Its result is invisible to the host, even
+            // on a different device or in a step preceding the retry.
+            var usedManualReservation = _manual.Count != 0;
             foreach (var (owner, reservation) in _manual) CheckManual(owner, reservation);
             _manual.Clear();
             foreach (var failure in _failures)
             {
                 if (failure.Retried && failure.Step is { } step && listener.AcceptedRecovery(step))
-                    Record(failure, "DeviceFaultResolved", failure.Sequence);
+                {
+                    if (usedManualReservation)
+                    {
+                        const string reason = "ReserveManual cleanup cannot be verified on this attempt. Use DeviceProcedure for all reservations when recovering faults.";
+                        Record(failure, "DeviceRecoveryUnverified", failure.Sequence, reason);
+                        permanentFailure(failure.Message + " " + reason);
+                    }
+                    else Record(failure, "DeviceFaultResolved", failure.Sequence);
+                }
                 else if (failure.Retried && failure.Step is { Verdict: Verdict.Aborted })
                     Record(failure, "DeviceRetryAborted", failure.Sequence);
                 else permanentFailure(failure.Message);

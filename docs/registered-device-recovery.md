@@ -43,6 +43,12 @@ If recovery fails or is cancelled after retirement, the procedure releases any u
 
 Only a self-contained operation can retry here. Discard previous configuration assumptions. Do not reuse trigger, polling, sweep or capture state. Configured reads, acquisitions, setup, shutdown, composite workflows and raw SDK reservations cannot earn recovery credit. Those operations need their own fresh setup and acquisition sequence. Treat a failed cleanup or unresolved quarantine as an unknown physical state. Follow the station's stop and inspection procedure.
 
+## Migrate manual reservations before enabling recovery
+
+Use `DeviceProcedure` for **every reservation in a run that may need recovery**. Any successful `ReserveManual` call anywhere in the attempt, even on a different device or in an earlier step, prevents the host from resolving a retried fault. A raw SDK cleanup can be denied without a transfer or can receive a valid reply that says an output is still on. The host sees the transfer receipts alone. A mixed attempt with an otherwise successful retry records `DeviceRecoveryUnverified` and ends in Error.
+
+Replace each `ReserveManual` call with `DeviceProcedure.Reserve`, declare the cleanup operations alongside the forward operations, and run the plan through `procedure.Cleanup` so the host receives every outcome. Check each outcome and follow the station inspection procedure for any uncertainty. Existing manual procedures without recovery still use the original reservation API.
+
 ## Check the run record
 
 Use `RegisteredDevices.OperationFailure` for optional diagnostics. Replacing the observer cannot discard host evidence or resolve an unrelated workflow or cleanup failure. Read the run's `Events` by attempt and fault sequence. Each device event carries the step execution and a JSON label with the owner, open generation, endpoint, driver, slot, operation and dispatch sequence. Procedure events also identify the original and replacement reservations.
