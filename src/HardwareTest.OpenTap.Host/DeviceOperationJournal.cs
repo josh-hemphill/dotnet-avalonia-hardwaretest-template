@@ -21,6 +21,7 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
     private readonly object _sync = new();
     private readonly List<Failure> _failures = [];
     private readonly List<StoredEvent> _events = [];
+    private readonly HashSet<(Guid Generation, CatalogOperation Operation)> _deniedReadouts = [];
     private readonly Dictionary<Guid, Failure> _latest = [];
     private readonly Dictionary<RegisteredConnection, DeviceReservation> _manual = [];
     private readonly HashSet<object> _workflowFailures = new(ReferenceEqualityComparer.Instance);
@@ -209,13 +210,14 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
         }
 
         var dispatched = false;
+        var suppressedRefresh = false;
         var outer = _transfer;
         var transfer = _transfer = new(this, connection);
         try
         {
             // Forward admission is independent of whether this call qualifies
             // as a retry. A changed channel or slot must still honor Pause/Stop.
-            using var linked = EnterForward(stop, readout && outer is null && IsReadout(request.Operation));
+            using var linked = EnterForward(stop, readout && outer is null && IsReadout(connection.DriverId, request));
             if (readout)
             {
                 lock (_sync)
@@ -223,8 +225,12 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
                     // The last eligible cause can be retired or superseded.
                     // Consult unresolved evidence on every tick, even after a
                     // failed clear or a different, ineligible request.
-                    if (_finished || _failures.Any(fault => fault.Owner == connection && !fault.Retried))
+                    if (_finished) throw new InvalidOperationException("Device attempt already ended.");
+                    if (_failures.Any(fault => fault.Owner == connection && !fault.Retried))
+                    {
+                        suppressedRefresh = true;
                         throw new InvalidOperationException("Finish the prompt and resolve the device fault before measuring again.");
+                    }
                     _lastStarted[connection.Id] = sequence;
                 }
             }
@@ -245,9 +251,9 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
         }
         catch (Exception error)
         {
-            // A prompt can close between sampling ticks and admission. No
-            // transfer began, and no existing fault can be resolved here.
-            if (!dispatched && error is OpenTapRunControlState.ReadoutEndedException) throw;
+            // A suppressed tick is evidence of the original fault only. Keep
+            // the same recovery candidate even when the prompt stays open.
+            if (suppressedRefresh || (!dispatched && error is OpenTapRunControlState.ReadoutEndedException)) throw;
             if (runStop.IsCancellationRequested && IsCancellation(error))
             {
                 if (retry is not null) lock (_sync) Record(retry, "DeviceRetryFailed", sequence, error.Message);
@@ -263,6 +269,9 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
             var fault = new Failure(connection, sequence, step, request, slot, reservation, error, diagnostic);
             lock (_sync)
             {
+                // An actual admission violation remains fatal. Record the first
+                // denial per opened generation and operation, not every tick.
+                if (readout && !dispatched && !_deniedReadouts.Add((connection.Id, request.Operation))) throw;
                 if (retry is not null) Record(retry, "DeviceRetryFailed", sequence, diagnostic);
                 _failures.Add(fault);
                 Record(fault, "DeviceOperationFailed", sequence, diagnostic);
@@ -282,33 +291,12 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
         }
     }
 
-    // A numeric reply alone is insufficient. Several programming commands
-    // return a number too. A 34980A counter read can program a mode, start
-    // another acquisition or reset the accumulated count. Never admit those
-    // through the prompt. New operations need an explicit review.
-    internal static bool IsReadout(CatalogOperation operation) => operation is
-        CatalogOperation.DmmMeasureVoltageDc or CatalogOperation.DmmMeasureVoltageAc
-        or CatalogOperation.DmmMeasureCurrentDc or CatalogOperation.DmmMeasureCurrentAc
-        or CatalogOperation.DmmMeasureResistance or CatalogOperation.DmmMeasureResistance2Wire
-        or CatalogOperation.DmmMeasureResistance4Wire or CatalogOperation.DmmMeasureTemperature
-        or CatalogOperation.DmmFetch or CatalogOperation.DmmRead or CatalogOperation.DmmPollVoltageDc
-        or CatalogOperation.DmmReadAcBandwidth or CatalogOperation.DmmReadNplc or CatalogOperation.DmmReadAutoZero
-        or CatalogOperation.DmmReadDisplayEnabled or CatalogOperation.DmmReadMathEnabled
-        or CatalogOperation.DcPowerSupplyReadVoltage or CatalogOperation.DcPowerSupplyReadCurrent
-        or CatalogOperation.DcPowerSupplyChannelCount or CatalogOperation.DcPowerSupplyOutputStateQuery or CatalogOperation.DcPowerSupplyOvpQuery
-        or CatalogOperation.FunctionGeneratorReadFrequency or CatalogOperation.FunctionGeneratorReadAmplitude
-        or CatalogOperation.FunctionGeneratorReadOffset or CatalogOperation.FunctionGeneratorReadPulseWidth or CatalogOperation.FunctionGeneratorReadRampSymmetry
-        or CatalogOperation.OscilloscopeMeasureVpp or CatalogOperation.OscilloscopeMeasureFrequency
-        or CatalogOperation.OscilloscopeReadTimebaseScale or CatalogOperation.OscilloscopeReadChannelPosition
-        or CatalogOperation.OscilloscopeReadTriggerHoldoff or CatalogOperation.OscilloscopeReadDelayedTimebaseScale
-        or CatalogOperation.OscilloscopeReadHorizontalPosition or CatalogOperation.OscilloscopeReadProbeFactor
-        or CatalogOperation.SwitchIsClosed or CatalogOperation.SwitchChannelIsClosed or CatalogOperation.SwitchChannelsAreClosed
-        or CatalogOperation.CounterMeasureFrequency or CatalogOperation.CounterMeasurePeriod
-        or CatalogOperation.CounterMeasureTimeInterval
-        or CatalogOperation.PowerMeterFetch or CatalogOperation.PowerMeterRead or CatalogOperation.DataAcquisitionMeasureVoltageDc
-        or CatalogOperation.SpectrumAnalyzerMarkerX or CatalogOperation.SpectrumAnalyzerMarkerY or CatalogOperation.SpectrumAnalyzerReadSweepComplete
-        or CatalogOperation.RfSignalGeneratorOutputStateQuery or CatalogOperation.RfReceiverMeasureFrequency or CatalogOperation.RfReceiverMeasurePower
-        or CatalogOperation.DigitalIoReadByte or CatalogOperation.DigitalIoReadClockFrequency or CatalogOperation.DigitalIoReadClockLevel or CatalogOperation.DigitalIoReadClockEnabled;
+    // Match the reviewed driver and concrete recipe. A scalar reply can
+    // hide source-off, counter reset or a full acquisition sequence. The
+    // dedicated 34401A alignment meter either takes a default DCV reading
+    // or uses the polling mode already established before the prompt.
+    internal static bool IsReadout(string driverId, CatalogRequest request) =>
+        driverId == "keysight.34401a" && request is DmmMeasureVoltageDcRequest { Range: null } or DmmPollVoltageDcRequest;
 
     private static bool IsSetupOrCleanup(ITestStep step)
     {

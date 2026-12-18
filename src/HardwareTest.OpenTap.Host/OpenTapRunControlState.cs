@@ -246,7 +246,7 @@ public sealed class OpenTapRunControlState : IDisposable
             if (_manualPause || scope.Completion.Task.IsCompleted || PendingInteraction?.Id != scope.Id
                 || _interactions.GetValueOrDefault(scope.Id) != scope.Completion) throw new ReadoutEndedException();
             if (!measurement)
-                throw new InvalidOperationException("Live readouts allow only scalar measurements. Finish the prompt before changing state or recovering a device.");
+                throw new InvalidOperationException("Live readouts require an approved 34401A DC voltage measurement. Finish the prompt before other operations or recovery.");
         }
     }
 
