@@ -473,9 +473,18 @@ public sealed class RunTestViewModelTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Failed_overlay_restore_requires_a_fresh_load_before_either_run(bool runSelected)
+    public Task Failed_overlay_restore_requires_a_fresh_load_before_either_run(bool runSelected)
+        => CheckOverlayRecoveryAsync(runSelected, restoreFailed: true);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task Even_a_restored_mask_needs_reload_after_an_unconfirmed_slot_write(bool runSelected)
+        => CheckOverlayRecoveryAsync(runSelected, restoreFailed: false);
+
+    private static async Task CheckOverlayRecoveryAsync(bool runSelected, bool restoreFailed)
     {
-        var openTap = new FakeOpenTapSession { RejectSlotEdit = true, RejectStepRestore = true };
+        var openTap = new FakeOpenTapSession { RejectSlotEdit = true, RejectStepRestore = restoreFailed };
         var settings = new AppSettings { IsEngineerDebugMode = true, UseMockVisa = true };
         var vm = CreateVm(openTap, settings: settings);
         vm.IsEngineerDebugMode = true;
@@ -489,7 +498,7 @@ public sealed class RunTestViewModelTests
         if (runSelected) await vm.Run.RunSelectedCommand.ExecuteAsync();
         else vm.StationOverrides.ApplyDebugPatch();
 
-        Assert.False(OpenTapStepNode.Resolve(openTap.StepTree, leaf.Path)!.Enabled);
+        Assert.Equal(!restoreFailed, OpenTapStepNode.Resolve(openTap.StepTree, leaf.Path)!.Enabled);
         openTap.RejectSlotEdit = openTap.RejectStepRestore = false;
         vm.StationOverrides.DebugSlotName = null;
         await vm.Run.RunCommand.ExecuteAsync();
@@ -503,7 +512,7 @@ public sealed class RunTestViewModelTests
         openTap.ThrowOnLoad = true;
         await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
         Assert.False(vm.IsSelectedProgramReady);
-        Assert.False(OpenTapStepNode.Resolve(openTap.StepTree, leaf.Path)!.Enabled);
+        Assert.Equal(!restoreFailed, OpenTapStepNode.Resolve(openTap.StepTree, leaf.Path)!.Enabled);
         openTap.ThrowOnLoad = false;
         await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
         Assert.True(vm.IsSelectedProgramReady);
@@ -1383,6 +1392,136 @@ public sealed class RunTestViewModelTests
         Assert.True(openTap.IsAwaitingOperator);
         Assert.Contains("required", vm.Interaction.InteractionValidationError, StringComparison.OrdinalIgnoreCase);
         Assert.Null(openTap.LastInteractionResponse);
+    }
+
+    [Fact]
+    public async Task Rebuilt_selection_during_program_preparation_cannot_change_the_original_step_id()
+    {
+        var host = new FakeOpenTapSession();
+        var settings = new AppSettings { UseMockVisa = true };
+        var vm = CreateVm(host, settings: settings);
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm, "SN-REBUILT");
+        var acquire = Flatten(vm.StepTree.Hierarchy).Single(node => node.Id == SampleProgramFactory.AcquireStepId.ToString());
+        vm.StepTree.SelectedStep = acquire;
+        var group = host.Tree[0].Children.Single(node => node.Id == "sweep");
+        settings.PlanParameterOverrides.Add(new PlanParameterOverride
+        {
+            PlanId = vm.ProgramSelection.SelectedProgram!.Id,
+            MemberKey = OpenTapParameterInfo.FormatStepMemberKey(group.Id, "Enabled"),
+            Value = "true",
+        });
+        host.BeforeParameterOverride = _ =>
+        {
+            group.Children[0] = new OpenTapStepNode { Id = "replacement", Name = acquire.Name, Path = acquire.Path };
+            vm.StepTree.RebuildFromHost(preserveStepPath: acquire.Path);
+            return Task.CompletedTask;
+        };
+        await vm.Run.RunSelectedCommand.ExecuteAsync();
+        Assert.Equal("replacement", vm.StepTree.SelectedStep?.Id);
+        Assert.Contains("changed", vm.Status, StringComparison.OrdinalIgnoreCase);
+        Assert.Null(host.LastStation);
+        Assert.Equal(0, host.SelectionRunCount);
+    }
+
+    [Fact]
+    public async Task Previously_ambiguous_path_cannot_switch_selection_to_the_remaining_sibling()
+    {
+        var host = new FakeOpenTapSession();
+        var siblings = host.Tree[0].Children.Single(group => group.Id == "sweep").Children;
+        var original = siblings[0];
+        siblings.Add(new OpenTapStepNode { Id = "renamed", Path = original.Path, Name = original.Name });
+        var vm = CreateVm(host, settings: new AppSettings { UseMockVisa = true });
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm, "SN-AMBIGUOUS");
+        var second = Flatten(vm.StepTree.Hierarchy).Single(step => step.Id == "renamed");
+        siblings[^1] = new OpenTapStepNode { Id = "renamed", Path = original.Path + " B", Name = original.Name + " B" };
+        vm.StepTree.SelectedStep = second;
+        Assert.True(vm.StepTree.IsSelectedStepVisible());
+        Assert.Equal(original.Id, OpenTapStepNode.Resolve(host.StepTree, second.Path)!.Id);
+        await vm.Run.RunSelectedCommand.ExecuteAsync();
+        Assert.Equal(0, host.SelectionRunCount);
+        Assert.Null(host.LastStation);
+        Assert.Contains("changed", vm.Status, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("before-display")]
+    [InlineData("before-save")]
+    [InlineData("wrong-member")]
+    [InlineData("wrong-step")]
+    public async Task Station_fields_must_match_the_displayed_owner_before_read_and_save(string change)
+    {
+        var host = new FakeOpenTapSession();
+        var store = new FakeSettingsStore { AppSettings = { IsEngineerDebugMode = true, UseMockVisa = true } };
+        var vm = CreateVm(host, settings: store.AppSettings, settingsStore: store);
+        vm.IsEngineerDebugMode = true;
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm, "SN-STALE-FIELDS");
+        var acquire = Flatten(vm.StepTree.Hierarchy).Single(node => node.Id == SampleProgramFactory.AcquireStepId.ToString());
+        var siblings = host.Tree[0].Children.Single(group => group.Id == "sweep").Children;
+        var other = siblings[1];
+        void Exchange()
+        {
+            siblings[0] = new OpenTapStepNode { Id = acquire.Id, Name = other.Name, Path = other.Path };
+            siblings[1] = new OpenTapStepNode { Id = other.Id, Name = acquire.Name, Path = acquire.Path };
+        }
+
+        if (change == "before-display") Exchange();
+        if (change is "wrong-step" or "wrong-member")
+            host.ParameterCatalog.Add(new OpenTapParameterInfo
+            {
+                MemberKey = OpenTapParameterInfo.FormatStepMemberKey(change == "wrong-member" ? other.Id : acquire.Id, "Enabled"),
+                StepId = change == "wrong-step" ? other.Id : acquire.Id,
+                StepPath = acquire.Path,
+                DisplayName = "Enabled",
+                Value = "false",
+            });
+        vm.StepTree.SelectedStep = acquire;
+        vm.StationOverrides.RefreshParameterFields();
+        if (change == "before-save")
+        {
+            Assert.True(vm.StationOverrides.HasParameterFields);
+            Exchange();
+        }
+        else Assert.Empty(vm.StationOverrides.ParameterFields);
+        await vm.StationOverrides.ApplyParametersCommand.ExecuteAsync();
+        Assert.Empty(host.ParameterValues);
+        Assert.Empty(store.AppSettings.PlanParameterOverrides);
+        Assert.Equal(0, store.SaveAppCount);
+        Assert.All(siblings, node => Assert.True(node.Enabled));
+    }
+
+    [Fact]
+    public async Task Unconfirmed_parameter_mask_write_blocks_both_runs_and_does_not_save_partial_settings()
+    {
+        var host = new FakeOpenTapSession { LoseEnabledReply = true };
+        var store = new FakeSettingsStore { AppSettings = { IsEngineerDebugMode = true, UseMockVisa = true } };
+        var vm = CreateVm(host, settings: store.AppSettings, settingsStore: store);
+        vm.IsEngineerDebugMode = true;
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm, "SN-UNCONFIRMED");
+        var acquire = Flatten(vm.StepTree.Hierarchy).Single(node => node.Id == SampleProgramFactory.AcquireStepId.ToString());
+        vm.StepTree.SelectedStep = acquire;
+        vm.StationOverrides.ParameterFields.Single(field => field.Id.EndsWith("/Enabled", StringComparison.Ordinal)).BoolValue = false;
+        await vm.StationOverrides.ApplyParametersCommand.ExecuteAsync();
+        Assert.False(OpenTapStepNode.Resolve(host.StepTree, acquire.Path)!.Enabled);
+        await vm.Run.RunCommand.ExecuteAsync();
+        await vm.Run.RunSelectedCommand.ExecuteAsync();
+        Assert.Equal(0, host.RunCount);
+        Assert.Equal(0, host.SelectionRunCount);
+        Assert.Null(host.LastStation);
+        Assert.Empty(store.AppSettings.PlanParameterOverrides);
+        Assert.Equal(0, store.SaveAppCount);
+        Assert.False(vm.IsSelectedProgramReady);
+        Assert.Contains("Reload the plan", vm.ProgramAvailabilityMessage);
+        host.ThrowOnLoad = true;
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        Assert.False(vm.IsSelectedProgramReady);
+        host.LoseEnabledReply = host.ThrowOnLoad = false;
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        Assert.True(vm.IsSelectedProgramReady);
+        Assert.True(OpenTapStepNode.Resolve(host.StepTree, acquire.Path)!.Enabled);
     }
 
     [Fact]

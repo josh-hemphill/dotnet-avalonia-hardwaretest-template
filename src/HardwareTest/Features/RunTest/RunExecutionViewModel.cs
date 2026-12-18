@@ -219,8 +219,8 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
         var gate = EvaluateHealth(program);
         if (!CanBeginWithHealth(gate)) return;
 
-        var selectionPath = selectionOnly ? _stepTree.SelectedStep?.Path : null;
-        var selectionName = selectionOnly ? _stepTree.SelectedStep?.Name : null;
+        var target = selectionOnly && _stepTree.SelectedStep is { } step ? new SelectionTarget(step.Id, step.Path, step.Name) : null;
+        var selectionPath = target?.Path;
         var stagePath = _stepTree.SelectedStage?.Path;
         if (selectionOnly)
         {
@@ -255,7 +255,7 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
         var healthEvidence = gate?.Evidence;
         if (gate is { CanRequestVariance: true, Evidence: { } expired })
         {
-            healthEvidence = await ConfirmExpiredAsync(program, gate, expired, selectionOnly, selectionPath);
+            healthEvidence = await ConfirmExpiredAsync(program, gate, expired, target);
             if (healthEvidence is null) return;
         }
 
@@ -277,7 +277,7 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
 
         try
         {
-            await RunPipelineAsync(selectionOnly, selectionPath, selectionName, stagePath, program, overlay, gate, healthEvidence, cts.Token);
+            await RunPipelineAsync(target, stagePath, program, overlay, gate, healthEvidence, cts.Token);
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
@@ -322,9 +322,7 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
     }
 
     private async Task RunPipelineAsync(
-        bool selectionOnly,
-        string? selectionPath,
-        string? selectionName,
+        SelectionTarget? target,
         string? stagePath,
         ProgramItemViewModel program,
         DebugSelection? overlay,
@@ -332,6 +330,8 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
         StationHealthUse? healthEvidence,
         CancellationToken cancellationToken)
     {
+        var selectionOnly = target is not null;
+        var selectionPath = target?.Path;
         await _host.LoadSelectedProgramAsync(stagePath, selectionPath, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         if (_host is RunTestViewModel loadedBoard && !loadedBoard.IsProgramReadyFor(program))
@@ -340,12 +340,7 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
                 .ConfigureAwait(false);
             return;
         }
-        if (selectionOnly && overlay is null && _stationOverrides.ResolveLiveStep(_stepTree.FindByPath(selectionPath!)) is null)
-        {
-            BlockStart(RunBannerSeverity.Error, "The selected step changed or is ambiguous. Reload the plan and select the step again.");
-            return;
-        }
-        var station = PrepareStation(overlay);
+        var station = PrepareStation(target, overlay);
         if (station is null) return;
 
         var snapshots = _station.InstrumentSlots.Where(s => !selectionOnly || string.IsNullOrEmpty(s.StationSerialSlot)).Select(s =>
@@ -500,7 +495,7 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
             or RunResult.Error or RunResult.Cancelled;
         await _host.RunOnUiAsync(() =>
         {
-            PublishRunOutcome(selectionOnly, selectionPath, selectionName, summary);
+            PublishRunOutcome(selectionOnly, selectionPath, target?.Name, summary);
             if (_host is RunTestViewModel outcomeBoard)
                 outcomeBoard.SetReferenceOutcome(references, referenceEvaluations, backendResult);
             if (references?.IsAcquisition == true)

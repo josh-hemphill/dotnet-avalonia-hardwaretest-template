@@ -1469,6 +1469,7 @@ public sealed class FakeOpenTapSession : IOpenTapSession
         return true;
     }
 
+    public bool LoseEnabledReply { get; set; }
     public Func<CancellationToken, Task>? BeforeParameterOverride { get; set; }
 
     public async Task<bool> TrySetParameterAsync(string memberKey, string value, CancellationToken cancellationToken = default)
@@ -1511,6 +1512,7 @@ public sealed class FakeOpenTapSession : IOpenTapSession
             var node = Flatten(Tree).FirstOrDefault(n =>
                 string.Equals(n.Id, ownerKey, StringComparison.OrdinalIgnoreCase));
             _ = (node?.Enabled = enabled);
+            if (LoseEnabledReply) return false;
         }
 
         return true;

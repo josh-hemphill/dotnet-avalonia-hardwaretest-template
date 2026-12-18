@@ -100,6 +100,11 @@ public partial class StationOverridesViewModel : ReactiveObject
     }
 
     private long _parameterRefreshVersion;
+    private HierarchyStepViewModel? _parameterOwner;
+    private ProgramItemViewModel? _parameterProgram;
+
+    private static bool HasOwner(string memberKey, HierarchyStepViewModel step)
+        => OpenTapParameterInfo.TryParseMemberKey(memberKey, out var owner, out _) && owner == step.Id;
 
     public void RefreshParameterFields() => _ = RefreshParameterFieldsAsync();
 
@@ -108,8 +113,11 @@ public partial class StationOverridesViewModel : ReactiveObject
         var version = Interlocked.Increment(ref _parameterRefreshVersion);
         this.RaisePropertyChanged(nameof(AllowsTemporaryDebugOverlay));
         this.RaisePropertyChanged(nameof(TemporaryDebugOverlayHint));
+        _parameterOwner = null;
+        _parameterProgram = null;
         ParameterFields.Clear();
         var step = _getSelectedStep();
+        var program = _getSelectedProgram();
         if (!_isEngineerDebugMode() || step is null || step.IsReadOnlyEvidence)
         {
             HasParameterFields = false;
@@ -129,7 +137,16 @@ public partial class StationOverridesViewModel : ReactiveObject
             return;
         }
 
-        if (Volatile.Read(ref _parameterRefreshVersion) != version || !ReferenceEquals(step, _getSelectedStep())) return;
+        if (Volatile.Read(ref _parameterRefreshVersion) != version || !ReferenceEquals(step, _getSelectedStep())
+            || !ReferenceEquals(program, _getSelectedProgram())) return;
+        if (ResolveLiveStep(step) is null || parameters.Any(parameter =>
+                parameter.StepId != step.Id || parameter.StepPath != step.Path || !HasOwner(parameter.MemberKey, step)))
+        {
+            _setStatus("The step changed or its parameters belong to another step. Reload the plan and select the step again.");
+            return;
+        }
+        _parameterOwner = step;
+        _parameterProgram = program;
         foreach (var parameter in parameters)
         {
             ParameterFields.Add(new InteractionFieldViewModel(
@@ -298,37 +315,44 @@ public partial class StationOverridesViewModel : ReactiveObject
             return;
         }
 
-        var planId = program.Id;
-        var applied = 0;
-        foreach (var field in ParameterFields.Where(f => !f.IsReadOnly))
+        var step = _getSelectedStep();
+        if (_isRunning() || step is null || !ReferenceEquals(step, _parameterOwner)
+            || !ReferenceEquals(program, _parameterProgram) || ResolveLiveStep(step) is null
+            || ParameterFields.Any(field => !HasOwner(field.Id, step)))
         {
-            var value = field.ToResponseValue();
-            if (!_station.TrySetParameter(field.Id, value))
+            _setStatus("The program or step changed or is running. Stop, reload the plan and select the step again.");
+            return;
+        }
+
+        // A lost Worker response can leave a partially edited live plan.
+        // Publish station settings only after every write was confirmed.
+        var edits = ParameterFields.Where(field => !field.IsReadOnly)
+            .Select(field => (field.Id, field.Label, Value: field.ToResponseValue())).ToArray();
+        foreach (var edit in edits)
+        {
+            if (!_station.TrySetParameter(edit.Id, edit.Value))
             {
-                _setStatus($"Could not set {field.Label}.");
+                _ = RefuseEdit($"Could not set {edit.Label}.");
                 return;
             }
-
-            UpsertParameterOverride(planId, field.Id, value);
-            applied++;
         }
+        foreach (var edit in edits) UpsertParameterOverride(program.Id, edit.Id, edit.Value);
 
         if (_settingsStore is not null)
         {
             await _settingsStore.SaveAppSettingsAsync().ConfigureAwait(false);
         }
 
-        var step = _getSelectedStep();
-        if (step is not null
+        if (ReferenceEquals(step, _getSelectedStep()) && ResolveLiveStep(step) is not null
             && _plan.TryGetStepConditionSummary(step.Path, out var summary)
             && !string.IsNullOrWhiteSpace(summary))
         {
             _setConditionSummary(summary);
         }
 
-        _setStatus(applied == 0
+        _setStatus(edits.Length == 0
             ? "No writable parameters to apply."
-            : $"Applied {applied} parameter(s) for {program.DisplayName} (station override; TapPlan unchanged).");
+            : $"Applied {edits.Length} parameter(s) for {program.DisplayName} (station override; TapPlan unchanged).");
     }
 
     private void UpsertParameterOverride(string planId, string memberKey, string value)

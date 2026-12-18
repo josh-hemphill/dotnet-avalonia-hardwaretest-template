@@ -33,25 +33,35 @@ public sealed partial class RunExecutionViewModel
         _host.SetBanner(severity, message);
     }
 
-    private sealed record DebugSelection(string StepId, string Path, string SlotName, string Resource, bool Enabled,
+    // A path alone can point to another step after a forwarded rename.
+    private sealed record SelectionTarget(string Id, string Path, string Name)
+    {
+        public bool Matches(HierarchyStepViewModel? step) => step?.Id == Id && step.Path == Path;
+    }
+
+    private sealed record DebugSelection(string SlotName, string Resource, bool Enabled,
         int SampleCount, int IntervalMs, double Threshold);
 
     private DebugSelection? CaptureOverlay(ProgramItemViewModel program)
     {
         var slot = _stationOverrides.DebugSlotName;
-        if (!_host.IsEngineerDebugMode || program.ReferenceRules.Count != 0 || string.IsNullOrWhiteSpace(slot)
-            || _stepTree.SelectedStep is not { } step) return null;
-        return new DebugSelection(step.Id, step.Path, slot, _stationOverrides.DebugResource, _stationOverrides.DebugStepEnabled,
+        if (!_host.IsEngineerDebugMode || program.ReferenceRules.Count != 0 || string.IsNullOrWhiteSpace(slot)) return null;
+        return new DebugSelection(slot, _stationOverrides.DebugResource, _stationOverrides.DebugStepEnabled,
             _stationOverrides.DebugSampleCount, _stationOverrides.DebugIntervalMs, _stationOverrides.DebugThreshold);
     }
 
-    private StationProfile? PrepareStation(DebugSelection? overlay)
+    private StationProfile? PrepareStation(SelectionTarget? target, DebugSelection? overlay)
     {
+        var step = _stepTree.SelectedStep;
+        if (target is not null && (!target.Matches(step) || _stationOverrides.ResolveLiveStep(step) is null))
+        {
+            BlockStart(RunBannerSeverity.Error, "The selected step changed or is ambiguous. Reload the plan and select the step again.");
+            return null;
+        }
         var station = _stationOverrides.BuildStationProfile();
         if (overlay is null) return station;
 
-        var step = _stepTree.FindByPath(overlay.Path);
-        if (!_host.IsEngineerDebugMode || step?.Id != overlay.StepId
+        if (!_host.IsEngineerDebugMode || target is null
             || !string.Equals(_stationOverrides.DebugSlotName, overlay.SlotName, StringComparison.OrdinalIgnoreCase)
             || _stationOverrides.DebugResource != overlay.Resource
             || _stationOverrides.DebugSampleCount != overlay.SampleCount || _stationOverrides.DebugIntervalMs != overlay.IntervalMs
@@ -63,7 +73,6 @@ public sealed partial class RunExecutionViewModel
 
         // Rebuilding the tree copies the authored Enabled value back to the UI.
         // Reapply the requested value only to the original step.
-        _stepTree.SelectedStep = step;
         _stationOverrides.DebugStepEnabled = overlay.Enabled;
         if (!_stationOverrides.TryApplyDebugPatchForRunPreparation())
         {
@@ -102,14 +111,14 @@ public sealed partial class RunExecutionViewModel
     }
 
     private async Task<StationHealthUse?> ConfirmExpiredAsync(ProgramItemViewModel program, StationHealthGateResult gate,
-        StationHealthUse expired, bool selectionOnly, string? selectionPath)
+        StationHealthUse expired, SelectionTarget? target)
     {
         _approvalPending = true;
         try
         {
             var evidence = await ApproveExpiredAsync(expired);
             if (evidence is null || _host.IsRunning || program != _programs.SelectedProgram
-                || (selectionOnly && selectionPath != _stepTree.SelectedStep?.Path))
+                || (target is not null && !target.Matches(_stepTree.SelectedStep)))
             {
                 BlockStart(RunBannerSeverity.Warning, "Run stopped. Using the expired station check requires approval for this run.");
                 return null;
