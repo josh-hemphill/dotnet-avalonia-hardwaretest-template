@@ -36,18 +36,18 @@ public sealed partial class OpenTapSession
             if (IsExecuting || _editingPlan) return false;
             using var edit = EnterPlanEdit_NoLock();
 
-            if (FindStepByPath(stepPath) is not AcquireVoltageStep)
+            if (sampleCount is <= 0 || intervalMs is < 0 || FindStepByPath(stepPath) is not AcquireVoltageStep)
             {
                 return false;
             }
 
             var ok = true;
-            if (sampleCount is > 0)
+            if (sampleCount.HasValue)
             {
                 ok &= TrySetParameterForStepPath(stepPath, nameof(AcquireVoltageStep.SampleCount), sampleCount.Value.ToString(CultureInfo.InvariantCulture), currentEdit: true);
             }
 
-            if (intervalMs is >= 0)
+            if (intervalMs.HasValue)
             {
                 ok &= TrySetParameterForStepPath(stepPath, nameof(AcquireVoltageStep.IntervalMs), intervalMs.Value.ToString(CultureInfo.InvariantCulture), currentEdit: true);
             }

@@ -424,7 +424,8 @@ public partial class StationOverridesViewModel : ReactiveObject
         {
             if (!_station.TrySetParameter(edit.Id, edit.Value))
             {
-                _ = RefuseEdit($"Could not set {edit.Label}.");
+                var hint = edit.Id.EndsWith("/SampleCount", StringComparison.Ordinal) ? " Enter at least one sample." : string.Empty;
+                _ = RefuseEdit($"Could not set {edit.Label}.{hint}");
                 return;
             }
         }

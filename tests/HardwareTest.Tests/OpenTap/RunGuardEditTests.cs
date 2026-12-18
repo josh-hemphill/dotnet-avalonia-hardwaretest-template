@@ -27,6 +27,75 @@ public sealed class RunGuardEditTests
         public decimal Scale { get; set; }
     }
 
+    [Fact]
+    public void Basic_series_measurements_reject_invalid_counts_timing_and_unknown_compliance_modes()
+    {
+        var bits = new BitSweepAcquireStep();
+        Assert.False(OpenTapParameterBridge.TrySet(bits, "BitCount", "0", out _));
+        Assert.True(OpenTapParameterBridge.TrySet(bits, "BitCount", "1", out _));
+        foreach (var step in new TestStep[] { bits, new AcquireVoltageStep(), new PublishSeriesComplianceStep() })
+        {
+            Assert.False(OpenTapParameterBridge.TrySet(step, "IntervalMs", "-1", out _));
+            Assert.True(OpenTapParameterBridge.TrySet(step, "IntervalMs", "0", out _));
+            if (step is PublishSeriesComplianceStep) continue;
+            Assert.False(OpenTapParameterBridge.TrySet(step, "DwellLimitMs", "-0.5", out _));
+            Assert.True(OpenTapParameterBridge.TrySet(step, "DwellLimitMs", "0", out _));
+            Assert.True(OpenTapParameterBridge.TrySet(step, "SeriesCompliance", "allSamples", out _));
+            Assert.False(OpenTapParameterBridge.TrySet(step, "SeriesCompliance", "allSample", out _));
+            Assert.True(OpenTapParameterBridge.TryGet(step, "SeriesCompliance", out var mode));
+            Assert.Equal("allSamples", mode);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Reject_zero_samples_before_a_step_can_pass_without_any_voltage_readings(bool isolated)
+    {
+        using var root = new TempDataDirectory();
+        var settings = new AppSettings { DataDirectory = root.Path, UseMockVisa = true, IsEngineerDebugMode = true, CrashEnabled = false };
+        using var worker = isolated ? new OpenTapWorkerClient(settings) : null;
+        IOpenTapSession session = isolated ? worker! : new OpenTapSession(settings);
+        await session.LoadSampleProgramAsync();
+        var acquire = OpenTapStepTree.FindNode(session.StepTree, SampleProgramFactory.AcquireStepId.ToString())!;
+        var key = OpenTapParameterInfo.FormatStepMemberKey(acquire.Id, nameof(AcquireVoltageStep.SampleCount));
+        Assert.True(session.TrySetParameter(key, "1"));
+        var zeroAccepted = session.TrySetParameter(key, "0");
+        var result = await session.RunSelectionAsync(acquire.Path);
+        var readings = result.Samples.Count(sample => sample.MetricKey == "VDC");
+        Assert.True(!zeroAccepted && result.Result == RunResult.Passed && readings == 1,
+            $"Zero accepted={zeroAccepted}, verdict={result.Result}, voltage readings={readings}. {result.ErrorMessage}");
+        Assert.False(session.TrySetAcquireSettings(acquire.Path, 0, 3));
+        Assert.False(session.TrySetAcquireSettings(acquire.Path, 2, -1));
+        Assert.True(session.TryGetParameter(key, out var count));
+        Assert.Equal("1", count);
+        Assert.True(session.TrySetAcquireSettings(acquire.Path, 1, 0));
+    }
+
+    [Fact]
+    public void Validate_counts_on_all_targets_before_writing_a_nested_plan_parameter()
+    {
+        var plan = new TestPlan();
+        var group = new TestGroupStep();
+        plan.ChildTestSteps.Add(group);
+        var mean = new MeanGteStep { SampleCount = 5 };
+        var acquisition = new AcquireVoltageStep { SampleCount = 5 };
+        group.ChildTestSteps.Add(mean);
+        group.ChildTestSteps.Add(acquisition);
+        var nested = TypeData.GetTypeData(mean).GetMember("SampleCount")
+            .Parameterize(target: group, source: mean, name: "PerStep");
+        _ = TypeData.GetTypeData(acquisition).GetMember("SampleCount")
+            .Parameterize(target: group, source: acquisition, name: "PerStep");
+        _ = nested.Parameterize(target: plan, source: group, name: "Readings");
+        Assert.False(OpenTapParameterBridge.TrySet(plan, "Readings", "0", out _));
+        Assert.False(OpenTapParameterBridge.TrySet(mean, "SampleCount", "-1", out _));
+        Assert.Equal(5, acquisition.SampleCount);
+        Assert.Equal(5, mean.SampleCount);
+        Assert.True(OpenTapParameterBridge.TrySet(plan, "Readings", "1", out _));
+        Assert.Equal(1, acquisition.SampleCount);
+        Assert.Equal(1, mean.SampleCount);
+    }
+
     [Theory]
     [InlineData("Channel", "255", "256")]
     [InlineData("Offset", "-32768", "-32769")]

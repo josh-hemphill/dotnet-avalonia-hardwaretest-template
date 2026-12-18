@@ -1637,6 +1637,55 @@ public sealed class RunTestViewModelTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Invalid_saved_acquisition_count_blocks_replay_until_corrected(bool isolated)
+    {
+        var directory = Directory.CreateTempSubdirectory("saved-count-");
+        try
+        {
+            var settings = new FakeSettingsStore
+            {
+                AppSettings = { IsEngineerDebugMode = true, UseMockVisa = true, CrashEnabled = false, DataDirectory = directory.FullName },
+            };
+            using var worker = isolated ? new HardwareTest.OpenTap.Host.Worker.OpenTapWorkerClient(settings.AppSettings) : null;
+            IOpenTapSession host = isolated ? worker! : new OpenTapSession(settings.AppSettings);
+            using var store = new FakeRunStore();
+            var vm = new RunTestViewModel(host, host, host, new OperatorSession(), new FakeRunControl(),
+                new FakeReportService(), store, settings.AppSettings, settings) { IsEngineerDebugMode = true, UiScheduler = action => action() };
+            await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+            var entry = new PlanParameterOverride
+            {
+                PlanId = vm.ProgramSelection.SelectedProgram!.Id,
+                MemberKey = OpenTapParameterInfo.FormatStepMemberKey(SampleProgramFactory.AcquireStepId.ToString(), "SampleCount"),
+                Value = "0",
+            };
+            settings.AppSettings.PlanParameterOverrides.Add(entry);
+            await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+            Assert.False(vm.IsSelectedProgramReady);
+            Assert.Contains("SampleCount", vm.ProgramDetailsText);
+            Assert.False(vm.CanStartRun);
+            entry.Value = "1";
+            await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+            Assert.True(vm.IsSelectedProgramReady, vm.ProgramDetailsText);
+            Assert.True(host.TryGetParameter(entry.MemberKey, out var count));
+            Assert.Equal("1", count);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(true, "SampleCount", "0")]
+    [InlineData(false, "SampleCount", "0")]
+    [InlineData(true, "SampleCount", "-1")]
+    [InlineData(false, "SampleCount", "-1")]
+    [InlineData(true, "IntervalMs", "-1")]
+    [InlineData(false, "IntervalMs", "-1")]
+    [InlineData(true, "DwellLimitMs", "-1")]
+    [InlineData(false, "DwellLimitMs", "-1")]
     [InlineData(false, "LimitLow", "NaN")]
     [InlineData(true, "LimitLow", "NaN")]
     [InlineData(false, "LimitHigh", "1e999")]

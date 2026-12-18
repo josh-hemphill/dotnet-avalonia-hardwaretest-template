@@ -171,7 +171,8 @@ internal static class OpenTapParameterBridge
             };
         }
 
-        if (!TryParseValue(value, kind, member.TypeDescriptor, out var parsed))
+        if (!TryParseValue(value, kind, member.TypeDescriptor, out var parsed)
+            || AnyTarget(owner, member, (source, target) => InvalidMeasurement(source, target.Name, parsed)))
         {
             return false;
         }
@@ -190,20 +191,34 @@ internal static class OpenTapParameterBridge
         }
     }
 
-    // Resolve forwarded targets before any write. An OpenTAP parameter may
-    // fan out to ordinary and protected properties in one assignment.
-    private static bool ControlsGuard(object? owner, IMemberData member)
-    {
-        static bool IsGuard(object? source, IMemberData target)
-            => source is ITestStep step && target.Name switch
-            {
-                nameof(ITestStep.Enabled) or nameof(ITestStep.Name) => OpenTapStepKinds.SupportsRunGuard(step),
-                nameof(Plugins.Instruments.IRegisteredDeviceOperationStep.Operation) =>
-                    step is Plugins.Instruments.IRegisteredDeviceOperationStep && OpenTapStepKinds.IsRunGuard(step),
-                _ => false
-            };
+    // Apply the Basic measurement constraints to the actual destination,
+    // even if the operator sees a renamed or multiply forwarded parameter.
+    private static bool InvalidMeasurement(object? source, string name, object? value)
+        => (source, name) switch
+        {
+            (AcquireVoltageStep or MeanGteStep, nameof(AcquireVoltageStep.SampleCount)) => value is not (int and > 0),
+            (BitSweepAcquireStep, nameof(BitSweepAcquireStep.BitCount)) => value is not (int and > 0),
+            (AcquireVoltageStep or BitSweepAcquireStep or PublishSeriesComplianceStep, nameof(AcquireVoltageStep.IntervalMs))
+                => value is not (int and >= 0),
+            (AcquireVoltageStep or BitSweepAcquireStep, nameof(AcquireVoltageStep.DwellLimitMs)) => value is not (double and >= 0),
+            (AcquireVoltageStep or BitSweepAcquireStep, nameof(AcquireVoltageStep.SeriesCompliance))
+                => value is not string mode || !SeriesComplianceModes.Choices.Contains(mode, StringComparer.OrdinalIgnoreCase),
+            _ => false
+        };
 
-        if (IsGuard(owner, member)) return true;
+    private static bool IsGuard(object? source, IMemberData target)
+        => source is ITestStep step && target.Name switch
+        {
+            nameof(ITestStep.Enabled) or nameof(ITestStep.Name) => OpenTapStepKinds.SupportsRunGuard(step),
+            nameof(Plugins.Instruments.IRegisteredDeviceOperationStep.Operation) =>
+                step is Plugins.Instruments.IRegisteredDeviceOperationStep && OpenTapStepKinds.IsRunGuard(step),
+            _ => false
+        };
+
+    // Resolve every destination before a setter can mutate the first target.
+    private static bool AnyTarget(object? owner, IMemberData member, Func<object?, IMemberData, bool> matches)
+    {
+        if (matches(owner, member)) return true;
         if (member is not IParameterMemberData root) return false;
         var visited = new HashSet<IParameterMemberData>(ReferenceEqualityComparer.Instance);
         var pending = new Stack<IParameterMemberData>();
@@ -213,7 +228,7 @@ internal static class OpenTapParameterBridge
             if (!visited.Add(parameter)) continue;
             foreach (var (source, target) in parameter.ParameterizedMembers)
             {
-                if (IsGuard(source, target)) return true;
+                if (matches(source, target)) return true;
                 if (target is IParameterMemberData next) pending.Push(next);
             }
         }
@@ -293,7 +308,7 @@ internal static class OpenTapParameterBridge
             return false;
         }
 
-        readOnly |= ControlsGuard(owner, member);
+        readOnly |= AnyTarget(owner, member, IsGuard);
         return true;
     }
 
