@@ -21,7 +21,7 @@ Eligible operations are `DmmMeasureVoltageDc`, `DmmMeasureVoltageAc`, `DmmMeasur
 
 ## Handle the exception in the executing step
 
-Pause holds admission of forward calls, even if the caller changes the request or slot after a clear. Stop cancels that wait. Cleanup and resource release remain separate. A caught failure to open or release another registered instrument still prevents a passing result.
+Pause holds admission of forward calls, even if the caller changes the request or slot after a clear. Stop cancels that wait. Pause does not extend a procedure’s original forward deadline. A paused first call, clear or retry can expire with `WorkflowErrorCode.Deadline` before Resume. Run independent source-off and verification from `finally` using the procedure cleanup budget. Never depend on Resume to reach cleanup. The same pause gate observes explicit workflow origins for composite calls and manual reservation admission. Direct calls without a workflow budget remain paused until Resume or cancellation. A caught failure to open or release another registered instrument still prevents a passing result.
 
 Use the original exception, resource and request. Keep the retry in the same synchronous OpenTAP step execution. This example assumes a station-approved one-shot measurement and an already opened `RegisteredInstrument meter`.
 
@@ -41,7 +41,7 @@ catch (DriverException failure) when (failure.Kind == DriverErrorKind.Timeout)
 // Check measurement status and apply the product's limits before assigning the verdict.
 ```
 
-For a participant held by a `DeviceProcedure`, use `procedure.Invoke(meter, request, stop.Token)` on both calls and `procedure.RecoverSession(meter, failure, stop.Token)` in the handler. Successful retirement invalidates the old reservation and its subordinate claims. The procedure acquires a fresh reservation with the original requirements, cancellation and forward deadline. It checks the original deadline after a pause and before any clear. It retains dispatch receipts across retirement. If a clear succeeds but replacement fails, the procedure keeps exclusive control until disposal. Complete and dispose the procedure normally. Let any recovery or retry error propagate.
+For a participant held by a `DeviceProcedure`, use `procedure.Invoke(meter, request, stop.Token)` on both calls and `procedure.RecoverSession(meter, failure, stop.Token)` in the handler. Successful retirement invalidates the old reservation and its subordinate claims. The procedure acquires a fresh reservation with the original requirements, cancellation and forward deadline. It checks the original deadline while paused and again before any clear. It retains dispatch receipts across retirement. If a clear succeeds but replacement fails, the procedure keeps exclusive control until disposal. Complete and dispose the procedure normally. Let any recovery or retry error propagate.
 
 If recovery fails or is cancelled after retirement, the procedure releases any uncommitted replacement and blocks further forward calls. Run cleanup in a `finally` block before disposal. Keep independent source-off and verification actions in the same cleanup plan. If a reservation was retired without a replacement, its cleanup results are unknown. The host skips actions that depend on those results and attempts independent actions under one SDK cleanup budget. Declare all participants and operations up front. An invalid plan is rejected before any cleanup dispatch.
 

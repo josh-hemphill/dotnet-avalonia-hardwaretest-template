@@ -121,7 +121,7 @@ public sealed class DeviceProcedure : IDisposable
             var entry = Find(resource);
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _reservationStop);
             return resource.ExecuteTracked(request, resource.Name, entry.ReservationId, linked.Token, out _,
-                (_, token) => entry.Reservation.Invoke(request, token), reply => reply);
+                (_, token) => entry.Reservation.Invoke(request, token), reply => reply, _options);
         }
         finally { Leave(); }
     }
@@ -161,7 +161,7 @@ public sealed class DeviceProcedure : IDisposable
                 pending = entry.Pin.Client.Reserve(entry.Required, _options, _reservationStop);
                 token.ThrowIfCancellationRequested();
                 return replacementId;
-            }, linked.Token);
+            }, linked.Token, _options);
             // Publish only after the registered owner and journal have both
             // accepted recovery. A late failure must leave no forward authority.
             lock (entry)

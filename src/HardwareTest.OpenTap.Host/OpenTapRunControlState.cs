@@ -1,4 +1,5 @@
 using HardwareTest.OpenTap.Plugins.Basic;
+using InstrumentComponents.Workflows;
 
 namespace HardwareTest.OpenTap.Host;
 
@@ -197,21 +198,48 @@ public sealed class OpenTapRunControlState : IDisposable
 
     public void WaitIfPaused() => WaitIfPaused(CancellationToken.None);
 
-    internal void WaitIfPaused(CancellationToken stop)
+    private void WaitIfPaused(CancellationToken stop, WorkflowOptions? options = null)
     {
+        var origin = options?.ForwardOrigin;
+        TimeSpan? last = null;
         while (true)
         {
+            bool paused;
             lock (_sync)
             {
                 stop.ThrowIfCancellationRequested();
                 _cts?.Token.ThrowIfCancellationRequested();
-                if (!IsPaused)
-                {
-                    return;
-                }
+                paused = IsPaused;
             }
 
-            _ = _pauseGate.Wait(50, stop);
+            // Never call a product clock under the control lock. A pause must
+            // not strand a procedure before its independent cleanup can run.
+            if (!paused && last is null) return;
+            var waitMs = 50;
+            if (options is not null)
+            {
+                var now = options.Clock.Now;
+                stop.ThrowIfCancellationRequested();
+                origin ??= now;
+                if (now < TimeSpan.Zero || now < origin || now < last)
+                    throw new WorkflowException(WorkflowErrorCode.InvalidPlan, "Workflow clock regressed during pause.");
+                last = now;
+                var remaining = options.Timeout - (now - origin.Value);
+                if (remaining <= TimeSpan.Zero)
+                    throw new WorkflowException(WorkflowErrorCode.Deadline, "Workflow forward deadline expired during pause.");
+                waitMs = Math.Min(waitMs, (int)Math.Ceiling(remaining.TotalMilliseconds));
+            }
+            // A clock callback can race a new Pause during the final sample.
+            if (!paused)
+            {
+                lock (_sync)
+                {
+                    stop.ThrowIfCancellationRequested();
+                    _cts?.Token.ThrowIfCancellationRequested();
+                    if (!IsPaused) return;
+                }
+            }
+            _ = _pauseGate.Wait(waitMs, stop);
         }
     }
 
@@ -232,11 +260,11 @@ public sealed class OpenTapRunControlState : IDisposable
 
     internal bool InReadout => _readout?.Control == this;
 
-    internal void WaitForDevice(CancellationToken stop, bool measurement)
+    internal void WaitForDevice(CancellationToken stop, bool measurement, WorkflowOptions? options = null)
     {
         if (_readout is not { } scope || scope.Control != this)
         {
-            WaitIfPaused(stop);
+            WaitIfPaused(stop, options);
             return;
         }
 

@@ -166,14 +166,15 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
         }
     }
 
-    public CancellationTokenSource EnterForward(CancellationToken stop) => EnterForward(stop, measurement: false);
+    public CancellationTokenSource EnterForward(CancellationToken stop, WorkflowOptions options)
+        => EnterForward(stop, measurement: false, options);
 
-    private CancellationTokenSource EnterForward(CancellationToken stop, bool measurement)
+    private CancellationTokenSource EnterForward(CancellationToken stop, bool measurement, WorkflowOptions? options)
     {
         var linked = CancellationTokenSource.CreateLinkedTokenSource(stop, runStop, TapThread.Current.AbortToken);
         try
         {
-            control.WaitForDevice(linked.Token, measurement);
+            control.WaitForDevice(linked.Token, measurement, options);
             CheckCancellation(linked.Token);
             return linked;
         }
@@ -181,7 +182,7 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
     }
 
     public T Execute<T>(RegisteredConnection connection, Guid? reservation, CatalogRequest request, string slot,
-        CancellationToken stop, Func<CancellationToken, T> invoke, Func<T, CatalogReply> reply)
+        CancellationToken stop, Func<CancellationToken, T> invoke, Func<T, CatalogReply> reply, WorkflowOptions? options)
     {
         ArgumentNullException.ThrowIfNull(request);
         var step = CurrentStep();
@@ -218,7 +219,7 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
         {
             // Forward admission is independent of whether this call qualifies
             // as a retry. A changed channel or slot must still honor Pause/Stop.
-            using var linked = EnterForward(stop, readout && outer is null && IsReadout(connection.DriverId, request));
+            using var linked = EnterForward(stop, readout && outer is null && IsReadout(connection.DriverId, request), options);
             if (readout)
             {
                 lock (_sync)
@@ -307,7 +308,8 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
         return false;
     }
 
-    public void Recover(RegisteredConnection connection, Guid? reservation, Exception cause, CancellationToken stop, Func<Action, Guid?> clear)
+    public void Recover(RegisteredConnection connection, Guid? reservation, Exception cause, CancellationToken stop,
+        Func<Action, Guid?> clear, WorkflowOptions? options)
     {
         Failure fault;
         lock (_sync)
@@ -326,7 +328,7 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
             CheckCancellation(runStop);
             if (IsSetupOrCleanup(_steps[fault.Step!.TestStepId]) || !policy.Allows(connection.Endpoint, connection.DriverId, fault.Request.Operation))
                 throw new UnauthorizedAccessException("The station has not authorized addressed recovery for this endpoint, driver and operation.");
-            control.WaitForDevice(stop, false);
+            control.WaitForDevice(stop, false, options);
             CheckCancellation(stop);
             var replacement = clear(() =>
             {

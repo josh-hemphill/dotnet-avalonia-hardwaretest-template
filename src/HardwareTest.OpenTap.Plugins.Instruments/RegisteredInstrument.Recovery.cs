@@ -23,14 +23,14 @@ internal sealed class RegisteredConnection(string owner, DeviceBinding binding, 
 internal interface IDeviceOperationJournal
 {
     T Execute<T>(RegisteredConnection connection, Guid? reservation, CatalogRequest request, string slot,
-        CancellationToken stop, Func<CancellationToken, T> invoke, Func<T, CatalogReply> reply);
-    CancellationTokenSource EnterForward(CancellationToken stop);
+        CancellationToken stop, Func<CancellationToken, T> invoke, Func<T, CatalogReply> reply, WorkflowOptions? options);
+    CancellationTokenSource EnterForward(CancellationToken stop, WorkflowOptions options);
     void TrackManual(RegisteredConnection connection, DeviceReservation reservation);
     bool FirstWorkflowFailure(object report);
     void ReportPermanent(string operation, Exception error);
     void ReportLifecycle(string operation, Exception error, bool opening);
     void Interrupt(RegisteredConnection connection);
-    void Recover(RegisteredConnection connection, Guid? reservation, Exception cause, CancellationToken stop, Func<Action, Guid?> clear);
+    void Recover(RegisteredConnection connection, Guid? reservation, Exception cause, CancellationToken stop, Func<Action, Guid?> clear, WorkflowOptions? options);
 }
 
 public static partial class RegisteredDevices
@@ -93,7 +93,7 @@ public sealed partial class RegisteredInstrument
         => Recover(failure, null, null, cancellationToken);
 
     internal void Recover(Exception failure, Guid? reservation, Func<CancellationToken, Action, Guid>? replace,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, WorkflowOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(failure);
         RegisteredConnection connection;
@@ -140,7 +140,7 @@ public sealed partial class RegisteredInstrument
                 stop.ThrowIfCancellationRequested();
                 lock (_sync) EnsureUnchanged();
                 return next;
-            });
+            }, options);
         }
         finally { lock (_sync) connection.Recovering = false; }
     }
@@ -154,7 +154,7 @@ public sealed partial class RegisteredInstrument
     }
 
     internal T ExecuteTracked<T>(CatalogRequest request, string slot, Guid? reservation, CancellationToken stop, out bool journaled,
-        Func<RegisteredConnection, CancellationToken, T> dispatch, Func<T, CatalogReply> reply)
+        Func<RegisteredConnection, CancellationToken, T> dispatch, Func<T, CatalogReply> reply, WorkflowOptions? options = null)
     {
         journaled = false;
         ArgumentNullException.ThrowIfNull(request);
@@ -171,7 +171,7 @@ public sealed partial class RegisteredInstrument
             if (connection.Journal is { } journal)
             {
                 journaled = true;
-                return journal.Execute(connection, reservation, request, slot, stop, token => dispatch(connection, token), reply);
+                return journal.Execute(connection, reservation, request, slot, stop, token => dispatch(connection, token), reply, options);
             }
             return dispatch(connection, stop);
         }
@@ -180,8 +180,10 @@ public sealed partial class RegisteredInstrument
 
     // Neither a manual reservation nor a composite is a retry of a single
     // catalog request. Capture the client and evidence from one generation.
-    private T WithOwnedClient<T>(CancellationToken stop, Func<SyncDeviceClient, DeviceBinding, RegisteredConnection, CancellationToken, T> invoke)
+    private T WithOwnedClient<T>(CancellationToken stop, WorkflowOptions options,
+        Func<SyncDeviceClient, DeviceBinding, RegisteredConnection, CancellationToken, T> invoke)
     {
+        ArgumentNullException.ThrowIfNull(options);
         RegisteredConnection connection;
         SyncDeviceClient client;
         DeviceBinding binding;
@@ -196,7 +198,7 @@ public sealed partial class RegisteredInstrument
         try
         {
             connection.Journal?.Interrupt(connection);
-            using var linked = connection.Journal?.EnterForward(stop);
+            using var linked = connection.Journal?.EnterForward(stop, options);
             var result = invoke(client, binding, connection, linked?.Token ?? stop);
             if (result is DeviceReservation reservation) connection.Journal?.TrackManual(connection, reservation);
             return result;

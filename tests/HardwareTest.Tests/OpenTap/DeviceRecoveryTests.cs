@@ -735,6 +735,128 @@ public sealed partial class DeviceRecoveryTests
     [InlineData(true, false)]
     [InlineData(false, true)]
     [InlineData(true, true)]
+    public async Task Paused_workflow_admission_honors_shared_origins_and_detects_clock_regression(bool manual, bool regressed)
+    {
+        var wire = new Wire { Timeout = false };
+        OpenTapRunContext host = null!;
+        var run = await Run(wire, new()
+        {
+            Instrument = Dmm(),
+            Body = meter =>
+            {
+                using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                var clock = new ForwardClock { Now = TimeSpan.FromSeconds(4) };
+                var options = new WorkflowOptions(TimeSpan.FromSeconds(5), clock: clock).WithForwardOrigin(TimeSpan.Zero);
+                var samples = 0;
+                clock.OnSample = () =>
+                {
+                    if (++samples == 2) clock.Now = TimeSpan.FromSeconds(regressed ? 3 : 5);
+                };
+                host.Pause();
+                try
+                {
+                    var error = Assert.Throws<WorkflowException>(() =>
+                    {
+                        if (manual) meter.ReserveManual([Read.Operation], options, watchdog.Token).Dispose();
+                        else meter.Sample(new(Read, Unit.Volt, 1, TimeSpan.Zero, options), watchdog.Token);
+                    });
+                    Assert.Equal(regressed ? WorkflowErrorCode.InvalidPlan : WorkflowErrorCode.Deadline, error.Code);
+                    Assert.True(host.Control.IsPaused);
+                    Assert.False(watchdog.IsCancellationRequested);
+                }
+                finally { host.Resume(); }
+            }
+        }, grant: null, attach: context => host = context);
+        Assert.Empty(wire.Calls);
+        Assert.Equal(RunResult.Error, run.Result);
+    }
+
+    [Theory]
+    [InlineData("first")]
+    [InlineData("clear")]
+    [InlineData("retry")]
+    public async Task Procedure_pause_expires_before_resume_and_leaves_source_cleanup_available(string phase)
+    {
+        var clock = new ForwardClock();
+        var wire = new Wire { Timeout = false };
+        OpenTapRunContext host = null!;
+        var run = await Run(wire, new()
+        {
+            Instrument = Dmm(),
+            Body = meter =>
+            {
+                var source = new RegisteredInstrument
+                {
+                    Name = "Source", DriverId = "keysight.e3631a", Outputs = "psu:1",
+                    VisaAddress = "GPIB218::8::INSTR", ExecutionPolicy = DeviceExecutionPolicy.OwnedWorkflows
+                };
+                source.Open();
+                try
+                {
+                    using var procedure = DeviceProcedure.Reserve([
+                        new(meter, [Read.Operation]),
+                        new(source, [CatalogOperation.DcPowerSupplyOutputEnable, CatalogOperation.DcPowerSupplyOutputStateQuery])
+                    ], new(TimeSpan.FromSeconds(5), clock: clock));
+                    procedure.Invoke(source, new DcPowerSupplyOutputEnableRequest(1, true));
+                    Exception? error = null;
+                    if (phase != "first")
+                    {
+                        wire.Timeout = true;
+                        error = Assert.Throws<DriverException>(() => procedure.Invoke(meter, Read));
+                        if (phase == "retry") procedure.RecoverSession(meter, error);
+                        wire.Timeout = false;
+                    }
+                    var before = wire.Calls.Count;
+                    host.Pause();
+                    try
+                    {
+                        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                        var samples = 0;
+                        clock.OnSample = () =>
+                        {
+                            if (++samples == 2) clock.Now = TimeSpan.FromSeconds(5);
+                        };
+                        Exception? failure;
+                        try
+                        {
+                            failure = Record.Exception(() =>
+                            {
+                                if (phase == "clear") procedure.RecoverSession(meter, error!, watchdog.Token);
+                                else procedure.Invoke(meter, Read, watchdog.Token);
+                            });
+                        }
+                        finally
+                        {
+                            clock.OnSample = null;
+                            var supply = procedure.Binding(source).ClientId;
+                            var results = procedure.Cleanup(new CleanupPlan([
+                                new("off", supply, new CleanupAction.DisableDcOutput(1), true),
+                                new("verify", supply, new CleanupAction.VerifyDcOutputOff(1), true, ["off"])
+                            ]));
+                            Assert.All(results, result => Assert.True(result.Succeeded));
+                        }
+                        Assert.True(host.Control.IsPaused);
+                        Assert.Equal(new[] { ":OUTP1 OFF", ":OUTP1?" }, wire.Calls.Skip(before));
+                        Assert.Equal(WorkflowErrorCode.Deadline, Assert.IsType<WorkflowException>(failure).Code);
+                        Assert.False(watchdog.IsCancellationRequested);
+                    }
+                    finally { host.Resume(); }
+                }
+                finally { source.Close(); }
+            }
+        }, grant: phase == "first" ? null : Grant, attach: context => host = context);
+        Assert.Equal(":OUTP1 ON", wire.Calls.First());
+        Assert.Equal(RunResult.Error, run.Result);
+        Assert.DoesNotContain(run.Events, mark => mark.Name == "DeviceFaultResolved");
+        Assert.False(StationHealthRecorder.ShouldPersist(ProgramKinds.StationHealth, run.Result,
+            [new() { MetricKey = StationHealthRecorder.OffsetMetric, RowVerdict = "Pass" }]));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
     public async Task Paused_clear_and_retry_observe_independent_cancellation_without_resume(bool cancelReservation, bool retry)
     {
         var wire = new Wire();

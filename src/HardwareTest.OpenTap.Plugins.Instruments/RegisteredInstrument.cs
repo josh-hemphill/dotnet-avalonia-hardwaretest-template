@@ -342,15 +342,23 @@ public sealed partial class RegisteredInstrument : Instrument
     }
     public CatalogReply Invoke(CatalogRequest request) => Execute(request).Reply;
     public WorkflowReport<ObservationSeries> Sample(ScalarSeriesPlan plan, CancellationToken stop = default)
-        => WithOwnedClient(stop, (client, _, connection, token) => Observe(connection, client.Sample(plan, token)));
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        return WithOwnedClient(stop, plan.Options, (client, _, connection, token) =>
+            Observe(connection, client.Sample(plan, token)));
+    }
     public WorkflowReport<ObservationSeries> PollVoltageDc(DcPollingPlan plan, CancellationToken stop = default)
-        => WithOwnedClient(stop, (client, _, connection, token) => Observe(connection, client.PollVoltageDc(plan, token)));
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        return WithOwnedClient(stop, plan.Options, (client, _, connection, token) =>
+            Observe(connection, client.PollVoltageDc(plan, token)));
+    }
     public WorkflowReport<ScopeCaptureGroup> CaptureChannels(ScopeCapturePlan plan, CancellationToken stop = default)
         => CaptureChannelsWithPresentation(plan, stop).Report;
     public RegisteredCapture<ScopeCaptureGroup> CaptureChannelsWithPresentation(ScopeCapturePlan plan, CancellationToken stop = default, string? authoredLogicalSlot = null)
     {
         ArgumentNullException.ThrowIfNull(plan);
-        return WithOwnedClient(stop, (client, binding, connection, token) =>
+        return WithOwnedClient(stop, plan.Options, (client, binding, connection, token) =>
         {
             DeviceDriverCatalog.ValidateScopeChannels(binding, plan);
             var presentation = Presentation(binding, DeviceExecutionPolicy.OwnedWorkflows, authoredLogicalSlot);
@@ -362,7 +370,7 @@ public sealed partial class RegisteredInstrument : Instrument
     public RegisteredCapture<ZeroSpanCapture> CaptureZeroSpanWithPresentation(ZeroSpanPlan plan, CancellationToken stop = default, string? authoredLogicalSlot = null)
     {
         ArgumentNullException.ThrowIfNull(plan);
-        return WithOwnedClient(stop, (client, binding, connection, token) =>
+        return WithOwnedClient(stop, plan.Options, (client, binding, connection, token) =>
         {
             if (binding.UngatedZeroSpanNormalModeConfirmed != true)
                 throw new InvalidOperationException("Zero-span acquisition requires confirmed ungated normal-mode authority in the opened binding before any setup or arm operation.");
@@ -378,7 +386,7 @@ public sealed partial class RegisteredInstrument : Instrument
     { ArgumentNullException.ThrowIfNull(requirements); return requirements.EvaluateOpened(Owned(), facts); }
     public DeviceReservation ReserveManual(IEnumerable<CatalogOperation> required, WorkflowOptions options, CancellationToken stop = default)
         // A raw lease outlives admission. Preserve its caller token for the full lifetime.
-        => WithOwnedClient(stop, (client, _, _, _) => client.Reserve(required, options, stop));
+        => WithOwnedClient(stop, options, (client, _, _, _) => client.Reserve(required, options, stop));
 
     private int _procedurePins;
     private bool _closing;
