@@ -278,76 +278,85 @@ public partial class StationOverridesViewModel : ReactiveObject
             ? summary
             : string.Empty;
 
-    private bool ApplyDebugPatchCore(bool preparingRun, IReadOnlyList<OpenTapParameterInfo>? preserved = null)
+    internal bool CanPrepareDebugPatch() => ValidateDebugPatch(preparingRun: true) is not null;
+
+    private (HierarchyStepViewModel Step, OpenTapStepNode Current, string Slot, string Resource)? ValidateDebugPatch(bool preparingRun)
     {
         if (!AllowsTemporaryDebugOverlay)
         {
             _setStatus(TemporaryDebugOverlayHint);
-            return false;
+            return null;
         }
         var step = _getSelectedStep();
         if (!_isEngineerDebugMode() || step is null)
         {
             _setStatus("Select a step in Engineer/Debug mode.");
-            return false;
+            return null;
         }
 
         if (_isRunning() && !preparingRun)
         {
             _setStatus("Stop the run before applying the debug overlay.");
-            return false;
+            return null;
         }
 
         var slot = _station.InstrumentSlots.FirstOrDefault(item => string.Equals(item.Name, DebugSlotName, StringComparison.OrdinalIgnoreCase));
         if (!string.IsNullOrEmpty(slot?.StationSerialSlot))
         {
             _setStatus(StationSerialHint);
-            return false;
+            return null;
         }
 
         if (string.IsNullOrWhiteSpace(DebugSlotName) || slot is null)
         {
             _setStatus("Select an existing instrument slot beside Resource before applying the debug overlay.");
-            return false;
+            return null;
         }
 
         if (string.IsNullOrWhiteSpace(DebugResource))
         {
             _setStatus("Enter a resource for the selected instrument slot before applying the debug overlay.");
-            return false;
+            return null;
         }
 
         var current = ResolveLiveStep(step);
         if (current is null)
         {
             _setStatus("This step changed or its path is ambiguous. Refresh the selection and check the plan.");
-            return false;
+            return null;
         }
         if (current.MeasurementSettings is not (DebugMeasurementSettings.None or DebugMeasurementSettings.Acquisition or DebugMeasurementSettings.MeanThreshold))
         {
             _setStatus("Cannot identify the step settings. Install matching Operator and Worker versions before applying a debug overlay.");
-            return false;
+            return null;
         }
         if (current.MeasurementSettings == DebugMeasurementSettings.Acquisition
             && ((!string.IsNullOrWhiteSpace(DebugSampleCountText) && DebugSampleCount is null)
                 || (!string.IsNullOrWhiteSpace(DebugIntervalText) && DebugIntervalMs is null)))
         {
             _setStatus("Enter whole numbers for sample count and interval or leave them blank.");
-            return false;
+            return null;
         }
         if (current.MeasurementSettings == DebugMeasurementSettings.MeanThreshold
             && !string.IsNullOrWhiteSpace(DebugThresholdText) && DebugThreshold is null)
         {
             _setStatus("Enter a finite mean threshold before applying the debug overlay.");
-            return false;
+            return null;
         }
+        return (step, current, DebugSlotName, DebugResource);
+    }
+
+    private bool ApplyDebugPatchCore(bool preparingRun, IReadOnlyList<OpenTapParameterInfo>? preserved = null)
+    {
+        if (ValidateDebugPatch(preparingRun) is not { } validated) return false;
+        var (step, current, slot, resource) = validated;
         // A timeout and a definitive refusal both return false. A late
         // Worker edit can still commit after that response, even if the
         // visible step looks unchanged. Never reuse this plan on failure.
         var enabled = current.Enabled;
         if (!_plan.TrySetStepEnabled(step.Path, DebugStepEnabled))
             return RefuseEdit("This step is protected or no longer available. Check the plan and refresh the selection.");
-        if (!_station.TryBindSlotResource(DebugSlotName, DebugResource))
+        if (!_station.TryBindSlotResource(slot, resource))
         {
             var restored = enabled == DebugStepEnabled || _plan.TrySetStepEnabled(step.Path, enabled);
             return RefuseEdit(restored ? "Check the resource for this instrument slot before applying the debug overlay."

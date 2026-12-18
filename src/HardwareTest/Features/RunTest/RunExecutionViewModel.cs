@@ -252,6 +252,14 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
         }
 
         var overlay = selectionOnly ? CaptureOverlay(program) : null;
+        // Even a ready plan replays saved parameters during preparation. Refuse
+        // incomplete inputs before replay can replace a live temporary value.
+        // PrepareStation rechecks the selection and inputs after loading.
+        if (overlay is not null && !_stationOverrides.CanPrepareDebugPatch())
+        {
+            BlockStart(RunBannerSeverity.Error, $"The debug overlay could not be applied. {_host.Status}");
+            return;
+        }
         var healthEvidence = gate?.Evidence;
         if (gate is { CanRequestVariance: true, Evidence: { } expired })
         {

@@ -1679,7 +1679,22 @@ public sealed class RunTestViewModelTests
     [InlineData(false, true)]
     [InlineData(true, false)]
     [InlineData(true, true)]
-    public async Task Preserve_live_measurements_on_resource_change_despite_saved_parameter_replay(bool isolated, bool acquire)
+    public Task Preserve_live_measurements_on_resource_change_despite_saved_parameter_replay(bool isolated, bool acquire) =>
+        CheckResourceReplayAsync(isolated, acquire, refusal: null);
+
+    [Theory]
+    [InlineData(false, false, "resource")]
+    [InlineData(false, false, "number")]
+    [InlineData(false, true, "resource")]
+    [InlineData(false, true, "number")]
+    [InlineData(true, false, "resource")]
+    [InlineData(true, false, "number")]
+    [InlineData(true, true, "resource")]
+    [InlineData(true, true, "number")]
+    public Task Refused_overlay_keeps_the_live_measurement_for_a_corrected_retry(bool isolated, bool acquire, string refusal) =>
+        CheckResourceReplayAsync(isolated, acquire, refusal);
+
+    private static async Task CheckResourceReplayAsync(bool isolated, bool acquire, string? refusal)
     {
         var directory = Directory.CreateTempSubdirectory("live-measurements-");
         try
@@ -1713,6 +1728,21 @@ public sealed class RunTestViewModelTests
             Assert.True(host.TryGetParameter(key, out var live));
             Assert.Equal(temporary, live);
             panel.DebugSampleCountText = panel.DebugThresholdText = string.Empty;
+            if (refusal is not null)
+            {
+                var setup = vm.StepDetail.ConditionSummary;
+                if (refusal == "resource") panel.DebugResource = "  ";
+                else if (acquire) panel.DebugSampleCountText = "bad";
+                else panel.DebugThresholdText = "bad";
+                await vm.Run.RunSelectedCommand.ExecuteAsync();
+                Assert.True(string.IsNullOrWhiteSpace(vm.LastRunId), vm.Status);
+                Assert.True(vm.IsSelectedProgramReady, vm.Status);
+                Assert.True(host.TryGetParameter(key, out var untouched));
+                Assert.Equal(temporary, untouched);
+                Assert.Equal(setup, vm.StepDetail.ConditionSummary);
+                Assert.Equal("MOCK::FIRST", host.InstrumentSlots.Single(slot => slot.Name == "DMM").ResourceName);
+                panel.DebugSampleCountText = panel.DebugThresholdText = string.Empty;
+            }
             panel.DebugResource = "MOCK::SECOND";
             await vm.Run.RunSelectedCommand.ExecuteAsync();
             Assert.False(string.IsNullOrWhiteSpace(vm.LastRunId), vm.Status);

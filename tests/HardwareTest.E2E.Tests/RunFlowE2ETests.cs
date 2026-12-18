@@ -158,7 +158,18 @@ public sealed class RunFlowE2ETests
     [AvaloniaTheory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Resource_change_does_not_restore_conflicting_station_values_on_Run_Selected(bool acquire)
+    public Task Resource_change_does_not_restore_conflicting_station_values_on_Run_Selected(bool acquire) =>
+        CheckResourceReplayAsync(acquire, refusal: null);
+
+    [AvaloniaTheory]
+    [InlineData(false, "resource")]
+    [InlineData(false, "number")]
+    [InlineData(true, "resource")]
+    [InlineData(true, "number")]
+    public Task Refused_overlay_keeps_the_live_measurement_for_a_corrected_retry(bool acquire, string refusal) =>
+        CheckResourceReplayAsync(acquire, refusal);
+
+    private static async Task CheckResourceReplayAsync(bool acquire, string? refusal)
     {
         var services = E2EHarness.RequireApp().Services;
         var settings = services.GetRequiredService<Core.Settings.ISettingsStore>().AppSettings;
@@ -198,6 +209,21 @@ public sealed class RunFlowE2ETests
         Assert.Equal(temporary, applied);
         control.Text = string.Empty;
         if (acquire) Field("Interval (ms)").Text = string.Empty;
+        if (refusal is not null)
+        {
+            var setup = vm.StepDetail.ConditionSummary;
+            if (refusal == "resource") Field("Resource").Text = "  ";
+            else control.Text = "bad";
+            Dispatcher.UIThread.RunJobs();
+            await vm.Run.RunSelectedCommand.ExecuteAsync();
+            Assert.True(string.IsNullOrWhiteSpace(vm.LastRunId), vm.Status);
+            Assert.True(vm.IsSelectedProgramReady, vm.Status);
+            Assert.True(host.TryGetParameter(key, out var untouched));
+            Assert.Equal(temporary, untouched);
+            Assert.Equal(setup, vm.StepDetail.ConditionSummary);
+            Assert.Equal("MOCK::FIRST", host.InstrumentSlots.Single(slot => slot.Name == "DMM").ResourceName);
+            control.Text = string.Empty;
+        }
         Field("Resource").Text = "MOCK::SECOND";
         Dispatcher.UIThread.RunJobs();
         await vm.Run.RunSelectedCommand.ExecuteAsync();
