@@ -485,7 +485,12 @@ public sealed class DeviceRecoveryTests
 
     private sealed class ForwardClock : IWorkflowClock
     {
-        public TimeSpan Now { get; set; }
+        internal Action? OnSample { get; set; }
+        public TimeSpan Now
+        {
+            get { OnSample?.Invoke(); return field; }
+            set;
+        }
         public void Delay(TimeSpan delay, CancellationToken token) => throw new InvalidOperationException();
         public ValueTask DelayAsync(TimeSpan delay, CancellationToken token) => throw new InvalidOperationException();
     }
@@ -668,9 +673,10 @@ public sealed class DeviceRecoveryTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task A_retired_router_cannot_suppress_independent_source_cleanup(bool cancelled)
+    [InlineData("clear")]
+    [InlineData("deadline")]
+    [InlineData("replacement")]
+    public async Task A_retired_router_cannot_suppress_independent_source_cleanup(string interruption)
     {
         var clock = new ForwardClock();
         using var stop = new CancellationTokenSource();
@@ -678,8 +684,11 @@ public sealed class DeviceRecoveryTests
         {
             OnClear = () =>
             {
-                if (cancelled) stop.Cancel();
-                else clock.Now = TimeSpan.FromSeconds(6);
+                if (interruption == "clear") stop.Cancel();
+                else if (interruption == "deadline") clock.Now = TimeSpan.FromSeconds(6);
+                // The replacement SDK reservation samples the forward clock.
+                // Cancel the recovery caller only, leaving cleanup available.
+                else clock.OnSample = stop.Cancel;
             }
         };
         var run = await Run(wire, new()
@@ -700,7 +709,16 @@ public sealed class DeviceRecoveryTests
                         new(source, [CatalogOperation.DcPowerSupplyOutputEnable, CatalogOperation.DcPowerSupplyOutputStateQuery])
                     ], new(TimeSpan.FromSeconds(5), clock: clock));
                     var error = Assert.Throws<DriverException>(() => procedure.Invoke(router, new SwitchOpenChannelRequest(1)));
-                    Assert.NotNull(Record.Exception(() => procedure.RecoverSession(router, error, stop.Token)));
+                    var failure = Record.Exception(() => procedure.RecoverSession(router, error, stop.Token));
+                    Assert.NotNull(failure);
+                    if (interruption == "replacement")
+                    {
+                        clock.OnSample = null;
+                        Assert.IsAssignableFrom<OperationCanceledException>(failure);
+                        Assert.True(stop.IsCancellationRequested);
+                        Assert.Throws<InvalidOperationException>(() => procedure.Invoke(source, new DcPowerSupplyOutputStateQueryRequest(1)));
+                        Assert.Throws<InvalidOperationException>(() => procedure.Invoke(router, new SwitchOpenChannelRequest(1)));
+                    }
                     var supplyId = procedure.Binding(source).ClientId;
                     var routeId = procedure.Binding(router).ClientId;
                     var off = new CleanupStep("off", supplyId, new CleanupAction.DisableDcOutput(1), true);

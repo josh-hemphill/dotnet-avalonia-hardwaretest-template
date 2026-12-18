@@ -131,9 +131,11 @@ public sealed class DeviceProcedure : IDisposable
     public void RecoverSession(RegisteredInstrument resource, Exception failure, CancellationToken cancellationToken = default)
     {
         Enter();
+        DeviceReservation? pending = null;
         try
         {
             var entry = Find(resource);
+            var replacementId = Guid.NewGuid();
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _reservationStop);
             resource.Recover(failure, entry.ReservationId, (token, retired) =>
             {
@@ -154,22 +156,28 @@ public sealed class DeviceProcedure : IDisposable
                     if (entry.Detached) retired();
                 }
                 // Successful retirement invalidated this owner and every sub-owner.
-                var old = entry.Reservation;
-                old.Dispose();
+                entry.Reservation.Dispose();
                 token.ThrowIfCancellationRequested();
-                var replacement = entry.Pin.Client.Reserve(entry.Required, _options, _reservationStop);
-                lock (entry)
-                {
-                    entry.Retired.AddRange(old.Dispatches);
-                    entry.Reservation = replacement;
-                    entry.Detached = false;
-                    entry.ReservationId = Guid.NewGuid();
-                }
+                pending = entry.Pin.Client.Reserve(entry.Required, _options, _reservationStop);
                 token.ThrowIfCancellationRequested();
-                return entry.ReservationId;
+                return replacementId;
             }, linked.Token);
+            // Publish only after the registered owner and journal have both
+            // accepted recovery. A late failure must leave no forward authority.
+            lock (entry)
+            {
+                entry.Retired.AddRange(entry.Reservation.Dispatches);
+                entry.Reservation = pending ?? throw new InvalidOperationException("Recovery did not replace the reservation.");
+                entry.ReservationId = replacementId;
+                entry.Detached = false;
+                pending = null;
+            }
         }
-        finally { Leave(); }
+        finally
+        {
+            try { pending?.Dispose(); }
+            finally { Leave(); }
+        }
     }
     /// <summary>Delay with the logical reservation held, without a provider transaction or board lease.</summary>
     public void Delay(RegisteredInstrument resource, TimeSpan delay, CancellationToken cancellationToken = default)
