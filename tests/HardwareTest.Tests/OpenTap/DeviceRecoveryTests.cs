@@ -455,13 +455,16 @@ public sealed class DeviceRecoveryTests
         Assert.Equal(1, run.ErrorMessage!.Split("query)").Length - 1);
     }
 
-    [Fact]
-    public async Task Commissioned_single_relay_open_replays_only_the_same_channel()
+    [Theory]
+    [InlineData(1, RunResult.Passed)]
+    [InlineData(2, RunResult.Error)]
+    public async Task Commissioned_single_relay_open_resolves_only_the_same_channel(int retryChannel, RunResult expected)
     {
         var router = Dmm();
         router.DriverId = "keysight.34980a";
         router.Commissioning = """
-            {"commissioning":"NoAutonomousActionsConfirmed","switches":[{"channel":1,"slot":1,"local":1,"module":"Hp34937A"}],
+            {"commissioning":"NoAutonomousActionsConfirmed","switches":[{"channel":1,"slot":1,"local":1,"module":"Hp34937A"},
+             {"channel":2,"slot":1,"local":2,"module":"Hp34937A"}],
              "ports":[],"clocks":[],"counters":[],"chassisOpenAllAuthorized":false}
             """;
         var wire = new Wire();
@@ -473,14 +476,15 @@ public sealed class DeviceRecoveryTests
                 var open = new SwitchOpenChannelRequest(1);
                 var error = Assert.Throws<DriverException>(() => instrument.Invoke(open));
                 instrument.RecoverSession(error);
-                instrument.Invoke(open);
+                instrument.Invoke(new SwitchOpenChannelRequest((uint)retryChannel));
             }
         }, """[["GPIB218::7::INSTR","keysight.34980a","SwitchOpenChannel"]]""");
-        Assert.Equal(RunResult.Passed, run.Result);
+        Assert.Equal(expected, run.Result);
+        Assert.Equal(retryChannel == 1, run.Events.Any(mark => mark.Name == "DeviceFaultResolved"));
         Assert.Equal(new[]
         {
             "*STB?", ":SYST:ABUS:INT:SIM?", ":ROUT:OPEN (@1001)", "addressed clear",
-            "*STB?", ":SYST:ABUS:INT:SIM?", ":ROUT:OPEN (@1001)", "*OPC?", "*STB?", "*STB?"
+            "*STB?", ":SYST:ABUS:INT:SIM?", $":ROUT:OPEN (@100{retryChannel})", "*OPC?", "*STB?", "*STB?"
         }, wire.Calls);
     }
 
@@ -561,5 +565,98 @@ public sealed class DeviceRecoveryTests
         Assert.Equal(RunResult.Error, run.Result);
         Assert.Contains(run.Events, e => e.Name == (retry ? "DeviceRetryFailed" : "DeviceRecoveryFailed"));
         Assert.DoesNotContain(run.Events, e => e.Name == "DeviceFaultResolved");
+    }
+
+    [AllowAnyChild]
+    public sealed class ParentStep : RecoveryStep
+    {
+        public override void Run()
+        {
+            _ = RunChildSteps();
+            base.Run();
+        }
+    }
+
+    public sealed class PassiveStep : TestStep
+    {
+        public override void Run() => UpgradeVerdict(Verdict.Pass);
+    }
+
+    [Fact]
+    public async Task Parent_owns_recovery_after_a_child_has_completed()
+    {
+        var parent = new ParentStep
+        {
+            Instrument = Dmm(),
+            Body = meter =>
+            {
+                meter.RecoverSession(Fail(meter));
+                meter.Invoke(Read);
+            }
+        };
+        parent.ChildTestSteps.Add(new PassiveStep());
+        var run = await Run(new(), parent);
+        Assert.Equal(RunResult.Passed, run.Result);
+        Assert.Single(run.Events, mark => mark.Name == "DeviceFaultResolved");
+        Assert.All(run.Events, mark => Assert.Equal(parent.Id, mark.ProducerStepId));
+    }
+
+    [Theory]
+    [InlineData("Setup")]
+    [InlineData("Cleanup")]
+    public async Task No_recovery_from_inside_an_excluded_ancestor(string name)
+    {
+        var wire = new Wire();
+        var child = new RecoveryStep
+        {
+            Instrument = Dmm(),
+            Body = meter =>
+            {
+                var error = Fail(meter);
+                Assert.Throws<UnauthorizedAccessException>(() => meter.RecoverSession(error));
+            }
+        };
+        var group = new TestGroupStep { Name = name };
+        group.ChildTestSteps.Add(child);
+        var run = await Run(wire, child, builtIn: group);
+        Assert.Single(wire.Calls);
+        Assert.Equal("DeviceRecoveryFailed", run.Events.Last().Name);
+        Assert.Equal(RunResult.Error, run.Result);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Parent_cannot_adopt_its_childs_failure_or_pending_retry(bool childClears)
+    {
+        var wire = new Wire();
+        var instrument = Dmm();
+        Exception? fault = null;
+        var child = new RecoveryStep
+        {
+            Instrument = instrument,
+            Body = meter =>
+            {
+                fault = Fail(meter);
+                if (childClears) meter.RecoverSession(fault);
+            }
+        };
+        var parent = new ParentStep
+        {
+            Instrument = instrument,
+            Body = meter =>
+            {
+                Assert.NotNull(fault);
+                if (childClears) meter.Invoke(Read);
+                else Assert.Throws<InvalidOperationException>(() => meter.RecoverSession(fault));
+            }
+        };
+        parent.ChildTestSteps.Add(child);
+        var run = await Run(wire, parent);
+        Assert.Null(child.Unexpected);
+        Assert.Equal(RunResult.Error, run.Result);
+        Assert.Equal(childClears ? 3 : 1, wire.Calls.Count);
+        Assert.DoesNotContain(run.Events, mark => mark.Name == "DeviceFaultResolved");
+        Assert.All(run.Events, mark => Assert.Equal(child.Id, mark.ProducerStepId));
     }
 }

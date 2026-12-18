@@ -25,7 +25,8 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
     private readonly Dictionary<RegisteredConnection, DeviceReservation> _manual = [];
     private readonly HashSet<object> _workflowFailures = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<Guid, long> _lastStarted = [];
-    private readonly ConcurrentDictionary<Thread, TestStepRun> _running = new();
+    private sealed record Frame(TestStepRun Run, Frame? Parent);
+    private readonly ConcurrentDictionary<Thread, Frame> _running = new();
     private readonly Dictionary<Guid, ITestStep> _steps = OpenTapStepTree.Flatten(plan)
         .GroupBy(step => step.Id).Where(group => group.Count() == 1).ToDictionary(group => group.Key, group => group.Single());
     private long _sequence;
@@ -35,13 +36,26 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
     // behind a later iteration or a sibling on another thread.
     internal void Starting(object? sender, BreakOfferedEventArgs args)
     {
-        if (args.IsTestStepStarting) _running[Thread.CurrentThread] = args.TestStepRun;
+        if (!args.IsTestStepStarting) return;
+        var thread = Thread.CurrentThread;
+        var run = args.TestStepRun;
+        // Keep only the active ancestry on this thread, never a sibling or
+        // an earlier loop iteration. Parallel branches have their own stack.
+        var parent = _running.GetValueOrDefault(thread);
+        while (parent is not null && parent.Run.Id != run.Parent) parent = parent.Parent;
+        _running[thread] = new(run, parent);
     }
 
     private TestStepRun? CurrentStep()
     {
-        if (!_running.TryGetValue(Thread.CurrentThread, out var run) || run.StepThread != TapThread.Current) return null;
-        return _steps.TryGetValue(run.TestStepId, out var step) && ReferenceEquals(step.StepRun, run) ? run : null;
+        for (var frame = _running.GetValueOrDefault(Thread.CurrentThread); frame is not null; frame = frame.Parent)
+        {
+            var run = frame.Run;
+            if (!_steps.TryGetValue(run.TestStepId, out var step)) return null;
+            if (step.StepRun is null) continue; // RunChildSteps returned to the parent.
+            return run.StepThread == TapThread.Current && ReferenceEquals(step.StepRun, run) ? run : null;
+        }
+        return null;
     }
 
     private sealed class Failure(RegisteredConnection owner, long sequence, TestStepRun? step, CatalogRequest request,
