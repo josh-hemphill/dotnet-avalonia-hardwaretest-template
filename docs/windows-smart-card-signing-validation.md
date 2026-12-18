@@ -2,6 +2,29 @@
 
 Automated tests use synthetic certificates and injected Win32/cryptographic seams. They verify RSA, P-256 and P-384 embedded PDF signatures, one actual signature callback per operation, provider routing, cancellation/resource lifetime, native ABI arguments, CSP RSA byte reversal, and failure classification. They do not prove ActivClient/OpenSC, a real smart card, or native PIN UI behavior. The following manual acceptance checks remain unrun.
 
+## PIV 9C profile preflight
+
+Use this check for both Windows and PKCS#11 before deploying report signing or **Settings → Physical restoration**. Inspect the public PIV 9C leaf certificate with the site's certificate viewer. Compare Key Usage (KU) and Extended Key Usage (EKU) separately, even on a pinned badge. Content Commitment is also called Non Repudiation.
+
+| Key Usage | Extended Key Usage | Usage decision |
+| --- | --- | --- |
+| Missing or lacks both signing bits | Any, including document signing | Reject |
+| Digital Signature, Content Commitment or both | Extension absent | Eligible |
+| Either signing bit | Includes IETF document signing (`1.3.6.1.5.5.7.3.36`) or Microsoft document signing (`1.3.6.1.4.1.311.10.3.12`) | Eligible, including mixed lists |
+| Either signing bit | Includes anyExtendedKeyUsage (`2.5.29.37.0`) | Eligible |
+| Either signing bit | Only emailProtection (`1.3.6.1.5.5.7.3.4`), clientAuth (`1.3.6.1.5.5.7.3.2`), both, or any other list without a permitted usage | Reject even when pinned |
+
+An eligible leaf must match the captured badge, be within its validity period and pass the remaining certificate and provider checks. CA certificates, malformed usage and duplicate extensions fail. Verify the station clock and site trust policy. Approve each intended operation separately.
+
+- For PDF certification, pin the leaf's SHA-1 thumbprint in `ApprovedReportSignerThumbprints`.
+- For [physical restoration](adapting.md#physical-restoration-after-a-handoff), authorize the SHA-256 digest of the DER leaf under the supervisor or applicable routine action policy. A report pin grants no clearance authority.
+
+If the extended usage error appears, compare the OIDs above and ask the site credential issuer for an approved signing profile. A different backend or another pin cannot fix the same leaf. Keep outstanding actions pending until an authorized signer verifies the fixture and signs. A signing policy rejection leaves prior issued reports intact and cannot silently fall back to presence.
+
+On an isolated station with the intended middleware, test each deployed backend with a site-approved test badge. Certify a test report and verify its signature. Exercise a test handoff, restore the fixture, sign the exact checklist entry and verify its audit receipt. Repeat with an incompatible test leaf authorized for both operations. Confirm there is no new issuance or clearance and the action still blocks runs. Finish with a qualified signer before returning the station to service.
+
+## Manual provider checks
+
 1. Install the reader driver and ActivClient or OpenSC matching the process architecture. Use a dedicated test card whose captured PIV 9C certificate appears exactly once in the current user's Personal store. Retain unrelated certificates to confirm selection does not prompt for another card. Do not record card identifiers or PINs in diagnostics.
 2. Select the Windows physical signing backend and certify a synthetic report. Confirm the middleware PIN dialog belongs to the application window, the application PIN overlay is absent, the private key remains on the card, and only one signature is requested. Independently verify the embedded PDF signature and certificate binding in a PDF verifier.
 3. Repeat for supported RSA CSP `AT_SIGNATURE`/`AT_KEYEXCHANGE`, RSA KSP, ECDSA P-256 KSP, and ECDSA P-384 KSP cards. Windows RSA key technology follows the returned key specification, not the certificate's RSA algorithm. Unsupported provider/curve cases must fail safely.
