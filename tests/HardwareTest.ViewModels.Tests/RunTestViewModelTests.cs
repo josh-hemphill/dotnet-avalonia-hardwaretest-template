@@ -383,6 +383,42 @@ public sealed class RunTestViewModelTests
     }
 
     [Theory]
+    [InlineData("step")]
+    [InlineData("resource")]
+    [InlineData("missing")]
+    public async Task Rejected_debug_overlay_blocks_run_before_station_preparation(string denial)
+    {
+        var openTap = new FakeOpenTapSession();
+        var settings = new AppSettings { IsEngineerDebugMode = true, UseMockVisa = true };
+        var vm = CreateVm(openTap, settings: settings);
+        vm.IsEngineerDebugMode = true;
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm, "SN-DEBUG-REFUSED");
+        var leaf = Flatten(vm.StepTree.Hierarchy).First(node => node.Name.Contains("Acquire", StringComparison.OrdinalIgnoreCase));
+        vm.StepTree.SelectedStep = leaf;
+        var slot = openTap.InstrumentSlots[0];
+        var original = slot.ResourceName;
+        vm.StationOverrides.DebugSlotName = denial == "missing" ? "NO SUCH SLOT" : slot.Name;
+        vm.StationOverrides.DebugResource = "MOCK::REFUSED";
+        vm.StationOverrides.DebugStepEnabled = false;
+        openTap.RejectStepEdit = denial == "step";
+        openTap.RejectSlotEdit = denial == "resource";
+
+        await vm.Run.RunSelectedCommand.ExecuteAsync();
+
+        Assert.Equal(0, openTap.SelectionRunCount);
+        Assert.Equal(0, openTap.RunCount);
+        Assert.Null(openTap.LastStation);
+        Assert.Null(openTap.LastAcquirePatch);
+        Assert.Null(openTap.LastThresholdPatch);
+        Assert.True(leaf.Enabled);
+        Assert.Equal(original, openTap.InstrumentSlots[0].ResourceName);
+        if (denial == "resource") Assert.Equal((leaf.Path, true), openTap.LastStepEnabledPatch);
+        Assert.True(vm.HasBanner);
+        Assert.Contains("overlay", vm.BannerMessage, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
     [InlineData(true, "MockDmmInstrument", "TCPIP0::192.0.2.2::INSTR", "MOCK::selected-debug", "MOCK::saved-A")]
     [InlineData(false, "ScpiInstrument", "MOCK::saved-conflict", "TCPIP0::192.0.2.2::INSTR", "TCPIP0::192.0.2.1::INSTR")]
     public async Task Engineer_debug_selected_run_prepares_all_overlay_controls_and_only_explicit_slot(

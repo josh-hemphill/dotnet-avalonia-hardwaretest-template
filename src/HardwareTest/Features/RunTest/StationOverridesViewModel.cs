@@ -226,14 +226,32 @@ public partial class StationOverridesViewModel : ReactiveObject
             return false;
         }
 
-        if (string.IsNullOrWhiteSpace(DebugResource) || !_station.TryBindSlotResource(DebugSlotName, DebugResource))
+        if (string.IsNullOrWhiteSpace(DebugResource))
         {
             _setStatus("Enter a resource for the selected instrument slot before applying the debug overlay.");
             return false;
         }
 
+        var current = OpenTapStepNode.Resolve(_plan.StepTree, step.Path);
+        if (current is null || current.Id != step.Id || current.Path != step.Path)
+        {
+            _setStatus("This step changed or its path is ambiguous. Refresh the selection and check the plan.");
+            return false;
+        }
+        var enabled = current.Enabled;
+        if (!_plan.TrySetStepEnabled(step.Path, DebugStepEnabled))
+        {
+            _setStatus("This step is protected or no longer available. Check the plan and refresh the selection.");
+            return false;
+        }
+        if (!_station.TryBindSlotResource(DebugSlotName, DebugResource))
+        {
+            var restored = enabled == DebugStepEnabled || _plan.TrySetStepEnabled(step.Path, enabled);
+            _setStatus(restored ? "Check the resource for this instrument slot before applying the debug overlay."
+                : "The worker could not restore the original step. Reload the plan before running.");
+            return false;
+        }
         ClampDebugKnobs();
-        _ = _plan.TrySetStepEnabled(step.Path, DebugStepEnabled);
         step.Enabled = DebugStepEnabled;
         _ = _station.TrySetAcquireSettings(step.Path, DebugSampleCount, DebugIntervalMs);
         _ = _station.TrySetMeanGteThreshold(step.Path, DebugThreshold);

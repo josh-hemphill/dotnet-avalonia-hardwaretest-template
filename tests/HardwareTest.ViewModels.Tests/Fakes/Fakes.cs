@@ -1231,9 +1231,12 @@ public sealed class FakeOpenTapSession : IOpenTapSession
     public (string StepPath, int? SampleCount, int? IntervalMs)? LastAcquirePatch { get; private set; }
     public (string StepPath, double Threshold)? LastThresholdPatch { get; private set; }
 
+    public bool RejectStepEdit { get; set; }
+    public bool RejectSlotEdit { get; set; }
+
     public bool TrySetStepEnabled(string stepPath, bool enabled)
     {
-        if (IsExecuting) return false;
+        if (IsExecuting || RejectStepEdit) return false;
         LastStepEnabledPatch = (stepPath, enabled);
         var node = FindNode(Tree, stepPath);
         _ = (node?.Enabled = enabled);
@@ -1282,7 +1285,7 @@ public sealed class FakeOpenTapSession : IOpenTapSession
 
     public bool TryBindSlotResource(string slotName, string resource)
     {
-        if (IsExecuting || string.IsNullOrWhiteSpace(slotName) || string.IsNullOrWhiteSpace(resource))
+        if (IsExecuting || RejectSlotEdit || string.IsNullOrWhiteSpace(slotName) || string.IsNullOrWhiteSpace(resource))
         {
             return false;
         }

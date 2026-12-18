@@ -315,6 +315,14 @@ After Pass/Fail, the shell compares channel means on the current run to the last
 
 Opening a run also shows **Compare with previous**: the latest earlier run with the same DUT serial + plan ([`RunComparisonService`](../src/HardwareTest.Core/Runs/RunComparisonService.cs)). Missing metrics are listed as unavailable. Comparison never blocks Run. Export packages include `diagnostics.txt`; Settings **Copy diagnostics** includes catalog sidecar self-check.
 
+### Check debug settings before upgrading a station
+
+Operator protects shutdown, physical intervention, identity and reference acceptance steps when an engineer changes which steps are enabled. The same restriction applies to a group containing those steps. A registered `Shutdown` or `QueryIdentity` operation also keeps its authored operation in a custom group. If an external parameter controls several targets and one is protected, Operator refuses the whole edit. In Authoring, give the ordinary measurement its own parameter if it needs independent adjustment.
+
+Before rolling out the paired Operator and Worker, back up the station settings and check saved parameter overrides for protected steps. An earlier Operator may have saved an `Enabled` setting even when the engineer only edited another field. A saved direct `Enabled=true` setting on an already enabled guard or an unchanged registered operation needs no edit. Operator accepts these without writing. Forwarded or conflicting protected values still fail. If program loading reports a rejected override, close Operator, inspect the named program and member in `planParameterOverrides`, remove the obsolete entry and reload the program. Verify the required steps in the compiled plan. Preserve unrelated station settings. Drain the bench before rolling back both applications together and keep any protected-step overrides removed.
+
+For **Run Selected**, leave the debug slot unselected to use the saved resource bindings. When you choose a slot, Operator checks the requested step and binding again before it starts the run. The step ID and full path must still match. Give sibling steps distinct names, including when compared without regard to case. If an embedded program generates new step IDs on reload, save a plan with stable IDs before using the overlay. A refused overlay stops preparation. Check the step and resource, reload if the plan changed and try again. These editing checks do not validate an authored plan, establish electrical isolation or make a diagnostic run eligible for qualification.
+
 ## What stays demo-specific
 
 - Basic plugin steps (`AcquireVoltageStep`, `MeanGteStep`, `OperatorInputStep`, …).

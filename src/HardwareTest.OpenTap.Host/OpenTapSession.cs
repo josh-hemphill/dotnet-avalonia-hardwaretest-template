@@ -777,17 +777,9 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
 
     private ITestStep? FindStepByPath(string stepPath)
     {
-        if (_plan is null || string.IsNullOrWhiteSpace(stepPath))
-        {
-            return null;
-        }
-
-        return OpenTapStepTree.Flatten(_plan).FirstOrDefault(s =>
-        {
-            var node = OpenTapStepTree.FindNode(_stepTree, s.Id.ToString());
-            return (node is not null && string.Equals(node.Path, stepPath, StringComparison.OrdinalIgnoreCase))
-                   || string.Equals(s.Name, stepPath, StringComparison.OrdinalIgnoreCase);
-        });
+        if (_plan is null || OpenTapStepNode.Resolve(_stepTree, stepPath) is not { } node) return null;
+        var matches = OpenTapStepTree.Flatten(_plan).Where(step => step.Id.ToString() == node.Id).Take(2).ToArray();
+        return matches.Length == 1 ? matches[0] : null;
     }
 
     private void RefreshTreeEnabled()

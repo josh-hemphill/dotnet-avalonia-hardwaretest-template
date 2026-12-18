@@ -14,12 +14,15 @@ public sealed partial class OpenTapSession
             using var edit = EnterPlanEdit_NoLock();
 
             var step = FindStepByPath(stepPath);
-            if (step is null || (step is RequireOperatorReferenceAcceptanceStep && !enabled))
+            if (step is null) return false;
+            if (OpenTapStepKinds.SupportsRunGuard(step))
             {
-                return false;
+                if (!enabled || !step.Enabled) return false;
             }
-
-            step.Enabled = enabled;
+            else
+            {
+                step.Enabled = enabled;
+            }
             ClearReferencePreparation();
             RefreshTreeEnabled();
             return true;
@@ -133,10 +136,12 @@ public sealed partial class OpenTapSession
         }
 
         var ok = OpenTapParameterBridge.TrySet(owner, memberName, value);
-        if (ok) ClearReferencePreparation();
-        if (ok && owner is ITestStep && string.Equals(memberName, nameof(ITestStep.Enabled), StringComparison.OrdinalIgnoreCase))
+        if (ok)
         {
-            RefreshTreeEnabled();
+            ClearReferencePreparation();
+            // An external parameter can forward a boolean to several steps
+            // without being named Enabled or being owned by a step.
+            if (bool.TryParse(value, out _)) RefreshTreeEnabled();
         }
 
         return ok;

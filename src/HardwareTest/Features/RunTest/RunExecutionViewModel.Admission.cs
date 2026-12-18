@@ -33,6 +33,50 @@ public sealed partial class RunExecutionViewModel
         _host.SetBanner(severity, message);
     }
 
+    private sealed record DebugSelection(string StepId, string Path, string SlotName, string Resource, bool Enabled,
+        int SampleCount, int IntervalMs, double Threshold);
+
+    private DebugSelection? CaptureOverlay(ProgramItemViewModel program)
+    {
+        var slot = _stationOverrides.DebugSlotName;
+        if (!_host.IsEngineerDebugMode || program.ReferenceRules.Count != 0 || string.IsNullOrWhiteSpace(slot)
+            || _stepTree.SelectedStep is not { } step) return null;
+        return new DebugSelection(step.Id, step.Path, slot, _stationOverrides.DebugResource, _stationOverrides.DebugStepEnabled,
+            _stationOverrides.DebugSampleCount, _stationOverrides.DebugIntervalMs, _stationOverrides.DebugThreshold);
+    }
+
+    private StationProfile? PrepareStation(DebugSelection? overlay)
+    {
+        var station = _stationOverrides.BuildStationProfile();
+        if (overlay is null) return station;
+
+        var step = _stepTree.FindByPath(overlay.Path);
+        if (!_host.IsEngineerDebugMode || step?.Id != overlay.StepId
+            || !string.Equals(_stationOverrides.DebugSlotName, overlay.SlotName, StringComparison.OrdinalIgnoreCase)
+            || _stationOverrides.DebugResource != overlay.Resource
+            || _stationOverrides.DebugSampleCount != overlay.SampleCount || _stationOverrides.DebugIntervalMs != overlay.IntervalMs
+            || !_stationOverrides.DebugThreshold.Equals(overlay.Threshold))
+        {
+            BlockStart(RunBannerSeverity.Error, "The debug overlay changed or no longer matches the selection. Check the step and instrument slot before running.");
+            return null;
+        }
+
+        // Rebuilding the tree copies the authored Enabled value back to the UI.
+        // Reapply the requested value only to the original step.
+        _stepTree.SelectedStep = step;
+        _stationOverrides.DebugStepEnabled = overlay.Enabled;
+        if (!_stationOverrides.TryApplyDebugPatchForRunPreparation())
+        {
+            BlockStart(RunBannerSeverity.Error, $"The debug overlay could not be applied. {_host.Status}");
+            return null;
+        }
+        var resources = new Dictionary<string, string>(station.SlotToResource, StringComparer.OrdinalIgnoreCase)
+        {
+            [overlay.SlotName] = overlay.Resource.Trim(),
+        };
+        return new StationProfile(resources);
+    }
+
     private StationHealthAttempt? BeginQualification(ProgramItemViewModel program, bool training,
         bool scripted, bool selectionOnly, bool acquiringReference)
     {

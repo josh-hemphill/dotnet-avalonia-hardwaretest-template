@@ -1,0 +1,259 @@
+using HardwareTest.Core.Runs;
+using HardwareTest.Core.Settings;
+using HardwareTest.OpenTap.Host;
+using HardwareTest.OpenTap.Host.Worker;
+using HardwareTest.OpenTap.Plugins.Basic;
+using HardwareTest.OpenTap.Plugins.Instruments;
+using HardwareTest.Tests.Fixtures;
+using OpenTap;
+using Xunit;
+using FixtureCleanupStep = HardwareTest.Tests.OpenTap.SpectrumFrequencySessionTests.FixtureCleanupStep;
+
+namespace HardwareTest.Tests.OpenTap;
+
+[Collection("OpenTapSerial")]
+public sealed class RunGuardEditTests
+{
+    public RunGuardEditTests() => _ = PublishedLibraryMetadataFixture.Assembly;
+
+    [Fact]
+    public async Task Ambiguous_paths_or_names_do_not_target_the_first_step()
+    {
+        using var temp = new TempDataDirectory();
+        var plan = new TestPlan();
+        foreach (var name in new[] { "Group A", "Group B" })
+        {
+            var group = new TestGroupStep { Name = name };
+            group.ChildTestSteps.Add(new TestGroupStep { Name = "Shared" });
+            group.ChildTestSteps.Add(new TestGroupStep { Name = "Duplicate" });
+            group.ChildTestSteps.Add(new TestGroupStep { Name = "duplicate" });
+            plan.ChildTestSteps.Add(group);
+        }
+        var path = Path.Combine(temp.Path, "ambiguous.TapPlan");
+        plan.Save(path);
+        var session = new OpenTapSession(new AppSettings { DataDirectory = temp.Path, UseMockVisa = true });
+        await session.LoadPlanAsync(path);
+
+        Assert.False(session.TrySetStepEnabled("Shared", false));
+        Assert.False(session.TrySetStepEnabled("Group A/duplicate", false));
+        Assert.All(session.StepTree.SelectMany(n => n.Children), child => Assert.True(child.Enabled));
+        Assert.True(session.TrySetStepEnabled("GROUP B/shared", false));
+        Assert.True(session.StepTree[0].Children[0].Enabled);
+        Assert.False(session.StepTree[1].Children[0].Enabled);
+    }
+
+    [Fact]
+    public async Task Guard_edits_cannot_enable_an_authored_disabled_subtree()
+    {
+        using var temp = new TempDataDirectory();
+        var plan = new TestPlan();
+        var group = new TestGroupStep { Name = "Inactive", Enabled = false };
+        group.ChildTestSteps.Add(new FixtureCleanupStep());
+        plan.ChildTestSteps.Add(group);
+        var path = Path.Combine(temp.Path, "inactive.TapPlan");
+        plan.Save(path);
+        var session = new OpenTapSession(new AppSettings { DataDirectory = temp.Path, UseMockVisa = true });
+        await session.LoadPlanAsync(path);
+        var node = Assert.Single(session.StepTree);
+        Assert.False(session.TrySetStepEnabled(node.Path, true));
+        Assert.False(session.TrySetParameter(OpenTapParameterBridge.FormatStepMemberKey(node.Id, "Enabled"), "true"));
+        Assert.False(node.Enabled);
+    }
+
+    [Fact]
+    public async Task Existing_true_overrides_do_not_block_an_unchanged_program()
+    {
+        using var temp = new TempDataDirectory();
+        using var client = new OpenTapWorkerClient(new AppSettings { DataDirectory = temp.Path, UseMockVisa = true, CrashEnabled = false });
+        await client.LoadStationHealthDemoProgramAsync();
+        var safety = Assert.Single(client.StepTree).Children[1];
+        var child = Assert.Single(safety.Children);
+        foreach (var node in new[] { safety, child })
+        {
+            var key = OpenTapParameterBridge.FormatStepMemberKey(node.Id, "Enabled");
+            Assert.True(await client.TrySetParameterAsync(key, "True"));
+            Assert.False(await client.TrySetParameterAsync(key, "false"));
+            Assert.True(client.TryGetParameter(key, out var enabled));
+            Assert.Equal("true", enabled);
+        }
+        var outcome = await client.RunAsync();
+        Assert.Equal(RunResult.Passed, outcome.Result);
+        Assert.Contains(outcome.Steps, step => step.StepId == child.Id && step.Passed);
+    }
+
+    [Theory]
+    [InlineData("Shutdown", "Cleanup")]
+    [InlineData("Shutdown", "Custom teardown")]
+    [InlineData("QueryIdentity", "Setup")]
+    public async Task Registered_guard_cannot_be_reprogrammed_or_bypassed(string operation, string groupName)
+    {
+        using var root = new TempDataDirectory();
+        var plan = new TestPlan();
+        var group = new TestGroupStep { Name = groupName };
+        var device = new RegisteredInstrument { Name = "Generator", DriverId = "siglent.sdg2042x", VisaAddress = "MOCK::GEN", Outputs = "fgen" };
+        var step = new DeviceOperationStep { Name = "Device guard", Instrument = device, Operation = operation };
+        group.ChildTestSteps.Add(step);
+        plan.ChildTestSteps.Add(group);
+        var member = TypeData.GetTypeData(step).GetMember(nameof(DeviceOperationStep.Operation));
+        _ = member.Parameterize(target: plan, source: step, name: "GuardOperation");
+        var path = Path.Combine(root.Path, "guard-operation.TapPlan");
+        plan.Save(path);
+        var session = new OpenTapSession(new AppSettings { DataDirectory = root.Path, UseMockVisa = true });
+        await session.LoadPlanAsync(path);
+        var parent = Assert.Single(session.StepTree);
+        var leaf = Assert.Single(parent.Children);
+        var key = OpenTapParameterBridge.FormatStepMemberKey(leaf.Id, nameof(DeviceOperationStep.Operation));
+        Assert.True(session.TryGetParameter(key, out var before));
+        Assert.Equal(operation, before);
+        Assert.True(session.TrySetParameter(key, operation));
+        Assert.False(session.TrySetParameter(key, "DmmMeasureVoltageDc"));
+        Assert.False(session.TrySetParameter(OpenTapParameterBridge.FormatPlanMemberKey("GuardOperation"), "DmmMeasureVoltageDc"));
+        Assert.False(session.TrySetStepEnabled(leaf.Path, false));
+        Assert.False(session.TrySetStepEnabled(parent.Path, false));
+        Assert.True(session.TryGetParameter(key, out var after));
+        Assert.Equal(operation, after);
+    }
+
+    [Fact]
+    public async Task Physical_intervention_and_its_parent_cannot_be_masked()
+    {
+        using var directory = new TempDataDirectory();
+        var plan = new TestPlan();
+        var group = new TestGroupStep { Name = "Fixture" };
+        group.ChildTestSteps.Add(new PhysicalInterventionStep { Name = "Interlock", Message = "Isolate", RestorationActionId = "connect", RestorationInstructions = "Reconnect" });
+        plan.ChildTestSteps.Add(group);
+        var path = Path.Combine(directory.Path, "guard-intervention.TapPlan");
+        plan.Save(path);
+        var session = new OpenTapSession(new AppSettings { DataDirectory = directory.Path, UseMockVisa = true });
+        await session.LoadPlanAsync(path);
+        var parent = Assert.Single(session.StepTree);
+        var leaf = Assert.Single(parent.Children);
+        Assert.False(session.TrySetStepEnabled(leaf.Path, false));
+        Assert.False(session.TrySetParameter(OpenTapParameterBridge.FormatStepMemberKey(parent.Id, "Enabled"), "false"));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Debug_edit_must_preserve_an_enabled_cleanup(bool ancestor, bool parameter)
+    {
+        using var root = new TempDataDirectory();
+        var plan = new TestPlan();
+        var group = new TestGroupStep { Name = "Guard parent" };
+        var cleanup = new FixtureCleanupStep { Name = "Required cleanup" };
+        group.ChildTestSteps.Add(cleanup);
+        plan.ChildTestSteps.Add(new PublishBandScalarStep { MetricName = "test.metric", Value = 1, Unit = "V" });
+        plan.ChildTestSteps.Add(group);
+        var path = Path.Combine(root.Path, "guard-mask.TapPlan");
+        plan.Save(path);
+        var session = new OpenTapSession(new AppSettings { DataDirectory = root.Path, UseMockVisa = true });
+        await session.LoadPlanAsync(path);
+        var control = await session.RunAsync();
+        Assert.Equal(RunResult.Passed, control.Result);
+        Assert.Contains(control.Steps, step => step.StepId == cleanup.Id.ToString() && step.Passed);
+        var node = ancestor ? session.StepTree[1] : Assert.Single(session.StepTree[1].Children);
+        var applied = parameter ? session.TrySetParameter(OpenTapParameterBridge.FormatStepMemberKey(node.Id, "Enabled"), "false")
+            : session.TrySetStepEnabled(node.Path, false);
+        var outcome = await session.RunAsync();
+        var ran = outcome.Steps.Any(step => step.StepId == cleanup.Id.ToString() && step.Passed);
+        Assert.True(!applied && ran, $"admitted={applied} cleanupRan={ran} result={outcome.Result}");
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task External_parameter_cannot_disable_cleanup_or_reference_guard(bool ancestor, bool reference)
+    {
+        using var root = new TempDataDirectory();
+        var plan = new TestPlan();
+        var group = new TestGroupStep { Name = "Guard parent" };
+        ITestStep guard = reference ? new RequireOperatorReferenceAcceptanceStep() : new FixtureCleanupStep();
+        group.ChildTestSteps.Add(guard);
+        plan.ChildTestSteps.Add(group);
+        var ordinary = new TestGroupStep { Name = "Ordinary" };
+        plan.ChildTestSteps.Add(ordinary);
+        ITestStep target = ancestor ? group : guard;
+        var member = TypeData.GetTypeData(target).GetMember("Enabled");
+        _ = member.Parameterize(target: plan, source: target, name: "GuardToggle");
+        _ = TypeData.GetTypeData(ordinary).GetMember("Enabled").Parameterize(target: plan, source: ordinary, name: "OrdinaryToggle");
+        var path = Path.Combine(root.Path, "guard-parameter.TapPlan");
+        plan.Save(path);
+        var session = new OpenTapSession(new AppSettings { DataDirectory = root.Path, UseMockVisa = true });
+        await session.LoadPlanAsync(path);
+        Assert.True(session.TrySetParameter(OpenTapParameterBridge.FormatPlanMemberKey("OrdinaryToggle"), "false"));
+        Assert.False(session.StepTree[1].Enabled);
+        Assert.True(session.TrySetParameter(OpenTapParameterBridge.FormatPlanMemberKey("OrdinaryToggle"), "true"));
+        Assert.True(session.StepTree[1].Enabled);
+        var protectedKey = OpenTapParameterBridge.FormatStepMemberKey(target.Id.ToString(), "Enabled");
+        Assert.True(session.TryGetParameter(protectedKey, out var before));
+        Assert.Equal("true", before);
+        Assert.False(session.TrySetStepEnabled(ancestor ? session.StepTree[0].Path : session.StepTree[0].Children[0].Path, false));
+        Assert.False(session.TrySetParameter(protectedKey, "false"));
+        var editable = session.EnumerateParameters(OpenTapParameterScope.Plan);
+        Assert.DoesNotContain(editable, p => p.MemberKey == OpenTapParameterBridge.FormatPlanMemberKey("GuardToggle"));
+        Assert.Contains(editable, p => p.MemberKey == OpenTapParameterBridge.FormatPlanMemberKey("OrdinaryToggle"));
+        var applied = session.TrySetParameter(OpenTapParameterBridge.FormatPlanMemberKey("GuardToggle"), "false");
+        Assert.True(session.TryGetParameter(protectedKey, out var after));
+        Assert.True(!applied && before == after, $"aliasApplied={applied} guardEnabled={after}");
+    }
+
+    [Theory]
+    [InlineData("step")]
+    [InlineData("parent")]
+    [InlineData("member")]
+    [InlineData("group-member")]
+    [InlineData("linked")]
+    [InlineData("nested")]
+    public async Task Isolated_session_cannot_remove_station_cleanup(string edit)
+    {
+        using var temp = new TempDataDirectory();
+        var plan = StationHealthDemoProgramFactory.Create();
+        var root = plan.ChildTestSteps[0];
+        var measurement = root.ChildTestSteps[0];
+        var safety = root.ChildTestSteps[1];
+        var shutdown = safety.ChildTestSteps[0];
+        if (edit == "linked")
+        {
+            _ = TypeData.GetTypeData(measurement).GetMember("Enabled").Parameterize(target: plan, source: measurement, name: "ToggleDuty");
+            _ = TypeData.GetTypeData(shutdown).GetMember("Enabled").Parameterize(target: plan, source: shutdown, name: "ToggleDuty");
+        }
+        else if (edit == "nested")
+        {
+            var nested = TypeData.GetTypeData(shutdown).GetMember("Enabled").Parameterize(target: safety, source: shutdown, name: "SwitchNested");
+            _ = nested.Parameterize(target: plan, source: safety, name: "ToggleDuty");
+        }
+        var path = Path.Combine(temp.Path, "protected.TapPlan");
+        plan.Save(path);
+        using var client = new OpenTapWorkerClient(new AppSettings
+        {
+            DataDirectory = temp.Path, UseMockVisa = true, CrashEnabled = false
+        });
+        await client.LoadPlanAsync(path);
+        var safetyNode = Assert.Single(client.StepTree).Children[1];
+        var leaf = Assert.Single(safetyNode.Children);
+        Assert.True(leaf.Enabled && safetyNode.Enabled);
+        var key = OpenTapParameterBridge.FormatPlanMemberKey("ToggleDuty");
+        if (edit is "linked" or "nested")
+        {
+            Assert.True(client.TryGetParameter(key, out var enabled));
+            Assert.Equal("true", enabled);
+        }
+        var changed = edit switch
+        {
+            "step" => client.TrySetStepEnabled(leaf.Path, false),
+            "parent" => client.TrySetStepEnabled(safetyNode.Path, false),
+            "member" => client.TrySetParameter(OpenTapParameterBridge.FormatStepMemberKey(leaf.Id, "Enabled"), "false"),
+            "group-member" => await client.TrySetParameterAsync(OpenTapParameterBridge.FormatStepMemberKey(safetyNode.Id, "Enabled"), "false"),
+            _ => await client.TrySetParameterAsync(key, "false")
+        };
+        var verdict = await client.RunAsync();
+        var cleanupRan = verdict.Steps.Any(s => s.StepId == leaf.Id && s.Passed);
+        var reported = verdict.Steps.Any(s => s.StepId == measurement.ChildTestSteps[0].Id.ToString() && s.Passed);
+        Assert.True(!changed && cleanupRan && reported && verdict.Result == RunResult.Passed,
+            $"edit={edit} changed={changed} cleanupRan={cleanupRan} reported={reported} result={verdict.Result}");
+    }
+}

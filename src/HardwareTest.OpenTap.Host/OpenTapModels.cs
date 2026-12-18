@@ -184,4 +184,29 @@ public sealed class OpenTapStepNode
     public string? KeyValue { get; set; }
     public bool IsStage { get; set; }
     public List<OpenTapStepNode> Children { get; init; } = [];
+
+    /// Resolve exactly one full path. Only use a short name when no path matches.
+    public static OpenTapStepNode? Resolve(IEnumerable<OpenTapStepNode> roots, string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        OpenTapStepNode? exact = null;
+        OpenTapStepNode? byName = null;
+        var ambiguousName = false;
+        var pending = new Stack<OpenTapStepNode>(roots);
+        while (pending.TryPop(out var node))
+        {
+            if (string.Equals(node.Path, path, StringComparison.OrdinalIgnoreCase))
+            {
+                if (exact is not null) return null;
+                exact = node;
+            }
+            if (string.Equals(node.Name, path, StringComparison.OrdinalIgnoreCase))
+            {
+                ambiguousName |= byName is not null;
+                byName = node;
+            }
+            foreach (var child in node.Children) pending.Push(child);
+        }
+        return exact ?? (ambiguousName ? null : byName);
+    }
 }

@@ -251,6 +251,7 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
             }
         }
 
+        var overlay = selectionOnly ? CaptureOverlay(program) : null;
         var healthEvidence = gate?.Evidence;
         if (gate is { CanRequestVariance: true, Evidence: { } expired })
         {
@@ -276,7 +277,7 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
 
         try
         {
-            await RunPipelineAsync(selectionOnly, selectionPath, selectionName, stagePath, program, gate, healthEvidence, cts.Token);
+            await RunPipelineAsync(selectionOnly, selectionPath, selectionName, stagePath, program, overlay, gate, healthEvidence, cts.Token);
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
@@ -326,6 +327,7 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
         string? selectionName,
         string? stagePath,
         ProgramItemViewModel program,
+        DebugSelection? overlay,
         StationHealthGateResult? gate,
         StationHealthUse? healthEvidence,
         CancellationToken cancellationToken)
@@ -338,19 +340,8 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
                 .ConfigureAwait(false);
             return;
         }
-        var station = _stationOverrides.BuildStationProfile();
-        if (_host.IsEngineerDebugMode && !string.IsNullOrWhiteSpace(selectionPath) && program.ReferenceRules.Count == 0)
-        {
-            _stepTree.SelectedStep = _stepTree.FindByPath(selectionPath) ?? _stepTree.SelectedStep;
-            if (_stepTree.SelectedStep is not null && _stationOverrides.TryApplyDebugPatchForRunPreparation())
-            {
-                var resources = new Dictionary<string, string>(station.SlotToResource, StringComparer.OrdinalIgnoreCase)
-                {
-                    [_stationOverrides.DebugSlotName!] = _stationOverrides.DebugResource.Trim(),
-                };
-                station = new StationProfile(resources);
-            }
-        }
+        var station = PrepareStation(overlay);
+        if (station is null) return;
 
         var snapshots = _station.InstrumentSlots.Where(s => !selectionOnly || string.IsNullOrEmpty(s.StationSerialSlot)).Select(s =>
         {

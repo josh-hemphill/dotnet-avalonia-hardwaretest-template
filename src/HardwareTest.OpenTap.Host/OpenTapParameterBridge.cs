@@ -148,9 +148,25 @@ internal static class OpenTapParameterBridge
             return false;
         }
 
-        if (!TryDescribe(member, owner, out var kind, out _, out _, out _, out var readOnly, out _) || readOnly)
+        if (!TryDescribe(member, owner, out var kind, out _, out _, out _, out var readOnly, out _))
         {
             return false;
+        }
+
+        if (readOnly)
+        {
+            // Older stations saved every writable field, including unchanged
+            // guard settings. Accept only direct no-ops, never a forwarded
+            // value whose other targets might differ. Do not invoke a setter.
+            if (member is IParameterMemberData) return false;
+            return member.Name switch
+            {
+                nameof(ITestStep.Enabled) => owner is ITestStep { Enabled: true }
+                    && bool.TryParse(value, out var enabled) && enabled,
+                nameof(Plugins.Instruments.IRegisteredDeviceOperationStep.Operation) =>
+                    owner is Plugins.Instruments.IRegisteredDeviceOperationStep operation && operation.Operation == value,
+                _ => false
+            };
         }
 
         if (!TryParseValue(value, kind, member.TypeDescriptor, out var parsed))
@@ -167,6 +183,36 @@ internal static class OpenTapParameterBridge
         {
             return false;
         }
+    }
+
+    // Resolve forwarded targets before any write. An OpenTAP parameter may
+    // fan out to ordinary and protected properties in one assignment.
+    private static bool ControlsGuard(object? owner, IMemberData member)
+    {
+        static bool IsGuard(object? source, IMemberData target)
+            => source is ITestStep step && target.Name switch
+            {
+                nameof(ITestStep.Enabled) or nameof(ITestStep.Name) => OpenTapStepKinds.SupportsRunGuard(step),
+                nameof(Plugins.Instruments.IRegisteredDeviceOperationStep.Operation) =>
+                    step is Plugins.Instruments.IRegisteredDeviceOperationStep && OpenTapStepKinds.IsRunGuard(step),
+                _ => false
+            };
+
+        if (IsGuard(owner, member)) return true;
+        if (member is not IParameterMemberData root) return false;
+        var visited = new HashSet<IParameterMemberData>(ReferenceEqualityComparer.Instance);
+        var pending = new Stack<IParameterMemberData>();
+        pending.Push(root);
+        while (pending.TryPop(out var parameter))
+        {
+            if (!visited.Add(parameter)) continue;
+            foreach (var (source, target) in parameter.ParameterizedMembers)
+            {
+                if (IsGuard(source, target)) return true;
+                if (target is IParameterMemberData next) pending.Push(next);
+            }
+        }
+        return false;
     }
 
     private static bool TryDescribe(
@@ -242,6 +288,7 @@ internal static class OpenTapParameterBridge
             return false;
         }
 
+        readOnly |= ControlsGuard(owner, member);
         return true;
     }
 
