@@ -179,6 +179,27 @@ public sealed class WorkerProgressOrderingTests
     }
 
     [Fact]
+    public async Task Rejected_terminal_progress_keeps_the_completed_run_on_the_failed_response()
+    {
+        using var temp = new TempDataDirectory();
+        using var client = new OpenTapWorkerClient(
+            new AppSettings { UseMockVisa = true, CrashEnabled = false, DataDirectory = temp.Path });
+        await client.LoadPlanShapeAsync(PlanShapeFixtures.FlatLeavesName);
+        var progress = new CallbackProgress(value =>
+        {
+            if (value.IsCompleted) throw new InvalidOperationException("terminal progress rejected");
+        });
+
+        var failure = await Assert.ThrowsAsync<OpenTapWorkerRunException>(() =>
+            client.RunAsync(progress, runId: "completed-run").WaitAsync(TimeSpan.FromSeconds(60)));
+
+        Assert.Contains("terminal progress rejected", failure.Message, StringComparison.Ordinal);
+        Assert.Equal("completed-run", failure.Summary.RunId);
+        Assert.Equal(8, failure.Summary.Samples.Count);
+        Assert.False(client.IsExecuting);
+    }
+
+    [Fact]
     public async Task Throwing_callback_fails_request_and_next_run_has_fresh_progress_lifetime()
     {
         using var temp = new TempDataDirectory();

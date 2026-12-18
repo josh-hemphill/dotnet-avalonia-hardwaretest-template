@@ -13,9 +13,9 @@ using ILogger = Serilog.ILogger;
 
 namespace HardwareTest.OpenTap.Host.Worker;
 
-/// A completed run outcome retained when its progress delivery also fails.
+/// A completed run outcome retained when progress or response delivery fails.
 public sealed class OpenTapWorkerRunException(OpenTapRunSummary summary, Exception deliveryFailure)
-    : InvalidOperationException("Worker run outcome: " + summary.Result + ". " + summary.ErrorMessage + " Progress delivery: " + deliveryFailure.Message, deliveryFailure)
+    : InvalidOperationException("Worker run outcome: " + summary.Result + ". " + summary.ErrorMessage + " Worker delivery failed. " + deliveryFailure.Message, deliveryFailure)
 {
     public OpenTapRunSummary Summary { get; } = summary;
 }
@@ -1222,7 +1222,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             Verdict = "Aborted",
         };
 
-    private static void ThrowIfFailed(WorkerEnvelope envelope)
+    internal static void ThrowIfFailed(WorkerEnvelope envelope)
     {
         if (!envelope.Ok)
         {

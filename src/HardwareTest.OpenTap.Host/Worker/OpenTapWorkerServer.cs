@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Threading.Channels;
 using HardwareTest.Core.Engine;
 using HardwareTest.Core.Hardware;
@@ -45,7 +46,7 @@ public static class OpenTapWorkerServer
         if (connectionFailure is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(connectionFailure).Throw();
     }
 
-    private static async Task DispatchAsync(
+    internal static async Task DispatchAsync(
         WorkerEnvelope envelope,
         Action<OpenTapSession> setSession,
         Func<VisaModeController?> getVisa,
@@ -53,7 +54,7 @@ public static class OpenTapWorkerServer
         Func<AppSettings> getSettings,
         Action<AppSettings> setSettings,
         ILogger log,
-        Action<long, string, System.Text.Json.JsonElement?> writeOk,
+        Action<long, string, JsonElement?> writeOk,
         Action<long, string, string> writeError,
         Action<long, string, OpenTapProgress> writeEvent,
         Func<OpenTapSession> requireSession,
@@ -62,6 +63,26 @@ public static class OpenTapWorkerServer
         Func<AppSettings, WorkerTransportComposition>? fixtureComposition)
     {
         var method = envelope.Method;
+
+        void WriteRunOutcome(OpenTapRunSummary summary)
+        {
+            JsonElement payload;
+            try
+            {
+                payload = WorkerProtocol.SerializePayload(
+                    new WorkerRunResult { Summary = summary, Snapshot = requireSnapshot() },
+                    WorkerJsonContext.Default.WorkerRunResult);
+            }
+            catch
+            {
+                // RpcTarget retains this payload on the failed envelope. Never rerun the plan.
+                writeOk(envelope.Id, method, WorkerProtocol.SerializePayload(
+                    new WorkerRunResult { Summary = summary }, WorkerJsonContext.Default.WorkerRunResult));
+                throw;
+            }
+            writeOk(envelope.Id, method, payload);
+        }
+
         try
         {
             switch (method)
@@ -137,11 +158,22 @@ public static class OpenTapWorkerServer
                             incoming.OpenTapPluginDirectories = directories; CopySettings(current, incoming); applied = true;
                         }
                         var outcome = new WorkerSettingsApplyResult { Applied = applied, EffectiveUseMockVisa = controller.EffectiveUseMockVisa, Reason = reason };
-                        // Commit truth survives an optional snapshot failure.
-                        writeOk(envelope.Id, method, WorkerProtocol.SerializePayload(outcome, WorkerJsonContext.Default.WorkerSettingsApplyResult));
-                        try { outcome.Snapshot = requireSnapshot(); outcome.Snapshot.EffectiveUseMockVisa = controller.EffectiveUseMockVisa; }
-                        catch (Exception error) { outcome.Reason = (reason is null ? string.Empty : reason + " ") + "Snapshot unavailable: " + ErrorText(error); }
-                        writeOk(envelope.Id, method, WorkerProtocol.SerializePayload(outcome, WorkerJsonContext.Default.WorkerSettingsApplyResult));
+                        JsonElement payload;
+                        try
+                        {
+                            outcome.Snapshot = requireSnapshot();
+                            outcome.Snapshot.EffectiveUseMockVisa = outcome.EffectiveUseMockVisa;
+                            payload = WorkerProtocol.SerializePayload(outcome, WorkerJsonContext.Default.WorkerSettingsApplyResult);
+                        }
+                        catch (Exception error)
+                        {
+                            // A snapshot can fail either during capture or during JSON encoding.
+                            // The settings decision has already been made in both cases.
+                            outcome.Snapshot = null;
+                            outcome.Reason = (reason is null ? string.Empty : reason + " ") + "Snapshot unavailable: " + ErrorText(error);
+                            payload = WorkerProtocol.SerializePayload(outcome, WorkerJsonContext.Default.WorkerSettingsApplyResult);
+                        }
+                        writeOk(envelope.Id, method, payload);
                         return;
                     }
 
@@ -256,14 +288,7 @@ public static class OpenTapWorkerServer
                         var summary = await requireSession()
                             .RunWorkerAsync(progress, admittedRunControl!, req.RunId)
                             .ConfigureAwait(false);
-                        writeOk(envelope.Id, method, WorkerProtocol.SerializePayload(
-                            new WorkerRunResult { Summary = summary }, WorkerJsonContext.Default.WorkerRunResult));
-                        writeOk(
-                            envelope.Id,
-                            method,
-                            WorkerProtocol.SerializePayload(
-                                new WorkerRunResult { Summary = summary, Snapshot = requireSnapshot() },
-                                WorkerJsonContext.Default.WorkerRunResult));
+                        WriteRunOutcome(summary);
                         return;
                     }
 
@@ -277,14 +302,7 @@ public static class OpenTapWorkerServer
                         var summary = await requireSession()
                             .RunWorkerAsync(progress, admittedRunControl!, req.RunId, req.StepPath, req.IncludeCleanup)
                             .ConfigureAwait(false);
-                        writeOk(envelope.Id, method, WorkerProtocol.SerializePayload(
-                            new WorkerRunResult { Summary = summary }, WorkerJsonContext.Default.WorkerRunResult));
-                        writeOk(
-                            envelope.Id,
-                            method,
-                            WorkerProtocol.SerializePayload(
-                                new WorkerRunResult { Summary = summary, Snapshot = requireSnapshot() },
-                                WorkerJsonContext.Default.WorkerRunResult));
+                        WriteRunOutcome(summary);
                         return;
                     }
 
@@ -691,7 +709,7 @@ public static class OpenTapWorkerServer
                     }
                 }
 
-                void WriteOk(long id, string method, System.Text.Json.JsonElement? payload)
+                void WriteOk(long id, string method, JsonElement? payload)
                 {
                     response = new WorkerEnvelope { Id = id, Method = method, Ok = true, Payload = payload };
                 }
