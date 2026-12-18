@@ -13,9 +13,19 @@ public sealed class DeviceProcedure : IDisposable
     private readonly Entry[] _entries;
     private readonly WorkflowOptions _options;
     private int _busy, _disposed;
-    private sealed record Entry(RegisteredInstrument Resource, RegisteredInstrument.ProcedurePin Pin,
-        IReadOnlyList<CatalogOperation> Required, DeviceReservation Reservation);
-    private DeviceProcedure(Entry[] entries, WorkflowOptions options) { _entries = entries; _options = options; }
+    private readonly CancellationToken _reservationStop;
+    private sealed class Entry(RegisteredInstrument resource, RegisteredInstrument.ProcedurePin pin,
+        IReadOnlyList<CatalogOperation> required, DeviceReservation reservation)
+    {
+        internal RegisteredInstrument Resource { get; } = resource;
+        internal RegisteredInstrument.ProcedurePin Pin { get; } = pin;
+        internal IReadOnlyList<CatalogOperation> Required { get; } = required;
+        internal DeviceReservation Reservation { get; set; } = reservation;
+        internal Guid ReservationId { get; set; } = Guid.NewGuid();
+        internal List<DispatchReceipt> Retired { get; } = [];
+    }
+    private DeviceProcedure(Entry[] entries, WorkflowOptions options, CancellationToken stop)
+    { _entries = entries; _options = options; _reservationStop = stop; }
 
     /// <summary>Pin every host resource, then reserve in immutable client-ID order. Failure rolls back
     /// untouched logical reservations without sending commands. All resources must already be open.</summary>
@@ -69,7 +79,7 @@ public sealed class DeviceProcedure : IDisposable
                 var reservation = pin.Client.Reserve(participant.RequiredOperations, options, cancellationToken);
                 entries.Add(new(participant.Resource, pin, participant.RequiredOperations, reservation));
             }
-            return new([.. entries], options);
+            return new([.. entries], options, cancellationToken);
         }
         catch
         {
@@ -104,20 +114,74 @@ public sealed class DeviceProcedure : IDisposable
     public CatalogReply Invoke(RegisteredInstrument resource, CatalogRequest request, CancellationToken cancellationToken = default)
     {
         Enter();
-        try { CheckForwardOwnership(); return Find(resource).Reservation.Invoke(request, cancellationToken); }
+        try
+        {
+            CheckForwardOwnership();
+            var entry = Find(resource);
+            return resource.ExecuteTracked(request, resource.Name, entry.ReservationId, cancellationToken,
+                (_, token) => entry.Reservation.Invoke(request, token), reply => reply);
+        }
+        finally { Leave(); }
+    }
+
+    /// <summary>Retire only the faulted participant. The replacement reservation inherits
+    /// the original cancellation, declared operations and forward deadline.</summary>
+    public void RecoverSession(RegisteredInstrument resource, Exception failure, CancellationToken cancellationToken = default)
+    {
+        Enter();
+        try
+        {
+            var entry = Find(resource);
+            resource.Recover(failure, entry.ReservationId, token =>
+            {
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, _reservationStop);
+                linked.Token.ThrowIfCancellationRequested();
+                entry.Reservation.RetireOwnedState(addressedDeviceClearAuthorized: true, linked.Token);
+                // Successful retirement invalidated this owner and every sub-owner.
+                var old = entry.Reservation;
+                old.Dispose();
+                linked.Token.ThrowIfCancellationRequested();
+                var replacement = entry.Pin.Client.Reserve(entry.Required, _options, _reservationStop);
+                lock (entry)
+                {
+                    entry.Retired.AddRange(old.Dispatches);
+                    entry.Reservation = replacement;
+                    entry.ReservationId = Guid.NewGuid();
+                }
+                linked.Token.ThrowIfCancellationRequested();
+                return entry.ReservationId;
+            }, cancellationToken);
+        }
         finally { Leave(); }
     }
     /// <summary>Delay with the logical reservation held, without a provider transaction or board lease.</summary>
     public void Delay(RegisteredInstrument resource, TimeSpan delay, CancellationToken cancellationToken = default)
     { Enter(); try { CheckForwardOwnership(); Find(resource).Reservation.Delay(delay, cancellationToken); } finally { Leave(); } }
     public BindingContext Binding(RegisteredInstrument resource) => Find(resource).Pin.Client.Binding;
-    public IReadOnlyList<DispatchReceipt> Dispatches(RegisteredInstrument resource) => Find(resource).Reservation.Dispatches;
+    public IReadOnlyList<DispatchReceipt> Dispatches(RegisteredInstrument resource)
+    {
+        var entry = Find(resource);
+        lock (entry) return [.. entry.Retired, .. entry.Reservation.Dispatches];
+    }
     /// <summary>Finite safe cleanup uses the core runner's fresh budget, live transitive claims and independent healthy actions.
     /// It cannot bypass the station broker's outer run cancellation authority.</summary>
     public IReadOnlyList<CleanupOutcome> Cleanup(CleanupPlan plan, CancellationToken cancellationToken = default)
     {
         Enter();
-        try { return CleanupRunner.Run(plan, _entries.Select(entry => CleanupParticipant.From(entry.Reservation)), _options, cancellationToken); }
+        try
+        {
+            foreach (var entry in _entries) entry.Resource.InterruptRetry();
+            var outcomes = CleanupRunner.Run(plan, _entries.Select(entry => CleanupParticipant.From(entry.Reservation)), _options, cancellationToken);
+            foreach (var outcome in outcomes.Where(item => !item.Succeeded))
+                RegisteredDevices.ReportFailure("Procedure cleanup / " + outcome.Step,
+                    outcome.Failure ?? new InvalidOperationException(outcome.SkipReason ?? outcome.Disposition.ToString()));
+            return outcomes;
+        }
+        catch (Exception error)
+        {
+            RegisteredDevices.ReportFailure("Procedure cleanup", error);
+            throw;
+        }
         finally { Leave(); }
     }
     public void Complete()

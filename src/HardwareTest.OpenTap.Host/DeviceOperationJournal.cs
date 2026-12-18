@@ -1,0 +1,293 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using HardwareTest.Core.Hardware;
+using HardwareTest.Core.Runs;
+using HardwareTest.Core.Time;
+using HardwareTest.OpenTap.Plugins.Basic;
+using HardwareTest.OpenTap.Plugins.Instruments;
+using InstrumentComponents.Drivers;
+using InstrumentComponents.Drivers.Catalog;
+using InstrumentComponents.Workflows;
+using OpenTap;
+
+namespace HardwareTest.OpenTap.Host;
+
+/// <summary>Per-attempt accounting. Broker observations are evidence, not another
+/// vote against the same operation. An unmatched observation remains fatal.</summary>
+internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, DeviceRecoveryPolicy policy, IClock clock,
+    DateTimeOffset started, CancellationToken runStop, Action<string> permanentFailure) : IDeviceOperationJournal
+{
+    private readonly object _sync = new();
+    private readonly List<Failure> _failures = [];
+    private readonly List<StoredEvent> _events = [];
+    private readonly Dictionary<Guid, Failure> _latest = [];
+    private readonly Dictionary<RegisteredConnection, DeviceReservation> _manual = [];
+    private readonly Dictionary<Guid, long> _lastStarted = [];
+    private readonly ConcurrentDictionary<Thread, TestStepRun> _running = new();
+    private readonly Dictionary<Guid, ITestStep> _steps = OpenTapStepTree.Flatten(plan)
+        .GroupBy(step => step.Id).Where(group => group.Count() == 1).ToDictionary(group => group.Key, group => group.Single());
+    private long _sequence;
+    private bool _finished;
+
+    // BreakOffered is synchronous. Listener callbacks are queued and can lag
+    // behind a later iteration or a sibling on another thread.
+    internal void Starting(object? sender, BreakOfferedEventArgs args)
+    {
+        if (args.IsTestStepStarting) _running[Thread.CurrentThread] = args.TestStepRun;
+    }
+
+    private TestStepRun? CurrentStep()
+    {
+        if (!_running.TryGetValue(Thread.CurrentThread, out var run) || run.StepThread != TapThread.Current) return null;
+        return _steps.TryGetValue(run.TestStepId, out var step) && ReferenceEquals(step.StepRun, run) ? run : null;
+    }
+
+    private sealed class Failure(RegisteredConnection owner, long sequence, TestStepRun? step, CatalogRequest request,
+        string slot, Guid? reservation, Exception cause, string message)
+    {
+        internal RegisteredConnection Owner => owner;
+        internal long Sequence => sequence;
+        internal TestStepRun? Step => step;
+        internal CatalogRequest Request => request;
+        internal string Slot => slot;
+        internal Guid? Reservation => reservation;
+        internal Exception Cause => cause;
+        internal string Message => message;
+        internal Guid? Replacement;
+        internal bool Cleared;
+        internal bool Retried;
+    }
+
+    // The broker's synchronous boundary observes errors on the calling thread.
+    // Never flow this scope to queued tasks, nested clients or observer contexts.
+    [ThreadStatic] private static TransferScope? _transfer;
+    private sealed class TransferScope(DeviceOperationJournal journal, RegisteredConnection owner)
+    {
+        internal DeviceOperationJournal Journal => journal;
+        internal RegisteredConnection Owner => owner;
+        internal Exception? Error;
+        internal string? Diagnostic;
+    }
+
+    internal static bool ObserveTransfer(string address, Exception error, string diagnostic)
+    {
+        if (_transfer is not { Error: null } transfer || !ReferenceEquals(RegisteredDevices.Journal, transfer.Journal)
+            || HostBusOwnership.CanonicalEndpoint(address) != transfer.Owner.Endpoint) return false;
+        transfer.Error = error;
+        transfer.Diagnostic = diagnostic;
+        return true;
+    }
+
+    // A raw SDK reservation has no per-dispatch callback. A later successful
+    // reservation proves the previous owner has ended, so keep only the last
+    // one per generation and reconcile it after the engine drains.
+    public void TrackManual(RegisteredConnection connection, DeviceReservation reservation)
+    {
+        lock (_sync)
+        {
+            if (_manual.TryGetValue(connection, out var old)) CheckManual(connection, old);
+            _manual[connection] = reservation;
+        }
+    }
+
+    private void CheckManual(RegisteredConnection owner, DeviceReservation reservation)
+    {
+        foreach (var receipt in reservation.Dispatches)
+        {
+            if (receipt is { Disposition: DispatchDisposition.Completed, ValueValidated: true, RuntimeRecoveryRequired: false }) continue;
+            if (runStop.IsCancellationRequested && receipt.CallerCancellation && !receipt.RuntimeRecoveryRequired) continue;
+            permanentFailure($"{owner.Owner} [{owner.Endpoint}] / manual {receipt.Operation}: {receipt.Disposition}, recovery required: {receipt.RuntimeRecoveryRequired}.");
+        }
+    }
+
+    public void Interrupt(RegisteredConnection connection)
+    {
+        lock (_sync)
+        {
+            _latest.Remove(connection.Id);
+            _lastStarted.Remove(connection.Id);
+        }
+    }
+
+    public T Execute<T>(RegisteredConnection connection, Guid? reservation, CatalogRequest request, string slot,
+        CancellationToken stop, Func<CancellationToken, T> invoke, Func<T, CatalogReply> reply)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var step = CurrentStep();
+        Failure? retry = null;
+        long sequence;
+        lock (_sync)
+        {
+            if (_finished) throw new InvalidOperationException("Device attempt already ended.");
+            sequence = ++_sequence;
+            _lastStarted[connection.Id] = sequence;
+            if (_latest.Remove(connection.Id, out var previous) && previous.Cleared
+                && previous.Replacement == reservation && step is not null && ReferenceEquals(previous.Step, step)
+                && previous.Request == request && previous.Slot == slot)
+            {
+                retry = previous;
+                Record(previous, "DeviceRetryStarted", sequence);
+            }
+            else if (previous is { Cleared: true })
+                Record(previous, "DeviceRetryRejected", sequence, "Next operation did not match the original step, request, slot or reservation.");
+        }
+
+        var outer = _transfer;
+        var transfer = _transfer = new(this, connection);
+        try
+        {
+            if (retry is not null)
+            {
+                RegisteredDevices.WaitForExecution?.Invoke();
+                CheckCancellation(stop);
+            }
+            using var linked = retry is null ? null : CancellationTokenSource.CreateLinkedTokenSource(stop, runStop, TapThread.Current.AbortToken);
+            var result = invoke(linked?.Token ?? stop);
+            if (retry is not null)
+            {
+                CheckCancellation(stop);
+                lock (_sync)
+                {
+                    retry.Retried = transfer.Error is null && _lastStarted.GetValueOrDefault(connection.Id) == sequence
+                        && ReferenceEquals(step, CurrentStep())
+                        && reply(result) is not CatalogReply.Numeric { Value.Status: not MeasurementStatus.Valid };
+                    Record(retry, retry.Retried ? "DeviceRetrySucceeded" : "DeviceRetryRejected", sequence);
+                }
+            }
+            return result;
+        }
+        catch (Exception error)
+        {
+            if (runStop.IsCancellationRequested && IsCancellation(error))
+            {
+                if (retry is not null) lock (_sync) Record(retry, "DeviceRetryFailed", sequence, error.Message);
+                throw;
+            }
+            var diagnostic = $"{slot} (owner {connection.Owner}) [{connection.Endpoint}] / {request.Operation}: {error.Message}";
+            if (ReferenceEquals(error, transfer.Error))
+            {
+                diagnostic += "; " + transfer.Diagnostic;
+                transfer.Diagnostic = null;
+            }
+            var fault = new Failure(connection, sequence, step, request, slot, reservation, error, diagnostic);
+            lock (_sync)
+            {
+                if (retry is not null) Record(retry, "DeviceRetryFailed", sequence, diagnostic);
+                _failures.Add(fault);
+                Record(fault, "DeviceOperationFailed", sequence, diagnostic);
+                if (step is not null && !stop.IsCancellationRequested && _lastStarted.GetValueOrDefault(connection.Id) == sequence
+                    && error is DriverException { Kind: DriverErrorKind.Transport or DriverErrorKind.Timeout })
+                    _latest[connection.Id] = fault;
+            }
+            throw;
+        }
+        finally
+        {
+            _transfer = outer;
+            if (transfer.Diagnostic is { } orphan) permanentFailure(orphan);
+        }
+    }
+
+    private static bool IsSetupOrCleanup(ITestStep step)
+    {
+        for (ITestStep? current = step; current is not null; current = current.Parent as ITestStep)
+            if (OpenTapStepKinds.IsSafeShutdown(current) || OpenTapStepKinds.IsIdentity(current)
+                || current is TestGroupStep { Name: "Setup" or "Cleanup" }) return true;
+        return false;
+    }
+
+    public void Recover(RegisteredConnection connection, Guid? reservation, Exception cause, Func<Guid?> clear)
+    {
+        Failure fault;
+        lock (_sync)
+        {
+            if (_finished || !_latest.TryGetValue(connection.Id, out var candidate)
+                || candidate.Cleared || candidate.Reservation != reservation || !ReferenceEquals(candidate.Cause, cause)
+                || candidate.Step is null || !ReferenceEquals(candidate.Step, CurrentStep()))
+                throw new InvalidOperationException("Recovery requires this step's original, current device fault.");
+            fault = candidate;
+            _latest.Remove(connection.Id);
+            Record(fault, "DeviceRecoveryRequested", fault.Sequence);
+        }
+
+        try
+        {
+            CheckCancellation(runStop);
+            if (IsSetupOrCleanup(_steps[fault.Step!.TestStepId]) || !policy.Allows(connection.Endpoint, connection.DriverId, fault.Request.Operation))
+                throw new UnauthorizedAccessException("The station has not authorized addressed recovery for this endpoint, driver and operation.");
+            RegisteredDevices.WaitForExecution?.Invoke();
+            CheckCancellation(runStop);
+            var replacement = clear();
+            CheckCancellation(runStop);
+            lock (_sync)
+            {
+                fault.Replacement = replacement;
+                fault.Cleared = true;
+                Record(fault, "DeviceRecoverySucceeded", fault.Sequence);
+                _latest[connection.Id] = fault;
+            }
+        }
+        catch (Exception error)
+        {
+            lock (_sync) Record(fault, "DeviceRecoveryFailed", fault.Sequence, error.Message);
+            throw;
+        }
+    }
+
+    private void CheckCancellation(CancellationToken stop)
+    {
+        if (!ReferenceEquals(RegisteredDevices.Journal, this))
+            throw new InvalidOperationException("A recovery cannot cross execution sessions.");
+        stop.ThrowIfCancellationRequested();
+        runStop.ThrowIfCancellationRequested();
+        TapThread.Current.AbortToken.ThrowIfCancellationRequested();
+    }
+
+    private static bool IsCancellation(Exception error) => error is OperationCanceledException
+        or DriverException { Kind: DriverErrorKind.Cancelled or DriverErrorKind.CancelledBeforeDispatch };
+
+    private void Record(Failure fault, string name, long sequence, string? detail = null)
+    {
+        var now = clock.UtcNow;
+        var data = new DeviceAuditEvent(attempt, fault.Owner.Id, fault.Owner.Owner, fault.Owner.Endpoint, fault.Owner.DriverId,
+            fault.Slot, fault.Request.Operation.ToString(), fault.Sequence, sequence, fault.Reservation, fault.Replacement, detail);
+        _events.Add(new()
+        {
+            Name = name, Timestamp = now, ElapsedMs = (now - started).TotalMilliseconds,
+            ProducerStepId = fault.Step?.TestStepId, StepRunId = fault.Step?.Id,
+            Label = JsonSerializer.Serialize(data, DeviceAuditJson.Default.DeviceAuditEvent)
+        });
+    }
+
+    internal void Finish(ProgressResultListener listener, List<StoredEvent> events)
+    {
+        lock (_sync)
+        {
+            if (_finished) return;
+            _finished = true;
+            foreach (var (owner, reservation) in _manual) CheckManual(owner, reservation);
+            _manual.Clear();
+            foreach (var failure in _failures)
+            {
+                if (failure.Retried && failure.Step is { } step && listener.AcceptedRecovery(step))
+                    Record(failure, "DeviceFaultResolved", failure.Sequence);
+                else if (failure.Retried && failure.Step is { Verdict: Verdict.Aborted })
+                    Record(failure, "DeviceRetryAborted", failure.Sequence);
+                else permanentFailure(failure.Message);
+            }
+            foreach (var mark in _events)
+            {
+                if (mark.StepRunId is { } step) listener.StampDeviceEvent(mark, step);
+                events.Add(mark);
+            }
+        }
+    }
+}
+
+internal sealed record DeviceAuditEvent(Guid Attempt, Guid Generation, string Owner, string Endpoint, string Driver,
+    string Slot, string Operation, long FaultSequence, long Sequence, Guid? Reservation, Guid? Replacement, string? Detail);
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(DeviceAuditEvent))]
+internal sealed partial class DeviceAuditJson : JsonSerializerContext;

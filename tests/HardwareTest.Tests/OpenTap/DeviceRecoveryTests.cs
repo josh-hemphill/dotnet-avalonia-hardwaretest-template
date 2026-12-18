@@ -1,0 +1,499 @@
+using System.Text.Json;
+using HardwareTest.Core.Hardware;
+using HardwareTest.Core.Runs;
+using HardwareTest.Core.Settings;
+using HardwareTest.OpenTap.Host;
+using HardwareTest.OpenTap.Plugins.Basic;
+using HardwareTest.OpenTap.Plugins.Instruments;
+using HardwareTest.Tests.Fixtures;
+using InstrumentComponents.Drivers;
+using InstrumentComponents.Drivers.Catalog;
+using InstrumentComponents.Scpi;
+using InstrumentComponents.Workflows;
+using OpenTap;
+using Xunit;
+
+namespace HardwareTest.Tests.OpenTap;
+
+[Collection("OpenTapSerial")]
+public sealed class DeviceRecoveryTests
+{
+    private const string Address = "GPIB218::7::INSTR";
+    private const string Grant = """[["GPIB218::7::INSTR","keysight.34401a","DmmMeasureVoltageDc"]]""";
+    private static readonly DmmMeasureVoltageDcRequest Read = new(null);
+
+    public DeviceRecoveryTests() => _ = PublishedLibraryMetadataFixture.Assembly;
+
+    private static RegisteredInstrument Dmm(bool owned = true) => new()
+    {
+        Name = "Meter", VisaAddress = Address, DriverId = "keysight.34401a", Commissioning = "GpibScpiConfirmed",
+        ExecutionPolicy = owned ? DeviceExecutionPolicy.OwnedWorkflows : DeviceExecutionPolicy.LegacySeparateCalls
+    };
+
+    private sealed class Wire : IScpiConnector
+    {
+        internal readonly List<string> Calls = [];
+        internal int Opens, Closes;
+        internal Action? OnClear { get; set; }
+        internal Action? OnQuery { get; set; }
+        internal string Response = "+1.25000000E+00";
+        internal bool Timeout = true;
+        internal bool Addressed = true;
+        public IMessageIo Open(DriverOpenContext context) { Opens++; return new Port(this); }
+        private sealed class Port(Wire wire) : IMessageIo
+        {
+            public MessageCapabilities Capabilities => new(65536, EndOfMessage: true, RawMessages: true, StatusByte: true,
+                AddressedClear: wire.Addressed, BoundedQueries: true, ExclusiveSession: true);
+            public void Dispose() => wire.Closes++;
+            public void Write(string message)
+            {
+                wire.Calls.Add(message);
+                if (wire.Timeout) throw new DriverException(DriverErrorKind.Timeout, "scripted write timeout");
+            }
+            public string QueryBounded(string message, int maxBytes) => Query(message);
+            public string Query(string message)
+            {
+                wire.Calls.Add(message);
+                if (message is "*STB?" or ":SYST:ABUS:INT:SIM?") return "0";
+                if (message == "*OPC?") return "1";
+                wire.OnQuery?.Invoke();
+                if (wire.Timeout) throw new DriverException(DriverErrorKind.Timeout, "scripted transfer timeout");
+                return wire.Response;
+            }
+            public void DeviceClear()
+            {
+                wire.Calls.Add("addressed clear");
+                wire.OnClear?.Invoke();
+                wire.Timeout = false;
+            }
+        }
+    }
+
+    public class RecoveryStep : TestStep, IRegisteredDeviceStep
+    {
+        public RegisteredInstrument Instrument { get; set; } = null!;
+        internal Action<RegisteredInstrument> Body = null!;
+        internal Exception? Unexpected;
+        internal Verdict Outcome = Verdict.Pass;
+        public override void Run()
+        {
+            try { Body(Instrument); UpgradeVerdict(Outcome); }
+            catch (Exception error) { Unexpected = error; throw; }
+        }
+    }
+
+    private static async Task<OpenTapRunSummary> Run(Wire wire, RecoveryStep step, string? grant = Grant, RecoveryStep? second = null,
+        CancellationToken stop = default, IScpiConnector? transport = null)
+    {
+        using var root = new TempDataDirectory();
+        using var context = new OpenTapRunContext(new AppSettings { UseMockVisa = true, DataDirectory = root.Path }, Serilog.Log.Logger);
+        var plan = new TestPlan();
+        plan.ChildTestSteps.Add(step);
+        if (second is not null) plan.ChildTestSteps.Add(second);
+        var previous = RegisteredDevices.Connector;
+        var authority = Environment.GetEnvironmentVariable(DeviceRecoveryPolicy.Variable);
+        try
+        {
+            Environment.SetEnvironmentVariable(DeviceRecoveryPolicy.Variable, grant);
+            RegisteredDevices.Connector = _ => transport ?? wire;
+            var summary = await context.ExecuteAsync(plan, "Recovery", null, null, null, stop, "test",
+                (_, _, _, _, _) => { }, (_, name) => name, null, null, null);
+            Assert.Null(step.Unexpected);
+            Assert.Null(second?.Unexpected);
+            Assert.Equal(wire.Opens, wire.Closes);
+            Assert.True(wire.Opens > 0, summary.ErrorMessage);
+            return summary;
+        }
+        finally
+        {
+            RegisteredDevices.Connector = previous;
+            Environment.SetEnvironmentVariable(DeviceRecoveryPolicy.Variable, authority);
+        }
+    }
+
+    private static Exception Fail(RegisteredInstrument meter)
+    {
+        var error = Assert.Throws<DriverException>(() => meter.Invoke(Read));
+        Assert.Equal(DriverErrorKind.Timeout, error.Kind);
+        return error;
+    }
+
+    [Theory]
+    [InlineData(false, Verdict.Pass, RunResult.Passed)]
+    [InlineData(true, Verdict.Pass, RunResult.Passed)]
+    [InlineData(true, Verdict.Fail, RunResult.Failed)]
+    [InlineData(true, Verdict.Error, RunResult.Error)]
+    [InlineData(true, Verdict.Aborted, RunResult.Cancelled)]
+    public async Task Direct_retry_uses_one_clear_and_preserves_the_engine_verdict(bool owned, Verdict verdict, RunResult expected)
+    {
+        var wire = new Wire();
+        var step = new RecoveryStep
+        {
+            Instrument = Dmm(owned),
+            Outcome = verdict,
+            Body = meter =>
+            {
+                var error = Fail(meter);
+                meter.RecoverSession(error);
+                Assert.Equal(1.25, meter.Invoke(new DmmMeasureVoltageDcRequest(null)).IntoQuantity().Value);
+            }
+        };
+        var run = await Run(wire, step);
+        Assert.True(run.Result == expected, run.ErrorMessage);
+        Assert.Equal(new[] { ":MEAS:VOLT:DC? DEF,DEF", "addressed clear", ":MEAS:VOLT:DC? DEF,DEF" }, wire.Calls);
+        var transitions = new List<string> { "DeviceOperationFailed", "DeviceRecoveryRequested", "DeviceRecoverySucceeded", "DeviceRetryStarted", "DeviceRetrySucceeded" };
+        if (expected == RunResult.Cancelled) transitions.Add("DeviceRetryAborted");
+        else if (expected != RunResult.Error) transitions.Add("DeviceFaultResolved");
+        Assert.Equal(transitions, run.Events.Select(mark => mark.Name));
+        Assert.All(run.Events, mark => Assert.Equal(step.Id, mark.ProducerStepId));
+        Assert.NotNull(Assert.Single(run.Events.Select(mark => mark.StepRunId).Distinct()));
+        var audit = run.Events.Select(mark => JsonSerializer.Deserialize(mark.Label!, DeviceAuditJson.Default.DeviceAuditEvent)!).ToArray();
+        Assert.Equal(Address, Assert.Single(audit.Select(item => item.Endpoint).Distinct()));
+        Assert.NotEqual(Guid.Empty, Assert.Single(audit.Select(item => item.Attempt).Distinct()));
+        Assert.NotEqual(Guid.Empty, Assert.Single(audit.Select(item => item.Generation).Distinct()));
+        Assert.Equal(1, Assert.Single(audit.Select(item => item.FaultSequence).Distinct()));
+        Assert.Equal(2, audit[3].Sequence);
+        Assert.Contains("scripted transfer timeout", audit[0].Detail);
+    }
+
+    [Fact]
+    public async Task Procedure_retires_its_owner_and_uses_a_new_reservation_on_the_same_open_device()
+    {
+        var wire = new Wire();
+        var run = await Run(wire, new()
+        {
+            Instrument = Dmm(),
+            Body = meter =>
+            {
+                using var procedure = DeviceProcedure.Reserve([new(meter, [Read.Operation])], new(TimeSpan.FromSeconds(5)));
+                var error = Assert.Throws<DriverException>(() => procedure.Invoke(meter, Read));
+                Assert.Throws<InvalidOperationException>(() => meter.RecoverSession(error));
+                procedure.RecoverSession(meter, error);
+                Assert.Equal(1.25, procedure.Invoke(meter, Read).IntoQuantity().Value);
+                Assert.Equal(new[] { Read.Operation, CatalogOperation.DeviceClear, Read.Operation },
+                    procedure.Dispatches(meter).Select(d => d.Operation));
+                procedure.Complete();
+            }
+        });
+        Assert.True(run.Result == RunResult.Passed, run.ErrorMessage);
+        var item = Assert.Single(run.Events, e => e.Name == "DeviceFaultResolved");
+        var audit = JsonSerializer.Deserialize(item.Label!, DeviceAuditJson.Default.DeviceAuditEvent)!;
+        Assert.NotNull(audit.Reservation);
+        Assert.NotNull(audit.Replacement);
+        Assert.NotEqual(audit.Reservation, audit.Replacement);
+        Assert.Equal(1, wire.Opens);
+        Assert.Equal(3, wire.Calls.Count);
+    }
+    [Theory]
+    [InlineData("caught")]
+    [InlineData("raw clear")]
+    [InlineData("no retry")]
+    [InlineData("wrong range")]
+    [InlineData("wrong slot")]
+    [InlineData("manual")]
+    [InlineData("overload")]
+    [InlineData("retry failed")]
+    [InlineData("second fault")]
+    public async Task A_clear_or_different_success_is_not_proof_of_recovery(string mode)
+    {
+        var wire = new Wire();
+        var run = await Run(wire, new()
+        {
+            Instrument = Dmm(mode != "raw clear"),
+            Body = meter =>
+            {
+                var error = Fail(meter);
+                if (mode == "caught") return;
+                if (mode == "raw clear") meter.Invoke(new DeviceClearRequest());
+                else meter.RecoverSession(error);
+                if (mode == "no retry") return;
+                if (mode == "wrong range") meter.Invoke(new DmmMeasureVoltageDcRequest(10));
+                if (mode == "wrong slot") meter.Execute(Read, authoredLogicalSlot: "Different");
+                if (mode == "manual")
+                {
+                    using var lease = meter.ReserveManual([Read.Operation], new(TimeSpan.FromSeconds(1)));
+                    lease.Complete();
+                }
+                if (mode == "overload") wire.Response = "+9.90000000E+37";
+                if (mode == "retry failed") { wire.Timeout = true; Fail(meter); return; }
+                meter.Invoke(Read);
+                if (mode == "second fault") { wire.Timeout = true; Fail(meter); }
+            }
+        });
+        Assert.Equal(RunResult.Error, run.Result);
+        Assert.Contains("scripted transfer timeout", run.ErrorMessage);
+        Assert.Equal(mode == "second fault" ? 1 : 0, run.Events.Count(e => e.Name == "DeviceFaultResolved"));
+        if (mode == "retry failed") Assert.Contains(run.Events, e => e.Name == "DeviceRetryFailed");
+        if (mode == "overload") Assert.Contains(run.Events, e => e.Name == "DeviceRetryRejected");
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("malformed")]
+    [InlineData("""[["GPIB218::07::INSTR","keysight.34401a","DmmMeasureVoltageDc"]]""")]
+    [InlineData("""[["GPIB218::8::INSTR","keysight.34401a","DmmMeasureVoltageDc"]]""")]
+    [InlineData("""[["GPIB218::7::INSTR","keysight.34410a","DmmMeasureVoltageDc"]]""")]
+    [InlineData("""[["GPIB218::7::INSTR","keysight.34401a","DmmMeasureVoltageAc"]]""")]
+    [InlineData("""[["GPIB218::7::INSTR","keysight.34401a","DmmMeasureVoltageDc"],["GPIB218::7::INSTR","keysight.34401a","DmmRead"]]""")]
+    public async Task Recovery_requires_an_explicit_well_formed_grant(string? grant)
+    {
+        var wire = new Wire();
+        var run = await Run(wire, new()
+        {
+            Instrument = Dmm(),
+            Body = meter => { var error = Fail(meter); Assert.Throws<UnauthorizedAccessException>(() => meter.RecoverSession(error)); }
+        }, grant);
+        Assert.Equal(RunResult.Error, run.Result);
+        Assert.Single(wire.Calls);
+        Assert.Equal("DeviceRecoveryFailed", run.Events.Last().Name);
+    }
+
+    [Theory]
+    [InlineData("unsupported")]
+    [InlineData("failed")]
+    [InlineData("caller stop")]
+    [InlineData("run stop")]
+    public async Task No_recovery_credit_on_missing_support_clear_failure_or_stop(string mode)
+    {
+        using var stop = new CancellationTokenSource();
+        var wire = new Wire { Addressed = mode != "unsupported" };
+        wire.OnClear = () =>
+        {
+            if (mode == "failed") throw new DriverException(DriverErrorKind.Transport, "clear rejected");
+            stop.Cancel();
+        };
+        var run = await Run(wire, new()
+        {
+            Instrument = Dmm(),
+            Body = meter =>
+            {
+                var error = Fail(meter);
+                Assert.NotNull(Record.Exception(() => meter.RecoverSession(error, mode == "caller stop" ? stop.Token : default)));
+            }
+        }, stop: mode == "run stop" ? stop.Token : default);
+        Assert.Equal(RunResult.Error, run.Result);
+        Assert.Equal(mode == "unsupported" ? 1 : 2, wire.Calls.Count);
+        Assert.Equal("DeviceRecoveryFailed", run.Events.Last().Name);
+    }
+
+    [Fact]
+    public async Task A_subsequent_step_cannot_finish_the_retry()
+    {
+        var resource = Dmm();
+        var run = await Run(new(), new() { Instrument = resource, Body = meter => meter.RecoverSession(Fail(meter)) },
+            second: new() { Instrument = resource, Body = meter => meter.Invoke(Read) });
+        Assert.Equal(RunResult.Error, run.Result);
+        Assert.DoesNotContain(run.Events, e => e.Name == "DeviceRetryStarted");
+    }
+
+    [Fact]
+    public async Task Wrong_exception_other_endpoint_and_reentry_cannot_appropriate_a_fault()
+    {
+        var wire = new Wire();
+        var run = await Run(wire, new()
+        {
+            Instrument = Dmm(),
+            Body = meter =>
+            {
+                var first = Fail(meter);
+                var other = Dmm();
+                other.Name = "Other";
+                other.VisaAddress = "GPIB218::8::INSTR";
+                other.Open();
+                try
+                {
+                    var second = Fail(other);
+                    Assert.Throws<InvalidOperationException>(() => meter.RecoverSession(second));
+                    Assert.Throws<InvalidOperationException>(() => other.RecoverSession(first));
+                    Assert.Throws<InvalidOperationException>(() => meter.RecoverSession(new DriverException(DriverErrorKind.Timeout, first.Message)));
+                    wire.OnClear = () =>
+                    {
+                        Assert.Throws<InvalidOperationException>(() => meter.RecoverSession(first));
+                        Assert.Throws<InvalidOperationException>(meter.Close);
+                    };
+                    meter.RecoverSession(first);
+                    meter.Invoke(Read);
+                }
+                finally { other.Close(); }
+            }
+        });
+        Assert.Equal(RunResult.Error, run.Result);
+        Assert.Contains("GPIB218::8::INSTR", run.ErrorMessage);
+        Assert.DoesNotContain(Address, run.ErrorMessage);
+        Assert.Single(run.Events, e => e.Name == "DeviceFaultResolved");
+        Assert.Equal(1, wire.Calls.Count(c => c == "addressed clear"));
+    }
+
+    [Fact]
+    public async Task Reopen_at_identical_endpoint_is_a_new_generation()
+    {
+        var wire = new Wire();
+        var run = await Run(wire, new()
+        {
+            Instrument = Dmm(),
+            Body = meter =>
+            {
+                var stale = Fail(meter);
+                meter.Close();
+                meter.Open();
+                var current = Fail(meter);
+                Assert.Throws<InvalidOperationException>(() => meter.RecoverSession(stale));
+                meter.RecoverSession(current);
+                wire.OnQuery = () => Assert.Throws<InvalidOperationException>(() => meter.RecoverSession(current));
+                meter.Invoke(Read);
+            }
+        });
+        Assert.Equal(RunResult.Error, run.Result);
+        Assert.Equal(2, wire.Opens);
+        Assert.Equal(2, run.Events.Select(e => JsonSerializer.Deserialize(e.Label!, DeviceAuditJson.Default.DeviceAuditEvent)!.Generation).Distinct().Count());
+        Assert.Single(run.Events, e => e.Name == "DeviceFaultResolved");
+    }
+
+    public sealed class CleanupStep : RecoveryStep, ISafeShutdownStep;
+
+    [Fact]
+    public async Task A_shutdown_step_cannot_rehabilitate_a_run()
+    {
+        var wire = new Wire();
+        var run = await Run(wire, new CleanupStep
+        {
+            Instrument = Dmm(),
+            Body = meter => { var error = Fail(meter); Assert.Throws<UnauthorizedAccessException>(() => meter.RecoverSession(error)); }
+        });
+        Assert.Single(wire.Calls);
+        Assert.Equal(RunResult.Error, run.Result);
+    }
+
+    [Fact]
+    public async Task Composite_failure_cannot_be_hidden_by_a_caught_incomplete_report()
+    {
+        var run = await Run(new(), new()
+        {
+            Instrument = Dmm(),
+            Body = meter =>
+            {
+                var report = meter.Sample(new(Read, Unit.Volt, 1, TimeSpan.Zero, new(TimeSpan.FromSeconds(5))));
+                Assert.NotEqual(WorkflowTermination.Complete, report.Termination);
+                Assert.Throws<InvalidOperationException>(() => meter.RecoverSession(report.PrimaryFailure!));
+            }
+        });
+        Assert.Equal(RunResult.Error, run.Result);
+        Assert.Contains("workflow", run.ErrorMessage);
+    }
+
+    [Fact]
+    public async Task Retired_SDK_reservation_rejects_matching_operation_after_reacquisition()
+    {
+        var wire = new Wire();
+        var run = await Run(wire, new()
+        {
+            Instrument = Dmm(),
+            Body = meter =>
+            {
+                using var old = meter.ReserveManual([Read.Operation], new(TimeSpan.FromSeconds(5)));
+                Assert.Throws<DriverException>(() => old.Invoke(Read));
+                old.RetireOwnedState(addressedDeviceClearAuthorized: true);
+                using var replacement = meter.ReserveManual([Read.Operation], new(TimeSpan.FromSeconds(5)));
+                Assert.Equal(WorkflowErrorCode.InvalidOwner, Assert.Throws<WorkflowException>(() => old.Invoke(Read)).Code);
+                Assert.Equal(1.25, replacement.Invoke(Read).IntoQuantity().Value);
+                replacement.Complete();
+            }
+        });
+        Assert.Equal(3, wire.Calls.Count);
+        Assert.Equal(RunResult.Error, run.Result);
+        Assert.Contains("manual DmmMeasureVoltageDc", run.ErrorMessage);
+        Assert.DoesNotContain(run.Events, e => e.Name == "DeviceFaultResolved");
+    }
+    private sealed class FaultBroker(Wire wire) : IVisaBroker
+    {
+        public Task<IVisaSession> OpenAsync(string resourceName, CancellationToken cancellationToken = default)
+        {
+            wire.Opens++;
+            return Task.FromResult<IVisaSession>(new Lease(resourceName, wire));
+        }
+
+        private sealed class Lease(string name, Wire wire) : IVisaSession, IBoundedVisaQuery
+        {
+            public string ResourceName => name;
+            public int IoTimeoutMilliseconds { get; set; }
+            public bool SupportsBoundedQuery => true;
+            public Task WriteAsync(string command, CancellationToken cancellationToken = default) => throw new InvalidOperationException(command);
+            public Task<string> QueryBoundedAsync(string command, int maxBytes, CancellationToken cancellationToken)
+                => QueryAsync(command, cancellationToken);
+            public Task<string> QueryAsync(string command, CancellationToken cancellationToken = default)
+                => throw new DriverException(DriverErrorKind.Timeout, "scripted transfer timeout");
+            public ValueTask DisposeAsync() { wire.Closes++; return ValueTask.CompletedTask; }
+        }
+    }
+
+    [Fact]
+    public async Task The_same_broker_and_wrapper_failure_is_one_fault_with_both_diagnostics()
+    {
+        var wire = new Wire();
+        var run = await Run(wire, new() { Instrument = Dmm(), Body = meter => Fail(meter) },
+            transport: new BrokerDeviceConnector(new FaultBroker(wire), TimeSpan.FromSeconds(5)));
+        Assert.Equal(RunResult.Error, run.Result);
+        var diagnostic = Assert.Single(run.Events, item => item.Name == "DeviceOperationFailed").Label;
+        Assert.Contains("DmmMeasureVoltageDc", diagnostic);
+        Assert.Contains("query)", diagnostic);
+        Assert.Equal(1, run.ErrorMessage!.Split("query)").Length - 1);
+    }
+
+    [Fact]
+    public async Task Commissioned_single_relay_open_replays_only_the_same_channel()
+    {
+        var router = Dmm();
+        router.DriverId = "keysight.34980a";
+        router.Commissioning = """
+            {"commissioning":"NoAutonomousActionsConfirmed","switches":[{"channel":1,"slot":1,"local":1,"module":"Hp34937A"}],
+             "ports":[],"clocks":[],"counters":[],"chassisOpenAllAuthorized":false}
+            """;
+        var wire = new Wire();
+        var run = await Run(wire, new()
+        {
+            Instrument = router,
+            Body = instrument =>
+            {
+                var open = new SwitchOpenChannelRequest(1);
+                var error = Assert.Throws<DriverException>(() => instrument.Invoke(open));
+                instrument.RecoverSession(error);
+                instrument.Invoke(open);
+            }
+        }, """[["GPIB218::7::INSTR","keysight.34980a","SwitchOpenChannel"]]""");
+        Assert.Equal(RunResult.Passed, run.Result);
+        Assert.Equal(new[]
+        {
+            "*STB?", ":SYST:ABUS:INT:SIM?", ":ROUT:OPEN (@1001)", "addressed clear",
+            "*STB?", ":SYST:ABUS:INT:SIM?", ":ROUT:OPEN (@1001)", "*OPC?", "*STB?", "*STB?"
+        }, wire.Calls);
+    }
+
+    private sealed class ForwardClock : IWorkflowClock
+    {
+        public TimeSpan Now { get; set; }
+        public void Delay(TimeSpan delay, CancellationToken token) => throw new InvalidOperationException();
+        public ValueTask DelayAsync(TimeSpan delay, CancellationToken token) => throw new InvalidOperationException();
+    }
+
+    [Fact]
+    public async Task Procedure_recovery_cannot_restart_the_forward_deadline()
+    {
+        var clock = new ForwardClock();
+        var wire = new Wire { OnClear = () => clock.Now = TimeSpan.FromSeconds(6) };
+        var run = await Run(wire, new()
+        {
+            Instrument = Dmm(),
+            Body = meter =>
+            {
+                using var procedure = DeviceProcedure.Reserve([new(meter, [Read.Operation])], new(TimeSpan.FromSeconds(5), clock: clock));
+                var error = Assert.Throws<DriverException>(() => procedure.Invoke(meter, Read));
+                var expired = Assert.Throws<WorkflowException>(() => procedure.RecoverSession(meter, error));
+                Assert.Equal(WorkflowErrorCode.Deadline, expired.Code);
+                Assert.Equal(2, procedure.Dispatches(meter).Count);
+            }
+        });
+        Assert.Equal(RunResult.Error, run.Result);
+        Assert.Equal(2, wire.Calls.Count);
+        Assert.Equal("DeviceRecoveryFailed", run.Events.Last().Name);
+    }
+}

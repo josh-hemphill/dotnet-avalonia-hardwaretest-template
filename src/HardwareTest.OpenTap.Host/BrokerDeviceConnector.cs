@@ -48,7 +48,13 @@ internal sealed class BrokerDeviceConnector(IVisaBroker broker, TimeSpan timeout
     {
         if (error is OperationCanceledException && runCancellation.IsCancellationRequested) return;
         var reason = error is OperationCanceledException ? $"timed out after {timeoutMilliseconds} ms" : error.Message;
-        try { OnDeviceFailure?.Invoke($"{resource} ({operation}): {reason}"); }
+        try
+        {
+            var diagnostic = $"{resource} ({operation}): {reason}";
+            if (operation is "query" or "bounded query" or "write"
+                && DeviceOperationJournal.ObserveTransfer(resource, error, diagnostic)) return;
+            OnDeviceFailure?.Invoke(diagnostic);
+        }
         catch { /* A diagnostic sink must not replace the actual provider failure. */ }
     }
 

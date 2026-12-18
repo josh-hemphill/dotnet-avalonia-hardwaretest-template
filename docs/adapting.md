@@ -1,6 +1,7 @@
 # Adapting this template to your product
 
 Current supported package graph and commissioning: [Instrument alpha workflows](instrument-alpha-workflows.md).
+See [registered device recovery](registered-device-recovery.md) for explicit, station-authorized retries after a transfer fault.
 
 Keep the layering (`HardwareTest` UI → focused `IOpenTap*` session surfaces → plugins/plans → `HardwareTest.Core`) and replace the sample product pieces below.
 

@@ -326,6 +326,9 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
                 _commissioning,
                 _commissioningUses);
 
+            var journal = new DeviceOperationJournal(plan, Guid.NewGuid(),
+                DeviceRecoveryPolicy.Read(Environment.GetEnvironmentVariable(DeviceRecoveryPolicy.Variable)),
+                _clock, started, Control.Token, deviceFailures.Enqueue);
             var inheritedConnector = global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.Connector;
             var inheritedResolver = global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.BindingResolver;
             var planRun = await RunInEngineContextAsync(() =>
@@ -334,6 +337,8 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
                     global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.BindingResolver = inheritedResolver;
                     InstallExecutionTransport?.Invoke();
                     global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.CompositionOwner = compositionOwner;
+                    var previousJournal = RegisteredDevices.Journal;
+                    RegisteredDevices.Journal = journal;
                     var previousRecorder = RegisteredDevices.RegisterCommissioning;
                     RegisteredDevices.RegisterCommissioning = listener.RegisterCommissioning;
                     var previousSlots = global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.AuthoredSlots;
@@ -370,8 +375,14 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
                         var engineThread = TapThread.Current;
                         using var abort = _cancelExecuteWithToken ? Control.Token.Register(() => engineThread.Abort()) : default;
                         _interventionEngine = engineThread;
+                        plan.BreakOffered += journal.Starting;
                         try { return plan.Execute(listeners, []); }
-                        finally { _interventionEngine = null; }
+                        finally
+                        {
+                            plan.BreakOffered -= journal.Starting;
+                            _interventionEngine = null;
+                            journal.Finish(listener, _events);
+                        }
                     }
                     catch (Exception error) { executionFailure = error; throw; }
                     finally
@@ -381,6 +392,7 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
                         { throw new AggregateException("Execution and runtime detachment both failed.", executionFailure, cleanup); }
                         finally
                         {
+                            RegisteredDevices.Journal = previousJournal;
                             RegisteredDevices.RegisterCommissioning = previousRecorder;
                             global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.AuthoredSlots = previousSlots;
                             BrokerDeviceConnector.RunCancellation = previousDeviceCancellation;
