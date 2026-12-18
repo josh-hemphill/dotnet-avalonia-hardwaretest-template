@@ -234,14 +234,35 @@ public sealed class WorkerConfigurationTests
     public async Task Private_attempts_are_bounded_monotone_and_required_for_every_active_control()
     {
         using var entered = new ManualResetEventSlim(); using var release = new ManualResetEventSlim();
-        await using var host = await RpcHarness.Create(_ => NoHardware, _ => { entered.Set(); Assert.True(release.Wait(TimeSpan.FromSeconds(10))); });
+        var dispatches = 0;
+        await using var host = await RpcHarness.Create(_ => NoHardware, _ =>
+        {
+            if (Interlocked.Increment(ref dispatches) != 1) throw new InvalidOperationException("Unexpected second dispatch.");
+            entered.Set();
+            Assert.True(release.Wait(TimeSpan.FromSeconds(10)));
+        });
         Assert.True((await host.Send(WorkerProtocol.Init, new WorkerInitRequest(), WorkerJsonContext.Default.WorkerInitRequest)).Ok);
+
+        async Task AssertRefused(string? attempt, string reason)
+        {
+            foreach (var method in new[] { WorkerProtocol.Run, WorkerProtocol.RunSelection })
+            {
+                var refused = await host.SendEnvelope(new() { Method = method, RunAttempt = attempt });
+                Assert.False(refused.Ok);
+                Assert.Null(refused.Payload);
+                Assert.Contains(reason, refused.Error, StringComparison.Ordinal);
+            }
+        }
+
         foreach (var invalid in new string?[] { null, "", "0", "01", "-1", "x", "18446744073709551616", "1 ", "١" })
-            Assert.False((await host.SendEnvelope(new() { Method = WorkerProtocol.Run, RunAttempt = invalid })).Ok);
+            await AssertRefused(invalid, "fresh monotone");
+        Assert.Equal(0, Volatile.Read(ref dispatches));
         var run = host.SendEnvelope(new() { Method = WorkerProtocol.Run, RunAttempt = "2", Payload = JsonSerializer.SerializeToElement(new[] { "malformed" }) });
         Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
         try
         {
+            await AssertRefused("3", "already in progress");
+            Assert.Equal(1, Volatile.Read(ref dispatches));
             var state = await host.SendEnvelope(new() { Method = WorkerProtocol.GetRunAttemptState, RunAttempt = "2" });
             Assert.True(state.Ok); Assert.False(WorkerProtocol.ReadPayload(state, WorkerJsonContext.Default.WorkerBoolResult)!.Ok);
             foreach (var method in new[] { WorkerProtocol.Abort, WorkerProtocol.Pause, WorkerProtocol.Resume, WorkerProtocol.GetRunAttemptState })
@@ -254,7 +275,8 @@ public sealed class WorkerConfigurationTests
         Assert.False((await run).Ok);
         Assert.True(WorkerProtocol.ReadPayload(await host.SendEnvelope(new() { Method = WorkerProtocol.GetRunAttemptState, RunAttempt = "2" }), WorkerJsonContext.Default.WorkerBoolResult)!.Ok);
         foreach (var retired in new[] { "1", "2" })
-            Assert.False((await host.SendEnvelope(new() { Method = WorkerProtocol.Run, RunAttempt = retired })).Ok);
+            await AssertRefused(retired, "fresh monotone");
+        Assert.Equal(1, Volatile.Read(ref dispatches));
     }
 
     [Fact]
