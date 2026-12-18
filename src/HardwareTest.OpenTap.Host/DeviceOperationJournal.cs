@@ -116,6 +116,13 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
         }
     }
 
+    public void ReportPermanent(string operation, Exception error)
+    {
+        if (error is not WorkflowExecutionException && runStop.IsCancellationRequested && IsCancellation(error.GetBaseException()))
+            return;
+        permanentFailure(operation + ": " + error.Message);
+    }
+
     public bool FirstWorkflowFailure(object report)
     {
         lock (_sync) return _workflowFailures.Add(report);
@@ -184,7 +191,8 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
                 if (retry is not null) lock (_sync) Record(retry, "DeviceRetryFailed", sequence, error.Message);
                 throw;
             }
-            var diagnostic = $"{slot} (owner {connection.Owner}) [{connection.Endpoint}] / {request.Operation}: {error.Message}";
+            var operation = $"{slot} (owner {connection.Owner}) [{connection.Endpoint}] / {request.Operation}";
+            var diagnostic = operation + ": " + error.Message;
             if (ReferenceEquals(error, transfer.Error))
             {
                 diagnostic += "; " + transfer.Diagnostic;
@@ -200,6 +208,9 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
                     && error is DriverException { Kind: DriverErrorKind.Transport or DriverErrorKind.Timeout })
                     _latest[connection.Id] = fault;
             }
+            // Do not associate any observer work with this transfer.
+            _transfer = null;
+            RegisteredDevices.NotifyObservers(operation, error);
             throw;
         }
         finally

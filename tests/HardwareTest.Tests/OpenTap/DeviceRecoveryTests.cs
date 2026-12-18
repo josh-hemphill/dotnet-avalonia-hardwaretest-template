@@ -56,6 +56,7 @@ public sealed class DeviceRecoveryTests
                 wire.Calls.Add(message);
                 if (message is "*STB?" or ":SYST:ABUS:INT:SIM?") return "0";
                 if (message == "*OPC?") return "1";
+                if (message == ":OUTP1?") return "0";
                 wire.OnQuery?.Invoke();
                 if (wire.Timeout) throw new DriverException(DriverErrorKind.Timeout, "scripted transfer timeout");
                 return wire.Response;
@@ -351,13 +352,13 @@ public sealed class DeviceRecoveryTests
         Assert.Single(run.Events, e => e.Name == "DeviceFaultResolved");
     }
 
-    public sealed class CleanupStep : RecoveryStep, ISafeShutdownStep;
+    public sealed class ShutdownStep : RecoveryStep, ISafeShutdownStep;
 
     [Fact]
     public async Task A_shutdown_step_cannot_rehabilitate_a_run()
     {
         var wire = new Wire();
-        var run = await Run(wire, new CleanupStep
+        var run = await Run(wire, new ShutdownStep
         {
             Instrument = Dmm(),
             Body = meter => { var error = Fail(meter); Assert.Throws<UnauthorizedAccessException>(() => meter.RecoverSession(error)); }
@@ -460,13 +461,7 @@ public sealed class DeviceRecoveryTests
     [InlineData(2, RunResult.Error)]
     public async Task Commissioned_single_relay_open_resolves_only_the_same_channel(int retryChannel, RunResult expected)
     {
-        var router = Dmm();
-        router.DriverId = "keysight.34980a";
-        router.Commissioning = """
-            {"commissioning":"NoAutonomousActionsConfirmed","switches":[{"channel":1,"slot":1,"local":1,"module":"Hp34937A"},
-             {"channel":2,"slot":1,"local":2,"module":"Hp34937A"}],
-             "ports":[],"clocks":[],"counters":[],"chassisOpenAllAuthorized":false}
-            """;
+        var router = Router();
         var wire = new Wire();
         var run = await Run(wire, new()
         {
@@ -658,5 +653,149 @@ public sealed class DeviceRecoveryTests
         Assert.Equal(childClears ? 3 : 1, wire.Calls.Count);
         Assert.DoesNotContain(run.Events, mark => mark.Name == "DeviceFaultResolved");
         Assert.All(run.Events, mark => Assert.Equal(child.Id, mark.ProducerStepId));
+    }
+
+    private static RegisteredInstrument Router()
+    {
+        var router = Dmm();
+        router.DriverId = "keysight.34980a";
+        router.Commissioning = """
+            {"commissioning":"NoAutonomousActionsConfirmed","switches":[{"channel":1,"slot":1,"local":1,"module":"Hp34937A"},
+             {"channel":2,"slot":1,"local":2,"module":"Hp34937A"}],
+             "ports":[],"clocks":[],"counters":[],"chassisOpenAllAuthorized":false}
+            """;
+        return router;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_retired_router_cannot_suppress_independent_source_cleanup(bool cancelled)
+    {
+        var clock = new ForwardClock();
+        using var stop = new CancellationTokenSource();
+        var wire = new Wire
+        {
+            OnClear = () =>
+            {
+                if (cancelled) stop.Cancel();
+                else clock.Now = TimeSpan.FromSeconds(6);
+            }
+        };
+        var run = await Run(wire, new()
+        {
+            Instrument = Router(),
+            Body = router =>
+            {
+                var source = new RegisteredInstrument
+                {
+                    Name = "Source", DriverId = "keysight.e3631a", Outputs = "psu:1",
+                    VisaAddress = "GPIB218::8::INSTR", ExecutionPolicy = DeviceExecutionPolicy.OwnedWorkflows
+                };
+                source.Open();
+                try
+                {
+                    using var procedure = DeviceProcedure.Reserve([
+                        new(router, [CatalogOperation.SwitchOpenChannel, CatalogOperation.SwitchOpenChannels], [1]),
+                        new(source, [CatalogOperation.DcPowerSupplyOutputEnable, CatalogOperation.DcPowerSupplyOutputStateQuery])
+                    ], new(TimeSpan.FromSeconds(5), clock: clock));
+                    var error = Assert.Throws<DriverException>(() => procedure.Invoke(router, new SwitchOpenChannelRequest(1)));
+                    Assert.NotNull(Record.Exception(() => procedure.RecoverSession(router, error, stop.Token)));
+                    var supplyId = procedure.Binding(source).ClientId;
+                    var routeId = procedure.Binding(router).ClientId;
+                    var off = new CleanupStep("off", supplyId, new CleanupAction.DisableDcOutput(1), true);
+                    // Even a blocked action must be validated before the first live dispatch.
+                    var invalid = new CleanupPlan([off, new("undeclared", routeId, new CleanupAction.VerifyChannelOpen(1), true)]);
+                    Assert.Equal(WorkflowErrorCode.InvalidPlan, Assert.Throws<WorkflowException>(() => procedure.Cleanup(invalid)).Code);
+                    Assert.DoesNotContain(":OUTP1 OFF", wire.Calls);
+                    var results = procedure.Cleanup(new CleanupPlan([
+                        off,
+                        new("verify", supplyId, new CleanupAction.VerifyDcOutputOff(1), true, ["off"]),
+                        new("open", routeId, new CleanupAction.OpenChannels(new ChannelSelection([1])), true, ["verify"]),
+                        new("dependent", supplyId, new CleanupAction.VerifyDcOutputOff(1), true, ["open"]),
+                        new("transitive", supplyId, new CleanupAction.VerifyDcOutputOff(1), true, ["dependent"]),
+                        new("independent", supplyId, new CleanupAction.VerifyDcOutputOff(1), true, ["verify"])
+                    ]));
+                    Assert.Equal(new[] { "off", "verify", "open", "dependent", "transitive", "independent" }, results.Select(item => item.Step));
+                    Assert.Equal(new[] { CleanupDisposition.Succeeded, CleanupDisposition.Succeeded, CleanupDisposition.Unknown,
+                        CleanupDisposition.SkippedUnsafe, CleanupDisposition.SkippedUnsafe, CleanupDisposition.Succeeded }, results.Select(item => item.Disposition));
+                    Assert.Equal(routeId, results[2].TargetBinding?.ClientId);
+                    Assert.All(results.Skip(2).Take(3), item => Assert.False(item.Attempted));
+                }
+                finally { source.Close(); }
+            }
+        }, """[["GPIB218::7::INSTR","keysight.34980a","SwitchOpenChannel"]]""");
+        Assert.Equal(RunResult.Error, run.Result);
+        Assert.Contains("Procedure cleanup / open", run.ErrorMessage);
+        Assert.Equal(new[] { "*STB?", ":SYST:ABUS:INT:SIM?", ":ROUT:OPEN (@1001)", "addressed clear", ":OUTP1 OFF", ":OUTP1?", ":OUTP1?" }, wire.Calls);
+        Assert.DoesNotContain(run.Events, e => e.Name == "DeviceFaultResolved");
+    }
+
+    [Theory]
+    [InlineData("workflow")]
+    [InlineData("cleanup")]
+    [InlineData("observer only")]
+    [InlineData("multicast")]
+    public async Task Diagnostic_observer_cannot_rewrite_fault_accounting(string mode)
+    {
+        var wire = new Wire();
+        var notifications = new List<string>();
+        var run = await Run(wire, new()
+        {
+            Instrument = Dmm(),
+            Body = meter =>
+            {
+                var original = RegisteredDevices.OperationFailure;
+                void Observe(string action, Exception error)
+                {
+                    notifications.Add(action);
+                    throw new IOException("Observer unavailable", error);
+                }
+                try
+                {
+                    RegisteredDevices.OperationFailure = mode == "multicast" ? original + Observe : Observe;
+                    meter.RecoverSession(Fail(meter));
+                    meter.Invoke(Read);
+                    if (mode == "workflow")
+                    {
+                        wire.Timeout = true;
+                        var report = meter.Sample(new(Read, Unit.Volt, 1, TimeSpan.Zero, new(TimeSpan.FromSeconds(5))));
+                        Assert.NotEqual(WorkflowTermination.Complete, report.Termination);
+                    }
+                    if (mode == "cleanup")
+                    {
+                        var router = Router();
+                        router.Name = "Other";
+                        router.VisaAddress = "GPIB218::8::INSTR";
+                        router.Open();
+                        try
+                        {
+                            using var procedure = DeviceProcedure.Reserve([new(router, [CatalogOperation.SwitchOpenChannels], [1])],
+                                new(TimeSpan.FromSeconds(5)));
+                            var results = procedure.Cleanup(new CleanupPlan([
+                                new("routes", procedure.Binding(router).ClientId, new CleanupAction.OpenChannels(new ChannelSelection([1])), false)
+                            ]));
+                            Assert.Equal(CleanupDisposition.SkippedUnsafe, Assert.Single(results).Disposition);
+                        }
+                        finally { router.Close(); }
+                    }
+                }
+                finally { RegisteredDevices.OperationFailure = original; }
+            }
+        });
+        Assert.Single(run.Events, mark => mark.Name == "DeviceFaultResolved");
+        if (mode is "workflow" or "cleanup")
+        {
+            Assert.Equal(RunResult.Error, run.Result);
+            var diagnostic = mode == "workflow" ? "Device workflow ended" : "Procedure cleanup / routes";
+            Assert.Equal(1, run.ErrorMessage!.Split(diagnostic).Length - 1);
+            Assert.Equal(2, notifications.Count);
+        }
+        else
+        {
+            Assert.Equal(RunResult.Passed, run.Result);
+            Assert.Single(notifications);
+        }
+        Assert.Contains("DmmMeasureVoltageDc", notifications[0]);
     }
 }

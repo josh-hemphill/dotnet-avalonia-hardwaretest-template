@@ -26,6 +26,7 @@ internal interface IDeviceOperationJournal
         CancellationToken stop, Func<CancellationToken, T> invoke, Func<T, CatalogReply> reply);
     void TrackManual(RegisteredConnection connection, DeviceReservation reservation);
     bool FirstWorkflowFailure(object report);
+    void ReportPermanent(string operation, Exception error);
     void Interrupt(RegisteredConnection connection);
     void Recover(RegisteredConnection connection, Guid? reservation, Exception cause, CancellationToken stop, Func<Action, Guid?> clear);
 }
@@ -37,23 +38,38 @@ public static partial class RegisteredDevices
 
     // A built-in workflow step requires the same report already observed on
     // the registered client. Keep custom caught reports fatal without doubling it.
-    internal static WorkflowExecutionException ReportWorkflow<T>(string owner, WorkflowReport<T> report)
+    internal static WorkflowExecutionException ReportWorkflow<T>(string owner, WorkflowReport<T> report, IDeviceOperationJournal? journal = null)
     {
         var error = new WorkflowExecutionException(report.Termination, report.CallerCancellationAtPrimaryFailure, report.PrimaryFailure);
-        if (Journal?.FirstWorkflowFailure(report) != false)
+        journal ??= Journal;
+        if (journal?.FirstWorkflowFailure(report) != false)
         {
             var primary = report.PrimaryFailure is { } cause ? " / " + cause.Message : "";
             var cleanup = string.Concat(report.Cleanup.Where(item => !item.Succeeded).Select(item =>
                 $" / cleanup {item.Step} {item.Disposition} {item.Failure?.Message ?? item.SkipReason}"));
-            ReportFailure(owner + " / workflow" + primary + cleanup, error);
+            ReportFailure(owner + " / workflow" + primary + cleanup, error, journal);
         }
         return error;
     }
 
-    internal static void ReportFailure(string operation, Exception error)
+    internal static void ReportFailure(string operation, Exception error, IDeviceOperationJournal? journal = null)
     {
-        try { OperationFailure?.Invoke(operation, error); }
-        catch { /* Diagnostic callbacks must not mask the provider error. */ }
+        (journal ?? Journal)?.ReportPermanent(operation, error);
+        NotifyObservers(operation, error);
+    }
+
+    // The public callback remains usable for product diagnostics, including
+    // multicast observers. The internal ledger is authoritative even if a
+    // product replaces that callback or an observer throws.
+    internal static void NotifyObservers(string operation, Exception error)
+    {
+        if (OperationFailure is not { } observers) return;
+        foreach (Action<string, Exception> observer in observers.GetInvocationList())
+        {
+            if (observer.Target is IDeviceOperationJournal) continue;
+            try { observer(operation, error); }
+            catch { /* A diagnostic cannot replace the actual provider failure. */ }
+        }
     }
 }
 
@@ -157,7 +173,7 @@ public sealed partial class RegisteredInstrument
 
     // Neither a manual reservation nor a composite is a retry of a single
     // catalog request. Capture the client and evidence from one generation.
-    private T WithOwnedClient<T>(Func<SyncDeviceClient, DeviceBinding, T> invoke)
+    private T WithOwnedClient<T>(Func<SyncDeviceClient, DeviceBinding, RegisteredConnection, T> invoke)
     {
         RegisteredConnection connection;
         SyncDeviceClient client;
@@ -173,24 +189,24 @@ public sealed partial class RegisteredInstrument
         try
         {
             connection.Journal?.Interrupt(connection);
-            var result = invoke(client, binding);
+            var result = invoke(client, binding, connection);
             if (result is DeviceReservation reservation) connection.Journal?.TrackManual(connection, reservation);
             return result;
         }
         catch (Exception error)
         {
-            RegisteredDevices.ReportFailure(connection.Owner + " / workflow", error);
+            RegisteredDevices.ReportFailure(connection.Owner + " / workflow", error, connection.Journal);
             throw;
         }
         finally { lock (_sync) connection.Active--; }
     }
 
-    private WorkflowReport<T> Observe<T>(WorkflowReport<T> report)
+    private static WorkflowReport<T> Observe<T>(RegisteredConnection connection, WorkflowReport<T> report)
     {
-        if (RegisteredDevices.Journal is not null && report.Termination != WorkflowTermination.Complete
+        if (connection.Journal is not null && report.Termination != WorkflowTermination.Complete
             && !(report.Termination == WorkflowTermination.Cancelled && report.CallerCancellationAtPrimaryFailure != false
                 && RegisteredDevices.RunCancellation.IsCancellationRequested && report.Cleanup.All(outcome => outcome.Succeeded)))
-            _ = RegisteredDevices.ReportWorkflow(Name, report);
+            _ = RegisteredDevices.ReportWorkflow(connection.Owner, report, connection.Journal);
         return report;
     }
 
