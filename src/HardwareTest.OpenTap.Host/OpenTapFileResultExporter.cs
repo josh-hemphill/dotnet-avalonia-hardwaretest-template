@@ -16,6 +16,9 @@ internal sealed class OpenTapFileResultExporter(string outputDirectory, ILogger?
     private readonly string _outputDirectory = outputDirectory;
     private readonly ILogger _logger = logger ?? Serilog.Log.ForContext<OpenTapFileResultExporter>();
     private readonly object _sync = new();
+    internal Func<string, Stream> OpenStream { get; init; }
+        = static path => File.Open(path, FileMode.Append, FileAccess.Write, FileShare.Read);
+
     private sealed record CsvWriter(StreamWriter Stream, string[] Columns);
     private readonly Dictionary<string, CsvWriter> _writers = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _firstShape = new(StringComparer.Ordinal);
@@ -64,6 +67,7 @@ internal sealed class OpenTapFileResultExporter(string outputDirectory, ILogger?
                 var writer = GetOrCreateWriter("HardwareTest.AuthoredSlots", ["ProducerStepId", "AuthoredLogicalSlot", "ActualOwnerSlot"], identity: "authored-slot-index");
                 if (writer is null) return;
                 writer.Stream.WriteLine(string.Join(",", new[] { stepRunId.ToString("D"), producerStepId.ToString("D"), logicalSlot, actualOwner }.Select(Escape)));
+                writer.Stream.Flush();
                 _ = _slotExports.Add(stepRunId);
             }
         }
@@ -85,12 +89,14 @@ internal sealed class OpenTapFileResultExporter(string outputDirectory, ILogger?
                 definitions.Stream.WriteLine(string.Join(",", new[] { step,
                     evidence.Version.ToString(CultureInfo.InvariantCulture), evidence.Key.Endpoint, evidence.Key.DriverId,
                     evidence.Key.Sha256, Convert.ToBase64String(Encoding.UTF8.GetBytes(text)) }.Select(Escape)));
+                definitions.Stream.Flush();
             }
             var links = GetOrCreateWriter("InstrumentComponents.CommissioningUses",
                 ["StepId", "PublicationId", "Endpoint", "DriverId", "Sha256"], identity: "commissioning-uses")
                 ?? throw new IOException("Cannot write commissioning uses.");
             links.Stream.WriteLine(string.Join(",", new[] { step, use.StepId?.ToString("D") ?? "",
                 use.PublicationId ?? "", use.Key.Endpoint, use.Key.DriverId, use.Key.Sha256 }.Select(Escape)));
+            links.Stream.Flush();
         }
     }
 
@@ -105,6 +111,7 @@ internal sealed class OpenTapFileResultExporter(string outputDirectory, ILogger?
                 writer?.Stream.WriteLine(string.Join(",", new[] { stepRunId.ToString("D"), metadata.Table, metadata.PublicationId,
                     receivedAt.ToString("O", CultureInfo.InvariantCulture),
                     JsonSerializer.Serialize(metadata.Parameters, InstrumentExportJson.Default.DictionaryStringString) }.Select(Escape)));
+                writer?.Stream.Flush();
                 WriteTable(stepRunId, result, metadata.PublicationId, required: metadata.Commissioning is not null);
             }
         }
@@ -147,6 +154,7 @@ internal sealed class OpenTapFileResultExporter(string outputDirectory, ILogger?
             }
 
             writer.WriteLine();
+            writer.Flush();
             return;
         }
 
@@ -169,6 +177,7 @@ internal sealed class OpenTapFileResultExporter(string outputDirectory, ILogger?
 
             writer.WriteLine();
         }
+        writer.Flush();
     }
 
     private CsvWriter? GetOrCreateWriter(string tableName, IEnumerable<string> columns, bool typed = false, string? identity = null)
@@ -196,7 +205,8 @@ internal sealed class OpenTapFileResultExporter(string outputDirectory, ILogger?
                 _ = Directory.CreateDirectory(Path.Combine(_outputDirectory, "DistinctTables"));
             }
             var path = Path.Combine(_outputDirectory, fileName);
-            var writer = new StreamWriter(File.Open(path, FileMode.Append, FileAccess.Write, FileShare.Read), Encoding.UTF8) { AutoFlush = true };
+            // Flush at table and index boundaries. Large tables can fill the buffer mid-write.
+            var writer = new StreamWriter(OpenStream(path), Encoding.UTF8);
             var csv = new CsvWriter(writer, names); _writers.Add(key, csv);
             writer.Write(typed ? "StepRunId,PublicationId" : "StepRunId");
             foreach (var column in names) { writer.Write(','); writer.Write(Escape(column)); }
@@ -218,7 +228,6 @@ internal sealed class OpenTapFileResultExporter(string outputDirectory, ILogger?
             {
                 try
                 {
-                    writer.Stream.Flush();
                     writer.Stream.Dispose();
                 }
                 catch (Exception ex)
