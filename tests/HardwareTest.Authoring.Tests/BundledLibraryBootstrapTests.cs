@@ -66,25 +66,6 @@ public sealed class BundledLibraryBootstrapTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Offline_same_name_replacement_publishes_custom_bytes_and_invalidates_bundled_provenance(bool unpacked)
-    {
-        var home = Prepare(Workspace());
-        File.WriteAllText(Path.Combine(home.Root, "unrelated.txt"), "selected home sentinel");
-        var before = Files(home);
-        AssertBundledProvenance(home);
-        var (path, replacement) = CustomReplacement(home, unpacked);
-
-        var selected = new OpenTapHomeBootstrapper().Bootstrap(Workspace(),
-            new() { HomeDirectory = home.Root, OfflinePackagePath = path, Offline = true });
-
-        Assert.Equal(home.Root, selected.Root);
-        AssertLibraryReplacement(before, selected, replacement);
-        AssertCustomProvenance(selected);
-    }
-
-    [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, false)]

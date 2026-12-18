@@ -171,6 +171,8 @@ test("fast authoring keeps logical compatibility, progress and pre-SDK safety gu
       "SDK_environment_bindings_must_resolve_inside_declared_SDK",
     ],
     AuthoringBuildShellCopyTests: [
+      "Unsafe_copy_metadata_is_rejected_before_evaluation",
+      "Reference_overrides_are_rejected_before_evaluation",
       "Copy_metadata_cannot_overwrite_external_sentinel",
       "Project_reference_cannot_remove_or_override_checked_global_properties",
     ],
@@ -289,4 +291,19 @@ test("reusable workflow preserves platform gates, required aggregates and real p
   for (const task of TASKS) {
     assertEquals(config.scripts[task], `node main.ts ${task}`);
   }
+});
+
+test("Linux schedules each blocking assembly once and keeps advisory E2E on UI", async () => {
+  const workflow = await readTextFile(new URL("../../.github/workflows/ci-suite.yml", import.meta.url));
+  const cases = workflow.split('case "$CI_SUITE" in')[1]!;
+  for (const [suite, tasks] of Object.entries({
+    host: ["test:host --host-part authoring --profile \"$CI_PROFILE\""],
+    ui: ["test:authoring-ui", "test:e2e --advisory-e2e"],
+    vm: ["test:vm", "test:host --host-part core", "test:arch"],
+  })) {
+    const commands = cases.split(`\n            ${suite})`)[1]!.split(";;")[0]!.trim().split("\n");
+    assertEquals(commands.map(cmd => cmd.trim().replace("pnpm exec node tools/ci/main.ts ", "")
+      .replace(' --rid "$CI_RID"', "")), tasks);
+  }
+  assert(workflow.includes('if [[ "$CI_SUITE" != quality && "$CI_SUITE" != windows ]]; then\n            args+=(--skip-provisioning-check)'));
 });

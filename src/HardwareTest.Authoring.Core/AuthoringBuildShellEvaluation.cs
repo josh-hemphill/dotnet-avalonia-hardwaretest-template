@@ -167,7 +167,7 @@ public static partial class AuthoringBuildService
         }
     }
 
-    private static void ValidateShellConfiguration(string path)
+    internal static void ValidateShellConfiguration(string path)
     {
         var name = Path.GetFileName(path);
         if (name.Equals("global.json", StringComparison.Ordinal))

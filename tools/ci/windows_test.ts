@@ -18,7 +18,7 @@ test("Windows partitions include core and blocking E2E on both profiles", async 
     assert.match(suite, /windows-e2e\)\s+pnpm exec node tools\/ci\/main.ts test:e2e --rid "\$CI_RID"\s+;;/);
     assert.match(suite, /windows-smoke\)\s+.*test:host .*--profile windows-smoke --host-part smoke\s+.*test:authoring-ui .*--profile windows-smoke/);
     assert.match(suite, /windows-authoring-\*\)\s+.*test:host .*--host-part "\$\{CI_SUITE#windows-authoring-}"/);
-    assert.match(suite, /name: Require Windows test results[\s\S]*?if \[\[ ! -s "\$result" \]\][\s\S]*?exit 1/);
+    assert.match(suite, /name: Require blocking test results[\s\S]*?if \[\[ ! -s "\$result" \]\][\s\S]*?exit 1/);
     assert.match(suite, /name: diagnostics-.*inputs.suite/);
     assert.match(suite, /native-windows:\s+if: inputs.suite == 'windows'/);
 });

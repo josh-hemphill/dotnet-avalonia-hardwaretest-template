@@ -81,12 +81,15 @@ jobs:
             libfontconfig1 libfreetype6 libice6 libsm6 \
             libx11-6 libxcursor1 libxext6 libxi6 libxrandr2 libxrender1 libssl-dev
 
-      - name: Build and verify real package provisioning
+      - name: Build and qualify package provisioning once per OS
         id: build
         shell: bash
         run: |
           set -euo pipefail
           args=()
+          if [[ "$CI_SUITE" != quality && "$CI_SUITE" != windows ]]; then
+            args+=(--skip-provisioning-check)
+          fi
           if [[ "$CI_SUITE" == windows-authoring-* ]]; then
             args+=(--host-part "${CI_SUITE#windows-authoring-}")
           fi
@@ -112,15 +115,16 @@ jobs:
           set -euo pipefail
           case "$CI_SUITE" in
             host)
-              pnpm exec node tools/ci/main.ts test:host --rid "$CI_RID" --profile "$CI_PROFILE"
-              pnpm exec node tools/ci/main.ts test:arch --rid "$CI_RID"
-              pnpm exec node tools/ci/main.ts test:e2e --rid "$CI_RID" --advisory-e2e
+              pnpm exec node tools/ci/main.ts test:host --rid "$CI_RID" --host-part authoring --profile "$CI_PROFILE"
               ;;
             ui)
               pnpm exec node tools/ci/main.ts test:authoring-ui --rid "$CI_RID"
+              pnpm exec node tools/ci/main.ts test:e2e --rid "$CI_RID" --advisory-e2e
               ;;
             vm)
               pnpm exec node tools/ci/main.ts test:vm --rid "$CI_RID"
+              pnpm exec node tools/ci/main.ts test:host --rid "$CI_RID" --host-part core
+              pnpm exec node tools/ci/main.ts test:arch --rid "$CI_RID"
               ;;
             quality)
               pnpm exec node tools/ci/main.ts format
@@ -152,12 +156,15 @@ jobs:
             *) echo "Unknown suite: $CI_SUITE" >&2; exit 1 ;;
           esac
 
-      - name: Require Windows test results
-        if: ${{ !cancelled() && runner.os == 'Windows' && inputs.suite != 'publish' }}
+      - name: Require blocking test results
+        if: ${{ !cancelled() && inputs.suite != 'quality' && inputs.suite != 'publish' }}
         shell: bash
         run: |
           set -euo pipefail
           case "$CI_SUITE" in
+            host) projects=(Authoring.Tests) ;;
+            ui) projects=(Authoring.UI.Tests) ;; # Linux E2E remains advisory.
+            vm) projects=(ViewModels.Tests StandaloneVisa.Tests Tests Architecture.Tests) ;;
             windows) projects=(ViewModels.Tests StandaloneVisa.Tests Tests Architecture.Tests) ;;
             windows-authoring-*) projects=(Authoring.Tests) ;;
             windows-ui) projects=(Authoring.UI.Tests) ;;

@@ -58,6 +58,8 @@ syncBuiltinESMExports();
             new URL("../../artifacts/test-results/linux-x64", import.meta.url),
           ),
         ),
+        "--",
+        "RunConfiguration.TreatNoTestsAsError=true",
       ],
     );
     assertEquals(output.code, 1);
@@ -67,5 +69,46 @@ syncBuiltinESMExports();
     );
   } finally {
     await fs.rm(directory, { recursive: true });
+  }
+});
+
+test("Linux host partitions preserve the full inventory and fast Authoring filter", async () => {
+  const directory = await makeTempDir({ prefix: "ht-ci-partitions-" });
+  try {
+    const shim = path.join(directory, "record.mjs");
+    const record = path.join(directory, "commands.jsonl");
+    await writeTextFile(shim, `
+import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+import { appendFileSync } from "node:fs";
+const spawn = childProcess.spawn;
+childProcess.spawn = (command, args, options) => {
+  if (command !== "dotnet") return spawn(command, args, options);
+  appendFileSync(${JSON.stringify(record)}, JSON.stringify(args) + "\\n");
+  return spawn(process.execPath, ["-e", ""], options);
+};
+syncBuiltinESMExports();
+`);
+    async function commands(...flags: string[]): Promise<string[][]> {
+      await writeTextFile(record, "");
+      const result = await runCapture([process.execPath, "--import", shim,
+        fileURLToPath(new URL("./main.ts", import.meta.url)),
+        "test:host", "--rid", "linux-x64", ...flags]);
+      assertEquals(result.code, 0, result.stderr);
+      return (await readTextFile(record)).trim().split("\n").map(line => JSON.parse(line));
+    }
+    const core = await commands("--host-part", "core");
+    assertEquals(core.map(args => path.basename(args[1]!)), [
+      "HardwareTest.StandaloneVisa.Tests.csproj", "HardwareTest.Tests.csproj",
+    ]);
+    for (const profile of ["fast", "full"]) {
+      const authoring = await commands("--host-part", "authoring", "--profile", profile);
+      assertEquals([...core, ...authoring], await commands("--profile", profile));
+      assertEquals(authoring.length, 1);
+      assertEquals(path.basename(authoring[0]![1]!), "HardwareTest.Authoring.Tests.csproj");
+      assertEquals(authoring[0]!.includes("Category!=AuthoringIntegration"), profile === "fast");
+    }
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
   }
 });

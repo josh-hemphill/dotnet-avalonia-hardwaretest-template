@@ -44,7 +44,7 @@ public sealed class ReportActionTests : IDisposable
         var service = new ReportAttestationService(new MockOperatorCredentialBroker(canSign: true), store, settings);
         var attestation = new NotifyingAttestation(service)
         {
-            AfterSigning = () => settings.UseMockOperatorCredential = false,
+            AfterSigning = _ => settings.UseMockOperatorCredential = false,
         };
         var actions = new Actions(Path.Combine(_root, "copy.pdf"));
         var vm = new ReportPreviewViewModel(store, new FakeReportService(), attestation: attestation,
@@ -176,15 +176,33 @@ public sealed class ReportActionTests : IDisposable
         { UiScheduler = action => action(), PreviewRenderer = _ => [] };
         await vm.LoadFromPathAsync(run.Reports[0].PdfPath);
         await vm.SaveCopyCommand.ExecuteAsync();
+        Assert.True(vm.ShowSigningPrompt, vm.Status);
+        // Real issuance includes file I/O. Start the dispatch watchdog only after issuance.
+        var issued = new TaskCompletionSource<ReportAttestationResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         var queuedReset = new TaskCompletionSource<Action>(TaskCreationOptions.RunContinuationsAsynchronously);
-        service.AfterSigning = () => vm.UiScheduler = action => queuedReset.TrySetResult(action);
+        service.AfterSigning = result =>
+        {
+            if (result.Succeeded) vm.UiScheduler = action => queuedReset.TrySetResult(action);
+            issued.SetResult(result);
+        };
         var signing = vm.SignAndContinueCommand.ExecuteAsync();
-        var oldReset = await queuedReset.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var first = await Task.WhenAny(issued.Task, signing).WaitAsync(TimeSpan.FromMinutes(1));
+        if (first == signing) await signing;
+        Assert.True(issued.Task.IsCompletedSuccessfully, vm.Status);
+        var result = await issued.Task;
+        Assert.True(result.Succeeded, result.Message);
+        var oldReset = await queuedReset.Task.WaitAsync(TimeSpan.FromSeconds(10));
         vm.UiScheduler = action => action();
-        if (cancelOnly) vm.CancelPendingAction();
-        else await vm.LoadFromPathAsync(other.Reports[0].PdfPath);
-        oldReset();
-        await signing;
+        try
+        {
+            if (cancelOnly) vm.CancelPendingAction();
+            else await vm.LoadFromPathAsync(other.Reports[0].PdfPath).WaitAsync(TimeSpan.FromSeconds(30));
+        }
+        finally
+        {
+            oldReset();
+            await signing.WaitAsync(TimeSpan.FromSeconds(30));
+        }
         Assert.Empty(actions.Saves);
         Assert.Empty(actions.Prints);
         Assert.Equal(cancelOnly ? run.Reports[0].PdfPath : other.Reports[0].PdfPath, vm.PdfPath);
@@ -788,7 +806,7 @@ public sealed class ReportActionTests : IDisposable
 
     private sealed class NotifyingAttestation(IReportAttestationService inner) : IReportAttestationService
     {
-        public Action? AfterSigning { get; set; }
+        public Action<ReportAttestationResult>? AfterSigning { get; set; }
         public int Calls { get; private set; }
         public TimeSpan PresenceTimeout => inner.PresenceTimeout;
         public bool NeedsAttestation(TestRunRecord run, string kind) => inner.NeedsAttestation(run, kind);
@@ -799,7 +817,7 @@ public sealed class ReportActionTests : IDisposable
         {
             Calls++;
             var result = await inner.AttestAsync(run, kind, credential, pin, skipSigning, cancellationToken);
-            AfterSigning?.Invoke();
+            AfterSigning?.Invoke(result);
             return result;
         }
     }

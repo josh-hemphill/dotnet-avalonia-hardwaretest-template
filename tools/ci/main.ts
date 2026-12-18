@@ -69,6 +69,7 @@ type Options = {
     root: string;
     advisoryE2e: boolean;
     hostPart?: string;
+    skipProvisioningCheck: boolean;
     profile: "full" | "fast" | "windows-smoke";
 };
 
@@ -82,7 +83,8 @@ Tasks:
   ${TASKS.join(", ")}
 
 RID defaults to the host platform (${defaultRidSafe()}).
-  --host-part core|smoke|build|library|workflows|other  isolated test:host part, or targeted build of a full Authoring group
+  --skip-provisioning-check  build only, when another job verifies package provisioning on the same OS
+  --host-part core|authoring|smoke|build|library|workflows|other  isolated test:host part, or targeted build of a full Authoring group
   --profile full|fast|windows-smoke  authoring host/UI selection (default full)
   --advisory-e2e   treat test:e2e (and e2e inside all) as non-fatal
 `;
@@ -102,6 +104,7 @@ function parseOptions(args: string[]): Options {
         options: {
             rid: { type: "string" },
             configuration: { type: "string", short: "c", default: "Release" },
+            "skip-provisioning-check": { type: "boolean", default: false },
             "host-part": { type: "string" },
             profile: { type: "string" },
             "advisory-e2e": { type: "boolean", default: false },
@@ -126,6 +129,7 @@ function parseOptions(args: string[]): Options {
         throw new Error("windows-smoke requires a Windows RID");
     }
     return {
+        skipProvisioningCheck: parsed["skip-provisioning-check"],
         hostPart: parsed["host-part"],
         profile: profile as Options["profile"],
         rid,
@@ -215,9 +219,7 @@ async function testProject(
         join(opts.root, "artifacts", "test-results", opts.rid),
     ];
     if (filter) args.push("--filter", filter);
-    if (opts.hostPart || opts.rid.startsWith("win-")) {
-        args.push("--", "RunConfiguration.TreatNoTestsAsError=true");
-    }
+    args.push("--", "RunConfiguration.TreatNoTestsAsError=true");
     await run(args, { cwd: opts.root });
 }
 
@@ -244,7 +246,7 @@ async function build(opts: Options): Promise<void> {
         "-r",
         opts.rid,
     ], { cwd: opts.root });
-    await verifyReleaseProvisioning(opts);
+    if (!opts.skipProvisioningCheck) await verifyReleaseProvisioning(opts);
 }
 
 async function testHost(opts: Options): Promise<void> {
@@ -253,7 +255,7 @@ async function testHost(opts: Options): Promise<void> {
         await testProject(opts, "HardwareTest.Tests");
         if (opts.hostPart === "core") return;
     }
-    if (opts.hostPart && opts.hostPart !== "smoke") {
+    if (opts.hostPart && authoringGroups.includes(opts.hostPart)) {
         await testProject(opts, "HardwareTest.Authoring.Tests", authoringFilter(opts.hostPart));
         return;
     }
@@ -637,12 +639,16 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     }
 
     const opts = parseOptions(rest);
+    if (opts.skipProvisioningCheck && task !== "build") {
+        throw new Error("--skip-provisioning-check requires build");
+    }
     if (opts.hostPart !== undefined) {
         const part = opts.hostPart;
         const valid = opts.profile === "full" && (
             ((task === "build" || task === "test:host") && authoringGroups.includes(part))
             || (task === "test:host" && part === "core")
-        ) || (opts.profile === "windows-smoke" && part === "smoke" && task === "test:host");
+        ) || (task === "test:host" && part === "authoring" && opts.profile !== "windows-smoke")
+            || (opts.profile === "windows-smoke" && part === "smoke" && task === "test:host");
         if (!valid) throw new Error("Invalid --host-part for this task and profile: " + part);
     }
     console.log(

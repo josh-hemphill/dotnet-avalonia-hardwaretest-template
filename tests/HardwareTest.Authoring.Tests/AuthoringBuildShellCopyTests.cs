@@ -26,12 +26,16 @@ public sealed class AuthoringBuildShellCopyTests : IDisposable
 
     [Theory]
     [MemberData(nameof(UnsafeMetadata))]
-    public void Copy_metadata_cannot_overwrite_external_sentinel(string name, bool attribute, string form, int casing)
+    public void Unsafe_copy_metadata_is_rejected_before_evaluation(string name, bool attribute, string form, int casing)
     {
-        var (workspace, project) = Workspace();
-        var sentinel = Path.Combine(AuthoringBuildSnapshotTests.Temp(), "sentinel.txt"); File.WriteAllText(sentinel, "previous");
-        var escaped = string.Concat(Enumerable.Repeat("../", 30))
-            + Path.GetRelativePath(Path.GetPathRoot(sentinel)!, sentinel).Replace('\\', '/');
+        var project = CreateProject(AuthoringBuildSnapshotTests.Temp());
+        AddCopyMetadata(project, name, attribute, form, casing, "../../sentinel.txt");
+        var error = Assert.Throws<AuthoringWorkspaceException>(() => AuthoringBuildService.ValidateShellConfiguration(project));
+        Assert.Contains("copy-output metadata", error.Message);
+    }
+
+    private static void AddCopyMetadata(string project, string name, bool attribute, string form, int casing, string escaped)
+    {
         var value = form switch
         {
             "property" => "$(COPY_DEST)",
@@ -45,6 +49,20 @@ public sealed class AuthoringBuildShellCopyTests : IDisposable
         var xml = XDocument.Load(project);
         xml.Root!.Element("PropertyGroup")!.Add(new XElement("COPY_DEST", escaped));
         xml.Root.Add(new XElement("ItemGroup", item)); xml.Save(project);
+    }
+
+    [Theory]
+    [InlineData("Link", false, "literal", 0)]
+    [InlineData("TargetPath", true, "escape", 2)]
+    [InlineData("RelativePath", false, "property", 1)]
+    [InlineData("DestinationSubDirectory", true, "metadata", 0)]
+    public void Copy_metadata_cannot_overwrite_external_sentinel(string name, bool attribute, string form, int casing)
+    {
+        var (workspace, project) = Workspace();
+        var sentinel = Path.Combine(AuthoringBuildSnapshotTests.Temp(), "sentinel.txt"); File.WriteAllText(sentinel, "previous");
+        var escaped = string.Concat(Enumerable.Repeat("../", 30))
+            + Path.GetRelativePath(Path.GetPathRoot(sentinel)!, sentinel).Replace('\\', '/');
+        AddCopyMetadata(project, CaseName(name, casing), attribute, form, casing, escaped);
         var output = AuthoringBuildSnapshotTests.Temp(); File.WriteAllText(Path.Combine(output, "previous"), "keep");
         var error = Assert.Throws<AuthoringWorkspaceException>(() => AuthoringBuildService.Execute(
             AuthoringBuildService.CaptureSaved(workspace, new PackOptions { Home = AuthoringBuildSnapshotTests.Home(workspace), Offline = true }), output));
@@ -69,13 +87,29 @@ public sealed class AuthoringBuildShellCopyTests : IDisposable
 
     [Theory]
     [MemberData(nameof(ReferenceOverrides))]
-    public void Project_reference_cannot_remove_or_override_checked_global_properties(string name, bool attribute, int casing)
+    public void Reference_overrides_are_rejected_before_evaluation(string name, bool attribute, int casing)
     {
-        var (workspace, project) = Workspace();
+        var project = CreateProject(AuthoringBuildSnapshotTests.Temp());
+        AddReferenceOverride(project, name, attribute, casing);
+        var error = Assert.Throws<AuthoringWorkspaceException>(() => AuthoringBuildService.ValidateShellConfiguration(project));
+        Assert.Contains("project-reference write-profile overrides", error.Message);
+    }
+
+    private static void AddReferenceOverride(string project, string name, bool attribute, int casing)
+    {
         var reference = new XElement(CaseName("ProjectReference", casing), new XAttribute("Include", "child/Child.csproj"));
         if (attribute) reference.Add(new XAttribute(name, "SourceRevisionId;PublishDir"));
         else reference.Add(new XElement(name, "SourceRevisionId;PublishDir"));
         var xml = XDocument.Load(project); xml.Root!.Add(new XElement("ItemGroup", reference)); xml.Save(project);
+    }
+
+    [Theory]
+    [InlineData("AdditionalProperties", false, 0)]
+    [InlineData("GlobalPropertiesToRemove", true, 2)]
+    public void Project_reference_cannot_remove_or_override_checked_global_properties(string name, bool attribute, int casing)
+    {
+        var (workspace, project) = Workspace();
+        AddReferenceOverride(project, CaseName(name, casing), attribute, casing);
         var error = Assert.Throws<AuthoringWorkspaceException>(() => AuthoringBuildService.CaptureSaved(workspace,
             new PackOptions { Home = AuthoringBuildSnapshotTests.Home(workspace), Offline = true }));
         Assert.Contains("project-reference write-profile overrides", error.Message);
@@ -137,12 +171,18 @@ public sealed class AuthoringBuildShellCopyTests : IDisposable
         _ => name
     };
 
+    private static string CreateProject(string root)
+    {
+        var project = Path.Combine(root, "Shell.csproj");
+        File.WriteAllText(project, "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType></PropertyGroup></Project>");
+        return project;
+    }
+
     private static (AuthoringWorkspace Workspace, string Project) Workspace(bool siblingReference = false)
     {
         var root = AuthoringBuildSnapshotTests.Temp();
         if (siblingReference) { root = Path.Combine(root, "project"); _ = Directory.CreateDirectory(root); }
-        var project = Path.Combine(root, "Shell.csproj");
-        File.WriteAllText(project, "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType></PropertyGroup></Project>");
+        var project = CreateProject(root);
         File.WriteAllText(Path.Combine(root, "Program.cs"), "System.Console.WriteLine(\"saved\");");
         File.WriteAllText(Path.Combine(root, "payload.txt"), "saved payload");
         var workspace = AuthoringWorkspaceLoader.Load(AuthoringBuildSnapshotTests.Workspace());
