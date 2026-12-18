@@ -31,6 +31,10 @@ The PR policy allows fast validation for documentation, operator ViewModel tests
 
 Formatting checks each project in the evaluated `dirs.proj` graph and the auxiliary projects individually. Formatting, vulnerability audit, coverage floors and Node.js policy/catalog tests run once on Linux. Each suite logs command durations and uploads TRX, coverage and OpenTAP SessionLogs even after failure. Full/manual runs also provide verified publish artifacts. The required aggregates reject failed, cancelled or missing children; publishing can skip only when the policy selected fast.
 
+NuGet caches are shared by OS and project graph. On integration pushes and nightly runs, one successful job per graph saves a missing cache. Linux quality and Windows core populate the full builds, and the Windows Authoring build group populates all four Authoring groups. PRs, manual runs, release qualification and UI captures only restore caches. Release jobs reuse the publish cache. The usual locked NuGet restore still runs on a miss.
+
+PR builds keep verified CI binaries and the intermediate `release-*` archives for two days. If those archives expire, rerun the full release workflow for that PR so both platforms produce fresh inputs for assembly. Test diagnostics, native evidence, UI screenshots, assembled `hardwaretest-release` downloads and all non-PR artifacts retain their 14-day window.
+
 Where coverage lives:
 
 - Build/version (`BuildInfo`, `AppVersion`, Settings **Copy diagnostics**, `--version`) — Core + ViewModels
