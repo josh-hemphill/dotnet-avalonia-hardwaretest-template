@@ -1233,10 +1233,11 @@ public sealed class FakeOpenTapSession : IOpenTapSession
 
     public bool RejectStepEdit { get; set; }
     public bool RejectSlotEdit { get; set; }
+    public bool RejectStepRestore { get; set; }
 
     public bool TrySetStepEnabled(string stepPath, bool enabled)
     {
-        if (IsExecuting || RejectStepEdit) return false;
+        if (IsExecuting || RejectStepEdit || (RejectStepRestore && LastStepEnabledPatch is not null)) return false;
         LastStepEnabledPatch = (stepPath, enabled);
         var node = FindNode(Tree, stepPath);
         _ = (node?.Enabled = enabled);

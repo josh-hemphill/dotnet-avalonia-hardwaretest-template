@@ -100,6 +100,35 @@ public sealed class PlanDeviceAdmissionTests
         Assert.Equal("MOCK::RAW", resource.EffectiveBinding.Address);
     }
     [Fact]
+    public void Rebinding_rejects_a_blocking_address_issue_without_publishing_the_candidate()
+    {
+        var session = new OpenTapSession(new AppSettings { UseMockVisa = true });
+        var resource = new SplitAddressResource { Name = "split" };
+        Bind(session, Plan(new SplitAddressStep { Resource = resource }));
+        var original = Assert.Single(session.InstrumentSlots);
+        Assert.False(session.TryBindSlotResource("split", "MOCK::DIFFERENT"));
+        Assert.Same(original, Assert.Single(session.InstrumentSlots));
+        Assert.Equal("MOCK::RAW", original.ResourceName);
+        Assert.Empty(original.ConfigurationIssue);
+        Assert.Equal("MOCK::SECONDARY", resource.ResourceName);
+        Assert.Equal(0, resource.Opens);
+    }
+
+    [Fact]
+    public void A_commissioning_warning_alone_does_not_reject_a_valid_binding()
+    {
+        var session = new OpenTapSession(new AppSettings { UseMockVisa = true });
+        var resource = new RegisteredInstrument { Name = "DMM", DriverId = "keysight.34401a", VisaAddress = "MOCK::RAW" };
+        Bind(session, Plan(new DeviceOperationStep { Instrument = resource }));
+        Assert.True(session.TryBindSlotResource("dmm", "MOCK::CHANGED"));
+        var slot = Assert.Single(session.InstrumentSlots);
+        Assert.Equal("MOCK::CHANGED", slot.ResourceName);
+        Assert.Empty(slot.ConfigurationIssue);
+        Assert.NotEmpty(slot.ConfigurationWarning);
+        Assert.Equal("MOCK::RAW", resource.VisaAddress);
+    }
+
+    [Fact]
     public void A_readonly_selected_address_never_falls_through_to_an_unrelated_writable_field()
     {
         var resource = new SplitAddressResource { Name = "split" }; var plan = Plan(new SplitAddressStep { Resource = resource });

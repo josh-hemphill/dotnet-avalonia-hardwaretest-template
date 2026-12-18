@@ -255,6 +255,11 @@ public sealed partial class OpenTapSession
         List<OpenTapInstrumentSlot> slots;
         try { slots = DescribeStationSlots_NoLock(overrides); }
         catch (ArgumentException) { return false; }
+        // Description can succeed with a blocking issue, for example a
+        // read-only address. Never publish a binding we already know will fail.
+        var candidates = slots.Where(item => string.Equals(item.Name, slotName, StringComparison.OrdinalIgnoreCase))
+            .Take(2).ToArray();
+        if (candidates.Length != 1 || !string.IsNullOrWhiteSpace(candidates[0].ConfigurationIssue)) return false;
         _stationSlotAddresses = System.Collections.Frozen.FrozenDictionary.ToFrozenDictionary(overrides, StringComparer.OrdinalIgnoreCase);
         _slots = slots;
         Raise(nameof(InstrumentSlots));

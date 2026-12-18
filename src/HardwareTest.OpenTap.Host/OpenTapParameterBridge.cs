@@ -161,8 +161,8 @@ internal static class OpenTapParameterBridge
             if (member is IParameterMemberData) return false;
             return member.Name switch
             {
-                nameof(ITestStep.Enabled) => owner is ITestStep { Enabled: true }
-                    && bool.TryParse(value, out var enabled) && enabled,
+                nameof(ITestStep.Enabled) => owner is ITestStep step
+                    && bool.TryParse(value, out var enabled) && enabled == step.Enabled,
                 nameof(Plugins.Instruments.IRegisteredDeviceOperationStep.Operation) =>
                     owner is Plugins.Instruments.IRegisteredDeviceOperationStep operation && operation.Operation == value,
                 _ => false

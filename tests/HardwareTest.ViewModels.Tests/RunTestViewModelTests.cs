@@ -382,9 +382,98 @@ public sealed class RunTestViewModelTests
         Assert.Equal(record.ExecutionScopeText, listed.ExecutionScopeText);
     }
 
+    [Fact]
+    public async Task Saved_disabled_guard_group_replays_only_an_unchanged_setting_in_the_worker()
+    {
+        var directory = Directory.CreateTempSubdirectory("saved-guard-");
+        try
+        {
+            var plan = StationHealthDemoProgramFactory.Create();
+            var group = plan.ChildTestSteps[0].ChildTestSteps[1];
+            group.Enabled = false;
+            var path = Path.Combine(directory.FullName, "guarded.TapPlan");
+            plan.Save(path);
+            var settings = new AppSettings { UseMockVisa = true, DataDirectory = directory.FullName, CrashEnabled = false };
+            var key = OpenTapParameterInfo.FormatStepMemberKey(group.Id.ToString(), "Enabled");
+            var setting = new PlanParameterOverride { PlanId = "guarded", MemberKey = key, Value = "False" };
+            settings.PlanParameterOverrides.Add(setting);
+            using var worker = new HardwareTest.OpenTap.Host.Worker.OpenTapWorkerClient(settings);
+            var overrides = new StationOverridesViewModel(worker, worker, settings, null, _ => { });
+            for (var load = 0; load < 2; load++)
+            {
+                await worker.LoadPlanAsync(path);
+                await overrides.ApplySavedParameterOverridesAsync("guarded", CancellationToken.None);
+                Assert.False(Assert.Single(worker.StepTree).Children[1].Enabled);
+            }
+            setting.Value = "true";
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                overrides.ApplySavedParameterOverridesAsync("guarded", CancellationToken.None));
+            Assert.Contains(key, error.Message);
+            Assert.False(Assert.Single(worker.StepTree).Children[1].Enabled);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    public sealed class ReadOnlyAddress : global::OpenTap.Instrument
+    {
+        public string VisaAddress => "MOCK::RAW";
+        public string ResourceName { get; set; } = "MOCK::SECONDARY";
+        public override void Open() => throw new InvalidOperationException("No I/O expected.");
+    }
+
+    public sealed class ReadOnlyAddressStep : global::OpenTap.TestStep
+    {
+        public ReadOnlyAddress Resource { get; set; } = null!;
+        public override void Run() => throw new InvalidOperationException("No dispatch expected.");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Read_only_resource_refuses_overlay_without_changing_mask_or_acquisition(bool runSelected)
+    {
+        var settings = new AppSettings { UseMockVisa = true, IsEngineerDebugMode = true };
+        var host = new OpenTapSession(settings);
+        var plan = SampleProgramFactory.Create();
+        var instrument = new ReadOnlyAddress { Name = "split" };
+        plan.ChildTestSteps[0].ChildTestSteps.Add(new ReadOnlyAddressStep { Name = "Read only", Resource = instrument });
+        typeof(OpenTapSession).GetMethod("BindPlan", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .Invoke(host, [plan, SampleProgramFactory.EmbeddedName, "Sample Hardware Suite", null, null]);
+        var runs = new FakeOpenTapSession();
+        using var store = new FakeRunStore();
+        var vm = new RunTestViewModel(host, runs, host, new OperatorSession(), new FakeRunControl(),
+            new FakeReportService(), store, settings) { IsEngineerDebugMode = true, UiScheduler = action => action() };
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm);
+        var slot = host.InstrumentSlots.Single(item => item.Name == "split");
+        var leaf = Flatten(vm.StepTree.Hierarchy).Single(step => step.Id == SampleProgramFactory.AcquireStepId.ToString());
+        vm.StepTree.SelectedStep = leaf;
+        vm.StationOverrides.DebugSlotName = slot.Name;
+        vm.StationOverrides.DebugResource = "MOCK::OVERRIDE";
+        vm.StationOverrides.DebugStepEnabled = false;
+        vm.StationOverrides.DebugSampleCount = 617;
+        var key = OpenTapParameterInfo.FormatStepMemberKey(leaf.Id, "SampleCount");
+        Assert.True(host.TryGetParameter(key, out var before));
+        if (runSelected) await vm.Run.RunSelectedCommand.ExecuteAsync();
+        else vm.StationOverrides.ApplyDebugPatch();
+
+        Assert.Equal("MOCK::RAW", host.InstrumentSlots.Single(item => item.Name == "split").ResourceName);
+        Assert.Contains("resource", vm.Status, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("MOCK::SECONDARY", instrument.ResourceName);
+        Assert.True(leaf.Enabled && leaf.Node.Enabled);
+        Assert.True(host.TryGetParameter(key, out var after));
+        Assert.Equal(before, after);
+        Assert.Equal(0, runs.SelectionRunCount);
+        Assert.Empty(await store.ListAsync());
+    }
+
     [Theory]
     [InlineData("step")]
     [InlineData("resource")]
+    [InlineData("restore")]
     [InlineData("missing")]
     public async Task Rejected_debug_overlay_blocks_run_before_station_preparation(string denial)
     {
@@ -402,7 +491,8 @@ public sealed class RunTestViewModelTests
         vm.StationOverrides.DebugResource = "MOCK::REFUSED";
         vm.StationOverrides.DebugStepEnabled = false;
         openTap.RejectStepEdit = denial == "step";
-        openTap.RejectSlotEdit = denial == "resource";
+        openTap.RejectSlotEdit = denial is "resource" or "restore";
+        openTap.RejectStepRestore = denial == "restore";
 
         await vm.Run.RunSelectedCommand.ExecuteAsync();
 
@@ -414,6 +504,7 @@ public sealed class RunTestViewModelTests
         Assert.True(leaf.Enabled);
         Assert.Equal(original, openTap.InstrumentSlots[0].ResourceName);
         if (denial == "resource") Assert.Equal((leaf.Path, true), openTap.LastStepEnabledPatch);
+        if (denial == "restore") Assert.Contains("Reload the plan", vm.BannerMessage);
         Assert.True(vm.HasBanner);
         Assert.Contains("overlay", vm.BannerMessage, StringComparison.OrdinalIgnoreCase);
     }

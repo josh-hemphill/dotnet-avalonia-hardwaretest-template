@@ -17,6 +17,26 @@ public sealed class RunGuardEditTests
     public RunGuardEditTests() => _ = PublishedLibraryMetadataFixture.Assembly;
 
     [Fact]
+    public async Task Forwarded_name_cannot_rename_a_guard_group()
+    {
+        using var temp = new TempDataDirectory();
+        var plan = StationHealthDemoProgramFactory.Create();
+        var group = plan.ChildTestSteps[0].ChildTestSteps[1];
+        _ = TypeData.GetTypeData(group).GetMember(nameof(ITestStep.Name))
+            .Parameterize(target: plan, source: group, name: "GuardName");
+        var path = Path.Combine(temp.Path, "guard-name.TapPlan");
+        plan.Save(path);
+        var session = new OpenTapSession(new AppSettings { DataDirectory = temp.Path, UseMockVisa = true });
+        await session.LoadPlanAsync(path);
+        var key = OpenTapParameterBridge.FormatPlanMemberKey("GuardName");
+        Assert.True(session.TryGetParameter(key, out var before));
+        Assert.Equal(group.Name, before);
+        Assert.False(session.TrySetParameter(key, "Different name"));
+        Assert.True(session.TryGetParameter(key, out var after));
+        Assert.Equal(before, after);
+    }
+
+    [Fact]
     public async Task Ambiguous_paths_or_names_do_not_target_the_first_step()
     {
         using var temp = new TempDataDirectory();
