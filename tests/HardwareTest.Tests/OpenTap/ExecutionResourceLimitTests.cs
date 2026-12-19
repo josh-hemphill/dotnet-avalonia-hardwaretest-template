@@ -252,13 +252,13 @@ public sealed class ExecutionResourceLimitTests
         var events = new List<HardwareTest.Core.Runs.StoredEvent>();
         var samples = new List<HardwareTest.Core.Runs.StoredSample>();
         var failures = new List<string>();
-        var allowEvents = false;
+        var allowEvidence = false;
         var listener = new ProgressResultListener(null, samples, events, [], [],
             (_, _, _, _, _) => { }, (_, _) => "fixture", new TestPlan(), HardwareTest.Core.Time.SystemClock.Instance,
             isCancellationRequested: () => true,
             resourceLimitFailure: failures.Add,
             retentionBudget: new ResultRetentionBudget(maximumRows: 1, maximumBytes: 8192),
-            continueOrdinaryWork: () => false, canRetainCancellationEvent: () => allowEvents);
+            continueOrdinaryWork: () => false, canRetainCancellationEvidence: () => allowEvidence);
         var reset = new ResultTable("Event",
         [
             new("Name", new[] { "fixture.reset" }),
@@ -266,7 +266,7 @@ public sealed class ExecutionResourceLimitTests
         ]);
         listener.OnResultPublished(Guid.NewGuid(), reset);
         Assert.Empty(events);
-        allowEvents = true;
+        allowEvidence = true;
         listener.OnResultPublished(Guid.NewGuid(), SampleTable([1.0]));
         listener.OnResultPublished(Guid.NewGuid(), reset);
         Assert.Empty(samples);
