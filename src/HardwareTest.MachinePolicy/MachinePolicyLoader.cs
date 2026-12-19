@@ -17,7 +17,7 @@ public static class MachinePolicyLoader
         if (OperatingSystem.IsWindows())
         {
             return Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                WindowsAuthority.CommonData(),
                 "HardwareTest",
                 PolicyFileName);
         }
@@ -100,6 +100,7 @@ public static class MachinePolicyLoader
             ValidateEvidence(policy, evidence, now);
 
             var installation = CanonicalAbsolute(policy.InstallationPath, "installation");
+            if (OperatingSystem.IsWindows()) WindowsAuthority.RequireDeploymentDirectory(installation);
             if (!SamePath(installation, CanonicalAbsolute(evidence.InstallationPath, "release installation")))
             {
                 throw new MachinePolicyException("Machine policy and release evidence name different installations.");
@@ -140,6 +141,7 @@ public static class MachinePolicyLoader
                     PlatformMachineTrustProvider.LinuxTrust.RequireFixedBacking(
                         policyLease, evidenceLease, operatorLease, workerLease);
                 moduleRoot = CanonicalAbsolute(policy.Signing.ModuleRoot, "PKCS#11 module root");
+                if (OperatingSystem.IsWindows()) WindowsAuthority.RequireDeploymentDirectory(moduleRoot);
                 modulePath = CanonicalAbsolute(policy.Signing.ModulePath, "PKCS#11 module path");
                 if (!IsUnder(moduleRoot, modulePath) || SamePath(moduleRoot, modulePath))
                 {

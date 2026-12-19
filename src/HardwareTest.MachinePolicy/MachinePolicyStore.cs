@@ -1,8 +1,5 @@
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
-using System.Runtime.Versioning;
-using System.Security.AccessControl;
-using System.Security.Principal;
 using System.Text.Json;
 
 namespace HardwareTest.MachinePolicy;
@@ -63,9 +60,7 @@ public static class MachinePolicyStore
     {
         if (OperatingSystem.IsWindows())
         {
-            var programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData,
-                Environment.SpecialFolderOption.DoNotVerify);
-            if (string.IsNullOrWhiteSpace(programData)) programData = @"C:\ProgramData";
+            var programData = WindowsAuthority.CommonData();
             return [Path.Combine(programData, "HardwareTest", "policy.json")];
         }
         if (OperatingSystem.IsMacOS()) return ["/Library/Application Support/HardwareTest/policy.json"];
@@ -77,6 +72,8 @@ public static class MachinePolicyStore
 
     private static void Validate(MachinePolicyV1 policy)
     {
+        if (OperatingSystem.IsWindows() && !string.IsNullOrWhiteSpace(policy.InstallationDirectory))
+            WindowsAuthority.RequireDeploymentDirectory(policy.InstallationDirectory);
         if (policy.SchemaVersion != 1 || policy.StationMode is not (ProductionMode or AuthoringDevelopmentMode)
             || string.IsNullOrWhiteSpace(policy.StationId) || policy.StationId.Length > 128
             || policy.StationId.Any(character => !(char.IsAsciiLetterOrDigit(character) || character is '-' or '_' or '.'))
@@ -226,58 +223,13 @@ public static class MachinePolicyStore
             }
         }
 
-        [SupportedOSPlatform("windows")]
         private static byte[] ReadWindows(string path, int maximum, CancellationToken token)
         {
-            var full = Path.GetFullPath(path);
-            var directory = Path.GetDirectoryName(full) ?? throw new InvalidDataException("Machine policy path has no parent.");
-            for (var current = directory; current is not null; current = Path.GetDirectoryName(current))
-            {
-                RequireWindowsEntry(current, directory: true, requireProtectedAcl: SameWindowsPath(current, directory));
-                if (Path.GetPathRoot(current) == current) break;
-            }
-            RequireWindowsEntry(full, directory: false, requireProtectedAcl: true);
-            using var input = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read,
-                bufferSize: 64 * 1024, FileOptions.SequentialScan);
-            var bytes = ReadBounded(input, maximum, token);
-            RequireWindowsEntry(full, directory: false, requireProtectedAcl: true);
+            using var lease = WindowsAuthority.OpenPath(path, WindowsAuthority.Reader.PackagePolicy);
+            var bytes = ReadBounded(lease.Content, maximum, token);
+            lease.Revalidate();
             return bytes;
         }
-
-        [SupportedOSPlatform("windows")]
-        private static void RequireWindowsEntry(string path, bool directory, bool requireProtectedAcl)
-        {
-            var attributes = File.GetAttributes(path);
-            if ((attributes & FileAttributes.ReparsePoint) != 0 || ((attributes & FileAttributes.Directory) != 0) != directory)
-                throw new InvalidDataException($"Machine policy path must be local and link-free: {path}");
-            FileSystemSecurity security = directory
-                ? new DirectoryInfo(path).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access)
-                : new FileInfo(path).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access);
-            var owner = (SecurityIdentifier?)security.GetOwner(typeof(SecurityIdentifier));
-            if (!IsPrivileged(owner) || (requireProtectedAcl && !security.AreAccessRulesProtected))
-                throw new InvalidDataException($"Machine policy path must be owned by SYSTEM or Administrators with protected ACLs: {path}");
-            const FileSystemRights mutation = FileSystemRights.WriteData | FileSystemRights.AppendData
-                | FileSystemRights.CreateDirectories | FileSystemRights.CreateFiles | FileSystemRights.WriteExtendedAttributes
-                | FileSystemRights.WriteAttributes | FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles
-                | FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership;
-            foreach (FileSystemAccessRule rule in security.GetAccessRules(true, true, typeof(SecurityIdentifier)))
-            {
-                if (rule.AccessControlType == AccessControlType.Allow && (rule.FileSystemRights & mutation) != 0
-                    && !IsPrivileged((SecurityIdentifier)rule.IdentityReference))
-                {
-                    throw new InvalidDataException($"Machine policy path grants write, rename or delete authority outside SYSTEM and Administrators: {path}");
-                }
-            }
-        }
-
-        [SupportedOSPlatform("windows")]
-        private static bool IsPrivileged(SecurityIdentifier? identity)
-            => identity is not null && (identity.IsWellKnown(WellKnownSidType.LocalSystemSid)
-                || identity.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid));
-
-        private static bool SameWindowsPath(string left, string right)
-            => string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(left)),
-                Path.TrimEndingDirectorySeparator(Path.GetFullPath(right)), StringComparison.OrdinalIgnoreCase);
 
         private static byte[] ReadBounded(Stream input, int maximum, CancellationToken token)
         {

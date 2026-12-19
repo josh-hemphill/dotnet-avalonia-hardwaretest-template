@@ -145,6 +145,7 @@
       "hardwaretest.core": {
         "type": "Project",
         "dependencies": {
+          "HardwareTest.MachinePolicy": "[0.1.0, )",
           "IviFoundation.Visa": "[8.0.2, )",
           "Microsoft.Extensions.Configuration": "[10.0.12, )",
           "Microsoft.Extensions.Configuration.Binder": "[10.0.12, )",
@@ -163,17 +164,20 @@
           "System.CommandLine": "[2.0.12, )"
         }
       },
+      "hardwaretest.machinepolicy": {
+        "type": "Project"
+      },
       "hardwaretest.opentap.host": {
         "type": "Project",
         "dependencies": {
           "HardwareTest.Core": "[0.1.0, )",
+          "HardwareTest.MachinePolicy": "[0.1.0, )",
           "HardwareTest.OpenTap.Plugins.Basic": "[0.2.0, )",
           "HardwareTest.OpenTap.Plugins.Instruments": "[0.1.0, )",
           "HardwareTest.OpenTap.Plugins.Mixins": "[0.1.0, )",
           "MessagePack": "[2.5.303, )",
           "OpenTAP": "[9.35.0, )",
-          "StreamJsonRpc": "[2.25.29, )",
-          "HardwareTest.MachinePolicy": "[0.1.0, )"
+          "StreamJsonRpc": "[2.25.29, )"
         }
       },
       "hardwaretest.opentap.plugins.basic": {
@@ -446,9 +450,6 @@
         "requested": "[2.0.12, )",
         "resolved": "2.0.12",
         "contentHash": "FpW672e6qqrTd1EfKqsvUtFZaJWlTlszUR1o8tdakXhkzKbnEZVndtpfd4K3fUPCFcIs9UmcswMyYGJP1zp/rg=="
-      },
-      "hardwaretest.machinepolicy": {
-        "type": "Project"
       }
     },
     "net10.0/linux-x64": {

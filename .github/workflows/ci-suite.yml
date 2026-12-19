@@ -95,9 +95,13 @@ jobs:
             exit 0
           fi
           if [[ "$CI_SUITE" == report-worker ]]; then
-            dotnet build tests/HardwareTest.Tests/HardwareTest.Tests.csproj -c Release -r "$CI_RID"
-            dotnet build tests/HardwareTest.ViewModels.Tests/HardwareTest.ViewModels.Tests.csproj -c Release -r "$CI_RID"
-            dotnet build tests/HardwareTest.Architecture.Tests/HardwareTest.Architecture.Tests.csproj -c Release -r "$CI_RID"
+            # The test graph references x64 instrument drivers. Compile its managed
+            # harness as AnyCPU on Arm64. Keep the native RID, apphost and package probes.
+            test_build=()
+            if [[ "$CI_RID" == osx-arm64 ]]; then test_build+=(-p:PlatformTarget=AnyCPU); fi
+            dotnet build tests/HardwareTest.Tests/HardwareTest.Tests.csproj -c Release -r "$CI_RID" "${test_build[@]}"
+            dotnet build tests/HardwareTest.ViewModels.Tests/HardwareTest.ViewModels.Tests.csproj -c Release -r "$CI_RID" "${test_build[@]}"
+            dotnet build tests/HardwareTest.Architecture.Tests/HardwareTest.Architecture.Tests.csproj -c Release -r "$CI_RID" "${test_build[@]}"
             exit 0
           fi
           args=()

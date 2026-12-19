@@ -10,7 +10,7 @@ Provision `policy.json` and its independent release-evidence file in the platfor
 - macOS: `/Library/Application Support/HardwareTest`
 - Windows: the known `CommonApplicationData\HardwareTest` directory, normally `C:\ProgramData\HardwareTest`
 
-Every file and ancestor through the volume root must be owned by root, SYSTEM, or Administrators and must deny unprivileged write, rename, and delete access. Links, reparse points, hard-linked authority files, remote/removable filesystems, malformed JSON, duplicate properties, ambiguous paths, absent files, stale generations, expired evidence, and revoked evidence fail closed. The release evidence stays in this protected directory, outside the installation it authenticates.
+Except for the [two Windows system ancestors](windows-machine-policy.md), every file and ancestor through the volume root must be owned by root, SYSTEM, or Administrators and must deny unprivileged write, rename, and delete access. Links, reparse points, hard-linked authority files, remote/removable filesystems, malformed JSON, duplicate properties, ambiguous paths, absent files, stale generations, expired evidence, and revoked evidence fail closed. The release evidence stays in this protected directory, outside the installation it authenticates.
 
 `policy.json` schema 1 pins the station, canonical installation, operating mode, independent release evidence, signing backend, module root/path/digest, and approved report signers:
 
