@@ -29,6 +29,7 @@ public sealed partial class StationDeployment
         }, cancellationToken);
     }
 
+    /// <summary>Reverifies an artifact against a SHA-256 obtained outside the supplied artifact directory.</summary>
     public async Task<StationArtifactReceipt> VerifyArtifactAsync(string name, string payload, string artifactDirectory,
         string approvedSha256, CancellationToken cancellationToken = default)
     {

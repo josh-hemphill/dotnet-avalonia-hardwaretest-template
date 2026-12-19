@@ -450,6 +450,12 @@
           "System.CommandLine": "[2.0.12, )"
         }
       },
+      "hardwaretest.deploy": {
+        "type": "Project",
+        "dependencies": {
+          "HardwareTest.Deployment": "[0.1.0, )"
+        }
+      },
       "hardwaretest.deployment": {
         "type": "Project"
       },
