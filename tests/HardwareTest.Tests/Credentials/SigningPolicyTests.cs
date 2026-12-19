@@ -71,7 +71,7 @@ public sealed class SigningPolicyTests
         var windows = new WindowsOperatorCredentialBroker(native, new WindowsSigningTests.Source(cert.RawData),
             new WindowsSigningTests.Owner(), clock, isWindows: () => true, signPdf: PadesSignature.TrySign);
         using var token = new PreparedPkcs11Tests.TestToken(true, 256) { PublicDer = cert.RawData };
-        var settings = new AppSettings { AllowPresenceInLieuOfSigning = true, ApprovedReportSignerThumbprints = [cert.Thumbprint] };
+        var settings = new AppSettings { AllowPresenceInLieuOfSigning = true, ReadSigningPolicy = MachinePolicyFixture.Signers(cert.Thumbprint) };
         var store = new FileRunStore(temp.RunsDirectory);
         foreach (var broker in new IOperatorCredentialBroker[] { windows, Pkcs(token, clock) })
         {
@@ -192,7 +192,7 @@ public sealed class SigningPolicyTests
         {
             clock.UtcNow = DateTimeOffset.UtcNow;
             var run = new TestRunRecord { RunId = identity.Serial, PlanName = "training", StartedAt = clock.UtcNow, Result = RunResult.Passed };
-            var settings = new AppSettings { AllowPresenceInLieuOfSigning = true, ApprovedReportSignerThumbprints = [identity.Thumbprint!] };
+            var settings = new AppSettings { AllowPresenceInLieuOfSigning = true, ReadSigningPolicy = MachinePolicyFixture.Signers(identity.Thumbprint!) };
             using var reports = new TypstReportService(store, settings);
             var service = new ReportAttestationService(broker, store, settings, clock, new Lazy<IReportService>(() => reports));
             var result = await service.AttestAsync(run, ReportKinds.Certification, identity, "1234");

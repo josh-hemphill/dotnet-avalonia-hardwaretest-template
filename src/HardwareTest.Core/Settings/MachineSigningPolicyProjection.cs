@@ -26,6 +26,24 @@ public static class MachineSigningPolicyProjection
     public static EffectiveMachinePolicy? TryLoadCurrent()
         => MachinePolicyLoader.TryLoadForExecutable(OperatorExecutablePath());
 
+    public static string ReportSignerStatus(AppSettings settings)
+    {
+        try
+        {
+            var policy = settings.ReadSigningPolicy();
+            if (policy is null || policy.ApprovedSignerThumbprints.Count == 0)
+                return "No approved report signers configured.";
+            if (policy.Mode != "production" || policy.SigningBackend == MachineSigningBackend.Disabled)
+                return "Report signing is disabled.";
+            return "Approved report signers configured.";
+        }
+        catch (Exception ex) when (ex is MachinePolicyException or IOException or UnauthorizedAccessException
+            or InvalidDataException or ArgumentException or NotSupportedException)
+        {
+            return "Report signer policy is invalid or inaccessible.";
+        }
+    }
+
     public static void Apply(AppSettings settings, EffectiveMachinePolicy? policy)
     {
         ArgumentNullException.ThrowIfNull(settings);

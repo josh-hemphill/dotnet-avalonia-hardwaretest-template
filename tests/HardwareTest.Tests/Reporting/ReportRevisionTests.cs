@@ -1,3 +1,4 @@
+using HardwareTest.Tests.Fixtures;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -563,7 +564,7 @@ public sealed class ReportRevisionTests : IDisposable
             new AppSettings
             {
                 AllowPresenceInLieuOfSigning = true,
-                ApprovedReportSignerThumbprints = pades ? [physical.Thumbprint] : [],
+                ReadSigningPolicy = MachinePolicyFixture.Signers(pades ? [physical.Thumbprint] : []),
             }, reports: new Lazy<IReportService>(() => reports));
         Assert.True((await service.AttestAsync(run, ReportKinds.Certification, pin: pades ? "123456" : null)).Succeeded);
         var issued = ReportRevisions.Latest(run, ReportKinds.Certification)!;

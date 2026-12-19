@@ -319,7 +319,7 @@ public sealed class ReportAttestationServiceTests
         var store = new FileRunStore(temp.RunsDirectory);
         var run = await SeedCertificationRunAsync(store);
         using var broker = new SoftwarePdfBroker();
-        var settings = new AppSettings { ApprovedReportSignerThumbprints = entry is null ? [] : [entry] };
+        var settings = new AppSettings { ReadSigningPolicy = MachinePolicyFixture.Signers(entry is null ? [] : [entry]) };
         var service = new ReportAttestationService(broker, store, settings);
 
         var result = await service.AttestAsync(run, ReportKinds.Certification, pin: SoftwarePdfBroker.Pin);
@@ -328,6 +328,48 @@ public sealed class ReportAttestationServiceTests
         Assert.Contains("not approved", result.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Empty(run.Attestations);
         Assert.Null(ReportAttestationService.ResolveIssuedPdfPath(run, ReportKinds.Certification));
+    }
+
+    [Fact]
+    public async Task Protected_signer_rotation_preserves_history_and_ignores_stale_approval()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var run = await SeedCertificationRunAsync(store);
+        using var first = new SoftwarePdfBroker();
+        using var next = new SoftwarePdfBroker();
+        var settings = ApprovedFor(first.Credential);
+        var service = new ReportAttestationService(first, store, settings);
+        Assert.True((await service.AttestAsync(run, ReportKinds.Certification, pin: SoftwarePdfBroker.Pin)).Succeeded);
+        var saved = (await store.LoadAsync(run.RunId))!;
+        var artifact = ReportRevisions.Latest(saved, ReportKinds.Certification)!;
+        settings.ApprovedReportSignerThumbprints = [first.Credential.Thumbprint!];
+        settings.ReadSigningPolicy = () => null;
+        Assert.False(service.HasValidAttestation(saved, ReportKinds.Certification));
+        Assert.Contains("No approved", MachineSigningPolicyProjection.ReportSignerStatus(settings));
+        settings.ReadSigningPolicy = () => throw new InvalidDataException();
+        Assert.False(service.HasValidAttestation(saved, ReportKinds.Certification));
+        Assert.Contains("invalid", MachineSigningPolicyProjection.ReportSignerStatus(settings));
+        // Reload policy and release evidence through the real parser with a fixture trust provider.
+        // Native module loading is disabled on macOS, so retain the software policy there.
+        string[] approved = [next.Credential.Thumbprint!];
+        settings.ReadSigningPolicy = () => OperatingSystem.IsMacOS()
+            ? MachinePolicyFixture.Signers(approved)()
+            : HardwareTest.Tests.Deployment.MachinePolicyTests.ReadSigningPolicy(approved);
+        Assert.False(service.HasValidAttestation(saved, ReportKinds.Certification));
+        Assert.True(ReportAttestationService.HasIntactIssuedFiles(saved, artifact));
+        var replacement = new ReportAttestationService(next, store, settings);
+        var issuance = await replacement.AttestAsync(saved, ReportKinds.Certification, pin: SoftwarePdfBroker.Pin);
+        Assert.True(issuance.Succeeded, issuance.Message);
+        var updated = (await store.LoadAsync(run.RunId))!;
+        var second = ReportRevisions.Latest(updated, ReportKinds.Certification)!;
+        Assert.NotEqual(artifact.RevisionId, second.RevisionId);
+        Assert.True(replacement.HasValidAttestation(updated, ReportKinds.Certification, second.RevisionId));
+        Assert.False(replacement.HasValidAttestation(updated, ReportKinds.Certification, artifact.RevisionId));
+        Assert.True(ReportAttestationService.HasIntactIssuedFiles(updated, artifact));
+        approved = [first.Credential.Thumbprint!, next.Credential.Thumbprint!];
+        Assert.True(service.HasValidAttestation(saved, ReportKinds.Certification));
+        Assert.Contains("configured", MachineSigningPolicyProjection.ReportSignerStatus(settings));
     }
 
     [Fact]
@@ -375,6 +417,8 @@ public sealed class ReportAttestationServiceTests
         attestation.Thumbprint = attackerBroker.Credential.Thumbprint;
         await RewriteForgedSidecarAsync();
         settings.ApprovedReportSignerThumbprints = [attackerBroker.Credential.Thumbprint!];
+        Assert.False(service.HasValidAttestation(run, ReportKinds.Certification));
+        settings.ReadSigningPolicy = MachinePolicyFixture.Signers(attackerBroker.Credential.Thumbprint!);
         Assert.True(service.HasValidAttestation(run, ReportKinds.Certification));
     }
 
@@ -1036,7 +1080,7 @@ public sealed class ReportAttestationServiceTests
         {
             UseMockOperatorCredential = false,
             Pkcs11LibraryPath = "injected",
-            ApprovedReportSignerThumbprints = [token.Credential.Thumbprint!],
+            ReadSigningPolicy = MachinePolicyFixture.Signers(token.Credential.Thumbprint!),
         };
         var pkcs11 = new Pkcs11OperatorCredentialBroker(() => MachinePolicyFixture.Policy(), _ => backend,
             new MachinePolicyFixture.NativeTrust(), signPdf: PadesSignature.TrySign);
@@ -1154,7 +1198,7 @@ public sealed class ReportAttestationServiceTests
     private static AppSettings ApprovedFor(OperatorCredential signer, AppSettings? settings = null)
     {
         settings ??= new AppSettings();
-        settings.ApprovedReportSignerThumbprints = [signer.Thumbprint!];
+        settings.ReadSigningPolicy = MachinePolicyFixture.Signers(signer.Thumbprint!);
         return settings;
     }
 

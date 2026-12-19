@@ -214,14 +214,27 @@ public static class MachinePolicyLoader
         return backend;
     }
 
+    public static string? NormalizeCertificateThumbprint(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        Span<char> hex = stackalloc char[40];
+        var count = 0;
+        foreach (var character in value)
+        {
+            if (char.IsWhiteSpace(character) || character is ':' or '-') continue;
+            if (!char.IsAsciiHexDigit(character) || count == hex.Length) return null;
+            hex[count++] = char.ToUpperInvariant(character);
+        }
+        return count == hex.Length ? new string(hex) : null;
+    }
+
     private static IReadOnlyList<string> NormalizeSigners(IEnumerable<string>? source)
     {
         var result = new List<string>();
         foreach (var raw in source ?? [])
         {
-            var value = raw.Replace(" ", string.Empty, StringComparison.Ordinal).ToUpperInvariant();
-            if (value.Length is not (40 or 64) || !value.All(char.IsAsciiHexDigit))
-                throw new MachinePolicyException("Approved signer thumbprints must be 40 or 64 hexadecimal characters.");
+            var value = NormalizeCertificateThumbprint(raw)
+                ?? throw new MachinePolicyException("Approved certificate thumbprints must contain exactly 40 hexadecimal characters.");
             if (!result.Contains(value, StringComparer.Ordinal)) result.Add(value);
         }
         return result.AsReadOnly();

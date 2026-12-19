@@ -48,7 +48,7 @@ public sealed class WindowsSigningTests
             {
                 RequireAttestationBeforeExport = true,
                 AllowPresenceInLieuOfSigning = true,
-                ApprovedReportSignerThumbprints = [fixture.Credential.Thumbprint!],
+                ReadSigningPolicy = MachinePolicyFixture.Signers(fixture.Credential.Thumbprint!),
             });
         var result = await service.AttestAsync(run, ReportKinds.Certification, fixture.Credential);
         Assert.True(result.Succeeded, result.Message);

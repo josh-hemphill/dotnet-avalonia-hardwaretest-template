@@ -28,7 +28,7 @@ Every file and ancestor through the volume root must be owned by root, SYSTEM, o
     "moduleRoot": "/usr/lib64/approved-middleware",
     "modulePath": "/usr/lib64/approved-middleware/vendor-pkcs11.so",
     "moduleSha256": "<64 hexadecimal characters>",
-    "approvedSignerThumbprints": ["<40- or 64-character certificate thumbprint>"]
+    "approvedSignerThumbprints": ["<40-character hexadecimal certificate thumbprint>"]
   }
 }
 ```
