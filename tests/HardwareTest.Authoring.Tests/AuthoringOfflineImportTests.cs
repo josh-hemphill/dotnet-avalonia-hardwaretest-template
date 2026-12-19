@@ -9,6 +9,44 @@ public sealed class AuthoringOfflineImportTests : IDisposable
     public void Dispose() => AuthoringBuildSnapshotTests.CleanupOwnedFixtures();
     private static AuthoringOperationCoordinator Coordinator() => new(AuthoringChildProcessRunner.ForExecutable(Path.Combine(AppContext.BaseDirectory, "HardwareTest.Authoring.ProcessFixture.dll")));
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Gui_capture_is_opaque_and_child_checks_the_machine_pin_before_zip_inspection(bool approved)
+    {
+        var root = AuthoringBuildSnapshotTests.Workspace();
+        var workspace = AuthoringWorkspaceLoader.Load(root);
+        var archive = Path.Combine(root, "input.TapPackage");
+        File.WriteAllBytes(archive, "opaque bytes"u8.ToArray());
+        var policy = approved
+            ? AuthoringMachinePolicyFixture.ForPackages(root, (archive, "Direct", "1.0.0")).ApprovalPolicy
+            : AuthoringMachinePolicyFixture.ForPackages(root).ApprovalPolicy;
+        var receipt = AuthoringPackageImport.CaptureOpaque(archive, Path.Combine(root, "capture.TapPackage"), default);
+        var inspections = 0;
+        var bootstrap = new OpenTapHomeBootstrapper
+        {
+            ApprovalPolicy = policy,
+            BeforeArchiveInspection = () => inspections++
+        };
+        var home = Path.Combine(root, "isolated");
+        void Import() => bootstrap.BootstrapOwned(workspace, new()
+        {
+            HomeDirectory = home, Offline = true, OfflinePackageSnapshot = receipt, OfflinePackagePath = receipt.Path
+        });
+        if (approved)
+        {
+            var invalid = Assert.Throws<AuthoringWorkspaceException>(Import);
+            Assert.Contains("no ZIP directory", invalid.Message, StringComparison.Ordinal);
+        }
+        else
+        {
+            var denied = Assert.Throws<InvalidDataException>(Import);
+            Assert.Contains("not approved by the protected machine policy", denied.Message, StringComparison.Ordinal);
+        }
+        Assert.Equal(approved ? 1 : 0, inspections);
+        Assert.Empty(Directory.EnumerateFiles(home, "*", SearchOption.AllDirectories));
+    }
+
     [Fact]
     public async Task Import_uses_snapshot_owned_archive_and_preserves_installed_in_tree_version()
     {
