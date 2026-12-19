@@ -694,7 +694,18 @@ internal static class AuthoringAnchoredNative
     private static extern nint ReadLink([MarshalAs(UnmanagedType.LPUTF8Str)] string path, byte[] buffer, nuint length);
 
     [DllImport("libc", EntryPoint = "fcntl", SetLastError = true)]
-    private static extern int FcntlPath(int descriptor, int command, byte[] path);
+    private static extern int FcntlPathX64(int descriptor, int command, [Out] byte[] path);
+
+    // Darwin arm64 places the variadic F_GETPATH result pointer on the stack.
+    // Reserve the remaining argument registers x2 through x7 before the pointer.
+    [DllImport("libc", EntryPoint = "fcntl", SetLastError = true)]
+    private static extern int FcntlPathArm64(int descriptor, int command,
+        nint x2, nint x3, nint x4, nint x5, nint x6, nint x7, [Out] byte[] path);
+
+    private static int FcntlPath(int descriptor, int command, byte[] buffer)
+        => RuntimeInformation.ProcessArchitecture == Architecture.Arm64
+            ? FcntlPathArm64(descriptor, command, 0, 0, 0, 0, 0, 0, buffer)
+            : FcntlPathX64(descriptor, command, buffer);
 
     [DllImport("libc", EntryPoint = "fstat", SetLastError = true)]
     private static extern int LinuxFStat(int descriptor, out LinuxStat information);

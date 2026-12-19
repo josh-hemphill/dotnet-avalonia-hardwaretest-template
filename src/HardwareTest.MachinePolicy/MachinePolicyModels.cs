@@ -150,6 +150,7 @@ public sealed record MachineAuthoringPin
     public string RuntimeIdentifier { get; init; } = string.Empty;
     public string BuildHostSha256 { get; init; } = string.Empty;
     public string ToolSha256 { get; init; } = string.Empty;
+    public string StageSha256 { get; init; } = string.Empty;
     public string RuntimeSha256 { get; init; } = string.Empty;
     public string HomeSha256 { get; init; } = string.Empty;
     public string Signer { get; init; } = string.Empty;

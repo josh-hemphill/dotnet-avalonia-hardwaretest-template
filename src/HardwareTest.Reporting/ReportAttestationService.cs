@@ -379,7 +379,7 @@ public class ReportAttestationService : IReportAttestationService
             }
             if (!broker.IsMock && (captured is not null && !string.Equals(captured.Serial,
                     capture.Credential.Serial, StringComparison.OrdinalIgnoreCase)
-                || !IsFreshPhysicalCapture(capture.Credential)
+                || (!broker.CanSign && !IsFreshPhysicalCapture(capture.Credential))
                 || CaptureBroker() != brokerSnapshot))
                 return Failure(captured, "The current station broker did not confirm the selected badge.");
             captured = capture.Credential;

@@ -75,6 +75,7 @@ public sealed class MachinePolicyTests
                 BuildHostSha256 = MachinePolicyInventory.HashFile(buildHost),
                 ToolSha256 = MachinePolicyInventory.HashFile(tool),
                 RuntimeSha256 = MachinePolicyInventory.HashFile(runtime),
+                StageSha256 = MachinePolicyInventory.HashStage(Path.GetDirectoryName(runtime)!),
             };
             var policy = MachinePolicyStore.ParseForTests(PolicyBytes([], [approval]));
 
@@ -89,7 +90,7 @@ public sealed class MachinePolicyTests
 
         string Write(string name, string contents)
         {
-            var path = Path.Combine(root, name);
+            var path = Path.Combine(Directory.CreateDirectory(Path.Combine(root, "stage")).FullName, name);
             File.WriteAllText(path, contents);
             return path;
         }
@@ -109,7 +110,7 @@ public sealed class MachinePolicyTests
             var tool = Write("authoring", "approved authoring tool");
             var runtime = Write("tap.dll", "approved runtime");
             var release = new string('2', 64);
-            var rid = "fixture-rid";
+            var rid = System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier;
             MachineAuthoringPin Pin(string home) => new()
             {
                 ReleaseSha256 = release,
@@ -117,6 +118,7 @@ public sealed class MachinePolicyTests
                 BuildHostSha256 = MachinePolicyInventory.HashFile(buildHost),
                 ToolSha256 = MachinePolicyInventory.HashFile(tool),
                 RuntimeSha256 = MachinePolicyInventory.HashFile(runtime),
+                StageSha256 = MachinePolicyInventory.HashStage(Path.GetDirectoryName(runtime)!),
                 HomeSha256 = MachinePolicyInventory.HashHome(home),
                 Signer = "fixture-release",
             };
@@ -134,6 +136,12 @@ public sealed class MachinePolicyTests
                 release, rid, buildHost, tool, runtime, prepared, canceled.Token, policy));
             _ = Assert.Throws<InvalidDataException>(() => MachinePolicyAuthoring.Require(
                 new string('9', 64), rid, buildHost, tool, runtime, prepared, approvalPolicy: policy));
+            _ = Assert.Throws<InvalidDataException>(() => MachinePolicyAuthoring.Require(
+                release, "wrong-rid", buildHost, tool, runtime, prepared, approvalPolicy: policy));
+            var dependency = Write("plugin.dll", "changed staged dependency");
+            _ = Assert.Throws<InvalidDataException>(() => MachinePolicyAuthoring.Require(
+                release, rid, buildHost, tool, runtime, prepared, approvalPolicy: policy));
+            File.Delete(dependency);
             File.WriteAllText(runtime, "changed runtime");
             _ = Assert.Throws<InvalidDataException>(() => MachinePolicyAuthoring.Require(
                 release, rid, buildHost, tool, runtime, prepared, approvalPolicy: policy));
@@ -146,7 +154,7 @@ public sealed class MachinePolicyTests
 
         string Write(string name, string contents)
         {
-            var path = Path.Combine(root, name);
+            var path = Path.Combine(Directory.CreateDirectory(Path.Combine(root, "stage")).FullName, name);
             File.WriteAllText(path, contents);
             return path;
         }
@@ -155,9 +163,10 @@ public sealed class MachinePolicyTests
     private static MachineAuthoringPin AuthoringPin(string home) => new()
     {
         ReleaseSha256 = new string('2', 64),
-        RuntimeIdentifier = "fixture-rid",
+        RuntimeIdentifier = System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier,
         BuildHostSha256 = new string('3', 64),
         ToolSha256 = new string('4', 64),
+        StageSha256 = new string('6', 64),
         RuntimeSha256 = new string('5', 64),
         HomeSha256 = MachinePolicyInventory.HashHome(home),
         Signer = "fixture-release",

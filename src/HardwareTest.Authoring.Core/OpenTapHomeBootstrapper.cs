@@ -35,6 +35,23 @@ public sealed class OpenTapHomeBootstrapper : IOpenTapHomeBootstrapper
 
     public OpenTapHome Bootstrap(AuthoringWorkspace workspace, BootstrapOptions options)
     {
+        if (options.AllowUnsignedDevelopmentPackages)
+            throw new AuthoringWorkspaceException("Use WithDevelopmentHome for disposable unsigned development.");
+        return BootstrapCore(workspace, options, null);
+    }
+
+    /// Run a synchronous development operation inside a fresh, disposable copy.
+    /// The copy is never published, even when the operation fails or is cancelled.
+    public void WithDevelopmentHome(AuthoringWorkspace workspace, BootstrapOptions options, Action<OpenTapHome> use)
+    {
+        ArgumentNullException.ThrowIfNull(use);
+        if (!options.AllowUnsignedDevelopmentPackages || !options.Offline || options.RequireFreshHome)
+            throw new AuthoringWorkspaceException("Disposable development requires explicit offline opt-in.");
+        _ = BootstrapCore(workspace, options, use);
+    }
+
+    private OpenTapHome BootstrapCore(AuthoringWorkspace workspace, BootstrapOptions options, Action<OpenTapHome>? use)
+    {
         ArgumentNullException.ThrowIfNull(workspace);
         ArgumentNullException.ThrowIfNull(options);
 
@@ -42,6 +59,9 @@ public sealed class OpenTapHomeBootstrapper : IOpenTapHomeBootstrapper
             string.IsNullOrWhiteSpace(options.HomeDirectory)
                 ? Path.Combine(workspace.Root, DefaultHomeRelativePath)
                 : options.HomeDirectory);
+        if (use is not null)
+            RequirePackageTrust(() => _ = (ApprovalPolicy ?? HardwareTest.MachinePolicy.MachinePolicyStore.LoadRequired())
+                .RequireUnsignedDevelopmentHome(homeRoot, options.AllowUnsignedDevelopmentPackages));
         RequirePackageTrust(() => ExecutablePackageTrust.RequireHomeMode(homeRoot,
             options.AllowUnsignedDevelopmentPackages, ApprovalPolicy));
         if (options.RequireFreshHome)
@@ -81,6 +101,12 @@ public sealed class OpenTapHomeBootstrapper : IOpenTapHomeBootstrapper
             }, identity.EnvironmentValues);
             AuthoringBuildService.Recheck(identity);
             ValidatePreparedHome?.Invoke(owned, options.CancellationToken);
+            if (use is not null)
+            {
+                options.CancellationToken.ThrowIfCancellationRequested();
+                use(new OpenTapHome(owned));
+                return new OpenTapHome(homeRoot);
+            }
             if (options.RequireFreshHome) Directory.Move(owned, homeRoot);
             else AuthoringBuildService.Publish(owned, homeRoot, options.CancellationToken);
             return new OpenTapHome(homeRoot);

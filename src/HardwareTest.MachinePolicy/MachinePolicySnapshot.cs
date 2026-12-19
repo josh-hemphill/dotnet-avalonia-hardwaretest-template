@@ -39,7 +39,7 @@ public sealed class MachinePolicySnapshot
            ?? throw new InvalidDataException("The station receipt is not approved by the protected machine policy.");
 
     public MachineAuthoringPin RequireAuthoring(string releaseDigest, string runtimeIdentifier,
-        string buildHostDigest, string toolDigest, string runtimeDigest, string homeDigest)
+        string buildHostDigest, string toolDigest, string runtimeDigest, string stageDigest, string homeDigest)
     {
         if (_policy.StationMode != MachinePolicyStore.ProductionMode)
             throw new InvalidDataException("Production authoring requires protected production machine policy.");
@@ -48,6 +48,7 @@ public sealed class MachinePolicySnapshot
             && SameHash(pin.BuildHostSha256, buildHostDigest)
             && SameHash(pin.ToolSha256, toolDigest)
             && SameHash(pin.RuntimeSha256, runtimeDigest)
+            && SameHash(pin.StageSha256, stageDigest)
             && SameHash(pin.HomeSha256, homeDigest))
             ?? throw new InvalidDataException("The release, build host, authoring tool/runtime or exact OpenTAP home inventory is not approved by protected machine policy.");
     }

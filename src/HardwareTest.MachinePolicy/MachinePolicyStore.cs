@@ -98,7 +98,7 @@ public static class MachinePolicyStore
             || !Unique(policy.OfflineBundlePins.Select(pin => pin.ManifestSha256))
             || !Unique(policy.ReleasePins.Select(pin => pin.ReceiptSha256 + "\0" + pin.ReleaseSha256 + "\0" + pin.RuntimeIdentifier))
             || !Unique(policy.AuthoringPins.Select(pin => string.Join("\0", pin.ReleaseSha256, pin.RuntimeIdentifier,
-                pin.BuildHostSha256, pin.ToolSha256, pin.RuntimeSha256, pin.HomeSha256)))
+                pin.BuildHostSha256, pin.ToolSha256, pin.RuntimeSha256, pin.StageSha256, pin.HomeSha256)))
             || policy.PackagePins.Any(pin => pin is null || !IsSha256(pin.Sha256) || !signers.Contains(pin.Signer)
                 || string.IsNullOrWhiteSpace(pin.Name) || string.IsNullOrWhiteSpace(pin.Version))
             || policy.OfflineBundlePins.Any(pin => pin is null || !IsSha256(pin.ManifestSha256) || !signers.Contains(pin.Signer)
@@ -108,7 +108,7 @@ public static class MachinePolicyStore
                 || string.IsNullOrWhiteSpace(pin.RuntimeIdentifier) || !signers.Contains(pin.Signer))
             || policy.AuthoringPins.Any(pin => pin is null || !IsSha256(pin.ReleaseSha256)
                 || !IsSha256(pin.BuildHostSha256) || !IsSha256(pin.ToolSha256)
-                || !IsSha256(pin.RuntimeSha256) || !IsSha256(pin.HomeSha256)
+                || !IsSha256(pin.RuntimeSha256) || !IsSha256(pin.StageSha256) || !IsSha256(pin.HomeSha256)
                 || string.IsNullOrWhiteSpace(pin.RuntimeIdentifier) || !signers.Contains(pin.Signer)))
         {
             throw new InvalidDataException("HardwareTest machine policy pins must be unique complete SHA-256 approvals from declared signers.");

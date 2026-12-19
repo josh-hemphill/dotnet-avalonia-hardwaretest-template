@@ -231,6 +231,7 @@ public sealed class OfflineDeliveryJourneyTests
                     RuntimeIdentifier = "fixture-rid",
                     BuildHostSha256 = new string('3', 64),
                     ToolSha256 = new string('4', 64),
+                    StageSha256 = new string('6', 64),
                     RuntimeSha256 = new string('5', 64),
                     HomeSha256 = MachinePolicyInventory.HashHome(home),
                     Signer = "fixture-release",

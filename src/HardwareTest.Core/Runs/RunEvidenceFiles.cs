@@ -527,7 +527,7 @@ public static class RunEvidenceFiles
         try
         {
             var identity = OpenedFileIdentity.Read(handle);
-            if (!identity.IsDirectory || !PathEquals(OpenedFileIdentity.FinalPath(handle), directory))
+            if (!identity.IsDirectory || !PathEquals(OpenedFileIdentity.FinalPath(handle), SystemDirectoryPath(directory)))
                 throw new InvalidDataException("Run evidence must use its selected ordinary owner directory.");
             return handle;
         }
@@ -693,6 +693,14 @@ public static class RunEvidenceFiles
 
     private static StringComparison PathComparison
         => OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+    private static string SystemDirectoryPath(string path)
+    {
+        if (!OperatingSystem.IsMacOS()) return path;
+        var full = Path.GetFullPath(path);
+        return full.StartsWith("/var/", StringComparison.Ordinal) || full.StartsWith("/tmp/", StringComparison.Ordinal)
+            ? "/private" + full : full;
+    }
 
     private static bool PathEquals(string? left, string right)
         => left is not null && string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(left)),
@@ -953,5 +961,16 @@ public static class RunEvidenceFiles
     private static extern int MacFStat(int descriptor, out MacStat information);
 
     [DllImport("libc", EntryPoint = "fcntl", SetLastError = true)]
-    private static extern int MacFcntlGetPath(int descriptor, int command, byte[] buffer);
+    private static extern int MacFcntlGetPathX64(int descriptor, int command, [Out] byte[] buffer);
+
+    // Darwin arm64 places the variadic F_GETPATH result pointer on the stack.
+    // Reserve the remaining argument registers x2 through x7 before the pointer.
+    [DllImport("libc", EntryPoint = "fcntl", SetLastError = true)]
+    private static extern int MacFcntlGetPathArm64(int descriptor, int command,
+        nint x2, nint x3, nint x4, nint x5, nint x6, nint x7, [Out] byte[] buffer);
+
+    private static int MacFcntlGetPath(int descriptor, int command, byte[] buffer)
+        => RuntimeInformation.ProcessArchitecture == Architecture.Arm64
+            ? MacFcntlGetPathArm64(descriptor, command, 0, 0, 0, 0, 0, 0, buffer)
+            : MacFcntlGetPathX64(descriptor, command, buffer);
 }

@@ -160,7 +160,7 @@ public sealed class PlanCompilerTests
         File.WriteAllText(previous, "previous");
         var retained = root + "-retained";
         try { Directory.Move(root, retained); }
-        catch (IOException error) when (OperatingSystem.IsWindows() && (error.HResult & 0xffff) is 5 or 32)
+        catch (IOException renameError) when (OperatingSystem.IsWindows() && (renameError.HResult & 0xffff) is 5 or 32)
         {
             // Windows can pin the directory itself while a descendant is open.
             // Verify the failed rename and still exercise the stale-manifest path.
@@ -204,7 +204,7 @@ public sealed class PlanCompilerTests
         using (var prepared = AuthoringBuildService.PrepareOwned(request, staging))
         {
             try { Directory.Move(root, retained); }
-            catch (IOException error) when (OperatingSystem.IsWindows() && (error.HResult & 0xffff) is 5 or 32)
+            catch (IOException renameError) when (OperatingSystem.IsWindows() && (renameError.HResult & 0xffff) is 5 or 32)
             {
                 // Windows can pin the directory itself while a descendant is open.
                 // Verify the failed rename and still exercise the stale-manifest path.

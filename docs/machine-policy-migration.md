@@ -23,6 +23,15 @@ A production policy uses this v1 shape; values shown are placeholders produced b
 {
   "schemaVersion": 1,
   "stationId": "bench-014",
+  "generation": 1,
+  "mode": "production",
+  "installationPath": "/opt/hardwaretest/station",
+  "releaseEvidencePath": "/opt/hardwaretest/station/receipt.json",
+  "releaseEvidenceSha256": "<approved receipt digest>",
+  "signing": { "backend": "disabled" },
+  "packages": {
+  "schemaVersion": 1,
+  "stationId": "bench-014",
   "stationMode": "production",
   "installationDirectory": "/opt/hardwaretest/station",
   "backend": "visa",
@@ -39,18 +48,23 @@ A production policy uses this v1 shape; values shown are placeholders produced b
     { "receiptSha256": "<receipt digest>", "releaseSha256": "<release digest>", "runtimeIdentifier": "linux-x64", "signer": "release-2027" }
   ],
   "authoringPins": [
-    { "releaseSha256": "<release digest>", "runtimeIdentifier": "linux-x64", "buildHostSha256": "<dotnet host digest>", "toolSha256": "<authoring executable digest>", "runtimeSha256": "<tap runtime digest>", "homeSha256": "<canonical home inventory digest>", "signer": "release-2027" }
+    { "releaseSha256": "<release digest>", "runtimeIdentifier": "linux-x64", "buildHostSha256": "<dotnet host digest>", "toolSha256": "<authoring executable digest>", "runtimeSha256": "<tap runtime digest>", "stageSha256": "<complete staged app inventory digest>", "homeSha256": "<canonical home inventory digest>", "signer": "release-2027" }
   ]
+  }
 }
 ```
 
 The protected digest is independent authority: never calculate or copy a pin from the package, bundle, workspace, command line or removable kit during intake.
+
+Generate stageSha256 with MachinePolicyInventory.HashStage over the released app directory, including authoring and all runtime dependencies, before installation. Only the two OpenTAP SessionLogs directories, their immediate plain .txt logs and the corresponding .opentap_recent_logs indexes are excluded. Links are rejected and every dependency is included. Bootstrap and pack must execute on the target RID. Existing pins without this field must be reprovisioned. The example shows package provisioning. Physical operation also requires separately provisioned admission and interlock settings.
 
 The canonical home inventory covers every relative file and directory, file length, SHA-256 digest and executable permission. Production export and staged workspace packing reject any missing, additional or changed entry. A deployment that bootstraps a home needs independently issued entries for both the approved input inventory and approved prepared inventory; bootstrap validates each before publication. Pack independently revalidates release, runtime identifier, build host, Authoring tool, runtime and the prepared inventory before work and before publishing its staged output. Changing any input between those boundaries leaves the destination unpublished.
 
 To migrate an existing production home, stop Authoring and deployment, inventory the exact administrator-reviewed home through the authenticated release process, add its `authoringPins` entry atomically, then restart. Do not infer approval from an unsigned-development label or from the home itself. Removing a development label never promotes that home because its complete inventory must still match a production pin.
 
 ## Unsigned authoring isolation
+
+Use WithDevelopmentHome to inspect unsigned inputs during a synchronous offline callback. It destroys the working copy on return or exception and leaves the seed unchanged. Use outer mode maintenance with the nested development policy. A deployed isolated-nonproduction station always requires production package pins.
 
 Unsigned inputs require `stationMode: "authoring-development"`, `authoringDevelopment.allowUnsignedPackages: true`, a separate absolute disposable `homeRoot`, and explicit per-operation API opt-in. Development policy cannot contain production authoring pins. HardwareTest labels each such home, and production routes also require a separately protected exact inventory approval. Removing the label, opt-in or policy does not promote the home; dispose of it and prepare an independently approved production home instead.
 

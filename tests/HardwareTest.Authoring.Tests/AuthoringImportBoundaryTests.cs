@@ -259,8 +259,8 @@ public sealed class AuthoringImportBoundaryTests : IDisposable
         File.WriteAllText(Path.Combine(folder, "package.xml"),
             $"""<Package Name="OpenTAP" Version="{engine.Version}"><Files><File Path="{nested}" /></Files></Package>""");
 
-        var error = Assert.Throws<AuthoringWorkspaceException>(() => new OpenTapHomeBootstrapper { ApprovalPolicy = policy }.Bootstrap(workspace,
-            new() { HomeDirectory = home.Root, OfflinePackagePath = folder, Offline = true, AllowUnsignedDevelopmentPackages = true }));
+        var error = Assert.Throws<AuthoringWorkspaceException>(() => new OpenTapHomeBootstrapper { ApprovalPolicy = policy }.WithDevelopmentHome(workspace,
+            new() { HomeDirectory = home.Root, OfflinePackagePath = folder, Offline = true, AllowUnsignedDevelopmentPackages = true }, _ => Assert.Fail("Refused package entered development scope.")));
 
         Assert.Contains("validated package metadata", error.Message);
         AssertSnapshot(before, home.Root);
@@ -299,13 +299,13 @@ public sealed class AuthoringImportBoundaryTests : IDisposable
         File.WriteAllText(Path.Combine(folder, "package.xml"), $"<Package Name=\"Unpacked\" Version=\"1.0.0\"><Files><File Path=\"payload.txt\"/><File Path=\"{second}\"/></Files></Package>");
         File.WriteAllText(Path.Combine(folder, "payload.txt"), "first bytes"); File.WriteAllText(Path.Combine(folder, second), "second bytes");
         var before = Snapshot(home.Root);
-        _ = Assert.Throws<AuthoringWorkspaceException>(() => new OpenTapHomeBootstrapper { ApprovalPolicy = policy }.Bootstrap(workspace,
-            new() { HomeDirectory = home.Root, OfflinePackagePath = folder, Offline = true, AllowUnsignedDevelopmentPackages = true }));
+        _ = Assert.Throws<AuthoringWorkspaceException>(() => new OpenTapHomeBootstrapper { ApprovalPolicy = policy }.WithDevelopmentHome(workspace,
+            new() { HomeDirectory = home.Root, OfflinePackagePath = folder, Offline = true, AllowUnsignedDevelopmentPackages = true }, _ => Assert.Fail("Refused package entered development scope.")));
         AssertSnapshot(before, home.Root);
     }
 
     [Fact]
-    public void Public_unpacked_import_publishes_complete_package_while_other_required_package_stays_missing()
+    public void Unpacked_development_import_is_disposable_and_never_published()
     {
         var root = AuthoringBuildSnapshotTests.Workspace(); var workspace = AuthoringWorkspaceLoader.Load(root);
         var developmentRoot = Path.Combine(root, "development-homes");
@@ -317,11 +317,30 @@ public sealed class AuthoringImportBoundaryTests : IDisposable
         var folder = Path.Combine(root, "unpacked"); _ = Directory.CreateDirectory(folder);
         File.WriteAllText(Path.Combine(folder, "package.xml"), "<Package Name=\"Unpacked\" Version=\"1.2.0\"><Files><File Path=\"payload.txt\"/></Files></Package>");
         File.WriteAllText(Path.Combine(folder, "payload.txt"), "complete owned package");
-        _ = new OpenTapHomeBootstrapper { ApprovalPolicy = policy }.Bootstrap(workspace,
-            new() { HomeDirectory = home.Root, OfflinePackagePath = folder, Offline = true, AllowUnsignedDevelopmentPackages = true });
-        Assert.True(AuthoringEnvironmentAssessment.Packages(workspace.Manifest, home).Single(package => package.Package == "Unpacked").Satisfied);
-        Assert.False(AuthoringEnvironmentAssessment.Packages(workspace.Manifest, home).Single(package => package.Package == OpenTapHomeBootstrapper.InstrumentComponentsPackageName).Satisfied);
-        Assert.Equal("complete owned package", File.ReadAllText(Path.Combine(home.Root, "Packages", "Unpacked", "payload.txt")));
+        var bootstrapper = new OpenTapHomeBootstrapper { ApprovalPolicy = policy };
+        var options = new BootstrapOptions
+        {
+            HomeDirectory = home.Root, OfflinePackagePath = folder, Offline = true, AllowUnsignedDevelopmentPackages = true
+        };
+        var before = Snapshot(home.Root);
+        string? transient = null;
+        bootstrapper.WithDevelopmentHome(workspace, options, copy =>
+        {
+            transient = copy.Root;
+            Assert.NotEqual(home.Root, copy.Root);
+            Assert.True(AuthoringEnvironmentAssessment.Packages(workspace.Manifest, copy).Single(package => package.Package == "Unpacked").Satisfied);
+            Assert.Equal("complete owned package", File.ReadAllText(Path.Combine(copy.Root, "Packages", "Unpacked", "payload.txt")));
+        });
+        Assert.NotNull(transient);
+        Assert.False(Directory.Exists(transient));
+        AssertSnapshot(before, home.Root);
+        _ = Assert.Throws<InvalidOperationException>(() => bootstrapper.WithDevelopmentHome(workspace, options, copy =>
+        {
+            transient = copy.Root;
+            throw new InvalidOperationException("Fixture cancelled");
+        }));
+        Assert.False(Directory.Exists(transient));
+        AssertSnapshot(before, home.Root);
     }
 
     private static MachinePolicySnapshot PackagePolicy(string root, string digest, string name, string version)

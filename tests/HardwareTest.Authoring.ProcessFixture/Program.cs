@@ -5,6 +5,15 @@ using System.Text.Json;
 using HardwareTest.Authoring;
 using HardwareTest.MachinePolicy;
 
+// This fixture injects a policy only in the test executable. The release entry point uses the machine store.
+if (args is ["--test-staged-authoring", var policyFile, .. var cliArguments])
+{
+    if (Environment.GetEnvironmentVariables().Keys.Cast<string>().Any(k => k.StartsWith("HARDWARETEST_", StringComparison.OrdinalIgnoreCase)))
+        throw new InvalidDataException("Station overrides were inherited.");
+    var approval = MachinePolicyStore.ParseForTests(File.ReadAllBytes(policyFile), policyFile);
+    return AuthoringCli.Run(cliArguments, Console.Out, Console.Error, approval);
+}
+
 if (args is ["--template-compatibility", var templateRoot, var templatePlan, var templateHome])
 {
     var workspace = AuthoringWorkspaceLoader.Load(templateRoot);

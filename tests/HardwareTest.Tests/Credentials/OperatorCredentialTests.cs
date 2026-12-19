@@ -1386,6 +1386,60 @@ public sealed class ReportAttestationServiceTests
         return path;
     }
 
+    [Theory]
+    [InlineData(ReportActionKind.Print)]
+    [InlineData(ReportActionKind.SaveCopy)]
+    public async Task Physical_presence_requires_the_current_broker_and_a_directed_single_use_transition(ReportActionKind action)
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var run = await SeedCertificationRunAsync(store);
+        var broker = new RecordingPresenceBroker();
+        var settings = new AppSettings { AllowPresenceInLieuOfSigning = true, RequireAttestationBeforeExport = true };
+        var service = new FixtureReportAttestationService(broker, store, settings);
+        var wrong = new OperatorCredential { DisplayName = "Other", Serial = "different", CapturedAt = DateTimeOffset.UtcNow };
+        var declined = await service.AttestForActionAsync(run, ReportKinds.Certification, action, wrong);
+        Assert.False(declined.Succeeded);
+        Assert.Null(declined.Authorization);
+        Assert.Equal(1, broker.Captures);
+
+        var approved = await service.AttestForActionAsync(run, ReportKinds.Certification, action, broker.Badge);
+        Assert.True(approved.Succeeded, approved.Message);
+        Assert.Equal(2, broker.Captures);
+        using var grant = Assert.IsType<ReportActionAuthorization>(approved.Authorization);
+        var transition = Guid.NewGuid();
+        Assert.True(grant.TryBindTransition(transition));
+        Assert.False(grant.TryBindTransition(Guid.NewGuid()));
+        Assert.True(grant.TryAdopt(transition, run.RunId, grant.RevisionId, grant.ReportKind, grant.PdfPath));
+        grant.Consume(new ReportActionSubmission(grant.PdfPath));
+        Assert.Throws<InvalidOperationException>(() => grant.Consume(new ReportActionSubmission(grant.PdfPath)));
+        var again = await service.AttestForActionAsync(run, ReportKinds.Certification, action, broker.Badge);
+        using var pending = Assert.IsType<ReportActionAuthorization>(again.Authorization);
+        Assert.Equal(3, broker.Captures);
+        Assert.True(pending.TryBindTransition(Guid.NewGuid()));
+        Assert.False(pending.TryAdopt(pending.TransitionId, run.RunId, pending.RevisionId, pending.ReportKind, pending.PdfPath));
+        Assert.False(pending.IsActive);
+        Assert.Throws<InvalidOperationException>(() => pending.Consume(new ReportActionSubmission(pending.PdfPath)));
+    }
+
+    private sealed class RecordingPresenceBroker : IOperatorCredentialBroker
+    {
+        internal int Captures { get; private set; }
+        internal OperatorCredential Badge => new() { DisplayName = "Current badge", Serial = "current", CapturedAt = DateTimeOffset.UtcNow };
+        public bool IsMock => false;
+        public bool CanSign => false;
+        public string? SigningAlgorithm => null;
+        public string StatusText => "Recording presence";
+        public Task<CredentialCaptureResult> WaitForPresenceAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Captures++;
+            return Task.FromResult(new CredentialCaptureResult { Credential = Badge });
+        }
+        public Task<CredentialSignResult> TrySignPayloadAsync(byte[] payload, OperatorCredential credential,
+            string? pin = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    }
+
     private static AppSettings ApprovedFor(OperatorCredential signer, AppSettings? settings = null)
     {
         settings ??= new AppSettings();

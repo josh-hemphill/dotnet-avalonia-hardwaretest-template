@@ -21,6 +21,12 @@ public static class MachinePolicyInventory
     }
 
     public static string HashHome(string root, CancellationToken cancellationToken = default)
+        => HashTree(root, MaximumInventoryBytes, false, cancellationToken);
+
+    public static string HashStage(string root, CancellationToken cancellationToken = default)
+        => HashTree(root, 4L * 1024 * 1024 * 1024, true, cancellationToken);
+
+    private static string HashTree(string root, long byteLimit, bool stage, CancellationToken cancellationToken)
     {
         root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         RejectLinks(root);
@@ -34,7 +40,7 @@ public static class MachinePolicyInventory
             throw new InvalidDataException("OpenTAP home inventory exceeds the supported entry limit.");
 
         using var inventory = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        long remaining = MaximumInventoryBytes;
+        long remaining = byteLimit;
         foreach (var entry in entries.OrderBy(item => item.Relative, StringComparer.Ordinal))
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -63,6 +69,20 @@ public static class MachinePolicyInventory
                 if (!portable.Add(relative))
                     throw new InvalidDataException("OpenTAP home contains case-colliding paths.");
                 var isDirectory = Directory.Exists(path);
+                if (portable.Count > MaximumInventoryEntries)
+                    throw new InvalidDataException("Too many staged entries.");
+                // OpenTAP emits plain session logs beside its entry point during pack.
+                // Traverse these directories and still hash every non-log file inside.
+                if (stage && (relative is "SessionLogs" or "authoring/SessionLogs") && isDirectory)
+                {
+                    Walk(path);
+                    continue;
+                }
+                if (stage && !isDirectory && relative is ".opentap_recent_logs" or "authoring/.opentap_recent_logs")
+                    continue;
+                if (stage && !isDirectory && relative.EndsWith(".txt", StringComparison.Ordinal)
+                    && relative[..(relative.LastIndexOf('/') + 1)] is "SessionLogs/" or "authoring/SessionLogs/")
+                    continue;
                 entries.Add((relative, path, isDirectory));
                 if (entries.Count > MaximumInventoryEntries)
                     throw new InvalidDataException("OpenTAP home inventory exceeds the supported entry limit.");
