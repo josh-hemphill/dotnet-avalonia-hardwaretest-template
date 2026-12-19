@@ -117,6 +117,14 @@
       #for event in provenance [
         #text(size: 8pt, event.at("label", default: "")) #linebreak()
       ]
+      // Count each capture once instead of rescanning the whole run for each route.
+      #let captures = (:)
+      #for point in run.at("samples", default: ()) {
+        if point.at("sampleIndex", default: none) != none {
+          let key = repr(point.at("stepRunId", default: ""))
+          captures.insert(key, captures.at(key, default: 0) + 1)
+        }
+      }
       #for event in routes {
         let execution = event.at("stepRunId", default: none)
         let sample = rows.find(row => row.at("stepRunId", default: "") == execution)
@@ -126,13 +134,13 @@
           let attempt = attempts.position(other => other.at("stepRunId", default: "") == execution)
           let config = events.find(mark => mark.at("name", default: "") == "case.configuration" and mark.at("stepRunId", default: "") == execution)
           let linked = rows.filter(row => row.at("stepRunId", default: "") == execution).map(row => row.at("metricKey", default: "")).join(", ")
-          let capture = run.at("samples", default: ()).filter(point => point.at("stepRunId", default: "") == execution and point.at("sampleIndex", default: none) != none)
+          let count = captures.at(repr(execution), default: 0)
           text(size: 8pt, [
             *#path* · Attempt #(if attempt == none { 1 } else { attempt + 1 })
             #if config != none [ · #config.at("label", default: "")]
             #linebreak()
             #event.at("label", default: "") #linebreak()
-            Execution #execution · #capture.len() capture points #linebreak()
+            Execution #execution · #count capture points #linebreak()
             #linked.replace(".", ".\u{200b}")
           ])
           parbreak()
