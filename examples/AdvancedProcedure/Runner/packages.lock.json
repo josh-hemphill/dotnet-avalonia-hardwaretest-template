@@ -267,6 +267,7 @@
       "hardwaretest.core": {
         "type": "Project",
         "dependencies": {
+          "HardwareTest.MachinePolicy": "[0.1.0, )",
           "IviFoundation.Visa": "[8.0.2, )",
           "Microsoft.Extensions.Configuration": "[10.0.12, )",
           "Microsoft.Extensions.Configuration.Binder": "[10.0.12, )",
@@ -286,7 +287,10 @@
         }
       },
       "hardwaretest.deployment": {
-        "type": "Project"
+        "type": "Project",
+        "dependencies": {
+          "HardwareTest.MachinePolicy": "[0.1.0, )"
+        }
       },
       "hardwaretest.examples.advancedprocedure": {
         "type": "Project",
@@ -298,6 +302,9 @@
           "OpenTAP": "[9.35.0, )",
           "System.IO.Ports": "[10.0.0, )"
         }
+      },
+      "hardwaretest.machinepolicy": {
+        "type": "Project"
       },
       "hardwaretest.opentap.host": {
         "type": "Project",
