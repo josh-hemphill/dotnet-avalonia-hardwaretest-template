@@ -93,6 +93,27 @@ public sealed class ReportAttestationServiceTests
     }
 
     [Fact]
+    public async Task Physical_serial_mapping_blocks_mock_issuance_and_existing_authorization_even_with_mock_visa()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var run = await SeedCertificationRunAsync(store);
+        var settings = new AppSettings { UseMockVisa = true, UseMockOperatorCredential = true,
+            RequireAttestationBeforeExport = true, AllowPresenceInLieuOfSigning = false };
+        var service = new FixtureReportAttestationService(new MockOperatorCredentialBroker(canSign: true),
+            store, settings, new TestMachinePolicyProvider(() => true));
+        Assert.True((await service.AttestAsync(run, ReportKinds.Certification)).Succeeded);
+        Assert.True(service.HasValidAttestation(run, ReportKinds.Certification));
+
+        settings.SerialEndpoints = [new("physical", "COM9")];
+        Assert.False(service.HasValidAttestation(run, ReportKinds.Certification));
+        Assert.False((await service.AttestAsync(run, ReportKinds.Certification)).Succeeded);
+        settings.SerialEndpoints = [];
+        Assert.True(service.HasValidAttestation(run, ReportKinds.Certification));
+        Assert.True((await service.AttestAsync(run, ReportKinds.Certification)).Succeeded);
+    }
+
+    [Fact]
     public async Task HasValidAttestation_mock_signature_requires_mock_policy_and_broker()
     {
         using var temp = new TempDataDirectory();

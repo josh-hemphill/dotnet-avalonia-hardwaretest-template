@@ -562,12 +562,8 @@ public sealed class RunTestViewModelTests
         var plan = SampleProgramFactory.Create();
         var instrument = new ReadOnlyAddress { Name = "split" };
         plan.ChildTestSteps[0].ChildTestSteps.Add(new ReadOnlyAddressStep { Name = "Read only", Resource = instrument });
-        var bind = typeof(OpenTapSession).GetMethod("BindPlan",
-            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
-        var admission = bind.GetParameters()[3].ParameterType.GetMethod("ForBuiltIn",
-            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!
-            .Invoke(null, ["sample", ProgramRequirements.Sample]);
-        bind.Invoke(host, [plan, SampleProgramFactory.EmbeddedName, "Sample Hardware Suite", admission, null, null]);
+        typeof(OpenTapSession).GetMethod("BindPlan", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .Invoke(host, [plan, SampleProgramFactory.EmbeddedName, "Sample Hardware Suite", null, null]);
         var runs = new FakeOpenTapSession();
         using var store = new FakeRunStore();
         var vm = new RunTestViewModel(host, runs, host, new OperatorSession(), new FakeRunControl(),

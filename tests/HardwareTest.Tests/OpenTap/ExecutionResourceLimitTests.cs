@@ -391,7 +391,7 @@ public sealed class ExecutionResourceLimitTests
     private static void Bind(OpenTapSession session, TestPlan plan)
         => typeof(OpenTapSession)
             .GetMethod("BindPlan", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(session, [plan, "resource-limits.TapPlan", "Resource limits", PlanExecutionAdmission.ForBuiltIn("limits", ProgramRequirements.Sample), null, null]);
+            .Invoke(session, [plan, "resource-limits.TapPlan", "Resource limits", null, null]);
 
     private static TestPlan Plan(params ITestStep[] steps)
     {

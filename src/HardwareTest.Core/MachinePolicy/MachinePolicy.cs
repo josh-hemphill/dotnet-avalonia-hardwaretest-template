@@ -368,42 +368,45 @@ public static class PhysicalAdmissionPolicy
         var root = document.RootElement;
         if (root.ValueKind != JsonValueKind.Object)
             throw new InvalidDataException("The independently pinned release approval must be a JSON object.");
+        var files = UniqueProperty(root, "files");
+        if (files.ValueKind != JsonValueKind.Array)
+            throw new InvalidDataException("The independently pinned approval has no file inventory.");
         if (stationReceipt)
         {
             if (policy.Programs.Count != 1)
                 throw new InvalidDataException("A station receipt policy must approve its one uniquely inventoried deployed program.");
             var approval = UniqueProperty(root, "program");
             var program = policy.Programs[0];
-            var planPath = UniqueString(approval, "planPath");
-            var sidecarPath = UniqueString(approval, "sidecarPath");
-            if (planPath.StartsWith("app/", StringComparison.Ordinal)) planPath = planPath[4..];
-            if (sidecarPath.StartsWith("app/", StringComparison.Ordinal)) sidecarPath = sidecarPath[4..];
-            if (NormalizeRelative(program.PlanPath) != NormalizeRelative(planPath)
-                || NormalizeRelative(Path.ChangeExtension(program.PlanPath, ".program.json")) != NormalizeRelative(sidecarPath)
+            var plan = "app/" + NormalizeRelative(program.PlanPath);
+            var sidecar = NormalizeRelative(Path.ChangeExtension(plan, ".program.json"));
+            var handoff = plan[..(plan.LastIndexOf('/') + 1)] + "bench-program.json";
+            if (!plan.StartsWith("app/Programs/", StringComparison.Ordinal)
+                || UniqueString(root, "plan") != plan || UniqueString(approval, "programId") != program.ProgramId
+                || UniqueString(approval, "planPath") != plan || UniqueString(approval, "sidecarPath") != sidecar
+                || UniqueString(approval, "handoffPath") != handoff
                 || !FixedHash(program.PlanSha256, UniqueString(approval, "planSha256"))
                 || !FixedHash(program.SidecarSha256, UniqueString(approval, "sidecarSha256")))
-            {
                 throw new InvalidDataException("Machine policy program approval disagrees with the independently pinned station receipt.");
-            }
+            RequirePin(plan, program.PlanSha256);
+            RequirePin(sidecar, program.SidecarSha256);
+            RequirePin(handoff, UniqueString(approval, "handoffSha256"));
             return;
         }
 
-        var files = UniqueProperty(root, "files");
-        if (files.ValueKind != JsonValueKind.Array)
-            throw new InvalidDataException("The independently pinned offline lock has no file inventory.");
         foreach (var program in policy.Programs)
         {
-            RequireOfflinePin(program.PlanPath, program.PlanSha256);
-            RequireOfflinePin(Path.ChangeExtension(program.PlanPath, ".program.json"), program.SidecarSha256);
+            RequirePin(program.PlanPath, program.PlanSha256);
+            RequirePin(Path.ChangeExtension(program.PlanPath, ".program.json"), program.SidecarSha256);
         }
-        void RequireOfflinePin(string path, string hash)
+        void RequirePin(string path, string hash)
         {
             var normalized = NormalizeRelative(path);
             var matches = files.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.Object
                     && NormalizeRelative(UniqueString(item, "path")) == normalized)
                 .Take(2).ToArray();
-            if (matches.Length != 1 || !FixedHash(hash, UniqueString(matches[0], "sha256")))
-                throw new InvalidDataException($"Machine policy artifact '{normalized}' is not uniquely pinned by the offline lock.");
+            if (matches.Length != 1 || (stationReceipt && UniqueString(matches[0], "path") != normalized)
+                || !FixedHash(hash, UniqueString(matches[0], "sha256")))
+                throw new InvalidDataException($"Machine policy artifact '{normalized}' is not uniquely pinned by the independent inventory.");
         }
     }
 

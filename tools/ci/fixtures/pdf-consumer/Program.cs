@@ -9,6 +9,19 @@ if (!pdf.AsSpan().StartsWith("%PDF-"u8))
 
 Console.WriteLine($"Waveform PDF rendered from the installed NuGet package ({pdf.Length} bytes).");
 
+var document = Path.GetTempFileName();
+try
+{
+    File.WriteAllBytes(document, pdf);
+    var geometry = ReportWorkerClient.InspectPdf(document);
+    var preview = ReportWorkerClient.RenderPreview(document);
+    var print = ReportWorkerClient.RenderPrintPage(document, 0);
+    if (geometry.Count != 1 || preview.Count != 1 || preview[0].PngBytes.Length == 0 || print.PngBytes.Length == 0)
+        throw new InvalidDataException("Expected one preview and one printable page.");
+    Console.WriteLine($"Installed worker rendered preview and print ({preview[0].PngBytes.Length}, {print.PngBytes.Length} bytes).");
+}
+finally { File.Delete(document); }
+
 var workerName = OperatingSystem.IsWindows()
     ? ReportWorkerClient.ExecutableName + ".exe"
     : ReportWorkerClient.ExecutableName;

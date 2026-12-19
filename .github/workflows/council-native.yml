@@ -18,6 +18,8 @@ jobs:
             rid: win-x64
           - os: macos-latest
             rid: osx-arm64
+          - os: ubuntu-latest
+            rid: linux-x64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
@@ -45,6 +47,7 @@ jobs:
           rid = os.environ["RID"]
           assert platform.machine().lower() in (["arm64","aarch64"] if rid=="osx-arm64" else ["x86_64","amd64"])
           root = Path(os.environ["RUNNER_TEMP"]) / "report-verification"
+          provision = Path("tools/Provision-ReportWorker.ps1").resolve()
           consumer = root / "consumer"
           consumer.mkdir(parents=True)
           worker = "src/HardwareTest.Report.Worker"
@@ -63,7 +66,44 @@ jobs:
           sentinel=root/"sentinel.txt"
           sentinel.write_text("native verification")
           os.environ["HARDWARETEST_REPORT_SENTINEL"]=str(sentinel)
-          dotnet(root/"app"/"PdfConsumer.dll")
+          app = root/"app"
+          runtime = app/"report-worker"/rid
+          def run(*args):
+              return subprocess.run(args,check=True,text=True,stdout=subprocess.PIPE).stdout
+          if rid=="win-x64":
+              run("pwsh","-NoProfile","-File",str(provision),str(app))
+              check = r"""
+              $ErrorActionPreference = 'Stop'
+              $runtime = Join-Path $env:RUNNER_TEMP 'report-verification/app/report-worker/win-x64'
+              $who = [Security.Principal.WindowsIdentity]::GetCurrent().User
+              if ($env:PREPARE_RUNTIME -eq 'yes') {
+                & icacls.exe $runtime /setowner '*S-1-5-32-544' /T /Q | Out-Null
+                if ($LASTEXITCODE) { throw 'ownership' }
+                & icacls.exe $runtime /deny ("*" + $who.Value + ':(OI)(CI)(WDAC,WO,WD,AD,DE)') | Out-Null
+                if ($LASTEXITCODE) { throw 'deny' }
+              }
+              $acl = Get-Acl -LiteralPath $runtime
+              if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Equals($who)) { throw 'still owner' }
+              foreach ($item in @((Get-Item $runtime)) + @(Get-ChildItem -Force -Recurse $runtime | Sort-Object FullName)) {
+                (Get-Acl $item.FullName).Sddl
+              }
+              """
+              os.environ["PREPARE_RUNTIME"]="yes"
+              before = run("pwsh","-NoProfile","-Command",check)
+              os.environ["PREPARE_RUNTIME"]="no"
+              assert before.strip()
+              print("Installed runtime owned by Administrators with explicit Operator write and DACL change denial",flush=True)
+          else:
+              assert os.getuid()!=0
+              run("sudo","chown","-R","root",str(app))
+              run("sudo","chmod","-R","a-w",str(app))
+              assert runtime.stat().st_uid == 0 and not os.access(runtime,os.W_OK)
+              assert os.access(runtime/"HardwareTest.Report.Worker",os.X_OK)
+              print("Installed root-owned read-only runtime, non-owner consumer uid",os.getuid(),flush=True)
+          dotnet(app/"PdfConsumer.dll")
+          if rid=="win-x64":
+              assert before == run("pwsh","-NoProfile","-Command",check)
+              print("Runtime ACLs unchanged", flush=True)
           assert (root/"app"/"report-worker"/rid/".OpenTapIgnore").exists()
   core:
     name: ${{ matrix.rid }} core

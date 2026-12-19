@@ -16,7 +16,7 @@ public sealed class PlanDeviceAdmissionTests
 {
     public PlanDeviceAdmissionTests() => _ = PublishedLibraryMetadataFixture.Assembly;
     private static void Bind(OpenTapSession session, TestPlan plan) => typeof(OpenTapSession).GetMethod("BindPlan", BindingFlags.Instance | BindingFlags.NonPublic)!
-        .Invoke(session, [plan, "admission.TapPlan", "admission", PlanExecutionAdmission.ForBuiltIn("admission", ProgramRequirements.Sample), null, null]);
+        .Invoke(session, [plan, "admission.TapPlan", "admission", null, null]);
     private static TestPlan Plan(params ITestStep[] steps) { var plan = new TestPlan(); foreach (var step in steps) plan.ChildTestSteps.Add(step); return plan; }
     [Fact]
     public async Task Worker_snapshot_keeps_hashes_of_the_loaded_buffers_after_sources_change()

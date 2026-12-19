@@ -39,7 +39,8 @@ public sealed partial class StationDeployment(string recipePath)
         {
             var app = Path.Combine(stage, "app");
             await DeploymentFiles.ExtractReleaseAsync(archive, asset, app, cancellationToken).ConfigureAwait(false);
-            var buildDigest = recipe.Workspace is null ? null : asset.Sha256;
+            var buildDigest = recipe.Workspace is not null || HardwareTest.MachinePolicy.MachinePolicyStore.IsProvisioned()
+                ? asset.Sha256 : null;
             if (buildDigest is not null)
                 HardwareTest.MachinePolicy.MachinePolicyStore.LoadRequired(cancellationToken)
                     .RequireBuildStage(buildDigest, app, cancellationToken);

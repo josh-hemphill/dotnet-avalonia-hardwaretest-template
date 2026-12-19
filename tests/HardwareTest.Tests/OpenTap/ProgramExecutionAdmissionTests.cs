@@ -155,10 +155,19 @@ public sealed class ProgramExecutionAdmissionTests
     [InlineData(false, true)]
     [InlineData(true, false)]
     [InlineData(true, true)]
-    public async Task Two_device_physical_admission_orders_real_cleanup_on_full_and_selected_runs(bool serialOnly, bool selected)
+    [InlineData(false, false, "valid")]
+    [InlineData(true, true, "valid")]
+    [InlineData(false, false, "missing")]
+    [InlineData(false, false, "duplicate")]
+    [InlineData(false, false, "mismatch")]
+    [InlineData(false, false, "wrong-plan")]
+    [InlineData(false, false, "no-plan")]
+    public async Task Two_device_physical_admission_orders_real_cleanup_on_full_and_selected_runs(
+        bool serialOnly, bool selected, string? receipt = null)
     {
         using var root = new TempDataDirectory();
-        var path = Path.Combine(root.Path, "meters.TapPlan");
+        var app = Directory.CreateDirectory(Path.Combine(root.Path, "app")).FullName;
+        var path = Path.Combine(Directory.CreateDirectory(Path.Combine(app, "Programs")).FullName, "meters.TapPlan");
         var sidecar = Path.ChangeExtension(path, ".program.json");
         var plan = new TestPlan();
         var first = new MockDmmInstrument { Name = "first", ResourceName = "MOCK::first" };
@@ -170,7 +179,33 @@ public sealed class ProgramExecutionAdmissionTests
         plan.ChildTestSteps.Add(new SafeShutdownStep { Name = "Second idle", Instrument = second });
         plan.Save(path);
         File.WriteAllText(sidecar, "{}");
-        using var station = PhysicalAdmissionFixture.Create(root.Path, path, sidecar);
+        using var station = PhysicalAdmissionFixture.Create(app, path, sidecar);
+        void PublishReceipt(string variant)
+        {
+            static string Hash(string file) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(file)));
+            const string planPath = "app/Programs/meters.TapPlan";
+            const string sidecarPath = "app/Programs/meters.program.json";
+            const string handoffPath = "app/Programs/bench-program.json";
+            var handoff = Path.Combine(root.Path, handoffPath);
+            File.WriteAllText(handoff, "{}");
+            var program = new { programId = "meters", planPath, sidecarPath, handoffPath,
+                planSha256 = Hash(path), sidecarSha256 = Hash(sidecar), handoffSha256 = Hash(handoff) };
+            var files = new[] { new { path = planPath, sha256 = program.planSha256 },
+                new { path = sidecarPath, sha256 = program.sidecarSha256 },
+                new { path = handoffPath, sha256 = program.handoffSha256 } }.ToList();
+            if (variant == "missing") files.RemoveAt(1);
+            if (variant == "duplicate") files.Add(files[0]);
+            if (variant == "mismatch") files[1] = new { path = sidecarPath, sha256 = program.planSha256 };
+            var data = new Dictionary<string, object> { ["program"] = program, ["files"] = files };
+            if (variant != "no-plan") data["plan"] = variant == "wrong-plan" ? sidecarPath : planPath;
+            var file = Path.Combine(root.Path, "station-receipt.json");
+            File.WriteAllText(file, JsonSerializer.Serialize(data));
+            var context = PhysicalPolicyJsonContext.Default.MachinePolicyDocument;
+            var policy = JsonSerializer.Deserialize(File.ReadAllBytes(station.PolicyPath), context)!;
+            File.WriteAllBytes(station.PolicyPath, JsonSerializer.SerializeToUtf8Bytes(
+                policy with { OfflineLockSha256 = null, StationReceiptSha256 = Hash(file) }, context));
+        }
+        if (receipt is not null) PublishReceipt("valid");
         var calls = new List<string>();
         var meters = new[] { "first", "second" }.ToDictionary(slot => slot, slot => new RecordedMeter(slot, calls) { Name = slot });
         void BindMeters(TestPlan loaded)
@@ -188,7 +223,7 @@ public sealed class ProgramExecutionAdmissionTests
         var settings = new AppSettings { DataDirectory = root.Path, UseMockVisa = serialOnly,
             SerialEndpoints = serialOnly ? [new("serial", "COM9")] : [] };
         var session = new OpenTapSession(settings, null, null, null, true, null, null,
-            () => station.Policy, bindFixtureDevices: BindMeters);
+            () => PhysicalAdmissionPolicy.LoadForTests(station.PolicyPath, app), bindFixtureDevices: BindMeters);
         await session.LoadPlanAsync(path);
         var stationSettings = new StationProfile(new Dictionary<string, string>());
         var target = selected ? session.StepTree.Single(s => s.Name == "Read second").Path : null;
@@ -198,6 +233,14 @@ public sealed class ProgramExecutionAdmissionTests
         var challenge = session.PrepareRunChallenge("1", target, true).Challenge!;
         using var control = new OpenTapRunControlState();
         control.BeginRun(CancellationToken.None);
+        if (receipt is not null and not "valid")
+        {
+            PublishReceipt(receipt);
+            _ = await Assert.ThrowsAsync<InvalidDataException>(() =>
+                session.RunWorkerAsync(new Progress<OpenTapProgress>(), control, "1", target, true, Sign(station, challenge)));
+            Assert.Empty(calls);
+            return;
+        }
         var result = await session.RunWorkerAsync(new Progress<OpenTapProgress>(), control, "1", target, true, Sign(station, challenge));
         Assert.True(result.Result == HardwareTest.Core.Runs.RunResult.Passed, result.ErrorMessage);
         Assert.Equal(!selected, calls.Contains("first.read"));

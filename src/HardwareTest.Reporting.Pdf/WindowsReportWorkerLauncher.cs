@@ -2,6 +2,8 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
 
@@ -42,8 +44,7 @@ internal static class WindowsReportWorkerLauncher
         var appContainerSid = GetOrCreateAppContainerSid();
         try
         {
-            GrantTree(Path.GetDirectoryName(Path.GetFullPath(executable))!, appContainerSid,
-                FileGenericRead | FileGenericExecute);
+            EnsureRuntimeAccess(Path.GetDirectoryName(Path.GetFullPath(executable))!, appContainerSid);
             GrantPath(stagingDirectory, appContainerSid, FileGenericRead | FileGenericExecute, inherit: false);
             GrantTree(Path.Combine(stagingDirectory, ReportWorkerClient.InputDirectoryName), appContainerSid,
                 FileGenericRead | FileGenericExecute);
@@ -215,6 +216,26 @@ internal static class WindowsReportWorkerLauncher
         if (result < 0)
             throw new Win32Exception(result & 0xffff, "Could not create the report worker AppContainer profile.");
         return sid;
+    }
+
+    private static void EnsureRuntimeAccess(string root, nint sid)
+    {
+        var acl = new DirectoryInfo(root).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access);
+        var worker = new SecurityIdentifier(sid);
+        const FileSystemRights required = FileSystemRights.ReadAndExecute;
+        foreach (FileSystemAccessRule rule in acl.GetAccessRules(true, true, typeof(SecurityIdentifier)))
+        {
+            if (rule.IdentityReference.Equals(worker) && rule.AccessControlType == AccessControlType.Allow
+                && (rule.FileSystemRights & required) == required
+                && (rule.PropagationFlags & PropagationFlags.InheritOnly) == 0)
+                return; // AppContainer launch and the readiness handshake still enforce access to every dependency.
+        }
+
+        // Only self-owned development output may be provisioned on first use.
+        using var identity = WindowsIdentity.GetCurrent();
+        if (identity.User is null || !identity.User.Equals(acl.GetOwner(typeof(SecurityIdentifier))))
+            throw new UnauthorizedAccessException("Provision the installed report worker runtime for HardwareTest.ReportWorker.");
+        GrantTree(root, sid, FileGenericRead | FileGenericExecute);
     }
 
     private static void GrantTree(string root, nint sid, uint access)

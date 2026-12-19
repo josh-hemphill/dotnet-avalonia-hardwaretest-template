@@ -113,7 +113,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         cancellationToken.ThrowIfCancellationRequested();
         _catalog.EnsurePlugins();
         var plan = SampleProgramFactory.Create();
-        BindPlan(plan, SampleProgramFactory.EmbeddedName, "Sample Hardware Suite (Demo)",
+        BindAdmittedPlan(plan, SampleProgramFactory.EmbeddedName, "Sample Hardware Suite (Demo)",
             PlanExecutionAdmission.ForBuiltIn("sample", ProgramRequirements.Sample));
         return Task.CompletedTask;
     }
@@ -124,7 +124,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         cancellationToken.ThrowIfCancellationRequested();
         _catalog.EnsurePlugins();
         var plan = BoardDemoProgramFactory.Create();
-        BindPlan(plan, BoardDemoProgramFactory.EmbeddedName, BoardDemoProgramFactory.DisplayName,
+        BindAdmittedPlan(plan, BoardDemoProgramFactory.EmbeddedName, BoardDemoProgramFactory.DisplayName,
             PlanExecutionAdmission.ForBuiltIn("board-demo", ProgramRequirements.Sample));
         return Task.CompletedTask;
     }
@@ -135,7 +135,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         cancellationToken.ThrowIfCancellationRequested();
         _catalog.EnsurePlugins();
         var plan = SweepDemoProgramFactory.Create();
-        BindPlan(plan, SweepDemoProgramFactory.EmbeddedName, SweepDemoProgramFactory.DisplayName,
+        BindAdmittedPlan(plan, SweepDemoProgramFactory.EmbeddedName, SweepDemoProgramFactory.DisplayName,
             PlanExecutionAdmission.ForBuiltIn("sweep-demo", ProgramRequirements.Sample));
         return Task.CompletedTask;
     }
@@ -146,7 +146,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         cancellationToken.ThrowIfCancellationRequested();
         _catalog.EnsurePlugins();
         var plan = TimingDemoProgramFactory.Create();
-        BindPlan(plan, TimingDemoProgramFactory.EmbeddedName, TimingDemoProgramFactory.DisplayName,
+        BindAdmittedPlan(plan, TimingDemoProgramFactory.EmbeddedName, TimingDemoProgramFactory.DisplayName,
             PlanExecutionAdmission.ForBuiltIn("timing-demo", ProgramRequirements.Sample));
         return Task.CompletedTask;
     }
@@ -157,7 +157,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         cancellationToken.ThrowIfCancellationRequested();
         _catalog.EnsurePlugins();
         var plan = EnvelopeSweepDemoProgramFactory.Create();
-        BindPlan(plan, EnvelopeSweepDemoProgramFactory.EmbeddedName, EnvelopeSweepDemoProgramFactory.DisplayName,
+        BindAdmittedPlan(plan, EnvelopeSweepDemoProgramFactory.EmbeddedName, EnvelopeSweepDemoProgramFactory.DisplayName,
             PlanExecutionAdmission.ForBuiltIn("envelope-sweep-demo", ProgramRequirements.Sample));
         return Task.CompletedTask;
     }
@@ -168,7 +168,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         cancellationToken.ThrowIfCancellationRequested();
         _catalog.EnsurePlugins();
         var plan = StationHealthDemoProgramFactory.Create();
-        BindPlan(plan, StationHealthDemoProgramFactory.EmbeddedName, StationHealthDemoProgramFactory.DisplayName,
+        BindAdmittedPlan(plan, StationHealthDemoProgramFactory.EmbeddedName, StationHealthDemoProgramFactory.DisplayName,
             PlanExecutionAdmission.ForBuiltIn(StationHealthDemoProgramFactory.CatalogId,
                 new ProgramRequirements { RequireSerial = false, RequireOperator = false }));
         return Task.CompletedTask;
@@ -187,7 +187,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         }
 
         var display = Path.GetFileNameWithoutExtension(fixtureFileName);
-        BindPlan(Create(), fixtureFileName, display,
+        BindAdmittedPlan(Create(), fixtureFileName, display,
             PlanExecutionAdmission.ForBuiltIn(display, ProgramRequirements.Sample));
         return Task.CompletedTask;
     }
@@ -243,7 +243,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         }
         _bindFixtureDevices?.Invoke(plan);
         var admission = PlanExecutionAdmission.ForFile(tapPlanPath, source, sidecarSource, sidecar, plan);
-        BindPlan(plan, tapPlanPath, string.IsNullOrWhiteSpace(plan.Name) ? Path.GetFileNameWithoutExtension(tapPlanPath) : plan.Name,
+        BindAdmittedPlan(plan, tapPlanPath, string.IsNullOrWhiteSpace(plan.Name) ? Path.GetFileNameWithoutExtension(tapPlanPath) : plan.Name,
             admission, spectrumEnvelopes, simulationScenario);
         return Task.CompletedTask;
     }
@@ -312,7 +312,17 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         return FreezeSpectrumAsync(observed, cancellationToken);
     }
 
-    private void BindPlan(TestPlan plan, string path, string displayName, PlanExecutionAdmission admission,
+    // In-memory test fixtures only. All production loaders supply explicit admission.
+    private void BindPlan(TestPlan plan, string path, string displayName,
+        IReadOnlyList<SpectrumEnvelope>? spectrumEnvelopes, string? simulationScenario)
+    {
+        if (PlanExecutionAdmission.RequiresPhysicalAdmission(_settings))
+            throw new InvalidOperationException("Synthetic plans require isolated mock settings.");
+        BindAdmittedPlan(plan, path, displayName, PlanExecutionAdmission.ForBuiltIn(displayName, ProgramRequirements.Sample),
+            spectrumEnvelopes, simulationScenario);
+    }
+
+    private void BindAdmittedPlan(TestPlan plan, string path, string displayName, PlanExecutionAdmission admission,
         IReadOnlyList<SpectrumEnvelope>? spectrumEnvelopes = null, string? simulationScenario = null)
     {
         lock (_sync)

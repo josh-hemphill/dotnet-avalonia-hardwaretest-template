@@ -24,7 +24,7 @@
                       Lines="Dedicated report worker runtime; do not scan for OpenTAP plugins."
                       Overwrite="true"
                       Condition="Exists('$(_HardwareTestReportWorkerDirectory)')" />
-    <Exec Command="chmod 700 &quot;$(_HardwareTestReportWorkerOutput)&quot;"
+    <Exec Command="chmod 755 &quot;$(_HardwareTestReportWorkerOutput)&quot;"
           Condition="$([MSBuild]::IsOSUnixLike()) And Exists('$(_HardwareTestReportWorkerOutput)')" />
   </Target>
 </Project>
