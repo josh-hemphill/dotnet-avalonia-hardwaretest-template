@@ -6,6 +6,7 @@
   </PropertyGroup>
 
   <ItemGroup><InternalsVisibleTo Include="HardwareTest.OpenTap.Host" /></ItemGroup>
+  <ItemGroup><InternalsVisibleTo Include="HardwareTest.ViewModels.Tests" /><InternalsVisibleTo Include="HardwareTest.E2E.Tests" /></ItemGroup>
   <ItemGroup>
     <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
       <_Parameter1>HardwareTest.Reporting</_Parameter1>

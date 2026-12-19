@@ -9,6 +9,7 @@ using HardwareTest.Core.Serialization;
 using HardwareTest.Core.Settings;
 using HardwareTest.Core.Time;
 using HardwareTest.Reporting.Pdf;
+using HardwareTest.MachinePolicy;
 using HardwareTest.Tests.Fixtures;
 using HardwareTest.Tests.Reporting;
 using HardwareTest.Tests.Time;
@@ -70,7 +71,7 @@ public sealed class ReportAttestationServiceTests
             RequireAttestationBeforeExport = true,
             AllowPresenceInLieuOfSigning = true,
         };
-        var service = new ReportAttestationService(
+        var service = new FixtureReportAttestationService(
             new MockOperatorCredentialBroker(canSign: true),
             store,
             settings);
@@ -83,9 +84,33 @@ public sealed class ReportAttestationServiceTests
         Assert.Equal(AttestationAlgorithm.MockHmac, result.Attestation.Algorithm);
         Assert.False(result.Attestation.EmbeddedInPdf);
         Assert.Equal(AttestationSignatureFormat.DetachedSidecar, result.Attestation.SignatureFormat);
+        Assert.Equal(AttestationSource.IsolatedMock, result.Attestation.Source);
+        Assert.True(result.Attestation.NonProduction);
+        Assert.Equal("repository-test-station", result.Attestation.StationId);
         Assert.True(service.HasValidAttestation(run, ReportKinds.Certification));
         Assert.True(File.Exists(result.Attestation.SidecarPath));
         Assert.Equal(MockOperatorCredentialBroker.MockDisplayName, run.OperatorName);
+    }
+
+    [Fact]
+    public async Task Physical_serial_mapping_blocks_mock_issuance_and_existing_authorization_even_with_mock_visa()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var run = await SeedCertificationRunAsync(store);
+        var settings = new AppSettings { UseMockVisa = true, UseMockOperatorCredential = true,
+            RequireAttestationBeforeExport = true, AllowPresenceInLieuOfSigning = false };
+        var service = new FixtureReportAttestationService(new MockOperatorCredentialBroker(canSign: true),
+            store, settings, new TestMachinePolicyProvider(() => true));
+        Assert.True((await service.AttestAsync(run, ReportKinds.Certification)).Succeeded);
+        Assert.True(service.HasValidAttestation(run, ReportKinds.Certification));
+
+        settings.SerialEndpoints = [new("physical", "COM9")];
+        Assert.False(service.HasValidAttestation(run, ReportKinds.Certification));
+        Assert.False((await service.AttestAsync(run, ReportKinds.Certification)).Succeeded);
+        settings.SerialEndpoints = [];
+        Assert.True(service.HasValidAttestation(run, ReportKinds.Certification));
+        Assert.True((await service.AttestAsync(run, ReportKinds.Certification)).Succeeded);
     }
 
     [Fact]
@@ -100,15 +125,20 @@ public sealed class ReportAttestationServiceTests
             RequireAttestationBeforeExport = true,
             AllowPresenceInLieuOfSigning = false,
         };
-        var mockService = new ReportAttestationService(
+        var mockService = new FixtureReportAttestationService(
             new MockOperatorCredentialBroker(canSign: true),
             store,
-            settings);
-        Assert.True((await mockService.AttestAsync(run, ReportKinds.Certification)).Succeeded);
+            settings,
+            new TestMachinePolicyProvider(() => true));
+        var issued = await mockService.AttestAsync(run, ReportKinds.Certification);
+        Assert.True(issued.Succeeded);
+        Assert.True(issued.Attestation!.NonProduction);
+        Assert.Equal(AttestationSource.IsolatedMock, issued.Attestation.Source);
         Assert.True(mockService.HasValidAttestation(run, ReportKinds.Certification));
 
         using var physicalBroker = new SoftwarePdfBroker();
-        var physicalService = new ReportAttestationService(physicalBroker, store, settings);
+        var physicalService = new FixtureReportAttestationService(
+            physicalBroker, store, settings, new TestMachinePolicyProvider(() => false));
         Assert.False(physicalService.HasValidAttestation(run, ReportKinds.Certification));
 
         settings.UseMockOperatorCredential = false;
@@ -132,7 +162,8 @@ public sealed class ReportAttestationServiceTests
             settings,
             new MockOperatorCredentialBroker(canSign: true),
             physicalBroker);
-        var service = new ReportAttestationService(broker, store, settings);
+        var service = new FixtureReportAttestationService(
+            broker, store, settings, new TestMachinePolicyProvider(() => settings.UseMockOperatorCredential));
         Assert.True((await service.AttestAsync(run, ReportKinds.Certification)).Succeeded);
         Assert.True(service.HasValidAttestation(run, ReportKinds.Certification));
 
@@ -141,6 +172,124 @@ public sealed class ReportAttestationServiceTests
 
         settings.UseMockOperatorCredential = true;
         Assert.True(service.HasValidAttestation(run, ReportKinds.Certification));
+    }
+
+    [Fact]
+    public async Task Mock_issuances_follow_protected_policy_rotation()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var run = await SeedCertificationRunAsync(store);
+        var settings = new AppSettings
+        {
+            UseMockOperatorCredential = true,
+            UseMockVisa = true,
+            RequireAttestationBeforeExport = true,
+        };
+        var policyVersion = "isolated-v1";
+        var policyDigest = "ISOLATED-DIGEST-V1";
+        var policy = new TestMachinePolicyProvider(
+            () => true,
+            () => policyVersion,
+            () => policyDigest);
+        var service = new FixtureReportAttestationService(
+            new MockOperatorCredentialBroker(canSign: true), store, settings, policy);
+
+        var first = await service.AttestAsync(run, ReportKinds.Certification);
+        Assert.True(first.Succeeded);
+        var firstArtifact = Assert.Single(run.Reports, item => item.RevisionId == first.Attestation!.RevisionId);
+        Assert.True(service.HasValidAttestation(run, ReportKinds.Certification, firstArtifact.RevisionId));
+
+        policyVersion = "isolated-v2";
+        policyDigest = "ISOLATED-DIGEST-V2";
+        Assert.False(service.HasValidAttestation(run, ReportKinds.Certification, firstArtifact.RevisionId));
+        Assert.Null(service.AuthorizeAction(
+            run, ReportKinds.Certification, firstArtifact.PdfPath, ReportActionKind.Print));
+
+        var second = await service.AttestAsync(run, ReportKinds.Certification);
+        Assert.True(second.Succeeded);
+        Assert.False(service.HasValidAttestation(run, ReportKinds.Certification, firstArtifact.RevisionId));
+        Assert.True(service.HasValidAttestation(run, ReportKinds.Certification, second.Attestation!.RevisionId));
+    }
+
+    [Fact]
+    public async Task Mock_signature_requires_persisted_nonproduction_classification()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var run = await SeedCertificationRunAsync(store);
+        var settings = new AppSettings
+        {
+            UseMockOperatorCredential = true,
+            UseMockVisa = true,
+            RequireAttestationBeforeExport = true,
+        };
+        var service = new FixtureReportAttestationService(
+            new MockOperatorCredentialBroker(canSign: true),
+            store,
+            settings,
+            new TestMachinePolicyProvider(() => true));
+        var result = await service.AttestAsync(run, ReportKinds.Certification);
+        Assert.True(result.Succeeded);
+        var attestation = result.Attestation!;
+        var artifact = Assert.Single(run.Reports, item => item.RevisionId == attestation.RevisionId);
+        var sidecar = JsonSerializer.Deserialize(
+            await File.ReadAllBytesAsync(attestation.SidecarPath!),
+            AppJsonContext.Default.ReportAttestationSidecar)!;
+
+        // A run-directory writer can keep the valid mock HMAC because this classification is outside its payload.
+        attestation.NonProduction = false;
+        sidecar.Attestation.NonProduction = false;
+        var forgedSidecar = JsonSerializer.SerializeToUtf8Bytes(
+            sidecar, AppJsonContext.Default.ReportAttestationSidecar);
+        await File.WriteAllBytesAsync(attestation.SidecarPath!, forgedSidecar);
+        artifact.SidecarSha256 = Convert.ToHexString(SHA256.HashData(forgedSidecar));
+
+        Assert.False(service.HasValidAttestation(run, ReportKinds.Certification, artifact.RevisionId));
+        Assert.Null(service.AuthorizeAction(
+            run, ReportKinds.Certification, artifact.PdfPath, ReportActionKind.Print));
+    }
+
+    [Fact]
+    public async Task Physical_issuances_follow_approved_signer_rotation()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var run = await SeedCertificationRunAsync(store);
+        using var firstBroker = new SoftwarePdfBroker();
+        using var secondBroker = new SoftwarePdfBroker();
+        var approvedSigner = firstBroker.Credential.Thumbprint!;
+        var policyVersion = "physical-v1";
+        var policyDigest = "PHYSICAL-DIGEST-V1";
+        var policy = new TestMachinePolicyProvider(
+            () => false,
+            () => policyVersion,
+            () => policyDigest,
+            () => approvedSigner);
+        var settings = new AppSettings { RequireAttestationBeforeExport = true };
+        settings.ReadSigningPolicy = () => MachinePolicyFixture.Signers(approvedSigner)();
+        var firstService = new FixtureReportAttestationService(firstBroker, store, settings, policy);
+
+        var first = await firstService.AttestAsync(
+            run, ReportKinds.Certification, pin: SoftwarePdfBroker.Pin);
+        Assert.True(first.Succeeded);
+        Assert.True(firstService.HasValidAttestation(
+            run, ReportKinds.Certification, first.Attestation!.RevisionId));
+
+        approvedSigner = secondBroker.Credential.Thumbprint!;
+        policyVersion = "physical-v2";
+        policyDigest = "PHYSICAL-DIGEST-V2";
+        var secondService = new FixtureReportAttestationService(secondBroker, store, settings, policy);
+        Assert.False(secondService.HasValidAttestation(
+            run, ReportKinds.Certification, first.Attestation.RevisionId));
+
+        var second = await secondService.AttestAsync(
+            run, ReportKinds.Certification, pin: SoftwarePdfBroker.Pin);
+        Assert.True(second.Succeeded);
+        Assert.False(secondService.HasValidAttestation(
+            run, ReportKinds.Certification, first.Attestation.RevisionId));
+        Assert.True(secondService.HasValidAttestation(
+            run, ReportKinds.Certification, second.Attestation!.RevisionId));
     }
 
     [Fact]
@@ -154,15 +303,113 @@ public sealed class ReportAttestationServiceTests
             RequireAttestationBeforeExport = true,
             AllowPresenceInLieuOfSigning = true,
         };
-        var service = new ReportAttestationService(
+        var service = new FixtureReportAttestationService(
             new MockOperatorCredentialBroker(canSign: false),
             store,
             settings);
-        var result = await service.AttestAsync(run, ReportKinds.Certification);
+        var result = await service.AttestForActionAsync(
+            run, ReportKinds.Certification, ReportActionKind.Print);
         Assert.True(result.Succeeded);
         Assert.Equal(AttestationKind.Presence, result.Attestation!.Kind);
         Assert.Equal(AttestationAlgorithm.Presence, result.Attestation.Algorithm);
-        Assert.True(service.HasValidAttestation(run, ReportKinds.Certification));
+        Assert.False(service.HasValidAttestation(run, ReportKinds.Certification));
+        var authorization = Assert.IsType<ReportActionAuthorization>(result.Authorization);
+        var artifact = Assert.Single(run.Reports, item => item.RevisionId == result.Attestation.RevisionId);
+        Assert.True(authorization.TryAdopt(
+            authorization.TransitionId, run.RunId, artifact.RevisionId!, artifact.Kind, artifact.PdfPath));
+        authorization.Consume(new ReportActionSubmission(artifact.PdfPath));
+        Assert.Throws<InvalidOperationException>(() =>
+            authorization.Consume(new ReportActionSubmission(artifact.PdfPath)));
+        var restarted = new FixtureReportAttestationService(
+            new MockOperatorCredentialBroker(canSign: false),
+            store,
+            settings);
+        Assert.False(restarted.HasValidAttestation(run, ReportKinds.Certification));
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task Presence_authorization_rejects_changed_bytes_or_expiry(bool changeBytes, bool expire)
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var run = await SeedCertificationRunAsync(store);
+        var clock = new FakeClock(DateTimeOffset.UnixEpoch.AddDays(20));
+        var service = new FixtureReportAttestationService(
+            new MockOperatorCredentialBroker(clock: clock, canSign: false),
+            store,
+            new AppSettings { RequireAttestationBeforeExport = true, AllowPresenceInLieuOfSigning = true },
+            clock);
+        var result = await service.AttestForActionAsync(
+            run, ReportKinds.Certification, ReportActionKind.Print);
+        var authorization = Assert.IsType<ReportActionAuthorization>(result.Authorization);
+        var artifact = Assert.Single(run.Reports, item => item.RevisionId == result.Attestation!.RevisionId);
+        Assert.True(authorization.TryAdopt(
+            authorization.TransitionId, run.RunId, artifact.RevisionId!, artifact.Kind, artifact.PdfPath));
+        if (changeBytes) await File.AppendAllTextAsync(artifact.PdfPath, "changed after capture");
+        if (expire) clock.Advance(TimeSpan.FromSeconds(61));
+
+        Assert.Throws<InvalidOperationException>(() =>
+            authorization.Consume(new ReportActionSubmission(artifact.PdfPath)));
+        Assert.False(authorization.IsActive);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Simulation_profile_alone_blocks_ordinary_mock_evidence_and_revokes_pending_actions(bool canSign)
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var run = await SeedCertificationRunAsync(store);
+        Assert.Null(run.Simulation);
+        var settings = new AppSettings
+        {
+            UseMockVisa = true, UseMockOperatorCredential = true,
+            RequireAttestationBeforeExport = true, AllowPresenceInLieuOfSigning = true,
+        };
+        var service = new FixtureReportAttestationService(new MockOperatorCredentialBroker(canSign: canSign),
+            store, settings);
+        var issued = await service.AttestForActionAsync(run, ReportKinds.Certification, ReportActionKind.Print);
+        Assert.True(issued.Succeeded, issued.Message);
+        var grant = Assert.IsType<ReportActionAuthorization>(issued.Authorization);
+        var artifact = Assert.Single(run.Reports, item => item.RevisionId == issued.Attestation!.RevisionId);
+        Assert.True(grant.TryAdopt(grant.TransitionId, run.RunId, artifact.RevisionId!, artifact.Kind, artifact.PdfPath));
+        Assert.Equal(canSign, service.HasValidAttestation(run, ReportKinds.Certification));
+
+        settings.NativeGpibSimulation = new("transcript.json", new string('A', 64));
+        Assert.Empty(settings.NativeGpibEndpoints);
+        Assert.Empty(settings.SerialEndpoints);
+        Assert.False(service.HasValidAttestation(run, ReportKinds.Certification));
+        Assert.Throws<InvalidOperationException>(() => grant.Consume(new ReportActionSubmission(artifact.PdfPath)));
+        var denied = await service.AttestForActionAsync(run, ReportKinds.Certification, ReportActionKind.Print);
+        Assert.False(denied.Succeeded);
+        Assert.Null(denied.Authorization);
+        Assert.Single(run.Attestations);
+        settings.NativeGpibSimulation = null;
+        Assert.Equal(canSign, service.HasValidAttestation(run, ReportKinds.Certification));
+        Assert.True((await service.AttestForActionAsync(run, ReportKinds.Certification, ReportActionKind.Print)).Succeeded);
+    }
+
+    [Fact]
+    public async Task Simulation_provenance_is_diagnostic_only_and_cannot_issue()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var run = await SeedCertificationRunAsync(store);
+        run.Simulation = new RunSimulationEvidence("scripted", new string('A', 64));
+        await store.SaveAsync(run);
+        var service = new FixtureReportAttestationService(
+            new MockOperatorCredentialBroker(), store, new AppSettings { RequireAttestationBeforeExport = true });
+
+        var result = await service.AttestForActionAsync(
+            run, ReportKinds.Certification, ReportActionKind.ExportPackage);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("diagnostic-only", result.Message, StringComparison.Ordinal);
+        Assert.Empty(run.Attestations);
+        Assert.Null(result.Authorization);
     }
 
     [Fact]
@@ -176,7 +423,7 @@ public sealed class ReportAttestationServiceTests
             RequireAttestationBeforeExport = true,
             AllowPresenceInLieuOfSigning = false,
         };
-        var service = new ReportAttestationService(
+        var service = new FixtureReportAttestationService(
             new MockOperatorCredentialBroker(canSign: false),
             store,
             settings);
@@ -197,7 +444,7 @@ public sealed class ReportAttestationServiceTests
             RequireAttestationBeforeExport = true,
             AllowPresenceInLieuOfSigning = true,
         };
-        var service = new ReportAttestationService(
+        var service = new FixtureReportAttestationService(
             new MockOperatorCredentialBroker(canSign: true),
             store,
             settings);
@@ -213,7 +460,7 @@ public sealed class ReportAttestationServiceTests
     public void NeedsAttestation_false_for_status_only_runs()
     {
         var settings = new AppSettings { RequireAttestationBeforeExport = true };
-        var service = new ReportAttestationService(
+        var service = new FixtureReportAttestationService(
             new MockOperatorCredentialBroker(),
             new FileRunStore(Path.Combine(Path.GetTempPath(), "unused-attest")),
             settings);
@@ -269,7 +516,7 @@ public sealed class ReportAttestationServiceTests
         var originalCertBytes = await File.ReadAllBytesAsync(WorkingCertificationPath(run));
         using var broker = new SoftwarePdfBroker();
         var reports = new RecordingReportService();
-        var service = new ReportAttestationService(
+        var service = new FixtureReportAttestationService(
             broker,
             store,
             ApprovedFor(broker.Credential, new AppSettings
@@ -320,7 +567,7 @@ public sealed class ReportAttestationServiceTests
         var run = await SeedCertificationRunAsync(store);
         using var broker = new SoftwarePdfBroker();
         var settings = new AppSettings { ReadSigningPolicy = MachinePolicyFixture.Signers(entry is null ? [] : [entry]) };
-        var service = new ReportAttestationService(broker, store, settings);
+        var service = new FixtureReportAttestationService(broker, store, settings);
 
         var result = await service.AttestAsync(run, ReportKinds.Certification, pin: SoftwarePdfBroker.Pin);
 
@@ -339,7 +586,7 @@ public sealed class ReportAttestationServiceTests
         using var first = new SoftwarePdfBroker();
         using var next = new SoftwarePdfBroker();
         var settings = ApprovedFor(first.Credential);
-        var service = new ReportAttestationService(first, store, settings);
+        var service = new FixtureReportAttestationService(first, store, settings);
         Assert.True((await service.AttestAsync(run, ReportKinds.Certification, pin: SoftwarePdfBroker.Pin)).Succeeded);
         var saved = (await store.LoadAsync(run.RunId))!;
         var artifact = ReportRevisions.Latest(saved, ReportKinds.Certification)!;
@@ -358,7 +605,7 @@ public sealed class ReportAttestationServiceTests
             : HardwareTest.Tests.Deployment.MachinePolicyTests.ReadSigningPolicy(approved);
         Assert.False(service.HasValidAttestation(saved, ReportKinds.Certification));
         Assert.True(ReportAttestationService.HasIntactIssuedFiles(saved, artifact));
-        var replacement = new ReportAttestationService(next, store, settings);
+        var replacement = new FixtureReportAttestationService(next, store, settings);
         var issuance = await replacement.AttestAsync(saved, ReportKinds.Certification, pin: SoftwarePdfBroker.Pin);
         Assert.True(issuance.Succeeded, issuance.Message);
         var updated = (await store.LoadAsync(run.RunId))!;
@@ -381,7 +628,7 @@ public sealed class ReportAttestationServiceTests
         using var approvedBroker = new SoftwarePdfBroker();
         using var attackerBroker = new SoftwarePdfBroker();
         var settings = ApprovedFor(approvedBroker.Credential);
-        var service = new ReportAttestationService(approvedBroker, store, settings);
+        var service = new FixtureReportAttestationService(approvedBroker, store, settings);
         var issued = await service.AttestAsync(run, ReportKinds.Certification, pin: SoftwarePdfBroker.Pin);
         Assert.True(issued.Succeeded);
         Assert.True(service.HasValidAttestation(run, ReportKinds.Certification));
@@ -430,7 +677,7 @@ public sealed class ReportAttestationServiceTests
         var run = await SeedCertificationRunAsync(store);
         using var physicalBroker = new SoftwarePdfBroker();
         var settings = ApprovedFor(physicalBroker.Credential, new AppSettings { UseMockOperatorCredential = false });
-        var service = new ReportAttestationService(physicalBroker, store, settings);
+        var service = new FixtureReportAttestationService(physicalBroker, store, settings);
         var issued = await service.AttestAsync(run, ReportKinds.Certification, pin: SoftwarePdfBroker.Pin);
         Assert.True(issued.Succeeded);
 
@@ -465,7 +712,7 @@ public sealed class ReportAttestationServiceTests
         var store = new FileRunStore(temp.RunsDirectory);
         var run = await SeedCertificationRunAsync(store);
         using var broker = new SoftwarePdfBroker();
-        var service = new ReportAttestationService(
+        var service = new FixtureReportAttestationService(
             broker,
             store,
             ApprovedFor(broker.Credential, new AppSettings
@@ -490,7 +737,7 @@ public sealed class ReportAttestationServiceTests
         var store = new FileRunStore(temp.RunsDirectory);
         var run = await SeedCertificationRunAsync(store);
         using var broker = new SoftwarePdfBroker();
-        var service = new ReportAttestationService(
+        var service = new FixtureReportAttestationService(
             broker,
             store,
             ApprovedFor(broker.Credential, new AppSettings
@@ -520,7 +767,7 @@ public sealed class ReportAttestationServiceTests
         using var temp = new TempDataDirectory();
         var store = new FileRunStore(temp.RunsDirectory);
         var run = await SeedCertificationRunAsync(store);
-        var service = new ReportAttestationService(
+        var service = new FixtureReportAttestationService(
             new MockOperatorCredentialBroker(canSign: true),
             store,
             new AppSettings
@@ -542,7 +789,7 @@ public sealed class ReportAttestationServiceTests
         var original = await File.ReadAllBytesAsync(run.Reports[0].PdfPath);
         using var broker = new SoftwarePdfBroker { Mode = "failure" };
         var reports = new RecordingReportService();
-        var service = new ReportAttestationService(
+        var service = new FixtureReportAttestationService(
             broker,
             store,
             ApprovedFor(broker.Credential, new AppSettings
@@ -564,13 +811,13 @@ public sealed class ReportAttestationServiceTests
     }
 
     [Fact]
-    public async Task Attest_unavailable_embedded_signing_after_pin_records_presence_when_policy_allows()
+    public async Task Attest_unavailable_embedded_signing_after_pin_does_not_downgrade_to_presence()
     {
         using var temp = new TempDataDirectory();
         var store = new FileRunStore(temp.RunsDirectory);
         var run = await SeedCertificationRunAsync(store);
         var reports = new RecordingReportService();
-        var service = new ReportAttestationService(
+        var service = new FixtureReportAttestationService(
             new UnavailableEmbeddedBroker(),
             store,
             new AppSettings
@@ -585,9 +832,10 @@ public sealed class ReportAttestationServiceTests
             ReportKinds.Certification,
             pin: "123456");
 
-        Assert.True(result.Succeeded);
-        Assert.Equal(AttestationKind.Presence, result.Attestation!.Kind);
-        Assert.Equal(AttestationKind.Presence, reports.LastIdentity!.Kind);
+        Assert.False(result.Succeeded);
+        Assert.Null(result.Attestation);
+        Assert.Null(reports.LastIdentity);
+        Assert.Empty(run.Attestations);
     }
 
     [Theory]
@@ -611,7 +859,7 @@ public sealed class ReportAttestationServiceTests
         var store = new FileRunStore(temp.RunsDirectory);
         var run = await SeedCertificationRunAsync(store);
         using var broker = new SoftwarePdfBroker();
-        var service = new ReportAttestationService(broker, store,
+        var service = new FixtureReportAttestationService(broker, store,
             ApprovedFor(broker.Credential, new AppSettings { AllowPresenceInLieuOfSigning = true }));
         Assert.True((await service.AttestAsync(run, ReportKinds.Certification, pin: SoftwarePdfBroker.Pin)).Succeeded);
         var snapshot = await PublicationSnapshot.CaptureAsync(run, store);
@@ -636,7 +884,7 @@ public sealed class ReportAttestationServiceTests
         var store = new FileRunStore(temp.RunsDirectory);
         var run = await SeedCertificationRunAsync(store);
         using var broker = new SoftwarePdfBroker();
-        var service = new ReportAttestationService(broker, store,
+        var service = new FixtureReportAttestationService(broker, store,
             ApprovedFor(broker.Credential, new AppSettings { AllowPresenceInLieuOfSigning = true }));
         Assert.True((await service.AttestAsync(run, ReportKinds.Certification, pin: SoftwarePdfBroker.Pin)).Succeeded);
         var snapshot = await PublicationSnapshot.CaptureAsync(run, store);
@@ -667,7 +915,7 @@ public sealed class ReportAttestationServiceTests
         var run = await SeedCertificationRunAsync(store);
         using var broker = new SoftwarePdfBroker();
         var faultingStore = new FaultingRunStore(store);
-        var service = new ReportAttestationService(broker, faultingStore, ApprovedFor(broker.Credential));
+        var service = new FixtureReportAttestationService(broker, faultingStore, ApprovedFor(broker.Credential));
         Assert.True((await service.AttestAsync(run, ReportKinds.Certification, pin: SoftwarePdfBroker.Pin)).Succeeded);
         var snapshot = await PublicationSnapshot.CaptureAsync(run, store);
         faultingStore.FailSave = true;
@@ -689,7 +937,7 @@ public sealed class ReportAttestationServiceTests
         var run = await SeedCertificationRunAsync(store);
         using var broker = new SoftwarePdfBroker();
         var faultingStore = new FaultingRunStore(store);
-        var service = new ReportAttestationService(broker, faultingStore, ApprovedFor(broker.Credential));
+        var service = new FixtureReportAttestationService(broker, faultingStore, ApprovedFor(broker.Credential));
         Assert.True((await service.AttestAsync(run, ReportKinds.Certification, pin: SoftwarePdfBroker.Pin)).Succeeded);
         var snapshot = await PublicationSnapshot.CaptureAsync(run, store);
         faultingStore.CancelSave = true;
@@ -708,7 +956,7 @@ public sealed class ReportAttestationServiceTests
         var store = new FileRunStore(temp.RunsDirectory);
         var run = await SeedCertificationRunAsync(store);
         using var broker = new SoftwarePdfBroker();
-        var service = new ReportAttestationService(broker, store, ApprovedFor(broker.Credential));
+        var service = new FixtureReportAttestationService(broker, store, ApprovedFor(broker.Credential));
         var signed = await service.AttestAsync(run, ReportKinds.Certification, pin: SoftwarePdfBroker.Pin);
         Assert.True(signed.Succeeded);
         // The valid certificate/CMS sidecar cannot authorize the physical detached route.
@@ -728,7 +976,7 @@ public sealed class ReportAttestationServiceTests
         var store = new FileRunStore(temp.RunsDirectory);
         var run = await SeedCertificationRunAsync(store);
         using var broker = new SoftwarePdfBroker();
-        var service = new ReportAttestationService(broker, store, ApprovedFor(broker.Credential));
+        var service = new FixtureReportAttestationService(broker, store, ApprovedFor(broker.Credential));
         var signed = await service.AttestAsync(run, ReportKinds.Certification, pin: SoftwarePdfBroker.Pin);
         Assert.True(signed.Succeeded);
         signed.Attestation!.Thumbprint = thumbprint;
@@ -743,7 +991,7 @@ public sealed class ReportAttestationServiceTests
         var store = new FileRunStore(temp.RunsDirectory);
         var run = await SeedCertificationRunAsync(store);
         using var broker = new SoftwarePdfBroker();
-        var service = new ReportAttestationService(broker, store, ApprovedFor(broker.Credential));
+        var service = new FixtureReportAttestationService(broker, store, ApprovedFor(broker.Credential));
         var signed = await service.AttestAsync(run, ReportKinds.Certification, pin: SoftwarePdfBroker.Pin);
         Assert.True(signed.Succeeded);
         var issued = ReportAttestationService.ResolveIssuedPdfPath(run, ReportKinds.Certification)!;
@@ -766,7 +1014,7 @@ public sealed class ReportAttestationServiceTests
         var run = await SeedCertificationRunAsync(store);
         var broker = new MockOperatorCredentialBroker(canSign: true);
         var settings = new AppSettings { AllowPresenceInLieuOfSigning = true };
-        var initialService = new ReportAttestationService(broker, store, settings);
+        var initialService = new FixtureReportAttestationService(broker, store, settings);
         Assert.True((await initialService.AttestAsync(run, ReportKinds.Certification)).Succeeded);
         var reports = new RecordingReportService { ReturnEmptyPdf = true };
         if (emptyWorking)
@@ -774,7 +1022,7 @@ public sealed class ReportAttestationServiceTests
             await File.WriteAllBytesAsync(WorkingCertificationPath(run), []);
         }
         var snapshot = await PublicationSnapshot.CaptureAsync(run, store);
-        var service = new ReportAttestationService(broker, store, settings,
+        var service = new FixtureReportAttestationService(broker, store, settings,
             reports: emptyWorking ? null : new Lazy<IReportService>(() => reports));
 
         var result = await service.AttestAsync(run, ReportKinds.Certification, skipSigning: presence);
@@ -796,7 +1044,7 @@ public sealed class ReportAttestationServiceTests
         using var broker = new SoftwarePdfBroker();
         var clock = new FakeClock(DateTimeOffset.UtcNow.AddHours(1));
         var reports = new RecordingReportService { CompiledTitleSuffix = "first issue" };
-        var service = new ReportAttestationService(broker, store, ApprovedFor(broker.Credential), clock,
+        var service = new FixtureReportAttestationService(broker, store, ApprovedFor(broker.Credential), clock,
             new Lazy<IReportService>(() => reports));
         var first = await service.AttestAsync(run, ReportKinds.Certification, pin: SoftwarePdfBroker.Pin);
         Assert.True(first.Succeeded);
@@ -838,7 +1086,7 @@ public sealed class ReportAttestationServiceTests
         var broker = new MockOperatorCredentialBroker(clock);
         // Model a custom template whose bytes are identical across different certifiers.
         var renderer = new RecordingReportService { FixedPdf = PdfTestFixture.CreateMinimalPdf("Static proof") };
-        var service = new ReportAttestationService(broker, store,
+        var service = new FixtureReportAttestationService(broker, store,
             new AppSettings { AllowPresenceInLieuOfSigning = true }, clock, new Lazy<IReportService>(() => renderer));
         var firstIdentity = new OperatorCredential
         {
@@ -879,7 +1127,7 @@ public sealed class ReportAttestationServiceTests
             await File.ReadAllBytesAsync(evidence.SidecarPath!), AppJsonContext.Default.ReportAttestationSidecar)!;
         Assert.Equal(expected.DisplayName, selectedSidecar.Attestation.DisplayName);
         Assert.Equal(expectedPath, ReportAttestationService.ResolvePrintOrExportPdfPath(run, WorkingCertificationPath(run)));
-        Assert.True(service.HasValidAttestation(run, ReportKinds.Certification));
+        Assert.Equal(!presence, service.HasValidAttestation(run, ReportKinds.Certification));
         Assert.Equal(firstBytes, await File.ReadAllBytesAsync(firstPath));
         Assert.Equal(firstSidecarBytes, await File.ReadAllBytesAsync(first.Attestation.SidecarPath!));
         Assert.Equal(2, run.Attestations.Count);
@@ -910,7 +1158,7 @@ public sealed class ReportAttestationServiceTests
         var store = new FileRunStore(temp.RunsDirectory);
         var run = await SeedCertificationRunAsync(store);
         using var broker = new SoftwarePdfBroker();
-        var service = new ReportAttestationService(broker, store, ApprovedFor(broker.Credential));
+        var service = new FixtureReportAttestationService(broker, store, ApprovedFor(broker.Credential));
         Assert.True((await service.AttestAsync(run, ReportKinds.Certification, pin: SoftwarePdfBroker.Pin)).Succeeded);
         var prior = await PublicationSnapshot.CaptureAsync(run, store);
         var priorAttestationMetadata = JsonSerializer.Serialize(Assert.Single(run.Attestations),
@@ -944,7 +1192,7 @@ public sealed class ReportAttestationServiceTests
         using var temp = new TempDataDirectory();
         var store = new FileRunStore(temp.RunsDirectory);
         var run = await SeedCertificationRunAsync(store);
-        var service = new ReportAttestationService(
+        var service = new FixtureReportAttestationService(
             new MockOperatorCredentialBroker(canSign: true),
             store,
             new AppSettings
@@ -972,7 +1220,7 @@ public sealed class ReportAttestationServiceTests
         var run = await SeedCertificationRunAsync(store);
         run.OperatorName = "Session Technician";
         await store.SaveAsync(run);
-        var service = new ReportAttestationService(
+        var service = new FixtureReportAttestationService(
             new MockOperatorCredentialBroker(canSign: true),
             store,
             new AppSettings { RequireAttestationBeforeExport = true });
@@ -990,7 +1238,7 @@ public sealed class ReportAttestationServiceTests
         var run = await SeedCertificationRunAsync(store);
         var workingPath = WorkingCertificationPath(run);
         var original = await File.ReadAllBytesAsync(workingPath);
-        var service = new ReportAttestationService(
+        var service = new FixtureReportAttestationService(
             new MockOperatorCredentialBroker(canSign: true),
             store,
             new AppSettings
@@ -1018,7 +1266,7 @@ public sealed class ReportAttestationServiceTests
         var run = await SeedCertificationRunAsync(store, includeStatus: true);
         var originalCertBytes = await File.ReadAllBytesAsync(WorkingCertificationPath(run));
         var reports = new RecordingReportService();
-        var service = new ReportAttestationService(
+        var service = new FixtureReportAttestationService(
             new MockOperatorCredentialBroker(canSign: true),
             store,
             new AppSettings { RequireAttestationBeforeExport = true },
@@ -1059,7 +1307,7 @@ public sealed class ReportAttestationServiceTests
         run.Attestations.Add(new ReportAttestation { ReportKind = ReportKinds.Certification, SidecarPath = sidecar });
         run.SchemaVersion = version;
         run.IsSchemaReadOnly = readOnly;
-        var service = new ReportAttestationService(new MockOperatorCredentialBroker(), store, new AppSettings());
+        var service = new FixtureReportAttestationService(new MockOperatorCredentialBroker(), store, new AppSettings());
 
         _ = await Assert.ThrowsAnyAsync<InvalidOperationException>(() => service.AttestAsync(run, ReportKinds.Certification));
 
@@ -1070,7 +1318,7 @@ public sealed class ReportAttestationServiceTests
     }
 
     [Fact]
-    public async Task Prepared_session_survives_compile_and_settings_changes_until_commit()
+    public async Task Broker_switch_during_compile_prevents_publication()
     {
         using var temp = new TempDataDirectory();
         var store = new FileRunStore(temp.RunsDirectory); var run = await SeedCertificationRunAsync(store);
@@ -1089,11 +1337,12 @@ public sealed class ReportAttestationServiceTests
         {
             BeforeCompile = () => { Assert.False(token.Closed); Assert.Equal(0, token.SignCount); settings.UseMockOperatorCredential = true; },
         };
-        var service = new ReportAttestationService(router, store, settings, reports: new Lazy<IReportService>(() => reports));
+        var service = new FixtureReportAttestationService(router, store, settings, reports: new Lazy<IReportService>(() => reports));
         var result = await service.AttestAsync(run, ReportKinds.Certification, token.Credential, "1234");
-        Assert.True(result.Succeeded, result.Message); Assert.Equal(1, token.SignCount); Assert.True(token.Closed); Assert.True(backend.Closed);
-        Assert.Equal(AttestationAlgorithm.PivRsaPkcs1Sha256, result.Attestation!.Algorithm);
-        Assert.True(service.HasValidAttestation(run, ReportKinds.Certification));
+        Assert.False(result.Succeeded); Assert.Equal(1, token.SignCount); Assert.True(token.Closed); Assert.True(backend.Closed);
+        Assert.Contains("credential mode changed", result.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(run.Attestations);
+        Assert.False(service.HasValidAttestation(run, ReportKinds.Certification));
     }
 
     [Fact]
@@ -1110,7 +1359,7 @@ public sealed class ReportAttestationServiceTests
             ReturnEmptyPdf = true,
             BeforeCompile = () => { Assert.True(token.Bound); Assert.False(token.Closed); }
         };
-        var service = new ReportAttestationService(new Pkcs11OperatorCredentialBroker(
+        var service = new FixtureReportAttestationService(new Pkcs11OperatorCredentialBroker(
                 () => MachinePolicyFixture.Policy(), _ => backend, new MachinePolicyFixture.NativeTrust(),
                 signPdf: PadesSignature.TrySign),
             store, settings, reports: new Lazy<IReportService>(() => reports));
@@ -1134,7 +1383,7 @@ public sealed class ReportAttestationServiceTests
             () => MachinePolicyFixture.Policy(), _ => backend, new MachinePolicyFixture.NativeTrust(),
             signPdf: PadesSignature.TrySign);
         var reports = new RecordingReportService { BeforeCompile = () => cancellation.Cancel() };
-        var service = new ReportAttestationService(broker, store, settings, reports: new Lazy<IReportService>(() => reports));
+        var service = new FixtureReportAttestationService(broker, store, settings, reports: new Lazy<IReportService>(() => reports));
         _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.AttestAsync(run, ReportKinds.Certification, token.Credential, "1234", cancellationToken: cancellation.Token));
         Assert.Empty(run.Attestations); Assert.Null(ReportAttestationService.ResolveIssuedPdfPath(run, ReportKinds.Certification));
         Assert.Equal(0, token.SignCount); Assert.True(token.Closed); Assert.True(backend.Closed);
@@ -1149,7 +1398,7 @@ public sealed class ReportAttestationServiceTests
         token.BeforeSign = () => cancellation.Cancel();
         var backend = new PreparedPkcs11Tests.TestBackend(token);
         var settings = ApprovedFor(token.Credential, new AppSettings { Pkcs11LibraryPath = "injected" });
-        var service = new ReportAttestationService(new Pkcs11OperatorCredentialBroker(
+        var service = new FixtureReportAttestationService(new Pkcs11OperatorCredentialBroker(
             () => MachinePolicyFixture.Policy(), _ => backend, new MachinePolicyFixture.NativeTrust(),
             signPdf: PadesSignature.TrySign), store, settings);
         _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.AttestAsync(run, ReportKinds.Certification, token.Credential, "1234", cancellationToken: cancellation.Token));
@@ -1168,7 +1417,7 @@ public sealed class ReportAttestationServiceTests
         using var token = new PreparedPkcs11Tests.TestToken { SignFailure = failure };
         var backend = new PreparedPkcs11Tests.TestBackend(token);
         var settings = ApprovedFor(token.Credential, new AppSettings { Pkcs11LibraryPath = "injected", AllowPresenceInLieuOfSigning = true });
-        var service = new ReportAttestationService(new Pkcs11OperatorCredentialBroker(
+        var service = new FixtureReportAttestationService(new Pkcs11OperatorCredentialBroker(
             () => MachinePolicyFixture.Policy(), _ => backend, new MachinePolicyFixture.NativeTrust(),
             signPdf: PadesSignature.TrySign), store, settings);
         var result = await service.AttestAsync(run, ReportKinds.Certification, token.Credential, "1234");
@@ -1182,7 +1431,7 @@ public sealed class ReportAttestationServiceTests
     {
         using var temp = new TempDataDirectory();
         var store = new FileRunStore(temp.RunsDirectory); var run = await SeedCertificationRunAsync(store);
-        var service = new ReportAttestationService(new TerminalFailureBroker(), store, new AppSettings { AllowPresenceInLieuOfSigning = true });
+        var service = new FixtureReportAttestationService(new TerminalFailureBroker(), store, new AppSettings { AllowPresenceInLieuOfSigning = true });
         var result = await service.AttestAsync(run, ReportKinds.Certification);
         Assert.False(result.Succeeded); Assert.Empty(run.Attestations);
         Assert.Null(ReportAttestationService.ResolveIssuedPdfPath(run, ReportKinds.Certification));
@@ -1193,6 +1442,60 @@ public sealed class ReportAttestationServiceTests
         var path = ReportAttestationService.ResolveWorkingPdfPath(run, ReportKinds.Certification);
         Assert.False(string.IsNullOrWhiteSpace(path));
         return path;
+    }
+
+    [Theory]
+    [InlineData(ReportActionKind.Print)]
+    [InlineData(ReportActionKind.SaveCopy)]
+    public async Task Physical_presence_requires_the_current_broker_and_a_directed_single_use_transition(ReportActionKind action)
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var run = await SeedCertificationRunAsync(store);
+        var broker = new RecordingPresenceBroker();
+        var settings = new AppSettings { AllowPresenceInLieuOfSigning = true, RequireAttestationBeforeExport = true };
+        var service = new FixtureReportAttestationService(broker, store, settings);
+        var wrong = new OperatorCredential { DisplayName = "Other", Serial = "different", CapturedAt = DateTimeOffset.UtcNow };
+        var declined = await service.AttestForActionAsync(run, ReportKinds.Certification, action, wrong);
+        Assert.False(declined.Succeeded);
+        Assert.Null(declined.Authorization);
+        Assert.Equal(1, broker.Captures);
+
+        var approved = await service.AttestForActionAsync(run, ReportKinds.Certification, action, broker.Badge);
+        Assert.True(approved.Succeeded, approved.Message);
+        Assert.Equal(2, broker.Captures);
+        using var grant = Assert.IsType<ReportActionAuthorization>(approved.Authorization);
+        var transition = Guid.NewGuid();
+        Assert.True(grant.TryBindTransition(transition));
+        Assert.False(grant.TryBindTransition(Guid.NewGuid()));
+        Assert.True(grant.TryAdopt(transition, run.RunId, grant.RevisionId, grant.ReportKind, grant.PdfPath));
+        grant.Consume(new ReportActionSubmission(grant.PdfPath));
+        Assert.Throws<InvalidOperationException>(() => grant.Consume(new ReportActionSubmission(grant.PdfPath)));
+        var again = await service.AttestForActionAsync(run, ReportKinds.Certification, action, broker.Badge);
+        using var pending = Assert.IsType<ReportActionAuthorization>(again.Authorization);
+        Assert.Equal(3, broker.Captures);
+        Assert.True(pending.TryBindTransition(Guid.NewGuid()));
+        Assert.False(pending.TryAdopt(pending.TransitionId, run.RunId, pending.RevisionId, pending.ReportKind, pending.PdfPath));
+        Assert.False(pending.IsActive);
+        Assert.Throws<InvalidOperationException>(() => pending.Consume(new ReportActionSubmission(pending.PdfPath)));
+    }
+
+    private sealed class RecordingPresenceBroker : IOperatorCredentialBroker
+    {
+        internal int Captures { get; private set; }
+        internal OperatorCredential Badge => new() { DisplayName = "Current badge", Serial = "current", CapturedAt = DateTimeOffset.UtcNow };
+        public bool IsMock => false;
+        public bool CanSign => false;
+        public string? SigningAlgorithm => null;
+        public string StatusText => "Recording presence";
+        public Task<CredentialCaptureResult> WaitForPresenceAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Captures++;
+            return Task.FromResult(new CredentialCaptureResult { Credential = Badge });
+        }
+        public Task<CredentialSignResult> TrySignPayloadAsync(byte[] payload, OperatorCredential credential,
+            string? pin = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
 
     private static AppSettings ApprovedFor(OperatorCredential signer, AppSettings? settings = null)
@@ -1579,4 +1882,45 @@ internal sealed class TerminalFailureBroker : IOperatorCredentialBroker
         => _inner.WaitForPresenceAsync(timeout, cancellationToken);
     public Task<CredentialSignResult> TrySignPayloadAsync(byte[] payload, OperatorCredential credential, string? pin = null, CancellationToken cancellationToken = default)
         => Task.FromResult(CredentialSignResult.Failed("Badge cannot sign. No PIV signing certificate."));
+}
+
+file sealed class TestMachinePolicyProvider(
+    Func<bool> isolated,
+    Func<string>? policyVersion = null,
+    Func<string>? policyDigest = null,
+    Func<string?>? approvedSigner = null) : IMachinePolicyProvider
+{
+    public MachinePolicySnapshot Capture()
+    {
+        var nonProduction = isolated();
+        var version = policyVersion?.Invoke() ?? (nonProduction ? "test-isolated-v1" : "test-physical-v1");
+        var digest = policyDigest?.Invoke() ?? (nonProduction ? "ISOLATED-DIGEST" : "PHYSICAL-DIGEST");
+        var signers = new HashSet<string>(StringComparer.Ordinal);
+        if (!nonProduction)
+        {
+            var signer = approvedSigner?.Invoke();
+            _ = signers.Add(string.IsNullOrWhiteSpace(signer)
+                ? "*"
+                : MachinePolicySnapshot.NormalizeThumbprint(signer));
+        }
+        return new MachinePolicySnapshot(
+            version,
+            digest,
+            "test-policy-station",
+            nonProduction ? MachinePolicyModes.IsolatedNonProduction : MachinePolicyModes.Physical,
+            MachinePolicyPurposes.Operator,
+            AppContext.BaseDirectory,
+            Environment.ProcessPath ?? "HardwareTest",
+            Path.Combine(AppContext.BaseDirectory, "HardwareTest.OpenTap.Worker"),
+            nonProduction,
+            nonProduction,
+            false,
+            [],
+            [],
+            true,
+            !nonProduction,
+            PhysicalSigningBackend.Windows,
+            null,
+            signers);
+    }
 }

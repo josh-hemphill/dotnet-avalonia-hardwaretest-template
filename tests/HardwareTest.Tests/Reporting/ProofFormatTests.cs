@@ -49,7 +49,7 @@ public sealed class ProofFormatTests
         Assert.Contains("Unsigned working report", Read(original), StringComparison.Ordinal);
         Assert.DoesNotContain("CERTIFIED PASS", Read(original), StringComparison.Ordinal);
         var mock = new MockOperatorCredentialBroker();
-        var service = new ReportAttestationService(proof == "embedded" ? badge.Broker : mock, store,
+        var service = new FixtureReportAttestationService(proof == "embedded" ? badge.Broker : mock, store,
             settings, reports: new Lazy<IReportService>(() => reports));
         var result = await service.AttestAsync(run, kind, proof == "embedded" ? badge.Credential : null, skipSigning: proof == "presence");
         Assert.True(result.Succeeded, result.Message);
@@ -142,7 +142,7 @@ public sealed class ProofFormatTests
         Assert.Equal(fromStation, unsigned);
         Assert.Contains("Unsigned working report", unsigned, StringComparison.Ordinal);
         Assert.DoesNotContain("CERTIFIED PASS", unsigned, StringComparison.Ordinal);
-        var service = new ReportAttestationService(proof == "embedded" ? badge.Broker : new MockOperatorCredentialBroker(), store, settings);
+        var service = new FixtureReportAttestationService(proof == "embedded" ? badge.Broker : new MockOperatorCredentialBroker(), store, settings);
         var result = await service.AttestAsync(run, kind, proof == "embedded" ? badge.Credential : null, skipSigning: proof == "presence");
         Assert.True(result.Succeeded, result.Message);
         var issued = Assert.Single(run.Reports, r => ReportArtifactRoles.IsIssued(r.Role));
@@ -165,7 +165,7 @@ public sealed class ProofFormatTests
     {
         using var temp = new TempDataDirectory();
         using var badge = new WindowsSigningTests.Fixture();
-        var service = new ReportAttestationService(badge.Broker, new FileRunStore(temp.RunsDirectory),
+        var service = new FixtureReportAttestationService(badge.Broker, new FileRunStore(temp.RunsDirectory),
             new AppSettings { AllowPresenceInLieuOfSigning = true });
         var run = new TestRunRecord { RunId = "blocked" };
         var result = await service.AttestAsync(run, ReportKinds.Certification, badge.Credential);

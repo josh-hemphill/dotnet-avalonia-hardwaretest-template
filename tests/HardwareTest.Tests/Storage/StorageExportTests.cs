@@ -1,3 +1,4 @@
+using HardwareTest.Core.Credentials;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Settings;
 using HardwareTest.Core.Storage;
@@ -158,6 +159,50 @@ public sealed class RunRetentionServiceTests
 
 public sealed class ExportTargetServiceTests
 {
+    [Fact]
+    public void Authorized_racing_collision_consumes_once_and_requires_fresh_action()
+    {
+        var root = Directory.CreateTempSubdirectory("hwtest-authorized-export-");
+        try
+        {
+            var source = Path.Combine(root.FullName, "source.pdf");
+            File.WriteAllText(source, "authorized bytes");
+            var target = new ExportTarget { Id = "fixture", DisplayName = "Fixture", RootPath = root.FullName };
+            var destination = Path.Combine(root.FullName, "run-authorized");
+            var consumed = 0;
+            var authorization = new ReportActionAuthorization(
+                Guid.NewGuid(), ReportActionKind.ExportPackage, "run", "revision", "certification", source,
+                submission =>
+                {
+                    Assert.True(submission.IsPackage);
+                    Assert.True(File.Exists(Path.Combine(submission.Path, "certification.pdf")));
+                    Assert.False(Directory.Exists(destination));
+                    Interlocked.Increment(ref consumed);
+                    _ = Directory.CreateDirectory(destination);
+                    File.WriteAllText(Path.Combine(destination, "winner.txt"), "racing writer");
+                },
+                _ => { });
+            Assert.True(authorization.TryAdopt(
+                authorization.TransitionId, "run", "revision", "certification", source));
+            var service = new ExportTargetService(new AppSettings(), root.FullName, removableRoots: () => []);
+
+            _ = Assert.Throws<IOException>(() => service.ExportPackage(
+                target,
+                "run-authorized",
+                [(source, "certification.pdf")],
+                authorization));
+
+            Assert.Equal(1, consumed);
+            Assert.Equal("racing writer", File.ReadAllText(Path.Combine(destination, "winner.txt")));
+            Assert.False(Directory.Exists(destination + "-2"));
+            Assert.Empty(root.GetDirectories("*.tmp-*"));
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
     [Fact]
     public void WriteAtomic_and_ExportPackage_round_trip()
     {

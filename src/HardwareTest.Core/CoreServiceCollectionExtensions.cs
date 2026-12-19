@@ -10,6 +10,8 @@ using HardwareTest.Core.Time;
 using Microsoft.Extensions.DependencyInjection;
 using Serilog;
 
+using HardwareTest.MachinePolicy;
+
 namespace HardwareTest.Core;
 
 public static class CoreServiceCollectionExtensions
@@ -19,6 +21,7 @@ public static class CoreServiceCollectionExtensions
         this IServiceCollection services,
         ISettingsStore settingsStore)
     {
+        _ = services.AddSingleton<IMachinePolicyProvider, InstalledMachinePolicyProvider>();
         _ = services.AddSingleton(settingsStore);
         _ = services.AddSingleton(settingsStore.AppSettings);
         _ = services.AddSingleton(settingsStore.UiState);

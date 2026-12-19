@@ -26,4 +26,7 @@
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
     </PackageReference>
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../Fixtures/ReportPolicyFixture.cs" Link="Fixtures/ReportPolicyFixture.cs" />
+  </ItemGroup>
 </Project>
