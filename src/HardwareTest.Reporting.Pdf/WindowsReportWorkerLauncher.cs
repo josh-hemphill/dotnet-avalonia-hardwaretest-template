@@ -231,9 +231,11 @@ internal static class WindowsReportWorkerLauncher
                 return; // AppContainer launch and the readiness handshake still enforce access to every dependency.
         }
 
-        // Only self-owned development output may be provisioned on first use.
+        // A Windows build token may assign its default owner (Administrators)
+        // instead of its user SID. Limit first-use setup to the owning token.
         using var identity = WindowsIdentity.GetCurrent();
-        if (identity.User is null || !identity.User.Equals(acl.GetOwner(typeof(SecurityIdentifier))))
+        var owner = acl.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+        if (owner is null || (!owner.Equals(identity.User) && !owner.Equals(identity.Owner)))
             throw new UnauthorizedAccessException("Provision the installed report worker runtime for HardwareTest.ReportWorker.");
         GrantTree(root, sid, FileGenericRead | FileGenericExecute);
     }
