@@ -1,3 +1,4 @@
+using HardwareTest.Authoring.Tests;
 using System.IO.Compression;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
@@ -25,7 +26,9 @@ public sealed class AuthoringDeclaredLibraryTuiWindowTests
                 writer.Write("<Package Name=\"Unrelated\" Version=\"1.0.0\"><Files><File Path=\"marker.txt\"/></Files></Package>");
             using (var writer = new StreamWriter(zip.CreateEntry("marker.txt").Open())) writer.Write("complete unrelated payload");
         }
-        _ = new OpenTapHomeBootstrapper().Bootstrap(workspace, new() { HomeDirectory = home.Root, Offline = true, OfflinePackagePath = archive });
+        var approval = AuthoringMachinePolicyFixture.ApprovePackages(workspace.Root, (archive, "Unrelated", "1.0.0"));
+        _ = new OpenTapHomeBootstrapper { ApprovalPolicy = approval }.Bootstrap(workspace,
+            new() { HomeDirectory = home.Root, Offline = true, OfflinePackagePath = archive });
         Assert.Contains(OpenTapHomeBootstrapper.ListInstalledPackages(home), package => package.Name == "Unrelated");
         Assert.False(StandaloneVisaReadiness.RequiresStandaloneReadiness(home));
         File.WriteAllText(Path.Combine(home.Root, "FixtureTui.dll"), "TUI prerequisite presence fixture");

@@ -55,7 +55,9 @@ internal partial class AuthoringOperationJsonContext : JsonSerializerContext;
 public static class AuthoringOperationChild
 {
     public const string Switch = "--authoring-operation";
-    public static int Run(string requestPath)
+    public static int Run(string requestPath) => Run(requestPath, null);
+
+    internal static int Run(string requestPath, OpenTapHomeBootstrapper? bootstrapper)
     {
         var request = JsonSerializer.Deserialize(File.ReadAllBytes(requestPath), AuthoringOperationJsonContext.Default.AuthoringChildRequest)
             ?? throw new InvalidDataException("Empty operation request.");
@@ -101,7 +103,7 @@ public static class AuthoringOperationChild
                 throw new InvalidDataException("Offline import identity differs from captured request.");
             }
 
-            var home = new OpenTapHomeBootstrapper().BootstrapOwned(workspace, new BootstrapOptions
+            var home = (bootstrapper ?? new OpenTapHomeBootstrapper()).BootstrapOwned(workspace, new BootstrapOptions
             {
                 HomeDirectory = isolatedHome,
                 Offline = request.Offline,

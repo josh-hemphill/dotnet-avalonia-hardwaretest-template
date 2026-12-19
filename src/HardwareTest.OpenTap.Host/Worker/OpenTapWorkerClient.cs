@@ -116,6 +116,9 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
+    internal void SetExecutableArguments(params string[] arguments)
+        => _process.SetExecutableArguments(arguments);
+
     public Task LoadPlanAsync(string tapPlanPath, CancellationToken cancellationToken = default)
         => MutateAsync(
             WorkerProtocol.LoadPlan,

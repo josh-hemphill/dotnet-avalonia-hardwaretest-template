@@ -1,3 +1,4 @@
+import { hostedRelease, smokeStation } from "./release-fixture.ts";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
@@ -58,6 +59,22 @@ export async function verifyNativeGpibInstaller(
     if (rid === "win-x64") {
         const windows = join(root, "starters", "test-set", "deployment", "windows");
         await fs.cp(windows, join(work, "windows"), { recursive: true });
+        if (hostedRelease) {
+            // Only the disposable verifier copy receives the fixture step, after a real kit install.
+            const verifier = join(work, "windows", "Verify-InstallKit.ps1");
+            const text = await fs.readFile(verifier, "utf8");
+            const anchor = "    & $deploy smoke $station $Evidence";
+            if (!text.includes(anchor)) throw new Error("Expected the installed kit smoke command");
+            const quote = (path: string) => "'" + path.replaceAll("'", "''") + "'";
+            const helper = quote(join(root, "tools", "ci", "release-policy.py"));
+            const result = quote(join(scratch, "fixture-station.txt"));
+            await fs.writeFile(verifier, text.replace(anchor, () => [
+                `    & python ${helper} ${quote(scratch)} station $station`,
+                '    if ($LASTEXITCODE -ne 0) { throw "Fixture approval failed." }',
+                `    $station = [IO.File]::ReadAllText(${result})`,
+                anchor,
+            ].join("\n")));
+        }
         recipe.artifacts = [{
             name: "windows-install-kit",
             kind: "Installer",
@@ -83,13 +100,14 @@ export async function verifyNativeGpibInstaller(
         throw new Error("The station payload omitted or changed the serial mapping and report policy.");
     }
 
-    const installation = join(work, "station");
+    let installation = join(work, "station");
     const kit = join(work, "kit");
     const evidence = rid === "win-x64" ? join(kit, "evidence") : join(work, "evidence");
     if (rid === "win-x64") {
         await run([deploy, "artifact", recipePath, "windows-install-kit", payload, kit], { cwd: work });
     } else {
         await run([deploy, "install", payload, installation], { cwd: work });
+        installation = await smokeStation(root, scratch, installation);
         await run([join(installation, "app", "tooling", "deploy", "HardwareTest.Deploy"), "smoke", installation, evidence], { cwd: work });
     }
 

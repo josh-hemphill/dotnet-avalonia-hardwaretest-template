@@ -87,13 +87,32 @@ public sealed partial class StationDeployment
     public static async Task LaunchAsync(string installation, CancellationToken cancellationToken = default)
     {
         installation = Path.GetFullPath(installation);
+        var policy = HardwareTest.MachinePolicy.MachinePolicyStore.LoadRequired(cancellationToken);
+        var receiptPath = Path.Combine(installation, ReceiptName);
+        DeploymentFiles.RequireRegular(receiptPath);
+        var receiptInfo = new FileInfo(receiptPath);
+        if (!receiptInfo.Exists || receiptInfo.Length < 0 || receiptInfo.Length > 4 * 1024 * 1024)
+            throw new InvalidDataException("Station receipt is missing or exceeds the supported size.");
+        var receiptBytes = await File.ReadAllBytesAsync(receiptPath, cancellationToken).ConfigureAwait(false);
+        if (receiptBytes.Length > 4 * 1024 * 1024) throw new InvalidDataException("Station receipt exceeds the supported size.");
+        var receiptDigest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(receiptBytes));
+        var releaseApproval = policy.RequireReceipt(receiptDigest);
         var receipt = await VerifyAsync(installation, cancellationToken).ConfigureAwait(false);
+        policy.RequireProductionInstallation(installation, receiptDigest, receipt.ReleaseSha256, receipt.Rid);
+        if (!HardwareTest.MachinePolicy.MachinePolicySnapshot.SameHash(releaseApproval.ReleaseSha256, receipt.ReleaseSha256)
+            || releaseApproval.RuntimeIdentifier != receipt.Rid
+            || !HardwareTest.MachinePolicy.MachinePolicySnapshot.SameHash(receiptDigest,
+                await DeploymentFiles.HashAsync(receiptPath, cancellationToken).ConfigureAwait(false)))
+        {
+            throw new InvalidDataException("The station receipt changed or disagrees with its protected machine-policy release approval.");
+        }
         var data = Path.Combine(installation, "data");
         DeploymentFiles.RequireRegular(data);
         if (!Directory.Exists(data)) throw new DirectoryNotFoundException("Install the station payload before launching Operator.");
         var app = Path.Combine(installation, "app");
         var plugins = string.Join(Path.PathSeparator, receipt.PluginDirectories.Select(path => DeploymentFiles.Under(data, path)));
         var environment = new Dictionary<string, string> { ["HARDWARETEST_OPEN_TAP_PLUGIN_DIRECTORIES"] = plugins };
-        _ = await DeploymentProcess.RunAsync(Executable(app, "HardwareTest"), ["--data-directory", data], app, cancellationToken, environment).ConfigureAwait(false);
+        _ = await DeploymentProcess.RunAsync(Executable(app, "HardwareTest"), ["--data-directory", data], app,
+            cancellationToken, environment, inheritEnvironment: false).ConfigureAwait(false);
     }
 }

@@ -14,7 +14,7 @@ public sealed class BundledLibraryBootstrapTests(BundledHomeFixture installed) :
     private readonly string root = Path.Combine(Path.GetTempPath(), "ht-bundled-tests-" + Guid.NewGuid().ToString("N"));
     private AuthoringWorkspace Workspace(string? version = null) => new(root, new AuthoringManifest
     { Dependencies = [new() { Package = PublishedInstrumentComponents.PackageName, Version = version ?? PublishedInstrumentComponents.BundledVersion }] }, []);
-    private OpenTapHome Prepare(AuthoringWorkspace workspace, string name = "home", string? path = null) => new OpenTapHomeBootstrapper().Bootstrap(workspace,
+    private OpenTapHome Prepare(AuthoringWorkspace workspace, string name = "home", string? path = null) => AuthoringMachinePolicyFixture.ForLibrary(root, PublishedLibraryFixture.Archive).Bootstrap(workspace,
         new() { HomeDirectory = Path.Combine(root, name), Offline = true, InstrumentComponentsPackagePath = path });
 
     [Fact]
@@ -77,7 +77,24 @@ public sealed class BundledLibraryBootstrapTests(BundledHomeFixture installed) :
         var before = Files(home);
         AssertBundledProvenance(home);
         var (path, replacement) = CustomReplacement(home, unpacked, buildMetadata);
-        var selected = new OpenTapHomeBootstrapper().Bootstrap(Workspace(),
+        if (unpacked)
+        {
+            var policy = AuthoringMachinePolicyFixture.Development(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")), root);
+            var observed = false;
+            new OpenTapHomeBootstrapper { ApprovalPolicy = policy }.WithDevelopmentHome(Workspace(),
+                new() { HomeDirectory = home.Root, OfflinePackagePath = path, Offline = true, AllowUnsignedDevelopmentPackages = true }, copy =>
+                {
+                    observed = true;
+                    AssertLibraryReplacement(before, copy, replacement);
+                    AssertCustomProvenance(copy);
+                });
+            Assert.True(observed);
+            AssertFiles(before, home);
+            AssertBundledProvenance(home);
+            return;
+        }
+        var version = PublishedInstrumentComponents.BundledVersion + (buildMetadata ? "+custom.1" : "");
+        var selected = AuthoringMachinePolicyFixture.ForLibrary(root, path, version).Bootstrap(Workspace(),
             new() { HomeDirectory = home.Root, OfflinePackagePath = path, Offline = true });
 
         Assert.Equal(home.Root, selected.Root);
@@ -105,7 +122,7 @@ public sealed class BundledLibraryBootstrapTests(BundledHomeFixture installed) :
             incoming.WriteByte(1);
         }
 
-        var error = Assert.Throws<AuthoringWorkspaceException>(() => new OpenTapHomeBootstrapper().Bootstrap(Workspace(),
+        var error = Assert.Throws<AuthoringWorkspaceException>(() => AuthoringMachinePolicyFixture.ForLibrary(root, path).Bootstrap(Workspace(),
             new() { HomeDirectory = home.Root, OfflinePackagePath = path, Offline = true }));
 
         Assert.Contains("alternate DLL layout", error.Message);
@@ -129,7 +146,7 @@ public sealed class BundledLibraryBootstrapTests(BundledHomeFixture installed) :
             incoming.Write(before[payload]);
             incoming.WriteByte(0); // Genuine published DLL bytes with a distinguishable replacement.
         }
-        var error = Assert.Throws<AuthoringWorkspaceException>(() => new OpenTapHomeBootstrapper().Bootstrap(Workspace(),
+        var error = Assert.Throws<AuthoringWorkspaceException>(() => AuthoringMachinePolicyFixture.ForPackages(root, (packagePath, "Foreign", "1.0.0")).Bootstrap(Workspace(),
             new() { HomeDirectory = home.Root, OfflinePackagePath = packagePath, Offline = true }));
         Assert.Contains("Only an InstrumentComponents.OpenTap package", error.Message);
         AssertFiles(before, home);
@@ -420,8 +437,12 @@ public sealed class BundledLibraryBootstrapTests(BundledHomeFixture installed) :
         xml.Root!.Element("Files")!.Add(new System.Xml.Linq.XElement("File", new System.Xml.Linq.XAttribute("Path", nested)));
         xml.Save(metadata);
 
-        var error = Assert.Throws<AuthoringWorkspaceException>(() => new OpenTapHomeBootstrapper().Bootstrap(Workspace(),
-            new() { HomeDirectory = home.Root, Offline = true, OfflinePackagePath = folder }));
+        var policy = AuthoringMachinePolicyFixture.Development(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")), root);
+        var error = Assert.Throws<AuthoringWorkspaceException>(() => new OpenTapHomeBootstrapper { ApprovalPolicy = policy }
+            .WithDevelopmentHome(Workspace(), new()
+            {
+                HomeDirectory = home.Root, Offline = true, OfflinePackagePath = folder, AllowUnsignedDevelopmentPackages = true
+            }, _ => Assert.Fail("An invalid library must not be used.")));
 
         Assert.Contains("validated package metadata", error.Message);
         AssertFiles(before, home);

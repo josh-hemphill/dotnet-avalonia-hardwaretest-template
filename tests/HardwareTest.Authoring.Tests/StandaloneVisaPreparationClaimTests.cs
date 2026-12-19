@@ -49,7 +49,9 @@ public sealed class StandaloneVisaPreparationClaimTests : IDisposable
         var tui = Archive(workspace, "AliasTui", payload, File.ReadAllBytes(Path.Combine(home.Root, payload)));
         var archive = partialImport ? Archive(workspace, "Unrelated", "marker.txt", "complete safe import"u8.ToArray()) : null;
         var before = Snapshot(home);
-        var error = Assert.Throws<AuthoringWorkspaceException>(() => new OpenTapHomeBootstrapper().Bootstrap(workspace,
+        var error = Assert.Throws<AuthoringWorkspaceException>(() => (archive is null
+            ? AuthoringMachinePolicyFixture.ForPackages(workspace.Root, (tui, "AliasTui", "1.0.0"))
+            : AuthoringMachinePolicyFixture.ForPackages(workspace.Root, (tui, "AliasTui", "1.0.0"), (archive, "Unrelated", "1.0.0"))).Bootstrap(workspace,
             new() { HomeDirectory = home.Root, Offline = true, OfflinePackagePath = archive, TuiPackagePath = tui }));
         Assert.Contains("canonical", error.Message, StringComparison.OrdinalIgnoreCase);
         AssertSnapshot(before, home);
