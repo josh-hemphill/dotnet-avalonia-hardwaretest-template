@@ -156,7 +156,8 @@ internal static class ReportWorkerServer
         using var bitmap = Conversion.ToImage(input, new Index(pageIndex), leaveOpen: true,
             options: new RenderOptions(
                 Dpi: ReportWorkerLimits.PrintDpi,
-                WithAspectRatio: true,
+                Width: expected.Width, Height: expected.Height,
+                WithAspectRatio: false,
                 BackgroundColor: SKColors.White));
         ReportWorkerLimits.ValidateRenderedPrintPage(bitmap.Width, bitmap.Height);
         if (bitmap.Width != expected.Width || bitmap.Height != expected.Height)
