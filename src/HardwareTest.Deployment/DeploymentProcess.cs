@@ -15,12 +15,7 @@ internal static class DeploymentProcess
             RedirectStandardError = true,
         };
         foreach (var argument in args) start.ArgumentList.Add(argument);
-        foreach (var key in start.Environment.Keys.Where(key => key.StartsWith("HARDWARETEST_", StringComparison.OrdinalIgnoreCase)).ToArray())
-            _ = start.Environment.Remove(key);
-        if (environment is not null)
-        {
-            foreach (var (key, value) in environment) start.Environment[key] = value;
-        }
+        SanitizeEnvironment(start.Environment, environment);
 
         using var process = Process.Start(start) ?? throw new IOException($"Could not start {executable}.");
         var output = process.StandardOutput.ReadToEndAsync(cancellationToken);
@@ -38,5 +33,19 @@ internal static class DeploymentProcess
             if (!process.HasExited) process.Kill(entireProcessTree: true);
             throw;
         }
+    }
+
+    internal static void SanitizeEnvironment(
+        IDictionary<string, string?> target,
+        IReadOnlyDictionary<string, string>? allowlisted)
+    {
+        foreach (var key in target.Keys
+                     .Where(key => key.StartsWith("HARDWARETEST_", StringComparison.OrdinalIgnoreCase))
+                     .ToArray())
+        {
+            _ = target.Remove(key);
+        }
+        if (allowlisted is null) return;
+        foreach (var (key, value) in allowlisted) target[key] = value;
     }
 }

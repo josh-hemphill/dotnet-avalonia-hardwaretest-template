@@ -1,6 +1,7 @@
 using System.Text.Json;
 using HardwareTest.Core.IO;
 using HardwareTest.Core.Serialization;
+using HardwareTest.MachinePolicy;
 
 namespace HardwareTest.Core.Settings;
 
@@ -41,6 +42,7 @@ public sealed class SettingsStore : ISettingsStore
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
     private bool _settingsWriteBlocked;
     private bool _uiStateWriteBlocked;
+    private EffectiveMachinePolicy? _machinePolicy;
 
     public SettingsStore(string? rootDirectory = null, string? settingsFilePath = null)
     {
@@ -124,6 +126,7 @@ public sealed class SettingsStore : ISettingsStore
                     if (string.IsNullOrWhiteSpace(loaded.DataDirectory)) loaded.DataDirectory = RootDirectory;
                     OperatorSessionIdle.Normalize(loaded);
                 }
+                ResetMachineOwnedSigningSettings(loaded);
                 _fileBaseline = loaded;
                 MarkFileProvenance(provenance, _fileBaseline);
             }
@@ -155,6 +158,7 @@ public sealed class SettingsStore : ISettingsStore
             warn);
         OperatorSessionIdle.Normalize(next);
         CopyOnto(next, AppSettings);
+        MachineSigningPolicyProjection.Apply(AppSettings, _machinePolicy);
         _provenance = provenance;
 
         try
@@ -180,6 +184,13 @@ public sealed class SettingsStore : ISettingsStore
     }
 
     public event EventHandler? AppSettingsSaved;
+
+    /// Applies the authenticated machine policy as a read-only effective projection.
+    public void ApplyMachinePolicy(EffectiveMachinePolicy? policy)
+    {
+        _machinePolicy = policy;
+        MachineSigningPolicyProjection.Apply(AppSettings, policy);
+    }
 
     public async Task SaveAppSettingsAsync(CancellationToken cancellationToken = default)
     {
@@ -281,6 +292,7 @@ public sealed class SettingsStore : ISettingsStore
             _commandLineOverlays);
         OperatorSessionIdle.Normalize(next);
         CopyOnto(next, AppSettings);
+        MachineSigningPolicyProjection.Apply(AppSettings, _machinePolicy);
         _provenance = provenance;
     }
 
@@ -296,13 +308,6 @@ public sealed class SettingsStore : ISettingsStore
         {
             if (IsOverridden(binding.Key))
             {
-                continue;
-            }
-
-            if (binding.Key == nameof(AppSettings.ApprovedReportSignerThumbprints))
-            {
-                to.ApprovedReportSignerThumbprints = CloneList(
-                    from.ApprovedReportSignerThumbprints ?? [], static thumbprint => thumbprint);
                 continue;
             }
 
@@ -419,6 +424,11 @@ public sealed class SettingsStore : ISettingsStore
         };
     }
 
+    private static void ResetMachineOwnedSigningSettings(AppSettings settings)
+    {
+        MachineSigningPolicyProjection.Apply(settings, null);
+    }
+
     private static AppSettings CloneSettings(AppSettings source)
     {
         // Round-trip through STJ context to deep-clone without reflection.
@@ -494,6 +504,10 @@ public sealed class SettingsStore : ISettingsStore
         target.StationHealthGateOverride = source.StationHealthGateOverride;
         target.UseMockOperatorCredential = source.UseMockOperatorCredential;
         target.Pkcs11LibraryPath = source.Pkcs11LibraryPath;
+        target.Pkcs11LibrarySha256 = source.Pkcs11LibrarySha256;
+        target.MachinePolicyIdentity = source.MachinePolicyIdentity;
+        target.MachinePolicyGeneration = source.MachinePolicyGeneration;
+        target.MachinePolicyInstallationPath = source.MachinePolicyInstallationPath;
         target.PhysicalSigningBackend = source.PhysicalSigningBackend;
         target.RequireCredentialForOperator = source.RequireCredentialForOperator;
         target.RequireAttestationBeforeExport = source.RequireAttestationBeforeExport;

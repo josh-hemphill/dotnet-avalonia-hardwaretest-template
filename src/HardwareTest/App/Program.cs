@@ -5,6 +5,7 @@ using HardwareTest.Core.Logging;
 using HardwareTest.Core.Settings;
 using HardwareTest.Crash;
 using HardwareTest.OpenTap.Host;
+using HardwareTest.MachinePolicy;
 using ReactiveUI.Avalonia;
 using Serilog;
 
@@ -64,6 +65,18 @@ internal static class Program
             AppSettingsEnvironmentBinder.ReadEnvironment(),
             parsed.Overlays,
             warn: message => Log.Warning("{ConfigWarning}", message)).GetAwaiter().GetResult();
+
+        try
+        {
+            store.ApplyMachinePolicy(MachineSigningPolicyProjection.TryLoadCurrent());
+        }
+        catch (Exception error) when (error is MachinePolicyException or IOException
+                                      or UnauthorizedAccessException or PlatformNotSupportedException)
+        {
+            Log.Error(error, "Machine policy validation failed before application composition.");
+            Console.Error.WriteLine(error.Message);
+            return 1;
+        }
 
         CrashHandler.Configure(store, buildInfo);
         LogStageDelta(stage1, store);

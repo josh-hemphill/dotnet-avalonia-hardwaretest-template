@@ -153,6 +153,7 @@ public sealed class WorkerInitRequest
     [System.Text.Json.Serialization.JsonRequired]
     public int ProtocolVersion { get; set; } = WorkerProtocol.SchemaVersion;
     public AppSettings Settings { get; set; } = new();
+    public string? MachinePolicyIdentity { get; set; }
 }
 
 public sealed class WorkerPathRequest

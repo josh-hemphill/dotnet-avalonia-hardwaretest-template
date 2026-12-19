@@ -1,4 +1,10 @@
+using HardwareTest.MachinePolicy;
+
 namespace HardwareTest.Deployment;
+
+internal sealed record StationLaunchServices(
+    Func<string, EffectiveMachinePolicy> LoadPolicy,
+    Func<string, IEnumerable<string>, string, CancellationToken, IReadOnlyDictionary<string, string>?, Task<string>> Run);
 
 public sealed partial class StationDeployment
 {
@@ -85,6 +91,12 @@ public sealed partial class StationDeployment
     }
 
     public static async Task LaunchAsync(string installation, CancellationToken cancellationToken = default)
+        => await LaunchAsync(installation, new StationLaunchServices(
+            MachinePolicyLoader.LoadForExecutable,
+            DeploymentProcess.RunAsync), cancellationToken).ConfigureAwait(false);
+
+    internal static async Task LaunchAsync(string installation, StationLaunchServices services,
+        CancellationToken cancellationToken = default)
     {
         installation = Path.GetFullPath(installation);
         var receipt = await VerifyAsync(installation, cancellationToken).ConfigureAwait(false);
@@ -92,8 +104,18 @@ public sealed partial class StationDeployment
         DeploymentFiles.RequireRegular(data);
         if (!Directory.Exists(data)) throw new DirectoryNotFoundException("Install the station payload before launching Operator.");
         var app = Path.Combine(installation, "app");
+        var executable = Executable(app, "HardwareTest");
+        var policy = services.LoadPolicy(executable);
+        if (!SamePath(policy.InstallationPath, installation) || policy.Mode is not ("production" or "isolated-nonproduction")
+            || (policy.Mode == "isolated-nonproduction" && policy.SigningBackend != MachineSigningBackend.Disabled))
+            throw new InvalidDataException("Machine policy does not approve this production station installation.");
         var plugins = string.Join(Path.PathSeparator, receipt.PluginDirectories.Select(path => DeploymentFiles.Under(data, path)));
         var environment = new Dictionary<string, string> { ["HARDWARETEST_OPEN_TAP_PLUGIN_DIRECTORIES"] = plugins };
-        _ = await DeploymentProcess.RunAsync(Executable(app, "HardwareTest"), ["--data-directory", data], app, cancellationToken, environment).ConfigureAwait(false);
+        _ = await services.Run(executable, ["--data-directory", data], app, cancellationToken, environment).ConfigureAwait(false);
     }
+
+    private static bool SamePath(string left, string right)
+        => string.Equals(Path.GetFullPath(left).TrimEnd(Path.DirectorySeparatorChar),
+            Path.GetFullPath(right).TrimEnd(Path.DirectorySeparatorChar),
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 }

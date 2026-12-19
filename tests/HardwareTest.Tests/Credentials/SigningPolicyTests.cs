@@ -208,6 +208,6 @@ public sealed class SigningPolicyTests
     }
 
     private static Pkcs11OperatorCredentialBroker Pkcs(PreparedPkcs11Tests.TestToken token, FakeClock clock)
-        => new(new AppSettings { Pkcs11LibraryPath = "injected" }, _ => new PreparedPkcs11Tests.TestBackend(token),
-            clock, signPdf: PadesSignature.TrySign);
+        => new(() => MachinePolicyFixture.Policy(), _ => new PreparedPkcs11Tests.TestBackend(token),
+            new MachinePolicyFixture.NativeTrust(), clock, signPdf: PadesSignature.TrySign);
 }

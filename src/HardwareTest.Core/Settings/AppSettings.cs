@@ -80,9 +80,16 @@ public sealed class AppSettings
     public string StationHealthGateOverride { get; set; } = string.Empty;
     /// When true, chip/tap uses the in-process mock (CI / no reader).
     public bool UseMockOperatorCredential { get; set; } = true;
-    /// Optional OpenSC/vendor PKCS#11 module. Empty uses platform OpenSC discovery.
+    /// Read-only projection of machine policy; never accepted from settings, CLI, or environment.
+    [System.Text.Json.Serialization.JsonIgnore]
     public string Pkcs11LibraryPath { get; set; } = string.Empty;
-    public PhysicalSigningBackend PhysicalSigningBackend { get; set; } = PhysicalSigningBackend.Pkcs11;
+    /// Machine-policy SHA-256 identity for the configured PKCS#11 module; never persisted.
+    internal string Pkcs11LibrarySha256 { get; set; } = string.Empty;
+    internal string MachinePolicyIdentity { get; set; } = string.Empty;
+    internal long MachinePolicyGeneration { get; set; }
+    internal string MachinePolicyInstallationPath { get; set; } = string.Empty;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public PhysicalSigningBackend PhysicalSigningBackend { get; set; } = PhysicalSigningBackend.Disabled;
     /// When true, confirming a session that requires an operator also requires a chip or tap.
     public bool RequireCredentialForOperator { get; set; }
     /// When true, exporting or printing a certification PDF requires a badge attestation.
@@ -90,6 +97,7 @@ public sealed class AppSettings
     public bool RequireAttestationBeforeExport { get; set; }
     /// Station-managed PIV 9C certificate thumbprints allowed to certify report PDFs.
     /// Keep this policy outside run directories; an empty list rejects embedded signatures.
+    [System.Text.Json.Serialization.JsonIgnore]
     public List<string> ApprovedReportSignerThumbprints { get; set; } = [];
     /// When true, a presence stamp is accepted only as a site-policy fallback if on-card signing cannot be used.
     public bool AllowPresenceInLieuOfSigning { get; set; } = true;

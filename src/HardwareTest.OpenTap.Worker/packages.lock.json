@@ -175,6 +175,7 @@
       "hardwaretest.core": {
         "type": "Project",
         "dependencies": {
+          "HardwareTest.MachinePolicy": "[0.1.0, )",
           "IviFoundation.Visa": "[8.0.2, )",
           "Microsoft.Extensions.Configuration": "[10.0.12, )",
           "Microsoft.Extensions.Configuration.Binder": "[10.0.12, )",
@@ -192,6 +193,9 @@
           "SerilogTracing": "[2.4.0, )",
           "System.CommandLine": "[2.0.12, )"
         }
+      },
+      "hardwaretest.machinepolicy": {
+        "type": "Project"
       },
       "hardwaretest.opentap.host": {
         "type": "Project",
