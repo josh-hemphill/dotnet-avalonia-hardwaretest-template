@@ -6,6 +6,13 @@ import type { InstrumentSelection } from "./lib/instrument_selection.ts";
 import { run, runCapture } from "./lib/run.ts";
 import { approvedNativeGpibFixture, nativeGpibInstallerProgram, nativeGpibInstallerScenario } from "./release-native-gpib.ts";
 
+// Local and persistent machines use their existing, administrator-provided approvals.
+export async function releaseFixture(root: string, scratch: string, ...args: string[]) {
+    if (process.env.GITHUB_ACTIONS === "true" && process.env.HARDWARETEST_RELEASE_RUNNER === "github-hosted") {
+        await run(["python", join(root, "tools", "ci", "release-policy.py"), scratch, ...args], { cwd: root });
+    }
+}
+
 type ProductReview = {
     root: string;
     scratch: string;
@@ -83,8 +90,10 @@ export async function verifyAdvancedTestSet({
         await fs.access(join(dirname(runner), "MessagePack.dll"));
         await command(["dotnet", runner, "inspect", plan]);
         await command(["dotnet", runner, "authoring-workspace", program, workspace]);
+        await releaseFixture(root, scratch, "product", workspace);
         await command([author, "--lock-packages", workspace, "--out", lock, "--package-folder", workspace]);
         await command([author, "--bootstrap", workspace, "--package-lock", join(lock, "opentap-packages.lock.json"), "--opentap-home", home]);
+        await releaseFixture(root, scratch, "home", home);
         const recipeFile = join(source, "station-deployment.json");
         const recipe = JSON.parse(await fs.readFile(recipeFile, "utf8"));
         recipe.releaseLock = resolve(releaseLock);
