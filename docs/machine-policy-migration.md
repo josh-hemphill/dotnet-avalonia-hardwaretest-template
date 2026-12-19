@@ -6,7 +6,7 @@ HardwareTest production package intake and station launch now require one admini
 - macOS: `/Library/Application Support/HardwareTest/policy.json`
 - Windows: the known Common Application Data `HardwareTest\policy.json` (normally `C:\ProgramData\HardwareTest\policy.json`)
 
-The file and policy directory must be link-free, owned by root or SYSTEM/Administrators, and not writable, renameable or deletable by ordinary users. Windows policy ACLs must be protected. HardwareTest rejects missing, ambiguous, insecure or unknown-schema policy before using an approval.
+The file and policy directory must be link-free, owned by root or SYSTEM/Administrators, and not writable, renameable or deletable by ordinary users. Windows policy ACLs must be protected. See [Windows system ancestors and deployment requirements](windows-machine-policy.md). HardwareTest rejects missing, ambiguous, insecure or unknown-schema policy before using an approval.
 
 ## Provision
 
