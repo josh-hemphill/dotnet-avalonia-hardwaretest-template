@@ -77,6 +77,38 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libfontconfig1 libfreetype6 libice6 libsm6 \
             libx11-6 libxcursor1 libxext6 libxi6 libxrandr2 libxrender1
+      - name: Verify Windows policy handles on a disposable hosted runner
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = [Environment]::GetFolderPath('CommonApplicationData')
+          if (!$root) { throw 'Machine data directory unavailable' }
+          $folder = Join-Path $root ('HardwareTest-CI-' + [guid]::NewGuid().ToString('N'))
+          function Protect-FixturePath([string] $path) {
+            $access = if (Test-Path -LiteralPath $path -PathType Container) { '(OI)(CI)F' } else { 'F' }
+            icacls.exe $path /inheritance:r /grant:r ("*S-1-5-18:" + $access) ("*S-1-5-32-544:" + $access)
+            if ($LASTEXITCODE) { throw 'Cannot protect fixture' }
+            icacls.exe $path /setowner '*S-1-5-32-544'
+            if ($LASTEXITCODE) { throw 'Cannot set fixture owner' }
+          }
+          New-Item -ItemType Directory -Path $folder | Out-Null
+          try {
+            Protect-FixturePath $folder
+            $protected = Join-Path $folder 'protected.txt'
+            [IO.File]::WriteAllText($protected, 'verified')
+            Protect-FixturePath $protected
+            [IO.File]::WriteAllText((Join-Path $folder 'unprotected.txt'), 'inherited')
+            $linked = Join-Path $folder 'linked.txt'
+            [IO.File]::WriteAllText($linked, 'linked')
+            Protect-FixturePath $linked
+            New-Item -ItemType HardLink -Path (Join-Path $folder 'second.txt') -Target $linked | Out-Null
+            $env:WINDOWS_POLICY_FIXTURE = $folder
+            dotnet test tests/HardwareTest.Tests -c Release --filter 'FullyQualifiedName~WindowsPolicyTests' --logger 'console;verbosity=normal' -p:RestoreLockedMode=true
+            if ($LASTEXITCODE) { throw 'Windows policy checks failed' }
+          } finally {
+            Remove-Item -LiteralPath $folder -Recurse -Force
+          }
       - name: Publish and verify the release archive
         env:
           RELEASE_FIXTURE_RUNNER_KIND: ${{ runner.environment }}
