@@ -42,6 +42,136 @@ public sealed class AuthoringWorkspaceLoaderTests
     }
 
     [Fact]
+    public void Load_rejects_absolute_plans_directory_outside_workspace()
+    {
+        var root = NewTempDir();
+        var outside = NewTempDir();
+        AuthoringWorkspaceLoader.SaveManifest(root, new AuthoringManifest
+        {
+            SchemaVersion = AuthoringSchemaVersions.Manifest,
+            PlansDirectory = outside,
+        });
+
+        var error = Assert.Throws<AuthoringWorkspaceException>(() => AuthoringWorkspaceLoader.Load(root));
+
+        Assert.Contains("relative path", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Load_rejects_parent_relative_plans_directory_outside_workspace()
+    {
+        var parent = NewTempDir();
+        var root = Path.Combine(parent, "workspace");
+        var outside = Path.Combine(parent, "outside");
+        _ = Directory.CreateDirectory(root);
+        _ = Directory.CreateDirectory(outside);
+        AuthoringWorkspaceLoader.SaveManifest(root, new AuthoringManifest
+        {
+            SchemaVersion = AuthoringSchemaVersions.Manifest,
+            PlansDirectory = Path.Combine("..", "outside"),
+        });
+
+        var error = Assert.Throws<AuthoringWorkspaceException>(() => AuthoringWorkspaceLoader.Load(root));
+
+        Assert.Contains("parent traversal", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Load_rejects_plans_directory_link_outside_workspace()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var root = NewTempDir();
+        var outside = NewTempDir();
+        _ = Directory.CreateSymbolicLink(Path.Combine(root, "linked-plans"), outside);
+        AuthoringWorkspaceLoader.SaveManifest(root, new AuthoringManifest
+        {
+            SchemaVersion = AuthoringSchemaVersions.Manifest,
+            PlansDirectory = "linked-plans",
+        });
+
+        var error = Assert.Throws<AuthoringWorkspaceException>(() => AuthoringWorkspaceLoader.Load(root));
+
+        Assert.Contains("BUILD_CONTAINMENT", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Load_rejects_plans_directory_replaced_after_manifest_is_opened()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var root = NewTempDir();
+        var plans = Path.Combine(root, "plans");
+        var retained = Path.Combine(root, "retained-plans");
+        var outside = NewTempDir();
+        _ = Directory.CreateDirectory(plans);
+        File.WriteAllText(Path.Combine(plans, "original.TapPlan"), "contained");
+        File.WriteAllText(Path.Combine(outside, "outside.TapPlan"), "outside");
+        AuthoringWorkspaceLoader.SaveManifest(root, new AuthoringManifest
+        {
+            SchemaVersion = AuthoringSchemaVersions.Manifest,
+            PlansDirectory = "plans",
+        });
+        var replaced = false;
+
+        var error = Assert.Throws<AuthoringWorkspaceException>(() => AuthoringWorkspaceLoader.Load(root, boundary =>
+        {
+            if (replaced || boundary.Stage != AuthoringCaptureStages.FileOpened
+                || boundary.RelativePath != AuthoringWorkspaceLoader.ManifestFileName) return;
+            replaced = true;
+            Directory.Move(plans, retained);
+            _ = Directory.CreateSymbolicLink(plans, outside);
+        }));
+
+        Assert.True(replaced);
+        Assert.Contains("BUILD_CONTAINMENT", error.ToString(), StringComparison.Ordinal);
+        Assert.Equal("contained", File.ReadAllText(Path.Combine(retained, "original.TapPlan")));
+    }
+
+    [Fact]
+    public void Capture_and_pack_revalidate_mutated_plans_directory()
+    {
+        var root = NewTempDir();
+        _ = Directory.CreateDirectory(Path.Combine(root, "plans"));
+        AuthoringWorkspaceLoader.SaveManifest(root, new AuthoringManifest
+        {
+            SchemaVersion = AuthoringSchemaVersions.Manifest,
+            PlansDirectory = "plans",
+        });
+        var workspace = AuthoringWorkspaceLoader.Load(root);
+        workspace.Manifest.PlansDirectory = NewTempDir();
+
+        Assert.Contains("relative path", Assert.Throws<AuthoringWorkspaceException>(() =>
+            AuthoringBuildService.PlansRoot(workspace)).Message, StringComparison.Ordinal);
+        Assert.Contains("relative path", Assert.Throws<AuthoringWorkspaceException>(() =>
+            WorkspacePacker.IsWritableWorkspace(workspace)).Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Load_accepts_contained_plans_directory_and_declared_asset()
+    {
+        var root = NewTempDir();
+        var plans = Path.Combine(root, "plans", "nested");
+        var asset = Path.Combine(plans, "assets", "report.txt");
+        _ = Directory.CreateDirectory(Path.GetDirectoryName(asset)!);
+        File.WriteAllText(Path.Combine(plans, "sample.TapPlan"), "<TestPlan />");
+        File.WriteAllText(asset, "report");
+        AuthoringWorkspaceLoader.SaveManifest(root, new AuthoringManifest
+        {
+            SchemaVersion = AuthoringSchemaVersions.Manifest,
+            PlansDirectory = Path.Combine("plans", "nested"),
+            ProgramAssets = new(StringComparer.OrdinalIgnoreCase)
+            {
+                ["sample"] = ["assets/report.txt"],
+            },
+        });
+
+        var workspace = AuthoringWorkspaceLoader.Load(root);
+
+        Assert.Equal(Path.Combine(plans, "sample.TapPlan"), Assert.Single(workspace.TapPlanPaths));
+        Assert.Equal(asset, AuthoringProgramAssets.ResolvePath(AuthoringBuildService.PlansRoot(workspace),
+            Assert.Single(AuthoringProgramAssets.Included(workspace))));
+    }
+
+    [Fact]
     public void Load_rejects_missing_manifest()
     {
         var dir = NewTempDir();
