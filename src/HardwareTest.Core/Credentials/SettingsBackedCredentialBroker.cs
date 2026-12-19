@@ -11,6 +11,9 @@ public sealed class SettingsBackedCredentialBroker(
     private readonly AppSettings _settings = settings;
     private readonly IOperatorCredentialBroker _mock = mock;
     private readonly IOperatorCredentialBroker _physical = physical;
+    private readonly object _snapshotSync = new();
+    private IOperatorCredentialBroker? _lastSnapshot;
+    private long _generation;
 
     public bool IsMock => Active.IsMock;
     public bool CanSign => Active.CanSign;
@@ -47,8 +50,25 @@ public sealed class SettingsBackedCredentialBroker(
             ? embedded.TrySignPdfAsync(pdf, credential, pin, signingTime, cancellationToken)
             : Task.FromResult(CredentialSignResult.Failed("The active credential does not support embedded PDF signing."));
 
-    internal IOperatorCredentialBroker Snapshot() => Active;
+    internal IOperatorCredentialBroker Snapshot() => CaptureSnapshot().Broker;
+
+    internal CredentialBrokerSnapshot CaptureSnapshot()
+    {
+        lock (_snapshotSync)
+        {
+            var active = Active;
+            if (!ReferenceEquals(active, _lastSnapshot))
+            {
+                _lastSnapshot = active;
+                _generation++;
+            }
+
+            return new CredentialBrokerSnapshot(active, _generation);
+        }
+    }
 
     private IOperatorCredentialBroker Active
         => _settings.UseMockOperatorCredential ? _mock : _physical;
 }
+
+internal readonly record struct CredentialBrokerSnapshot(IOperatorCredentialBroker Broker, long Generation);

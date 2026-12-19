@@ -133,7 +133,7 @@ public sealed class ReportPreviewUiThreadTests
         var vm = new ReportPreviewViewModel(
             store,
             new FakeReportService(),
-            attestation: new ReportAttestationService(
+            attestation: new FixtureReportAttestationService(
                 new MockOperatorCredentialBroker(canSign: true),
                 store,
                 settings));

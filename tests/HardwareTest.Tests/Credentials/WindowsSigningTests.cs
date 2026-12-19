@@ -43,7 +43,7 @@ public sealed class WindowsSigningTests
         await File.WriteAllBytesAsync(working, original);
         run.Reports = [new() { Kind = ReportKinds.Certification, PdfPath = working }];
         await store.SaveAsync(run);
-        var service = new ReportAttestationService(fixture.Broker, store,
+        var service = new FixtureReportAttestationService(fixture.Broker, store,
             new AppSettings
             {
                 RequireAttestationBeforeExport = true,

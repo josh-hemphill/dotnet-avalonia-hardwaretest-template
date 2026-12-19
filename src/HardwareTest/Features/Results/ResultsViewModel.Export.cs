@@ -7,7 +7,10 @@ namespace HardwareTest.Features.Results;
 
 public partial class ResultsViewModel
 {
-    private sealed record ExportRequest(string RunId, long DetailVersion, ExportTarget? Target);
+    private sealed record ExportRequest(string RunId, long DetailVersion, ExportTarget? Target)
+    {
+        internal Guid Transition { get; } = Guid.NewGuid();
+    }
     private ExportRequest? _pendingExportRequest;
 
     private async Task RefreshResultsAndExportTargetsAsync()
@@ -79,9 +82,15 @@ public partial class ResultsViewModel
             && string.Equals(OpenedRun?.RunId, request.RunId, StringComparison.OrdinalIgnoreCase)
             && (SelectedRun is null || string.Equals(SelectedRun.RunId, request.RunId, StringComparison.OrdinalIgnoreCase));
 
-    private async Task ExportPackageCoreAsync(ExportRequest request)
+    private async Task ExportPackageCoreAsync(
+        ExportRequest request,
+        ReportActionAuthorization? authorization = null)
     {
-        if (!OwnsExportRequest(request) || !_busyGate.Wait(0)) return;
+        if (!OwnsExportRequest(request) || !_busyGate.Wait(0))
+        {
+            authorization?.Dispose();
+            return;
+        }
 
         IsBusy = true;
         try
@@ -106,12 +115,20 @@ public partial class ResultsViewModel
                 return;
             }
             _pendingPrintPath = null;
-            if (!TryBeginCertifiedAction(run, ReportAttestationService.PackageKind, PendingExport))
+            if (authorization is null && !TryBeginCertifiedAction(
+                    run,
+                    ReportAttestationService.PackageKind,
+                    PendingExport,
+                    ReportActionKind.ExportPackage,
+                    issuedPdfPath: null,
+                    allowNewRevision: true,
+                    out authorization))
             {
                 _pendingExportRequest = ShowAttestationPrompt ? request : null;
                 return;
             }
 
+            if (authorization is not null && !authorization.TryBindTransition(request.Transition)) return;
             var requestedTarget = request.Target;
             RefreshExportTargets(requestedTarget, selectDefault: false);
             if (!OwnsExportRequest(request)) return;
@@ -157,7 +174,25 @@ public partial class ResultsViewModel
                 File.WriteAllText(diagnosticsPath, BuildExportDiagnostics(run));
                 files.Add((snapshotPath, "run.json"));
                 files.Add((diagnosticsPath, "diagnostics.txt"));
-                var dest = _exportTargets.ExportPackage(target, $"run-{run.RunId}", files);
+                if (!OwnsExportRequest(request)) return;
+                if (authorization is not null)
+                {
+                    var artifact = run.Reports.FirstOrDefault(item => ReportArtifactRoles.IsIssued(item.Role)
+                        && string.Equals(item.RevisionId, authorization.RevisionId, StringComparison.Ordinal)
+                        && string.Equals(item.Kind, authorization.ReportKind, StringComparison.OrdinalIgnoreCase));
+                    if (artifact is null || !authorization.TryAdopt(
+                            request.Transition,
+                            run.RunId,
+                            artifact.RevisionId!,
+                            artifact.Kind,
+                            artifact.PdfPath))
+                    {
+                        Status = "Export authorization no longer matches the loaded report revision.";
+                        return;
+                    }
+                }
+
+                var dest = _exportTargets.ExportPackage(target, $"run-{run.RunId}", files, authorization);
                 Status = $"Exported package to {dest}";
             }
             finally { TryDeleteExportScratch(scratch); }
@@ -168,6 +203,7 @@ public partial class ResultsViewModel
         }
         finally
         {
+            authorization?.Dispose();
             IsBusy = false;
             _ = _busyGate.Release();
         }

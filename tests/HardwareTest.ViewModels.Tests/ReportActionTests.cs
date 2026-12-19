@@ -41,7 +41,7 @@ public sealed class ReportActionTests : IDisposable
         var store = new FileRunStore(_root);
         var run = await SeedAsync(store, "policy-changed");
         var settings = new AppSettings { RequireAttestationBeforeExport = true };
-        var service = new ReportAttestationService(new MockOperatorCredentialBroker(canSign: true), store, settings);
+        var service = new FixtureReportAttestationService(new MockOperatorCredentialBroker(canSign: true), store, settings);
         var attestation = new NotifyingAttestation(service)
         {
             AfterSigning = _ => settings.UseMockOperatorCredential = false,
@@ -61,7 +61,7 @@ public sealed class ReportActionTests : IDisposable
         var persisted = (await store.LoadAsync(run.RunId))!;
         var issued = Assert.Single(persisted.Reports, report => ReportArtifactRoles.IsIssued(report.Role));
         Assert.Equal(issued.PdfPath, vm.PdfPath);
-        Assert.Contains("Verification failed", vm.Status, StringComparison.Ordinal);
+        Assert.Contains("Protected policy or credential mode", vm.Status, StringComparison.Ordinal);
         Assert.Empty(actions.Prints);
         Assert.Empty(actions.Saves);
     }
@@ -72,7 +72,7 @@ public sealed class ReportActionTests : IDisposable
         var store = new FileRunStore(_root);
         var run = await SeedAsync(store, "exact-issued-result");
         var settings = new AppSettings { RequireAttestationBeforeExport = true };
-        var service = new ReportAttestationService(new MockOperatorCredentialBroker(canSign: true), store, settings);
+        var service = new FixtureReportAttestationService(new MockOperatorCredentialBroker(canSign: true), store, settings);
         var interleaved = new InterleavedIssuance(service);
         var actions = new Actions(Path.Combine(_root, "saved-exact.pdf"));
         var vm = new ReportPreviewViewModel(store, new FakeReportService(), attestation: interleaved,
@@ -168,7 +168,7 @@ public sealed class ReportActionTests : IDisposable
         var run = await SeedAsync(store, "queued-signed-reset");
         var other = await SeedAsync(store, "replacement-selection");
         var settings = new AppSettings { RequireAttestationBeforeExport = true };
-        var real = new ReportAttestationService(new MockOperatorCredentialBroker(canSign: true), store, settings);
+        var real = new FixtureReportAttestationService(new MockOperatorCredentialBroker(canSign: true), store, settings);
         var service = new NotifyingAttestation(real);
         var actions = new Actions(Path.Combine(_root, "should-not-save.pdf"));
         var vm = new ReportPreviewViewModel(store, new FakeReportService(), attestation: service, desktop: actions,
@@ -205,6 +205,7 @@ public sealed class ReportActionTests : IDisposable
         }
         Assert.Empty(actions.Saves);
         Assert.Empty(actions.Prints);
+        Assert.False(Assert.IsType<ReportActionAuthorization>(service.LastAuthorization).IsActive);
         Assert.Equal(cancelOnly ? run.Reports[0].PdfPath : other.Reports[0].PdfPath, vm.PdfPath);
         _ = Assert.Single((await store.LoadAsync(run.RunId))!.Reports, r => ReportArtifactRoles.IsIssued(r.Role));
     }
@@ -215,7 +216,7 @@ public sealed class ReportActionTests : IDisposable
         var store = new FileRunStore(_root);
         var run = await SeedAsync(store, "cancel-before-signing-capture");
         var settings = new AppSettings { RequireAttestationBeforeExport = true };
-        var service = new NotifyingAttestation(new ReportAttestationService(
+        var service = new NotifyingAttestation(new FixtureReportAttestationService(
             new MockOperatorCredentialBroker(canSign: true), store, settings));
         var actions = new Actions(Path.Combine(_root, "should-not-save.pdf"));
         var vm = new ReportPreviewViewModel(store, new FakeReportService(), attestation: service,
@@ -249,7 +250,7 @@ public sealed class ReportActionTests : IDisposable
         var store = new FileRunStore(_root);
         var run = await SeedAsync(store, "held-save-picker");
         var settings = new AppSettings { RequireAttestationBeforeExport = true };
-        var service = new ReportAttestationService(new MockOperatorCredentialBroker(canSign: true), store, settings);
+        var service = new FixtureReportAttestationService(new MockOperatorCredentialBroker(canSign: true), store, settings);
         var desktop = new HeldDesktopActions();
         var vm = new ReportPreviewViewModel(store, new FakeReportService(), attestation: service,
             desktop: desktop, printer: desktop, settings: settings)
@@ -285,6 +286,38 @@ public sealed class ReportActionTests : IDisposable
         await signing;
         Assert.False(vm.IsBusy);
         Assert.Equal(1, desktop.SaveCalls);
+        Assert.Equal(0, desktop.ConsumedAuthorizations);
+        Assert.False(Assert.IsType<ReportActionAuthorization>(desktop.LastAuthorization).IsActive);
+    }
+
+    [Fact]
+    public async Task Pending_save_revalidates_policy_after_picker_wait()
+    {
+        var store = new FileRunStore(_root);
+        var run = await SeedAsync(store, "policy-change-during-picker");
+        var settings = new AppSettings { RequireAttestationBeforeExport = true };
+        var service = new FixtureReportAttestationService(
+            new MockOperatorCredentialBroker(canSign: true), store, settings);
+        var desktop = new HeldDesktopActions();
+        var vm = new ReportPreviewViewModel(
+            store,
+            new FakeReportService(),
+            attestation: service,
+            desktop: desktop,
+            settings: settings)
+        { UiScheduler = action => action(), PreviewRenderer = _ => [] };
+        await vm.LoadFromPathAsync(run.Reports[0].PdfPath);
+        await vm.SaveCopyCommand.ExecuteAsync();
+        var signing = vm.SignAndContinueCommand.ExecuteAsync();
+        await desktop.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        settings.UseMockVisa = false;
+        _ = desktop.Release.TrySetResult();
+        await signing;
+
+        Assert.Equal(0, desktop.ConsumedAuthorizations);
+        Assert.False(Assert.IsType<ReportActionAuthorization>(desktop.LastAuthorization).IsActive);
+        Assert.Contains("failed", vm.Status, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -397,7 +430,11 @@ public sealed class ReportActionTests : IDisposable
             OpenedRun = first
         };
         var prints = new List<string>();
-        vm.CertifiedPrintReady += (_, path) => prints.Add(path);
+        vm.CertifiedPrintReady += (_, authorization) =>
+        {
+            prints.Add(authorization.PdfPath);
+            authorization.Dispose();
+        };
         await vm.RequestCertifiedPrintAsync(first.Reports[0].PdfPath);
         Assert.True(vm.ShowAttestationPrompt);
         var capture = vm.CaptureAttestationCommand.ExecuteAsync();
@@ -418,17 +455,17 @@ public sealed class ReportActionTests : IDisposable
         var store = new FileRunStore(_root);
         var run = await SeedAsync(store, "presence");
         var settings = new AppSettings { RequireAttestationBeforeExport = true, AllowPresenceInLieuOfSigning = true };
-        var service = new ReportAttestationService(new MockOperatorCredentialBroker(canSign: false), store, settings);
+        var service = new FixtureReportAttestationService(new MockOperatorCredentialBroker(canSign: false), store, settings);
         var actions = new Actions(Path.Combine(_root, "unused.pdf")) { CancelSave = true };
         var vm = new ReportPreviewViewModel(store, new FakeReportService(), attestation: service, printer: actions, desktop: actions, settings: settings)
         {
-            UiScheduler = action => action()
+            UiScheduler = action => action(), PreviewRenderer = _ => []
         };
         await vm.LoadFromPathAsync(run.Reports[0].PdfPath);
         Assert.Contains("Unsigned", vm.ReportSummary);
         await vm.SaveCopyCommand.ExecuteAsync();
         await vm.UsePresenceCommand.ExecuteAsync();
-        Assert.Contains("Presence attested", vm.ReportSummary);
+        Assert.Contains("Presence recorded", vm.ReportSummary);
         Assert.Equal("Save cancelled.", vm.Status);
         Assert.Empty(actions.Saves);
         Assert.Empty(actions.Prints);
@@ -688,7 +725,7 @@ public sealed class ReportActionTests : IDisposable
         var exportRun = await SeedAsync(store, "blocked-certified-export");
         var otherRun = await SeedAsync(store, "capture-during-export");
         var settings = new AppSettings { RequireAttestationBeforeExport = true };
-        var service = new ReportAttestationService(new MockOperatorCredentialBroker(canSign: true), store, settings);
+        var service = new FixtureReportAttestationService(new MockOperatorCredentialBroker(canSign: true), store, settings);
         var exports = new HeldExportTargets(_root);
         var results = new ResultsViewModel(store, new FakeReportService(), attestation: service, settings: settings,
             exportTargets: exports)
@@ -731,6 +768,17 @@ public sealed class ReportActionTests : IDisposable
             Release.Task.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
             return Path.Combine(root, packageFolderName);
         }
+        public string ExportPackage(
+            ExportTarget target,
+            string packageFolderName,
+            IEnumerable<(string SourcePath, string RelativeName)> files,
+            ReportActionAuthorization? authorization)
+        {
+            _ = Started.TrySetResult();
+            Release.Task.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+            return new ExportTargetService(new AppSettings(), root, removableRoots: () => [])
+                .ExportPackage(target, packageFolderName, files, authorization);
+        }
     }
 
     private async Task<(TestRunRecord, ReportPreviewViewModel, Actions, ReportAttestationService)> SetupAsync()
@@ -738,17 +786,49 @@ public sealed class ReportActionTests : IDisposable
         var store = new FileRunStore(_root);
         var run = await SeedAsync(store, "actions");
         var settings = new AppSettings { RequireAttestationBeforeExport = true, AllowPresenceInLieuOfSigning = true };
-        var service = new ReportAttestationService(new MockOperatorCredentialBroker(canSign: true), store, settings);
+        var service = new FixtureReportAttestationService(new MockOperatorCredentialBroker(canSign: true), store, settings);
         var actions = new Actions(Path.Combine(_root, "saved.pdf"));
         var vm = new ReportPreviewViewModel(store, new FakeReportService(), attestation: service, printer: actions, desktop: actions, settings: settings)
         {
-            UiScheduler = action => action()
+            UiScheduler = action => action(), PreviewRenderer = _ => []
         };
         await vm.LoadFromPathAsync(run.Reports[0].PdfPath);
         return (run, vm, actions, service);
     }
 
-    private static async Task<TestRunRecord> SeedAsync(FileRunStore store, string id)
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Physical_Preview_requires_two_captures_and_distinct_issued_revisions(bool save)
+    {
+        var store = new FileRunStore(_root);
+        var run = await SeedAsync(store, "presence-action");
+        var broker = new PhysicalRecordingBroker();
+        var settings = new AppSettings { RequireAttestationBeforeExport = true, AllowPresenceInLieuOfSigning = true };
+        var service = new FixtureReportAttestationService(broker, store, settings);
+        var actions = new Actions(Path.Combine(_root, "physical-copy.pdf"));
+        var preview = new ReportPreviewViewModel(store, new FakeReportService(), attestation: service,
+            printer: actions, desktop: actions, settings: settings)
+        { UiScheduler = action => action(), PreviewRenderer = _ => [] };
+        await preview.LoadFromPathAsync(run.Reports[0].PdfPath);
+        var revisions = new HashSet<string>();
+        var submitted = save ? actions.Saves : actions.Prints;
+        for (var ordinal = 1; ordinal <= 2; ordinal++)
+        {
+            if (save) await preview.SaveCopyCommand.ExecuteAsync();
+            else await preview.PrintCommand.ExecuteAsync();
+            Assert.Equal(ordinal - 1, submitted.Count);
+            await preview.UsePresenceCommand.ExecuteAsync();
+            Assert.True(ordinal == submitted.Count, preview.SigningPromptStatus);
+            Assert.Equal(ordinal, broker.Captures);
+            var saved = (await store.LoadAsync(run.RunId))!;
+            var issued = ReportAttestationService.ResolveIssuedPdfPath(saved, ReportKinds.Certification)!;
+            Assert.True(revisions.Add(issued));
+            Assert.Equal(await File.ReadAllBytesAsync(issued), (save ? actions.SaveBytes : actions.PrintBytes).Last());
+        }
+    }
+
+    internal static async Task<TestRunRecord> SeedAsync(FileRunStore store, string id)
     {
         var path = Path.Combine(store.GetRunDirectory(id), "certification.pdf");
         await File.WriteAllBytesAsync(path, "%PDF-1.4 mock report"u8.ToArray());
@@ -759,6 +839,8 @@ public sealed class ReportActionTests : IDisposable
 
     private sealed class Actions(string destination) : IReportPrintService, IReportDesktopActions
     {
+        public List<byte[]> PrintBytes { get; } = [];
+        public List<byte[]> SaveBytes { get; } = [];
         public string Destination => destination;
         public bool CancelSave { get; init; }
         public List<string> Prints { get; } = [];
@@ -768,6 +850,18 @@ public sealed class ReportActionTests : IDisposable
         {
             cancellationToken.ThrowIfCancellationRequested();
             Prints.Add(pdfPath);
+            PrintBytes.Add(File.ReadAllBytes(pdfPath));
+            return Task.FromResult("Print requested.");
+        }
+        public Task<string> PrintAsync(
+            string pdfPath,
+            ReportActionAuthorization? authorization,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            authorization?.Consume(new ReportActionSubmission(pdfPath));
+            Prints.Add(pdfPath);
+            PrintBytes.Add(File.ReadAllBytes(pdfPath));
             return Task.FromResult("Print requested.");
         }
         public async Task<string?> SaveCopyAsync(string pdfPath, CancellationToken cancellationToken = default)
@@ -775,6 +869,19 @@ public sealed class ReportActionTests : IDisposable
             if (CancelSave) return null;
             await ReportDesktopActions.CopyToLocalPathAsync(pdfPath, destination, cancellationToken);
             Saves.Add(pdfPath);
+            SaveBytes.Add(File.ReadAllBytes(destination));
+            return destination;
+        }
+        public async Task<string?> SaveCopyAsync(
+            string pdfPath,
+            ReportActionAuthorization? authorization,
+            CancellationToken cancellationToken = default)
+        {
+            if (CancelSave) return null;
+            await ReportDesktopActions.CopyToLocalPathAsync(
+                pdfPath, destination, authorization, cancellationToken);
+            Saves.Add(pdfPath);
+            SaveBytes.Add(File.ReadAllBytes(destination));
             return destination;
         }
         public Task OpenInViewerAsync(string pdfPath, CancellationToken cancellationToken = default)
@@ -793,6 +900,8 @@ public sealed class ReportActionTests : IDisposable
         public bool HasValidAttestation(TestRunRecord run, string kind) => inner.HasValidAttestation(run, kind);
         public bool HasValidAttestation(TestRunRecord run, string kind, string? revisionId) => inner.HasValidAttestation(run, kind, revisionId);
         public bool HasValidAttestationForPdf(TestRunRecord run, string kind, string path) => inner.HasValidAttestationForPdf(run, kind, path);
+        public ReportActionAuthorization? AuthorizeAction(TestRunRecord run, string kind, string? path, ReportActionKind action)
+            => inner.AuthorizeAction(run, kind, path, action);
         public async Task<ReportAttestationResult> AttestAsync(TestRunRecord run, string kind,
             OperatorCredential? credential = null, string? pin = null, bool skipSigning = false,
             CancellationToken cancellationToken = default)
@@ -802,21 +911,43 @@ public sealed class ReportActionTests : IDisposable
             Assert.True((await inner.AttestAsync(run, kind, credential, pin, skipSigning, cancellationToken)).Succeeded);
             return result;
         }
+        public async Task<ReportAttestationResult> AttestForActionAsync(
+            TestRunRecord run, string kind, ReportActionKind action, OperatorCredential? credential = null,
+            string? pin = null, bool skipSigning = false, CancellationToken cancellationToken = default)
+        {
+            var result = await inner.AttestForActionAsync(run, kind, action, credential, pin, skipSigning, cancellationToken);
+            ReturnedRevisionId = result.Attestation!.RevisionId;
+            Assert.True((await inner.AttestAsync(run, kind, credential, pin, skipSigning, cancellationToken)).Succeeded);
+            return result;
+        }
     }
 
     private sealed class NotifyingAttestation(IReportAttestationService inner) : IReportAttestationService
     {
         public Action<ReportAttestationResult>? AfterSigning { get; set; }
+        public ReportActionAuthorization? LastAuthorization { get; private set; }
         public int Calls { get; private set; }
         public TimeSpan PresenceTimeout => inner.PresenceTimeout;
         public bool NeedsAttestation(TestRunRecord run, string kind) => inner.NeedsAttestation(run, kind);
         public bool HasValidAttestation(TestRunRecord run, string kind) => inner.HasValidAttestation(run, kind);
         public bool HasValidAttestationForPdf(TestRunRecord run, string kind, string path) => inner.HasValidAttestationForPdf(run, kind, path);
+        public ReportActionAuthorization? AuthorizeAction(TestRunRecord run, string kind, string? path, ReportActionKind action)
+            => inner.AuthorizeAction(run, kind, path, action);
         public async Task<ReportAttestationResult> AttestAsync(TestRunRecord run, string kind,
             OperatorCredential? credential = null, string? pin = null, bool skipSigning = false, CancellationToken cancellationToken = default)
         {
             Calls++;
             var result = await inner.AttestAsync(run, kind, credential, pin, skipSigning, cancellationToken);
+            AfterSigning?.Invoke(result);
+            return result;
+        }
+        public async Task<ReportAttestationResult> AttestForActionAsync(
+            TestRunRecord run, string kind, ReportActionKind action, OperatorCredential? credential = null,
+            string? pin = null, bool skipSigning = false, CancellationToken cancellationToken = default)
+        {
+            Calls++;
+            var result = await inner.AttestForActionAsync(run, kind, action, credential, pin, skipSigning, cancellationToken);
+            LastAuthorization = result.Authorization;
             AfterSigning?.Invoke(result);
             return result;
         }
@@ -829,12 +960,28 @@ public sealed class ReportActionTests : IDisposable
         public int SaveCalls { get; private set; }
         public int PrintCalls { get; private set; }
         public int OpenCalls { get; private set; }
+        public int ConsumedAuthorizations { get; private set; }
+        public ReportActionAuthorization? LastAuthorization { get; private set; }
         public async Task<string?> SaveCopyAsync(string path, CancellationToken cancellationToken = default)
         {
             SaveCalls++;
             _ = Started.TrySetResult();
             await Release.Task;
             cancellationToken.ThrowIfCancellationRequested();
+            return "saved.pdf";
+        }
+        public async Task<string?> SaveCopyAsync(
+            string path,
+            ReportActionAuthorization? authorization,
+            CancellationToken cancellationToken = default)
+        {
+            SaveCalls++;
+            LastAuthorization = authorization;
+            _ = Started.TrySetResult();
+            await Release.Task;
+            cancellationToken.ThrowIfCancellationRequested();
+            authorization?.Consume(new ReportActionSubmission(path));
+            if (authorization is not null) ConsumedAuthorizations++;
             return "saved.pdf";
         }
         public Task<string> PrintAsync(string path, CancellationToken cancellationToken = default)
@@ -853,6 +1000,7 @@ public sealed class ReportActionTests : IDisposable
         public int Calls { get; private set; }
         public bool NeedsAttestation(TestRunRecord run, string reportKind) => true;
         public bool HasValidAttestation(TestRunRecord run, string reportKind) => false;
+        public ReportActionAuthorization? AuthorizeAction(TestRunRecord run, string reportKind, string? path, ReportActionKind action) => null;
         public async Task<ReportAttestationResult> AttestAsync(TestRunRecord run, string reportKind, OperatorCredential? credential = null,
             string? pin = null, bool skipSigning = false, CancellationToken cancellationToken = default)
         {
@@ -863,7 +1011,60 @@ public sealed class ReportActionTests : IDisposable
             // Simulate a provider completing late despite cancellation; it must never resume the old action.
             return Result;
         }
+        public Task<ReportAttestationResult> AttestForActionAsync(
+            TestRunRecord run, string reportKind, ReportActionKind action, OperatorCredential? credential = null,
+            string? pin = null, bool skipSigning = false, CancellationToken cancellationToken = default)
+            => AttestAsync(run, reportKind, credential, pin, skipSigning, cancellationToken);
     }
 
     public void Dispose() { if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true); }
+}
+
+    internal sealed class PhysicalRecordingBroker : IOperatorCredentialBroker
+    {
+        internal int Captures { get; private set; }
+        internal OperatorCredential Badge => new() { DisplayName = "Current badge", Serial = "current", CapturedAt = DateTimeOffset.UtcNow.AddSeconds(-1) };
+        public bool IsMock => false;
+        public bool CanSign => false;
+        public string? SigningAlgorithm => null;
+        public string StatusText => "Recording presence";
+        public Task<CredentialCaptureResult> WaitForPresenceAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Captures++;
+            return Task.FromResult(new CredentialCaptureResult { Credential = Badge });
+        }
+        public Task<CredentialSignResult> TrySignPayloadAsync(byte[] payload, OperatorCredential credential,
+            string? pin = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    }
+
+
+internal sealed class PhysicalPrintFixture : IDisposable, HardwareTest.Core.Time.IClock
+{
+    private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("print-grant-");
+    private readonly AppSettings _settings = new() { AllowPresenceInLieuOfSigning = true, RequireAttestationBeforeExport = true };
+    private TimeSpan _offset;
+    public DateTimeOffset UtcNow => DateTimeOffset.UtcNow + _offset;
+    public void Dispose() => _root.Delete(recursive: true);
+
+    internal async Task<ReportActionAuthorization> IssueAsync()
+    {
+        var store = new FileRunStore(_root.FullName);
+        var run = await ReportActionTests.SeedAsync(store, "print-boundary");
+        var broker = new PhysicalRecordingBroker();
+        var service = new FixtureReportAttestationService(broker, store, _settings, clock: this);
+        var approved = await service.AttestForActionAsync(run, ReportKinds.Certification, ReportActionKind.Print, broker.Badge);
+        Assert.True(approved.Succeeded, approved.Message);
+        var grant = Assert.IsType<ReportActionAuthorization>(approved.Authorization);
+        var transition = Guid.NewGuid();
+        Assert.True(grant.TryBindTransition(transition));
+        Assert.True(grant.TryAdopt(transition, run.RunId, grant.RevisionId, grant.ReportKind, grant.PdfPath));
+        return grant;
+    }
+
+    internal void Change(string scenario)
+    {
+        if (scenario == "expired") _offset = TimeSpan.FromSeconds(61);
+        if (scenario == "revoked") _settings.AllowPresenceInLieuOfSigning = false;
+    }
 }

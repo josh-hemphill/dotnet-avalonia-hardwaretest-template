@@ -379,7 +379,7 @@ public sealed class ResultsExportDestinationTests
         internal Task<ReportAttestationResult> IssueAsync()
         {
             Settings.AllowPresenceInLieuOfSigning = true;
-            return new ReportAttestationService(new MockOperatorCredentialBroker(canSign: false), _store, Settings)
+            return new FixtureReportAttestationService(new MockOperatorCredentialBroker(canSign: false), _store, Settings)
                 .AttestAsync(Record, Record.Reports[0].Kind);
         }
 
@@ -403,7 +403,7 @@ public sealed class ResultsExportDestinationTests
                 return targets;
             });
             var vm = new ResultsViewModel(_store, new FakeReportService(), exportTargets: export,
-                attestation: _certified ? new ReportAttestationService(
+                attestation: _certified ? new FixtureReportAttestationService(
                     new MockOperatorCredentialBroker(canSign: false), _store, Settings) : null,
                 settings: Settings, settingsStore: _persistentSettings)
             { UiScheduler = action => action() };

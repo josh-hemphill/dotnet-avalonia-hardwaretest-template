@@ -51,4 +51,7 @@
     </PackageReference>
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../Fixtures/ReportPolicyFixture.cs" Link="Fixtures/ReportPolicyFixture.cs" />
+  </ItemGroup>
 </Project>
