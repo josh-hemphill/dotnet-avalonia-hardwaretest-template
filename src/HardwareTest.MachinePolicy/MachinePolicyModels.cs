@@ -65,6 +65,8 @@ public sealed record EffectiveMachinePolicy(
     IReadOnlyList<string> ApprovedSignerThumbprints,
     bool AllowPresenceWhenSigningUnavailable = false)
 {
+    internal string OperatorPath { get; init; } = string.Empty;
+    internal string WorkerPath { get; init; } = string.Empty;
     internal string PolicySha256 { get; init; } = string.Empty;
 }
 

@@ -1,3 +1,4 @@
+using HardwareTest.OpenTap.Plugins.Basic;
 using System.Globalization;
 using System.Reflection;
 using System.Text;
@@ -110,7 +111,32 @@ internal sealed class ScriptedStation
     private readonly bool _expectInterfaceClear;
     private readonly TaskCompletionSource _interfaceCleared = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly object _sync = new();
-    internal WorkerTransportComposition Composition => new((_, _, _) => (new RejectManaged(Fail), new EmptyDiscovery()), Open);
+    internal WorkerTransportComposition Composition => new((_, _, _) => (new RejectManaged(Fail), new EmptyDiscovery()), Open, BindRecordingDevices);
+
+    private void BindRecordingDevices(OpenTap.TestPlan plan)
+    {
+        // Transport qualification has no live device. Model the shutdown of each recorded resource
+        // with a metered step so both admission passes see exactly the objects that will run.
+        var devices = OpenTapStepTree.Flatten(plan).SelectMany(InstrumentResourceAccess.CollectFromStep)
+            .Distinct<OpenTap.Instrument>(ReferenceEqualityComparer.Instance).ToArray();
+        foreach (var device in devices)
+            plan.ChildTestSteps.Add(new RecordingShutdown { Instrument = device, Name = $"Shutdown {plan.ChildTestSteps.Count}", Trace = _directory });
+    }
+
+    public sealed class RecordingShutdown : RuntimeAwareTestStep, ISafeShutdownStep, IExecutionResourceCost
+    {
+        public OpenTap.Instrument Instrument { get; set; } = null!;
+        public string Trace { get; set; } = string.Empty;
+        public int MaximumHardwareOperations => 0;
+        public int MaximumSafetyCleanupOperations => 1;
+
+        public override void Run()
+        {
+            ReserveSafetyCleanupOperations(1);
+            File.AppendAllText(Path.Combine(Trace, "recorded-cleanup"), Instrument.Name + Environment.NewLine);
+            UpgradeVerdict(OpenTap.Verdict.Pass);
+        }
+    }
     internal ScriptedStation(AppSettings settings)
     {
         _directory = settings.DataDirectory;

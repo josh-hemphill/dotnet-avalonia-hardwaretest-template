@@ -89,6 +89,57 @@ public sealed class ExecutionResourceLimitTests
     }
 
     [Fact]
+    public void Physical_preflight_requires_a_declared_bound_for_unclassified_producers()
+    {
+        var unknown = new UnclassifiedProducer();
+        var plan = Plan(unknown);
+        var error = Assert.Throws<InvalidDataException>(() => PlanExecutionBudget.Validate(plan, physical: true));
+        Assert.Contains("explicit execution-resource bound", error.Message);
+        Assert.Equal(0, unknown.Dispatches);
+        PlanExecutionBudget.Validate(plan, physical: false);
+        PlanExecutionBudget.Validate(Plan(new TestGroupStep(), new OperatorPromptStep()), physical: true);
+    }
+
+    private sealed class UnclassifiedProducer : TestStep
+    {
+        public int Dispatches { get; private set; }
+        public override void Run() => Dispatches++;
+    }
+
+    [Theory]
+    [InlineData(8)]
+    [InlineData(7)]
+    public async Task Two_repeated_basic_iterations_count_identity_configuration_and_reads(int budget)
+    {
+        var device = new CountingDmm();
+        var repeat = new RepeatLoopStep { Name = "Measure twice", Count = 2 };
+        repeat.ChildTestSteps.Add(new IdentityCheckStep { Instrument = device, Dut = new HardwareDut() });
+        repeat.ChildTestSteps.Add(new AcquireVoltageStep { Instrument = device, SampleCount = 2, IntervalMs = 0 });
+        var plan = Plan(repeat, new SafeShutdownStep { Instrument = device });
+        var session = Session(new FakeClock(DateTimeOffset.UnixEpoch), ExecutionResourceLimits.Default with
+        {
+            MaximumHardwareOperations = budget,
+            MaximumSafetyCleanupOperations = 2,
+        });
+        Bind(session, plan);
+        var path = session.StepTree.Single(node => node.Id == repeat.Id.ToString()).Path;
+        var result = await session.RunSelectionAsync(path);
+        if (budget == 7)
+        {
+            Assert.Contains("more than 7 hardware operations", result.ErrorMessage, StringComparison.Ordinal);
+            Assert.Equal(0, device.TotalOrdinaryCalls);
+            Assert.Equal(0, device.OutputOffCalls + device.ResetCalls);
+            return;
+        }
+        Assert.True(result.Result == HardwareTest.Core.Runs.RunResult.Passed, result.ErrorMessage);
+        Assert.Equal(2, device.QueryCalls);
+        Assert.Equal(2, device.ConfigureCalls);
+        Assert.Equal(4, device.ReadCalls);
+        Assert.Equal(1, device.OutputOffCalls);
+        Assert.Equal(1, device.ResetCalls);
+    }
+
+    [Fact]
     public async Task In_process_session_eight_call_selection_fits_while_seven_refuses_before_dispatch()
     {
         var clock = new FakeClock(DateTimeOffset.Parse("2025-01-01T00:00:00Z"));

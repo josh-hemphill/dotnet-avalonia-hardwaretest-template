@@ -100,6 +100,7 @@ public sealed class HelperWorkerQualificationTests
         using var worker = new OpenTapWorkerClient(Settings(root.Path), safety: station.Interlock, executablePath: FixturePath()) { TestMachinePolicy = station.Policy };
         await worker.LoadPlanAsync(path); await ApplyQualificationIdentity(worker); var run = await worker.RunAsync().WaitAsync(TimeSpan.FromSeconds(45));
         evidence.Record(run); Assert.True(run.Result == RunResult.Passed, run.ErrorMessage);
+        Assert.True(File.Exists(Path.Combine(root.Path, "recorded-cleanup")));
         Assert.True(File.Exists(Path.Combine(root.Path, "provider-released")), "Actual provider Close must complete.");
         var samples = run.Samples.Where(sample => sample.IsCapture).ToArray(); Assert.Equal(2500, samples.Length);
         var expected = fixture["expected"]!;
@@ -716,7 +717,7 @@ public sealed class HelperWorkerQualificationTests
         await worker.LoadPlanAsync(path);
         await worker.ApplyStationAndDutAsync(new StationProfile(new Dictionary<string, string>()),
             new DutIdentity("QUALIFIED-DUT") { OperatorName = "Qualification operator" });
-        var execution = selected ? worker.RunSelectionAsync(Assert.Single(worker.StepTree).Path) : worker.RunAsync();
+        var execution = selected ? worker.RunSelectionAsync(worker.StepTree.First().Path) : worker.RunAsync();
         var run = await execution.WaitAsync(TimeSpan.FromSeconds(45)); evidence.Record(run); Assert.True(run.Result == RunResult.Passed, run.ErrorMessage); CheckTerminal(root.Path);
         Assert.Equal(1, station.Interlock.Dispatches);
         if (scenario == "hp3585b-owned-zero-span") await CommissioningTests.VerifyCompositeAsync(root, run, commissioning);

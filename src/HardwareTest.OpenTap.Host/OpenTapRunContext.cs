@@ -410,7 +410,7 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
         {
             try
             {
-                PlanExecutionBudget.Validate(plan, _resourceLimits);
+                PlanExecutionBudget.Validate(plan, _resourceLimits, PlanExecutionAdmission.RequiresPhysicalAdmission(_settings));
             }
             catch (InvalidDataException error)
             {

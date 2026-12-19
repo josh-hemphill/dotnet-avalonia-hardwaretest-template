@@ -212,6 +212,53 @@ public sealed class StationDeploymentTests
     }
 
     [Fact]
+    public async Task Installed_launcher_starts_a_real_recording_operator_with_independent_policy()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        if (Environment.GetEnvironmentVariable("HT_RECORDING_OPERATOR") is { } folder)
+        {
+            var allowed = Environment.GetEnvironmentVariables().Keys.Cast<string>()
+                .Where(key => key.StartsWith("HARDWARETEST_", StringComparison.OrdinalIgnoreCase)).ToArray();
+            Assert.Equal("HARDWARETEST_OPEN_TAP_PLUGIN_DIRECTORIES", Assert.Single(allowed));
+            Assert.Equal(Path.Combine(folder, "plugins", "example"), Environment.GetEnvironmentVariable(allowed[0]));
+            // The child reads its own fixture approval after the parent's launch decision.
+            var identity = File.ReadAllText(Path.Combine(folder, "fixture-approval"));
+            var native = new MachinePolicyFixture.NativeTrust();
+            var active = MachinePolicyFixture.Policy(moduleSha256: native.CurrentSha256) with { Identity = identity };
+            var effective = new AppSettings();
+            MachineSigningPolicyProjection.Apply(effective, active);
+            Assert.Equal(PhysicalSigningBackend.Pkcs11, effective.PhysicalSigningBackend);
+            var path = Pkcs11ModuleResolver.OpenApproved(active, native, image => image);
+            File.WriteAllLines(Path.Combine(folder, "observed"), [effective.MachinePolicyIdentity, path]);
+            return;
+        }
+
+        using var temp = new TempDataDirectory();
+        var payload = Path.Combine(temp.Path, "payload");
+        var station = Path.Combine(temp.Path, "station");
+        var dotnet = Path.GetFullPath(Path.Combine(System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(),
+            "../../..", "dotnet"));
+        static string Quote(string text) => "'" + text.Replace("'", "'\"'\"'", StringComparison.Ordinal) + "'";
+        var executable = $"""
+            #!/bin/sh
+            set -eu
+            test "$1" = "--data-directory"
+            export HT_RECORDING_OPERATOR="$2"
+            export HOME="$2"
+            exec {Quote(dotnet)} {Quote(typeof(StationDeploymentTests).Assembly.Location)} -method {typeof(StationDeploymentTests).FullName}.{nameof(Installed_launcher_starts_a_real_recording_operator_with_independent_policy)}
+            """;
+        CreatePayload(payload, executable);
+        _ = await StationDeployment.InstallAsync(payload, station);
+        var data = Path.Combine(station, "data");
+        File.WriteAllText(Path.Combine(data, "fixture-approval"), "new-approval");
+        var services = new StationLaunchServices(
+            _ => MachinePolicyFixture.Policy(installation: station) with { Identity = "parent-only" },
+            (exe, args, cwd, token, env) => DeploymentProcess.RunAsync(exe, args, cwd, token, env, inheritEnvironment: false), _ => FixtureApproval(station));
+        await StationDeployment.LaunchAsync(station, services);
+        Assert.Equal(new[] { "new-approval", "/proc/self/fd/fixture" }, File.ReadAllLines(Path.Combine(data, "observed")));
+    }
+
+    [Fact]
     public async Task Verified_launch_reloads_rotated_child_policy_and_opens_only_its_active_backend()
     {
         using var temp = new TempDataDirectory();
@@ -565,7 +612,7 @@ public sealed class StationDeploymentTests
         return File.Exists(path) ? File.ReadLines(path).Count() : 0;
     }
 
-    private static void CreatePayload(string root)
+    private static void CreatePayload(string root, string? recordingOperator = null)
     {
         const string plan = "app/Programs/example.TapPlan";
         const string sidecar = "app/Programs/example.program.json";
@@ -583,7 +630,14 @@ public sealed class StationDeploymentTests
             Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(Path.Combine(root, plan)))),
             Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(Path.Combine(root, sidecar)))), string.Empty),
             DeploymentInputJson.Default.ProgramHandoff));
-        var inventory = new[] { plan, sidecar, handoff, "seed/plugins/example/example.dll", "seed/settings.json" }
+        if (recordingOperator is not null && OperatingSystem.IsLinux())
+        {
+            var image = Path.Combine(root, "app", "HardwareTest");
+            _ = Directory.CreateDirectory(Path.GetDirectoryName(image)!);
+            File.WriteAllText(image, recordingOperator);
+            File.SetUnixFileMode(image, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        }
+        var inventory = new[] { plan, sidecar, handoff, "seed/plugins/example/example.dll", "seed/settings.json" }.Concat(recordingOperator is null ? Array.Empty<string>() : ["app/HardwareTest"])
             .Order(StringComparer.Ordinal).Select(name =>
         {
             var path = Path.Combine(root, name);

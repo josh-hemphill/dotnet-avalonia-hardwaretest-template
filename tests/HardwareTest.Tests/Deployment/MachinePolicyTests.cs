@@ -119,20 +119,52 @@ public sealed class MachinePolicyTests
         _ = Assert.Throws<MachinePolicyException>(() => PlatformMachineTrustProvider.Instance.OpenRead(path));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Installed_report_policy_uses_the_validated_release_layout(bool offline)
+    {
+        using var folder = new TempDataDirectory();
+        var fixture = PolicyFiles(offlineInstallation: offline ? folder.Path : null);
+        var policy = MachinePolicyLoader.LoadForExecutable(
+            fixture.OperatorPath, fixture.Trust, fixture.PolicyPath, fixture.Now);
+        var report = InstalledMachinePolicyProvider.Project(policy);
+        Assert.Equal(fixture.OperatorPath, report.OperatorPath);
+        var wrong = new InstalledMachinePolicyProvider(() => policy, () => fixture.OperatorPath + ".other");
+        _ = Assert.Throws<MachinePolicyException>(wrong.Capture);
+        Assert.Equal(Path.Combine(Path.GetDirectoryName(fixture.OperatorPath)!,
+            OperatingSystem.IsWindows() ? "HardwareTest.OpenTap.Worker.exe" : "HardwareTest.OpenTap.Worker"), report.WorkerPath);
+        _ = Assert.Throws<MachinePolicyException>(() => InstalledMachinePolicyProvider.Project(policy with { WorkerPath = "" }));
+    }
+
+    internal static Func<EffectiveMachinePolicy> InstalledSigningPolicy(string? offlineInstallation, Func<string[]> signers)
+    {
+        PolicyFixture Current() => PolicyFiles(signers: signers(), offlineInstallation: offlineInstallation);
+        var path = Current().OperatorPath;
+        return () =>
+        {
+            var fixture = Current();
+            return MachinePolicyLoader.LoadForExecutable(path, fixture.Trust, fixture.PolicyPath, fixture.Now);
+        };
+    }
+
     internal static EffectiveMachinePolicy ReadSigningPolicy(params string[] signers)
     {
         var fixture = PolicyFiles(signers: signers);
         return MachinePolicyLoader.LoadForExecutable(fixture.OperatorPath, fixture.Trust, fixture.PolicyPath, fixture.Now);
     }
 
-    private static PolicyFixture PolicyFiles(bool revoked = false, long evidenceGeneration = 7, string[]? signers = null)
+    private static PolicyFixture PolicyFiles(bool revoked = false, long evidenceGeneration = 7, string[]? signers = null, string? offlineInstallation = null)
     {
         var root = Path.Combine(Path.GetTempPath(), "hardwaretest-machine-authority");
         var policyPath = Path.Combine(root, "policy.json");
         var evidencePath = Path.Combine(root, "release-evidence.json");
-        var installation = Path.Combine(Path.GetTempPath(), "hardwaretest-approved-installation");
-        var operatorPath = Path.Combine(installation, "app", OperatingSystem.IsWindows() ? "HardwareTest.exe" : "HardwareTest");
-        var workerPath = Path.Combine(installation, "app", OperatingSystem.IsWindows() ? "HardwareTest.OpenTap.Worker.exe" : "HardwareTest.OpenTap.Worker");
+        var installation = offlineInstallation ?? Path.Combine(Path.GetTempPath(), "hardwaretest-approved-installation");
+        if (offlineInstallation is not null)
+            File.WriteAllText(Path.Combine(installation, "offline-bench-installation.json"), "{}");
+        var binaries = offlineInstallation ?? Path.Combine(installation, "app");
+        var operatorPath = Path.Combine(binaries, OperatingSystem.IsWindows() ? "HardwareTest.exe" : "HardwareTest");
+        var workerPath = Path.Combine(binaries, OperatingSystem.IsWindows() ? "HardwareTest.OpenTap.Worker.exe" : "HardwareTest.OpenTap.Worker");
         var operatorBytes = "operator-v1"u8.ToArray();
         var workerBytes = "worker-v1"u8.ToArray();
         var evidence = new MachineReleaseEvidenceV1
@@ -157,6 +189,10 @@ public sealed class MachinePolicyTests
             Mode = "production",
             InstallationPath = installation,
             ReleaseEvidencePath = evidencePath,
+            Packages = offlineInstallation is null ? null : new MachinePolicyV1
+            {
+                OfflineBundlePins = [new MachineOfflineBundlePin { ManifestSha256 = new string('1', 64) }],
+            },
             ReleaseEvidenceSha256 = Convert.ToHexString(SHA256.HashData(evidenceBytes)),
             Signing = new MachineSigningPolicyV1
             {

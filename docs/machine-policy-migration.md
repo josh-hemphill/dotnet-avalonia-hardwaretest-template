@@ -26,7 +26,7 @@ A production policy uses this v1 shape; values shown are placeholders produced b
   "generation": 1,
   "mode": "production",
   "installationPath": "/opt/hardwaretest/station",
-  "releaseEvidencePath": "/opt/hardwaretest/station/receipt.json",
+  "releaseEvidencePath": "/etc/hardwaretest/release-evidence.json",
   "releaseEvidenceSha256": "<approved receipt digest>",
   "signing": { "backend": "disabled" },
   "packages": {
@@ -71,3 +71,7 @@ Unsigned inputs require `stationMode: "authoring-development"`, `authoringDevelo
 ## Rollback
 
 Rollback means restoring the prior signed release and its matching prior protected policy as one administrative transaction. Do not restore environment approvals or copy digests from packages/bundles. Stop Operator and Worker first, atomically restore the previous policy, verify its canonical installation/module/receipt pins, then launch the previous installation. Keep newly prepared outputs for investigation; failed preparation never replaces the prior published home or station payload.
+
+## Workspace builds
+
+Provision the release digest and full build-stage inventory on the build host before assembly. Include all package pin arrays and use empty arrays for unused categories. The parent and the released Operator check the pristine image against protected build approvals before version inspection. For final plan validation the parent extracts a second copy of the same pinned release into a temporary sibling directory. This keeps the validation runtime independent of the new program payload. Allow scratch space for this additional copy. The inspection command cannot enter interactive operation, execute a smoke run or start a station. The installed Operator and Worker still require their own installation approval. Remove build approvals when retiring the build host.

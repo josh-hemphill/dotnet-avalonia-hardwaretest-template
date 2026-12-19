@@ -168,6 +168,8 @@ public static class MachinePolicyLoader
                 signers,
                 policy.AllowPresenceWhenSigningUnavailable)
             {
+                OperatorPath = operatorLease.CanonicalPath,
+                WorkerPath = workerLease.CanonicalPath,
                 PolicySha256 = Convert.ToHexString(SHA256.HashData(policyBytes)),
             };
         }

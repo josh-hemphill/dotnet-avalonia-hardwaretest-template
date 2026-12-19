@@ -69,6 +69,32 @@ public sealed class LpReportPrintServiceTests
     }
 
     [Theory]
+    [InlineData("live")]
+    [InlineData("expired")]
+    [InlineData("revoked")]
+    public async Task Physical_grant_is_rechecked_at_system_launcher_after_queueing(string scenario)
+    {
+        using var issued = new PhysicalPrintFixture();
+        using var grant = await issued.IssueAsync();
+        var launches = 0;
+        var backend = new SystemLpPrintBackend(_ => { Interlocked.Increment(ref launches); return null; });
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task<string> Submit()
+        {
+            await resume.Task;
+            return await new LpReportPrintService(backend).PrintAsync(grant.PdfPath, grant);
+        }
+        var queued = Submit();
+        Assert.True(grant.IsActive);
+        issued.Change(scenario);
+        resume.SetResult();
+        _ = await queued;
+        Assert.Equal(scenario == "live" ? 1 : 0, launches);
+        Assert.False(grant.IsActive);
+        _ = Assert.ThrowsAny<InvalidOperationException>(() => grant.Consume(new ReportActionSubmission(grant.PdfPath)));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Queued_backend_consumes_or_revokes_authorization_at_submission(bool cancel)

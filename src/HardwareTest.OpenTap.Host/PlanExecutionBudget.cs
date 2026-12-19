@@ -60,12 +60,12 @@ internal static class PlanExecutionBudget
                 SaturatingMultiply(DwellMilliseconds, factor));
     }
 
-    public static void Validate(TestPlan plan, ExecutionResourceLimits? limits = null)
+    public static void Validate(TestPlan plan, ExecutionResourceLimits? limits = null, bool physical = false)
     {
         ArgumentNullException.ThrowIfNull(plan);
         limits ??= ExecutionResourceLimits.Default;
         limits.Validate();
-        var cost = EstimateChildren(plan);
+        var cost = EstimateChildren(plan, physical);
         if (cost.HardwareOperations > limits.MaximumHardwareOperations)
         {
             throw new InvalidDataException(
@@ -97,18 +97,18 @@ internal static class PlanExecutionBudget
         }
     }
 
-    private static Cost EstimateChildren(ITestStepParent parent)
+    private static Cost EstimateChildren(ITestStepParent parent, bool physical)
     {
         var total = default(Cost);
         foreach (var child in parent.ChildTestSteps)
         {
-            total += Estimate(child);
+            total += Estimate(child, physical);
         }
 
         return total;
     }
 
-    private static Cost Estimate(ITestStep step)
+    private static Cost Estimate(ITestStep step, bool physical)
     {
         if (!step.Enabled)
         {
@@ -117,8 +117,8 @@ internal static class PlanExecutionBudget
 
         try
         {
-            var own = StepCost(step) + Rows(1); // The listener retains one completion record per execution.
-            var children = EstimateChildren(step);
+            var own = StepCost(step, physical) + Rows(1); // The listener retains one completion record per execution.
+            var children = EstimateChildren(step, physical);
             if (step is RepeatLoopStep repeat)
             {
                 BasicExecutionLimits.ValidateRepeatCount(repeat.Count, nameof(repeat.Count));
@@ -135,7 +135,7 @@ internal static class PlanExecutionBudget
         }
     }
 
-    private static Cost StepCost(ITestStep step)
+    private static Cost StepCost(ITestStep step, bool physical)
         => step switch
         {
             IdentityCheckStep => Operations(BasicExecutionLimits.IdentityHardwareOperations) + Rows(1),
@@ -154,6 +154,9 @@ internal static class PlanExecutionBudget
                 : UnboundedRegistered(registered),
             IExecutionResourceCost declared => Declared(declared),
             ISafeShutdownStep cleanup => UnboundedSafetyCleanup(cleanup),
+            TestGroupStep or RepeatLoopStep or ApplyTransferFunctionStep or RequireOperatorReferenceAcceptanceStep => default,
+            _ when physical => throw new InvalidDataException(
+                $"Physical step '{step.GetType().Name}' needs an explicit execution-resource bound."),
             _ => default,
         };
 

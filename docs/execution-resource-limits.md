@@ -24,7 +24,7 @@ Acquire Voltage costs one configuration plus its sample reads. Mean GTE costs on
 operation per read. Instrument-backed Bit Sweep costs one configuration plus its bit
 reads. A direct registered-device operation is charged at the journal immediately
 before dispatch. A registered composite reserves its validated dispatch upper bound
-before beginning; an unknown registered producer without a trusted bound is refused.
+before beginning; physical runs refuse unclassified steps without an explicit IExecutionResourceCost bound. Built-in serial groups, repeats and known software steps retain their normal behavior. Only approved plugins may declare costs, including zero for software-only work.
 
 Safe shutdown is not charged to the ordinary-work meter. It remains a separate,
 finite cleanup path so exhaustion cannot consume the authority needed to issue the

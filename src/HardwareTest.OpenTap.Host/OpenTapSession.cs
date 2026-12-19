@@ -40,7 +40,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
     private readonly bool _cancelExecuteWithToken;
     private readonly IClock _clock;
     private readonly ExecutionResourceLimits? _resourceLimits;
-    private readonly bool _qualificationFixture;
+    private readonly Action<TestPlan>? _bindFixtureDevices;
     /// 0 = idle, 1 = a run holds the single-flight gate.
     private int _runGate;
     private bool _editingPlan;
@@ -76,7 +76,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
     internal OpenTapSession(AppSettings? settings, ILogger? logger, IVisaBroker? visaBroker,
         IBenchOperationCoordinator? bench, bool cancelExecuteWithToken, IClock? clock,
         Func<string, Ivi.Visa.AccessModes, int, Ivi.Visa.IVisaSession>? nativeOpen,
-        Func<PhysicalPolicySnapshot>? machinePolicy = null, bool qualificationFixture = false,
+        Func<PhysicalPolicySnapshot>? machinePolicy = null, Action<TestPlan>? bindFixtureDevices = null,
         ExecutionResourceLimits? resourceLimits = null)
     {
         _settings = settings ?? new AppSettings();
@@ -85,7 +85,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         _cancelExecuteWithToken = cancelExecuteWithToken;
         _clock = clock ?? SystemClock.Instance;
         _resourceLimits = resourceLimits;
-        _qualificationFixture = qualificationFixture;
+        _bindFixtureDevices = bindFixtureDevices;
         _machinePolicy = machinePolicy ?? (() => PhysicalAdmissionPolicy.LoadInstalled(AppContext.BaseDirectory));
         _serialDataDirectory = _settings.DataDirectory;
         _serialEndpoints = StationSerialEndpoint.Canonicalize(_settings.SerialEndpoints, allowMock: _settings.UseMockVisa && _settings.NativeGpibSimulation is not null)
@@ -241,6 +241,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
                 throw new InvalidOperationException("OPERATOR_REFERENCE_GUARD_MISSING: This program declares reference acceptance but its compiled plan has no operator capability guard. Recompile with the current authoring app and prepare the complete program again.");
             }
         }
+        _bindFixtureDevices?.Invoke(plan);
         var admission = PlanExecutionAdmission.ForFile(tapPlanPath, source, sidecarSource, sidecar, plan);
         BindPlan(plan, tapPlanPath, string.IsNullOrWhiteSpace(plan.Name) ? Path.GetFileNameWithoutExtension(tapPlanPath) : plan.Name,
             admission, spectrumEnvelopes, simulationScenario);
@@ -687,8 +688,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             }
             var finalAdmission = admission.ValidateBeforeExecution(plan, _settings, _dutIdentity,
                 PlanExecutionAdmission.RequiresPhysicalAdmission(_settings) ? _machinePolicy() : null,
-                _planGeneration, _stationGeneration, PlanExecutionAdmission.SelectionDigest(plan),
-                _qualificationFixture);
+                _planGeneration, _stationGeneration, PlanExecutionAdmission.SelectionDigest(plan));
             ConsumeRunPermit(finalAdmission, runId ?? string.Empty, selectionPath, includeCleanup, permit);
             completedSummary = await context.ExecuteOwnedAsync(
                     plan,

@@ -39,8 +39,7 @@ public sealed partial class OpenTapSession
             var policy = _machinePolicy();
             var intent = RunIntent(selectionPath, includeCleanup);
             var current = admission.ValidateBeforeExecution(plan, _settings, _dutIdentity, policy,
-                _planGeneration, _stationGeneration, EffectiveSelectionDigest(plan, selectionPath, includeCleanup),
-                _qualificationFixture);
+                _planGeneration, _stationGeneration, EffectiveSelectionDigest(plan, selectionPath, includeCleanup));
             var now = _clock.UtcNow;
             var challenge = new WorkerRunChallenge
             {

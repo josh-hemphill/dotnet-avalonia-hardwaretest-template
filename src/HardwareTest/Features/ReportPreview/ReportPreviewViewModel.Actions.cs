@@ -92,15 +92,27 @@ public partial class ReportPreviewViewModel
             var needsSignature = action == ActionKind.Sign || (needsAuthorization && authorization is null);
             if (needsSignature)
             {
-                // A working selection may resolve to an old presence record; issue a fresh revision instead.
-                if (action == ActionKind.Print && issued && !ReportAttestationService.PathEquals(selectedPath, path)
-                    && artifact is not null
-                    && ReportAttestationService.FindForArtifact(run, artifact)?.Kind == AttestationKind.Presence
-                    && ReportAttestationService.HasIntactIssuedFiles(run, artifact))
+                // A consumed presence grant cannot authorize a later action. Display the
+                // working source again before prompting for a separate capture and revision.
+                var recapture = false;
+                if (action is ActionKind.Print or ActionKind.Save && issued && !run.IsSchemaReadOnly
+                    && artifact is not null && ReportAttestationService.FindForArtifact(run, artifact)?.Kind == AttestationKind.Presence
+                    && ReportAttestationService.HasIntactIssuedFiles(run, artifact)
+                    && ReportAttestationService.PathEquals(ReportAttestationService.ResolveIssuedPdfPath(run, kind), path)
+                    && ReportAttestationService.ResolveWorkingPdfPath(run, kind) is { } working)
                 {
-                    path = selectedPath;
-                    artifact = run.Reports.FirstOrDefault(r => ReportAttestationService.PathEquals(r.PdfPath, path));
-                    issued = artifact is not null && ReportArtifactRoles.IsIssued(artifact.Role);
+                    if (!ReportAttestationService.PathEquals(selectedPath, working))
+                    {
+                        if (!ReportAttestationService.PathEquals(selectedPath, path)) return;
+                        var selection = await LoadFromPathCoreAsync(working, version).ConfigureAwait(false);
+                        if (selection is null) return;
+                        version = selection.Version;
+                        token = selection.Token;
+                    }
+                    path = working;
+                    artifact = run.Reports.Single(r => ReportAttestationService.PathEquals(r.PdfPath, path));
+                    issued = ReportArtifactRoles.IsIssued(artifact.Role);
+                    recapture = !issued;
                 }
                 if (_attestation is null || run.IsSchemaReadOnly || issued)
                 {
@@ -130,7 +142,8 @@ public partial class ReportPreviewViewModel
                     ShowSigningPin = false;
                     SignButtonLabel = action == ActionKind.Sign ? "Sign report" : "Sign and continue";
                     SigningPromptStatus = ReportCaptureGate.BadgeInstructions;
-                    Status = action == ActionKind.Sign ? "Sign this working report." : "Sign this report to continue the requested action.";
+                    Status = recapture ? "Review this working copy and present your badge again to issue a new revision."
+                        : action == ActionKind.Sign ? "Sign this working report." : "Sign this report to continue the requested action.";
                 }).ConfigureAwait(false);
                 return;
             }

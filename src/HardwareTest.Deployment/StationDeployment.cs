@@ -39,14 +39,28 @@ public sealed partial class StationDeployment(string recipePath)
         {
             var app = Path.Combine(stage, "app");
             await DeploymentFiles.ExtractReleaseAsync(archive, asset, app, cancellationToken).ConfigureAwait(false);
-            await ValidateReleaseAsync(app, release, rid, cancellationToken).ConfigureAwait(false);
+            var buildDigest = recipe.Workspace is null ? null : asset.Sha256;
+            if (buildDigest is not null)
+                HardwareTest.MachinePolicy.MachinePolicyStore.LoadRequired(cancellationToken)
+                    .RequireBuildStage(buildDigest, app, cancellationToken);
+            await ValidateReleaseAsync(app, release, rid, buildDigest, cancellationToken).ConfigureAwait(false);
             if (recipe.Workspace is not null) await PackWorkspaceAsync(recipe, input, app, stage, rid,
                 asset.Sha256, cancellationToken).ConfigureAwait(false);
             else StageProgram(recipe, input, app);
             var plugins = StagePlugins(recipe, input, stage, rid);
             var plan = await PrepareProgramAsync(app, recipe.ProgramId, cancellationToken).ConfigureAwait(false);
             await StageSettingsAsync(recipe, input, stage, cancellationToken).ConfigureAwait(false);
-            await ValidatePlanAsync(app, plan, plugins, HasStagedNativeGpibRoutes(stage), cancellationToken).ConfigureAwait(false);
+            // Validate using a second pristine release, never the mutated package output as executable code.
+            var validator = app;
+            if (buildDigest is not null)
+            {
+                validator = Path.Combine(stage, ".validator");
+                await DeploymentFiles.ExtractReleaseAsync(archive, asset, validator, cancellationToken).ConfigureAwait(false);
+                HardwareTest.MachinePolicy.MachinePolicyStore.LoadRequired(cancellationToken)
+                    .RequireBuildStage(buildDigest, validator, cancellationToken);
+            }
+            await ValidatePlanAsync(validator, plan, plugins, HasStagedNativeGpibRoutes(stage), buildDigest, cancellationToken).ConfigureAwait(false);
+            if (buildDigest is not null) Directory.Delete(validator, recursive: true);
             foreach (var relative in recipe.ReportAssets)
             {
                 DeploymentFiles.Copy(DeploymentFiles.Under(Path.Combine(input, "reports"), relative),
@@ -199,13 +213,13 @@ public sealed partial class StationDeployment(string recipePath)
         return [.. files.OrderBy(file => file.Path, StringComparer.Ordinal)];
     }
 
-    private static async Task ValidateReleaseAsync(string app, ReleasePin release, string rid, CancellationToken token)
+    private static async Task ValidateReleaseAsync(string app, ReleasePin release, string rid, string? buildDigest, CancellationToken token)
     {
         var embedded = DeploymentFiles.Read(Path.Combine(app, "release.json"), DeploymentInputJson.Default.ReleaseIdentity);
         if (embedded != new ReleaseIdentity(release.Tag, release.Commit, release.AppVersion, release.Repository, rid))
             throw new InvalidDataException("The archive release identity differs from its pin.");
         if (!File.Exists(Executable(app, "HardwareTest.OpenTap.Worker"))) throw new InvalidDataException("The platform archive has no matching Worker.");
-        var version = await DeploymentProcess.RunAsync(Executable(app, "HardwareTest"), ["--version"], app, token).ConfigureAwait(false);
+        var version = await DeploymentProcess.RunAsync(Executable(app, "HardwareTest"), buildDigest is null ? ["--version"] : ["--inspect-workspace-build", buildDigest, "--version"], app, token).ConfigureAwait(false);
         if (version.Trim() != release.AppVersion) throw new InvalidDataException("The Operator binary does not match the pinned release.");
     }
 

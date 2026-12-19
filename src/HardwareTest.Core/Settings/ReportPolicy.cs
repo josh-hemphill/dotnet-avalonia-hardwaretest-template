@@ -59,21 +59,38 @@ public interface IMachinePolicyProvider
 
 public sealed class InstalledMachinePolicyProvider : IMachinePolicyProvider
 {
+    private readonly Func<EffectiveMachinePolicy> _load;
+    private readonly Func<string?> _operator;
+
+    public InstalledMachinePolicyProvider() : this(MachineSigningPolicyProjection.LoadCurrent, () => Environment.ProcessPath) { }
+
+    internal InstalledMachinePolicyProvider(Func<EffectiveMachinePolicy> load, Func<string?> currentOperator)
+        => (_load, _operator) = (load, currentOperator);
+
     public ReportPolicySnapshot Capture()
     {
-        var policy = MachineSigningPolicyProjection.LoadCurrent();
+        var policy = Project(_load());
+        var current = _operator() ?? throw new MachinePolicyException("Operator process path is unavailable.");
+        if (!string.Equals(Path.GetFullPath(current), Path.GetFullPath(policy.OperatorPath),
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+            throw new MachinePolicyException("Running Operator path disagrees with protected machine policy.");
+        return policy;
+    }
+
+    internal static ReportPolicySnapshot Project(EffectiveMachinePolicy policy)
+    {
         var isolated = policy.Mode == MachinePolicyModes.IsolatedNonProduction;
         if (!isolated && policy.Mode != "production")
             throw new MachinePolicyException("This station does not authorize report actions.");
 
-        var app = Path.Combine(policy.InstallationPath, "app");
-        var suffix = OperatingSystem.IsWindows() ? ".exe" : string.Empty;
+        if (string.IsNullOrWhiteSpace(policy.OperatorPath) || string.IsNullOrWhiteSpace(policy.WorkerPath))
+            throw new MachinePolicyException("Missing validated release executable paths.");
         return new ReportPolicySnapshot(
             policy.Generation.ToString(System.Globalization.CultureInfo.InvariantCulture),
             policy.Identity, policy.StationId,
             isolated ? MachinePolicyModes.IsolatedNonProduction : MachinePolicyModes.Physical,
             MachinePolicyPurposes.Operator, policy.InstallationPath,
-            Path.Combine(app, "HardwareTest" + suffix), Path.Combine(app, "HardwareTest.OpenTap.Worker" + suffix),
+            policy.OperatorPath, policy.WorkerPath,
             isolated, isolated, false, [], [], true, policy.AllowPresenceWhenSigningUnavailable,
             policy.SigningBackend switch
             {

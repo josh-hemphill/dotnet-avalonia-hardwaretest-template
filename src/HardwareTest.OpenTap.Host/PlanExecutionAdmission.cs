@@ -122,7 +122,7 @@ internal sealed class PlanExecutionAdmission
 
     internal FinalPlanAdmission ValidateBeforeExecution(TestPlan plan, AppSettings settings,
         DutIdentity? identity, PhysicalPolicySnapshot? policy, long planGeneration,
-        long stationGeneration, string selectionDigest, bool qualificationFixture = false)
+        long stationGeneration, string selectionDigest)
     {
         ArgumentNullException.ThrowIfNull(plan);
         ArgumentNullException.ThrowIfNull(settings);
@@ -135,14 +135,6 @@ internal sealed class PlanExecutionAdmission
 
         RequireIdentity(identity);
         var findings = PlanContractValidator.ValidateExecution(plan, Sidecar);
-        // The separately built Worker fixture replaces every transport and proves terminal
-        // state through its recording adapter. This cannot be enabled by production settings,
-        // policy, CLI, or plan metadata; production always requires plan-owned shutdown order.
-        if (qualificationFixture && policy?.Policy.StationMode == "mock-qualified")
-        {
-            findings = findings.Where(finding => finding.Code is not
-                (PlanContractValidator.Codes.MissingSafeShutdown or PlanContractValidator.Codes.UnsafeShutdownOrder)).ToArray();
-        }
         if (findings.Count > 0)
             throw new InvalidOperationException("Physical plan admission failed: "
                 + string.Join("; ", findings.Select(finding => $"{finding.Code}: {finding.Message}")));

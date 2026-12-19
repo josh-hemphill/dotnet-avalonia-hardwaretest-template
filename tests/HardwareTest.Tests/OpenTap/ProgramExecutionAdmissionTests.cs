@@ -140,6 +140,85 @@ public sealed class ProgramExecutionAdmissionTests
             station.Policy, 1, 1, PlanExecutionAdmission.SelectionDigest(loaded)));
     }
 
+    private sealed class RecordedMeter(string slot, List<string> calls) : HardwareDmm
+    {
+        public string ResourceName { get; set; } = "MOCK::" + slot;
+        public override string QueryIdn() { calls.Add(slot + ".id"); return slot; }
+        public override void ConfigureDcVolts() => calls.Add(slot + ".configure");
+        public override double ReadVoltage() { calls.Add(slot + ".read"); return 1; }
+        public override void OutputOff() => calls.Add(slot + ".off");
+        public override void Reset() => calls.Add(slot + ".reset");
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Two_device_physical_admission_orders_real_cleanup_on_full_and_selected_runs(bool serialOnly, bool selected)
+    {
+        using var root = new TempDataDirectory();
+        var path = Path.Combine(root.Path, "meters.TapPlan");
+        var sidecar = Path.ChangeExtension(path, ".program.json");
+        var plan = new TestPlan();
+        var first = new MockDmmInstrument { Name = "first", ResourceName = "MOCK::first" };
+        var second = new MockDmmInstrument { Name = "second", ResourceName = "MOCK::second" };
+        plan.ChildTestSteps.Add(new IdentityCheckStep { Name = "Identity", Instrument = first, Dut = new HardwareDut() });
+        plan.ChildTestSteps.Add(new AcquireVoltageStep { Name = "Read first", Instrument = first, SampleCount = 1, IntervalMs = 0 });
+        plan.ChildTestSteps.Add(new AcquireVoltageStep { Name = "Read second", Instrument = second, SampleCount = 1, IntervalMs = 0 });
+        plan.ChildTestSteps.Add(new SafeShutdownStep { Name = "First idle", Instrument = first });
+        plan.ChildTestSteps.Add(new SafeShutdownStep { Name = "Second idle", Instrument = second });
+        plan.Save(path);
+        File.WriteAllText(sidecar, "{}");
+        using var station = PhysicalAdmissionFixture.Create(root.Path, path, sidecar);
+        var calls = new List<string>();
+        var meters = new[] { "first", "second" }.ToDictionary(slot => slot, slot => new RecordedMeter(slot, calls) { Name = slot });
+        void BindMeters(TestPlan loaded)
+        {
+            foreach (var step in OpenTapStepTree.Flatten(loaded))
+            {
+                switch (step)
+                {
+                    case IdentityCheckStep id: id.Instrument = meters[id.Instrument.Name]; break;
+                    case AcquireVoltageStep read: read.Instrument = meters[read.Instrument.Name]; break;
+                    case SafeShutdownStep idle: idle.Instrument = meters[idle.Instrument.Name]; break;
+                }
+            }
+        }
+        var settings = new AppSettings { DataDirectory = root.Path, UseMockVisa = serialOnly,
+            SerialEndpoints = serialOnly ? [new("serial", "COM9")] : [] };
+        var session = new OpenTapSession(settings, null, null, null, true, null, null,
+            () => station.Policy, bindFixtureDevices: BindMeters);
+        await session.LoadPlanAsync(path);
+        var stationSettings = new StationProfile(new Dictionary<string, string>());
+        var target = selected ? session.StepTree.Single(s => s.Name == "Read second").Path : null;
+        _ = Assert.Throws<InvalidOperationException>(() => session.PrepareRunChallenge("1", target, true));
+        Assert.Empty(calls);
+        await session.ApplyStationAndDutAsync(stationSettings, new DutIdentity("DUT") { OperatorName = "Operator" });
+        var challenge = session.PrepareRunChallenge("1", target, true).Challenge!;
+        using var control = new OpenTapRunControlState();
+        control.BeginRun(CancellationToken.None);
+        var result = await session.RunWorkerAsync(new Progress<OpenTapProgress>(), control, "1", target, true, Sign(station, challenge));
+        Assert.True(result.Result == HardwareTest.Core.Runs.RunResult.Passed, result.ErrorMessage);
+        Assert.Equal(!selected, calls.Contains("first.read"));
+        Assert.Contains("second.read", calls);
+        foreach (var slot in meters.Keys)
+        {
+            Assert.Equal(1, calls.Count(item => item == slot + ".off"));
+            Assert.Equal(1, calls.Count(item => item == slot + ".reset"));
+            Assert.True(calls.IndexOf(slot + ".off") > calls.LastIndexOf(slot + ".read"));
+            Assert.True(calls.IndexOf(slot + ".reset") > calls.IndexOf(slot + ".off"));
+        }
+    }
+
+    private static void BindSampleDevice(TestPlan plan)
+    {
+        var steps = OpenTapStepTree.Flatten(plan).ToArray();
+        var common = steps.OfType<SafeShutdownStep>().Single().Instrument;
+        steps.OfType<AcquireVoltageStep>().Single().Instrument = common;
+        steps.OfType<MeanGteStep>().Single().Instrument = common;
+    }
+
     [Fact]
     public async Task Replaced_readiness_challenge_cannot_dispatch_the_same_approved_plan()
     {
@@ -150,7 +229,7 @@ public sealed class ProgramExecutionAdmissionTests
         using var station = PhysicalAdmissionFixture.Create(root.Path, planPath, sidecarPath);
         var settings = new AppSettings { UseMockVisa = false, DataDirectory = root.Path };
         var session = new OpenTapSession(settings, null, null, null, true, null, null,
-            () => station.Policy, qualificationFixture: true);
+            () => station.Policy, bindFixtureDevices: BindSampleDevice);
         await session.LoadPlanAsync(planPath);
         await session.ApplyStationAndDutAsync(new StationProfile(new Dictionary<string, string>()),
             new DutIdentity("DUT") { OperatorName = "Operator" });
@@ -172,7 +251,7 @@ public sealed class ProgramExecutionAdmissionTests
         SampleProgramFactory.Create().Save(planPath); File.WriteAllText(sidecarPath, "{}");
         using var station = PhysicalAdmissionFixture.Create(root.Path, planPath, sidecarPath);
         var session = new OpenTapSession(new AppSettings { UseMockVisa = false, DataDirectory = root.Path },
-            null, null, null, true, null, null, () => station.Policy, qualificationFixture: true);
+            null, null, null, true, null, null, () => station.Policy, bindFixtureDevices: BindSampleDevice);
         await session.LoadPlanAsync(planPath);
         await session.ApplyStationAndDutAsync(new StationProfile(new Dictionary<string, string>()),
             new DutIdentity("DUT") { OperatorName = "Operator" });
@@ -227,6 +306,69 @@ public sealed class ProgramExecutionAdmissionTests
         var findings = PlanContractValidator.ValidateExecution(plan,
             new ProgramSidecar { SelectionIncludesCleanup = false });
         Assert.Equal(2, findings.Count(finding => finding.Code == PlanContractValidator.Codes.UnsafeShutdownOrder));
+    }
+
+    [AllowAnyChild]
+    public sealed class ConditionalFixtureStep : TestStep
+    {
+        public override void Run() { } // This parent can complete without running its children.
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Physical_admission_requires_proven_serial_ancestors_even_on_recording_stations(bool wrapCleanup)
+    {
+        using var root = new TempDataDirectory();
+        var device = new MockDmmInstrument { Name = "fixture" };
+        var plan = new TestPlan();
+        var group = new ConditionalFixtureStep { Name = "Conditional branch" };
+        var operation = new AcquireVoltageStep { Name = "Operation", Instrument = device };
+        var cleanup = new SafeShutdownStep { Name = "Shutdown", Instrument = device };
+        if (wrapCleanup)
+        {
+            plan.ChildTestSteps.Add(operation);
+            group.ChildTestSteps.Add(cleanup);
+            plan.ChildTestSteps.Add(group);
+        }
+        else
+        {
+            group.ChildTestSteps.Add(operation);
+            plan.ChildTestSteps.Add(group);
+            plan.ChildTestSteps.Add(cleanup);
+        }
+        var findings = PlanContractValidator.ValidateExecution(plan, new ProgramSidecar());
+        Assert.Contains(findings, f => f.Code == PlanContractValidator.Codes.UnprovenShutdownSequence);
+        var path = Path.Combine(root.Path, "program.TapPlan");
+        var sidecar = Path.ChangeExtension(path, ".program.json");
+        plan.Save(path);
+        File.WriteAllText(sidecar, "{}");
+        using var station = PhysicalAdmissionFixture.Create(root.Path, path, sidecar);
+        var admission = PlanExecutionAdmission.ForFile(path, File.ReadAllBytes(path),
+            File.ReadAllBytes(sidecar), new ProgramSidecar(), plan);
+        admission.BindGeneration(plan, 1);
+        {
+            var failure = Assert.Throws<InvalidOperationException>(() => admission.ValidateBeforeExecution(
+                plan, new AppSettings { UseMockVisa = false }, new DutIdentity("DUT") { OperatorName = "Operator" },
+                station.Policy, 1, 1, PlanExecutionAdmission.SelectionDigest(plan)));
+            Assert.Contains(PlanContractValidator.Codes.UnprovenShutdownSequence, failure.Message);
+        }
+    }
+
+    [Fact]
+    public void Serial_group_with_a_positive_repeat_preserves_proven_cleanup_order()
+    {
+        var instrument = new MockDmmInstrument();
+        var plan = new TestPlan();
+        var group = new TestGroupStep();
+        var repeat = new RepeatLoopStep { Count = 2 };
+        repeat.ChildTestSteps.Add(new AcquireVoltageStep { Instrument = instrument });
+        group.ChildTestSteps.Add(repeat);
+        group.ChildTestSteps.Add(new SafeShutdownStep { Instrument = instrument });
+        plan.ChildTestSteps.Add(group);
+        var findings = PlanContractValidator.ValidateExecution(plan, new ProgramSidecar());
+        Assert.DoesNotContain(findings, f => f.Code == PlanContractValidator.Codes.UnprovenShutdownSequence
+            || f.Code == PlanContractValidator.Codes.UnsafeShutdownOrder || f.Code == PlanContractValidator.Codes.MissingSafeShutdown);
     }
 
     [Fact]

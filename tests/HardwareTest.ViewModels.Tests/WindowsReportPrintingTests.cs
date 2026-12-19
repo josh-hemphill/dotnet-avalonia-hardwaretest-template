@@ -113,6 +113,25 @@ public sealed class WindowsReportPrintingTests
         Assert.True(fixture.Document.Disposed);
     }
 
+    [Theory]
+    [InlineData("live")]
+    [InlineData("expired")]
+    [InlineData("revoked")]
+    public async Task Physical_grant_is_rechecked_after_the_native_dialog_before_submission(string scenario)
+    {
+        using var issued = new PhysicalPrintFixture();
+        using var grant = await issued.IssueAsync();
+        var fixture = new Fixture(1);
+        var dialogs = 0;
+        fixture.Backend.OnDialog = () => { dialogs++; issued.Change(scenario); };
+        var result = await fixture.Service.PrintJobAsync(grant.PdfPath, grant);
+        Assert.Equal(1, dialogs);
+        Assert.Equal(scenario == "live", result.Outcome == PrintOutcome.Submitted);
+        Assert.Equal(scenario == "live" ? 1 : 0, fixture.Session.DocumentsStarted);
+        Assert.False(grant.IsActive);
+        _ = Assert.ThrowsAny<InvalidOperationException>(() => grant.Consume(new ReportActionSubmission(grant.PdfPath)));
+    }
+
     [Fact]
     public async Task Authorization_is_consumed_after_dialog_and_immediately_before_StartDoc()
     {

@@ -62,6 +62,7 @@ public static class PlanContractValidator
         public const string DuplicateLeafPath = "DUPLICATE_LEAF_PATH";
         public const string NestDepth = "NEST_DEPTH";
         public const string MissingSafeShutdown = "MISSING_SAFE_SHUTDOWN";
+        public const string UnprovenShutdownSequence = "UNPROVEN_SHUTDOWN_SEQUENCE";
         public const string UnsafeShutdownOrder = "UNSAFE_SHUTDOWN_ORDER";
         public const string NoRebindableSlot = "NO_REBINDABLE_SLOT";
         public const string Restoration = "INVALID_RESTORATION";
@@ -94,6 +95,7 @@ public static class PlanContractValidator
         Codes.DuplicateLeafPath,
         Codes.MissingSafeShutdown,
         Codes.UnsafeShutdownOrder,
+        Codes.UnprovenShutdownSequence,
         Codes.NoRebindableSlot,
         Codes.Restoration,
         Codes.DialogStep,
@@ -561,7 +563,16 @@ public static class PlanContractValidator
             var shutdown = OpenTapStepKinds.IsSafeShutdown(step);
             var ordinaryOperation = !shutdown && !OpenTapStepKinds.IsIdentity(step) && step.ChildTestSteps.Count == 0;
             if (!shutdown && !ordinaryOperation) continue;
-            foreach (var instrument in InstrumentResourceAccess.CollectFromStep(step))
+            var devices = InstrumentResourceAccess.CollectFromStep(step).ToArray();
+            // Flattened positions only imply execution order inside known serial containers.
+            // A custom parent can skip, reorder or overlap its children, even when enabled.
+            if ((shutdown || devices.Length != 0) && !HasSerialAncestors(step))
+            {
+                findings.Add(Error(Codes.UnprovenShutdownSequence,
+                    $"Cannot prove device cleanup order for '{step.Name}'. Use serial groups or positive bounded repeats."));
+                continue;
+            }
+            foreach (var instrument in devices)
             {
                 var state = order.GetValueOrDefault(instrument, (LastOperation: -1, LastShutdown: -1));
                 order[instrument] = shutdown ? (state.LastOperation, index) : (index, state.LastShutdown);
@@ -575,6 +586,15 @@ public static class PlanContractValidator
             findings.Add(Error(Codes.UnsafeShutdownOrder,
                 $"Enabled device '{name}' needs an enabled Safe Shutdown after its final operation, with every shutdown ancestor enabled."));
         }
+    }
+
+    private static bool HasSerialAncestors(ITestStep step)
+    {
+        for (var parent = step.Parent; parent is ITestStep ancestor; parent = ancestor.Parent)
+        {
+            if (ancestor is not (TestGroupStep or RepeatLoopStep { Count: > 0 })) return false;
+        }
+        return true;
     }
 
     private static void AnalyzeReferenceAcceptance(TestPlan plan, ProgramSidecar? sidecar, List<PlanContractFinding> findings)

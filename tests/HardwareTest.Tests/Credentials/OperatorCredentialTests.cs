@@ -519,6 +519,44 @@ public sealed class ReportAttestationServiceTests
         Assert.Null(ReportAttestationService.ResolveIssuedPdfPath(run, ReportKinds.Certification));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Installed_signer_rotation_applies_to_flat_offline_and_nested_station_releases(bool offline)
+    {
+        if (OperatingSystem.IsMacOS()) return; // PKCS11 production is explicitly disabled there.
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var run = await SeedCertificationRunAsync(store);
+        using var first = new SoftwarePdfBroker();
+        using var second = new SoftwarePdfBroker();
+        var settings = ApprovedFor(first.Credential);
+        string[] approved = [first.Credential.Thumbprint!];
+        var loadPolicy = HardwareTest.Tests.Deployment.MachinePolicyTests.InstalledSigningPolicy(
+            offline ? temp.Path : null, () => approved);
+        var executable = loadPolicy().OperatorPath;
+        settings.ReadSigningPolicy = loadPolicy;
+        var policy = new InstalledMachinePolicyProvider(loadPolicy, () => executable);
+        var current = new FixtureReportAttestationService(first, store, settings, policy);
+        var issued = await current.AttestAsync(run, ReportKinds.Certification, pin: SoftwarePdfBroker.Pin);
+        Assert.True(issued.Succeeded, issued.Message);
+        var saved = (await store.LoadAsync(run.RunId))!;
+        var artifact = ReportRevisions.Latest(saved, ReportKinds.Certification)!;
+        Assert.True(current.HasValidAttestation(saved, ReportKinds.Certification));
+        approved = [second.Credential.Thumbprint!];
+        Assert.False(current.HasValidAttestation(saved, ReportKinds.Certification));
+        Assert.True(ReportAttestationService.HasIntactIssuedFiles(saved, artifact));
+        var rotated = new FixtureReportAttestationService(second, store, settings, policy);
+        var next = await rotated.AttestAsync(saved, ReportKinds.Certification, pin: SoftwarePdfBroker.Pin);
+        Assert.True(next.Succeeded, next.Message);
+        var updated = (await store.LoadAsync(run.RunId))!;
+        var newArtifact = ReportRevisions.Latest(updated, ReportKinds.Certification)!;
+        Assert.NotEqual(artifact.RevisionId, newArtifact.RevisionId);
+        Assert.True(rotated.HasValidAttestation(updated, ReportKinds.Certification, newArtifact.RevisionId));
+        approved = [first.Credential.Thumbprint!, second.Credential.Thumbprint!];
+        Assert.True(current.HasValidAttestation(saved, ReportKinds.Certification));
+    }
+
     [Fact]
     public async Task Protected_signer_rotation_preserves_history_and_ignores_stale_approval()
     {

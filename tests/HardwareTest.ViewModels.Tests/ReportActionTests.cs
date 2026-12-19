@@ -1136,7 +1136,39 @@ public sealed class ReportActionTests : IDisposable
         output.AddRange(encoded);
     }
 
-    private static async Task<TestRunRecord> SeedAsync(FileRunStore store, string id)
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Physical_Preview_requires_two_captures_and_distinct_issued_revisions(bool save)
+    {
+        var store = new FileRunStore(_root);
+        var run = await SeedAsync(store, "presence-action");
+        var broker = new PhysicalRecordingBroker();
+        var settings = new AppSettings { RequireAttestationBeforeExport = true, AllowPresenceInLieuOfSigning = true };
+        var service = new FixtureReportAttestationService(broker, store, settings);
+        var actions = new Actions(Path.Combine(_root, "physical-copy.pdf"));
+        var preview = new ReportPreviewViewModel(store, new FakeReportService(), attestation: service,
+            printer: actions, desktop: actions, settings: settings)
+        { UiScheduler = action => action(), PreviewRenderer = _ => [] };
+        await preview.LoadFromPathAsync(run.Reports[0].PdfPath);
+        var revisions = new HashSet<string>();
+        var submitted = save ? actions.Saves : actions.Prints;
+        for (var ordinal = 1; ordinal <= 2; ordinal++)
+        {
+            if (save) await preview.SaveCopyCommand.ExecuteAsync();
+            else await preview.PrintCommand.ExecuteAsync();
+            Assert.Equal(ordinal - 1, submitted.Count);
+            await preview.UsePresenceCommand.ExecuteAsync();
+            Assert.True(ordinal == submitted.Count, $"Action {ordinal}, captures {broker.Captures}, {preview.Status}, {preview.SigningPromptStatus}");
+            Assert.Equal(ordinal, broker.Captures);
+            var saved = (await store.LoadAsync(run.RunId))!;
+            var issued = ReportAttestationService.ResolveIssuedPdfPath(saved, ReportKinds.Certification)!;
+            Assert.True(revisions.Add(issued));
+            Assert.Equal(await File.ReadAllBytesAsync(issued), (save ? actions.SaveBytes : actions.PrintBytes).Last());
+        }
+    }
+
+    internal static async Task<TestRunRecord> SeedAsync(FileRunStore store, string id)
     {
         var path = Path.Combine(store.GetRunDirectory(id), "certification.pdf");
         await File.WriteAllBytesAsync(path, "%PDF-1.4 mock report"u8.ToArray());
@@ -1347,4 +1379,53 @@ public sealed class ReportActionTests : IDisposable
     }
 
     public void Dispose() { if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true); }
+}
+
+    internal sealed class PhysicalRecordingBroker : IOperatorCredentialBroker
+    {
+        internal int Captures { get; private set; }
+        internal OperatorCredential Badge => new() { DisplayName = "Current badge", Serial = "current", CapturedAt = DateTimeOffset.UtcNow.AddSeconds(-1) };
+        public bool IsMock => false;
+        public bool CanSign => false;
+        public string? SigningAlgorithm => null;
+        public string StatusText => "Recording presence";
+        public Task<CredentialCaptureResult> WaitForPresenceAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Captures++;
+            return Task.FromResult(new CredentialCaptureResult { Credential = Badge });
+        }
+        public Task<CredentialSignResult> TrySignPayloadAsync(byte[] payload, OperatorCredential credential,
+            string? pin = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    }
+
+
+internal sealed class PhysicalPrintFixture : IDisposable, HardwareTest.Core.Time.IClock
+{
+    private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("print-grant-");
+    private readonly AppSettings _settings = new() { AllowPresenceInLieuOfSigning = true, RequireAttestationBeforeExport = true };
+    private TimeSpan _offset;
+    public DateTimeOffset UtcNow => DateTimeOffset.UtcNow + _offset;
+    public void Dispose() => _root.Delete(recursive: true);
+
+    internal async Task<ReportActionAuthorization> IssueAsync()
+    {
+        var store = new FileRunStore(_root.FullName);
+        var run = await ReportActionTests.SeedAsync(store, "print-boundary");
+        var broker = new PhysicalRecordingBroker();
+        var service = new FixtureReportAttestationService(broker, store, _settings, clock: this);
+        var approved = await service.AttestForActionAsync(run, ReportKinds.Certification, ReportActionKind.Print, broker.Badge);
+        Assert.True(approved.Succeeded, approved.Message);
+        var grant = Assert.IsType<ReportActionAuthorization>(approved.Authorization);
+        var transition = Guid.NewGuid();
+        Assert.True(grant.TryBindTransition(transition));
+        Assert.True(grant.TryAdopt(transition, run.RunId, grant.RevisionId, grant.ReportKind, grant.PdfPath));
+        return grant;
+    }
+
+    internal void Change(string scenario)
+    {
+        if (scenario == "expired") _offset = TimeSpan.FromSeconds(61);
+        if (scenario == "revoked") _settings.AllowPresenceInLieuOfSigning = false;
+    }
 }

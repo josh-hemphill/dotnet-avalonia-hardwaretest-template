@@ -38,6 +38,16 @@ public sealed class MachinePolicySnapshot
         => _policy.ReleasePins.SingleOrDefault(pin => SameHash(pin.ReceiptSha256, receiptDigest))
            ?? throw new InvalidDataException("The station receipt is not approved by the protected machine policy.");
 
+    public void RequireBuildStage(string releaseDigest, string directory, CancellationToken token = default)
+    {
+        var rid = System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier;
+        var inventory = MachinePolicyInventory.HashStage(directory, token);
+        if (_policy.StationMode != MachinePolicyStore.ProductionMode || !_policy.AuthoringPins.Any(pin =>
+                SameHash(pin.ReleaseSha256, releaseDigest) && pin.RuntimeIdentifier == rid
+                && SameHash(pin.StageSha256, inventory)))
+            throw new InvalidDataException("The release and build-stage inventory lack protected approval.");
+    }
+
     public MachineAuthoringPin RequireAuthoring(string releaseDigest, string runtimeIdentifier,
         string buildHostDigest, string toolDigest, string runtimeDigest, string stageDigest, string homeDigest)
     {

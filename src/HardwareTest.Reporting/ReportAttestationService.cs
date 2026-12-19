@@ -873,13 +873,6 @@ public class ReportAttestationService : IReportAttestationService
         try
         {
             policy = _machinePolicy.Capture();
-            if (_machinePolicy is InstalledMachinePolicyProvider)
-            {
-                var processPath = Environment.ProcessPath
-                    ?? throw new MachinePolicyException("Operator process path is unavailable.");
-                if (!PathEquals(Path.GetFullPath(processPath), Path.GetFullPath(policy.OperatorPath)))
-                    throw new MachinePolicyException("Running Operator path disagrees with protected machine policy.");
-            }
             error = string.Empty;
             return true;
         }

@@ -140,7 +140,7 @@ public static class OpenTapWorkerServer
                             bench,
                             cancelExecuteWithToken: true, clock: null, nativeOpen: composition?.OpenNative,
                             machinePolicy: policy is null ? null : policy.Revalidate,
-                            qualificationFixture: fixtureComposition is not null);
+                            bindFixtureDevices: composition?.BindFixtureDevices);
                         // Publish only after complete construction; the Init admission
                         // state keeps every other nontrivial method out until its reply is ready.
                         setSettings(settings); setVisa(visa); setSession(session);
