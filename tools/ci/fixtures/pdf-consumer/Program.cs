@@ -36,15 +36,28 @@ if (!File.Exists(openTapIgnore))
 var sentinel = Environment.GetEnvironmentVariable("HARDWARETEST_REPORT_SENTINEL");
 if (!string.IsNullOrWhiteSpace(sentinel))
 {
-    var source = $"#read(\"{sentinel.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal)}\")";
+    if (!Path.IsPathFullyQualified(sentinel) || !File.Exists(sentinel) || new FileInfo(sentinel).Length == 0)
+        throw new InvalidDataException("Expected a non-empty fixture file outside the worker staging directory.");
+
+    using var renderer = new TypstPdfRenderer();
+    var files = new Dictionary<string, byte[]>();
+    var control = renderer.Compile(new TypstReportAssets("#assert(read(\"control.txt\") == \"available\")\nOK", files),
+        textFiles: new Dictionary<string, string> { ["control.txt"] = "available" });
+    if (!control.AsSpan().StartsWith("%PDF-"u8))
+        throw new InvalidDataException("A staged virtual file could not be read.");
+    Console.WriteLine("The packaged worker read the staged control file.");
+
+    var path = sentinel.Replace('\\', '/').Replace("\"", "\\\"", StringComparison.Ordinal);
     try
     {
-        _ = new TypstPdfRenderer().Compile(new TypstReportAssets(source, new Dictionary<string, byte[]>()));
-        throw new InvalidOperationException("The sandboxed report worker read an out-of-stage sentinel.");
+        _ = renderer.Compile(new TypstReportAssets($"#read(\"{path}\")", files));
     }
-    catch (Exception error) when ((error is InvalidDataException or InvalidOperationException)
-        && !error.Message.Contains("out-of-stage sentinel", StringComparison.Ordinal))
+    catch (InvalidOperationException error) when (
+        error.Message.StartsWith("Typst compilation failed: main.typ:1:7: error: file not found (searched at ", StringComparison.Ordinal)
+        && error.Message.TrimEnd().Replace('\\', '/').EndsWith("/" + Path.GetFileName(sentinel) + ")", StringComparison.Ordinal))
     {
-        Console.WriteLine("The packaged worker denied the out-of-stage sentinel.");
+        Console.WriteLine($"The packaged worker denied the out-of-stage sentinel. Typst file not found for {Path.GetFileName(sentinel)}.");
+        return;
     }
+    throw new InvalidOperationException("The sandboxed report worker read an out-of-stage sentinel.");
 }
