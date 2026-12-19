@@ -1,4 +1,5 @@
 using System;
+using System.Text.Json;
 using Avalonia;
 using HardwareTest.Core.Diagnostics;
 using HardwareTest.Core.Logging;
@@ -15,8 +16,43 @@ internal static class Program
     [STAThread]
     public static int Main(string[] args)
     {
-        if (DeploymentSmokeCommand.TryRun(args, AppContext.BaseDirectory, out var smokeExitCode)) return smokeExitCode;
+        // Bundle check/install authenticates its manifest independently and must remain usable
+        // from the matching released baseline before the destination is installed.
         if (OfflineBenchCli.TryRun(args, AppContext.BaseDirectory, Console.Out, out var offlineExitCode)) return offlineExitCode;
+        // A pristine, independently pinned build image may inspect a staged program.
+        // Never forward this mode to interactive startup, smoke execution or a worker.
+        if (args is ["--inspect-workspace-build", var releaseDigest, .. var inspection])
+        {
+            try
+            {
+                var image = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
+                HardwareTest.MachinePolicy.MachinePolicyStore.LoadRequired().RequireBuildStage(releaseDigest, image);
+                if (inspection is ["--version"])
+                {
+                    Console.Out.WriteLine(BuildInfo.FromEntryAssembly().InformationalVersion);
+                    return 0;
+                }
+                if (inspection is ["--deployment-validate" or "--deployment-validate-native", _, ..]
+                    && Path.GetFileName(image) == ".validator")
+                {
+                    var staged = Path.Combine(Path.GetDirectoryName(image)!, "app");
+                    if (DeploymentSmokeCommand.TryRun(inspection, staged, out var validation)) return validation;
+                }
+                return 1;
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine("Build inspection refused. " + error.Message);
+                return 1;
+            }
+        }
+        try { _ = HardwareTest.MachinePolicy.MachinePolicyRuntime.RequireInstalledApplication(AppContext.BaseDirectory); }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException)
+        {
+            Console.Error.WriteLine("Protected station policy rejected this Operator: " + error.Message);
+            return 1;
+        }
+        if (DeploymentSmokeCommand.TryRun(args, AppContext.BaseDirectory, out var smokeExitCode)) return smokeExitCode;
         try { args = OfflineBenchStartup.PrepareArguments(args, AppContext.BaseDirectory); }
         catch (Exception error)
         {

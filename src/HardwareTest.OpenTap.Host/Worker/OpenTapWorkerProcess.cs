@@ -32,6 +32,7 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
     private int _disposed;
     private long _lostGeneration = -1;
     private Task _lostConnectionDrain = Task.CompletedTask;
+    private string[] _executableArguments = [];
     internal Func<long, Task>? LostConnectionRetirement { get; init; }
 
     private Task BeginLostConnectionRetirement(long generation)
@@ -47,6 +48,16 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
     }
 
     public string? ExecutablePath { get; } = executablePath;
+
+    internal void SetExecutableArguments(IReadOnlyList<string> arguments)
+    {
+        ArgumentNullException.ThrowIfNull(arguments);
+        lock (_lifecycleSync)
+        {
+            if (_process is not null) throw new InvalidOperationException("Worker startup arguments cannot change after process startup.");
+            _executableArguments = [.. arguments];
+        }
+    }
 
     public bool IsAlive
     {
@@ -139,6 +150,7 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
             CreateNoWindow = true,
             StandardErrorEncoding = Encoding.UTF8
         };
+        foreach (var argument in _executableArguments) psi.ArgumentList.Add(argument);
         psi.Environment["DOTNET_SYSTEM_CONSOLE_ALLOW_ANSI_COLOR_REDIRECTION"] = "false";
         var process = new Process { StartInfo = psi, EnableRaisingEvents = true };
         process.ErrorDataReceived += (_, eventArgs) =>

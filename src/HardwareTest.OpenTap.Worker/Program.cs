@@ -25,6 +25,8 @@ public static class Program
 
         try
         {
+            _ = HardwareTest.MachinePolicy.MachinePolicyRuntime.RequireInstalledApplication(AppContext.BaseDirectory);
+            _ = HardwareTest.OpenTap.Host.OfflineBenchStartup.RequireCurrentMachinePolicy(AppContext.BaseDirectory);
             using var input = Console.OpenStandardInput();
             using var output = Console.OpenStandardOutput();
             await OpenTapWorkerServer.RunIsolatedAsync(input, output, static () =>

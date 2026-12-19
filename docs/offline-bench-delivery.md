@@ -21,6 +21,10 @@ available unchanged.
    generated folder to removable media. It contains the compiled plan/settings
    pair, receipt, required package archives, exact dependency lock, checksums,
    instructions and check/install helpers. Unrelated optional packages are omitted.
+6. Through the release/deployment channel, authenticate the exact
+   `offline-bench.json` bytes and have an administrator add its SHA-256, target,
+   operator build and signer to `offlineBundlePins` in protected machine policy.
+   Do not obtain this approval from the transferred folder, CLI or environment.
 
 Required packages include both the saved workspace requirements and package
 dependencies recorded in the compiled plan, plus their transitive dependencies.
@@ -49,7 +53,9 @@ upgrade or downgrade the operator's engine or its protected built-in components.
 
 Open **Settings → Offline bench bundle**, select the transferred folder and choose
 **Check bundle**. Review the program, target, exact packages and full inspection
-details. Checking does not install packages or qualify physical hardware.
+details. Checking does not install packages or qualify physical hardware. It
+fails before package parsing unless the manifest matches a deployment-approved
+policy entry whose target and engine identity also agree.
 
 Alternatively, from the bundle folder use a helper with the absolute path to the
 matching operator executable:
@@ -64,7 +70,8 @@ passing new options to it; an older app is refused. Linux helpers require
 `sha256sum`; Windows helpers use PowerShell without changing execution policy.
 If a helper is blocked, use the matching current app's Settings workflow to
 inspect and copy the explicit installation command. Hashes detect content changes;
-obtain the operator and packages from trusted publishers.
+the independently pinned manifest digest authenticates which exact package and
+program hashes the deployment approved.
 
 ## Prepare and activate a separate copy
 

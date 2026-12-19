@@ -4,10 +4,42 @@ using System.Text;
 using System.Text.Json;
 using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Settings;
+using HardwareTest.MachinePolicy;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Host.Worker;
 using Ivi.Visa;
 using CoreSession = HardwareTest.Core.Hardware.IVisaSession;
+
+if (args is ["--offline-journey-operator", var policyPath, var applicationDirectory, .. var command])
+{
+    var policy = OfflineJourneyPolicy(policyPath);
+    if (OfflineBenchCli.TryRun(command, applicationDirectory, Console.Out, out var exitCode, policy))
+    {
+        Environment.ExitCode = exitCode;
+        return;
+    }
+    _ = MachinePolicyRuntime.RequireInstalledApplication(applicationDirectory, policy);
+    var prepared = OfflineBenchStartup.PrepareArguments(command, applicationDirectory, policy);
+    var parsed = ConfigurationArgs.Parse(prepared);
+    if (!parsed.PrintConfig) throw new InvalidDataException("The offline journey fixture only launches the configuration probe.");
+    Console.WriteLine(ConfigurationBootstrap.ResolveStage1(parsed).RootDirectory);
+    return;
+}
+
+if (args is ["--offline-journey-worker", var workerPolicyPath, var workerApplicationDirectory])
+{
+    var policy = OfflineJourneyPolicy(workerPolicyPath);
+    _ = MachinePolicyRuntime.RequireInstalledApplication(workerApplicationDirectory, policy);
+    _ = OfflineBenchStartup.RequireCurrentMachinePolicy(workerApplicationDirectory, policy);
+    OpenTapPluginSearch.SearchSerialized([workerApplicationDirectory]);
+    Console.SetOut(new StreamWriter(Console.OpenStandardError(), new UTF8Encoding(false)) { AutoFlush = true });
+    await OpenTapWorkerServer.RunIsolatedAsync(Console.OpenStandardInput(), Console.OpenStandardOutput(), static () =>
+    {
+        using var worker = System.Diagnostics.Process.GetCurrentProcess();
+        worker.Kill();
+    });
+    return;
+}
 
 if (args is ["--serial-crash-fixture", var directory, var endpoint])
 {
@@ -57,6 +89,12 @@ await OpenTapWorkerServer.RunIsolatedAsync(Console.OpenStandardInput(), Console.
         worker.Kill();
     },
     settings => new ScriptedStation(settings).Composition);
+
+static MachinePolicySnapshot OfflineJourneyPolicy(string path)
+{
+    path = Path.GetFullPath(path);
+    return MachinePolicyStore.ParseForTests(File.ReadAllBytes(path), path);
+}
 
 internal sealed class ScriptedStation
 {

@@ -10,10 +10,21 @@ public static class OfflineBenchInstaller
 {
     public static OfflineBenchInstallResult Install(string root, string sourceOperatorDirectory, string destination,
         string freshDataDirectory, CancellationToken cancellationToken = default)
-        => Install(root, sourceOperatorDirectory, destination, freshDataDirectory, cancellationToken, null);
+        => InstallCore(root, sourceOperatorDirectory, destination, freshDataDirectory, cancellationToken, null, null);
 
     internal static OfflineBenchInstallResult Install(string root, string sourceOperatorDirectory, string destination,
         string freshDataDirectory, CancellationToken cancellationToken, Action<OfflineBenchPublicationStage>? publicationObserver)
+        => InstallCore(root, sourceOperatorDirectory, destination, freshDataDirectory, cancellationToken, null, publicationObserver);
+
+    internal static OfflineBenchInstallResult Install(string root, string sourceOperatorDirectory, string destination,
+        string freshDataDirectory, HardwareTest.MachinePolicy.MachinePolicySnapshot approvalPolicy,
+        CancellationToken cancellationToken = default, Action<OfflineBenchPublicationStage>? publicationObserver = null)
+        => InstallCore(root, sourceOperatorDirectory, destination, freshDataDirectory, cancellationToken, approvalPolicy, publicationObserver);
+
+    private static OfflineBenchInstallResult InstallCore(string root, string sourceOperatorDirectory, string destination,
+        string freshDataDirectory, CancellationToken cancellationToken,
+        HardwareTest.MachinePolicy.MachinePolicySnapshot? approvalPolicy,
+        Action<OfflineBenchPublicationStage>? publicationObserver)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!Path.IsPathFullyQualified(destination) || !Path.IsPathFullyQualified(freshDataDirectory))
@@ -30,7 +41,10 @@ public static class OfflineBenchInstaller
             throw new InvalidDataException("Fresh application/data destinations cannot overlap each other, the bundle or the running operator runtime.");
         }
 
-        var snapshot = OfflineBenchBundle.Capture(root, OfflineBenchBundle.CurrentOS, OfflineBenchBundle.CurrentArchitecture, cancellationToken);
+        var snapshot = approvalPolicy is null
+            ? OfflineBenchBundle.Capture(root, OfflineBenchBundle.CurrentOS, OfflineBenchBundle.CurrentArchitecture, cancellationToken)
+            : OfflineBenchBundle.Capture(root, OfflineBenchBundle.CurrentOS, OfflineBenchBundle.CurrentArchitecture,
+                cancellationToken, approvalPolicy);
         var runtime = OfflineBenchRuntime.Capture(sourceOperatorDirectory, snapshot, cancellationToken, out var runtimeModes);
         var id = Guid.NewGuid().ToString("N");
         var appParent = Path.GetDirectoryName(destination)!;

@@ -1,9 +1,25 @@
 {
   "version": 2,
   "dependencies": {
-    "net10.0": {},
-    "net10.0/linux-x64": {},
-    "net10.0/osx-arm64": {},
-    "net10.0/win-x64": {}
+    "net10.0": {
+      "hardwaretest.machinepolicy": {
+        "type": "Project"
+      }
+    },
+    "net10.0/linux-x64": {
+      "hardwaretest.machinepolicy": {
+        "type": "Project"
+      }
+    },
+    "net10.0/osx-arm64": {
+      "hardwaretest.machinepolicy": {
+        "type": "Project"
+      }
+    },
+    "net10.0/win-x64": {
+      "hardwaretest.machinepolicy": {
+        "type": "Project"
+      }
+    }
   }
 }

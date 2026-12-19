@@ -329,7 +329,8 @@
           "HardwareTest.OpenTap.Plugins.Mixins": "[0.1.0, )",
           "OpenTAP": "[9.35.0, )",
           "Parlot": "[1.5.9, )",
-          "System.CommandLine": "[2.0.12, )"
+          "System.CommandLine": "[2.0.12, )",
+          "HardwareTest.MachinePolicy": "[0.1.0, )"
         }
       },
       "hardwaretest.core": {
@@ -354,7 +355,10 @@
         }
       },
       "hardwaretest.deployment": {
-        "type": "Project"
+        "type": "Project",
+        "dependencies": {
+          "HardwareTest.MachinePolicy": "[0.1.0, )"
+        }
       },
       "hardwaretest.opentap.host": {
         "type": "Project",
@@ -365,7 +369,8 @@
           "HardwareTest.OpenTap.Plugins.Mixins": "[0.1.0, )",
           "MessagePack": "[2.5.303, )",
           "OpenTAP": "[9.35.0, )",
-          "StreamJsonRpc": "[2.25.29, )"
+          "StreamJsonRpc": "[2.25.29, )",
+          "HardwareTest.MachinePolicy": "[0.1.0, )"
         }
       },
       "hardwaretest.opentap.plugins.basic": {
@@ -663,6 +668,9 @@
         "requested": "[2.0.12, )",
         "resolved": "2.0.12",
         "contentHash": "FpW672e6qqrTd1EfKqsvUtFZaJWlTlszUR1o8tdakXhkzKbnEZVndtpfd4K3fUPCFcIs9UmcswMyYGJP1zp/rg=="
+      },
+      "hardwaretest.machinepolicy": {
+        "type": "Project"
       }
     },
     "net10.0/linux-x64": {

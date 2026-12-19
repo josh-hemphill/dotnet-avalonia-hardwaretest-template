@@ -16,13 +16,28 @@ public sealed class OfflineBenchIntegrityTests
     {
         using var fixture = new BundleFixture();
         var before = fixture.Fingerprint();
-        var manifest = OfflineBenchBundle.Validate(fixture.Root, "Linux", "x64");
+        var manifest = fixture.Validate("Linux", "x64");
         Assert.Equal(fixture.Manifest.ExportId, manifest.ExportId);
         Assert.Contains(manifest.Packages, package => package.Name == "Extension dependency");
         Assert.Contains("Extension dependency", OfflineBenchBundle.Describe(manifest));
         Assert.Equal(before, fixture.Fingerprint());
         var plan = Path.Combine(fixture.Root, OfflineBenchBundle.ProgramDirectory(BundleFixture.PlanId), BundleFixture.PlanId + ".TapPlan");
         Assert.Equal(BundleFixture.PlanId, BenchProgramHandoff.ValidateProgram(plan)!.PlanId);
+    }
+
+    [Fact]
+    public void Consistently_rewritten_bundle_cannot_replace_deployment_approval()
+    {
+        using var fixture = new BundleFixture();
+        fixture.RewriteExtension(zip =>
+        {
+            zip.GetEntry("Packages/Extension/extension.dll")!.Delete();
+            using var writer = new StreamWriter(zip.CreateEntry("Packages/Extension/extension.dll").Open());
+            writer.Write("supplier-modified managed plugin");
+        }, approveManifest: false);
+
+        var error = Assert.Throws<InvalidDataException>(() => fixture.Validate("Linux", "x64"));
+        Assert.Contains("not approved", error.Message);
     }
 
     [Theory]
@@ -35,7 +50,7 @@ public sealed class OfflineBenchIntegrityTests
         using var fixture = new BundleFixture();
         File.AppendAllText(Path.Combine(fixture.Root, relative), "changed");
         var retained = fixture.Fingerprint();
-        _ = Assert.Throws<InvalidDataException>(() => OfflineBenchBundle.Validate(fixture.Root));
+        _ = Assert.Throws<InvalidDataException>(() => fixture.Validate());
         Assert.Equal(retained, fixture.Fingerprint());
     }
 
@@ -45,19 +60,19 @@ public sealed class OfflineBenchIntegrityTests
         using var fixture = new BundleFixture();
         var dependency = fixture.Manifest.Packages.Single(package => package.Name == "Extension dependency");
         _ = fixture.Manifest.Packages.Remove(dependency); File.Delete(Path.Combine(fixture.Root, dependency.Path)); fixture.Save();
-        Assert.Contains("Extension dependency", Assert.Throws<InvalidDataException>(() => OfflineBenchBundle.Validate(fixture.Root)).Message);
+        Assert.Contains("Extension dependency", Assert.Throws<InvalidDataException>(() => fixture.Validate()).Message);
     }
 
     [Fact]
     public void Archive_metadata_target_and_operator_build_are_checked_independently()
     {
         using var fixture = new BundleFixture();
-        _ = Assert.Throws<InvalidDataException>(() => OfflineBenchBundle.Validate(fixture.Root, "Windows", "x64"));
+        _ = Assert.Throws<InvalidDataException>(() => fixture.Validate("Windows", "x64"));
         var index = fixture.Manifest.Packages.FindIndex(package => package.Name == "Extension");
         fixture.Manifest.Packages[index] = fixture.Manifest.Packages[index] with { Version = "9.0.0" }; fixture.Save();
-        Assert.Contains("metadata", Assert.Throws<InvalidDataException>(() => OfflineBenchBundle.Validate(fixture.Root)).Message);
+        Assert.Contains("metadata", Assert.Throws<InvalidDataException>(() => fixture.Validate()).Message);
         fixture.Manifest = fixture.Manifest with { RequiredOperatorBuild = "older-unsupported-build" }; fixture.Save();
-        Assert.Contains("operator build", Assert.Throws<InvalidDataException>(() => OfflineBenchBundle.Validate(fixture.Root)).Message);
+        Assert.Contains("operator build", Assert.Throws<InvalidDataException>(() => fixture.Validate()).Message);
     }
 
     [Theory]
@@ -85,7 +100,7 @@ public sealed class OfflineBenchIntegrityTests
                 using var output = new StreamWriter(entry.Open()); output.Write("unsafe");
             }
         });
-        _ = Assert.Throws<InvalidDataException>(() => OfflineBenchBundle.Validate(fixture.Root));
+        _ = Assert.Throws<InvalidDataException>(() => fixture.Validate());
         Assert.False(File.Exists(Path.Combine(Path.GetDirectoryName(fixture.Root)!, "outside.dll")));
     }
 
@@ -95,10 +110,10 @@ public sealed class OfflineBenchIntegrityTests
         using var fixture = new BundleFixture();
         var original = fixture.Manifest.Files[0];
         fixture.Manifest.Files.Add(original with { Path = original.Path.ToUpperInvariant() }); fixture.WriteManifest();
-        _ = Assert.Throws<InvalidDataException>(() => OfflineBenchBundle.Validate(fixture.Root));
+        _ = Assert.Throws<InvalidDataException>(() => fixture.Validate());
         fixture.Manifest.Files.RemoveAt(fixture.Manifest.Files.Count - 1); fixture.WriteManifest();
         var extra = Path.Combine(fixture.Root, "keep-unrelated.txt"); File.WriteAllText(extra, "keep");
-        _ = Assert.Throws<InvalidDataException>(() => OfflineBenchBundle.Validate(fixture.Root)); Assert.Equal("keep", File.ReadAllText(extra));
+        _ = Assert.Throws<InvalidDataException>(() => fixture.Validate()); Assert.Equal("keep", File.ReadAllText(extra));
     }
 
     [Fact]
@@ -109,10 +124,10 @@ public sealed class OfflineBenchIntegrityTests
         var source = Path.Combine(paths.Path, "source"); _ = Directory.CreateDirectory(source);
         var destination = Path.Combine(paths.Path, "new-app"); var data = Path.Combine(paths.Path, "new-data");
         using var canceled = new CancellationTokenSource(); canceled.Cancel();
-        _ = Assert.Throws<OperationCanceledException>(() => OfflineBenchInstaller.Install(fixture.Root, source, destination, data, canceled.Token));
+        _ = Assert.Throws<OperationCanceledException>(() => fixture.Install(source, destination, data, canceled.Token));
         Assert.False(Directory.Exists(destination)); Assert.False(Directory.Exists(data));
         _ = Directory.CreateDirectory(destination); var sentinel = Path.Combine(destination, "existing-settings.json"); File.WriteAllText(sentinel, "retain original settings");
-        _ = Assert.Throws<InvalidDataException>(() => OfflineBenchInstaller.Install(fixture.Root, source, destination, data));
+        _ = Assert.Throws<InvalidDataException>(() => fixture.Install(source, destination, data));
         Assert.Equal("retain original settings", File.ReadAllText(sentinel)); Assert.False(Directory.Exists(data));
         Assert.DoesNotContain(Directory.EnumerateDirectories(paths.Path), path => Path.GetFileName(path).StartsWith(".offline-", StringComparison.Ordinal));
     }
@@ -123,6 +138,7 @@ public sealed class OfflineBenchIntegrityTests
         internal const string PlanId = "integrity-plan";
         internal string Root => _directory.Path;
         internal OfflineBenchBundleManifest Manifest { get; set; }
+        internal HardwareTest.MachinePolicy.MachinePolicySnapshot Policy { get; private set; } = null!;
 
         internal BundleFixture()
         {
@@ -172,22 +188,35 @@ public sealed class OfflineBenchIntegrityTests
             Manifest.Packages.Add(new() { Name = name, Version = version, OS = "Linux", Architecture = "x64", Path = relative, Dependencies = dependencies, Sha256 = BenchProgramHandoff.Hash(File.ReadAllBytes(path)) });
         }
 
-        internal void RewriteExtension(Action<ZipArchive> edit)
+        internal void RewriteExtension(Action<ZipArchive> edit, bool approveManifest = true)
         {
             var index = Manifest.Packages.FindIndex(package => package.Name == "Extension"); var package = Manifest.Packages[index];
             using (var zip = ZipFile.Open(Path.Combine(Root, package.Path), ZipArchiveMode.Update)) edit(zip);
-            Manifest.Packages[index] = package with { Sha256 = BenchProgramHandoff.Hash(File.ReadAllBytes(Path.Combine(Root, package.Path))) }; Save();
+            Manifest.Packages[index] = package with { Sha256 = BenchProgramHandoff.Hash(File.ReadAllBytes(Path.Combine(Root, package.Path))) }; Save(approveManifest);
         }
 
-        internal void Save()
+        internal void Save(bool approveManifest = true)
         {
             Manifest.Files.Clear();
             foreach (var path in Directory.EnumerateFiles(Root, "*", SearchOption.AllDirectories).Where(path => Path.GetFileName(path) != OfflineBenchBundle.ManifestFileName).Order(StringComparer.Ordinal))
                 Manifest.Files.Add(new() { Path = Path.GetRelativePath(Root, path).Replace('\\', '/'), Length = new FileInfo(path).Length, Sha256 = BenchProgramHandoff.Hash(File.ReadAllBytes(path)) });
-            WriteManifest();
+            WriteManifest(approveManifest);
         }
-        internal void WriteManifest() => File.WriteAllText(Path.Combine(Root, OfflineBenchBundle.ManifestFileName), JsonSerializer.Serialize(Manifest, OfflineBenchJsonContext.Default.OfflineBenchBundleManifest));
+        internal void WriteManifest(bool approveManifest = true)
+        {
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(Manifest, OfflineBenchJsonContext.Default.OfflineBenchBundleManifest);
+            File.WriteAllBytes(Path.Combine(Root, OfflineBenchBundle.ManifestFileName), bytes);
+            if (approveManifest) Policy = OfflineBenchPolicyFixture.Approve(bytes, Root, Manifest);
+        }
+        internal OfflineBenchBundleManifest Validate(string? targetOS = null, string? targetArchitecture = null)
+            => OfflineBenchBundle.Validate(Root, Policy, targetOS, targetArchitecture);
+        internal OfflineBenchInstallResult Install(string source, string destination, string data,
+            CancellationToken cancellationToken = default)
+            => OfflineBenchInstaller.Install(Root, source, destination, data, Policy, cancellationToken);
         internal string Fingerprint() => string.Join('\n', Directory.EnumerateFiles(Root, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal).Select(path => Path.GetRelativePath(Root, path) + ":" + BenchProgramHandoff.Hash(File.ReadAllBytes(path))));
-        public void Dispose() => _directory.Dispose();
+        public void Dispose()
+        {
+            _directory.Dispose();
+        }
     }
 }

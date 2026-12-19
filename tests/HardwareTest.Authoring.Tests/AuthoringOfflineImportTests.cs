@@ -15,6 +15,7 @@ public sealed class AuthoringOfflineImportTests : IDisposable
         var root = AuthoringBuildSnapshotTests.Workspace(); var workspace = AuthoringWorkspaceLoader.Load(root);
         var home = AuthoringBuildSnapshotTests.Home(workspace);
         var archive = Path.Combine(root, "offline.TapPackage"); WriteArchive(archive, "HardwareTest Basic", "0.9.0");
+        _ = AuthoringMachinePolicyFixture.ApprovePackages(root, (archive, "HardwareTest Basic", "0.9.0"));
         File.WriteAllText(Path.Combine(root, "fixture-wait"), "");
         using var coordinator = Coordinator();
         var operation = coordinator.RunAsync(AuthoringOperationKind.Bootstrap, root, home: home.Root, offlinePackagePath: archive);
@@ -43,6 +44,9 @@ public sealed class AuthoringOfflineImportTests : IDisposable
         var archive = Path.Combine(root, "offline.TapPackage");
         WriteArchive(archive, invalid == "package-name-escape" ? "../escaped" : "Offline Fixture",
             invalid == "wrong-version" ? "2.0.0" : "1.3.0", invalid == "entry-escape" ? "../escaped.txt" : invalid == "missing-payload" ? "other.txt" : "payload.txt");
+        _ = AuthoringMachinePolicyFixture.ApprovePackages(root, (archive,
+            invalid == "package-name-escape" ? "../escaped" : "Offline Fixture",
+            invalid == "wrong-version" ? "2.0.0" : "1.3.0"));
         using var coordinator = Coordinator();
         _ = await Assert.ThrowsAsync<AuthoringWorkspaceException>(() => coordinator.RunAsync(AuthoringOperationKind.Bootstrap, root, home: home.Root, offlinePackagePath: archive));
         AssertSnapshot(before, home.Root);
@@ -57,6 +61,7 @@ public sealed class AuthoringOfflineImportTests : IDisposable
     {
         var root = AuthoringBuildSnapshotTests.Workspace(); var workspace = AuthoringWorkspaceLoader.Load(root); var home = AuthoringBuildSnapshotTests.Home(workspace);
         var before = Snapshot(home.Root); var archive = Path.Combine(root, "offline.TapPackage"); WriteArchive(archive, "Offline Fixture", "1.3.0");
+        _ = AuthoringMachinePolicyFixture.ApprovePackages(root, (archive, "Offline Fixture", "1.3.0"));
         File.WriteAllText(Path.Combine(root, "fixture-result-wait"), "");
         using var coordinator = Coordinator();
         var operation = coordinator.RunAsync(AuthoringOperationKind.Bootstrap, root, home: home.Root, offlinePackagePath: archive);
@@ -111,6 +116,7 @@ public sealed class AuthoringOfflineImportTests : IDisposable
         var version = OpenTapHomeBootstrapper.ListInstalledPackages(home).Single(p => p.Name == "OpenTAP").Version;
         var before = Snapshot(home.Root); var archive = Path.Combine(root, "engine.TapPackage");
         WriteArchive(archive, "OpenTAP", version, "unrelated.txt");
+        _ = AuthoringMachinePolicyFixture.ApprovePackages(root, (archive, "OpenTAP", version));
         using var coordinator = Coordinator();
         _ = await Assert.ThrowsAsync<AuthoringWorkspaceException>(() => coordinator.RunAsync(AuthoringOperationKind.Bootstrap, root, home: home.Root, offlinePackagePath: archive));
         AssertSnapshot(before, home.Root);
