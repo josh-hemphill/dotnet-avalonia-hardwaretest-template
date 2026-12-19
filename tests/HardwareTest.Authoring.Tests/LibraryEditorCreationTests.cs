@@ -9,7 +9,7 @@ public sealed class LibraryEditorCreationTests
     [Fact]
     public void Ordinary_editor_requires_physical_address_and_only_demo_gets_mock_default()
     {
-        var package = PublishedLibraryFixture.PackageRoot;
+        var package = PublishedLibraryFixture.Archive;
         var root = Path.Combine(Path.GetTempPath(), "ht-library-editor-" + Guid.NewGuid().ToString("N"));
         try
         {
@@ -17,7 +17,7 @@ public sealed class LibraryEditorCreationTests
             var vm = new AuthoringWorkspaceViewModel(); vm.Open(root);
             var home = new OpenTapHome(Path.Combine(root, "actual-home"));
             vm.Workspace!.Manifest.InstrumentComponentsPackage = package;
-            _ = new OpenTapHomeBootstrapper().Bootstrap(vm.Workspace, new() { HomeDirectory = home.Root, Offline = true });
+            _ = AuthoringMachinePolicyFixture.ForLibrary(root, package).Bootstrap(vm.Workspace, new() { HomeDirectory = home.Root, Offline = true });
             vm.OpenTapHomeOverride = home.Root; _ = vm.InitializePlan(new("editor") { Instruments = [] });
             vm.NewInstrumentTypeId = AuthoringInstrumentCatalog.Discover(home).Single(adapter => adapter.DisplayName == "DC Power Supply").TypeId;
             vm.NewInstrumentSlot = "Rail";

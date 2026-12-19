@@ -16,6 +16,7 @@
   <ItemGroup>
     <Compile Include="../Shared/CommissioningEditorChecks.cs" Link="CommissioningEditorChecks.cs" />
     <Compile Include="../HardwareTest.Authoring.Tests/PublishedLibraryFixture.cs" Link="PublishedLibraryFixture.cs" />
+    <Compile Include="../HardwareTest.Authoring.Tests/AuthoringMachinePolicyFixture.cs" Link="AuthoringMachinePolicyFixture.cs" />
     <Compile Include="../HardwareTest.Authoring.Tests/CurrentAuthoringFixtures.cs" Link="CurrentAuthoringFixtures.cs" />
     <None Include="..\..\plans\opentap\authoring.json;..\..\plans\opentap\sample.TapPlan;..\..\plans\opentap\sample.program.json" Link="fixtures\workspace\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
