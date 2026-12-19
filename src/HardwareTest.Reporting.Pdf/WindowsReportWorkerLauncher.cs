@@ -235,7 +235,7 @@ internal static class WindowsReportWorkerLauncher
         // instead of its user SID. Limit first-use setup to the owning token.
         using var identity = WindowsIdentity.GetCurrent();
         var owner = acl.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
-        if (owner is null || (!owner.Equals(identity.User) && !owner.Equals(identity.Owner)))
+        if (owner is null || (!Equals(owner, identity.User) && !Equals(owner, identity.Owner)))
             throw new UnauthorizedAccessException("Provision the installed report worker runtime for HardwareTest.ReportWorker.");
         GrantTree(root, sid, FileGenericRead | FileGenericExecute);
     }
