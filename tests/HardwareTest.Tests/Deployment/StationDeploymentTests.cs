@@ -235,6 +235,194 @@ public sealed class StationDeploymentTests
         Assert.False(Directory.Exists(payload));
     }
 
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("malformed")]
+    [InlineData("mismatched")]
+    public async Task Artifact_verification_rejects_unapproved_inputs_before_starting_the_adapter(string approvalCase)
+    {
+        using var temp = new TempDataDirectory();
+        var calls = Path.Combine(temp.Path, "adapter-calls.txt");
+        var fixture = CreateArtifactFixture(temp.Path, CountingAdapter(calls));
+        var approvedSha256 = approvalCase switch
+        {
+            "missing" => null,
+            "malformed" => "not-a-sha256",
+            _ => new string('0', 64),
+        };
+
+        var failure = await Assert.ThrowsAsync<InvalidDataException>(() => new StationDeployment(fixture.Recipe).VerifyArtifactAsync(
+            "kit", fixture.Payload, fixture.ArtifactDirectory, approvedSha256!));
+
+        Assert.Contains("approved", failure.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, AdapterCalls(calls));
+    }
+
+    [Fact]
+    public async Task Artifact_verification_cli_rejects_the_old_command_without_an_approved_digest()
+    {
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+
+        var code = await global::DeploymentCli.RunAsync(
+            ["verify-artifact", "recipe.json", "kit", "payload", "artifacts"], output, error);
+
+        Assert.Equal(2, code);
+        Assert.Contains("<approved-sha256>", output.ToString(), StringComparison.Ordinal);
+        Assert.Equal(string.Empty, error.ToString());
+    }
+
+    [Fact]
+    public async Task Artifact_verification_starts_the_adapter_once_for_an_approved_digest()
+    {
+        using var temp = new TempDataDirectory();
+        var calls = Path.Combine(temp.Path, "adapter-calls.txt");
+        var fixture = CreateArtifactFixture(temp.Path, CountingAdapter(calls));
+
+        var receipt = await new StationDeployment(fixture.Recipe).VerifyArtifactAsync(
+            "kit", fixture.Payload, fixture.ArtifactDirectory, fixture.ArtifactSha256);
+
+        Assert.Equal(fixture.ArtifactSha256, receipt.Sha256);
+        Assert.True(receipt.VerifiedAt > DateTimeOffset.UnixEpoch);
+        Assert.Equal(1, AdapterCalls(calls));
+    }
+
+    [Fact]
+    public async Task Artifact_verification_rejects_a_changed_payload_receipt_before_starting_the_adapter()
+    {
+        using var temp = new TempDataDirectory();
+        var calls = Path.Combine(temp.Path, "adapter-calls.txt");
+        var fixture = CreateArtifactFixture(temp.Path, CountingAdapter(calls));
+        File.AppendAllText(Path.Combine(fixture.Payload, StationDeployment.ReceiptName), "\n");
+
+        var failure = await Assert.ThrowsAsync<InvalidDataException>(() => new StationDeployment(fixture.Recipe).VerifyArtifactAsync(
+            "kit", fixture.Payload, fixture.ArtifactDirectory, fixture.ArtifactSha256));
+
+        Assert.Contains("station receipt differs", failure.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, AdapterCalls(calls));
+    }
+
+    [Fact]
+    public async Task Artifact_verification_rechecks_the_payload_receipt_after_the_adapter()
+    {
+        using var temp = new TempDataDirectory();
+        var calls = Path.Combine(temp.Path, "adapter-calls.txt");
+        var receiptPath = Path.Combine(temp.Path, "payload", StationDeployment.ReceiptName);
+        var fixture = CreateArtifactFixture(temp.Path, PayloadReceiptMutatingAdapter(calls, receiptPath));
+
+        var failure = await Assert.ThrowsAsync<InvalidDataException>(() => new StationDeployment(fixture.Recipe).VerifyArtifactAsync(
+            "kit", fixture.Payload, fixture.ArtifactDirectory, fixture.ArtifactSha256));
+
+        Assert.Contains("station receipt differs", failure.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(1, AdapterCalls(calls));
+    }
+
+    [Fact]
+    public async Task Artifact_verification_uses_the_approved_snapshot_when_the_supplied_source_changes()
+    {
+        using var temp = new TempDataDirectory();
+        var calls = Path.Combine(temp.Path, "adapter-calls.txt");
+        var supplied = Path.Combine(temp.Path, "artifacts", "kit.zip");
+        var captured = Path.Combine(temp.Path, "adapter-input.zip");
+        var fixture = CreateArtifactFixture(temp.Path, SnapshotAdapter(calls, supplied, captured));
+        var approvedBytes = File.ReadAllBytes(supplied);
+
+        var receipt = await new StationDeployment(fixture.Recipe).VerifyArtifactAsync(
+            "kit", fixture.Payload, fixture.ArtifactDirectory, fixture.ArtifactSha256);
+
+        Assert.Equal(fixture.ArtifactSha256, receipt.Sha256);
+        Assert.StartsWith("tampered", File.ReadAllText(supplied), StringComparison.Ordinal);
+        Assert.True(approvedBytes.AsSpan().SequenceEqual(File.ReadAllBytes(captured)));
+        Assert.Equal(1, AdapterCalls(calls));
+    }
+
+    [Fact]
+    public async Task Trusted_artifact_build_round_trips_through_independent_verification()
+    {
+        using var temp = new TempDataDirectory();
+        var source = Path.Combine(temp.Path, "trusted-kit.zip");
+        var buildCalls = Path.Combine(temp.Path, "build-calls.txt");
+        var verifyCalls = Path.Combine(temp.Path, "verify-calls.txt");
+        File.WriteAllText(source, "trusted artifact bytes");
+        var recipe = WriteArtifactRecipe(temp.Path, CopyingAdapter(source, buildCalls), CountingAdapter(verifyCalls));
+        var payload = Path.Combine(temp.Path, "payload");
+        var output = Path.Combine(temp.Path, "artifacts");
+        CreatePayload(payload);
+
+        var deployment = new StationDeployment(recipe);
+        var built = await deployment.BuildArtifactAsync("kit", payload, output);
+        var verified = await deployment.VerifyArtifactAsync("kit", payload, output, built.Sha256);
+
+        Assert.Equal(built.Sha256, verified.Sha256);
+        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(Path.Combine(output, "kit.zip")))), built.Sha256);
+        Assert.Equal(1, AdapterCalls(buildCalls));
+        Assert.Equal(2, AdapterCalls(verifyCalls));
+    }
+
+    private static (string Recipe, string Payload, string ArtifactDirectory, string ArtifactSha256) CreateArtifactFixture(
+        string root, StationCommand verifier)
+    {
+        var payload = Path.Combine(root, "payload");
+        CreatePayload(payload);
+        var artifactDirectory = Directory.CreateDirectory(Path.Combine(root, "artifacts")).FullName;
+        var artifactPath = Path.Combine(artifactDirectory, "kit.zip");
+        File.WriteAllText(artifactPath, "artifact bytes");
+        var artifactSha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(artifactPath)));
+        var stationReceiptSha256 = Convert.ToHexStringLower(SHA256.HashData(
+            File.ReadAllBytes(Path.Combine(payload, StationDeployment.ReceiptName))));
+        var artifactReceipt = new StationArtifactReceipt("kit", StationArtifactKind.Installer, "kit.zip", artifactSha256,
+            stationReceiptSha256, DateTimeOffset.UnixEpoch);
+        File.WriteAllText(Path.Combine(artifactDirectory, "artifact-receipt.json"),
+            JsonSerializer.Serialize(artifactReceipt, StationDeploymentJson.Default.StationArtifactReceipt));
+        var recipe = WriteArtifactRecipe(root, verifier, verifier);
+        return (recipe, payload, artifactDirectory, artifactSha256);
+    }
+
+    private static string WriteArtifactRecipe(string root, StationCommand builder, StationCommand verifier)
+    {
+        var recipe = Path.Combine(root, "recipe.json");
+        var recipeDocument = new StationRecipe
+        {
+            SchemaVersion = 1,
+            ReleaseLock = "unused.json",
+            ProgramId = "bench",
+            ProgramDirectory = "program",
+            Artifacts = [new("kit", StationArtifactKind.Installer, "kit.zip", builder, verifier)],
+        };
+        File.WriteAllText(recipe, JsonSerializer.Serialize(recipeDocument, StationDeploymentJson.Default.StationRecipe));
+        return recipe;
+    }
+
+    private static StationCommand WindowsTestAdapter(string calls, string script, params string[] arguments)
+    {
+        // A script file keeps each fixture path a separate argument even when it contains spaces.
+        var path = calls + ".ps1";
+        File.WriteAllText(path, "$ErrorActionPreference = 'Stop'\r\n" + script);
+        return new StationCommand("pwsh.exe", ["-NoProfile", "-NonInteractive", "-File", path, calls, .. arguments]);
+    }
+
+    private static StationCommand CountingAdapter(string calls) => OperatingSystem.IsWindows()
+        ? WindowsTestAdapter(calls, "[IO.File]::AppendAllText($args[0], 'call' + [Environment]::NewLine); ")
+        : new("/bin/sh", ["-c", "printf 'call\\n' >> \"$1\"", "adapter", calls]);
+
+    private static StationCommand CopyingAdapter(string source, string calls) => OperatingSystem.IsWindows()
+        ? WindowsTestAdapter(calls, "[IO.File]::AppendAllText($args[0], 'call' + [Environment]::NewLine); [IO.File]::Copy($args[1],$args[2],$true)", source, "{artifact}")
+        : new("/bin/sh", ["-c", "cp \"$1\" \"$2\" && printf 'call\\n' >> \"$3\"", "adapter", source, "{artifact}", calls]);
+
+    private static StationCommand PayloadReceiptMutatingAdapter(string calls, string receipt) => OperatingSystem.IsWindows()
+        ? WindowsTestAdapter(calls, "[IO.File]::AppendAllText($args[0], 'call' + [Environment]::NewLine); [IO.File]::WriteAllText($args[1],'tampered')", receipt)
+        : new("/bin/sh", ["-c", "printf 'call\\n' >> \"$1\" && printf tampered > \"$2\"", "adapter", calls, receipt]);
+
+    private static StationCommand SnapshotAdapter(string calls, string supplied, string captured) => OperatingSystem.IsWindows()
+        ? WindowsTestAdapter(calls, "[IO.File]::AppendAllText($args[0], 'call' + [Environment]::NewLine); [IO.File]::WriteAllText($args[1],'tampered'); [IO.File]::Copy($args[2],$args[3],$true)", supplied, "{artifact}", captured)
+        : new("/bin/sh", ["-c", "printf 'call\\n' >> \"$1\" && printf tampered > \"$2\" && cp \"$3\" \"$4\"",
+            "adapter", calls, supplied, "{artifact}", captured]);
+
+    private static int AdapterCalls(string path)
+    {
+        return File.Exists(path) ? File.ReadLines(path).Count() : 0;
+    }
+
     private static void CreatePayload(string root)
     {
         const string plan = "app/Programs/example.TapPlan";
