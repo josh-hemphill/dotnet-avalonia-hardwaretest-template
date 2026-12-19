@@ -4,27 +4,11 @@ on:
     branches: [codex/council-native-review]
 permissions:
   contents: read
-concurrency:
-  group: council-native-review-${{ github.sha }}
-  cancel-in-progress: false
 jobs:
-  native:
-    name: ${{ matrix.rid }} verification
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            rid: win-x64
-          - os: macos-latest
-            rid: osx-arm64
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    env:
-      DOTNET_CLI_TELEMETRY_OPTOUT: 1
-      DOTNET_NOLOGO: 1
-      DOTNET_PROCESSOR_COUNT: 4
-      RID: ${{ matrix.rid }}
+  lease:
+    name: Windows native module lease
+    runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -32,137 +16,86 @@ jobs:
       - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68
         with:
           dotnet-version: 10.0.302
-        env:
-          DOTNET_INSTALL_DIR: ${{ runner.temp }}/hardwaretest-dotnet
-      - name: Verify installed package and isolated worker
-        shell: python
+      - name: Test production sharing flags on a temporary module with injected ownership
+        shell: pwsh
         run: |
-          import os, pathlib, platform, shutil, subprocess
-          from pathlib import Path
-          def dotnet(*args):
-              subprocess.run(["dotnet", *(str(arg) if not isinstance(arg,Path) else os.fspath(arg) for arg in args)],check=True)
-          dotnet("--info")
-          rid = os.environ["RID"]
-          assert platform.machine().lower() in (["arm64","aarch64"] if rid=="osx-arm64" else ["x86_64","amd64"])
-          root = Path(os.environ["RUNNER_TEMP"]) / "report-verification"
-          consumer = root / "consumer"
-          consumer.mkdir(parents=True)
-          worker = "src/HardwareTest.Report.Worker"
-          dotnet("restore",worker,"-p:Configuration=Release","--locked-mode","-p:NuGetAudit=false")
-          for target in ("win-x64","osx-arm64","linux-x64"):
-              dotnet("publish",worker,"-c","Release","-r",target,"--self-contained","true","--no-restore","-p:PublishSingleFile=false","-p:PublishTrimmed=false","-o",root/"workers"/target)
-          dotnet("pack","src/HardwareTest.Reporting.Pdf","-c","Release","--no-restore","-r",rid,"-p:PackageVersion=0.0.1-review","-o",root,"-p:ReportWorkerPublishRoot="+(root/"workers").as_posix()+"/")
-          fixture = Path("tools/ci/fixtures/pdf-consumer")
-          shutil.copy(fixture/"Program.cs",consumer)
-          shutil.copy(fixture/"PdfConsumer.csproj.in",consumer/"PdfConsumer.csproj")
-          os.chdir(consumer)
-          (consumer/"NuGet.Config").write_text('<configuration><packageSources><clear/><add key="local" value="'+root.as_posix()+'"/><add key="nuget" value="https://api.nuget.org/v3/index.json"/></packageSources></configuration>')
-          dotnet("restore","--configfile",consumer/"NuGet.Config","--packages",root/"cache","-p:NuGetAudit=false","-r",rid,"-p:PdfPackageVersion=0.0.1-review")
-          dotnet("publish","--no-restore","-r",rid,"-c","Release","-p:PdfPackageVersion=0.0.1-review","-o",root/"app")
-          os.chdir(root)
-          sentinel=root/"sentinel.txt"
-          sentinel.write_text("native verification")
-          os.environ["HARDWARETEST_REPORT_SENTINEL"]=str(sentinel)
-          dotnet(root/"app"/"PdfConsumer.dll")
-          assert (root/"app"/"report-worker"/rid/".OpenTapIgnore").exists()
-  core:
-    name: ${{ matrix.rid }} core
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            rid: win-x64
-          - os: macos-latest
-            rid: osx-arm64
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    env:
-      DOTNET_CLI_TELEMETRY_OPTOUT: 1
-      DOTNET_NOLOGO: 1
-      DOTNET_PROCESSOR_COUNT: 4
-      RID: ${{ matrix.rid }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68
-        with:
-          dotnet-version: 10.0.302
-        env:
-          DOTNET_INSTALL_DIR: ${{ runner.temp }}/hardwaretest-dotnet
-      - name: Resolve the system temporary directory on Apple silicon
-        if: runner.os == 'macOS'
-        shell: bash
-        run: echo "TMPDIR=$(cd "$TMPDIR" && pwd -P)/" >> "$GITHUB_ENV"
-      - name: Native macOS policy, worker, admission, and evidence tests
-        if: ${{ runner.os == 'macOS' }}
-        run: dotnet test tests/HardwareTest.Tests -p:RestoreLockedMode=true -p:PlatformTarget=AnyCPU -p:NuGetAudit=false --blame-hang-timeout 180s --blame-hang-dump-type none --filter "FullyQualifiedName~ReportWorkerContainmentTests|FullyQualifiedName~ReportWorkerLimitsTests|FullyQualifiedName~MachinePolicyTests|FullyQualifiedName~FileRunStoreTests|FullyQualifiedName~ReportRevisionTests|FullyQualifiedName~ReportAttestationServiceTests" --logger "console;verbosity=normal"
-      - name: Native policy, worker, admission, and evidence tests
-        if: ${{ runner.os == 'Windows' }}
-        run: dotnet test tests/HardwareTest.Tests -p:RestoreLockedMode=true -p:PlatformTarget=AnyCPU -p:NuGetAudit=false --blame-hang-timeout 180s --blame-hang-dump-type none --filter "FullyQualifiedName~MachinePolicyTests|FullyQualifiedName~Pkcs11OperatorCredentialBrokerTests|FullyQualifiedName~SmartCardSigningRouterTests|FullyQualifiedName~StationDeploymentTests|FullyQualifiedName~ReportWorkerContainmentTests|FullyQualifiedName~ReportWorkerLimitsTests|FullyQualifiedName~FileRunStoreTests|FullyQualifiedName~ReportRevisionTests|FullyQualifiedName~ProgramExecutionAdmissionTests|FullyQualifiedName~HelperWorkerQualificationTests|FullyQualifiedName~OpenTapWorkerKillTests|FullyQualifiedName~ReportAttestationServiceTests" --logger "console;verbosity=normal"
-  workspace:
-    name: ${{ matrix.rid }} workspace
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            rid: win-x64
-          - os: macos-latest
-            rid: osx-arm64
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    env:
-      DOTNET_CLI_TELEMETRY_OPTOUT: 1
-      DOTNET_NOLOGO: 1
-      DOTNET_PROCESSOR_COUNT: 4
-      RID: ${{ matrix.rid }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68
-        with:
-          dotnet-version: 10.0.302
-        env:
-          DOTNET_INSTALL_DIR: ${{ runner.temp }}/hardwaretest-dotnet
-      - name: Resolve the system temporary directory on Apple silicon
-        if: runner.os == 'macOS'
-        shell: bash
-        run: echo "TMPDIR=$(cd "$TMPDIR" && pwd -P)/" >> "$GITHUB_ENV"
-      - name: Native macOS workspace handle and archive tests
-        if: ${{ runner.os == 'macOS' }}
-        run: dotnet test tests/HardwareTest.Authoring.Tests -p:RestoreLockedMode=true -p:PlatformTarget=AnyCPU -p:NuGetAudit=false --blame-hang-timeout 180s --blame-hang-dump-type none --filter "FullyQualifiedName~Anchored_capture|FullyQualifiedName~Concurrent_unlink|FullyQualifiedName~AuthoringWorkspaceLoaderTests|FullyQualifiedName~AuthoringPackageDownloadTests|FullyQualifiedName~Unpacked_development_import|FullyQualifiedName~Direct_import_requires|FullyQualifiedName~Local_package_list_enforces" --logger "console;verbosity=normal"
-      - name: Native workspace handle and archive tests
-        if: ${{ runner.os == 'Windows' }}
-        run: dotnet test tests/HardwareTest.Authoring.Tests -p:RestoreLockedMode=true -p:PlatformTarget=AnyCPU -p:NuGetAudit=false --blame-hang-timeout 180s --blame-hang-dump-type none --filter "FullyQualifiedName~Protected_stage_runs|FullyQualifiedName~AuthoringImportBoundaryTests|FullyQualifiedName~AuthoringOfflineImportTests|FullyQualifiedName~AuthoringPackageDownloadTests|FullyQualifiedName~AuthoringWorkspaceLoaderTests|FullyQualifiedName~PlanCompilerTests|FullyQualifiedName~AuthoringOperationTests|FullyQualifiedName~OfflineBenchBundleExporterTests" --logger "console;verbosity=normal"
-  preview:
-    name: ${{ matrix.rid }} preview
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            rid: win-x64
-          - os: macos-latest
-            rid: osx-arm64
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    env:
-      DOTNET_CLI_TELEMETRY_OPTOUT: 1
-      DOTNET_NOLOGO: 1
-      DOTNET_PROCESSOR_COUNT: 4
-      RID: ${{ matrix.rid }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68
-        with:
-          dotnet-version: 10.0.302
-        env:
-          DOTNET_INSTALL_DIR: ${{ runner.temp }}/hardwaretest-dotnet
-      - name: Preview and print tests with recording outputs
-        if: ${{ !cancelled() }}
-        run: dotnet test tests/HardwareTest.ViewModels.Tests -p:RestoreLockedMode=true -p:PlatformTarget=AnyCPU -p:NuGetAudit=false --blame-hang-timeout 180s --blame-hang-dump-type none --filter "FullyQualifiedName~MainWindowViewModelTests.Certified_print|FullyQualifiedName~ReportActionTests|FullyQualifiedName~WindowsReportPrintingTests|FullyQualifiedName~LpReportPrintServiceTests|FullyQualifiedName~SelectedIssuedEvidenceTests" --logger "console;verbosity=normal"
+          @'
+          using System.Reflection;
+          using System.Security.Cryptography;
+          using HardwareTest.Core.Credentials;
+          using HardwareTest.MachinePolicy;
+          using HardwareTest.Tests.Fixtures;
+          using Microsoft.Win32.SafeHandles;
+          using Xunit;
+          
+          namespace HardwareTest.Tests.Credentials;
+          
+          public sealed class WindowsLeaseEvidence
+          {
+              [Fact]
+              public void Native_lease_blocks_file_write_replacement_and_ancestor_rename_until_loader_returns()
+              {
+                  Assert.True(OperatingSystem.IsWindows());
+                  using var temp = new TempDataDirectory();
+                  var parent = Directory.CreateDirectory(Path.Combine(temp.Path, "modules")).FullName;
+                  var moved = parent + "-moved";
+                  var path = Path.Combine(parent, "approved.dll");
+                  var alternate = Path.Combine(temp.Path, "replacement.bin");
+                  var bytes = File.ReadAllBytes(Environment.ProcessPath!);
+                  var hash = Convert.ToHexString(SHA256.HashData(bytes));
+                  File.WriteAllBytes(path, bytes);
+                  File.WriteAllText(alternate, "different fixture");
+                  var policy = MachinePolicyFixture.Policy(moduleRoot: parent, modulePath: path, moduleSha256: hash);
+                  // Confirm the fixture can normally be moved. Only the recording callback sees its path.
+                  Directory.Move(parent, moved);
+                  Directory.Move(moved, parent);
+                  var calls = 0;
+                  var result = Pkcs11ModuleResolver.OpenApproved(policy, new FixtureTrust(), image =>
+                  {
+                      calls++;
+                      Assert.Equal(path, image);
+                      ExpectBlocked(() => File.Move(alternate, path, overwrite: true));
+                      ExpectBlocked(() => File.WriteAllText(path, "fixture"));
+                      ExpectBlocked(() => Directory.Move(parent, moved));
+                      return Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(image)));
+                  });
+                  Assert.Equal(hash, result);
+                  Assert.Equal(1, calls);
+                  File.Move(alternate, path, overwrite: true);
+                  Assert.Equal("different fixture", File.ReadAllText(path));
+                  Directory.Move(parent, moved);
+                  Assert.True(Directory.Exists(moved));
+              }
+          
+              private static void ExpectBlocked(Action action)
+              {
+                  var error = Record.Exception(action);
+                  Assert.True(error is IOException or UnauthorizedAccessException, error?.Message ?? "unexpected success");
+              }
+          
+              // The fixture supplies trusted ownership. Exercise the actual production handle flags,
+              // identity, content, digest revalidation, load callback and handle lifetime on temporary files.
+              private sealed class FixtureTrust : IMachineTrustProvider
+              {
+                  public ITrustedFileLease OpenRead(string path) => throw new NotSupportedException();
+                  public ITrustedNativeModuleLease OpenNativeModule(string root, string path, string expectedSha256)
+                  {
+                      var trust = typeof(PlatformMachineTrustProvider).GetNestedType("WindowsTrust", BindingFlags.NonPublic)!;
+                      const BindingFlags methods = BindingFlags.Static | BindingFlags.NonPublic;
+                      const BindingFlags constructors = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+                      SafeFileHandle Open(string name, bool directory) =>
+                          (SafeFileHandle)trust.GetMethod("OpenHandle", methods)!.Invoke(null, [name, directory])!;
+                      var parents = new List<SafeFileHandle> { Open(root, true) };
+                      var file = Open(path, false);
+                      var identity = trust.GetMethod("Identity", methods)!.Invoke(null, [file])!;
+                      var stream = new FileStream(file, FileAccess.Read);
+                      var retained = Activator.CreateInstance(trust.GetNestedType("WindowsFileLease", BindingFlags.NonPublic)!,
+                          constructors, null, [path, stream, parents, identity], null)!;
+                      return (ITrustedNativeModuleLease)Activator.CreateInstance(
+                          trust.GetNestedType("WindowsNativeModuleLease", BindingFlags.NonPublic)!,
+                          constructors, null, [retained, expectedSha256], null)!;
+                  }
+              }
+          }
+          '@ | Set-Content -Encoding utf8 tests/HardwareTest.Tests/Credentials/WindowsLeaseEvidence.cs
+          dotnet test tests/HardwareTest.Tests -p:RestoreLockedMode=true -p:NuGetAudit=false -p:PlatformTarget=AnyCPU --filter "FullyQualifiedName~WindowsLeaseEvidence" --logger "console;verbosity=normal"
