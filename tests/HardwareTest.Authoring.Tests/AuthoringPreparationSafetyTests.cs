@@ -70,6 +70,7 @@ public sealed class AuthoringPreparationSafetyTests : IDisposable
         var package = Path.Combine(home.Root, "Packages", "Repairable"); _ = Directory.CreateDirectory(package);
         File.WriteAllText(Path.Combine(package, "package.xml"), "<Package Name=\"Repairable\" Version=\"1.0.0\"><Files><File Path=\"../../../unsafe.txt\"/></Files></Package>");
         var archive = Path.Combine(workspace.Root, "repair.TapPackage"); WriteArchive(archive, "Repairable");
+        _ = AuthoringMachinePolicyFixture.ApprovePackages(workspace.Root, (archive, "Repairable", "1.1.0"));
         var vm = new AuthoringWorkspaceViewModel(); vm.Open(workspace.Root); vm.OpenTapHomeOverride = home.Root;
         vm.ConfigureOperations(AuthoringChildProcessRunner.ForExecutable(Path.Combine(AppContext.BaseDirectory, "HardwareTest.Authoring.ProcessFixture.dll")), action => action());
         var result = await vm.RunOperationAsync(AuthoringOperationKind.Bootstrap, offlinePackagePath: archive);

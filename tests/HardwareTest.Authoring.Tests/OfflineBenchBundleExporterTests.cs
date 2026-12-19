@@ -652,6 +652,26 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
         var path = Path.Combine(root, "offline-device.TapPlan");
         var draft = AuthoringRecipeCatalog.Apply(MockDmmDraftFixture.Create("offline-device"), AuthoringRecipeIds.Acquire);
         new PlanCompiler().Save(draft, path);
+        // This fixture tests closure from a compiled requirement absent from the
+        // workspace manifest. OpenTAP's ambient plugin search depends on test order.
+        // Use the actual installed engine version before hashing the checked plan.
+        var metadata = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Packages", "OpenTAP", "package.xml"));
+        var engineVersion = (string?)metadata.Root?.Attribute("Version");
+        Assert.False(string.IsNullOrWhiteSpace(engineVersion));
+        var plan = XDocument.Load(path, LoadOptions.PreserveWhitespace);
+        var rootElement = plan.Root!;
+        var packages = rootElement.Elements().SingleOrDefault(element => element.Name.LocalName == "Package.Dependencies");
+        if (packages is null)
+        {
+            packages = new XElement(rootElement.Name.Namespace + "Package.Dependencies");
+            rootElement.Add(packages);
+        }
+        if (!packages.Elements().Any(element => element.Name.LocalName == "Package" && (string?)element.Attribute("Name") == "OpenTAP"))
+        {
+            packages.Add(new XElement(packages.Name.Namespace + "Package",
+                new XAttribute("Name", "OpenTAP"), new XAttribute("Version", "^" + engineVersion)));
+            plan.Save(path, SaveOptions.DisableFormatting);
+        }
         // Synthetic data-only archives exercise closure and integrity only; the
         // joined runtime proof separately uses genuine published release payload.
         foreach (var dependency in XDocument.Load(path).Descendants().Where(element => includeEmbeddedArchives && element.Name.LocalName == "Package" && element.Parent?.Name.LocalName == "Package.Dependencies"))

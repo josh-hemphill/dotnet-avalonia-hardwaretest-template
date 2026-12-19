@@ -1,12 +1,21 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using HardwareTest.MachinePolicy;
+using HardwareTest.Authoring;
 
 namespace HardwareTest.Authoring.Tests;
 
 internal static class AuthoringMachinePolicyFixture
 {
     internal const string FileName = "fixture-machine-policy.json";
+
+    internal static OpenTapHomeBootstrapper ForPackages(string root,
+        params (string Path, string Name, string Version)[] packages)
+        => new() { ApprovalPolicy = Create(root, packages, home: null, developmentRoot: null, writeFixtureFile: false) };
+
+    internal static OpenTapHomeBootstrapper ForLibrary(string root, string archive, string? version = null)
+        => ForPackages(root, (archive, HardwareTest.OpenTap.Host.PublishedInstrumentComponents.PackageName,
+            version ?? HardwareTest.OpenTap.Host.PublishedInstrumentComponents.BundledVersion));
 
     internal static MachinePolicySnapshot ApprovePackages(string root,
         params (string Path, string Name, string Version)[] packages)
