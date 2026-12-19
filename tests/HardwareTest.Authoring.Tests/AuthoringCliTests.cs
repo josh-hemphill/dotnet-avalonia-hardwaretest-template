@@ -149,15 +149,17 @@ public sealed class AuthoringCliOpenTapTests
             var dependency = Path.Combine(root, "dependency.TapPackage");
             CreateLocalPackage(package, "Device", "<Dependencies><PackageDependency Package=\"Dependency\" Version=\"1.0.0\" /></Dependencies>");
             CreateLocalPackage(dependency, "Dependency", "");
+            var approval = AuthoringMachinePolicyFixture.ApprovePackages(root,
+                (package, "Device", "1.0.0"), (dependency, "Dependency", "1.0.0"));
             using var output = new StringWriter();
             using var error = new StringWriter();
             string[] args = ["--bootstrap", workspace, "--offline", "--opentap-home", home, "--local-package", package];
 
-            Assert.NotEqual(0, AuthoringCli.Run(args, output, error));
+            Assert.NotEqual(0, AuthoringCli.Run(args, output, error, approval));
             Assert.Contains("Dependency: required 1.0.0", error.ToString(), StringComparison.Ordinal);
             Assert.False(Directory.Exists(home));
             _ = error.GetStringBuilder().Clear();
-            Assert.Equal(0, AuthoringCli.Run([.. args, "--local-package", dependency], output, error));
+            Assert.Equal(0, AuthoringCli.Run([.. args, "--local-package", dependency], output, error, approval));
             Assert.True(File.Exists(Path.Combine(home, "Packages", "Device", "package.xml")), error.ToString());
             Assert.True(File.Exists(Path.Combine(home, "Packages", "Dependency", "package.xml")), error.ToString());
         }

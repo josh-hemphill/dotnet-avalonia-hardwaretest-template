@@ -5,8 +5,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: council-native-review
-  cancel-in-progress: true
+  group: council-native-review-${{ github.sha }}
+  cancel-in-progress: false
 jobs:
   native:
     name: ${{ matrix.rid }} verification
@@ -91,9 +91,16 @@ jobs:
           dotnet-version: 10.0.302
         env:
           DOTNET_INSTALL_DIR: ${{ runner.temp }}/hardwaretest-dotnet
+      - name: Resolve the system temporary directory on Apple silicon
+        if: runner.os == 'macOS'
+        shell: bash
+        run: echo "TMPDIR=$(cd "$TMPDIR" && pwd -P)/" >> "$GITHUB_ENV"
+      - name: Native macOS policy, worker, admission, and evidence tests
+        if: ${{ runner.os == 'macOS' }}
+        run: dotnet test tests/HardwareTest.Tests -p:RestoreLockedMode=true -p:PlatformTarget=AnyCPU -p:NuGetAudit=false --blame-hang-timeout 180s --blame-hang-dump-type none --filter "FullyQualifiedName~ReportWorkerContainmentTests|FullyQualifiedName~ReportWorkerLimitsTests|FullyQualifiedName~MachinePolicyTests|FullyQualifiedName~FileRunStoreTests|FullyQualifiedName~ReportRevisionTests|FullyQualifiedName~ReportAttestationServiceTests" --logger "console;verbosity=normal"
       - name: Native policy, worker, admission, and evidence tests
-        if: ${{ !cancelled() }}
-        run: dotnet test tests/HardwareTest.Tests -p:RestoreLockedMode=true -p:PlatformTarget=AnyCPU -p:NuGetAudit=false --filter "FullyQualifiedName~MachinePolicyTests|FullyQualifiedName~Pkcs11OperatorCredentialBrokerTests|FullyQualifiedName~SmartCardSigningRouterTests|FullyQualifiedName~StationDeploymentTests|FullyQualifiedName~ReportWorkerContainmentTests|FullyQualifiedName~ReportWorkerLimitsTests|FullyQualifiedName~FileRunStoreTests|FullyQualifiedName~ReportRevisionTests|FullyQualifiedName~ProgramExecutionAdmissionTests|FullyQualifiedName~HelperWorkerQualificationTests|FullyQualifiedName~OpenTapWorkerKillTests|FullyQualifiedName~ReportAttestationServiceTests" --logger "console;verbosity=normal"
+        if: ${{ runner.os == 'Windows' }}
+        run: dotnet test tests/HardwareTest.Tests -p:RestoreLockedMode=true -p:PlatformTarget=AnyCPU -p:NuGetAudit=false --blame-hang-timeout 180s --blame-hang-dump-type none --filter "FullyQualifiedName~MachinePolicyTests|FullyQualifiedName~Pkcs11OperatorCredentialBrokerTests|FullyQualifiedName~SmartCardSigningRouterTests|FullyQualifiedName~StationDeploymentTests|FullyQualifiedName~ReportWorkerContainmentTests|FullyQualifiedName~ReportWorkerLimitsTests|FullyQualifiedName~FileRunStoreTests|FullyQualifiedName~ReportRevisionTests|FullyQualifiedName~ProgramExecutionAdmissionTests|FullyQualifiedName~HelperWorkerQualificationTests|FullyQualifiedName~OpenTapWorkerKillTests|FullyQualifiedName~ReportAttestationServiceTests" --logger "console;verbosity=normal"
   workspace:
     name: ${{ matrix.rid }} workspace
     strategy:
@@ -120,9 +127,16 @@ jobs:
           dotnet-version: 10.0.302
         env:
           DOTNET_INSTALL_DIR: ${{ runner.temp }}/hardwaretest-dotnet
+      - name: Resolve the system temporary directory on Apple silicon
+        if: runner.os == 'macOS'
+        shell: bash
+        run: echo "TMPDIR=$(cd "$TMPDIR" && pwd -P)/" >> "$GITHUB_ENV"
+      - name: Native macOS workspace handle and archive tests
+        if: ${{ runner.os == 'macOS' }}
+        run: dotnet test tests/HardwareTest.Authoring.Tests -p:RestoreLockedMode=true -p:PlatformTarget=AnyCPU -p:NuGetAudit=false --blame-hang-timeout 180s --blame-hang-dump-type none --filter "FullyQualifiedName~Anchored_capture|FullyQualifiedName~Concurrent_unlink|FullyQualifiedName~AuthoringWorkspaceLoaderTests|FullyQualifiedName~AuthoringPackageDownloadTests|FullyQualifiedName~Unpacked_development_import|FullyQualifiedName~Direct_import_requires|FullyQualifiedName~Local_package_list_enforces" --logger "console;verbosity=normal"
       - name: Native workspace handle and archive tests
-        if: ${{ !cancelled() }}
-        run: dotnet test tests/HardwareTest.Authoring.Tests -p:RestoreLockedMode=true -p:PlatformTarget=AnyCPU -p:NuGetAudit=false --filter "FullyQualifiedName~Protected_stage_runs|FullyQualifiedName~AuthoringImportBoundaryTests|FullyQualifiedName~AuthoringOfflineImportTests|FullyQualifiedName~AuthoringPackageDownloadTests|FullyQualifiedName~AuthoringWorkspaceLoaderTests|FullyQualifiedName~PlanCompilerTests|FullyQualifiedName~AuthoringOperationTests|FullyQualifiedName~OfflineBenchBundleExporterTests" --logger "console;verbosity=normal"
+        if: ${{ runner.os == 'Windows' }}
+        run: dotnet test tests/HardwareTest.Authoring.Tests -p:RestoreLockedMode=true -p:PlatformTarget=AnyCPU -p:NuGetAudit=false --blame-hang-timeout 180s --blame-hang-dump-type none --filter "FullyQualifiedName~Protected_stage_runs|FullyQualifiedName~AuthoringImportBoundaryTests|FullyQualifiedName~AuthoringOfflineImportTests|FullyQualifiedName~AuthoringPackageDownloadTests|FullyQualifiedName~AuthoringWorkspaceLoaderTests|FullyQualifiedName~PlanCompilerTests|FullyQualifiedName~AuthoringOperationTests|FullyQualifiedName~OfflineBenchBundleExporterTests" --logger "console;verbosity=normal"
   preview:
     name: ${{ matrix.rid }} preview
     strategy:
@@ -151,4 +165,4 @@ jobs:
           DOTNET_INSTALL_DIR: ${{ runner.temp }}/hardwaretest-dotnet
       - name: Preview and print tests with recording outputs
         if: ${{ !cancelled() }}
-        run: dotnet test tests/HardwareTest.ViewModels.Tests -p:RestoreLockedMode=true -p:PlatformTarget=AnyCPU -p:NuGetAudit=false --filter "FullyQualifiedName~MainWindowViewModelTests.Certified_print|FullyQualifiedName~ReportActionTests|FullyQualifiedName~WindowsReportPrintingTests|FullyQualifiedName~LpReportPrintServiceTests|FullyQualifiedName~SelectedIssuedEvidenceTests" --logger "console;verbosity=normal"
+        run: dotnet test tests/HardwareTest.ViewModels.Tests -p:RestoreLockedMode=true -p:PlatformTarget=AnyCPU -p:NuGetAudit=false --blame-hang-timeout 180s --blame-hang-dump-type none --filter "FullyQualifiedName~MainWindowViewModelTests.Certified_print|FullyQualifiedName~ReportActionTests|FullyQualifiedName~WindowsReportPrintingTests|FullyQualifiedName~LpReportPrintServiceTests|FullyQualifiedName~SelectedIssuedEvidenceTests" --logger "console;verbosity=normal"

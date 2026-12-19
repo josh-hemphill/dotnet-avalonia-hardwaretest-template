@@ -145,7 +145,7 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
         if (suite is null) return null;
         var directory = Path.GetDirectoryName(path)!;
         if (bytes is null
-            || !RunEvidenceFiles.ReadAllBytes(directory, path, RunEvidenceLocation.RunRoot).AsSpan().SequenceEqual(bytes))
+            || !RunEvidenceFiles.MatchesDocument(directory, path, bytes))
             throw new InvalidDataException("Saved suite changed while its ownership record was being read.");
         RequireSuiteIdentity(suite, suiteRunId);
         var memberDirectories = RequireMemberMapping(suite.PlanRuns);

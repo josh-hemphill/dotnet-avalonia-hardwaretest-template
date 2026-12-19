@@ -245,7 +245,7 @@ public sealed class FileRunStore : IRunStore
     private static void RequireExactDocumentBytes(string directory, string path, byte[]? expected)
     {
         if (expected is null
-            || !RunEvidenceFiles.ReadAllBytes(directory, path, RunEvidenceLocation.RunRoot).AsSpan().SequenceEqual(expected))
+            || !RunEvidenceFiles.MatchesDocument(directory, path, expected))
             throw new InvalidDataException("Saved run changed while its ownership record was being read.");
     }
 

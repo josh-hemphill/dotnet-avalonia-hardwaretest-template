@@ -119,6 +119,23 @@ public static class RunEvidenceFiles
         run.EvidenceDirectory = null;
     }
 
+    internal static bool MatchesDocument(string directory, string path, byte[] expected)
+    {
+        // Atomic publication may unlink the old descriptor while it is being copied.
+        // Retry confirmation only for metadata and only against the exact bytes already parsed.
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return ReadAllBytes(directory, path, RunEvidenceLocation.RunRoot).AsSpan().SequenceEqual(expected);
+            }
+            catch (InvalidDataException) when (attempt < DocumentValidationAttempts)
+            {
+                Thread.Sleep(attempt);
+            }
+        }
+    }
+
     public static byte[] ReadAllBytes(TestRunRecord run, string sourcePath, RunEvidenceLocation location)
         => ReadAllBytes(RequireBoundDirectory(run), sourcePath, location);
 
