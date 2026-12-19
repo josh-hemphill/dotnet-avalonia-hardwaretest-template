@@ -82,9 +82,11 @@ public sealed partial class DeviceRecoveryTests
         }
     }
 
-    public class RecoveryStep : TestStep, IRegisteredDeviceStep
+    public class RecoveryStep : TestStep, IRegisteredDeviceStep, IExecutionResourceCost
     {
         public RegisteredInstrument Instrument { get; set; } = null!;
+        public int MaximumHardwareOperations => 256;
+        public int MaximumSafetyCleanupOperations => 0;
         internal Action<RegisteredInstrument> Body = null!;
         internal Exception? Unexpected;
         internal Verdict Outcome = Verdict.Pass;

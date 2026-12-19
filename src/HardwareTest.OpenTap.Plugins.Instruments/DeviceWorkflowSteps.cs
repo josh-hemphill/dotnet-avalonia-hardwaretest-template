@@ -40,6 +40,13 @@ public abstract partial class DeviceWorkflowStep : TestStep, IRegisteredDeviceTr
             throw new InvalidOperationException("Choose an instrument with execution policy OwnedWorkflows.");
         return new(TimeSpan.FromMilliseconds(TimeoutMilliseconds), TimeSpan.FromMilliseconds(CleanupTimeoutMilliseconds));
     }
+    protected void ReserveHardwareOperations()
+    {
+        var count = MaximumHardwareOperations
+            ?? throw new InvalidOperationException("This device workflow has no trusted hardware-operation bound.");
+        if (count < 0) throw new InvalidOperationException("This device workflow has an invalid hardware-operation bound.");
+        RegisteredDevices.ReserveHardwareOperations?.Invoke(count);
+    }
     protected T Require<T>(WorkflowReport<T> report, CancellationToken stop)
     {
         if (report.Termination == WorkflowTermination.Complete) { stop.ThrowIfCancellationRequested(); return report.RequireComplete(); }
@@ -92,6 +99,7 @@ public sealed partial class DeviceScalarSeriesStep : DeviceWorkflowStep
     public override void Run()
     {
         if (ValidationIssue() is { } issue) throw new InvalidOperationException(issue);
+        ReserveHardwareOperations();
         RegisteredDevices.WaitForExecution?.Invoke(); using var stop = RegisteredDevices.LinkStepCancellation();
         var plan = CreatePlan(Options());
         PublishSeries(Instrument.Sample(plan, stop.Token), stop.Token);
@@ -107,6 +115,7 @@ public sealed partial class DeviceDcPollingStep : DeviceWorkflowStep
     public override void Run()
     {
         if (ValidationIssue() is { } issue) throw new InvalidOperationException(issue);
+        ReserveHardwareOperations();
         RegisteredDevices.WaitForExecution?.Invoke(); using var stop = RegisteredDevices.LinkStepCancellation();
         var plan = CreatePlan(Options());
         PublishSeries(Instrument.PollVoltageDc(plan, stop.Token), stop.Token);
@@ -123,6 +132,7 @@ public sealed partial class DeviceScopeCaptureStep : DeviceWorkflowStep
     public override void Run()
     {
         if (ValidationIssue() is { } issue) throw new InvalidOperationException(issue);
+        ReserveHardwareOperations();
         RegisteredDevices.WaitForExecution?.Invoke(); using var stop = RegisteredDevices.LinkStepCancellation();
         var plan = CreatePlan(Options());
         var captured = Instrument.CaptureChannelsWithPresentation(plan, stop.Token, RegisteredDevices.AuthoredSlot(Id, Instrument));
@@ -148,6 +158,7 @@ public sealed partial class DeviceZeroSpanStep : DeviceWorkflowStep
     public override void Run()
     {
         if (ValidationIssue() is { } issue) throw new InvalidOperationException(issue);
+        ReserveHardwareOperations();
         RegisteredDevices.WaitForExecution?.Invoke(); using var stop = RegisteredDevices.LinkStepCancellation();
         var plan = CreatePlan(Options());
         var captured = Instrument.CaptureZeroSpanWithPresentation(plan, stop.Token, RegisteredDevices.AuthoredSlot(Id, Instrument));

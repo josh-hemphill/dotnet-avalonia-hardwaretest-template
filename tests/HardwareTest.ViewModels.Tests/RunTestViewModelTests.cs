@@ -1870,6 +1870,70 @@ public sealed class RunTestViewModelTests
         }
     }
 
+    [Fact]
+    public async Task Isolated_mock_worker_refuses_negative_sample_count_and_preserves_saved_values()
+    {
+        var directory = Directory.CreateTempSubdirectory("negative-sample-count-");
+        try
+        {
+            var settings = new FakeSettingsStore
+            {
+                AppSettings = { IsEngineerDebugMode = true, UseMockVisa = true, CrashEnabled = false, DataDirectory = directory.FullName },
+            };
+            using var worker = new HardwareTest.OpenTap.Host.Worker.OpenTapWorkerClient(settings.AppSettings);
+            using var store = new FakeRunStore();
+            var vm = new RunTestViewModel(worker, worker, worker, new OperatorSession(), new FakeRunControl(),
+                new FakeReportService(), store, settings.AppSettings, settings)
+            {
+                IsEngineerDebugMode = true,
+                UiScheduler = action => action(),
+            };
+            var panel = vm.StationOverrides;
+            var stepId = SampleProgramFactory.AcquireStepId.ToString();
+            var memberKey = OpenTapParameterInfo.FormatStepMemberKey(stepId, "SampleCount");
+
+            await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+            vm.StepTree.SelectedStep = Flatten(vm.StepTree.Hierarchy).Single(node => node.Id == stepId);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            while (!panel.HasParameterFields)
+            {
+                await Task.Delay(10, timeout.Token);
+            }
+
+            var sampleCount = panel.ParameterFields.Single(field => field.Id == memberKey);
+            sampleCount.Value = "24";
+            await panel.ApplyParametersCommand.ExecuteAsync();
+            Assert.True(vm.IsSelectedProgramReady, vm.Status);
+            var saved = settings.AppSettings.PlanParameterOverrides
+                .Select(item => (item.PlanId, item.MemberKey, item.Value))
+                .ToArray();
+            var saveCount = settings.SaveAppCount;
+
+            sampleCount.Value = "-1";
+            await panel.ApplyParametersCommand.ExecuteAsync();
+
+            Assert.False(vm.IsSelectedProgramReady, vm.Status);
+            Assert.Equal(saveCount, settings.SaveAppCount);
+            Assert.Equal(saved, settings.AppSettings.PlanParameterOverrides
+                .Select(item => (item.PlanId, item.MemberKey, item.Value)));
+            Assert.True(worker.TryGetParameter(memberKey, out var retained));
+            Assert.Equal("24", retained);
+
+            await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+            Assert.True(vm.IsSelectedProgramReady, vm.ProgramDetailsText);
+            vm.StepTree.SelectedStep = Flatten(vm.StepTree.Hierarchy).Single(node => node.Id == stepId);
+            while (!panel.HasParameterFields)
+            {
+                await Task.Delay(10, timeout.Token);
+            }
+            Assert.Equal("24", panel.ParameterFields.Single(field => field.Id == memberKey).Value);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
