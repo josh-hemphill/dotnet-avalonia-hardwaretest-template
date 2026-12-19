@@ -198,7 +198,7 @@ export async function verifyAdvancedTestSet({
         recipe.smoke.useApprovedNativeGpibSimulation = true;
         await fs.writeFile(recipeFile, JSON.stringify(recipe));
         const mixed = join(work, "mixed-installed");
-        await command([process.execPath, deployment, "station", kit, recipeFile, mixed, "--product-build"]);
+        await command(productStation(mixed));
         const mixedEvidence = join(mixed, "evidence");
         const mixedSmoke = JSON.parse(await fs.readFile(join(mixedEvidence, "smoke-receipt.json"), "utf8"));
         const record = JSON.parse(await fs.readFile(join(mixedEvidence, "training-runs", mixedSmoke.runId, "run.json"), "utf8"));
