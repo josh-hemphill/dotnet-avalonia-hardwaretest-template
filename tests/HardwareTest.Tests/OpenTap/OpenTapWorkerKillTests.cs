@@ -298,6 +298,57 @@ public sealed class OpenTapWorkerKillTests
     }
 
     [Fact]
+    public async Task Connection_loss_starts_safety_before_the_child_exit_budget()
+    {
+        using var temp = new TempDataDirectory(); using var progress = new HeldHangProgress(); using var safety = new HeldSafety();
+        using var client = new OpenTapWorkerClient(new AppSettings { UseMockVisa = true, CrashEnabled = false, DataDirectory = temp.Path },
+            safety: safety, killTimeout: TimeSpan.FromSeconds(10));
+        var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var process = (OpenTapWorkerProcess)typeof(OpenTapWorkerClient).GetField("_process", flags)!.GetValue(client)!;
+        await client.LoadPlanShapeAsync(PlanShapeFixtures.HangForeverName);
+        var launched = (System.Diagnostics.Process)typeof(OpenTapWorkerProcess).GetField("_process", flags)!.GetValue(process)!;
+        using var observed = System.Diagnostics.Process.GetProcessById(launched.Id);
+        var channel = (StreamJsonRpc.JsonRpc)typeof(OpenTapWorkerProcess).GetField("_rpc", flags)!.GetValue(process)!;
+        var run = client.RunAsync(progress, runId: "immediate-eof-safety");
+        try
+        {
+            await progress.Entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            channel.Dispose();
+            await safety.Entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.False(observed.HasExited); Assert.False(run.IsCompleted); Assert.Equal(1, safety.Calls);
+        }
+        finally { safety.Release.Set(); progress.Release.Set(); }
+        Assert.Equal(RunResult.Cancelled, (await run.WaitAsync(TimeSpan.FromSeconds(20))).Result);
+        Assert.Equal(1, safety.Calls);
+    }
+
+    [Fact]
+    public async Task Confirmed_child_exit_still_commits_one_safety_callback()
+    {
+        using var temp = new TempDataDirectory(); using var progress = new HeldHangProgress(); using var safety = new HeldSafety();
+        using var client = new OpenTapWorkerClient(new AppSettings { UseMockVisa = true, CrashEnabled = false, DataDirectory = temp.Path },
+            safety: safety, killTimeout: TimeSpan.FromSeconds(10));
+        var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var process = (OpenTapWorkerProcess)typeof(OpenTapWorkerClient).GetField("_process", flags)!.GetValue(client)!;
+        await client.LoadPlanShapeAsync(PlanShapeFixtures.HangForeverName);
+        var generation = process.Generation;
+        var launched = (System.Diagnostics.Process)typeof(OpenTapWorkerProcess).GetField("_process", flags)!.GetValue(process)!;
+        using var observed = System.Diagnostics.Process.GetProcessById(launched.Id);
+        var run = client.RunAsync(progress, runId: "exited-worker-safety");
+        try
+        {
+            await progress.Entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            observed.Kill(entireProcessTree: true);
+            await observed.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            await safety.Entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.Equal(1, safety.Calls);
+        }
+        finally { safety.Release.Set(); progress.Release.Set(); }
+        Assert.Equal(RunResult.Cancelled, (await run.WaitAsync(TimeSpan.FromSeconds(10))).Result);
+        Assert.Equal(1, safety.Calls); Assert.Equal(generation + 1, process.Generation);
+    }
+
+    [Fact]
     public async Task Noncooperative_EOF_retires_the_child_while_retaining_local_callback_and_bench_ownership()
     {
         using var temp = new TempDataDirectory(); using var progress = new HeldHangProgress();

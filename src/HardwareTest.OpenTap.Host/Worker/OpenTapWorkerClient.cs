@@ -51,7 +51,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
     private long _runGeneration;
     private bool _startupStopRequested;
     private string? _runAttempt;
-    private Task? _runSafety;
+    private SafetyCallback? _runSafety;
     private bool _runRetiring;
     private long _escalationGeneration = -1;
     // One generation can own retirement; local references keep an old observation
@@ -61,6 +61,10 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
     {
         internal readonly long Generation = generation;
         internal SafetyAttemptStatus Status;
+    }
+    private sealed record SafetyCallback(Task Started, Task Completion)
+    {
+        internal static readonly SafetyCallback Completed = new(Task.CompletedTask, Task.CompletedTask);
     }
     private int _disposed;
     private readonly SemaphoreSlim _startupGate = new(1, 1);
@@ -590,13 +594,13 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
 
     private async Task ReleaseRunAdmissionAsync()
     {
-        Task? safety;
+        SafetyCallback? safety;
         lock (_killLock)
         {
             _runRetiring = true;
             safety = _runSafety;
         }
-        try { if (safety is not null) await safety.ConfigureAwait(false); }
+        try { if (safety is not null) await safety.Completion.ConfigureAwait(false); }
         finally
         {
             lock (_killLock)
@@ -1081,16 +1085,21 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
 
     private async Task RetireUnresponsiveWorkerAsync(long generation, bool timedOut)
     {
-        Task safety;
+        SafetyCallback safety;
         lock (_killLock)
         {
             safety = _runGate != 0 && _runGeneration == generation
                 ? _runSafety ??= StartSafetyCallback(generation, Task.CompletedTask)
                 : StartSafetyCallback(generation, Task.CompletedTask);
         }
+        await RetireUnresponsiveWorkerAsync(generation, timedOut, safety).ConfigureAwait(false);
+    }
+
+    private async Task RetireUnresponsiveWorkerAsync(long generation, bool timedOut, SafetyCallback safety)
+    {
         try
         {
-            var graceExpired = await Task.WhenAny(safety, Task.Delay(WorkerStopWatchdog.SafetyGrace)).ConfigureAwait(false) != safety;
+            var graceExpired = await Task.WhenAny(safety.Completion, Task.Delay(WorkerStopWatchdog.SafetyGrace)).ConfigureAwait(false) != safety.Completion;
             RunRetirementCallback(() =>
             {
                 var stderr = _process.StderrTail;
@@ -1110,25 +1119,27 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         finally
         {
             // Terminate the exact child on time and retain parent bench admission until its adapter finishes.
-            await safety.ConfigureAwait(false);
+            await safety.Completion.ConfigureAwait(false);
         }
     }
 
     internal TaskScheduler SafetyScheduler { get; init; } = TaskScheduler.Default;
 
-    private Task StartSafetyCallback(long generation, Task permit)
+    private SafetyCallback StartSafetyCallback(long generation, Task permit)
     {
-        if (_safety is NoOpSafetyController) return Task.CompletedTask;
+        if (_safety is NoOpSafetyController) return SafetyCallback.Completed;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         void Invoke(Exception? schedulingError = null) => RunRetirementCallback(() =>
         {
-            TrySafeIdle(generation, "ISafetyController.SafeIdle failed during Worker stop.");
+            TrySafeIdle(generation, "ISafetyController.SafeIdle failed during Worker stop.", started);
             if (schedulingError is null) return;
             try { _logger.Warning(schedulingError, "Station safety callback used the thread pool after dedicated scheduling failed."); }
             catch { /* Diagnostics cannot interrupt retirement. */ }
         });
+        Task completion;
         try
         {
-            return Task.Factory.StartNew(() =>
+            completion = Task.Factory.StartNew(() =>
             {
                 permit.GetAwaiter().GetResult();
                 Invoke();
@@ -1139,8 +1150,9 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             // A refused dedicated thread must not prevent the cooperative Stop
             // or fault the timer before child retirement. Retain the same permit,
             // grace and bench ownership while using the default pool instead.
-            return RunOnPoolAsync(error);
+            completion = RunOnPoolAsync(error);
         }
+        return new(started.Task, completion);
 
         async Task RunOnPoolAsync(Exception error)
         {
@@ -1166,27 +1178,36 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
 
     private async Task RetireLostConnectionAsync(long generation)
     {
+        SafetyCallback safety;
+        lock (_killLock)
+        {
+            if (_process.Generation != generation || _escalationGeneration == generation) return;
+            _escalationGeneration = generation;
+            safety = _runGate != 0 && _runGeneration == generation
+                ? _runSafety ??= StartSafetyCallback(generation, Task.CompletedTask)
+                : StartSafetyCallback(generation, Task.CompletedTask);
+        }
+
+        // Committing connection-loss retirement also commits independent station
+        // safety. Ensure the adapter has entered before observing or stopping the child.
+        await safety.Started.ConfigureAwait(false);
         // Channel loss is not proof of child exit. This budget begins in RequestCore
         // before its local callback drain, and remains tied to the exact old child.
         var exited = await _process.WaitForExitGenerationAsync(generation, _killTimeout).ConfigureAwait(false);
         if (!exited)
         {
-            lock (_killLock)
-            {
-                if (_disposed != 0 || _process.Generation != generation || _escalationGeneration == generation) return;
-                _escalationGeneration = generation;
-            }
-            await RetireUnresponsiveWorkerAsync(generation, timedOut: false).ConfigureAwait(false);
+            await RetireUnresponsiveWorkerAsync(generation, timedOut: false, safety).ConfigureAwait(false);
         }
         else
         {
             _ = _process.StopGeneration(generation);
+            await safety.Completion.ConfigureAwait(false);
         }
         // Init can be awaiting this drain while it owns the startup gate. Its
         // caller publishes state after gate release; retirement must not notify.
     }
 
-    private void TrySafeIdle(long generation, string failureMessage)
+    private void TrySafeIdle(long generation, string failureMessage, TaskCompletionSource? started = null)
     {
         if (_safety is NoOpSafetyController) return;
         SafetyObservation? observation = null;
@@ -1201,6 +1222,9 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         }
         try
         {
+            // Publish callback entry at the adapter invocation boundary without
+            // running a waiting retirement continuation inline ahead of this call.
+            _ = started?.TrySetResult();
             _safety.SafeIdle();
         }
         catch (Exception ex)
