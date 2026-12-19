@@ -145,6 +145,8 @@ Product-workspace example (this template’s golden `authoring.json` **omits** I
 Directory rules (same as today, plus the manifest):
 
 - `{plansDirectory}/{planId}.TapPlan` + `{planId}.program.json`
+- `plansDirectory` is a workspace-relative path. Absolute paths, parent traversal and links resolving outside the opened workspace are rejected at load, capture and pack boundaries; ordinary nested paths such as `plans/product-a` remain supported.
+- Packing pins the workspace and plans directories, opens regular input files relative to those handles, and packages only the resulting private staged snapshot. Replacing a directory, plan, sidecar or declared asset during capture or before publication causes refusal rather than redirecting the package to another tree.
 - Sidecar remains session/DUT/Typst only ([program.schema.json](../plans/opentap/program.schema.json)); instrument requirements stay TapPackage Dependencies.
 - `package.xml` may be generated on pack; if checked in, pack must not drift from the manifest.
 - Enumerate `*.TapPlan` with `SearchOption.TopDirectoryOnly` (same as `PlanContractValidator.ExpandTarget`). `plans/opentap/fixtures/` stays out of the workspace and out of the program pack.

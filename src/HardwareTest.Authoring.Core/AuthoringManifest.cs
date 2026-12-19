@@ -94,6 +94,11 @@ public sealed record AuthoringWorkspace(
     IReadOnlyList<string> TapPlanPaths)
 {
     public bool IsReadOnly { get; init; }
+    internal byte[] ManifestBytes { get; init; } = [];
+    internal string WorkspaceRootIdentity { get; init; } = string.Empty;
+    internal string PlansRootIdentity { get; init; } = string.Empty;
+    internal string PlansRootPath { get; init; } = string.Empty;
+    internal AuthoringWorkspaceLease? WorkspaceLease { get; init; }
 }
 
 public class AuthoringWorkspaceException : InvalidOperationException

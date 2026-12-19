@@ -12,6 +12,21 @@ public sealed class AuthoringWorkspaceCreationTests : IDisposable
         => new(Path.Combine(_parent, name), "Workspace", "Product tests") { Template = template, DeviceFamily = "board-x" };
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Publication_transfers_only_the_final_directory_lease(bool existing)
+    {
+        var request = Request();
+        if (existing) Directory.CreateDirectory(request.Destination);
+
+        var workspace = new AuthoringWorkspaceInitializer().Create(request);
+        using var lease = Assert.IsType<AuthoringWorkspaceLease>(workspace.WorkspaceLease);
+        Assert.Equal(request.Destination, lease.RootPath);
+        lease.Revalidate();
+        Assert.Empty(Directory.GetDirectories(_parent, ".ht-workspace-stage-*", SearchOption.AllDirectories));
+    }
+
+    [Theory]
     [InlineData(WorkspaceTemplateKind.Empty)]
     [InlineData(WorkspaceTemplateKind.HardwareScaffold)]
     [InlineData(WorkspaceTemplateKind.DemoVoltage)]

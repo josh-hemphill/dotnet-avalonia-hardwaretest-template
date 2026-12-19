@@ -6,6 +6,7 @@ public static class AuthoringSourceWorkspaceLoader
     internal static DraftWorkspace LoadForEditing(string root, string? homeOverride, IPlanCompiler? compiler = null)
     {
         var files = AuthoringWorkspaceLoader.Load(root);
+        using var discoveryLease = files.WorkspaceLease;
         OpenTapHome? home = WorkspacePackPlan.TryResolveHomePath(files, homeOverride, out var path, out _)
             ? new(path!) : null;
         compiler ??= new PlanCompiler(libraryHomeProvider: () => home);
@@ -19,6 +20,20 @@ public static class AuthoringSourceWorkspaceLoader
         var store = new AuthoringDocumentStore(root);
         var catalogVersions = store.CatalogVersions();
         var files = AuthoringWorkspaceLoader.Load(root);
+        try
+        {
+            return LoadSources(files, compiler, store, catalogVersions);
+        }
+        catch
+        {
+            files.WorkspaceLease?.Dispose();
+            throw;
+        }
+    }
+
+    private static DraftWorkspace LoadSources(AuthoringWorkspace files, IPlanCompiler compiler,
+        AuthoringDocumentStore store, (string? Manifest, string? Source) catalogVersions)
+    {
         // Filenames establish source ownership and inclusion before any source is read.
         var sourceIds = store.ListDocumentIds().ToHashSet(StringComparer.OrdinalIgnoreCase);
         var imports = files with
