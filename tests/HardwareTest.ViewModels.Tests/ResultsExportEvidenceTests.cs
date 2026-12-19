@@ -12,12 +12,31 @@ namespace HardwareTest.ViewModels.Tests;
 public sealed class ResultsExportEvidenceTests
 {
     [Fact]
+    public async Task Presence_sidecar_is_exportable_audit_evidence_but_cannot_authorize_history()
+    {
+        using var store = new FakeRunStore();
+        var run = await CreateCertificationAsync(store);
+        var service = new FixtureReportAttestationService(
+            new MockOperatorCredentialBroker(canSign: false),
+            store,
+            new AppSettings { RequireAttestationBeforeExport = true, AllowPresenceInLieuOfSigning = true });
+        Assert.True((await service.AttestAsync(run, ReportKinds.Certification)).Succeeded);
+        var artifact = ReportRevisions.Latest(run, ReportKinds.Certification)!;
+
+        var files = ResultsViewModel.CollectExportReportFiles(run).ToArray();
+
+        Assert.Contains(files, file => file.SourcePath.EndsWith(".attestation.json", StringComparison.Ordinal));
+        Assert.False(service.HasValidAttestationForPdf(run, ReportKinds.Certification, artifact.PdfPath));
+        Assert.Null(service.AuthorizeAction(run, ReportKinds.Certification, artifact.PdfPath, ReportActionKind.ExportPackage));
+    }
+
+    [Fact]
     public async Task Export_uses_latest_issue_evidence_when_pdf_bytes_are_identical()
     {
         using var store = new FakeRunStore();
         var run = await CreateCertificationAsync(store);
         var clock = new FakeClock(DateTimeOffset.UnixEpoch);
-        var service = new ReportAttestationService(
+        var service = new FixtureReportAttestationService(
             new MockOperatorCredentialBroker(canSign: false), store,
             new AppSettings { AllowPresenceInLieuOfSigning = true }, clock,
             new Lazy<Core.Reporting.IReportService>(() => new FakeReportService()));
@@ -62,7 +81,7 @@ public sealed class ResultsExportEvidenceTests
         using var store = new FakeRunStore();
         var run = await CreateCertificationAsync(store);
         var clock = new FakeClock(DateTimeOffset.UnixEpoch);
-        var service = new ReportAttestationService(
+        var service = new FixtureReportAttestationService(
             new MockOperatorCredentialBroker(canSign: false), store,
             new AppSettings { AllowPresenceInLieuOfSigning = true }, clock);
         Assert.True((await service.AttestAsync(run, ReportKinds.Certification)).Succeeded);

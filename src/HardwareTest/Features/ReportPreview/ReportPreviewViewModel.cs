@@ -196,6 +196,7 @@ public partial class ReportPreviewViewModel : ReactiveObject
                     Status = $"Preview failed: {ex.Message}";
                     this.RaisePropertyChanged(nameof(ShowEmptyState));
                 }).ConfigureAwait(false);
+                return null;
             }
         }
         finally
@@ -321,7 +322,10 @@ public partial class ReportPreviewViewModel : ReactiveObject
             _selectionCancellation.Cancel();
             _selectionCancellation.Dispose();
             _selectionCancellation = new CancellationTokenSource();
-            _signingCancellation?.Cancel();
+            var signingCancellation = _signingCancellation;
+            _signingCancellation = null;
+            signingCancellation?.Cancel();
+            signingCancellation?.Dispose();
             _pending = null;
             _capturedCredential = null;
         }
@@ -345,18 +349,22 @@ public partial class ReportPreviewViewModel : ReactiveObject
         return version;
     }
 
-    private async Task PerformActionAsync(ActionKind action, string path, CancellationToken token)
+    private async Task PerformActionAsync(
+        ActionKind action,
+        string path,
+        CancellationToken token,
+        ReportActionAuthorization? authorization = null)
     {
         token.ThrowIfCancellationRequested();
         string message;
         switch (action)
         {
             case ActionKind.Print:
-                message = await PrintSelectedAsync(path, token).ConfigureAwait(false);
+                message = await PrintSelectedAsync(path, token, authorization).ConfigureAwait(false);
                 break;
             case ActionKind.Save:
                 var saved = _desktop is null ? throw new InvalidOperationException("Saving is unavailable.")
-                    : await _desktop.SaveCopyAsync(path, token).ConfigureAwait(false);
+                    : await _desktop.SaveCopyAsync(path, authorization, token).ConfigureAwait(false);
                 message = saved is null ? "Save cancelled." : "Saved a copy to " + saved;
                 break;
             case ActionKind.Open:
@@ -375,7 +383,10 @@ public partial class ReportPreviewViewModel : ReactiveObject
         }
     }
 
-    private async Task<string> PrintSelectedAsync(string path, CancellationToken selectionToken)
+    private async Task<string> PrintSelectedAsync(
+        string path,
+        CancellationToken selectionToken,
+        ReportActionAuthorization? authorization)
     {
         if (_printer is null) return "Printing is unavailable.";
         CancellationTokenSource cancellation;
@@ -399,7 +410,7 @@ public partial class ReportPreviewViewModel : ReactiveObject
             }).ConfigureAwait(false);
             cancellation.Token.ThrowIfCancellationRequested();
             // Await the actual job: native dialog/driver calls cannot be interrupted safely.
-            message = await _printer.PrintAsync(path, cancellation.Token).ConfigureAwait(false);
+            message = await _printer.PrintAsync(path, authorization, cancellation.Token).ConfigureAwait(false);
             return message;
         }
         catch (OperationCanceledException) { return message; }
@@ -437,14 +448,51 @@ public partial class ReportPreviewViewModel : ReactiveObject
             await RequestActionAsync(ActionKind.Print, selection.Version, selection.Token).ConfigureAwait(false);
     }
 
+    internal async Task PrintFromPathAsync(ReportActionAuthorization authorization, Guid expectedTransitionId)
+    {
+        ArgumentNullException.ThrowIfNull(authorization);
+        try
+        {
+            if (!authorization.IsActive || authorization.Action != ReportActionKind.Print) return;
+            var selection = await LoadFromPathCoreAsync(authorization.PdfPath, _selectionVersion).ConfigureAwait(false);
+            if (selection is null) return;
+            var run = await FindRunForPdfAsync(authorization.PdfPath).ConfigureAwait(false);
+            var artifact = run?.Reports.FirstOrDefault(item => ReportArtifactRoles.IsIssued(item.Role)
+                && ReportAttestationService.PathEquals(item.PdfPath, authorization.PdfPath));
+            if (run is null || artifact?.RevisionId is null
+                || !authorization.TryAdopt(
+                    expectedTransitionId,
+                    run.RunId,
+                    artifact.RevisionId,
+                    artifact.Kind,
+                    artifact.PdfPath))
+            {
+                await RunOnUiAsync(() => Status = "Certified print handoff no longer matches the loaded revision.").ConfigureAwait(false);
+                return;
+            }
+
+            await RequestActionAsync(
+                ActionKind.Print,
+                selection.Version,
+                selection.Token,
+                authorization).ConfigureAwait(false);
+        }
+        finally
+        {
+            authorization.Dispose();
+        }
+    }
+
     private string DescribeReport(TestRunRecord? run, string path)
     {
         var artifact = run?.Reports.FirstOrDefault(r => ReportAttestationService.PathEquals(r.PdfPath, path));
         if (run is null || artifact is null || !ReportArtifactRoles.IsIssued(artifact.Role)) return "Unsigned · working copy";
         var stamp = ReportAttestationService.FindForArtifact(run, artifact);
-        var label = _attestation?.HasValidAttestationForPdf(run, artifact.Kind, path) == true
-            ? stamp?.Kind == AttestationKind.Signed ? stamp.Algorithm == AttestationAlgorithm.MockHmac ? "Digitally signed (mock)" : "Digitally signed" : "Presence attested"
-            : "Verification failed";
+        var label = string.Equals(stamp?.Kind, AttestationKind.Presence, StringComparison.OrdinalIgnoreCase)
+            ? "Presence recorded · fresh capture required for each action"
+            : _attestation?.HasValidAttestationForPdf(run, artifact.Kind, path) == true
+                ? stamp?.Algorithm == AttestationAlgorithm.MockHmac ? "Digitally signed (mock)" : "Digitally signed"
+                : "Verification failed";
         return $"{label} · {stamp?.DisplayName ?? "Unknown signer"} · {stamp?.CapturedAt:u} · revision {artifact.RevisionNumber}";
     }
 

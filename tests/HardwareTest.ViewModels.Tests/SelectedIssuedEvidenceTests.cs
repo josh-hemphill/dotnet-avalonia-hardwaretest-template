@@ -29,14 +29,18 @@ public sealed class SelectedIssuedEvidenceTests : IDisposable
         Assert.Equal(!tamperOld, service.HasValidAttestationForPdf(run, ReportKinds.Certification, old.PdfPath));
         var vm = new ResultsViewModel(store, new FakeReportService(), attestation: service);
         string? printed = null;
-        vm.CertifiedPrintReady += (_, path) => printed = path;
+        vm.CertifiedPrintReady += (_, authorization) =>
+        {
+            printed = authorization.PdfPath;
+            authorization.Dispose();
+        };
 
         await vm.RequestCertifiedPrintAsync(old.PdfPath);
         await vm.WaitForReportVerificationAsync();
 
-        Assert.Equal(tamperOld ? null : old.PdfPath, printed);
+        Assert.Equal(tamperOld || unrevisioned ? null : old.PdfPath, printed);
         Assert.False(vm.ShowAttestationPrompt);
-        if (tamperOld)
+        if (tamperOld || unrevisioned)
         {
             Assert.Contains("Verification failed", vm.Status, StringComparison.Ordinal);
         }
@@ -215,10 +219,10 @@ public sealed class SelectedIssuedEvidenceTests : IDisposable
 
         await vm.PrintCommand.ExecuteAsync();
 
-        Assert.Equal(tamperOld ? null : old.PdfPath, printer.PrintedPath);
+        Assert.Equal(tamperOld || unrevisioned ? null : old.PdfPath, printer.PrintedPath);
         Assert.False(vm.ShowSigningPrompt);
         Assert.Equal(old.PdfPath, vm.PdfPath);
-        if (tamperOld) Assert.Contains("issued revision remains unchanged", vm.Status, StringComparison.Ordinal);
+        if (tamperOld || unrevisioned) Assert.Contains("issued revision remains unchanged", vm.Status, StringComparison.Ordinal);
         else Assert.Contains("Submitted", vm.Status, StringComparison.Ordinal);
     }
 
@@ -228,6 +232,16 @@ public sealed class SelectedIssuedEvidenceTests : IDisposable
         public Task<string> PrintAsync(string pdfPath, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            PrintedPath = pdfPath;
+            return Task.FromResult("Submitted to printer.");
+        }
+        public Task<string> PrintAsync(
+            string pdfPath,
+            ReportActionAuthorization? authorization,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            authorization?.Consume(new ReportActionSubmission(pdfPath));
             PrintedPath = pdfPath;
             return Task.FromResult("Submitted to printer.");
         }
@@ -264,14 +278,21 @@ public sealed class SelectedIssuedEvidenceTests : IDisposable
         Assert.Equal(exports.Length, exports.Select(entry => entry.RelativeName).Distinct(StringComparer.Ordinal).Count());
         var results = new ResultsViewModel(store, new FakeReportService(), attestation: service);
         string? printed = null;
-        results.CertifiedPrintReady += (_, path) => printed = path;
+        results.CertifiedPrintReady += (_, authorization) =>
+        {
+            printed = authorization.PdfPath;
+            authorization.Dispose();
+        };
         await results.RequestCertifiedPrintAsync(upper);
         await results.WaitForReportVerificationAsync();
         Assert.Null(printed);
         Assert.Contains("Verification failed", results.Status, StringComparison.Ordinal);
         await results.RequestCertifiedPrintAsync(old.PdfPath);
         await results.WaitForReportVerificationAsync();
-        Assert.Equal(old.PdfPath, printed);
+        // An unrevisioned legacy record is readable, but lacks a bound issuance snapshot.
+        Assert.True(service.HasValidAttestationForPdf(run, ReportKinds.Certification, old.PdfPath));
+        Assert.Null(printed);
+        Assert.Contains("Verification failed", results.Status, StringComparison.Ordinal);
         Assert.False(results.ShowAttestationPrompt);
         var printer = new CapturingPrinter();
         var preview = new ReportPreviewViewModel(store, new FakeReportService(), attestation: service, printer: printer)
@@ -284,7 +305,8 @@ public sealed class SelectedIssuedEvidenceTests : IDisposable
         Assert.Contains("issued revision remains unchanged", preview.Status, StringComparison.Ordinal);
         await preview.LoadFromPathAsync(old.PdfPath);
         await preview.PrintCommand.ExecuteAsync();
-        Assert.Equal(old.PdfPath, printer.PrintedPath);
+        Assert.Null(printer.PrintedPath);
+        Assert.Contains("issued revision remains unchanged", preview.Status, StringComparison.Ordinal);
         Assert.False(preview.ShowSigningPrompt);
     }
 
@@ -301,7 +323,7 @@ public sealed class SelectedIssuedEvidenceTests : IDisposable
         var sidecarPath = ReportAttestationService.FindForArtifact(run, selected)!.SidecarPath!;
         await File.WriteAllTextAsync(sidecarPath, "{ malformed evidence");
         var settings = new AppSettings { RequireAttestationBeforeExport = required };
-        var service = new ReportAttestationService(new MockOperatorCredentialBroker(canSign: true), store, settings);
+        var service = new FixtureReportAttestationService(new MockOperatorCredentialBroker(canSign: true), store, settings);
         _ = Assert.Throws<JsonException>(() => service.HasValidAttestationForPdf(run, ReportKinds.Certification, selected.PdfPath));
         var actions = new CapturingActions();
         var preview = new ReportPreviewViewModel(store, new FakeReportService(), attestation: service,
@@ -319,7 +341,7 @@ public sealed class SelectedIssuedEvidenceTests : IDisposable
         Assert.False(preview.ShowSigningPrompt);
         Assert.Equal(selected.PdfPath, preview.PdfPath);
         Assert.False(preview.IsBusy);
-        if (blocked) Assert.Contains("Report action failed", preview.Status, StringComparison.Ordinal);
+        if (blocked) Assert.Contains("Select a working copy", preview.Status, StringComparison.Ordinal);
     }
 
     private sealed class CapturingActions : IReportDesktopActions, IReportPrintService
@@ -329,6 +351,12 @@ public sealed class SelectedIssuedEvidenceTests : IDisposable
         { cancellationToken.ThrowIfCancellationRequested(); Path = path; return Task.FromResult<string?>("saved.pdf"); }
         public Task<string> PrintAsync(string path, CancellationToken cancellationToken = default)
         { cancellationToken.ThrowIfCancellationRequested(); Path = path; return Task.FromResult("Printed."); }
+        public Task<string?> SaveCopyAsync(
+            string path, ReportActionAuthorization? authorization, CancellationToken cancellationToken = default)
+        { cancellationToken.ThrowIfCancellationRequested(); authorization?.Consume(new ReportActionSubmission(path)); Path = path; return Task.FromResult<string?>("saved.pdf"); }
+        public Task<string> PrintAsync(
+            string path, ReportActionAuthorization? authorization, CancellationToken cancellationToken = default)
+        { cancellationToken.ThrowIfCancellationRequested(); authorization?.Consume(new ReportActionSubmission(path)); Path = path; return Task.FromResult("Printed."); }
         public Task OpenInViewerAsync(string path, CancellationToken cancellationToken = default)
         { cancellationToken.ThrowIfCancellationRequested(); Path = path; return Task.CompletedTask; }
     }
@@ -342,7 +370,7 @@ public sealed class SelectedIssuedEvidenceTests : IDisposable
         run.Reports = [new() { Kind = ReportKinds.Certification, PdfPath = working }];
         await store.SaveAsync(run);
         var settings = new AppSettings { RequireAttestationBeforeExport = true };
-        var service = new ReportAttestationService(new MockOperatorCredentialBroker(canSign: true), store, settings);
+        var service = new FixtureReportAttestationService(new MockOperatorCredentialBroker(canSign: true), store, settings);
         Assert.True((await service.AttestAsync(run, ReportKinds.Certification)).Succeeded);
         var oldRevisionId = ReportRevisions.Latest(run, ReportKinds.Certification)!.RevisionId;
         Assert.True((await service.AttestAsync(run, ReportKinds.Certification)).Succeeded);

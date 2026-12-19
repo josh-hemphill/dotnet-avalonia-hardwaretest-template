@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using HardwareTest.Core.Credentials;
 
 namespace HardwareTest.Reporting.NativePrinting;
 
@@ -12,9 +13,21 @@ public sealed class WindowsReportPrintService(
     private readonly SemaphoreSlim _jobGate = new(1, 1);
 
     public async Task<string> PrintAsync(string pdfPath, CancellationToken cancellationToken = default)
-        => (await PrintJobAsync(pdfPath, cancellationToken).ConfigureAwait(false)).Message;
+        => (await PrintJobAsync(pdfPath, null, cancellationToken).ConfigureAwait(false)).Message;
+
+    public async Task<string> PrintAsync(
+        string pdfPath,
+        ReportActionAuthorization? authorization,
+        CancellationToken cancellationToken = default)
+        => (await PrintJobAsync(pdfPath, authorization, cancellationToken).ConfigureAwait(false)).Message;
 
     public async Task<PrintResult> PrintJobAsync(string pdfPath, CancellationToken cancellationToken = default)
+        => await PrintJobAsync(pdfPath, null, cancellationToken).ConfigureAwait(false);
+
+    public async Task<PrintResult> PrintJobAsync(
+        string pdfPath,
+        ReportActionAuthorization? authorization,
+        CancellationToken cancellationToken = default)
     {
         var acquired = false;
         try
@@ -25,14 +38,22 @@ public sealed class WindowsReportPrintService(
             cancellationToken.ThrowIfCancellationRequested();
             if (owner == 0) throw new InvalidOperationException("No window is available to own the native print dialog.");
             // Do not cancel this await: a blocking native call still owns the document/DC until it returns.
-            return await worker.RunAsync(() => Execute(pdfPath, owner, cancellationToken)).ConfigureAwait(false);
+            return await worker.RunAsync(() => Execute(pdfPath, owner, authorization, cancellationToken)).ConfigureAwait(false);
         }
         catch (OperationCanceledException) { return new(PrintOutcome.Cancelled, "Print cancelled. No submission was confirmed."); }
         catch (Exception ex) { return new(PrintOutcome.Failed, "Print failed: " + ex.Message + " Retry, save a copy, or open the PDF viewer."); }
-        finally { if (acquired) _ = _jobGate.Release(); }
+        finally
+        {
+            authorization?.Dispose();
+            if (acquired) _ = _jobGate.Release();
+        }
     }
 
-    private PrintResult Execute(string path, nint owner, CancellationToken token)
+    private PrintResult Execute(
+        string path,
+        nint owner,
+        ReportActionAuthorization? authorization,
+        CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         using var document = renderer.Open(path);
@@ -47,6 +68,12 @@ public sealed class WindowsReportPrintService(
         try
         {
             token.ThrowIfCancellationRequested();
+            if (authorization is not null)
+            {
+                if (authorization.Action != ReportActionKind.Print)
+                    throw new InvalidOperationException("Report authorization is not valid for printing.");
+                authorization.Consume(new ReportActionSubmission(path));
+            }
             session.StartDocument(Path.GetFileName(path));
             started = true;
             token.ThrowIfCancellationRequested();

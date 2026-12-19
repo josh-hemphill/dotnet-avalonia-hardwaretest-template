@@ -76,7 +76,7 @@ public sealed class SigningPolicyTests
         foreach (var broker in new IOperatorCredentialBroker[] { windows, Pkcs(token, clock) })
         {
             var run = new TestRunRecord { RunId = "email-only", PlanName = "test", StartedAt = Epoch, Result = RunResult.Passed };
-            var service = new ReportAttestationService(broker, store, settings, clock);
+            var service = new FixtureReportAttestationService(broker, store, settings, clock);
             var result = await service.AttestAsync(run, ReportKinds.Certification, credential, "1234");
             Assert.False(result.Succeeded);
             Assert.Contains("extended key usage", result.Message, StringComparison.OrdinalIgnoreCase);
@@ -194,7 +194,7 @@ public sealed class SigningPolicyTests
             var run = new TestRunRecord { RunId = identity.Serial, PlanName = "training", StartedAt = clock.UtcNow, Result = RunResult.Passed };
             var settings = new AppSettings { AllowPresenceInLieuOfSigning = true, ReadSigningPolicy = MachinePolicyFixture.Signers(identity.Thumbprint!) };
             using var reports = new TypstReportService(store, settings);
-            var service = new ReportAttestationService(broker, store, settings, clock, new Lazy<IReportService>(() => reports));
+            var service = new FixtureReportAttestationService(broker, store, settings, clock, new Lazy<IReportService>(() => reports));
             var result = await service.AttestAsync(run, ReportKinds.Certification, identity, "1234");
             Assert.False(result.Succeeded);
             Assert.Contains("certificate", result.Message, StringComparison.OrdinalIgnoreCase);

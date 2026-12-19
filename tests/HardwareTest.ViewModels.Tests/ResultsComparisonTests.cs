@@ -1,4 +1,5 @@
 using System.Text.Json;
+using HardwareTest.Core.Credentials;
 using HardwareTest.Core.Diagnostics;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Serialization;
@@ -223,6 +224,10 @@ internal sealed class CapturingExportTargetService : IExportTargetService
         ExportTarget target,
         string packageFolderName,
         IEnumerable<(string SourcePath, string RelativeName)> files)
+        => ExportPackage(target, packageFolderName, files, null);
+
+    public string ExportPackage(ExportTarget target, string packageFolderName,
+        IEnumerable<(string SourcePath, string RelativeName)> files, ReportActionAuthorization? authorization)
     {
         var dest = Path.Combine(
             Path.GetTempPath(),
@@ -241,6 +246,7 @@ internal sealed class CapturingExportTargetService : IExportTargetService
             File.Copy(source, outPath, overwrite: true);
         }
 
+        authorization?.Consume(new ReportActionSubmission(dest, IsPackage: true));
         LastPackageDir = dest;
         return dest;
     }

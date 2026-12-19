@@ -93,7 +93,7 @@ public sealed class ResultsViewModelTests
         old.Reports = [new() { Kind = ReportKinds.Certification, Role = ReportArtifactRoles.Working, PdfPath = statusPdf }];
         fixture.FirstLoad.SetResult(fixture.First);
         var settings = new AppSettings { RequireAttestationBeforeExport = true };
-        var attestation = new ReportAttestationService(new MockOperatorCredentialBroker(), fixture, settings);
+        var attestation = new FixtureReportAttestationService(new MockOperatorCredentialBroker(), fixture, settings);
         var vm = new ResultsViewModel(fixture, new FakeReportService(), settings: settings, attestation: attestation)
         {
             UiScheduler = action => action(),
@@ -672,7 +672,7 @@ public sealed class ResultsViewModelTests
         var vm = new ResultsViewModel(
             store,
             new FakeReportService(),
-            attestation: new ReportAttestationService(
+            attestation: new FixtureReportAttestationService(
                 new MockOperatorCredentialBroker(canSign: false),
                 store,
                 settings),
@@ -795,7 +795,7 @@ public sealed class ResultsViewModelTests
         var vm = new ResultsViewModel(
             store,
             reports,
-            attestation: new ReportAttestationService(
+            attestation: new FixtureReportAttestationService(
                 new MockOperatorCredentialBroker(canSign: false),
                 store,
                 settings,
@@ -850,7 +850,7 @@ public sealed class ResultsViewModelTests
             RequireAttestationBeforeExport = true,
             AllowPresenceInLieuOfSigning = true,
         };
-        var attestation = new ReportAttestationService(
+        var attestation = new FixtureReportAttestationService(
             new MockOperatorCredentialBroker(canSign: false),
             store,
             settings);
@@ -882,9 +882,12 @@ public sealed class ResultsViewModelTests
         Assert.True(vm.HasAttestation);
         Assert.Contains(MockOperatorCredentialBroker.MockDisplayName, vm.AttestationSummary, StringComparison.Ordinal);
 
-        await vm.ExportPackageCommand.ExecuteAsync();
         Assert.Contains("Exported package", vm.Status, StringComparison.OrdinalIgnoreCase);
         Assert.NotNull(export.LastPackageDir);
+        var completed = export.LastPackageDir;
+        await vm.ExportPackageCommand.ExecuteAsync();
+        Assert.True(vm.ShowAttestationPrompt);
+        Assert.Equal(completed, export.LastPackageDir);
         Assert.True(File.Exists(Path.Combine(export.LastPackageDir!, "certification.attestation.json")));
         Assert.False(File.Exists(Path.Combine(export.LastPackageDir!, "stray.attestation.json")));
         Assert.Equal(
@@ -929,7 +932,7 @@ public sealed class ResultsViewModelTests
         var vm = new ResultsViewModel(
             store,
             new FakeReportService(),
-            attestation: new ReportAttestationService(
+            attestation: new FixtureReportAttestationService(
                 new MockOperatorCredentialBroker(canSign: true),
                 store,
                 settings),
@@ -983,7 +986,7 @@ public sealed class ResultsViewModelTests
         var vm = new ResultsViewModel(
             store,
             reports,
-            attestation: new ReportAttestationService(
+            attestation: new FixtureReportAttestationService(
                 new PinRequiredMockBroker(),
                 store,
                 settings,
@@ -1048,7 +1051,7 @@ public sealed class ResultsViewModelTests
         var vm = new ResultsViewModel(
             store,
             new FakeReportService(),
-            attestation: new ReportAttestationService(
+            attestation: new FixtureReportAttestationService(
                 new MockOperatorCredentialBroker(canSign: false),
                 store,
                 settings),
@@ -1058,7 +1061,11 @@ public sealed class ResultsViewModelTests
         await vm.OpenCommand.ExecuteAsync();
 
         string? printReady = null;
-        vm.CertifiedPrintReady += (_, path) => printReady = path;
+        vm.CertifiedPrintReady += (_, authorization) =>
+        {
+            printReady = authorization.PdfPath;
+            authorization.Dispose();
+        };
         await vm.RequestCertifiedPrintAsync(pdf);
         Assert.True(vm.ShowAttestationPrompt);
         Assert.Null(printReady);
@@ -1072,8 +1079,8 @@ public sealed class ResultsViewModelTests
 
         printReady = null;
         await vm.RequestCertifiedPrintAsync(pdf);
-        Assert.False(vm.ShowAttestationPrompt);
-        Assert.Equal(issued, printReady);
+        Assert.True(vm.ShowAttestationPrompt);
+        Assert.Null(printReady);
     }
 
     [Fact]

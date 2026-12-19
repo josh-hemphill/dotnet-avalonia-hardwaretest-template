@@ -405,7 +405,7 @@ public sealed class TypstReportLibraryTests
         var text = ReadText(await reports.CompileTemplateAsync(reopened));
         Assert.Contains("SIMULATION", text, StringComparison.Ordinal);
         _ = await Assert.ThrowsAsync<InvalidDataException>(() => reports.CompileReportAsync(reopened, ReportKinds.Certification));
-        var attestation = new ReportAttestationService(new MockOperatorCredentialBroker(), store, settings);
+        var attestation = new FixtureReportAttestationService(new MockOperatorCredentialBroker(), store, settings);
         Assert.False((await attestation.AttestAsync(reopened, ReportKinds.Certification)).Succeeded);
         Assert.Empty((await store.LoadAsync(saved.RunId))!.Attestations);
     }

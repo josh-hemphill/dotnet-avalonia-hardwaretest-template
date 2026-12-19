@@ -19,6 +19,7 @@ public sealed class StationMachinePolicyV1
     public string InstallationPath { get; set; } = string.Empty;
     public string ReleaseEvidencePath { get; set; } = string.Empty;
     public string ReleaseEvidenceSha256 { get; set; } = string.Empty;
+    public bool AllowPresenceWhenSigningUnavailable { get; set; }
     public MachineSigningPolicyV1 Signing { get; set; } = new();
 }
 
@@ -59,7 +60,8 @@ public sealed record EffectiveMachinePolicy(
     string ModuleRoot,
     string ModulePath,
     string ModuleSha256,
-    IReadOnlyList<string> ApprovedSignerThumbprints);
+    IReadOnlyList<string> ApprovedSignerThumbprints,
+    bool AllowPresenceWhenSigningUnavailable = false);
 
 public sealed class MachinePolicyException(string message, Exception? innerException = null) : Exception(message, innerException)
 {

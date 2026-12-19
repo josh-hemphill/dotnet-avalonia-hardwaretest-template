@@ -1,4 +1,5 @@
 using HardwareTest.Core.IO;
+using HardwareTest.Core.Credentials;
 using HardwareTest.Core.Settings;
 using Serilog;
 
@@ -20,6 +21,16 @@ public interface IExportTargetService
     string WriteAtomic(ExportTarget target, string relativePath, byte[] content, long? minFreeBytes = null);
     /// Publishes a package folder under the target and returns its path. Re-exports use a new directory.
     string ExportPackage(ExportTarget target, string packageFolderName, IEnumerable<(string SourcePath, string RelativeName)> files);
+    string ExportPackage(
+        ExportTarget target,
+        string packageFolderName,
+        IEnumerable<(string SourcePath, string RelativeName)> files,
+        ReportActionAuthorization? authorization)
+    {
+        if (authorization is null) return ExportPackage(target, packageFolderName, files);
+        authorization.Dispose();
+        throw new InvalidOperationException("This export backend cannot consume report authorization.");
+    }
 }
 
 /// Removable media + configured ExportDirectory targets with atomic writes.
@@ -138,6 +149,13 @@ public sealed class ExportTargetService(
         ExportTarget target,
         string packageFolderName,
         IEnumerable<(string SourcePath, string RelativeName)> files)
+        => ExportPackage(target, packageFolderName, files, null);
+
+    public string ExportPackage(
+        ExportTarget target,
+        string packageFolderName,
+        IEnumerable<(string SourcePath, string RelativeName)> files,
+        ReportActionAuthorization? authorization)
     {
         ArgumentNullException.ThrowIfNull(target);
         var safeName = Sanitize(packageFolderName);
@@ -177,9 +195,25 @@ public sealed class ExportTargetService(
                 File.Copy(source, dest, overwrite: false);
             }
 
-            for (var index = 1; ; index++)
+            var index = 1;
+            var destination = packageRoot;
+            while (Directory.Exists(destination) || File.Exists(destination))
             {
-                var destination = index == 1 ? packageRoot : FormattableString.Invariant($"{packageRoot}-{index}");
+                destination = FormattableString.Invariant($"{packageRoot}-{++index}");
+            }
+
+            if (authorization is not null)
+            {
+                if (authorization.Action != ReportActionKind.ExportPackage)
+                    throw new InvalidOperationException("Report authorization is not valid for package export.");
+                authorization.Consume(new ReportActionSubmission(staging, IsPackage: true));
+                // A racing collision occurs after one-shot consumption and requires a fresh operator action.
+                Directory.Move(staging, destination);
+                return destination;
+            }
+
+            for (;;)
+            {
                 try
                 {
                     Directory.Move(staging, destination);
@@ -188,11 +222,13 @@ public sealed class ExportTargetService(
                 catch (IOException) when (Directory.Exists(destination) || File.Exists(destination))
                 {
                     // A previous or concurrent export owns this name.
+                    destination = FormattableString.Invariant($"{packageRoot}-{++index}");
                 }
             }
         }
         finally
         {
+            authorization?.Dispose();
             if (Directory.Exists(staging))
             {
                 try

@@ -7,10 +7,15 @@ namespace HardwareTest.Features.ReportPreview;
 
 public partial class ReportPreviewViewModel
 {
-    private async Task RequestActionAsync(ActionKind action, long? expectedVersion = null, CancellationToken? expectedToken = null)
+    private async Task RequestActionAsync(
+        ActionKind action,
+        long? expectedVersion = null,
+        CancellationToken? expectedToken = null,
+        ReportActionAuthorization? transferredAuthorization = null)
     {
         if (!await _actionGate.WaitAsync(0).ConfigureAwait(false))
         {
+            transferredAuthorization?.Dispose();
             await RunOnUiAsync(() => { Status = ReportCaptureGate.WaitingMessage; SigningPromptStatus = Status; }).ConfigureAwait(false);
             return;
         }
@@ -20,12 +25,18 @@ public partial class ReportPreviewViewModel
         lock (_selectionLock)
         {
             if (_selectionLoading || (expectedVersion is not null && expectedVersion != _selectionVersion)
-                || (expectedToken is not null && expectedToken != _selectionCancellation.Token)) { _ = _actionGate.Release(); return; }
+                || (expectedToken is not null && expectedToken != _selectionCancellation.Token))
+            {
+                transferredAuthorization?.Dispose();
+                _ = _actionGate.Release();
+                return;
+            }
             version = _selectionVersion;
             token = _selectionCancellation.Token;
             path = PdfPath;
         }
         var selectedPath = path;
+        var actionTransition = Guid.NewGuid();
         try
         {
             await BeginActionAsync().ConfigureAwait(false);
@@ -43,12 +54,48 @@ public partial class ReportPreviewViewModel
             var issued = artifact is not null && ReportArtifactRoles.IsIssued(artifact.Role);
             var needsAuthorization = action is ActionKind.Save or ActionKind.Print
                 && run is not null && _attestation?.NeedsAttestation(run, kind) == true;
-            var valid = needsAuthorization && issued
-                && await Task.Run(() => _attestation!.HasValidAttestationForPdf(run!, kind, path), token).ConfigureAwait(false);
+            var authorization = transferredAuthorization;
+            if (authorization is not null && (authorization.Action != ToReportAction(action)
+                || !ReportAttestationService.PathEquals(authorization.PdfPath, path)))
+            {
+                authorization.Dispose();
+                authorization = null;
+            }
+            if (authorization is null && needsAuthorization && issued)
+            {
+                authorization = await Task.Run(
+                    () => _attestation!.AuthorizeAction(run!, kind, path, ToReportAction(action)), token)
+                    .ConfigureAwait(false);
+            }
+            transferredAuthorization = authorization;
+            if (authorization is { IsAdopted: false } && !authorization.TryBindTransition(actionTransition))
+                return;
             if (version != _selectionVersion || token.IsCancellationRequested) return;
-            var needsSignature = action == ActionKind.Sign || (needsAuthorization && !valid);
+            var needsSignature = action == ActionKind.Sign || (needsAuthorization && authorization is null);
             if (needsSignature)
             {
+                // A consumed presence grant cannot authorize a later action. Display the
+                // working source again before prompting for a separate capture and revision.
+                var recapture = false;
+                if (action is ActionKind.Print or ActionKind.Save && issued && run is not null && !run.IsSchemaReadOnly
+                    && artifact is not null && ReportAttestationService.FindForArtifact(run, artifact)?.Kind == AttestationKind.Presence
+                    && ReportAttestationService.HasIntactIssuedFiles(run, artifact)
+                    && ReportAttestationService.PathEquals(ReportAttestationService.ResolveIssuedPdfPath(run, kind), path)
+                    && ReportAttestationService.ResolveWorkingPdfPath(run, kind) is { } working)
+                {
+                    if (!ReportAttestationService.PathEquals(selectedPath, working))
+                    {
+                        if (!ReportAttestationService.PathEquals(selectedPath, path)) return;
+                        var selection = await LoadFromPathCoreAsync(working, version).ConfigureAwait(false);
+                        if (selection is null) return;
+                        version = selection.Version;
+                        token = selection.Token;
+                    }
+                    path = working;
+                    artifact = run.Reports.Single(r => ReportAttestationService.PathEquals(r.PdfPath, path));
+                    issued = ReportArtifactRoles.IsIssued(artifact.Role);
+                    recapture = !issued;
+                }
                 if (run is null || _attestation is null || run.IsSchemaReadOnly || issued)
                 {
                     await RunOnUiAsync(() =>
@@ -77,7 +124,8 @@ public partial class ReportPreviewViewModel
                     ShowSigningPin = false;
                     SignButtonLabel = action == ActionKind.Sign ? "Sign report" : "Sign and continue";
                     SigningPromptStatus = ReportCaptureGate.BadgeInstructions;
-                    Status = action == ActionKind.Sign ? "Sign this working report." : "Sign this report to continue the requested action.";
+                    Status = recapture ? "Review this working copy and present your badge again to issue a new revision."
+                        : action == ActionKind.Sign ? "Sign this working report." : "Sign this report to continue the requested action.";
                 }).ConfigureAwait(false);
                 return;
             }
@@ -88,7 +136,24 @@ public partial class ReportPreviewViewModel
                 version = selection.Version;
                 token = selection.Token;
             }
-            await PerformActionAsync(action, path, token).ConfigureAwait(false);
+            if (authorization is not null && !authorization.IsAdopted)
+            {
+                var loadedRun = await FindRunForPdfAsync(path).ConfigureAwait(false);
+                var loadedArtifact = loadedRun?.Reports.FirstOrDefault(item => ReportArtifactRoles.IsIssued(item.Role)
+                    && ReportAttestationService.PathEquals(item.PdfPath, path));
+                if (loadedRun is null || loadedArtifact?.RevisionId is null
+                    || !authorization.TryAdopt(
+                        actionTransition,
+                        loadedRun.RunId,
+                        loadedArtifact.RevisionId,
+                        loadedArtifact.Kind,
+                        loadedArtifact.PdfPath))
+                {
+                    await RunOnUiAsync(() => Status = "Report authorization no longer matches the loaded revision.").ConfigureAwait(false);
+                    return;
+                }
+            }
+            await PerformActionAsync(action, path, token, authorization).ConfigureAwait(false);
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
@@ -100,10 +165,22 @@ public partial class ReportPreviewViewModel
         }
         finally
         {
-            try { await EndActionAsync().ConfigureAwait(false); }
+            try
+            {
+                transferredAuthorization?.Dispose();
+                await EndActionAsync().ConfigureAwait(false);
+            }
             finally { _ = _actionGate.Release(); }
         }
     }
+
+    private static ReportActionKind ToReportAction(ActionKind action)
+        => action switch
+        {
+            ActionKind.Print => ReportActionKind.Print,
+            ActionKind.Save => ReportActionKind.SaveCopy,
+            _ => throw new InvalidOperationException("This report action does not use submission authorization."),
+        };
 
     private Task BeginActionAsync() => RunOnUiAsync(() =>
     {
@@ -172,17 +249,26 @@ public partial class ReportPreviewViewModel
             return;
         }
         var effectVersion = pending.Version;
+        ReportActionAuthorization? authorization = null;
         try
         {
             ReportAttestationResult result;
-            try
+            result = pending.Action == ActionKind.Sign
+                ? await Task.Run(() => _attestation.AttestAsync(pending.Run, pending.Kind, operation.Credential,
+                    operation.Pin, presence, token), token).ConfigureAwait(false)
+                : await Task.Run(() => _attestation.AttestForActionAsync(
+                    pending.Run,
+                    pending.Kind,
+                    ToReportAction(pending.Action),
+                    operation.Credential,
+                    operation.Pin,
+                    presence,
+                    token), token).ConfigureAwait(false);
+            if (!ReferenceEquals(_pending, pending) || pending.Version != _selectionVersion || token.IsCancellationRequested)
             {
-                result = await Task.Run(() => _attestation.AttestAsync(pending.Run, pending.Kind, operation.Credential,
-                    operation.Pin, presence, token), token).ConfigureAwait(false);
+                result.Authorization?.Dispose();
+                return;
             }
-            // The per-preview action gate still owns the resumed desktop operation.
-            finally { capture.Dispose(); }
-            if (!ReferenceEquals(_pending, pending) || pending.Version != _selectionVersion || token.IsCancellationRequested) return;
             if (!result.Succeeded)
             {
                 await RunOnUiAsync(() =>
@@ -199,28 +285,37 @@ public partial class ReportPreviewViewModel
                 ? pending.Run.Reports.FirstOrDefault(r => r.RevisionId == revisionId
                     && ReportArtifactRoles.IsIssued(r.Role) && string.Equals(r.Kind, pending.Kind, StringComparison.OrdinalIgnoreCase))
                 : null) ?? throw new InvalidOperationException("Signing did not commit a report revision.");
-            // Consume the pending action before previewing or invoking any external operation.
+            authorization = result.Authorization;
+            if (pending.Action == ActionKind.Sign && authorization is not null)
+                throw new InvalidOperationException("Sign-only report issuance returned unexpected action authority.");
+            if (pending.Action != ActionKind.Sign
+                && (authorization is null || authorization.Action != ToReportAction(pending.Action)))
+                throw new InvalidOperationException("Report issuance did not authorize the requested action.");
+            var revisionTransition = Guid.NewGuid();
+            if (authorization is not null && !authorization.TryBindTransition(revisionTransition))
+                throw new InvalidOperationException("This revision transition is no longer available.");
+            // Transfer the pending request and grant before capture or selection teardown.
             lock (_selectionLock)
             {
                 if (!ReferenceEquals(_pending, pending) || pending.Version != _selectionVersion || token.IsCancellationRequested) return;
                 _pending = null;
             }
+            capture.Dispose();
             var selection = await LoadFromPathCoreAsync(revision.PdfPath, pending.Version).ConfigureAwait(false);
             if (selection is null) return;
             effectVersion = selection.Version;
-            if (pending.Action == ActionKind.Sign) return;
-            var valid = await Task.Run(() => _attestation.HasValidAttestationForPdf(pending.Run, pending.Kind, revision.PdfPath),
-                selection.Token).ConfigureAwait(false);
-            if (!valid)
+            if (pending.Action != ActionKind.Sign)
             {
-                await RunOnUiAsync(() =>
-                {
-                    if (selection.Version == _selectionVersion && !selection.Token.IsCancellationRequested)
-                        Status = "Verification failed for this issued report. The requested action was cancelled.";
-                }).ConfigureAwait(false);
-                return;
+                if (!authorization!.TryAdopt(
+                        revisionTransition,
+                        pending.Run.RunId,
+                        revision.RevisionId!,
+                        revision.Kind,
+                        revision.PdfPath))
+                    throw new InvalidOperationException("Report authorization no longer matches the loaded revision.");
+                await PerformActionAsync(
+                    pending.Action, revision.PdfPath, selection.Token, authorization).ConfigureAwait(false);
             }
-            await PerformActionAsync(pending.Action, revision.PdfPath, selection.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
@@ -233,6 +328,7 @@ public partial class ReportPreviewViewModel
         }
         finally
         {
+            authorization?.Dispose();
             if (effectVersion == _selectionVersion)
             {
                 await RunOnUiAsync(() =>

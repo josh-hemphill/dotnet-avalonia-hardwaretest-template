@@ -165,7 +165,8 @@ public static class MachinePolicyLoader
                 moduleRoot,
                 modulePath,
                 moduleSha256,
-                signers);
+                signers,
+                policy.AllowPresenceWhenSigningUnavailable);
         }
     }
 
@@ -175,8 +176,8 @@ public static class MachinePolicyLoader
             throw new MachinePolicyException("Machine policy schema and generation must both be version 1 or newer.");
         if (!PortableIdentifier(policy.StationId))
             throw new MachinePolicyException("Machine policy stationId must be a portable nonempty identifier.");
-        if (policy.Mode is not ("production" or "maintenance"))
-            throw new MachinePolicyException("Machine policy mode must be production or maintenance.");
+        if (policy.Mode is not ("production" or "maintenance" or "isolated-nonproduction"))
+            throw new MachinePolicyException("Machine policy mode must be production, isolated-nonproduction or maintenance.");
         if (policy.Signing is null)
             throw new MachinePolicyException("Machine policy signing section is required.");
         _ = NormalizeDigest(policy.ReleaseEvidenceSha256, "release evidence");
@@ -207,8 +208,8 @@ public static class MachinePolicyLoader
         {
             throw new MachinePolicyException("Machine policy signing backend must be Disabled, Pkcs11, or Windows.");
         }
-        if (mode == "maintenance" && backend != MachineSigningBackend.Disabled)
-            throw new MachinePolicyException("Maintenance mode must disable physical signing.");
+        if (mode != "production" && backend != MachineSigningBackend.Disabled)
+            throw new MachinePolicyException("Nonproduction and maintenance modes must disable physical signing.");
         if (backend == MachineSigningBackend.Windows && !OperatingSystem.IsWindows())
             throw new MachinePolicyException("Windows certificate-store signing is approved only on Windows.");
         return backend;

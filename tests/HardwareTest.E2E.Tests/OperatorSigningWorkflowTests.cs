@@ -65,7 +65,7 @@ public sealed class OperatorSigningWorkflowTests
         _ = await reports.GenerateReportsAsync(run, [ReportKinds.Certification]);
         var originalWorking = await File.ReadAllBytesAsync(Assert.Single(run.Reports).PdfPath);
         var broker = new PinBroker();
-        var attestation = new ReportAttestationService(broker, store, settings,
+        var attestation = new FixtureReportAttestationService(broker, store, settings,
             reports: new Lazy<IReportService>(() => reports));
         var export = new ExportTargetService(settings, root, removableRoots: () =>
         [
