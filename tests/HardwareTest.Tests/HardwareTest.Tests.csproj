@@ -51,4 +51,13 @@
     </PackageReference>
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
   </ItemGroup>
+  <!-- The apphost alone cannot execute the scripted initialization failure. -->
+  <Target Name="StageWorkerFixtureAssembly" AfterTargets="Build">
+    <MSBuild Projects="../HardwareTest.OpenTap.WorkerFixture/HardwareTest.OpenTap.WorkerFixture.csproj"
+             Targets="GetTargetPath"
+             Properties="Configuration=$(Configuration);TargetFramework=$(TargetFramework);RuntimeIdentifier=$(RuntimeIdentifier)">
+      <Output TaskParameter="TargetOutputs" ItemName="_WorkerFixtureAssembly" />
+    </MSBuild>
+    <Copy SourceFiles="@(_WorkerFixtureAssembly)" DestinationFolder="$(TargetDir)" SkipUnchangedFiles="true" />
+  </Target>
 </Project>

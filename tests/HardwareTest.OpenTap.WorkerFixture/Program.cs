@@ -76,7 +76,11 @@ internal sealed class ScriptedStation
     internal ScriptedStation(AppSettings settings)
     {
         _directory = settings.DataDirectory;
-        if (File.Exists(Path.Combine(_directory, "exit-during-init.fixture"))) Environment.Exit(42);
+        if (File.Exists(Path.Combine(_directory, "exit-during-init.fixture")))
+        {
+            File.WriteAllText(Path.Combine(_directory, "init-entered.fixture"), "entered");
+            Environment.Exit(42);
+        }
         var path = Path.Combine(_directory, "worker-transport-script.json");
         if (new FileInfo(path).Length > 2000000) throw Fail("Fixture script exceeds its bound.");
         using var document = JsonDocument.Parse(File.ReadAllBytes(path));
