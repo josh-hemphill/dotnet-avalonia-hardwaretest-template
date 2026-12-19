@@ -86,7 +86,8 @@ public sealed class ReportActionTests : IDisposable
         var returned = loaded.Reports.Single(r => r.RevisionId == interleaved.ReturnedRevisionId);
         Assert.NotEqual(returned.RevisionId, ReportRevisions.Latest(loaded, ReportKinds.Certification)!.RevisionId);
         Assert.Equal(returned.PdfPath, vm.PdfPath);
-        Assert.Equal(returned.PdfPath, Assert.Single(actions.Saves));
+        Assert.False(ReportAttestationService.PathEquals(returned.PdfPath, Assert.Single(actions.Saves)));
+        Assert.Equal(await File.ReadAllBytesAsync(returned.PdfPath), Assert.Single(actions.SaveBytes));
         Assert.True(service.HasValidAttestation(loaded, ReportKinds.Certification, returned.RevisionId));
     }
 
@@ -105,7 +106,9 @@ public sealed class ReportActionTests : IDisposable
         await vm.SignAndContinueCommand.ExecuteAsync();
         await vm.SignAndContinueCommand.ExecuteAsync();
         var issued = ReportRevisions.Latest((await new FileRunStore(_root).LoadAsync(run.RunId))!, ReportKinds.Certification)!;
-        Assert.Equal(issued.PdfPath, Assert.Single(save ? actions.Saves : actions.Prints));
+        Assert.False(ReportAttestationService.PathEquals(issued.PdfPath, Assert.Single(save ? actions.Saves : actions.Prints)));
+        Assert.Equal(await File.ReadAllBytesAsync(issued.PdfPath),
+            Assert.Single(save ? actions.SaveBytes : actions.PrintBytes));
         if (save) Assert.Equal(await File.ReadAllBytesAsync(issued.PdfPath), await File.ReadAllBytesAsync(actions.Destination));
     }
 
@@ -134,9 +137,9 @@ public sealed class ReportActionTests : IDisposable
         }
         else
         {
-            Assert.Equal(issued.PdfPath, Assert.Single(actions.Prints));
+            Assert.False(ReportAttestationService.PathEquals(issued.PdfPath, Assert.Single(actions.Prints)));
             Assert.Equal(issued.PdfPath, vm.PdfPath);
-            Assert.Equal(issuedBytes, await File.ReadAllBytesAsync(actions.Prints[0]));
+            Assert.Equal(issuedBytes, Assert.Single(actions.PrintBytes));
         }
         var persisted = (await new FileRunStore(_root).LoadAsync(run.RunId))!;
         _ = Assert.Single(persisted.Reports, r => ReportArtifactRoles.IsIssued(r.Role));
@@ -299,9 +302,12 @@ public sealed class ReportActionTests : IDisposable
         await vm.SaveCopyCommand.ExecuteAsync();
         await vm.PrintCommand.ExecuteAsync();
         await vm.OpenInViewerCommand.ExecuteAsync();
-        Assert.Equal(first.PdfPath, Assert.Single(actions.Saves));
-        Assert.Equal(first.PdfPath, Assert.Single(actions.Prints));
-        Assert.Equal(first.PdfPath, Assert.Single(actions.Opens));
+        Assert.False(ReportAttestationService.PathEquals(first.PdfPath, Assert.Single(actions.Saves)));
+        Assert.False(ReportAttestationService.PathEquals(first.PdfPath, Assert.Single(actions.Prints)));
+        Assert.False(ReportAttestationService.PathEquals(first.PdfPath, Assert.Single(actions.Opens)));
+        Assert.Equal(await File.ReadAllBytesAsync(first.PdfPath), Assert.Single(actions.SaveBytes));
+        Assert.Equal(await File.ReadAllBytesAsync(first.PdfPath), Assert.Single(actions.PrintBytes));
+        Assert.Equal(await File.ReadAllBytesAsync(first.PdfPath), Assert.Single(actions.OpenBytes));
         Assert.Contains("revision 1", vm.ReportSummary);
         Assert.Equal(await File.ReadAllBytesAsync(first.PdfPath), await File.ReadAllBytesAsync(actions.Destination));
     }
@@ -457,7 +463,8 @@ public sealed class ReportActionTests : IDisposable
         _ = delayed.Release.TrySetResult();
         await loading;
         await vm.PrintCommand.ExecuteAsync();
-        Assert.Equal(second.Reports[0].PdfPath, Assert.Single(actions.Prints));
+        Assert.False(ReportAttestationService.PathEquals(second.Reports[0].PdfPath, Assert.Single(actions.Prints)));
+        Assert.Equal(await File.ReadAllBytesAsync(second.Reports[0].PdfPath), Assert.Single(actions.PrintBytes));
     }
 
     [Fact]
@@ -725,10 +732,13 @@ public sealed class ReportActionTests : IDisposable
             [new() { Id = "held-export", DisplayName = "Held export", RootPath = root }];
         public string WriteAtomic(ExportTarget target, string relativePath, byte[] content, long? minFreeBytes = null)
             => throw new NotSupportedException();
-        public string ExportPackage(ExportTarget target, string packageFolderName, IEnumerable<(string SourcePath, string RelativeName)> files)
+        public string ExportPackage(ExportTarget target, string packageFolderName,
+            IEnumerable<(string SourcePath, string RelativeName)> files,
+            ExportPublicationAuthorization? authorization = null)
         {
             _ = Started.TrySetResult();
             Release.Task.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+            authorization?.ValidateAndConsume();
             return Path.Combine(root, packageFolderName);
         }
     }
@@ -764,15 +774,20 @@ public sealed class ReportActionTests : IDisposable
         public List<string> Prints { get; } = [];
         public List<string> Saves { get; } = [];
         public List<string> Opens { get; } = [];
+        public List<byte[]> PrintBytes { get; } = [];
+        public List<byte[]> SaveBytes { get; } = [];
+        public List<byte[]> OpenBytes { get; } = [];
         public Task<string> PrintAsync(string pdfPath, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
             Prints.Add(pdfPath);
+            PrintBytes.Add(File.ReadAllBytes(pdfPath));
             return Task.FromResult("Print requested.");
         }
         public async Task<string?> SaveCopyAsync(string pdfPath, CancellationToken cancellationToken = default)
         {
             if (CancelSave) return null;
+            SaveBytes.Add(await File.ReadAllBytesAsync(pdfPath, cancellationToken));
             await ReportDesktopActions.CopyToLocalPathAsync(pdfPath, destination, cancellationToken);
             Saves.Add(pdfPath);
             return destination;
@@ -781,6 +796,7 @@ public sealed class ReportActionTests : IDisposable
         {
             cancellationToken.ThrowIfCancellationRequested();
             Opens.Add(pdfPath);
+            OpenBytes.Add(File.ReadAllBytes(pdfPath));
             return Task.CompletedTask;
         }
     }

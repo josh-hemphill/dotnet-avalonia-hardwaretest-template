@@ -34,6 +34,7 @@ public partial class ReportPreviewViewModel : ReactiveObject
     private CancellationTokenSource _selectionCancellation = new();
     private CancellationTokenSource? _signingCancellation;
     private CancellationTokenSource? _printCancellation;
+    private OwnedEvidenceSnapshot? _viewerEvidence;
     private long _selectionVersion;
     private PendingAction? _pending;
     private OperatorCredential? _capturedCredential;
@@ -145,21 +146,6 @@ public partial class ReportPreviewViewModel : ReactiveObject
         _operatorSession?.TouchActivity();
         try
         {
-            string summary;
-            try
-            {
-                var selectedRun = await Task.Run(() => FindRunForPdfAsync(path)).ConfigureAwait(false);
-                summary = await Task.Run(() => DescribeReport(selectedRun, path)).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                summary = "Verification failed: " + ex.Message;
-            }
-            if (version != _selectionVersion) return null;
-            await RunOnUiAsync(() =>
-            {
-                if (version == _selectionVersion) ReportSummary = summary;
-            }).ConfigureAwait(false);
             if (!File.Exists(path))
             {
                 await RunOnUiAsync(() =>
@@ -169,11 +155,48 @@ public partial class ReportPreviewViewModel : ReactiveObject
                 return null;
             }
 
+            string summary;
+            TestRunRecord? selectedRun = null;
+            RunReportArtifact? artifact = null;
+            Exception? ownershipFailure = null;
+            try
+            {
+                selectedRun = await Task.Run(() => FindRunForPdfAsync(path)).ConfigureAwait(false)
+                    ?? throw new InvalidDataException("The selected PDF is not owned by a saved run.");
+                artifact = selectedRun.Reports.FirstOrDefault(report =>
+                    ReportAttestationService.PathEquals(report.PdfPath, path))
+                    ?? throw new InvalidDataException("The selected PDF is not an unambiguous report artifact.");
+                summary = await Task.Run(() => DescribeReport(selectedRun, path)).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                ownershipFailure = ex;
+                summary = "Verification failed: " + ex.Message;
+            }
+            if (version != _selectionVersion) return null;
+            await RunOnUiAsync(() =>
+            {
+                if (version == _selectionVersion) ReportSummary = summary;
+            }).ConfigureAwait(false);
+            if (ownershipFailure is not null)
+            {
+                await RunOnUiAsync(() =>
+                {
+                    if (version == _selectionVersion) Status = summary;
+                }).ConfigureAwait(false);
+                return null;
+            }
+            if (selectedRun is null || artifact is null)
+                throw new InvalidDataException("The selected PDF ownership lookup did not complete.");
+            using var evidence = RunEvidenceFiles.Capture(_runStore.GetRunDirectory(selectedRun.RunId), path,
+                RunEvidenceFiles.LocationFor(artifact), Path.GetFileName(path));
+            var previewPath = evidence.Path;
+
             try
             {
                 // PDFtoImage is desktop-only; the Avalonia shell does not ship other RIDs.
 #pragma warning disable CA1416
-                var bitmaps = await Task.Run(() => PreviewRenderer?.Invoke(path) ?? RenderPages(path)).ConfigureAwait(false);
+                var bitmaps = await Task.Run(() => PreviewRenderer?.Invoke(previewPath) ?? RenderPages(previewPath)).ConfigureAwait(false);
 #pragma warning restore CA1416
                 await RunOnUiAsync(() =>
                 {
@@ -184,7 +207,9 @@ public partial class ReportPreviewViewModel : ReactiveObject
                     }
                     foreach (var bitmap in bitmaps) Pages.Add(bitmap);
 
-                    Status = $"Previewing {path} ({Pages.Count} page(s) shown).";
+                    Status = summary.StartsWith("Verification failed", StringComparison.Ordinal)
+                        ? summary
+                        : $"Previewing {path} ({Pages.Count} page(s) shown).";
                     this.RaisePropertyChanged(nameof(ShowEmptyState));
                 }).ConfigureAwait(false);
             }

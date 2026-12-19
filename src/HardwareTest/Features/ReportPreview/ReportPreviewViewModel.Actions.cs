@@ -34,27 +34,30 @@ public partial class ReportPreviewViewModel
                 await RunOnUiAsync(() => { if (version == _selectionVersion) Status = "No PDF selected."; }).ConfigureAwait(false);
                 return;
             }
-            var run = await Task.Run(() => FindRunForPdfAsync(path)).ConfigureAwait(false);
+            var run = await Task.Run(() => FindRunForPdfAsync(path)).ConfigureAwait(false)
+                ?? throw new InvalidDataException("The selected PDF is not owned by a saved run.");
+            _ = run.Reports.FirstOrDefault(report => ReportAttestationService.PathEquals(report.PdfPath, path))
+                ?? throw new InvalidDataException("The selected PDF is not an unambiguous report artifact.");
             if (version != _selectionVersion || token.IsCancellationRequested) return;
-            if (action == ActionKind.Print && run is not null)
+            if (action == ActionKind.Print)
                 path = ReportAttestationService.ResolvePrintOrExportPdfPath(run, path);
-            var artifact = run?.Reports.FirstOrDefault(r => ReportAttestationService.PathEquals(r.PdfPath, path));
-            var kind = run is null ? ReportKinds.Status : ReportAttestationService.KindForPdf(run, path);
+            var artifact = run.Reports.FirstOrDefault(r => ReportAttestationService.PathEquals(r.PdfPath, path));
+            var kind = ReportAttestationService.KindForPdf(run, path);
             var issued = artifact is not null && ReportArtifactRoles.IsIssued(artifact.Role);
             var needsAuthorization = action is ActionKind.Save or ActionKind.Print
-                && run is not null && _attestation?.NeedsAttestation(run, kind) == true;
+                && _attestation?.NeedsAttestation(run, kind) == true;
             var valid = needsAuthorization && issued
                 && await Task.Run(() => _attestation!.HasValidAttestationForPdf(run!, kind, path), token).ConfigureAwait(false);
             if (version != _selectionVersion || token.IsCancellationRequested) return;
             var needsSignature = action == ActionKind.Sign || (needsAuthorization && !valid);
             if (needsSignature)
             {
-                if (run is null || _attestation is null || run.IsSchemaReadOnly || issued)
+                if (_attestation is null || run.IsSchemaReadOnly || issued)
                 {
                     await RunOnUiAsync(() =>
                     {
                         if (version != _selectionVersion || token.IsCancellationRequested) return;
-                        Status = run?.IsSchemaReadOnly == true
+                        Status = run.IsSchemaReadOnly
                         ? "This run uses a newer schema and cannot be signed."
                         : issued ? "Select a working copy to create a new signed revision. This issued revision remains unchanged."
                         : "Signing is unavailable for this PDF.";
@@ -88,7 +91,23 @@ public partial class ReportPreviewViewModel
                 version = selection.Version;
                 token = selection.Token;
             }
-            await PerformActionAsync(action, path, token).ConfigureAwait(false);
+            var actionArtifact = run.Reports.SingleOrDefault(report =>
+                ReportAttestationService.PathEquals(report.PdfPath, path));
+            if (actionArtifact is null)
+                throw new InvalidDataException("The selected PDF is not an unambiguous report artifact.");
+            OwnedEvidenceSnapshot? evidence = RunEvidenceFiles.Capture(_runStore.GetRunDirectory(run.RunId), path,
+                RunEvidenceFiles.LocationFor(actionArtifact), Path.GetFileName(path));
+            try
+            {
+                await PerformActionAsync(action, evidence.Path, token).ConfigureAwait(false);
+                if (action == ActionKind.Open)
+                {
+                    var previous = Interlocked.Exchange(ref _viewerEvidence, evidence);
+                    previous?.Dispose();
+                    evidence = null;
+                }
+            }
+            finally { evidence?.Dispose(); }
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
@@ -220,7 +239,9 @@ public partial class ReportPreviewViewModel
                 }).ConfigureAwait(false);
                 return;
             }
-            await PerformActionAsync(pending.Action, revision.PdfPath, selection.Token).ConfigureAwait(false);
+            using var evidence = RunEvidenceFiles.Capture(pending.Run, revision.PdfPath,
+                RunEvidenceFiles.LocationFor(revision), Path.GetFileName(revision.PdfPath));
+            await PerformActionAsync(pending.Action, evidence.Path, selection.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)

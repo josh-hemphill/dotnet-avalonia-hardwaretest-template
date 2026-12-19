@@ -74,13 +74,11 @@ public sealed class SelectedIssuedEvidenceTests : IDisposable
     public async Task Package_preserves_legacy_presence_sidecars_without_a_pdf_digest()
     {
         var (store, run, _, older, latest) = await CreateIssuesAsync(unrevisioned: true);
-        foreach (var stamp in run.Attestations)
-        {
-            stamp.Kind = AttestationKind.Presence;
-            stamp.PdfSha256 = string.Empty;
-            await File.WriteAllTextAsync(stamp.SidecarPath!, JsonSerializer.Serialize(
-                new ReportAttestationSidecar { Attestation = stamp }, AppJsonContext.Default.ReportAttestationSidecar));
-        }
+        var legacyStamp = run.Attestations.Single(stamp => stamp.RevisionId is null);
+        legacyStamp.Kind = AttestationKind.Presence;
+        legacyStamp.PdfSha256 = string.Empty;
+        await File.WriteAllTextAsync(legacyStamp.SidecarPath!, JsonSerializer.Serialize(
+            new ReportAttestationSidecar { Attestation = legacyStamp }, AppJsonContext.Default.ReportAttestationSidecar));
         await File.WriteAllTextAsync(Path.Combine(store.GetRunDirectory(run.RunId), "run.json"),
             JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord));
 
@@ -101,17 +99,17 @@ public sealed class SelectedIssuedEvidenceTests : IDisposable
     }
 
     [Fact]
-    public async Task Package_keeps_distinct_legacy_issues_that_share_a_pdf_filename()
+    public async Task Store_rejects_ambiguous_legacy_issues_before_writing_a_record()
     {
         var store = new FileRunStore(_root);
         var run = new TestRunRecord { RunId = "legacy-filename-collision" };
-        foreach (var issue in new[] { 1, 2, 3 })
+        var directory = Path.Combine(store.GetRunDirectory(run.RunId), ReportArtifactRoles.DirectoryName);
+        _ = Directory.CreateDirectory(directory);
+        var pdf = Path.Combine(directory, "status.pdf");
+        var sidecar = Path.ChangeExtension(pdf, ".attestation.json");
+        await File.WriteAllTextAsync(pdf, "%PDF-legacy");
+        for (var issue = 1; issue <= 2; issue++)
         {
-            var directory = Path.Combine(store.GetRunDirectory(run.RunId), $"issue-{issue}");
-            _ = Directory.CreateDirectory(directory);
-            var pdf = Path.Combine(directory, "status.pdf");
-            var sidecar = Path.ChangeExtension(pdf, ".attestation.json");
-            await File.WriteAllTextAsync(pdf, $"%PDF-issue-{issue}");
             var stamp = new ReportAttestation
             {
                 ReportKind = ReportKinds.Status,
@@ -129,26 +127,9 @@ public sealed class SelectedIssuedEvidenceTests : IDisposable
                 GeneratedAt = DateTimeOffset.UnixEpoch.AddSeconds(issue),
             });
         }
-        await store.SaveAsync(run);
-        var output = Path.Combine(_root, "export");
-        var targets = new ExportTargetService(new AppSettings { ExportDirectory = output }, _root, removableRoots: () => []);
-        var vm = new ResultsViewModel(store, new FakeReportService(), exportTargets: targets);
-        await vm.OpenRunByIdAsync(run.RunId);
-        await vm.WaitForReportVerificationAsync();
-        await vm.ExportPackageCommand.ExecuteAsync();
 
-        Assert.Contains("Exported package", vm.Status, StringComparison.Ordinal);
-        var package = Path.Combine(output, "run-" + run.RunId);
-        Assert.Equal("%PDF-issue-3", await File.ReadAllTextAsync(Path.Combine(package, "status.pdf")));
-        var issued = Directory.GetFiles(Path.Combine(package, "history"), "status.pdf", SearchOption.AllDirectories);
-        Assert.Equal(3, issued.Length);
-        foreach (var artifact in run.Reports)
-        {
-            var pdfBytes = await File.ReadAllTextAsync(artifact.PdfPath);
-            var exported = Assert.Single(issued, path => File.ReadAllText(path) == pdfBytes);
-            Assert.Equal(await File.ReadAllTextAsync(Path.ChangeExtension(artifact.PdfPath, ".attestation.json")),
-                await File.ReadAllTextAsync(Path.ChangeExtension(exported, ".attestation.json")));
-        }
+        await Assert.ThrowsAsync<InvalidDataException>(() => store.SaveAsync(run));
+        Assert.False(File.Exists(Path.Combine(store.GetRunDirectory(run.RunId), "run.json")));
     }
 
     [Theory]
@@ -215,7 +196,17 @@ public sealed class SelectedIssuedEvidenceTests : IDisposable
 
         await vm.PrintCommand.ExecuteAsync();
 
-        Assert.Equal(tamperOld ? null : old.PdfPath, printer.PrintedPath);
+        if (tamperOld)
+        {
+            Assert.Null(printer.PrintedPath);
+            Assert.Null(printer.PrintedBytes);
+        }
+        else
+        {
+            Assert.NotNull(printer.PrintedPath);
+            Assert.False(ReportAttestationService.PathEquals(old.PdfPath, printer.PrintedPath));
+            Assert.Equal(await File.ReadAllBytesAsync(old.PdfPath), printer.PrintedBytes);
+        }
         Assert.False(vm.ShowSigningPrompt);
         Assert.Equal(old.PdfPath, vm.PdfPath);
         if (tamperOld) Assert.Contains("issued revision remains unchanged", vm.Status, StringComparison.Ordinal);
@@ -225,24 +216,21 @@ public sealed class SelectedIssuedEvidenceTests : IDisposable
     private sealed class CapturingPrinter : IReportPrintService
     {
         public string? PrintedPath { get; private set; }
+        public byte[]? PrintedBytes { get; private set; }
         public Task<string> PrintAsync(string pdfPath, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
             PrintedPath = pdfPath;
+            PrintedBytes = File.ReadAllBytes(pdfPath);
             return Task.FromResult("Submitted to printer.");
         }
     }
 
     [Fact]
-    public async Task Case_distinct_unix_issue_does_not_borrow_valid_counterpart_evidence()
+    public async Task Store_rejects_case_distinct_wrong_role_legacy_issue()
     {
-        if (OperatingSystem.IsWindows())
-        {
-            Assert.True(ReportAttestationService.PathEquals("issued/report.pdf", "ISSUED/REPORT.PDF"));
-            return;
-        }
         if (!OperatingSystem.IsLinux()) return;
-        var (store, run, service, old, _) = await CreateIssuesAsync(unrevisioned: true);
+        var (store, run, _, old, _) = await CreateIssuesAsync(unrevisioned: true);
         var upper = Path.Combine(Path.GetDirectoryName(old.PdfPath)!, Path.GetFileNameWithoutExtension(old.PdfPath).ToUpperInvariant() + ".pdf");
         var upperSidecar = Path.ChangeExtension(upper, ".attestation.json");
         Assert.False(ReportAttestationService.PathEquals(old.PdfPath, upper));
@@ -253,39 +241,8 @@ public sealed class SelectedIssuedEvidenceTests : IDisposable
         await File.WriteAllTextAsync(upperSidecar, JsonSerializer.Serialize(sidecar, AppJsonContext.Default.ReportAttestationSidecar));
         run.Reports.Add(new() { Kind = old.Kind, Role = ReportArtifactRoles.Issued, PdfPath = upper, GeneratedAt = old.GeneratedAt });
         run.Attestations.Add(sidecar.Attestation);
-        await File.WriteAllTextAsync(Path.Combine(store.GetRunDirectory(run.RunId), "run.json"), JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord));
-        Assert.True(service.HasValidAttestationForPdf(run, ReportKinds.Certification, upper));
-        await File.AppendAllTextAsync(upper, "tampered distinct file");
-        Assert.True(service.HasValidAttestationForPdf(run, ReportKinds.Certification, old.PdfPath));
-        Assert.False(service.HasValidAttestationForPdf(run, ReportKinds.Certification, upper));
-        var exports = ResultsViewModel.CollectExportReportFiles(run).ToArray();
-        Assert.Contains(exports, entry => entry.SourcePath == old.PdfPath && entry.RelativeName.StartsWith("history", StringComparison.Ordinal));
-        Assert.Contains(exports, entry => entry.SourcePath == upper && entry.RelativeName.StartsWith("history", StringComparison.Ordinal));
-        Assert.Equal(exports.Length, exports.Select(entry => entry.RelativeName).Distinct(StringComparer.Ordinal).Count());
-        var results = new ResultsViewModel(store, new FakeReportService(), attestation: service);
-        string? printed = null;
-        results.CertifiedPrintReady += (_, path) => printed = path;
-        await results.RequestCertifiedPrintAsync(upper);
-        await results.WaitForReportVerificationAsync();
-        Assert.Null(printed);
-        Assert.Contains("Verification failed", results.Status, StringComparison.Ordinal);
-        await results.RequestCertifiedPrintAsync(old.PdfPath);
-        await results.WaitForReportVerificationAsync();
-        Assert.Equal(old.PdfPath, printed);
-        Assert.False(results.ShowAttestationPrompt);
-        var printer = new CapturingPrinter();
-        var preview = new ReportPreviewViewModel(store, new FakeReportService(), attestation: service, printer: printer)
-        { UiScheduler = action => action(), PreviewRenderer = _ => [] };
-        await preview.LoadFromPathAsync(upper);
-        await preview.PrintCommand.ExecuteAsync();
-        Assert.Null(printer.PrintedPath);
-        Assert.False(preview.ShowSigningPrompt);
-        Assert.Equal(upper, preview.PdfPath);
-        Assert.Contains("issued revision remains unchanged", preview.Status, StringComparison.Ordinal);
-        await preview.LoadFromPathAsync(old.PdfPath);
-        await preview.PrintCommand.ExecuteAsync();
-        Assert.Equal(old.PdfPath, printer.PrintedPath);
-        Assert.False(preview.ShowSigningPrompt);
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => store.SaveAsync(run));
     }
 
     [Theory]
@@ -302,7 +259,7 @@ public sealed class SelectedIssuedEvidenceTests : IDisposable
         await File.WriteAllTextAsync(sidecarPath, "{ malformed evidence");
         var settings = new AppSettings { RequireAttestationBeforeExport = required };
         var service = new ReportAttestationService(new MockOperatorCredentialBroker(canSign: true), store, settings);
-        _ = Assert.Throws<JsonException>(() => service.HasValidAttestationForPdf(run, ReportKinds.Certification, selected.PdfPath));
+        Assert.False(service.HasValidAttestationForPdf(run, ReportKinds.Certification, selected.PdfPath));
         var actions = new CapturingActions();
         var preview = new ReportPreviewViewModel(store, new FakeReportService(), attestation: service,
             desktop: actions, printer: actions, settings: settings)
@@ -315,27 +272,144 @@ public sealed class SelectedIssuedEvidenceTests : IDisposable
             case "Print": await preview.PrintCommand.ExecuteAsync(); break;
         }
         var blocked = required && action != "Open";
-        Assert.Equal(blocked ? null : selected.PdfPath, actions.Path);
+        if (blocked)
+        {
+            Assert.Null(actions.Path);
+            Assert.Null(actions.Bytes);
+        }
+        else
+        {
+            Assert.NotNull(actions.Path);
+            Assert.False(ReportAttestationService.PathEquals(selected.PdfPath, actions.Path));
+            Assert.Equal(await File.ReadAllBytesAsync(selected.PdfPath), actions.Bytes);
+        }
         Assert.False(preview.ShowSigningPrompt);
         Assert.Equal(selected.PdfPath, preview.PdfPath);
         Assert.False(preview.IsBusy);
-        if (blocked) Assert.Contains("Report action failed", preview.Status, StringComparison.Ordinal);
+        if (blocked) Assert.Contains("Select a working copy", preview.Status, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Moved_legacy_and_revisioned_issues_preview_and_directory_export_exact_captured_bytes()
+    {
+        var originalRoot = Path.Combine(_root, "original-runs");
+        var (originalStore, originalRun, _, legacy, revisioned) =
+            await CreateIssuesAsync(unrevisioned: true, originalRoot);
+        var legacyPdf = await File.ReadAllBytesAsync(legacy.PdfPath);
+        var revisionedPdf = await File.ReadAllBytesAsync(revisioned.PdfPath);
+        var legacySidecar = await File.ReadAllBytesAsync(
+            ReportAttestationService.FindRecordedAttestation(originalRun, legacy)!.SidecarPath!);
+        var revisionedSidecar = await File.ReadAllBytesAsync(
+            ReportAttestationService.FindRecordedAttestation(originalRun, revisioned)!.SidecarPath!);
+        var revisionedId = revisioned.RevisionId!;
+
+        var migrated = Assert.IsType<TestRunRecord>(await originalStore.LoadAsync(originalRun.RunId));
+        await originalStore.SaveAsync(migrated);
+        var movedRoot = Path.Combine(_root, "moved-runs");
+        Directory.Move(originalRoot, movedRoot);
+
+        var movedStore = new FileRunStore(movedRoot);
+        var movedRun = Assert.IsType<TestRunRecord>(await movedStore.LoadAsync(originalRun.RunId));
+        var movedLegacy = movedRun.Reports.Single(report => ReportArtifactRoles.IsIssued(report.Role)
+            && report.RevisionId is null);
+        var movedRevisioned = movedRun.Reports.Single(report => report.RevisionId == revisionedId);
+        var settings = new AppSettings { RequireAttestationBeforeExport = true };
+        var attestation = new ReportAttestationService(new MockOperatorCredentialBroker(canSign: true), movedStore, settings);
+        Assert.True(attestation.HasValidAttestationForPdf(movedRun, ReportKinds.Certification, movedLegacy.PdfPath));
+        Assert.True(attestation.HasValidAttestationForPdf(movedRun, ReportKinds.Certification, movedRevisioned.PdfPath));
+
+        foreach (var (artifact, expected) in new[]
+                 {
+                     (movedLegacy, legacyPdf),
+                     (movedRevisioned, revisionedPdf),
+                 })
+        {
+            string? renderedPath = null;
+            byte[]? renderedBytes = null;
+            var preview = new ReportPreviewViewModel(movedStore, new FakeReportService(), attestation: attestation)
+            {
+                UiScheduler = callback => callback(),
+                PreviewRenderer = capturedPath =>
+                {
+                    renderedPath = capturedPath;
+                    renderedBytes = File.ReadAllBytes(capturedPath);
+                    return [];
+                },
+            };
+
+            await preview.LoadFromPathAsync(artifact.PdfPath);
+
+            Assert.NotNull(renderedPath);
+            Assert.False(ReportAttestationService.PathEquals(artifact.PdfPath, renderedPath));
+            Assert.Equal(expected, renderedBytes);
+            Assert.DoesNotContain("Verification failed", preview.Status, StringComparison.Ordinal);
+        }
+
+        var output = Path.Combine(_root, "moved-export");
+        var targets = new ExportTargetService(new AppSettings { ExportDirectory = output }, _root,
+            removableRoots: () => []);
+        var results = new ResultsViewModel(movedStore, new FakeReportService(), exportTargets: targets,
+            attestation: attestation);
+        await results.OpenRunByIdAsync(movedRun.RunId);
+        await results.WaitForReportVerificationAsync();
+        await results.ExportPackageCommand.ExecuteAsync();
+
+        var package = Path.Combine(output, "run-" + movedRun.RunId);
+        Assert.Contains("Exported package", results.Status, StringComparison.Ordinal);
+        Assert.Equal(revisionedPdf, await File.ReadAllBytesAsync(Path.Combine(package, "certification.pdf")));
+        Assert.Equal(legacyPdf, await File.ReadAllBytesAsync(Path.Combine(package, "history", "certification",
+            "certification", "certification.pdf")));
+        Assert.Equal(revisionedPdf, await File.ReadAllBytesAsync(Path.Combine(package, "history", "certification",
+            revisionedId, "certification.pdf")));
+        Assert.Equal(legacySidecar, await File.ReadAllBytesAsync(Path.Combine(package, "history", "certification",
+            "certification", "certification.attestation.json")));
+        Assert.Equal(revisionedSidecar, await File.ReadAllBytesAsync(Path.Combine(package, "history", "certification",
+            revisionedId, "certification.attestation.json")));
+    }
+
+    [Fact]
+    public async Task Existing_unowned_pdf_is_refused_before_preview_decoding()
+    {
+        var store = new FileRunStore(Path.Combine(_root, "unowned-runs"));
+        var outside = Path.Combine(_root, "unowned.pdf");
+        await File.WriteAllTextAsync(outside, "%PDF-unowned");
+        var decoded = false;
+        var preview = new ReportPreviewViewModel(store, new FakeReportService())
+        {
+            UiScheduler = callback => callback(),
+            PreviewRenderer = _ => { decoded = true; return []; },
+        };
+
+        await preview.LoadFromPathAsync(outside);
+
+        Assert.False(decoded);
+        Assert.Contains("Verification failed", preview.Status, StringComparison.Ordinal);
+        Assert.Empty(preview.Pages);
     }
 
     private sealed class CapturingActions : IReportDesktopActions, IReportPrintService
     {
         public string? Path { get; private set; }
+        public byte[]? Bytes { get; private set; }
         public Task<string?> SaveCopyAsync(string path, CancellationToken cancellationToken = default)
-        { cancellationToken.ThrowIfCancellationRequested(); Path = path; return Task.FromResult<string?>("saved.pdf"); }
+        { Capture(path, cancellationToken); return Task.FromResult<string?>("saved.pdf"); }
         public Task<string> PrintAsync(string path, CancellationToken cancellationToken = default)
-        { cancellationToken.ThrowIfCancellationRequested(); Path = path; return Task.FromResult("Printed."); }
+        { Capture(path, cancellationToken); return Task.FromResult("Printed."); }
         public Task OpenInViewerAsync(string path, CancellationToken cancellationToken = default)
-        { cancellationToken.ThrowIfCancellationRequested(); Path = path; return Task.CompletedTask; }
+        { Capture(path, cancellationToken); return Task.CompletedTask; }
+
+        private void Capture(string path, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Path = path;
+            Bytes = File.ReadAllBytes(path);
+        }
     }
 
-    private async Task<(FileRunStore, TestRunRecord, ReportAttestationService, RunReportArtifact, RunReportArtifact)> CreateIssuesAsync(bool unrevisioned)
+    private async Task<(FileRunStore, TestRunRecord, ReportAttestationService, RunReportArtifact, RunReportArtifact)> CreateIssuesAsync(
+        bool unrevisioned, string? runsRoot = null)
     {
-        var store = new FileRunStore(_root);
+        var store = new FileRunStore(runsRoot ?? _root);
         var run = new TestRunRecord { RunId = "selected-evidence" };
         var working = Path.Combine(store.GetRunDirectory(run.RunId), "certification.pdf");
         await File.WriteAllTextAsync(working, "%PDF-mock-evidence");
@@ -350,17 +424,24 @@ public sealed class SelectedIssuedEvidenceTests : IDisposable
         var latest = ReportRevisions.Latest(run, ReportKinds.Certification)!;
         if (unrevisioned)
         {
-            // Current schema4 also permits artifacts predating the optional revision metadata.
-            foreach (var artifact in run.Reports.Where(r => ReportArtifactRoles.IsIssued(r.Role)))
-            {
-                var stamp = run.Attestations.Single(a => a.RevisionId == artifact.RevisionId);
-                var sidecar = JsonSerializer.Deserialize(await File.ReadAllBytesAsync(stamp.SidecarPath!),
-                    AppJsonContext.Default.ReportAttestationSidecar)!;
-                artifact.RevisionId = stamp.RevisionId = sidecar.Attestation.RevisionId = null;
-                artifact.RevisionNumber = 0;
-                artifact.RunSnapshotPath = artifact.SidecarSha256 = null;
-                await File.WriteAllTextAsync(stamp.SidecarPath!, JsonSerializer.Serialize(sidecar, AppJsonContext.Default.ReportAttestationSidecar));
-            }
+            // One legacy issue can be identified by its exact role suffix. Multiple null revisions are ambiguous.
+            var stamp = run.Attestations.Single(a => a.RevisionId == old.RevisionId);
+            var sidecar = JsonSerializer.Deserialize(await File.ReadAllBytesAsync(stamp.SidecarPath!),
+                AppJsonContext.Default.ReportAttestationSidecar)!;
+            var legacyPdf = Path.Combine(store.GetRunDirectory(run.RunId), ReportArtifactRoles.DirectoryName,
+                ReportKinds.Certification + ".pdf");
+            var legacySidecar = Path.ChangeExtension(legacyPdf, ".attestation.json");
+            File.Move(old.PdfPath, legacyPdf);
+            File.Move(stamp.SidecarPath!, legacySidecar);
+            old.PdfPath = legacyPdf;
+            stamp.SidecarPath = legacySidecar;
+            sidecar.Attestation.SidecarPath = Path.GetRelativePath(store.GetRunDirectory(run.RunId), legacySidecar)
+                .Replace('\\', '/');
+            old.RevisionId = stamp.RevisionId = sidecar.Attestation.RevisionId = null;
+            old.RevisionNumber = 0;
+            old.RunSnapshotPath = old.SidecarSha256 = null;
+            await File.WriteAllTextAsync(legacySidecar,
+                JsonSerializer.Serialize(sidecar, AppJsonContext.Default.ReportAttestationSidecar));
             old.GeneratedAt = DateTimeOffset.UnixEpoch;
             latest.GeneratedAt = DateTimeOffset.UnixEpoch.AddSeconds(1);
             await File.WriteAllTextAsync(Path.Combine(store.GetRunDirectory(run.RunId), "run.json"),

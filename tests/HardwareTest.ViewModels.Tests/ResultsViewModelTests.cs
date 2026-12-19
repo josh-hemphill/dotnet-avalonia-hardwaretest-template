@@ -1396,6 +1396,9 @@ public sealed class ResultsViewModelTests
         var store = new FakeRunStore();
         var working = Path.Combine(store.GetRunDirectory("legacy-export"), "status.pdf");
         _ = Directory.CreateDirectory(Path.GetDirectoryName(working)!);
+        var issued = Path.Combine(store.GetRunDirectory("legacy-export"), ReportArtifactRoles.DirectoryName,
+            ReportKinds.Status, "latest");
+        _ = Directory.CreateDirectory(issued);
         await File.WriteAllTextAsync(working, "working bytes");
         store.Seed(new TestRunRecord
         {
@@ -1405,7 +1408,7 @@ public sealed class ResultsViewModelTests
             {
                 Kind = ReportKinds.Status, Role = ReportArtifactRoles.Issued,
                 RevisionId = "latest", RevisionNumber = 1,
-                PdfPath = nullPath ? null! : Path.Combine(Path.GetDirectoryName(working)!, "missing.pdf"),
+                PdfPath = nullPath ? null! : Path.Combine(issued, "status-latest.pdf"),
             }],
         });
         var export = new CapturingExportTargetService();

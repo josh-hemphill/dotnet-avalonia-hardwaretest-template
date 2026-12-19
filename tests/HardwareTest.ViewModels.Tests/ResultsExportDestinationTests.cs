@@ -96,6 +96,25 @@ public sealed class ResultsExportDestinationTests
     }
 
     [Fact]
+    public async Task Linked_csv_evidence_refuses_export_without_creating_a_package()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var fixture = new ExportFixture();
+        var results = Path.Combine(Path.GetDirectoryName(fixture.RunJsonPath)!, "opentap-results");
+        _ = Directory.CreateDirectory(results);
+        var outside = Path.Combine(Path.GetDirectoryName(results)!, "outside.csv");
+        await File.WriteAllTextAsync(outside, "secret,value");
+        _ = File.CreateSymbolicLink(Path.Combine(results, "linked.csv"), outside);
+        var vm = await fixture.OpenAsync();
+
+        await vm.ExportPackageCommand.ExecuteAsync();
+
+        Assert.StartsWith("Export failed", vm.Status, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(fixture.FirstRoot));
+        Assert.False(Directory.Exists(fixture.SecondRoot));
+    }
+
+    [Fact]
     public async Task Export_from_a_stale_detail_uses_the_same_committed_json_and_pdf_generation()
     {
         var root = Directory.CreateTempSubdirectory("export-generation-");

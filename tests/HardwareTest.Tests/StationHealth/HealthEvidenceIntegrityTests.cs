@@ -123,7 +123,7 @@ public sealed class HealthEvidenceIntegrityTests
     {
         using var temp = new TempDataDirectory();
         var store = new FileRunStore(temp.RunsDirectory);
-        var suites = new FileSuiteRunStore(store, Path.Combine(temp.Path, "suites"));
+        var suites = new FileSuiteRunStore(store, temp.RunsDirectory);
         using var reports = new TypstReportService(store, new AppSettings(), suites);
         var suite = new SuiteRunRecord { SuiteRunId = "suite", StartedAt = Start, PlanRuns = [Approved()] };
         _ = await reports.GenerateSuitePdfAsync(suite);

@@ -85,8 +85,33 @@ public sealed class ReportDesktopActions(Func<Window?> window, string managedRun
                 if (directory.LinkTarget is not null) current = directory.ResolveLinkTarget(returnFinalTarget: true)!.FullName;
             }
         }
-        return current;
+        // A symlink may itself point through the system /var or /tmp aliases.
+        // Ask Darwin for the complete existing parent chain on both sides of the check.
+        if (!OperatingSystem.IsMacOS()) return current;
+        var ancestor = current;
+        nint resolved;
+        while ((resolved = ResolveMacDirectory(ancestor, 0)) == 0)
+        {
+            const int NoSuchFileOrDirectory = 2;
+            if (System.Runtime.InteropServices.Marshal.GetLastPInvokeError() != NoSuchFileOrDirectory ||
+                new DirectoryInfo(ancestor).LinkTarget is not null)
+                throw new IOException("Cannot verify the save destination directory.");
+            ancestor = Path.GetDirectoryName(ancestor) ?? throw new IOException("Missing save directory root.");
+        }
+        try
+        {
+            var canonical = System.Runtime.InteropServices.Marshal.PtrToStringUTF8(resolved)
+                ?? throw new IOException("Invalid save directory.");
+            return ancestor == current ? canonical : Path.Combine(canonical, Path.GetRelativePath(ancestor, current));
+        }
+        finally { FreePath(resolved); }
     }
+
+    [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "realpath", SetLastError = true)]
+    private static extern nint ResolveMacDirectory(
+        [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPUTF8Str)] string path, nint result);
+    [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "free")]
+    private static extern void FreePath(nint value);
 
     public Task OpenInViewerAsync(string pdfPath, CancellationToken cancellationToken = default) => viewer?.OpenAsync(pdfPath, cancellationToken) ?? Task.Run(() =>
     {

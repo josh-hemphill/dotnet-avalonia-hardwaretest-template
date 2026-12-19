@@ -1,3 +1,4 @@
+using HardwareTest.Core.Credentials;
 using HardwareTest.Core.Runs;
 using HardwareTest.Features.ReportPreview;
 using HardwareTest.Reporting;
@@ -41,7 +42,8 @@ public sealed class ReportPrintCancellationTests : IDisposable
         await vm.PrintFromPathAsync(otherPath);
         Assert.True(printer.Token.IsCancellationRequested);
         Assert.True(vm.IsPrinting);
-        Assert.Equal(firstPath, Assert.Single(printer.Paths));
+        Assert.False(ReportAttestationService.PathEquals(firstPath, Assert.Single(printer.Paths)));
+        Assert.Equal(await File.ReadAllBytesAsync(firstPath!), Assert.Single(printer.Bytes));
         var currentStatus = vm.Status;
         printer.Release.SetResult("Print cancelled. No submission was confirmed.");
         await print;
@@ -50,7 +52,8 @@ public sealed class ReportPrintCancellationTests : IDisposable
         Assert.Equal(currentStatus, vm.Status);
         Assert.StartsWith("Previous print job:", vm.PrintStatus);
         await vm.PrintCommand.ExecuteAsync();
-        Assert.Equal(otherPath, printer.Paths[1]);
+        Assert.False(ReportAttestationService.PathEquals(otherPath, printer.Paths[1]));
+        Assert.Equal(await File.ReadAllBytesAsync(otherPath), printer.Bytes[1]);
     }
 
     [Fact]
@@ -88,7 +91,7 @@ public sealed class ReportPrintCancellationTests : IDisposable
     private static async Task<string> SeedAsync(FileRunStore store, string id)
     {
         var path = Path.Combine(store.GetRunDirectory(id), "status.pdf");
-        await File.WriteAllTextAsync(path, "%PDF-1.4 test seam");
+        await File.WriteAllTextAsync(path, "%PDF-1.4 test seam " + id);
         await store.SaveAsync(new TestRunRecord { RunId = id, Reports = [new() { Kind = "status", PdfPath = path }] });
         return path;
     }
@@ -99,9 +102,11 @@ public sealed class ReportPrintCancellationTests : IDisposable
         public TaskCompletionSource<string> Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public CancellationToken Token { get; private set; }
         public List<string> Paths { get; } = [];
+        public List<byte[]> Bytes { get; } = [];
         public async Task<string> PrintAsync(string pdfPath, CancellationToken cancellationToken = default)
         {
             Paths.Add(pdfPath);
+            Bytes.Add(await File.ReadAllBytesAsync(pdfPath, cancellationToken));
             if (Paths.Count > 1) return "Submitted to printer.";
             Token = cancellationToken;
             _ = Started.TrySetResult();
