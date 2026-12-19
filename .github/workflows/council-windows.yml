@@ -1,0 +1,31 @@
+name: Windows release fixture compatibility
+on:
+  push:
+    branches: [codex/council-windows-fixture]
+permissions: {}
+jobs:
+  container:
+    runs-on: windows-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check the system containers against the policy read contract
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $shared = [Environment]::GetFolderPath("CommonApplicationData")
+          foreach ($path in @($shared, [IO.Path]::GetPathRoot($shared))) {
+            $acl = Get-Acl -LiteralPath $path
+            $sid = [System.Security.Principal.SecurityIdentifier]
+            $owner = $acl.GetOwner($sid).Value
+            $trusted = @('S-1-5-18','S-1-5-32-544')
+            $servicing = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+            $privileged = $owner -in $trusted
+            $installer = $owner -eq $servicing
+            Write-Host "$path admin/system owner $privileged, servicing owner $installer"
+            foreach ($ace in $acl.GetAccessRules($true, $true, $sid)) {
+              if ($ace.AccessControlType -ne 'Allow' -or $ace.IdentityReference.Value -in $trusted) { continue }
+              if (([int]$ace.FileSystemRights -band 0x500d0156) -eq 0) { continue }
+              $systemService = $ace.IdentityReference.Value -eq $servicing
+              Write-Host "Servicing $systemService $($ace.PropagationFlags) $($ace.FileSystemRights)"
+            }
+          }
