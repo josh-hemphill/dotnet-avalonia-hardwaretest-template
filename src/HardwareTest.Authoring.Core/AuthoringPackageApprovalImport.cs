@@ -71,15 +71,17 @@ internal static partial class AuthoringPackageImport
     internal static void InstallAuthenticated(HardwareTest.OpenTap.Host.AuthoringArchiveSnapshot snapshot,
         HardwareTest.MachinePolicy.MachinePackagePin? approval, string home, AuthoringManifest manifest,
         Action<string, string> copy, CancellationToken cancellationToken, ExecutablePackageReadBudget? budget,
-        Action<string>? afterWrite = null, Action<string>? beforeParse = null)
+        Action<string>? afterWrite = null, Action<string>? beforeParse = null, Action? beforeInspection = null)
     {
         var temp = Path.Combine(Path.GetTempPath(), "ht-approved-" + Guid.NewGuid().ToString("N") + ".TapPackage");
         try
         {
             using var source = new MemoryStream(snapshot.Bytes, writable: false);
-            var bounded = CaptureArchive(source, temp, cancellationToken);
-            if (!HardwareTest.MachinePolicy.MachinePolicySnapshot.SameHash(bounded.Sha256, snapshot.Sha256))
-                throw new AuthoringWorkspaceException("The approved archive changed.");
+            var bounded = CaptureArchive(source, temp, cancellationToken, authorize: (digest, _) =>
+            {
+                if (!HardwareTest.MachinePolicy.MachinePolicySnapshot.SameHash(digest, snapshot.Sha256))
+                    throw new AuthoringWorkspaceException("The approved archive changed.");
+            }, beforeInspection: beforeInspection);
             Install(bounded, home, manifest, (src, dest, token) => copy(src, dest),
                 cancellationToken, afterWrite, beforeParse, approval, budget);
         }

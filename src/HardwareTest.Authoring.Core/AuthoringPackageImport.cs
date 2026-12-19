@@ -29,6 +29,9 @@ internal readonly record struct AuthoringArchiveLimits(
     }
 }
 
+// The coordinator transfers opaque bytes. Only the authorized child interprets the archive.
+internal sealed record AuthoringPackageReceipt(string Path, string Sha256, long CompressedBytes);
+
 internal sealed record AuthoringArchiveSnapshot(
     string Path,
     string Sha256,
@@ -78,7 +81,41 @@ internal static partial class AuthoringPackageImport
 
     internal static AuthoringArchiveSnapshot CaptureArchive(Stream input, string destination,
         CancellationToken cancellationToken, AuthoringArchiveLimits? limits = null,
-        AuthoringArchiveOperationBudget? operationBudget = null)
+        AuthoringArchiveOperationBudget? operationBudget = null, Action<string, long>? authorize = null,
+        Action? beforeInspection = null)
+        => CaptureBounded(input, destination, cancellationToken, limits, operationBudget,
+            (output, digest, total, selectedLimits, available) =>
+            {
+                authorize?.Invoke(digest, total);
+                cancellationToken.ThrowIfCancellationRequested();
+                var inspectionLimits = selectedLimits with
+                {
+                    MaximumArchiveBytes = available,
+                    MaximumExpandedBytes = Math.Min(selectedLimits.MaximumExpandedBytes,
+                        operationBudget?.RemainingExpandedBytes ?? selectedLimits.MaximumExpandedBytes),
+                    MaximumEntries = Math.Min(selectedLimits.MaximumEntries,
+                        operationBudget?.RemainingEntries ?? selectedLimits.MaximumEntries)
+                };
+                output.Position = 0;
+                beforeInspection?.Invoke();
+                var inspection = InspectArchive(output, inspectionLimits, cancellationToken);
+                operationBudget?.Reserve(total, inspection.ExpandedBytes, inspection.Entries);
+                return new AuthoringArchiveSnapshot(destination, digest, total,
+                    inspection.ExpandedBytes, inspection.Entries, selectedLimits);
+            });
+
+    internal static AuthoringPackageReceipt CaptureOpaque(string path, string destination,
+        CancellationToken cancellationToken)
+    {
+        using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+            bufferSize: 64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        return CaptureBounded(input, destination, cancellationToken, null, null,
+            (_, digest, total, _, _) => new AuthoringPackageReceipt(destination, digest, total));
+    }
+
+    private static T CaptureBounded<T>(Stream input, string destination, CancellationToken cancellationToken,
+        AuthoringArchiveLimits? limits, AuthoringArchiveOperationBudget? operationBudget,
+        Func<FileStream, string, long, AuthoringArchiveLimits, long, T> complete)
     {
         ArgumentNullException.ThrowIfNull(input);
         var selectedLimits = limits ?? AuthoringArchiveLimits.Default;
@@ -97,7 +134,7 @@ internal static partial class AuthoringPackageImport
         var createdDestination = false;
         try
         {
-            using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+            using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None,
                 bufferSize: 64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
             createdDestination = true;
             using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -120,19 +157,8 @@ internal static partial class AuthoringPackageImport
                 if (declaredLength is not null && total != declaredLength)
                     throw new AuthoringWorkspaceException("Offline archive changed while it was being captured.");
                 output.Flush(flushToDisk: true);
-                output.Dispose();
-                var inspectionLimits = selectedLimits with
-                {
-                    MaximumArchiveBytes = available,
-                    MaximumExpandedBytes = Math.Min(selectedLimits.MaximumExpandedBytes,
-                        operationBudget?.RemainingExpandedBytes ?? selectedLimits.MaximumExpandedBytes),
-                    MaximumEntries = Math.Min(selectedLimits.MaximumEntries,
-                        operationBudget?.RemainingEntries ?? selectedLimits.MaximumEntries)
-                };
-                var inspection = InspectArchive(destination, inspectionLimits, cancellationToken);
-                operationBudget?.Reserve(total, inspection.ExpandedBytes, inspection.Entries);
-                return new(destination, Convert.ToHexString(hash.GetHashAndReset()), total,
-                    inspection.ExpandedBytes, inspection.Entries, selectedLimits);
+                // Keep the exclusive handle through authorization and the first ZIP read.
+                return complete(output, Convert.ToHexString(hash.GetHashAndReset()), total, selectedLimits, available);
             }
             finally { ArrayPool<byte>.Shared.Return(buffer); }
         }
@@ -154,10 +180,13 @@ internal static partial class AuthoringPackageImport
         var info = new FileInfo(path);
         if (!info.Exists || info.Length != expectedLength || info.Length > selectedLimits.MaximumArchiveBytes)
             throw new AuthoringWorkspaceException("Offline import identity differs from captured request.");
-        var actualHash = HashArchive(path, selectedLimits.MaximumArchiveBytes, cancellationToken);
+        using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+            bufferSize: 64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        var actualHash = HashArchive(input, selectedLimits.MaximumArchiveBytes, cancellationToken);
         if (!actualHash.Equals(expectedSha256, StringComparison.OrdinalIgnoreCase))
             throw new AuthoringWorkspaceException("Offline import identity differs from captured request.");
-        var inspection = InspectArchive(path, selectedLimits, cancellationToken);
+        input.Position = 0;
+        var inspection = InspectArchive(input, selectedLimits, cancellationToken);
         if (inspection.ExpandedBytes != expectedExpandedBytes || inspection.Entries != expectedEntries)
             throw new AuthoringWorkspaceException("Offline import resource pins differ from the captured request.");
         return new(path, actualHash, info.Length, inspection.ExpandedBytes, inspection.Entries, selectedLimits);
@@ -273,14 +302,6 @@ internal static partial class AuthoringPackageImport
     }
 
     private sealed record PackageLayout(string Name, IReadOnlyList<string> Files);
-    private static ArchiveInspection InspectArchive(string path, AuthoringArchiveLimits limits,
-        CancellationToken cancellationToken)
-    {
-        using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
-            bufferSize: 64 * 1024, FileOptions.RandomAccess);
-        return InspectArchive(input, limits, cancellationToken);
-    }
-
     private static void ExtractArchive(IReadOnlyList<ArchiveEntryPlan> plan, string owned,
         AuthoringArchiveLimits limits, CancellationToken cancellationToken,
         Action<string>? afterExtractionWrite)
@@ -472,11 +493,9 @@ internal static partial class AuthoringPackageImport
         return normalized.Replace('/', Path.DirectorySeparatorChar);
     }
 
-    private static string HashArchive(string path, long maximumBytes, CancellationToken cancellationToken)
+    private static string HashArchive(Stream input, long maximumBytes, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
-            bufferSize: 64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
         var expectedLength = input.Length;
         if (expectedLength > maximumBytes)
             throw new AuthoringWorkspaceException("Offline archive exceeds the supported compressed-size limit.");

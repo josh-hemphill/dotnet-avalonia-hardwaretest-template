@@ -13,6 +13,7 @@ public sealed class OpenTapHomeBootstrapper : IOpenTapHomeBootstrapper
 {
     internal Func<AuthoringPackageDependency, string, CancellationToken, Stream>? DownloadPackage { get; init; }
     internal Func<AuthoringPackageApproval, bool>? ApproveDownloadedPackage { get; init; }
+    internal Action? BeforeArchiveInspection { get; init; }
     internal Action<AuthoringPackageApproval>? BeforeParseDownloadedPackage { get; init; }
     internal Action<string>? BeforeParseImportedPackage { get; init; }
     internal Action<string>? AfterArchiveExtractionWrite { get; init; }
@@ -130,14 +131,14 @@ public sealed class OpenTapHomeBootstrapper : IOpenTapHomeBootstrapper
         var packageBudget = new ExecutablePackageReadBudget();
         if (options.OfflinePackageSnapshot is { } staged)
         {
-            var checkedSnapshot = AuthoringPackageImport.ReopenArchiveSnapshot(staged, options.CancellationToken);
-            var ownedBytes = ExecutablePackageTrust.Capture(checkedSnapshot.Path, options.CancellationToken, packageBudget);
-            if (!HardwareTest.MachinePolicy.MachinePolicySnapshot.SameHash(ownedBytes.Sha256, checkedSnapshot.Sha256))
-                throw new AuthoringWorkspaceException("Staged package changed.");
+            var ownedBytes = ExecutablePackageTrust.Capture(staged.Path, options.CancellationToken, packageBudget);
+            if (ownedBytes.Bytes.LongLength != staged.CompressedBytes ||
+                !HardwareTest.MachinePolicy.MachinePolicySnapshot.SameHash(ownedBytes.Sha256, staged.Sha256))
+                throw new AuthoringWorkspaceException("Offline import identity differs from captured request.");
             var pin = ExecutablePackageTrust.RequirePackageArchive(ownedBytes, null, homeRoot,
                 options.AllowUnsignedDevelopmentPackages, ApprovalPolicy);
             AuthoringPackageImport.InstallAuthenticated(ownedBytes, pin, homeRoot, workspace.Manifest,
-                CopyDirectory, options.CancellationToken, packageBudget, AfterArchiveExtractionWrite, BeforeParseImportedPackage);
+                CopyDirectory, options.CancellationToken, packageBudget, AfterArchiveExtractionWrite, BeforeParseImportedPackage, BeforeArchiveInspection);
         }
         else InstallOptionalFilePackage(options.OfflinePackagePath, homeRoot, workspace.Manifest,
             options.AllowUnsignedDevelopmentPackages, options.CancellationToken, packageBudget, ApprovalPolicy);
@@ -156,7 +157,7 @@ public sealed class OpenTapHomeBootstrapper : IOpenTapHomeBootstrapper
         if (string.IsNullOrWhiteSpace(options.OfflinePackagePath) && !options.Offline)
             AuthoringPackageDownloads.Prepare(workspace.Manifest, homeRoot, options.PackageRepositoryUrl ?? AuthoringPackageDownloads.DefaultRepository,
                 options.Progress, DownloadPackage, ApproveDownloadedPackage, BeforeParseDownloadedPackage,
-                ArchiveLimits, DownloadDeadline, options.CancellationToken, ApprovalPolicy);
+                ArchiveLimits, DownloadDeadline, options.CancellationToken, ApprovalPolicy, BeforeArchiveInspection);
 
         var home = new OpenTapHome(homeRoot);
         if (StandaloneVisaReadiness.ExecutionPrerequisite(home, requiresInstrumentLibrary: false) is { } unavailable)

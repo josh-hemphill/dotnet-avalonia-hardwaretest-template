@@ -114,24 +114,52 @@ public sealed class AuthoringPackageDownloadTests : IDisposable
         Assert.False(contacted);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Machine_pin_is_required_before_the_first_zip_read_for_downloads(bool dependency)
+    {
+        using var direct = Archive("Required fixture", "1.2.0", "Transitive fixture");
+        var path = Path.Combine(root, "approved.TapPackage");
+        File.WriteAllBytes(path, direct.ToArray());
+        var policy = AuthoringMachinePolicyFixture.ForPackages(root, (path, "Required fixture", "1.2.0")).ApprovalPolicy;
+        var inspections = 0;
+        var home = Path.Combine(root, "pin-check");
+        var bootstrap = new OpenTapHomeBootstrapper
+        {
+            ApprovalPolicy = policy,
+            DownloadPackage = (requirement, _, _) => dependency && requirement.Package == "Required fixture"
+                ? new MemoryStream(direct.ToArray()) : new MemoryStream("unapproved"u8.ToArray()),
+            BeforeArchiveInspection = () => inspections++
+        };
+        var error = Assert.Throws<AuthoringWorkspaceException>(() => bootstrap.Bootstrap(RequiredWorkspace(),
+            new() { HomeDirectory = home, Offline = false }));
+        Assert.Contains("not approved by the protected machine policy", error.ToString(), StringComparison.Ordinal);
+        Assert.Equal(dependency ? 1 : 0, inspections);
+        Assert.False(Directory.Exists(home));
+    }
+
     [Fact]
     public void Unapproved_download_never_reaches_package_parser_or_selected_home()
     {
         var home = Path.Combine(root, "selected");
         _ = Directory.CreateDirectory(home);
         File.WriteAllText(Path.Combine(home, "marker.txt"), "prior home");
+        var inspections = 0;
         var parsed = 0;
         var workspace = RequiredWorkspace();
         var bootstrap = new OpenTapHomeBootstrapper
         {
             DownloadPackage = (_, _, _) => Archive("Required fixture", "1.2.0"),
             ApproveDownloadedPackage = _ => false,
+            BeforeArchiveInspection = () => inspections++,
             BeforeParseDownloadedPackage = _ => parsed++
         };
 
         _ = Assert.Throws<AuthoringWorkspaceException>(() => bootstrap.Bootstrap(workspace,
             new() { HomeDirectory = home, Offline = false }));
 
+        Assert.Equal(0, inspections);
         Assert.Equal(0, parsed);
         Assert.Equal("prior home", File.ReadAllText(Path.Combine(home, "marker.txt")));
         Assert.Single(Directory.GetFiles(home, "*", SearchOption.AllDirectories));
@@ -182,6 +210,7 @@ public sealed class AuthoringPackageDownloadTests : IDisposable
         var home = Path.Combine(root, "unapproved-transitive");
         _ = Directory.CreateDirectory(home);
         File.WriteAllText(Path.Combine(home, "marker.txt"), "prior home");
+        var inspections = 0;
         var parsed = new List<string>();
         var bootstrap = new OpenTapHomeBootstrapper
         {
@@ -190,12 +219,14 @@ public sealed class AuthoringPackageDownloadTests : IDisposable
             DownloadPackage = (requirement, _, _) => new ChunkedStream(
                 requirement.Package == "Required fixture" ? directBytes : transitiveBytes, 17),
             ApproveDownloadedPackage = approval => approval.Package != "Transitive fixture",
+            BeforeArchiveInspection = () => inspections++,
             BeforeParseDownloadedPackage = approval => parsed.Add(approval.Package)
         };
 
         _ = Assert.Throws<AuthoringWorkspaceException>(() => bootstrap.Bootstrap(RequiredWorkspace(),
             new() { HomeDirectory = home, Offline = false }));
 
+        Assert.Equal(1, inspections);
         Assert.Equal(["Required fixture"], parsed);
         Assert.Equal("prior home", File.ReadAllText(Path.Combine(home, "marker.txt")));
         Assert.Equal(["marker.txt"], Directory.GetFiles(home, "*", SearchOption.AllDirectories)
