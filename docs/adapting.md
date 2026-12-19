@@ -307,7 +307,7 @@ For an OpenTAP `Capture` table, publish `CaptureId` to identify one acquisition 
 
 ### MES / QA file export
 
-Set `AppSettings.ExportOpenTapResults` (Settings → **Export OpenTAP results (CSV)**). During each run the host writes published OpenTAP tables to `{DataDirectory}/runs/{runId}/opentap-results/{TableName}.csv`. Typst PDFs and `run.json` are unchanged. Default is off.
+Set `AppSettings.ExportOpenTapResults` (Settings → **Export OpenTAP results (CSV)**). During each run the host writes published OpenTAP tables to `{DataDirectory}/runs/{runId}/opentap-results/{TableName}.csv`. These operator-facing CSV files are a transformed-text export: formula-like text headers, metadata, and cells are prefixed with an apostrophe so spreadsheet applications treat them as inert text, while typed numeric cells remain numeric. They are not an exact raw-text format; integrations requiring original plugin text should publish a separate non-spreadsheet artifact. Typst PDFs and `run.json` are unchanged. Default is off.
 
 ### DUT history and compare
 
