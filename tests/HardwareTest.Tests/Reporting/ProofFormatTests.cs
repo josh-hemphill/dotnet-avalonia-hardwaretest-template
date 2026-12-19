@@ -33,7 +33,7 @@ public sealed class ProofFormatTests
         {
             EmbedPlotsInReport = false,
             UseMockOperatorCredential = proof != "embedded",
-            ApprovedReportSignerThumbprints = [badge.Credential.Thumbprint!],
+            ReadSigningPolicy = MachinePolicyFixture.Signers(badge.Credential.Thumbprint!),
             AllowPresenceInLieuOfSigning = true,
         };
         using var reports = new TypstReportService(store, settings);
@@ -122,7 +122,7 @@ public sealed class ProofFormatTests
         {
             DataDirectory = temp.Path,
             UseMockOperatorCredential = proof != "embedded",
-            ApprovedReportSignerThumbprints = [badge.Credential.Thumbprint!],
+            ReadSigningPolicy = MachinePolicyFixture.Signers(badge.Credential.Thumbprint!),
         };
         using var reports = new TypstReportService(store, settings);
         var run = new TestRunRecord

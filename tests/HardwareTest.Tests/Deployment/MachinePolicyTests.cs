@@ -9,6 +9,34 @@ namespace HardwareTest.Tests.Deployment;
 public sealed class MachinePolicyTests
 {
     [Fact]
+    public void Commissioning_and_signer_checks_accept_only_supported_certificate_identifiers()
+    {
+        var formatted = string.Join(":", Enumerable.Repeat("ab", 20));
+        Assert.Equal(new string('A', 40), MachinePolicyLoader.NormalizeCertificateThumbprint(new string('a', 40)));
+        var valid = PolicyFiles(signers: [formatted]);
+        var normalized = string.Concat(Enumerable.Repeat("AB", 20));
+        Assert.Equal(normalized, MachinePolicyLoader.NormalizeCertificateThumbprint(formatted));
+        if (OperatingSystem.IsMacOS())
+        {
+            var denial = Assert.Throws<MachinePolicyException>(() => MachinePolicyLoader.LoadForExecutable(
+                valid.OperatorPath, valid.Trust, valid.PolicyPath, valid.Now));
+            Assert.Contains("PKCS#11 is disabled on macOS", denial.Message, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Equal(normalized, Assert.Single(MachinePolicyLoader.LoadForExecutable(
+                valid.OperatorPath, valid.Trust, valid.PolicyPath, valid.Now).ApprovedSignerThumbprints));
+        }
+        foreach (var raw in new[] { new string('A', 64), formatted + "!", new string('A', 39) })
+        {
+            Assert.Null(MachinePolicyLoader.NormalizeCertificateThumbprint(raw));
+            var invalid = PolicyFiles(signers: [raw]);
+            _ = Assert.Throws<MachinePolicyException>(() => MachinePolicyLoader.LoadForExecutable(
+                invalid.OperatorPath, invalid.Trust, invalid.PolicyPath, invalid.Now));
+        }
+    }
+
+    [Fact]
     public void Authenticated_policy_pins_release_station_mode_and_executable_scope()
     {
         var fixture = PolicyFiles();
@@ -80,7 +108,13 @@ public sealed class MachinePolicyTests
         _ = Assert.Throws<MachinePolicyException>(() => PlatformMachineTrustProvider.Instance.OpenRead(path));
     }
 
-    private static PolicyFixture PolicyFiles(bool revoked = false, long evidenceGeneration = 7)
+    internal static EffectiveMachinePolicy ReadSigningPolicy(params string[] signers)
+    {
+        var fixture = PolicyFiles(signers: signers);
+        return MachinePolicyLoader.LoadForExecutable(fixture.OperatorPath, fixture.Trust, fixture.PolicyPath, fixture.Now);
+    }
+
+    private static PolicyFixture PolicyFiles(bool revoked = false, long evidenceGeneration = 7, string[]? signers = null)
     {
         var root = Path.Combine(Path.GetTempPath(), "hardwaretest-machine-authority");
         var policyPath = Path.Combine(root, "policy.json");
@@ -113,7 +147,14 @@ public sealed class MachinePolicyTests
             InstallationPath = installation,
             ReleaseEvidencePath = evidencePath,
             ReleaseEvidenceSha256 = Convert.ToHexString(SHA256.HashData(evidenceBytes)),
-            Signing = new MachineSigningPolicyV1 { Backend = "Disabled" },
+            Signing = new MachineSigningPolicyV1
+            {
+                Backend = signers is null ? "Disabled" : OperatingSystem.IsWindows() ? "Windows" : "Pkcs11",
+                ModuleRoot = root,
+                ModulePath = Path.Combine(root, "fixture-module.so"),
+                ModuleSha256 = new string('1', 64),
+                ApprovedSignerThumbprints = signers ?? [],
+            },
         };
         var policyBytes = JsonSerializer.SerializeToUtf8Bytes(policy, MachinePolicyJsonContext.Default.StationMachinePolicyV1);
         var trust = new MemoryTrust(new Dictionary<string, byte[]>(PathComparer)
