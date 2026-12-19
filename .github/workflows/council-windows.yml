@@ -4,28 +4,45 @@ on:
     branches: [codex/council-windows-fixture]
 permissions: {}
 jobs:
-  container:
+  folders:
     runs-on: windows-latest
-    timeout-minutes: 3
+    timeout-minutes: 5
     steps:
-      - name: Check the system containers against the policy read contract
+      - name: Verify Windows known folders with the worker environment
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $shared = [Environment]::GetFolderPath("CommonApplicationData")
-          foreach ($path in @($shared, [IO.Path]::GetPathRoot($shared))) {
-            $acl = Get-Acl -LiteralPath $path
-            $sid = [System.Security.Principal.SecurityIdentifier]
-            $owner = $acl.GetOwner($sid).Value
-            $trusted = @('S-1-5-18','S-1-5-32-544')
-            $servicing = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
-            $privileged = $owner -in $trusted
-            $installer = $owner -eq $servicing
-            Write-Host "$path admin/system owner $privileged, servicing owner $installer"
-            foreach ($ace in $acl.GetAccessRules($true, $true, $sid)) {
-              if ($ace.AccessControlType -ne 'Allow' -or $ace.IdentityReference.Value -in $trusted) { continue }
-              if (([int]$ace.FileSystemRights -band 0x500d0156) -eq 0) { continue }
-              $systemService = $ace.IdentityReference.Value -eq $servicing
-              Write-Host "Servicing $systemService $($ace.PropagationFlags) $($ace.FileSystemRights)"
-            }
+          Set-Location $env:RUNNER_TEMP
+          dotnet new console -o folders --no-restore
+          Set-Location folders
+          @'
+          using System.Diagnostics;
+          string Known() => Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData,
+              Environment.SpecialFolderOption.DoNotVerify);
+          if (args.Length > 0)
+          {
+              string known = Known();
+              Console.WriteLine($"mode {args[0]}, empty {known.Length == 0}, absolute {Path.IsPathFullyQualified(known)}, exact {known.Equals(args[1], StringComparison.OrdinalIgnoreCase)}");
+              return known.Equals(args[1], StringComparison.OrdinalIgnoreCase) ? 0 : 1;
           }
+          var windows = Path.GetDirectoryName(Environment.SystemDirectory)!;
+          var drive = Path.GetPathRoot(windows)!.TrimEnd('\\');
+          int passed = 0;
+          foreach (var mode in new[] { "current", "drive", "profiles", "both" })
+          {
+              var psi = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false };
+              psi.ArgumentList.Add(mode);
+              psi.ArgumentList.Add(Known());
+              psi.Environment.Clear();
+              psi.Environment["SystemRoot"] = windows;
+              psi.Environment["WINDIR"] = windows;
+              psi.Environment["ProgramData"] = Known();
+              if (mode is "drive" or "both") psi.Environment["SystemDrive"] = drive;
+              if (mode is "profiles" or "both") psi.Environment["ALLUSERSPROFILE"] = Known();
+              using var child = Process.Start(psi)!;
+              child.WaitForExit();
+              if (child.ExitCode == 0) passed++;
+          }
+          return passed > 0 ? 0 : 1;
+          '@ | Set-Content Program.cs
+          dotnet run -c Release
