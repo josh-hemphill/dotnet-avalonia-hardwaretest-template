@@ -1,8 +1,10 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
+using HardwareTest.Core.Credentials;
 using HardwareTest.Core.Settings;
 using HardwareTest.Deployment;
+using HardwareTest.MachinePolicy;
 using HardwareTest.Examples.AdvancedProcedure;
 using HardwareTest.Tests.Fixtures;
 using Xunit;
@@ -198,6 +200,150 @@ public sealed class StationDeploymentTests
     }
 
     [Fact]
+    public async Task Installed_launcher_starts_a_real_recording_operator_with_independent_policy()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        if (Environment.GetEnvironmentVariable("HT_RECORDING_OPERATOR") is { } folder)
+        {
+            var allowed = Environment.GetEnvironmentVariables().Keys.Cast<string>()
+                .Where(key => key.StartsWith("HARDWARETEST_", StringComparison.OrdinalIgnoreCase)).ToArray();
+            Assert.Equal("HARDWARETEST_OPEN_TAP_PLUGIN_DIRECTORIES", Assert.Single(allowed));
+            Assert.Equal(Path.Combine(folder, "plugins", "example"), Environment.GetEnvironmentVariable(allowed[0]));
+            // The child reads its own fixture approval after the parent's launch decision.
+            var identity = File.ReadAllText(Path.Combine(folder, "fixture-approval"));
+            var native = new MachinePolicyFixture.NativeTrust();
+            var active = MachinePolicyFixture.Policy(moduleSha256: native.CurrentSha256) with { Identity = identity };
+            var effective = new AppSettings();
+            MachineSigningPolicyProjection.Apply(effective, active);
+            Assert.Equal(PhysicalSigningBackend.Pkcs11, effective.PhysicalSigningBackend);
+            var path = Pkcs11ModuleResolver.OpenApproved(active, native, image => image);
+            File.WriteAllLines(Path.Combine(folder, "observed"), [effective.MachinePolicyIdentity, path]);
+            return;
+        }
+
+        using var temp = new TempDataDirectory();
+        var payload = Path.Combine(temp.Path, "payload");
+        var station = Path.Combine(temp.Path, "station");
+        var dotnet = Path.GetFullPath(Path.Combine(System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(),
+            "../../..", "dotnet"));
+        static string Quote(string text) => "'" + text.Replace("'", "'\"'\"'", StringComparison.Ordinal) + "'";
+        var executable = $"""
+            #!/bin/sh
+            set -eu
+            test "$1" = "--data-directory"
+            export HT_RECORDING_OPERATOR="$2"
+            export HOME="$2"
+            exec {Quote(dotnet)} {Quote(typeof(StationDeploymentTests).Assembly.Location)} -method {typeof(StationDeploymentTests).FullName}.{nameof(Installed_launcher_starts_a_real_recording_operator_with_independent_policy)}
+            """;
+        CreatePayload(payload, executable);
+        _ = await StationDeployment.InstallAsync(payload, station);
+        var data = Path.Combine(station, "data");
+        File.WriteAllText(Path.Combine(data, "fixture-approval"), "new-approval");
+        var services = new StationLaunchServices(
+            _ => MachinePolicyFixture.Policy(installation: station) with { Identity = "parent-only" },
+            (exe, args, cwd, token, env) => DeploymentProcess.RunAsync(exe, args, cwd, token, env));
+        await StationDeployment.LaunchAsync(station, services);
+        Assert.Equal(new[] { "new-approval", "/proc/self/fd/fixture" }, File.ReadAllLines(Path.Combine(data, "observed")));
+    }
+
+    [Fact]
+    public async Task Verified_launch_reloads_rotated_child_policy_and_opens_only_its_active_backend()
+    {
+        using var temp = new TempDataDirectory();
+        var payload = Path.Combine(temp.Path, "payload");
+        var station = Path.Combine(temp.Path, "station");
+        CreatePayload(payload);
+        _ = await StationDeployment.InstallAsync(payload, station);
+        var trust = new MachinePolicyFixture.NativeTrust { LoadPath = "/proc/self/fd/rotated-approved" };
+        var stale = MachinePolicyFixture.Policy(installation: station);
+        trust.ReplaceWithHarmlessModule();
+        var nativeLoads = 0;
+        _ = Assert.Throws<Pkcs11ModuleApprovalException>(() =>
+            Pkcs11ModuleResolver.OpenApproved(stale, trust, _ => ++nativeLoads));
+        var rotated = MachinePolicyFixture.Policy(installation: station, moduleSha256: trust.CurrentSha256) with
+        {
+            Identity = "ROTATED-POLICY-IDENTITY",
+            Generation = stale.Generation + 1,
+            ReleaseId = "release-b",
+        };
+        var launches = 0;
+        var policyLoads = 0;
+        string? loadedPath = null;
+        IReadOnlyDictionary<string, string>? launchedEnvironment = null;
+
+        EffectiveMachinePolicy LoadPolicy(string executable)
+        {
+            Assert.Equal(Path.Combine(station, "app", OperatingSystem.IsWindows() ? "HardwareTest.exe" : "HardwareTest"), executable);
+            policyLoads++;
+            return policyLoads == 1 ? stale : rotated;
+        }
+
+        var services = new StationLaunchServices(
+            LoadPolicy,
+            (executable, arguments, directory, token, environment) =>
+            {
+                launches++;
+                launchedEnvironment = environment;
+                Assert.Equal(Path.Combine(station, "app"), directory);
+                Assert.Equal(["--data-directory", Path.Combine(station, "data")], arguments.ToArray());
+                var childEnvironment = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["PATH"] = "/bin",
+                    ["HARDWARETEST_PKCS11_LIBRARY"] = "/operator/module.so",
+                    ["HARDWARETEST_PHYSICAL_SIGNING_BACKEND"] = "Pkcs11",
+                };
+                DeploymentProcess.SanitizeEnvironment(childEnvironment, environment);
+                Assert.Equal("/bin", childEnvironment["PATH"]);
+                Assert.DoesNotContain("HARDWARETEST_PKCS11_LIBRARY", childEnvironment.Keys);
+                Assert.DoesNotContain("HARDWARETEST_PHYSICAL_SIGNING_BACKEND", childEnvironment.Keys);
+
+                var childPolicy = LoadPolicy(executable);
+                var effective = new AppSettings();
+                MachineSigningPolicyProjection.Apply(effective, childPolicy);
+                Assert.Equal(PhysicalSigningBackend.Pkcs11, effective.PhysicalSigningBackend);
+                Assert.Equal(rotated.ModulePath, effective.Pkcs11LibraryPath);
+                Assert.Equal(rotated.Identity, effective.MachinePolicyIdentity);
+                loadedPath = Pkcs11ModuleResolver.OpenApproved(childPolicy, trust, path =>
+                {
+                    nativeLoads++;
+                    return path;
+                });
+                return Task.FromResult(string.Empty);
+            });
+
+        await StationDeployment.LaunchAsync(station, services);
+
+        Assert.Equal(1, launches);
+        Assert.Equal(2, policyLoads);
+        Assert.Equal(1, nativeLoads);
+        Assert.Equal(trust.LoadPath, loadedPath);
+        var pair = Assert.Single(launchedEnvironment!);
+        Assert.Equal("HARDWARETEST_OPEN_TAP_PLUGIN_DIRECTORIES", pair.Key);
+        Assert.DoesNotContain("PKCS11", pair.Value, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Absent_or_invalid_machine_policy_prevents_child_launch()
+    {
+        using var temp = new TempDataDirectory();
+        var payload = Path.Combine(temp.Path, "payload");
+        var station = Path.Combine(temp.Path, "station");
+        CreatePayload(payload);
+        _ = await StationDeployment.InstallAsync(payload, station);
+        var launches = 0;
+        var absent = new StationLaunchServices(
+            _ => throw new MachinePolicyException("absent policy"),
+            (_, _, _, _, _) => { launches++; return Task.FromResult(string.Empty); });
+        _ = await Assert.ThrowsAsync<MachinePolicyException>(() => StationDeployment.LaunchAsync(station, absent));
+
+        var other = new EffectiveMachinePolicy("/machine/policy.json", "identity", 3, "station-a", "production",
+            Path.Combine(temp.Path, "other"), "release-a", MachineSigningBackend.Disabled, "", "", "", []);
+        var mismatched = absent with { LoadPolicy = _ => other };
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => StationDeployment.LaunchAsync(station, mismatched));
+        Assert.Equal(0, launches);
+    }
+
+    [Fact]
     public async Task Assembly_with_the_wrong_archive_digest_does_not_publish_a_payload()
     {
         using var temp = new TempDataDirectory();
@@ -235,14 +381,21 @@ public sealed class StationDeploymentTests
         Assert.False(Directory.Exists(payload));
     }
 
-    private static void CreatePayload(string root)
+    private static void CreatePayload(string root, string? recordingOperator = null)
     {
         const string plan = "app/Programs/example.TapPlan";
-        var inventory = new[] { plan, "seed/plugins/example/example.dll", "seed/settings.json" }.Select(name =>
+        if (recordingOperator is not null && OperatingSystem.IsLinux())
+        {
+            var image = Path.Combine(root, "app", "HardwareTest");
+            _ = Directory.CreateDirectory(Path.GetDirectoryName(image)!);
+            File.WriteAllText(image, recordingOperator);
+            File.SetUnixFileMode(image, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        }
+        var inventory = new[] { plan, "seed/plugins/example/example.dll", "seed/settings.json" }.Concat(recordingOperator is null ? Array.Empty<string>() : ["app/HardwareTest"]).Order(StringComparer.Ordinal).Select(name =>
         {
             var path = Path.Combine(root, name);
             _ = Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(path, "{}");
+            if (name != "app/HardwareTest") File.WriteAllText(path, "{}");
             var mode = OperatingSystem.IsWindows() ? (int?)null : (int)File.GetUnixFileMode(path) & 0x1FF;
             return new StationFile(name, Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path))), mode);
         }).ToArray();

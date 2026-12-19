@@ -7,6 +7,7 @@ using HardwareTest.Core.Settings;
 using HardwareTest.Deployment;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Host.Worker;
+using HardwareTest.MachinePolicy;
 using HardwareTest.OpenTap.Plugins.Basic;
 
 namespace HardwareTest;
@@ -139,6 +140,9 @@ internal static class DeploymentSmokeCommand
         }
         using var logging = LoggingBootstrap.Initialize(settings, Path.Combine(evidence, "logs"));
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(request.Smoke.TimeoutSeconds));
+        var operatorPath = Path.Combine(app, OperatingSystem.IsWindows() ? "HardwareTest.exe" : "HardwareTest");
+        var machinePolicy = MachinePolicyLoader.TryLoadForExecutable(operatorPath);
+        MachineSigningPolicyProjection.Apply(settings, machinePolicy);
         var workerPath = Path.Combine(app, OperatingSystem.IsWindows() ? "HardwareTest.OpenTap.Worker.exe" : "HardwareTest.OpenTap.Worker");
         using var worker = new OpenTapWorkerClient(settings, executablePath: workerPath);
         var token = timeout.Token;

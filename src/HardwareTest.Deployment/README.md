@@ -12,10 +12,14 @@ using HardwareTest.Deployment;
 var deployment = new StationDeployment("station-deployment.json");
 await deployment.AssembleAsync("station-payload", cancellationToken);
 await StationDeployment.InstallAsync("station-payload", "station", cancellationToken);
+// Administrator provisioning activates machine policy v1 for this installation.
+await StationDeployment.LaunchAsync("station", cancellationToken);
 var evidence = await StationDeployment.SmokeAsync("station", "evidence", cancellationToken);
 ```
 
 A custom runner can inspect the smoke receipt and the full `run.json` and apply its own acceptance checks. Tooling that creates an installer or system image can call `BuildArtifactAsync`. Adapter commands receive the same staged payload that `InstallAsync` consumes. The CLI calls these SDK entry points too.
+
+`LaunchAsync` is production-only: it requires authenticated [machine policy v1](../../docs/machine-policy-v1.md) in the fixed platform machine directory. The policy and its independent release evidence must select the canonical installation and exact Operator/Worker pair. Launch strips ambient `HARDWARETEST_*` settings and supplies only the verified installed plugin directories. Provision policy/evidence atomically after install; roll the release, evidence, and policy generation back as one pair.
 
 The SDK package is available as `HardwareTest.Deployment.<version>.nupkg` alongside the matching GitHub Release. Use an approved NuGet feed or a local package source that contains the verified package. The package targets .NET 10 and deploys applications from the native release archive. The prebuilt release CLI runs directly on Windows or Linux x64.
 
