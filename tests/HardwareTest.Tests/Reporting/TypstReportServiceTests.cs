@@ -91,6 +91,106 @@ public sealed class TypstReportServiceTests
             Assert.Contains("SELECTED SCOPE PASSED", text, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(ReportKinds.Status)]
+    [InlineData(ReportKinds.Certification)]
+    public async Task Generated_report_exposes_exact_program_artifact_hashes(string kind)
+    {
+        using var temp = new TempDataDirectory();
+        var run = CreateRun();
+        run.PlanSha256 = new string('a', 64);
+        run.ProgramSidecarSha256 = new string('b', 64);
+        using var reports = new TypstReportService(
+            new FileRunStore(temp.RunsDirectory),
+            new AppSettings { EmbedPlotsInReport = false });
+
+        var bytes = await CompileOrSkipAsync(() => reports.CompileReportAsync(run, kind));
+
+        using var pdf = PdfDocument.Open(bytes);
+        var text = PdfTextExtractor.ExtractText(pdf);
+        Assert.Contains("Plan SHA-256:", text, StringComparison.Ordinal);
+        Assert.Contains(run.PlanSha256!, text, StringComparison.Ordinal);
+        Assert.Contains("Program metadata SHA-256:", text, StringComparison.Ordinal);
+        Assert.Contains(run.ProgramSidecarSha256!, text, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(ReportKinds.Status)]
+    [InlineData(ReportKinds.Certification)]
+    public async Task Legacy_report_marks_absent_program_hashes_unknown(string kind)
+    {
+        using var temp = new TempDataDirectory();
+        var run = CreateRun();
+        using var reports = new TypstReportService(
+            new FileRunStore(temp.RunsDirectory),
+            new AppSettings { EmbedPlotsInReport = false });
+
+        var bytes = await CompileOrSkipAsync(() => reports.CompileReportAsync(run, kind));
+
+        using var pdf = PdfDocument.Open(bytes);
+        var text = PdfTextExtractor.ExtractText(pdf);
+        Assert.Contains("Plan SHA-256: Not recorded", text, StringComparison.Ordinal);
+        Assert.Contains("Program metadata SHA-256: Not recorded", text, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(ReportKinds.Status)]
+    [InlineData(ReportKinds.Certification)]
+    public async Task External_report_marks_missing_optional_sidecar_not_present(string kind)
+    {
+        using var temp = new TempDataDirectory();
+        var run = CreateRun();
+        run.PlanSha256 = new string('e', 64);
+        using var reports = new TypstReportService(
+            new FileRunStore(temp.RunsDirectory),
+            new AppSettings { EmbedPlotsInReport = false });
+
+        var bytes = await CompileOrSkipAsync(() => reports.CompileReportAsync(run, kind));
+
+        using var pdf = PdfDocument.Open(bytes);
+        var text = PdfTextExtractor.ExtractText(pdf);
+        Assert.Contains(run.PlanSha256!, text, StringComparison.Ordinal);
+        Assert.Contains("Program metadata SHA-256: Not present", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Signed_pdf_and_snapshot_bind_exact_program_artifact_hashes()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var settings = new AppSettings
+        {
+            DataDirectory = temp.Path,
+            EmbedPlotsInReport = false,
+            UseMockOperatorCredential = true,
+        };
+        var run = CreateRun();
+        run.PlanSha256 = new string('c', 64);
+        run.ProgramSidecarSha256 = new string('d', 64);
+        await store.SaveAsync(run);
+        using var reports = new TypstReportService(store, settings);
+        _ = await CompileOrSkipAsync(() => reports.GenerateReportsAsync(run, [ReportKinds.Certification]));
+        var attestations = new ReportAttestationService(
+            new MockOperatorCredentialBroker(canSign: true),
+            store,
+            settings,
+            reports: new Lazy<IReportService>(() => reports));
+
+        var result = await CompileOrSkipAsync(() => attestations.AttestAsync(run, ReportKinds.Certification));
+
+        Assert.True(result.Succeeded, result.Message);
+        var issued = ReportRevisions.Latest(run, ReportKinds.Certification)!;
+        using var pdf = PdfDocument.Open(await File.ReadAllBytesAsync(issued.PdfPath));
+        var text = PdfTextExtractor.ExtractText(pdf);
+        Assert.Contains(run.PlanSha256!, text, StringComparison.Ordinal);
+        Assert.Contains(run.ProgramSidecarSha256!, text, StringComparison.Ordinal);
+        var snapshot = JsonSerializer.Deserialize(
+            await File.ReadAllBytesAsync(issued.RunSnapshotPath!),
+            AppJsonContext.Default.TestRunRecord)!;
+        Assert.Equal(run.PlanSha256, snapshot.PlanSha256);
+        Assert.Equal(run.ProgramSidecarSha256, snapshot.ProgramSidecarSha256);
+    }
+
     [Fact]
     public async Task GeneratePdfAsync_writes_pdf_and_updates_run()
     {

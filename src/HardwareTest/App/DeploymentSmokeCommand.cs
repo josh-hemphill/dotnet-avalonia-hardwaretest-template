@@ -143,9 +143,14 @@ internal static class DeploymentSmokeCommand
         using var worker = new OpenTapWorkerClient(settings, executablePath: workerPath);
         var token = timeout.Token;
         await worker.LoadPlanAsync(program.Path, token).ConfigureAwait(false);
+        var admittedArtifacts = worker.LoadedProgramArtifactIdentity;
+        if (admittedArtifacts is null
+            || !string.Equals(admittedArtifacts.PlanSha256, program.PlanSha256, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(admittedArtifacts.ProgramSidecarSha256, program.SidecarSha256, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("The Worker loaded different plan or sidecar bytes than the installed program catalog.");
         await worker.ApplyStationAndDutAsync(new StationProfile(request.Smoke.Slots), dut, token).ConfigureAwait(false);
         var run = await RespondAsync(worker, request.Smoke, token).ConfigureAwait(false);
-        var receipt = await SaveAsync(program, dut, run, settings, reportSettings, request.Smoke, token).ConfigureAwait(false);
+        var receipt = await SaveAsync(program, admittedArtifacts, dut, run, settings, reportSettings, request.Smoke, token).ConfigureAwait(false);
         Console.WriteLine($"Smoke run {receipt.RunId}: {receipt.Result}. {run.ErrorMessage}");
         return run.Result == RunResult.Passed ? 0 : 1;
     }
@@ -239,7 +244,8 @@ internal static class DeploymentSmokeCommand
             && response.Values.Keys.All(key => request.Fields.Any(field => field.Id == key))
             && request.Fields.All(field => !field.Required || response.Values.ContainsKey(field.Id) || field.DefaultValue is not null);
 
-    private static async Task<StationSmokeReceipt> SaveAsync(ProgramCatalogEntry program, DutIdentity dut, OpenTapRunSummary run,
+    private static async Task<StationSmokeReceipt> SaveAsync(ProgramCatalogEntry program, OpenTapProgramArtifactIdentity admittedArtifacts,
+        DutIdentity dut, OpenTapRunSummary run,
         AppSettings settings, AppSettings reportSettings, StationSmoke smoke, CancellationToken token)
     {
         var store = new FileRunStore(RunSimulationEvidence.RunsDirectory(settings.DataDirectory, smoke.UseApprovedNativeGpibSimulation),
@@ -250,6 +256,8 @@ internal static class DeploymentSmokeCommand
             RunId = run.RunId,
             PlanId = program.Id,
             PlanName = run.PlanName,
+            PlanSha256 = admittedArtifacts.PlanSha256,
+            ProgramSidecarSha256 = admittedArtifacts.ProgramSidecarSha256,
             DutSerial = run.DutSerial,
             DutPartNumber = dut.PartNumber,
             DutRevision = dut.Revision,

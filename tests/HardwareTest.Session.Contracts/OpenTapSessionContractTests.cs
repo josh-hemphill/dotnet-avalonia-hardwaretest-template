@@ -20,6 +20,9 @@ public abstract class OpenTapSessionContractTests
         var session = await CreateUnloadedSessionAsync();
         Assert.True(string.IsNullOrEmpty(session.LoadedPlanName));
         Assert.True(string.IsNullOrEmpty(session.LoadedPlanPath));
+        Assert.Null(session.LoadedProgramArtifactIdentity);
+        Assert.Null(session.LoadedPlanSha256);
+        Assert.Null(session.LoadedProgramSidecarSha256);
         Assert.Empty(session.StepTree);
         Assert.False(session.IsAwaitingOperator);
         Assert.Null(session.PendingInteraction);
@@ -32,6 +35,7 @@ public abstract class OpenTapSessionContractTests
         var session = await CreateLoadedSessionAsync(plan);
         Assert.False(string.IsNullOrWhiteSpace(session.LoadedPlanName));
         Assert.False(string.IsNullOrWhiteSpace(session.LoadedPlanPath));
+        Assert.Null(session.LoadedProgramArtifactIdentity);
         Assert.NotEmpty(session.StepTree);
 
         var paths = Flatten(session.StepTree).Select(n => n.Path).ToList();

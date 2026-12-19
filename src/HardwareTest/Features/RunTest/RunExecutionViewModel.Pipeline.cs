@@ -1,0 +1,299 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using HardwareTest.Core.BenchReferences;
+using HardwareTest.Core.Diagnostics;
+using HardwareTest.Core.Hardware;
+using HardwareTest.Core.Reporting;
+using HardwareTest.Core.Runs;
+using HardwareTest.Core.StationHealth;
+using HardwareTest.Core.Storage;
+using HardwareTest.Core.Text;
+using HardwareTest.OpenTap.Host;
+using Serilog.Context;
+
+namespace HardwareTest.Features.RunTest;
+
+public sealed partial class RunExecutionViewModel
+{
+    private async Task RunPipelineAsync(
+        SelectionTarget? target,
+        string? stagePath,
+        ProgramItemViewModel program,
+        DebugSelection? overlay,
+        StationHealthGateResult? gate,
+        StationHealthUse? healthEvidence,
+        CancellationToken cancellationToken)
+    {
+        var selectionOnly = target is not null;
+        var selectionPath = target?.Path;
+        if (overlay is not null && target is not null)
+            overlay = await PreserveBlankMeasurementsAsync(program, target, overlay, cancellationToken);
+        await _host.LoadSelectedProgramAsync(stagePath, selectionPath, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (_host is RunTestViewModel loadedBoard && !loadedBoard.IsProgramReadyFor(program))
+        {
+            await _host.RunOnUiAsync(() => _host.Status = loadedBoard.ProgramAvailabilityMessage)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        // Capture the two digests as one immutable snapshot before any station work or dispatch.
+        // Worker-backed sessions expose it only for the currently admitted process generation.
+        var admittedArtifacts = _plan.LoadedProgramArtifactIdentity;
+        if (program.LoadKind == ProgramLoadKind.TapPlanFile && admittedArtifacts is null)
+            throw new InvalidOperationException("The loaded external program has no admitted artifact identity. Reload the complete bench program before Run.");
+        var station = PrepareStation(target, overlay);
+        if (station is null) return;
+
+        var snapshots = _station.InstrumentSlots.Where(s => !selectionOnly || string.IsNullOrEmpty(s.StationSerialSlot)).Select(s =>
+        {
+            var resource = s.ResourceName?.Trim() ?? string.Empty;
+            if (station.SlotToResource.TryGetValue(s.Name, out var byName)
+                && !string.IsNullOrWhiteSpace(byName))
+            {
+                resource = byName.Trim();
+            }
+
+            return new StationSlotSnapshot
+            {
+                SlotName = s.Name,
+                PlanId = program.Id,
+                RoleHint = s.RoleHint,
+                TypeName = s.TypeName,
+                ConfigurationIssue = s.ConfigurationIssue,
+                // A raw plan may defer commissioning to station inventory. Do not
+                // promote its advisory warning into a pre-composition Run blocker.
+                // The Worker validates effective bindings for actual participants.
+                EffectiveResource = resource,
+            };
+        }).ToList();
+        var readiness = StationReadinessEvaluator.Evaluate(
+            snapshots,
+            _visaModeController?.EffectiveUseMockVisa ?? _settings.UseMockVisa);
+        if (!readiness.CanRun)
+        {
+            _host.Status = readiness.OperatorSummary;
+            _host.SetBanner(RunBannerSeverity.Error, readiness.OperatorSummary);
+            _host.OverallPercent = 0;
+            _onStationNotReady?.Invoke(program.Id, readiness.BlockingSlotNames);
+            return;
+        }
+
+        var references = _host is RunTestViewModel referenceBoard
+            ? await referenceBoard.FreezeBenchReferencesAsync(program, selectionOnly).ConfigureAwait(false) : null;
+        if (references is not null)
+            station = station with { ReferenceAcceptancePrepared = true, ReferenceAcquisition = references.IsAcquisition };
+        var dut = _session.ToDutIdentity();
+        var sessionId = _session.SessionId;
+        var operatorName = _session.OperatorName;
+        await _station.ApplyStationAndDutAsync(station, dut, cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        _session.TouchActivity();
+
+        var runId = Guid.NewGuid().ToString("N");
+        var runDirectory = _runStore.GetRunDirectory(runId);
+        using var activeAttempt = RunAttemptOwnership.TryAcquire(runDirectory)
+            ?? throw new IOException("Could not reserve this run's evidence directory.");
+        var training = Training;
+        var scripted = training && _settings.NativeGpibSimulation is { };
+        var simulation = scripted ? new RunSimulationEvidence("native-gpib", _settings.NativeGpibSimulation!.Sha256) : null;
+        List<string> reportKinds = scripted ? [ReportKinds.Status] : [.. program.ReportKinds];
+        var defaultReportKind = scripted ? ReportKinds.Status : program.DefaultReportKind;
+        var reportTemplates = scripted ? [] : ReportTemplateSnapshot.Capture(runDirectory, reportKinds,
+            program.ReportTemplates, program.Path, _settings, cancellationToken);
+        VerifyAdmission(program, gate);
+        using var qualification = BeginQualification(program, training, scripted, selectionOnly, references?.IsAcquisition == true);
+        _host.LastRunId = runId;
+        var startedAt = _clock.UtcNow;
+        if (healthEvidence is not null) healthEvidence = healthEvidence with { AdmittedAt = startedAt };
+        await _runStore.SaveAsync(new TestRunRecord
+        {
+            RunId = runId,
+            PlanId = program.Id,
+            StationHealth = healthEvidence,
+            PlanName = program.DisplayName,
+            PlanSha256 = admittedArtifacts?.PlanSha256,
+            ProgramSidecarSha256 = admittedArtifacts?.ProgramSidecarSha256,
+            ExecutionScope = references?.IsAcquisition == true ? RunExecutionScopes.ReferenceAcquisition
+                : selectionOnly ? RunExecutionScopes.SelectedStep : RunExecutionScopes.FullSuite,
+            SelectedStepPath = selectionOnly ? selectionPath : null,
+            ReferenceContext = references?.Context,
+            ReferenceRules = references?.Rules.Select(BenchReferenceEvaluator.CloneRule).ToList() ?? [],
+            ReferenceUses = references?.Uses.Select(BenchReferenceEvaluator.CloneUse).ToList() ?? [],
+            DutSerial = dut.Serial,
+            DutPartNumber = dut.PartNumber,
+            DutRevision = dut.Revision,
+            SessionId = sessionId,
+            SessionFields = new(dut.SessionFields, StringComparer.OrdinalIgnoreCase),
+            RequestedReportKinds = reportKinds,
+            DefaultReportKind = defaultReportKind,
+            Simulation = simulation,
+            ReportTemplates = reportTemplates,
+            OperatorName = operatorName,
+            StartedAt = startedAt,
+            Result = RunResult.Unknown,
+            IsInProgress = true,
+            AppVersion = _buildInfo.InformationalVersion,
+            AppCommitSha = _buildInfo.CommitSha,
+        }).ConfigureAwait(false);
+
+        using var runLog = LogContext.PushProperty("TestRunId", runId);
+        await _host.RunOnUiAsync(() =>
+        {
+            if (_host is RunTestViewModel savedBoard) savedBoard.MarkLastRunSaved(runId);
+        }).ConfigureAwait(false);
+        OpenTapRunSummary summary;
+        try
+        {
+            VerifyAdmission(program, gate);
+            summary = selectionOnly
+                ? await _runSession.RunSelectionAsync(selectionPath!, _progress, cancellationToken, runId,
+                    includeCleanup: program.SelectionIncludesCleanup).ConfigureAwait(false)
+                : await _runSession.RunAsync(_progress, cancellationToken, runId).ConfigureAwait(false);
+        }
+        catch (Exception error)
+        {
+            var cancelled = error is OperationCanceledException && cancellationToken.IsCancellationRequested;
+            summary = new OpenTapRunSummary
+            {
+                RunId = runId,
+                PlanName = program.DisplayName,
+                Result = cancelled ? RunResult.Cancelled : RunResult.Error,
+                Verdict = cancelled ? "Aborted" : "Error",
+                ErrorMessage = error.Message,
+                StartedAt = startedAt,
+                CompletedAt = _clock.UtcNow,
+            };
+        }
+
+        await _host.RunOnUiAsync(EndTransportPause).ConfigureAwait(false);
+
+        // This attempt already owns a durable record and its report-template snapshot.
+        summary = summary with
+        {
+            RunId = runId,
+            PlanName = string.IsNullOrWhiteSpace(summary.PlanName) ? program.DisplayName : summary.PlanName,
+        };
+
+        _host.ForceUiFlush();
+        await _host.WaitForPendingFlushesAsync().ConfigureAwait(false);
+
+        summary = summary with { Simulation = summary.Simulation ?? simulation };
+        var backendResult = summary.Result;
+        var referenceRecord = new TestRunRecord
+        {
+            ReferenceRules = references?.Rules.Select(BenchReferenceEvaluator.CloneRule).ToList() ?? [],
+            StartedAt = summary.StartedAt,
+            CompletedAt = summary.CompletedAt,
+            SelectedStepPath = selectionOnly ? selectionPath : null,
+            ExecutionScope = references?.IsAcquisition == true ? RunExecutionScopes.ReferenceAcquisition
+                : selectionOnly ? RunExecutionScopes.SelectedStep : RunExecutionScopes.FullSuite,
+            Samples = summary.Samples,
+        };
+        var referenceEvaluations = references is { IsAcquisition: false } && summary.Result is RunResult.Passed or RunResult.Failed
+            ? BenchReferenceEvaluator.Evaluate(referenceRecord, references.Uses).ToList() : [];
+        if (referenceEvaluations.Count > 0) summary = WithReferenceOutcome(summary, referenceEvaluations);
+        RecordAttempts(summary);
+
+        var terminal = summary.Result is RunResult.Passed or RunResult.Failed
+            or RunResult.Error or RunResult.Cancelled;
+        await _host.RunOnUiAsync(() =>
+        {
+            PublishRunOutcome(selectionOnly, selectionPath, target?.Name, summary);
+            if (_host is RunTestViewModel outcomeBoard)
+                outcomeBoard.SetReferenceOutcome(references, referenceEvaluations, backendResult);
+            if (references?.IsAcquisition == true)
+            {
+                _host.Status = $"Reference acquisition: {backendResult}. Not a production pass. Save qualified values from Results.";
+                if (_host is RunTestViewModel acquisitionBoard) acquisitionBoard.SetRunCompletionBanner(RunBannerSeverity.Warning, _host.Status);
+            }
+            else if (referenceEvaluations.Any(evaluation => !evaluation.Passed))
+            {
+                _host.Status = $"Reference acceptance: Failed. Saved result {ShortId.Display(summary.RunId)}.";
+                if (_host is RunTestViewModel failedBoard) failedBoard.SetRunCompletionBanner(RunBannerSeverity.Error, _host.Status);
+            }
+            if (ProgramKinds.IsStationHealth(program.ProgramKind) && (references?.IsAcquisition == true || selectionOnly))
+            {
+                _host.Status += " Health qualification was not updated; complete a full production run.";
+                var severity = summary.Result is RunResult.Failed or RunResult.Error ? RunBannerSeverity.Error : RunBannerSeverity.Warning;
+                if (_host is RunTestViewModel healthBoard) healthBoard.SetRunCompletionBanner(severity, _host.Status);
+            }
+            if (healthEvidence is { VariancePending: true })
+            {
+                _host.Status += " Expired station health used. Engineering variance review pending.";
+                _host.SetBanner(RunBannerSeverity.Warning, _host.Status);
+            }
+            if (terminal && _settings.RequireDutConfirmEveryRun)
+            {
+                _sessionPanel.ApplyConfirmEveryRunPolicy(runReachedTerminal: true);
+            }
+            else if (terminal)
+            {
+                _session.TouchActivity();
+                _sessionPanel.RefreshSessionSummary();
+            }
+        }).ConfigureAwait(false);
+
+        var record = new TestRunRecord
+        {
+            RunId = summary.RunId,
+            PlanId = program.Id,
+            StationHealth = healthEvidence,
+            PlanName = summary.PlanName,
+            PlanSha256 = admittedArtifacts?.PlanSha256,
+            ProgramSidecarSha256 = admittedArtifacts?.ProgramSidecarSha256,
+            ExecutionScope = references?.IsAcquisition == true ? RunExecutionScopes.ReferenceAcquisition
+                : selectionOnly ? RunExecutionScopes.SelectedStep : RunExecutionScopes.FullSuite,
+            SelectedStepPath = selectionOnly ? selectionPath : null,
+            ReferenceContext = references?.Context,
+            ReferenceRules = references?.Rules.Select(BenchReferenceEvaluator.CloneRule).ToList() ?? [],
+            ReferenceUses = references?.Uses.Select(BenchReferenceEvaluator.CloneUse).ToList() ?? [],
+            ReferenceEvaluations = referenceEvaluations,
+            SpectrumEnvelopes = summary.SpectrumEnvelopes,
+            SpectrumEnvelopeResults = summary.SpectrumEnvelopeResults,
+            ReferenceBackendResult = references is null ? null : backendResult,
+            DutSerial = summary.DutSerial ?? dut.Serial,
+            DutPartNumber = summary.DutPartNumber ?? dut.PartNumber,
+            DutRevision = summary.DutRevision ?? dut.Revision,
+            SessionId = sessionId,
+            SessionFields = new(dut.SessionFields, StringComparer.OrdinalIgnoreCase),
+            RequestedReportKinds = reportKinds,
+            DefaultReportKind = defaultReportKind,
+            Simulation = summary.Simulation ?? simulation,
+            ReportTemplates = reportTemplates,
+            OperatorName = operatorName,
+            StartedAt = summary.StartedAt,
+            CompletedAt = summary.CompletedAt,
+            Result = summary.Result,
+            ErrorMessage = summary.ErrorMessage,
+            Samples = summary.Samples,
+            Events = summary.Events,
+            Commissioning = summary.Commissioning,
+            CommissioningUses = summary.CommissioningUses,
+            Steps = selectionOnly ? summary.Steps : BuildRolledUpSteps(summary),
+            StepAttempts = [.. _attemptLedger.Values.OrderBy(a => a.StepPath)],
+            AppVersion = _buildInfo.InformationalVersion,
+            AppCommitSha = _buildInfo.CommitSha,
+        };
+        await _runStore.SaveAsync(record).ConfigureAwait(false);
+        if (qualification is not null && record.Simulation is null && training == Training
+            && (training || program.LoadKind == ProgramLoadKind.FactoryStationHealthDemo || !record.Samples.Any(s => s.IsTrainingMeasurement)))
+        {
+            await qualification.CompleteAsync(_clock, program.Id, record.RunId, record.Result, record.Samples).ConfigureAwait(false);
+        }
+        await _host.RunOnUiAsync(() =>
+        {
+            if (_host is RunTestViewModel savedBoard)
+            {
+                savedBoard.MarkLastRunSaved(record.RunId);
+                savedBoard.OfferSavedRunResult(record.RunId);
+            }
+        }).ConfigureAwait(false);
+        var historyReport = await AnalyzeHistoryAsync(record, summary.Result).ConfigureAwait(false);
+        await GenerateReportsAsync(record, program, summary.Result, historyReport).ConfigureAwait(false);
+    }
+}
