@@ -1,5 +1,6 @@
 import { verifyNativeGpibInstaller } from "./release-native-gpib.ts";
-import { releaseFixture, verifyAdvancedTestSet } from "./release-advanced.ts";
+import { hostedRelease, releaseFixture, smokeStation } from "./release-fixture.ts";
+import { verifyAdvancedTestSet } from "./release-advanced.ts";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import * as fs from "node:fs/promises";
@@ -570,8 +571,6 @@ async function verifyExtracted(
             throw new Error(`Archive lost executable: ${file}`);
         }
     }
-    // Pin the freshly extracted stage before launching any of its programs.
-    await releaseFixture(root, scratch, "start", app, archive, rid);
     const version = await runCapture([operator, "--version"], { cwd: scratch });
     if (version.code !== 0 || version.stdout.trim() !== build.appVersion) {
         throw new Error(
@@ -603,7 +602,6 @@ async function verifyExtracted(
         "--opentap-home",
         home,
     ], { cwd: scratch, env });
-    await releaseFixture(root, scratch, "home", home);
     await run([
         author,
         "--validate",
@@ -698,6 +696,15 @@ async function verifyExtracted(
         rid,
         sha256: await hashFile(runnerPackage),
     }));
+    // The standalone Runner stages its own files in app. Pin a fresh extraction for deployment.
+    if (hostedRelease) {
+        const pristine = join(scratch, "pristine");
+        await fs.mkdir(pristine);
+        await run([tarExecutable(rid), "-xf", archive, "-C", pristine]);
+        await releaseFixture(root, scratch, "start", pristine, archive, rid);
+        await fs.rm(pristine, { recursive: true });
+        await releaseFixture(root, scratch, "home", home);
+    }
     await releaseFixture(root, scratch, "example", runnerWorkspace);
     const runnerLock = join(scratch, "runner-packages");
     await run([
@@ -759,7 +766,7 @@ async function verifyExtracted(
     const evidence = join(scratch, "station-evidence");
     await run([deploy, "assemble", recipeFile, payload], { cwd: scratch });
     await run([deploy, "install", payload, station], { cwd: scratch });
-    await run([deploy, "smoke", station, evidence], { cwd: scratch });
+    await run([deploy, "smoke", await smokeStation(root, scratch, station), evidence], { cwd: scratch });
     const runs = await fs.readdir(join(evidence, "runs"));
     if (runs.length !== 1) throw new Error("Expected one isolated mock run.");
     const runDirectory = join(evidence, "runs", runs[0]);

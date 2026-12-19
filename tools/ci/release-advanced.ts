@@ -6,11 +6,14 @@ import type { InstrumentSelection } from "./lib/instrument_selection.ts";
 import { run, runCapture } from "./lib/run.ts";
 import { approvedNativeGpibFixture, nativeGpibInstallerProgram, nativeGpibInstallerScenario } from "./release-native-gpib.ts";
 
-// Local and persistent machines use their existing, administrator-provided approvals.
-export async function releaseFixture(root: string, scratch: string, ...args: string[]) {
-    if (process.env.GITHUB_ACTIONS === "true" && process.env.HARDWARETEST_RELEASE_RUNNER === "github-hosted") {
-        await run(["python", join(root, "tools", "ci", "release-policy.py"), scratch, ...args], { cwd: root });
-    }
+import { hostedRelease, releaseFixture, smokeStation } from "./release-fixture.ts";
+import { station as installProduct } from "./source-deployment.ts";
+
+// Run the same station workflow in a child so an expected failed measurement retains its exit code.
+if (import.meta.main) {
+    if (!hostedRelease) throw new Error("Expected a hosted release test");
+    const [root, scratch, kit, recipe, directory] = process.argv.slice(2);
+    await installProduct(kit, recipe, directory, undefined, [], true, path => smokeStation(root, scratch, path));
 }
 
 type ProductReview = {
@@ -112,7 +115,10 @@ export async function verifyAdvancedTestSet({
         } finally {
             await fs.rename(helperBackup, helperFile);
         }
-        await command([process.execPath, deployment, "station", kit, recipeFile, baseline, "--product-build"]);
+        const productStation = (target: string) => hostedRelease
+            ? [process.execPath, join(root, "tools", "ci", "release-advanced.ts"), root, scratch, kit, recipeFile, target]
+            : [process.execPath, deployment, "station", kit, recipeFile, target, "--product-build"];
+        await command(productStation(baseline));
         const receiptBytes = await fs.readFile(join(station, "station-receipt.json"));
         const receipt: { plan: string; files: { path: string }[] } = JSON.parse(receiptBytes.toString("utf8"));
         const paths = new Set(receipt.files.map(item => item.path));
@@ -154,7 +160,7 @@ export async function verifyAdvancedTestSet({
         const edited = join(work, "edited-output");
         const editedStation = join(edited, "station");
         const editedEvidence = join(edited, "evidence");
-        const failed = await runCapture([process.execPath, deployment, "station", kit, recipeFile, edited, "--product-build"], { cwd: work });
+        const failed = await runCapture(productStation(edited), { cwd: work });
         if (failed.code !== 1) throw new Error(`Expected the edited point-failure smoke to fail: ${failed.stdout} ${failed.stderr}`);
         const editedRun: { runId: string; result: string } = JSON.parse(
             await fs.readFile(join(editedEvidence, "smoke-receipt.json"), "utf8"),

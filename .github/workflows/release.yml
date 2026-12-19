@@ -80,7 +80,7 @@ jobs:
             libx11-6 libxcursor1 libxext6 libxi6 libxrandr2 libxrender1
       - name: Publish and verify the release archive
         env:
-          HARDWARETEST_RELEASE_RUNNER: ${{ runner.environment }}
+          RELEASE_FIXTURE_RUNNER_KIND: ${{ runner.environment }}
         shell: bash
         run: |
           set -euo pipefail

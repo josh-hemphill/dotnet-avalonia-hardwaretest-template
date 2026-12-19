@@ -3,6 +3,8 @@
 The inputs are the CI-produced release, starter home and known sample plugin builds.
 Never install these approvals on a workstation, persistent runner or deployed station.
 """
+import datetime
+import uuid
 import hashlib
 import json
 import os
@@ -81,8 +83,62 @@ def secure_windows(path):
     acl("/setowner", "*S-1-5-32-544")
 
 
+def approve_station(policy, installation):
+    receipt = installation / "station-receipt.json"
+    info = json.loads(receipt.read_bytes())
+    release = policy["authoringPins"][0]
+    if (info["releaseSha256"].lower() != release["releaseSha256"].lower()
+            or info["rid"] != release["runtimeIdentifier"]):
+        raise ValueError("Installed fixture does not match the test release")
+    module = installation / "app" / "HardwareTest.dll"
+    policy.update(installationDirectory=str(installation), modulePath=str(module), moduleSha256=digest(module),
+                  releasePins=[dict(receiptSha256=digest(receipt), releaseSha256=info["releaseSha256"],
+                                    runtimeIdentifier=info["rid"], signer=SIGNER)])
+
+
+def write_protected(target, saved):
+    if WINDOWS:
+        target.write_bytes(saved.read_bytes())
+        secure_windows(target)
+    else:
+        subprocess.run(["sudo", "install", "-o", "root", "-g", "root", "-m", "0644", str(saved), str(target)], check=True)
+
+
+def secure_installation(source):
+    # The signing loader requires every parent to be protected, including the volume root.
+    # A hosted runner's writable temp directory cannot meet that contract.
+    destination = Path(source.anchor) / ("HardwareTest-Release-" + uuid.uuid4().hex)
+    if WINDOWS:
+        destination.mkdir()
+        subprocess.run(["icacls.exe", str(destination), "/inheritance:r", "/grant:r",
+                        "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"], check=True)
+        shutil.copytree(source, destination / "station", symlinks=True)
+        subprocess.run(["icacls.exe", str(destination), "/setowner", "*S-1-5-32-544", "/T", "/L", "/Q"], check=True)
+    else:
+        subprocess.run(["sudo", "mkdir", "-m", "0755", str(destination)], check=True)
+        # Preserve the runner's writable station data for the negative transcript check.
+        station = destination / "station"
+        subprocess.run(["sudo", "mkdir", "-m", "0755", str(station)], check=True)
+        for entry in source.iterdir():
+            preserve = "mode,ownership" if entry.name == "data" else "mode"
+            subprocess.run(["sudo", "cp", "-RP", "--preserve=" + preserve, "--", str(entry), str(station)], check=True)
+    return destination / "station"
+
+
+def evidence_for(installation, policy):
+    now = datetime.datetime.now(datetime.timezone.utc)
+    suffix = ".exe" if WINDOWS else ""
+    app = installation / "app"
+    return dict(schemaVersion=1, generation=1, stationId=policy["stationId"], releaseId="ci",
+                installationPath=str(installation), revoked=False,
+                validAfterUtc=(now - datetime.timedelta(minutes=1)).isoformat(),
+                validUntilUtc=(now + datetime.timedelta(hours=1)).isoformat(),
+                operatorSha256=digest(app / ("HardwareTest" + suffix)),
+                workerSha256=digest(app / ("HardwareTest.OpenTap.Worker" + suffix)))
+
+
 def main():
-    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("HARDWARETEST_RELEASE_RUNNER") != "github-hosted":
+    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RELEASE_FIXTURE_RUNNER_KIND") != "github-hosted":
         raise RuntimeError("Only a disposable hosted runner can provision a release test fixture")
     scratch = Path(sys.argv[1]).resolve(strict=True)
     action = sys.argv[2]
@@ -101,6 +157,12 @@ def main():
         if folder.is_symlink() or target.is_symlink() or digest(target) != digest(saved):
             raise RuntimeError("Fixture changed during release verification")
         if action == "finish":
+            evidence = folder / "release-evidence.json"
+            if evidence.exists():
+                if WINDOWS:
+                    evidence.unlink()
+                else:
+                    subprocess.run(["sudo", "unlink", str(evidence)], check=True)
             if WINDOWS:
                 target.unlink()
                 folder.rmdir()
@@ -110,15 +172,25 @@ def main():
             return
         existing = json.loads(saved.read_bytes())
         policy = existing.get("packages", existing)
-        extend(policy, action, Path(sys.argv[3]))
+        if action == "station":
+            installed = Path(sys.argv[3]).resolve(strict=True)
+            installed = secure_installation(installed)
+            approve_station(policy, installed)
+            (scratch / "fixture-station.txt").write_text(str(installed), encoding="utf-8")
+        else:
+            extend(policy, action, Path(sys.argv[3]))
     payload = dict(schemaVersion=1, generation=1, stationId=policy["stationId"], mode="isolated-nonproduction",
                        installationPath=policy["installationDirectory"], packages=policy)
+    if policy["releasePins"]:
+        evidence = folder / "release-evidence.json"
+        copy = scratch / "fixture-evidence.json"
+        if action == "station":
+            copy.write_text(json.dumps(evidence_for(installed, policy)), encoding="utf-8")
+            write_protected(evidence, copy)
+        payload.update(releaseEvidencePath=str(evidence), releaseEvidenceSha256=digest(copy),
+                       signing=dict(backend="Disabled"))
     saved.write_text(json.dumps(payload), encoding="utf-8")
-    if WINDOWS:
-        target.write_bytes(saved.read_bytes())
-        secure_windows(target)
-    else:
-        subprocess.run(["sudo", "install", "-o", "root", "-g", "root", "-m", "0644", str(saved), str(target)], check=True)
+    write_protected(target, saved)
 
 
 if __name__ == "__main__":

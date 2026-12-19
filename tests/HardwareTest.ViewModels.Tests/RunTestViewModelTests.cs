@@ -1995,6 +1995,7 @@ public sealed class RunTestViewModelTests
                 await Task.Delay(10, timeout.Token);
             }
 
+            Assert.All(panel.ParameterFields, field => Assert.StartsWith(stepId + "/", field.Id, StringComparison.Ordinal));
             var sampleCount = panel.ParameterFields.Single(field => field.Id == memberKey);
             sampleCount.Value = "24";
             await panel.ApplyParametersCommand.ExecuteAsync();
@@ -2002,6 +2003,7 @@ public sealed class RunTestViewModelTests
             var saved = settings.AppSettings.PlanParameterOverrides
                 .Select(item => (item.PlanId, item.MemberKey, item.Value))
                 .ToArray();
+            Assert.Contains(saved, entry => entry.MemberKey == memberKey && entry.Value == "24");
             var saveCount = settings.SaveAppCount;
 
             sampleCount.Value = "-1";
