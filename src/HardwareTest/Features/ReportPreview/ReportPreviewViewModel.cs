@@ -1,5 +1,4 @@
 using System.Collections.ObjectModel;
-using System.Runtime.Versioning;
 using System.Threading.Tasks;
 using Avalonia.Media.Imaging;
 using HardwareTest.Core.Credentials;
@@ -9,15 +8,14 @@ using HardwareTest.Core.Settings;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.Reporting;
 using HardwareTest.Reporting.NativePrinting;
+using HardwareTest.Reporting.Pdf;
 using HardwareTest.UiThreading;
-using PDFtoImage;
 using ReactiveUI;
 using ReactiveUI.SourceGenerators;
-using SkiaSharp;
 
 namespace HardwareTest.Features.ReportPreview;
 
-public partial class ReportPreviewViewModel : ReactiveObject
+public partial class ReportPreviewViewModel : ReactiveObject, IDisposable
 {
     private readonly IRunStore _runStore;
     private readonly IReportService _reportService;
@@ -30,7 +28,10 @@ public partial class ReportPreviewViewModel : ReactiveObject
     private bool _selectionLoading;
     private bool _actionInProgress;
     internal Func<string, List<Bitmap>>? PreviewRenderer { get; set; }
+    internal Func<string, CancellationToken, IReadOnlyList<ReportPreviewPage>>? EncodedPreviewRenderer { get; set; }
+    internal Func<ReportPreviewPage, Bitmap>? PreviewBitmapDecoder { get; set; }
     private readonly SemaphoreSlim _actionGate = new(1, 1);
+    private readonly SemaphoreSlim _previewSwapGate = new(1, 1);
     private CancellationTokenSource _selectionCancellation = new();
     private CancellationTokenSource? _signingCancellation;
     private CancellationTokenSource? _printCancellation;
@@ -128,16 +129,7 @@ public partial class ReportPreviewViewModel : ReactiveObject
             }
             IsBusy = true;
             IsLoadingReport = true;
-            PdfPath = path;
-            ReportSummary = "Loading report…";
             Status = "Loading report…";
-            // Dispose any previously rendered bitmaps before clearing the collection to avoid leaks.
-            foreach (var bitmap in Pages)
-            {
-                bitmap.Dispose();
-            }
-
-            Pages.Clear();
             this.RaisePropertyChanged(nameof(ShowEmptyState));
         }).ConfigureAwait(false);
         if (selection is null) return null;
@@ -156,10 +148,6 @@ public partial class ReportPreviewViewModel : ReactiveObject
                 summary = "Verification failed: " + ex.Message;
             }
             if (version != _selectionVersion) return null;
-            await RunOnUiAsync(() =>
-            {
-                if (version == _selectionVersion) ReportSummary = summary;
-            }).ConfigureAwait(false);
             if (!File.Exists(path))
             {
                 await RunOnUiAsync(() =>
@@ -171,22 +159,7 @@ public partial class ReportPreviewViewModel : ReactiveObject
 
             try
             {
-                // PDFtoImage is desktop-only; the Avalonia shell does not ship other RIDs.
-#pragma warning disable CA1416
-                var bitmaps = await Task.Run(() => PreviewRenderer?.Invoke(path) ?? RenderPages(path)).ConfigureAwait(false);
-#pragma warning restore CA1416
-                await RunOnUiAsync(() =>
-                {
-                    if (version != _selectionVersion)
-                    {
-                        foreach (var bitmap in bitmaps) bitmap.Dispose();
-                        return;
-                    }
-                    foreach (var bitmap in bitmaps) Pages.Add(bitmap);
-
-                    Status = $"Previewing {path} ({Pages.Count} page(s) shown).";
-                    this.RaisePropertyChanged(nameof(ShowEmptyState));
-                }).ConfigureAwait(false);
+                _ = await ReplacePreviewAsync(path, summary, selection).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -345,23 +318,64 @@ public partial class ReportPreviewViewModel : ReactiveObject
         return version;
     }
 
-    private async Task PerformActionAsync(ActionKind action, string path, CancellationToken token)
+    private async Task PerformActionAsync(
+        ActionKind action,
+        string selectedPath,
+        PreviewState preview,
+        long version,
+        CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        if (!await RevalidateActionGrantAsync(
+                action, selectedPath, preview, version, token).ConfigureAwait(false))
+        {
+            await RunOnUiAsync(() =>
+            {
+                if (version == _selectionVersion)
+                    Status = "The selected report or its authorization changed. The action was cancelled.";
+            }).ConfigureAwait(false);
+            return;
+        }
         string message;
         switch (action)
         {
             case ActionKind.Print:
-                message = await PrintSelectedAsync(path, token).ConfigureAwait(false);
+                message = await PrintSelectedAsync(
+                    preview.Snapshot.Path,
+                    selectedPath,
+                    async workerToken =>
+                    {
+                        workerToken.ThrowIfCancellationRequested();
+                        return await RevalidateActionGrantAsync(
+                            action, selectedPath, preview, version, token).ConfigureAwait(false);
+                    },
+                    token).ConfigureAwait(false);
                 break;
             case ActionKind.Save:
-                var saved = _desktop is null ? throw new InvalidOperationException("Saving is unavailable.")
-                    : await _desktop.SaveCopyAsync(path, token).ConfigureAwait(false);
-                message = saved is null ? "Save cancelled." : "Saved a copy to " + saved;
+                if (_desktop is not IRevalidatingReportSaveActions saveActions)
+                    throw new InvalidOperationException("Secure saving is unavailable.");
+                using (var target = await saveActions.PickSaveCopyDestinationAsync(
+                           selectedPath, token).ConfigureAwait(false))
+                {
+                    if (target is null)
+                    {
+                        message = "Save cancelled.";
+                        break;
+                    }
+                    if (!await RevalidateActionGrantAsync(
+                            action, selectedPath, preview, version, token, target).ConfigureAwait(false))
+                    {
+                        message = "The selected report, authorization, or save target changed. Save was cancelled.";
+                        break;
+                    }
+                    var saved = await saveActions.SaveCopyToAsync(
+                        preview.Snapshot.Path, target, token).ConfigureAwait(false);
+                    message = "Saved a copy to " + saved;
+                }
                 break;
             case ActionKind.Open:
                 if (_desktop is null) throw new InvalidOperationException("Opening a PDF viewer is unavailable.");
-                await _desktop.OpenInViewerAsync(path, token).ConfigureAwait(false);
+                await _desktop.OpenInViewerAsync(preview.Snapshot.Path, token).ConfigureAwait(false);
                 message = "Opened PDF in the system viewer.";
                 break;
             default: return;
@@ -369,13 +383,71 @@ public partial class ReportPreviewViewModel : ReactiveObject
         if (!token.IsCancellationRequested)
         {
             await RunOnUiAsync(() =>
-        {
-            if (!token.IsCancellationRequested) Status = message;
-        }).ConfigureAwait(false);
+            {
+                if (!token.IsCancellationRequested) Status = message;
+            }).ConfigureAwait(false);
         }
     }
 
-    private async Task<string> PrintSelectedAsync(string path, CancellationToken selectionToken)
+    private async Task<bool> RevalidateActionGrantAsync(
+        ActionKind action,
+        string selectedPath,
+        PreviewState preview,
+        long version,
+        CancellationToken token,
+        IReportSaveTarget? saveTarget = null)
+    {
+        token.ThrowIfCancellationRequested();
+        lock (_selectionLock)
+        {
+            if (_selectionLoading || version != _selectionVersion || token != _selectionCancellation.Token
+                || preview.Released || !ReferenceEquals(_activePreview, preview)
+                || !ReportAttestationService.PathEquals(PdfPath, selectedPath)
+                || !ReportAttestationService.PathEquals(preview.SelectedPath, selectedPath)) return false;
+        }
+        if (!File.Exists(selectedPath)) return false;
+        if (saveTarget is not null)
+        {
+            if (string.IsNullOrWhiteSpace(saveTarget.LocalPath)
+                || ReportAttestationService.PathEquals(saveTarget.LocalPath, selectedPath)
+                || ReportAttestationService.PathEquals(saveTarget.LocalPath, preview.Snapshot.Path)) return false;
+            _ = Path.GetFullPath(saveTarget.LocalPath);
+        }
+
+        var run = await Task.Run(() => FindRunForPdfAsync(selectedPath), token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        if (run is not null)
+        {
+            var effective = action == ActionKind.Print
+                ? ReportAttestationService.ResolvePrintOrExportPdfPath(run, selectedPath)
+                : selectedPath;
+            if (!ReportAttestationService.PathEquals(effective, selectedPath)
+                || !ReportAttestationService.RunOwnsPdf(run, selectedPath)) return false;
+            var kind = ReportAttestationService.KindForPdf(run, selectedPath);
+            var artifact = run.Reports.FirstOrDefault(report =>
+                ReportAttestationService.PathEquals(report.PdfPath, selectedPath));
+            var needsAuthorization = action is ActionKind.Save or ActionKind.Print
+                && _attestation?.NeedsAttestation(run, kind) == true;
+            if (needsAuthorization && (artifact is null || !ReportArtifactRoles.IsIssued(artifact.Role)
+                    || _attestation?.HasValidAttestationForPdf(run, kind, selectedPath) != true)) return false;
+        }
+        if (!preview.Snapshot.MatchesSelectedFile(selectedPath, token)) return false;
+
+        lock (_selectionLock)
+        {
+            return !_selectionLoading && version == _selectionVersion
+                && token == _selectionCancellation.Token && !token.IsCancellationRequested
+                && !preview.Released && ReferenceEquals(_activePreview, preview)
+                && ReportAttestationService.PathEquals(PdfPath, selectedPath)
+                && ReportAttestationService.PathEquals(preview.SelectedPath, selectedPath);
+        }
+    }
+
+    private async Task<string> PrintSelectedAsync(
+        string inputPath,
+        string displayPath,
+        Func<CancellationToken, Task<bool>> revalidate,
+        CancellationToken selectionToken)
     {
         if (_printer is null) return "Printing is unavailable.";
         CancellationTokenSource cancellation;
@@ -395,11 +467,12 @@ public partial class ReportPreviewViewModel : ReactiveObject
                 IsPrinting = true;
                 PrintStatus = cancellation.IsCancellationRequested
                     ? "Cancellation requested. Waiting for the printer driver to return."
-                    : $"Printing {path}…";
+                    : $"Printing {displayPath}…";
             }).ConfigureAwait(false);
             cancellation.Token.ThrowIfCancellationRequested();
             // Await the actual job: native dialog/driver calls cannot be interrupted safely.
-            message = await _printer.PrintAsync(path, cancellation.Token).ConfigureAwait(false);
+            message = await _printer.PrintAsync(
+                inputPath, revalidate, cancellation.Token).ConfigureAwait(false);
             return message;
         }
         catch (OperationCanceledException) { return message; }
@@ -472,31 +545,4 @@ public partial class ReportPreviewViewModel : ReactiveObject
         return null;
     }
 
-    [SupportedOSPlatform("windows")]
-    [SupportedOSPlatform("linux")]
-    [SupportedOSPlatform("macos")]
-    private static List<Bitmap> RenderPages(string path)
-    {
-        lock (SharedPdfRenderingGate.SyncRoot)
-        {
-            using var input = File.OpenRead(path);
-            var images = Conversion.ToImages(input).Take(10).ToList();
-            var result = new List<Bitmap>(images.Count);
-            foreach (var skBitmap in images)
-            {
-                result.Add(ToAvaloniaBitmap(skBitmap));
-                skBitmap.Dispose();
-            }
-
-            return result;
-        }
-    }
-
-    private static Bitmap ToAvaloniaBitmap(SKBitmap skBitmap)
-    {
-        using var image = SKImage.FromBitmap(skBitmap);
-        using var data = image.Encode(SKEncodedImageFormat.Png, 90);
-        using var stream = data.AsStream();
-        return new Bitmap(stream);
-    }
 }

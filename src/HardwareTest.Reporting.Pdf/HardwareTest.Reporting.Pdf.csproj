@@ -6,13 +6,44 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="TypstInterop" />
+    <PackageReference Include="PDFtoImage" />
     <PackageReference Include="miPDFlib" />
     <PackageReference Include="System.Security.Cryptography.Pkcs" />
     <EmbeddedResource Include="../../templates/reports/**/*"
                       LogicalName="HardwareTest.ReportTemplates/%(RecursiveDir)%(Filename)%(Extension)" />
     <None Include="README.md" Pack="true" PackagePath="/" />
+    <None Include="buildTransitive/HardwareTest.Reporting.Pdf.targets"
+          Pack="true" PackagePath="buildTransitive/HardwareTest.Reporting.Pdf.targets" />
+    <None Include="$(ReportWorkerPublishRoot)linux-x64/**/*"
+          Exclude="$(ReportWorkerPublishRoot)**/.OpenTapIgnore"
+          Pack="true"
+          PackagePath="tools/report-worker/linux-x64/%(RecursiveDir)%(Filename)%(Extension)"
+          Condition="'$(ReportWorkerPublishRoot)' != ''" />
+    <None Include="$(ReportWorkerPublishRoot)win-x64/**/*"
+          Exclude="$(ReportWorkerPublishRoot)**/.OpenTapIgnore"
+          Pack="true"
+          PackagePath="tools/report-worker/win-x64/%(RecursiveDir)%(Filename)%(Extension)"
+          Condition="'$(ReportWorkerPublishRoot)' != ''" />
+    <None Include="$(ReportWorkerPublishRoot)osx-arm64/**/*"
+          Exclude="$(ReportWorkerPublishRoot)**/.OpenTapIgnore"
+          Pack="true"
+          PackagePath="tools/report-worker/osx-arm64/%(RecursiveDir)%(Filename)%(Extension)"
+          Condition="'$(ReportWorkerPublishRoot)' != ''" />
     <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
       <_Parameter1>HardwareTest.Tests</_Parameter1>
     </AssemblyAttribute>
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
+      <_Parameter1>HardwareTest.Report.Worker</_Parameter1>
+    </AssemblyAttribute>
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
+      <_Parameter1>HardwareTest.ViewModels.Tests</_Parameter1>
+    </AssemblyAttribute>
   </ItemGroup>
+  <Target Name="RequirePackagedReportWorker" BeforeTargets="Pack"
+          Condition="'$(IsPackable)' == 'true'">
+    <Error Condition="'$(RuntimeIdentifier)' == ''"
+           Text="Pack HardwareTest.Reporting.Pdf with a concrete runtime identifier." />
+    <Error Condition="'$(ReportWorkerPublishRoot)' == '' Or !Exists('$(ReportWorkerPublishRoot)linux-x64/HardwareTest.Report.Worker') Or !Exists('$(ReportWorkerPublishRoot)win-x64/HardwareTest.Report.Worker.exe') Or !Exists('$(ReportWorkerPublishRoot)osx-arm64/HardwareTest.Report.Worker')"
+           Text="Publish HardwareTest.Report.Worker under ReportWorkerPublishRoot for linux-x64, win-x64, and osx-arm64 before packing." />
+  </Target>
 </Project>

@@ -14,6 +14,7 @@ on:
       - 'src/HardwareTest/Features/RunTest/**'
       - 'src/HardwareTest.Deploy*/**'
       - 'src/HardwareTest.Reporting*/**'
+      - 'src/HardwareTest.Report.Worker/**'
       - 'tools/ci/fixtures/pdf-consumer/**'
       - 'templates/reports/**'
       - 'src/HardwareTest/App/DeploymentSmokeCommand.cs'
