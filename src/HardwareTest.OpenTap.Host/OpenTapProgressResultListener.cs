@@ -35,7 +35,7 @@ internal sealed partial class ProgressResultListener : ResultListener
     private readonly Action<string>? _resourceLimitFailure;
     private readonly ResultRetentionBudget _retentionBudget;
     private readonly Func<bool> _continueOrdinaryWork;
-    private readonly Func<bool> _canRetainCancellationEvent;
+    private readonly Func<bool> _canRetainCancellationEvidence;
     private readonly Stack<LoopContext> _loops = new();
     private int _resourceLimitReported;
     private int _stepIndex;
@@ -65,7 +65,7 @@ internal sealed partial class ProgressResultListener : ResultListener
         Action<string>? resourceLimitFailure = null,
         ResultRetentionBudget? retentionBudget = null,
         Func<bool>? continueOrdinaryWork = null,
-        Func<bool>? canRetainCancellationEvent = null)
+        Func<bool>? canRetainCancellationEvidence = null)
     {
         _progress = HardwareObserverContext.Wrap(progress);
         _samples = samples;
@@ -87,7 +87,7 @@ internal sealed partial class ProgressResultListener : ResultListener
         _resourceLimitFailure = resourceLimitFailure;
         _retentionBudget = retentionBudget ?? new ResultRetentionBudget();
         _continueOrdinaryWork = continueOrdinaryWork ?? (() => true);
-        _canRetainCancellationEvent = canRetainCancellationEvent ?? (() => false);
+        _canRetainCancellationEvidence = canRetainCancellationEvidence ?? (() => false);
         Name = "HardwareTestProgress";
     }
 
@@ -153,7 +153,7 @@ internal sealed partial class ProgressResultListener : ResultListener
     public override void OnTestStepRunCompleted(TestStepRun stepRun)
     {
         FlushCoalescedSample();
-        if (!ReserveRetainedEvidence(1, 512))
+        if (!ReserveCompletedStep())
         {
             return;
         }
@@ -205,7 +205,7 @@ internal sealed partial class ProgressResultListener : ResultListener
         // A cancelled plan can still publish its final reset event. Charge it to
         // the same retention budget without reopening measurement or device work.
         if (!_continueOrdinaryWork() && !(string.Equals(result.Name, "Event", StringComparison.OrdinalIgnoreCase)
-            && _canRetainCancellationEvent()))
+            && _canRetainCancellationEvidence()))
         {
             return false;
         }
@@ -219,14 +219,16 @@ internal sealed partial class ProgressResultListener : ResultListener
         return false;
     }
 
-    private bool ReserveRetainedEvidence(long rows, long estimatedBytes)
+    private bool ReserveCompletedStep()
     {
-        if (!_continueOrdinaryWork())
+        // An already-started step can finish after Stop. Record its terminal
+        // verdict under the same deadline and retention limits as cleanup events.
+        if (!_continueOrdinaryWork() && !_canRetainCancellationEvidence())
         {
             return false;
         }
 
-        if (_retentionBudget.TryReserve(rows, estimatedBytes))
+        if (_retentionBudget.TryReserve(1, 512))
         {
             return true;
         }

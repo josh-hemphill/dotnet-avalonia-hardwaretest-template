@@ -465,7 +465,7 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
                 StopForResourceLimit,
                 retentionBudget,
                 ContinueOrdinaryWork,
-                CanRetainCancellationEvent);
+                CanRetainCancellationEvidence);
 
             var journal = new DeviceOperationJournal(plan, Guid.NewGuid(),
                 DeviceRecoveryPolicy.Read(Environment.GetEnvironmentVariable(DeviceRecoveryPolicy.Variable), _logger),
@@ -690,7 +690,7 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
         }
     }
 
-    private bool CanRetainCancellationEvent()
+    private bool CanRetainCancellationEvidence()
     {
         if (!Control.IsCancellationRequested || ResourceLimitMessage is not null) return false;
         var elapsed = _clock.UtcNow - _runStartedAt;
