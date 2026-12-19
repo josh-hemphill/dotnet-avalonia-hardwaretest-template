@@ -7,6 +7,10 @@ using HardwareTest.OpenTap.Plugins.Basic;
 
 namespace HardwareTest.OpenTap.Host;
 
+/// Immutable identities of the exact external program buffers admitted by the host.
+/// Built-in plans have no external buffers and therefore expose no identity snapshot.
+public sealed record OpenTapProgramArtifactIdentity(string PlanSha256, string? ProgramSidecarSha256);
+
 public sealed record DutIdentity(string Serial, string? PartNumber = null, string? Revision = null, string Family = "generic")
 {
     public IReadOnlyDictionary<string, JsonElement> SessionFields { get; init; } = FrozenDictionary<string, JsonElement>.Empty;

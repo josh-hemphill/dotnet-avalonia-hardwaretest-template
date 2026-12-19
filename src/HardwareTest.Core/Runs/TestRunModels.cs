@@ -52,6 +52,10 @@ public sealed class TestRunRecord
     public string TraceId { get; set; } = string.Empty;
     public string PlanId { get; set; } = string.Empty;
     public string PlanName { get; set; } = string.Empty;
+    /// SHA-256 of the exact compiled plan bytes admitted for this run. Missing means unknown for legacy or built-in plans.
+    public string? PlanSha256 { get; set; }
+    /// SHA-256 of the exact admitted program sidecar bytes. Missing means absent or unknown on legacy records.
+    public string? ProgramSidecarSha256 { get; set; }
     /// Explicit execution scope; missing on older records and never inferred from their verdict.
     public string? ExecutionScope { get; set; }
     public string? SelectedStepPath { get; set; }

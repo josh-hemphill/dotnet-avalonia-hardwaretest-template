@@ -9,7 +9,7 @@ namespace HardwareTest.OpenTap.Host.Worker;
 /// Worker method names and source-generated payload serialization.
 public static class WorkerProtocol
 {
-    public const int SchemaVersion = 2;
+    public const int SchemaVersion = 3;
     internal const long MaxWatchdogTicks = (uint.MaxValue - 1L) * TimeSpan.TicksPerMillisecond;
 
     public const string Init = "init";
@@ -95,6 +95,7 @@ public sealed class WorkerSnapshot
     public bool? EffectiveNativeGpibInterfaceClear { get; set; }
     public string? LoadedPlanPath { get; set; }
     public string? LoadedPlanName { get; set; }
+    public OpenTapProgramArtifactIdentity? LoadedProgramArtifactIdentity { get; set; }
     public List<OpenTapStepNode> StepTree { get; set; } = [];
     public List<OpenTapInstrumentSlot> InstrumentSlots { get; set; } = [];
     public bool IsExecuting { get; set; }
@@ -107,6 +108,7 @@ public sealed class WorkerSnapshot
         {
             LoadedPlanPath = session.LoadedPlanPath,
             LoadedPlanName = session.LoadedPlanName,
+            LoadedProgramArtifactIdentity = session.LoadedProgramArtifactIdentity,
             StepTree = CloneTree(session.StepTree),
             InstrumentSlots = [.. session.InstrumentSlots.Select(CloneSlot)],
             IsExecuting = session.IsExecuting,

@@ -45,6 +45,9 @@ public sealed class FakeOpenTapSession : IOpenTapSession
 
     public string? LoadedPlanPath { get; set; }
     public string? LoadedPlanName { get; private set; }
+    public OpenTapProgramArtifactIdentity? LoadedProgramArtifactIdentity { get; private set; }
+    public string? LoadedPlanSha256 => LoadedProgramArtifactIdentity?.PlanSha256;
+    public string? LoadedProgramSidecarSha256 => LoadedProgramArtifactIdentity?.ProgramSidecarSha256;
     public List<OpenTapStepNode> Tree { get; } = [];
 
     public List<OpenTapInstrumentSlot> Slots { get; } = [];
@@ -111,6 +114,13 @@ public sealed class FakeOpenTapSession : IOpenTapSession
         await YieldIfRequestedAsync().ConfigureAwait(false);
         LoadedPlanPath = tapPlanPath;
         LoadedPlanName = Path.GetFileNameWithoutExtension(tapPlanPath);
+        var planSource = await File.ReadAllBytesAsync(tapPlanPath, cancellationToken);
+        var sidecarPath = Path.ChangeExtension(tapPlanPath, ".program.json");
+        var sidecarSource = File.Exists(sidecarPath)
+            ? await File.ReadAllBytesAsync(sidecarPath, cancellationToken) : null;
+        LoadedProgramArtifactIdentity = new(
+            BenchProgramHandoff.Hash(planSource),
+            sidecarSource is null ? null : BenchProgramHandoff.Hash(sidecarSource));
     }
 
     public async Task LoadSampleProgramAsync(CancellationToken cancellationToken = default)
@@ -123,6 +133,7 @@ public sealed class FakeOpenTapSession : IOpenTapSession
         await YieldIfRequestedAsync().ConfigureAwait(false);
         LoadedPlanPath = SampleProgramFactory.EmbeddedName;
         LoadedPlanName = "Sample Hardware Suite";
+        ClearLoadedArtifactIdentity();
         Tree.Clear();
         Tree.Add(BuildSampleTree());
         EnsureDefaultSlot();
@@ -133,6 +144,7 @@ public sealed class FakeOpenTapSession : IOpenTapSession
         await YieldIfRequestedAsync().ConfigureAwait(false);
         LoadedPlanPath = BoardDemoProgramFactory.EmbeddedName;
         LoadedPlanName = BoardDemoProgramFactory.DisplayName;
+        ClearLoadedArtifactIdentity();
         Tree.Clear();
         Tree.Add(BuildBoardDemoTree());
         EnsureDefaultSlot();
@@ -143,6 +155,7 @@ public sealed class FakeOpenTapSession : IOpenTapSession
         await YieldIfRequestedAsync().ConfigureAwait(false);
         LoadedPlanPath = SweepDemoProgramFactory.EmbeddedName;
         LoadedPlanName = SweepDemoProgramFactory.DisplayName;
+        ClearLoadedArtifactIdentity();
         Tree.Clear();
         foreach (var node in BuildSweepDemoTrees())
         {
@@ -157,6 +170,7 @@ public sealed class FakeOpenTapSession : IOpenTapSession
         await YieldIfRequestedAsync().ConfigureAwait(false);
         LoadedPlanPath = TimingDemoProgramFactory.EmbeddedName;
         LoadedPlanName = TimingDemoProgramFactory.DisplayName;
+        ClearLoadedArtifactIdentity();
         Tree.Clear();
         foreach (var node in BuildTimingDemoTrees())
         {
@@ -171,6 +185,7 @@ public sealed class FakeOpenTapSession : IOpenTapSession
         await YieldIfRequestedAsync().ConfigureAwait(false);
         LoadedPlanPath = EnvelopeSweepDemoProgramFactory.EmbeddedName;
         LoadedPlanName = EnvelopeSweepDemoProgramFactory.DisplayName;
+        ClearLoadedArtifactIdentity();
         Tree.Clear();
         foreach (var node in BuildEnvelopeSweepDemoTrees())
         {
@@ -185,6 +200,7 @@ public sealed class FakeOpenTapSession : IOpenTapSession
         await YieldIfRequestedAsync().ConfigureAwait(false);
         LoadedPlanPath = StationHealthDemoProgramFactory.EmbeddedName;
         LoadedPlanName = StationHealthDemoProgramFactory.DisplayName;
+        ClearLoadedArtifactIdentity();
         Tree.Clear();
         foreach (var node in BuildStationHealthDemoTrees())
         {
@@ -200,6 +216,11 @@ public sealed class FakeOpenTapSession : IOpenTapSession
         {
             await Task.Yield();
         }
+    }
+
+    private void ClearLoadedArtifactIdentity()
+    {
+        LoadedProgramArtifactIdentity = null;
     }
 
     private void EnsureDefaultSlot()
@@ -222,6 +243,7 @@ public sealed class FakeOpenTapSession : IOpenTapSession
     {
         LoadedPlanPath = fixtureFileName;
         LoadedPlanName = Path.GetFileNameWithoutExtension(fixtureFileName);
+        ClearLoadedArtifactIdentity();
         Tree.Clear();
         foreach (var root in BuildPlanShapeTrees(fixtureFileName))
         {

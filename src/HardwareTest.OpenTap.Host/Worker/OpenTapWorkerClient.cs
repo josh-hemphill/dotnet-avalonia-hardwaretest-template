@@ -38,6 +38,8 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
     private readonly object _killLock = new();
     private List<OpenTapStepNode> _stepTree = [];
     private List<OpenTapInstrumentSlot> _slots = [];
+    private OpenTapProgramArtifactIdentity? _loadedProgramArtifactIdentity;
+    private long _loadedProgramArtifactGeneration;
     private int _runGate;
     private readonly object _interactionSync = new();
     private int _interactionVersion;
@@ -119,6 +121,17 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
 
     public string? LoadedPlanPath { get; private set; }
     public string? LoadedPlanName { get; private set; }
+    public OpenTapProgramArtifactIdentity? LoadedProgramArtifactIdentity
+    {
+        get
+        {
+            lock (_interactionSync)
+                return _loadedProgramArtifactGeneration == _currentGeneration
+                    ? _loadedProgramArtifactIdentity : null;
+        }
+    }
+    public string? LoadedPlanSha256 => LoadedProgramArtifactIdentity?.PlanSha256;
+    public string? LoadedProgramSidecarSha256 => LoadedProgramArtifactIdentity?.ProgramSidecarSha256;
     public IReadOnlyList<OpenTapStepNode> StepTree => _stepTree;
     public IReadOnlyList<OpenTapInstrumentSlot> InstrumentSlots => _slots;
     public bool IsExecuting { get; private set; }
@@ -966,6 +979,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             {
                 _currentGeneration = 0;
                 LoadedPlanPath = null; LoadedPlanName = null; _stepTree = []; _slots = [];
+                _loadedProgramArtifactIdentity = null; _loadedProgramArtifactGeneration = 0;
                 _pendingInteraction = null; IsAwaitingOperator = false; OperatorPromptMessage = null;
                 _interactionVersion++;
             }
@@ -981,6 +995,8 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
     private void RaiseSnapshotProperties()
     {
         Raise(nameof(LoadedPlanPath)); Raise(nameof(LoadedPlanName));
+        Raise(nameof(LoadedProgramArtifactIdentity));
+        Raise(nameof(LoadedPlanSha256)); Raise(nameof(LoadedProgramSidecarSha256));
         Raise(nameof(StepTree)); Raise(nameof(InstrumentSlots)); RaiseInteractionState();
     }
 
@@ -1009,6 +1025,9 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
 
             LoadedPlanPath = snapshot.LoadedPlanPath;
             LoadedPlanName = snapshot.LoadedPlanName;
+            _loadedProgramArtifactIdentity = snapshot.LoadedProgramArtifactIdentity;
+            _loadedProgramArtifactGeneration = snapshot.LoadedProgramArtifactIdentity is null
+                ? 0 : expectedGeneration ?? _currentGeneration;
             _stepTree = snapshot.StepTree;
             _slots = snapshot.InstrumentSlots;
             // Execution belongs to the admitted request. A control reply can describe
@@ -1180,7 +1199,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
                 }
                 if (stopped && timedOut)
                 {
-                    ApplyDeadSnapshot();
+                    ApplyDeadSnapshot(generation);
                 }
             });
         }
@@ -1332,7 +1351,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
     {
         await RetireLostConnectionAsync(_runGeneration).ConfigureAwait(false);
         WriteWorkerDossier(_runGeneration, _process.ExitCode, _process.StderrTail, ex, runId);
-        ApplyDeadSnapshot(); // Run dispatch has released the startup gate before notifications.
+        ApplyDeadSnapshot(_runGeneration); // Run dispatch has released the startup gate before notifications.
     }
 
     private async Task RetireLostConnectionAsync(long generation)
@@ -1401,10 +1420,21 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         }
     }
 
-    private void ApplyDeadSnapshot()
+    private void ApplyDeadSnapshot(long generation)
     {
+        lock (_interactionSync)
+        {
+            if (_loadedProgramArtifactGeneration == generation)
+            {
+                _loadedProgramArtifactIdentity = null;
+                _loadedProgramArtifactGeneration = 0;
+            }
+        }
         IsExecuting = false;
         Raise(nameof(IsExecuting));
+        Raise(nameof(LoadedProgramArtifactIdentity));
+        Raise(nameof(LoadedPlanSha256));
+        Raise(nameof(LoadedProgramSidecarSha256));
         ClearInteractionState();
     }
 

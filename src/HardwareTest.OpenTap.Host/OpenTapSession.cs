@@ -1,7 +1,6 @@
 using System.Collections.Frozen;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
-using System.Security.Cryptography;
 using System.Text.Json;
 using HardwareTest.Core.BenchReferences;
 using HardwareTest.Core.Hardware;
@@ -84,6 +83,9 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
 
     public string? LoadedPlanPath { get; private set; }
     public string? LoadedPlanName { get; private set; }
+    public OpenTapProgramArtifactIdentity? LoadedProgramArtifactIdentity { get; private set; }
+    public string? LoadedPlanSha256 => LoadedProgramArtifactIdentity?.PlanSha256;
+    public string? LoadedProgramSidecarSha256 => LoadedProgramArtifactIdentity?.ProgramSidecarSha256;
     public IReadOnlyList<OpenTapStepNode> StepTree => _stepTree;
     public IReadOnlyList<OpenTapInstrumentSlot> InstrumentSlots => _slots;
     public bool IsExecuting => Volatile.Read(ref _runGate) != 0;
@@ -181,21 +183,25 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         }
 
         var source = File.ReadAllBytes(tapPlanPath);
+        var planSha256 = BenchProgramHandoff.Hash(source);
         using var stream = new MemoryStream(source, writable: false);
         var plan = TestPlan.Load(stream, Path.GetFullPath(tapPlanPath));
         var provenance = plan.ChildTestSteps.OfType<IProcedureSourceIdentity>().ToArray();
         if (provenance.Length > 0)
         {
-            var hash = Convert.ToHexStringLower(SHA256.HashData(source));
-            foreach (var owner in provenance) owner.BindPlanSha256(hash);
+            foreach (var owner in provenance) owner.BindPlanSha256(planSha256);
         }
         LogicalInstrumentBindings.Canonicalize(plan, tapPlanPath);
         IReadOnlyList<SpectrumEnvelope> spectrumEnvelopes = [];
         string? simulationScenario = null;
+        byte[]? sidecarSource = null;
         var sidecarPath = Path.ChangeExtension(tapPlanPath, ".program.json");
         if (File.Exists(sidecarPath))
         {
-            var raw = File.ReadAllText(sidecarPath);
+            sidecarSource = File.ReadAllBytes(sidecarPath);
+            using var sidecarStream = new MemoryStream(sidecarSource, writable: false);
+            using var sidecarReader = new StreamReader(sidecarStream, new System.Text.UTF8Encoding(false, true), detectEncodingFromByteOrderMarks: true);
+            var raw = sidecarReader.ReadToEnd();
             ProgramSidecar.RequireSupportedJson(raw);
             var sidecar = JsonSerializer.Deserialize(raw, ProgramCatalogJsonContext.Default.ProgramSidecar)
                 ?? throw new InvalidOperationException("The program's operator settings are empty. Prepare the complete program again.");
@@ -215,8 +221,12 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
                 throw new InvalidOperationException("OPERATOR_REFERENCE_GUARD_MISSING: This program declares reference acceptance but its compiled plan has no operator capability guard. Recompile with the current authoring app and prepare the complete program again.");
             }
         }
-        BindPlan(plan, tapPlanPath, string.IsNullOrWhiteSpace(plan.Name) ? Path.GetFileNameWithoutExtension(tapPlanPath) : plan.Name,
-            spectrumEnvelopes, simulationScenario);
+        var artifactIdentity = new OpenTapProgramArtifactIdentity(
+            planSha256,
+            sidecarSource is null ? null : BenchProgramHandoff.Hash(sidecarSource));
+        BindExternalPlan(plan, tapPlanPath,
+            string.IsNullOrWhiteSpace(plan.Name) ? Path.GetFileNameWithoutExtension(tapPlanPath) : plan.Name,
+            spectrumEnvelopes, simulationScenario, artifactIdentity);
         return Task.CompletedTask;
     }
 
@@ -284,7 +294,18 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         return FreezeSpectrumAsync(observed, cancellationToken);
     }
 
-    private void BindPlan(TestPlan plan, string path, string displayName, IReadOnlyList<SpectrumEnvelope>? spectrumEnvelopes = null, string? simulationScenario = null)
+    private void BindPlan(TestPlan plan, string path, string displayName,
+        IReadOnlyList<SpectrumEnvelope>? spectrumEnvelopes = null, string? simulationScenario = null)
+        => BindPlanCore(plan, path, displayName, spectrumEnvelopes, simulationScenario, artifactIdentity: null);
+
+    private void BindExternalPlan(TestPlan plan, string path, string displayName,
+        IReadOnlyList<SpectrumEnvelope>? spectrumEnvelopes, string? simulationScenario,
+        OpenTapProgramArtifactIdentity artifactIdentity)
+        => BindPlanCore(plan, path, displayName, spectrumEnvelopes, simulationScenario, artifactIdentity);
+
+    private void BindPlanCore(TestPlan plan, string path, string displayName,
+        IReadOnlyList<SpectrumEnvelope>? spectrumEnvelopes, string? simulationScenario,
+        OpenTapProgramArtifactIdentity? artifactIdentity)
     {
         lock (_sync)
         {
@@ -303,11 +324,16 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             _stationSlotAddresses = FrozenDictionary<string, string>.Empty;
             _simulationScenario = simulationScenario;
             _spectrumEnvelopes = spectrumEnvelopes ?? []; _instruments = instruments; _dut = dut;
-            LoadedPlanPath = path; LoadedPlanName = displayName; _stepTree = tree; _slots = slots;
+            LoadedPlanPath = path; LoadedPlanName = displayName;
+            LoadedProgramArtifactIdentity = artifactIdentity;
+            _stepTree = tree; _slots = slots;
         }
 
         Raise(nameof(LoadedPlanPath));
         Raise(nameof(LoadedPlanName));
+        Raise(nameof(LoadedProgramArtifactIdentity));
+        Raise(nameof(LoadedPlanSha256));
+        Raise(nameof(LoadedProgramSidecarSha256));
         Raise(nameof(StepTree));
         Raise(nameof(InstrumentSlots));
     }
