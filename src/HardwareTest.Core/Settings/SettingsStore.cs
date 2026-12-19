@@ -511,8 +511,6 @@ public sealed class SettingsStore : ISettingsStore
         target.PhysicalSigningBackend = source.PhysicalSigningBackend;
         target.RequireCredentialForOperator = source.RequireCredentialForOperator;
         target.RequireAttestationBeforeExport = source.RequireAttestationBeforeExport;
-        target.ApprovedReportSignerThumbprints = CloneList(
-            source.ApprovedReportSignerThumbprints ?? [], static value => value);
         target.AllowPresenceInLieuOfSigning = source.AllowPresenceInLieuOfSigning;
         target.ProbeBadgeWhenTechnicianFocused = source.ProbeBadgeWhenTechnicianFocused;
     }

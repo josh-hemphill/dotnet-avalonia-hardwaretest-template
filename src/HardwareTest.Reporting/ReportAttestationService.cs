@@ -429,6 +429,8 @@ public sealed class ReportAttestationService : IReportAttestationService
         };
         try
         {
+            if (embedded && ApprovedSignerThumbprint(document.Thumbprint) is null)
+                return Failure(party, "The current station policy has not approved this report signer.");
             await _revisions.CommitFromEvidenceAsync(run, kind, pdf, sidecar, baseline, cancellationToken, operationLockHeld: true).ConfigureAwait(false);
         }
         catch (OperationCanceledException) { throw; }
@@ -654,7 +656,22 @@ public sealed class ReportAttestationService : IReportAttestationService
             return null;
         }
 
-        foreach (var configured in _settings.ApprovedReportSignerThumbprints ?? [])
+        IReadOnlyList<string> signers;
+        try
+        {
+            var policy = _settings.ReadSigningPolicy();
+            if (policy is null || policy.Mode != "production"
+                || policy.SigningBackend == MachinePolicy.MachineSigningBackend.Disabled)
+                return null;
+            signers = policy.ApprovedSignerThumbprints;
+        }
+        catch (Exception ex) when (ex is MachinePolicy.MachinePolicyException or IOException or UnauthorizedAccessException
+            or InvalidDataException or ArgumentException or NotSupportedException)
+        {
+            return null;
+        }
+
+        foreach (var configured in signers)
         {
             var approved = NormalizeCertificateThumbprint(configured);
             if (approved is not null && string.Equals(approved, normalizedRecorded, StringComparison.Ordinal))
@@ -667,28 +684,7 @@ public sealed class ReportAttestationService : IReportAttestationService
     }
 
     private static string? NormalizeCertificateThumbprint(string? value)
-    {
-        if (string.IsNullOrWhiteSpace(value))
-        {
-            return null;
-        }
-
-        var normalized = new StringBuilder(40);
-        foreach (var character in value)
-        {
-            if (char.IsWhiteSpace(character) || character is ':' or '-')
-            {
-                continue;
-            }
-            if (!char.IsAsciiHexDigit(character))
-            {
-                return null;
-            }
-            _ = normalized.Append(char.ToUpperInvariant(character));
-        }
-
-        return normalized.Length == 40 ? normalized.ToString() : null;
-    }
+        => HardwareTest.MachinePolicy.MachinePolicyLoader.NormalizeCertificateThumbprint(value);
 
     private IOperatorCredentialBroker SnapshotBroker()
         => _broker is SettingsBackedCredentialBroker configured ? configured.Snapshot() : _broker;

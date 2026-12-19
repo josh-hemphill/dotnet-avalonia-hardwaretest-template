@@ -38,7 +38,8 @@ public partial class SettingsViewModel
         CheckSigningSetupCommand = ReactiveCommand.CreateFromTask(async () =>
         {
             var result = await Task.Run(() => SigningSetupDiagnostics.Check(settingsStore.AppSettings));
-            await UiDispatch.RunAsync(() => SigningSetupStatus = $"{result.Backend}; {result.Architecture}; module: {result.ResolvedModule ?? "none"}; stage: {result.Stage}; available: {result.Available}; code: {result.NativeCode?.ToString() ?? "none"}. {result.Message}", UiScheduler);
+            var signerStatus = await Task.Run(() => HardwareTest.Core.Settings.MachineSigningPolicyProjection.ReportSignerStatus(settingsStore.AppSettings));
+            await UiDispatch.RunAsync(() => SigningSetupStatus = $"{signerStatus} {result.Backend}; {result.Architecture}; module: {result.ResolvedModule ?? "none"}; stage: {result.Stage}; available: {result.Available}; code: {result.NativeCode?.ToString() ?? "none"}. {result.Message}", UiScheduler);
         });
         UseMockOperatorCredential = s.UseMockOperatorCredential;
         RequireCredentialForOperator = s.RequireCredentialForOperator;

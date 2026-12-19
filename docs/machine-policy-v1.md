@@ -28,7 +28,7 @@ Except for the [two Windows system ancestors](windows-machine-policy.md), every 
     "moduleRoot": "/usr/lib64/approved-middleware",
     "modulePath": "/usr/lib64/approved-middleware/vendor-pkcs11.so",
     "moduleSha256": "<64 hexadecimal characters>",
-    "approvedSignerThumbprints": ["<40- or 64-character certificate thumbprint>"]
+    "approvedSignerThumbprints": ["<40-character hexadecimal certificate thumbprint>"]
   }
 }
 ```

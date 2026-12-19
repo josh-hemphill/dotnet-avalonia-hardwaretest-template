@@ -5,6 +5,9 @@ namespace HardwareTest.Tests.Fixtures;
 
 internal static class MachinePolicyFixture
 {
+    internal static Func<EffectiveMachinePolicy?> Signers(params string[] signers)
+        => () => Policy() with { ApprovedSignerThumbprints = signers };
+
     internal static EffectiveMachinePolicy Policy(
         MachineSigningBackend backend = MachineSigningBackend.Pkcs11,
         string installation = "/installed/hardwaretest",
