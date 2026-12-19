@@ -320,7 +320,7 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
     [Fact]
     public void Export_requires_the_exact_approved_home_inventory_before_collecting_plugins()
     {
-        var workspace = SavedProgram(includeEmbeddedArchives: false);
+        var workspace = SavedProgram(includeEmbeddedArchives: OperatingSystem.IsWindows() || OperatingSystem.IsMacOS());
         _ = Archive("Device", "1.0.0");
         var home = AuthoringBuildSnapshotTests.Home(workspace with { Manifest = new AuthoringManifest() });
         var approval = AuthoringMachinePolicyFixture.ApproveHome(workspace.Root, home.Root);

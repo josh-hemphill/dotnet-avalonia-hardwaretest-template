@@ -256,16 +256,19 @@ internal static class ReportWorkerSandbox
         {
             if (!OperatingSystem.IsMacOS() || RuntimeInformation.ProcessArchitecture != Architecture.Arm64)
                 throw new PlatformNotSupportedException("The macOS report sandbox requires arm64.");
+            input = CanonicalDirectory(input);
+            output = CanonicalDirectory(output);
+            var runtime = CanonicalDirectory(AppContext.BaseDirectory);
             var profile = new StringBuilder("(version 1)\n(deny default)\n")
                 .AppendLine("(allow process-info*)")
                 .AppendLine("(allow signal (target self))")
                 .AppendLine("(allow sysctl-read)")
                 .AppendLine("(allow mach-lookup (global-name \"com.apple.FontObjectsServer\"))")
                 .AppendLine("(allow mach-lookup (global-name \"com.apple.fonts\"))")
-                .AppendLine($"(allow file-read* (subpath \"{Escape(AppContext.BaseDirectory)}\"))")
+                .AppendLine($"(allow file-read* file-map-executable (subpath \"{Escape(runtime)}\"))")
                 .AppendLine($"(allow file-read* (subpath \"{Escape(input)}\"))")
-                .AppendLine($"(allow file-read* (subpath \"{Escape("/System/Library")}\"))")
-                .AppendLine($"(allow file-read* (subpath \"{Escape("/usr/lib")}\"))")
+                .AppendLine($"(allow file-read* file-map-executable (subpath \"{Escape("/System/Library")}\"))")
+                .AppendLine($"(allow file-read* file-map-executable (subpath \"{Escape("/usr/lib")}\"))")
                 .AppendLine($"(allow file-read* (subpath \"{Escape("/System/Library/Fonts")}\"))")
                 .AppendLine($"(allow file-read* (subpath \"{Escape("/Library/Fonts")}\"))")
                 .AppendLine($"(allow file-read* file-write* (subpath \"{Escape(output)}\"))")
@@ -276,6 +279,20 @@ internal static class ReportWorkerSandbox
             if (error != 0) sandbox_free_error(error);
             throw new InvalidOperationException("Could not install the report worker macOS sandbox: " + detail);
         }
+
+        // macOS matches kernel paths (for example /private/var, not the /var alias).
+        private static string CanonicalDirectory(string path)
+        {
+            var pointer = realpath(path, 0);
+            if (pointer == 0) throw new IOException("Report sandbox directory could not be resolved.");
+            try { return Marshal.PtrToStringUTF8(pointer) ?? throw new IOException("Invalid sandbox directory."); }
+            finally { free(pointer); }
+        }
+
+        [DllImport("libc", SetLastError = true)]
+        private static extern nint realpath([MarshalAs(UnmanagedType.LPUTF8Str)] string path, nint buffer);
+        [DllImport("libc")]
+        private static extern void free(nint value);
 
         private static string Escape(string path)
             => Path.GetFullPath(path).Replace("\\", "\\\\", StringComparison.Ordinal)

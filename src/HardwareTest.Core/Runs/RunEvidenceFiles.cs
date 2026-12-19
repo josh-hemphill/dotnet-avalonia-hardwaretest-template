@@ -592,15 +592,25 @@ public static class RunEvidenceFiles
                 var desired = directoryEntry
                     ? WindowsFileReadAttributes | WindowsSynchronize
                     : WindowsFileGenericRead;
-                var status = NtOpenFile(out var handle, desired, ref attributes, out _,
-                    directoryEntry
-                        ? WindowsShareRead | WindowsShareWrite | WindowsShareDelete
-                        : WindowsShareRead | WindowsShareDelete,
-                    options);
-                if (status >= 0) return handle;
-                handle?.Dispose();
-                var error = unchecked((int)RtlNtStatusToDosError(unchecked((uint)status)));
-                throw NativeOpenFailure("open owned run evidence", name, error);
+                for (var attempt = 0; ; attempt++)
+                {
+                    var status = NtOpenFile(out var handle, desired, ref attributes, out _,
+                        directoryEntry
+                            ? WindowsShareRead | WindowsShareWrite | WindowsShareDelete
+                            : WindowsShareRead | WindowsShareDelete,
+                        options);
+                    if (status >= 0) return handle;
+                    handle?.Dispose();
+                    var error = unchecked((int)RtlNtStatusToDosError(unchecked((uint)status)));
+                    // An atomic metadata replacement can briefly hold an incompatible writer.
+                    // Retry only sharing violations, keeping this same anchored parent and access mask.
+                    if (error == 32 && attempt < 8)
+                    {
+                        Thread.Sleep(1 << attempt);
+                        continue;
+                    }
+                    throw NativeOpenFailure("open owned run evidence", name, error);
+                }
             }
         }
         finally { Marshal.FreeHGlobal(buffer); }

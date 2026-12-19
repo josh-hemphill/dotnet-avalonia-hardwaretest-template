@@ -159,7 +159,14 @@ public sealed class PlanCompilerTests
         var previous = Path.Combine(output, "previous.TapPackage");
         File.WriteAllText(previous, "previous");
         var retained = root + "-retained";
-        Directory.Move(root, retained);
+        try { Directory.Move(root, retained); }
+        catch (IOException error) when (OperatingSystem.IsWindows() && (error.HResult & 0xffff) is 5 or 32)
+        {
+            // Windows can pin the directory itself while a descendant is open.
+            // Verify the failed rename and still exercise the stale-manifest path.
+            Assert.True(Directory.Exists(root));
+            Assert.False(Directory.Exists(retained));
+        }
         _ = Directory.CreateDirectory(root);
         AuthoringWorkspaceLoader.SaveManifest(root, new AuthoringManifest
         {
@@ -174,8 +181,11 @@ public sealed class PlanCompilerTests
         Assert.Equal("previous", File.ReadAllText(previous));
         Assert.Equal([previous], Directory.GetFiles(output));
         Assert.False(Directory.Exists(staging));
-        Directory.Delete(root, recursive: true);
-        Directory.Move(retained, root);
+        if (Directory.Exists(retained))
+        {
+            Directory.Delete(root, recursive: true);
+            Directory.Move(retained, root);
+        }
     }
 
     [Fact]
@@ -193,7 +203,14 @@ public sealed class PlanCompilerTests
 
         using (var prepared = AuthoringBuildService.PrepareOwned(request, staging))
         {
-            Directory.Move(root, retained);
+            try { Directory.Move(root, retained); }
+            catch (IOException error) when (OperatingSystem.IsWindows() && (error.HResult & 0xffff) is 5 or 32)
+            {
+                // Windows can pin the directory itself while a descendant is open.
+                // Verify the failed rename and still exercise the stale-manifest path.
+                Assert.True(Directory.Exists(root));
+                Assert.False(Directory.Exists(retained));
+            }
             _ = Directory.CreateDirectory(root);
             AuthoringWorkspaceLoader.SaveManifest(root, new AuthoringManifest
             {
@@ -209,8 +226,11 @@ public sealed class PlanCompilerTests
         }
 
         Assert.False(Directory.Exists(staging));
-        Directory.Delete(root, recursive: true);
-        Directory.Move(retained, root);
+        if (Directory.Exists(retained))
+        {
+            Directory.Delete(root, recursive: true);
+            Directory.Move(retained, root);
+        }
     }
 
     [Fact]

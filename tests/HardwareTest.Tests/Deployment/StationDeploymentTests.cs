@@ -535,21 +535,28 @@ public sealed class StationDeploymentTests
         return recipe;
     }
 
+    private static StationCommand WindowsTestAdapter(string calls, string script, params string[] arguments)
+    {
+        // A script file keeps each fixture path a separate argument even when it contains spaces.
+        var path = calls + ".ps1";
+        File.WriteAllText(path, "$ErrorActionPreference = 'Stop'\r\n" + script);
+        return new StationCommand("pwsh.exe", ["-NoProfile", "-NonInteractive", "-File", path, calls, .. arguments]);
+    }
+
     private static StationCommand CountingAdapter(string calls) => OperatingSystem.IsWindows()
-        ? new("cmd.exe", ["/d", "/s", "/c", $"(echo call)>>\"{calls}\""])
+        ? WindowsTestAdapter(calls, "[IO.File]::AppendAllText($args[0], 'call' + [Environment]::NewLine); ")
         : new("/bin/sh", ["-c", "printf 'call\\n' >> \"$1\"", "adapter", calls]);
 
     private static StationCommand CopyingAdapter(string source, string calls) => OperatingSystem.IsWindows()
-        ? new("cmd.exe", ["/d", "/s", "/c", $"copy /y \"{source}\" \"{{artifact}}\" >nul && (echo call)>>\"{calls}\""])
+        ? WindowsTestAdapter(calls, "[IO.File]::AppendAllText($args[0], 'call' + [Environment]::NewLine); [IO.File]::Copy($args[1],$args[2],$true)", source, "{artifact}")
         : new("/bin/sh", ["-c", "cp \"$1\" \"$2\" && printf 'call\\n' >> \"$3\"", "adapter", source, "{artifact}", calls]);
 
     private static StationCommand PayloadReceiptMutatingAdapter(string calls, string receipt) => OperatingSystem.IsWindows()
-        ? new("cmd.exe", ["/d", "/s", "/c", $"(echo call)>>\"{calls}\" && (echo tampered)>\"{receipt}\""])
+        ? WindowsTestAdapter(calls, "[IO.File]::AppendAllText($args[0], 'call' + [Environment]::NewLine); [IO.File]::WriteAllText($args[1],'tampered')", receipt)
         : new("/bin/sh", ["-c", "printf 'call\\n' >> \"$1\" && printf tampered > \"$2\"", "adapter", calls, receipt]);
 
     private static StationCommand SnapshotAdapter(string calls, string supplied, string captured) => OperatingSystem.IsWindows()
-        ? new("cmd.exe", ["/d", "/s", "/c",
-            $"(echo call)>>\"{calls}\" && (echo tampered)>\"{supplied}\" && copy /y \"{{artifact}}\" \"{captured}\" >nul"])
+        ? WindowsTestAdapter(calls, "[IO.File]::AppendAllText($args[0], 'call' + [Environment]::NewLine); [IO.File]::WriteAllText($args[1],'tampered'); [IO.File]::Copy($args[2],$args[3],$true)", supplied, "{artifact}", captured)
         : new("/bin/sh", ["-c", "printf 'call\\n' >> \"$1\" && printf tampered > \"$2\" && cp \"$3\" \"$4\"",
             "adapter", calls, supplied, "{artifact}", captured]);
 

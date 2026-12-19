@@ -333,6 +333,8 @@ public static class ReportWorkerClient
                 (string.IsNullOrWhiteSpace(errorTail) ? string.Empty : " " + errorTail.Trim()));
         }
 
+        if (!File.Exists(Path.Combine(directory, OutputDirectoryName, ResponseFileName)))
+            throw new InvalidDataException("Report worker returned no response. " + errorTail.Trim());
         var responseBytes = ReadBoundedFile(
             Path.Combine(directory, OutputDirectoryName, ResponseFileName),
             ReportWorkerLimits.MaxResponseBytes, "worker response", cancellationToken);
@@ -406,6 +408,14 @@ public static class ReportWorkerClient
         {
             var value = Environment.GetEnvironmentVariable(name);
             if (!string.IsNullOrWhiteSpace(value)) restricted[name] = value;
+        }
+        if (OperatingSystem.IsWindows())
+        {
+            // AppContainer profile resolution needs this known folder in the child block.
+            // No ACL is added to that folder and no other user variables are inherited.
+            var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (string.IsNullOrEmpty(local)) throw new InvalidOperationException("Missing Windows local application folder.");
+            restricted["LOCALAPPDATA"] = local;
         }
         restricted["DOTNET_EnableDiagnostics"] = "0";
         restricted["COMPlus_EnableDiagnostics"] = "0";

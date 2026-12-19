@@ -30,7 +30,7 @@ public static class Program
         }
         catch (Exception error)
         {
-            if (!ready) Console.Error.WriteLine(error.Message);
+            Console.Error.WriteLine(error.Message.Length > 1024 ? error.Message[..1024] : error.Message);
             ReportWorkerServer.WriteFailure(directory, error);
             return ready ? 0 : 70;
         }
