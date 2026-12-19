@@ -1,3 +1,4 @@
+using HardwareTest.Authoring.Tests;
 using System.IO.Compression;
 using System.Text.Json;
 using Avalonia.Controls;
@@ -65,6 +66,7 @@ public sealed class AuthoringEnvironmentBuildWindowTests
         Assert.Equal("Not checked", fixture.ViewModel.CompatibilityState);
         var archivePath = Path.Combine(fixture.WorkspaceRoot, "offline.TapPackage");
         WriteArchive(archivePath, "Offline Fixture", "1.3.0");
+        _ = AuthoringMachinePolicyFixture.ApprovePackages(fixture.WorkspaceRoot, (archivePath, "Offline Fixture", "1.3.0"));
         offlinePicker.Path = archivePath;
         AuthoringUiFixture.Click(fixture.Control<Button>("Import offline authoring package"));
         await Until(() => !fixture.ViewModel.OperationBusy); await fixture.WaitForReadinessAsync();
@@ -74,6 +76,8 @@ public sealed class AuthoringEnvironmentBuildWindowTests
         Assert.False(fixture.ViewModel.CanPack); Assert.Equal("Not checked", fixture.ViewModel.CompatibilityState); Assert.Null(fixture.ViewModel.LastBuildReceipt);
         var secondArchive = Path.Combine(fixture.WorkspaceRoot, "second-offline.TapPackage");
         WriteArchive(secondArchive, secondPackage, "1.2.0"); offlinePicker.Path = secondArchive;
+        _ = AuthoringMachinePolicyFixture.ApprovePackages(fixture.WorkspaceRoot,
+            (archivePath, "Offline Fixture", "1.3.0"), (secondArchive, secondPackage, "1.2.0"));
         AuthoringUiFixture.Click(fixture.Control<Button>("Import offline authoring package")); await Until(() => !fixture.ViewModel.OperationBusy); await fixture.WaitForReadinessAsync();
         Assert.Null(fixture.ViewModel.Error);
         Assert.Contains(fixture.ViewModel.EnvironmentPackages, p => p.Package == secondPackage && p.Satisfied);
@@ -273,6 +277,7 @@ public sealed class AuthoringEnvironmentBuildWindowTests
         AuthoringUiFixture.Click(fixture.Control<Button>("Show package sources and manual import"));
         var archive = Path.Combine(fixture.WorkspaceRoot, "settling-home.TapPackage");
         WriteArchive(archive, "Settling Home Fixture", "1.0.0");
+        _ = AuthoringMachinePolicyFixture.ApprovePackages(fixture.WorkspaceRoot, (archive, "Settling Home Fixture", "1.0.0"));
         var importButton = fixture.Control<Button>("Import offline authoring package");
         var previousLabel = fixture.ViewModel.AuthoringHomeText;
         var selectedHome = Path.Combine(fixture.WorkspaceRoot, "new-selected-home");

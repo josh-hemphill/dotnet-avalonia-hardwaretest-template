@@ -165,6 +165,25 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
         // A worker receives only the explicit Init snapshot. User/CLI environment policy and
         // plugin overlays cannot become an alternate authority in the child.
         psi.Environment.Clear();
+        // A framework-dependent apphost also needs to locate the runtime when the
+        // SDK is installed outside the system search path. Use this process's
+        // loaded shared framework, never an arbitrary DOTNET_ROOT environment value.
+        var runtime = new DirectoryInfo(System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory());
+        if (runtime.Parent is { Name: "Microsoft.NETCore.App", Parent: { Name: "shared", Parent: { } hostRoot } }
+            && File.Exists(Path.Combine(hostRoot.FullName, OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet")))
+        {
+            psi.Environment["DOTNET_ROOT"] = hostRoot.FullName;
+        }
+        if (OperatingSystem.IsWindows())
+        {
+            // The Windows known-folder resolver needs the machine environment
+            // even in an otherwise clean process. Never copy caller overrides.
+            var windows = Path.GetDirectoryName(Environment.SystemDirectory)
+                ?? throw new InvalidDataException("Windows system directory is unavailable.");
+            psi.Environment["SystemRoot"] = windows;
+            psi.Environment["WINDIR"] = windows;
+            psi.Environment["ProgramData"] = HardwareTest.MachinePolicy.WindowsAuthority.CommonData();
+        }
         psi.Environment["DOTNET_SYSTEM_CONSOLE_ALLOW_ANSI_COLOR_REDIRECTION"] = "false";
         var process = new Process { StartInfo = psi, EnableRaisingEvents = true };
         process.ErrorDataReceived += (_, eventArgs) =>

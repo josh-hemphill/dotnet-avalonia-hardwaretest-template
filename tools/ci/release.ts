@@ -101,17 +101,25 @@ async function validateSdk(
     expectedId: SdkId,
     tag: string,
 ): Promise<void> {
-    await run(["unzip", "-tq", path]);
+    // Every release runner provisions Python. Windows does not provide Info-ZIP.
     const spec = await runCapture([
-        "unzip",
-        "-p",
+        process.platform === "win32" ? "python" : "python3",
+        "-I", "-c",
+        [
+            "import sys, zipfile",
+            "with zipfile.ZipFile(sys.argv[1]) as package:",
+            "    if package.testzip() is not None: raise ValueError('Invalid package CRC')",
+            "    if package.namelist().count(sys.argv[2]) != 1: raise ValueError('Expected one package specification')",
+            "    sys.stdout.buffer.write(package.read(sys.argv[2]))",
+        ].join("\n"),
         path,
         `${expectedId}.nuspec`,
     ]);
+    if (spec.code !== 0) throw new Error(`Cannot unzip ${expectedId} for release validation.`);
     const id = spec.stdout.match(/<id>\s*([^<]+?)\s*<\/id>/)?.[1];
     const version = spec.stdout.match(/<version>\s*([^<]+?)\s*<\/version>/)
         ?.[1];
-    if (spec.code !== 0 || id !== expectedId || version !== tag.slice(1)) {
+    if (id !== expectedId || version !== tag.slice(1)) {
         throw new Error(
             `${expectedId} package identity differs from the native release.`,
         );
@@ -228,8 +236,9 @@ async function verifyPdfPackage(
         join(feed, sdkFileName("HardwareTest.Reporting.Pdf", tag)),
     );
     const packageEntries = await runCapture([
-        "unzip",
-        "-Z1",
+        process.platform === "win32" ? "python" : "python3",
+        "-I", "-c",
+        "import sys, zipfile; print('\\n'.join(zipfile.ZipFile(sys.argv[1]).namelist()))",
         join(feed, sdkFileName("HardwareTest.Reporting.Pdf", tag)),
     ]);
     for (const workerRid of reportWorkerRids) {

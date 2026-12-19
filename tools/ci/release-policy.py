@@ -79,7 +79,10 @@ def extend(policy, action, directory):
 def secure_windows(path):
     def acl(*args):
         subprocess.run(["icacls.exe", str(path), *args], check=True)
-    acl("/inheritance:r", "/grant:r", "*S-1-5-18:F", "*S-1-5-32-544:F")
+    # New files must start with only the trusted directory grants. With no
+    # inheritable entries Windows can supply an explicit creator grant instead.
+    rights = "(OI)(CI)F" if path.is_dir() else "F"
+    acl("/inheritance:r", "/grant:r", "*S-1-5-18:" + rights, "*S-1-5-32-544:" + rights)
     acl("/setowner", "*S-1-5-32-544")
 
 

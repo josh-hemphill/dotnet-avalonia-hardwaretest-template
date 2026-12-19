@@ -118,6 +118,11 @@ export async function verifyAdvancedTestSet({
         const productStation = (target: string) => hostedRelease
             ? [process.execPath, join(root, "tools", "ci", "release-advanced.ts"), root, scratch, kit, recipeFile, target]
             : [process.execPath, deployment, "station", kit, recipeFile, target, "--product-build"];
+        // The smoke deployer provisions a separate protected installation on hosted
+        // machines. Start the product verifier's worker from that same installation.
+        const verifiedStation = async (staged: string) => hostedRelease
+            ? await fs.readFile(join(scratch, "fixture-station.txt"), "utf8")
+            : staged;
         await command(productStation(baseline));
         const receiptBytes = await fs.readFile(join(station, "station-receipt.json"));
         const receipt: { plan: string; files: { path: string }[] } = JSON.parse(receiptBytes.toString("utf8"));
@@ -135,7 +140,7 @@ export async function verifyAdvancedTestSet({
             await fs.readFile(join(evidence, "smoke-receipt.json"), "utf8"),
         );
         if (smoke.result !== "Passed") throw new Error("The installed product did not complete a simulated pass.");
-        await command(["dotnet", runner, "verify-product", station, join(evidence, "runs", smoke.runId)]);
+        await command(["dotnet", runner, "verify-product", await verifiedStation(station), join(evidence, "runs", smoke.runId)]);
         console.info(`Baseline ${rid} station receipt SHA-256 ${createHash("sha256").update(receiptBytes).digest("hex")}, run ${smoke.runId}.`);
 
         await command(["dotnet", runner, "prepare-point-failure", program, editedWorkspace, home]);
@@ -166,7 +171,7 @@ export async function verifyAdvancedTestSet({
             await fs.readFile(join(editedEvidence, "smoke-receipt.json"), "utf8"),
         );
         if (editedRun.result !== "Failed") throw new Error("The edited station did not execute the expected failed measurement.");
-        await command(["dotnet", runner, "verify-product", editedStation, join(editedEvidence, "runs", editedRun.runId), "--edited"]);
+        await command(["dotnet", runner, "verify-product", await verifiedStation(editedStation), join(editedEvidence, "runs", editedRun.runId), "--edited"]);
         const editedReceipt = await fs.readFile(join(editedStation, "station-receipt.json"));
         console.info(`Edited ${rid} station receipt SHA-256 ${createHash("sha256").update(editedReceipt).digest("hex")}, run ${editedRun.runId}.`);
         await fs.rm(join(edited, "payload"), { recursive: true });

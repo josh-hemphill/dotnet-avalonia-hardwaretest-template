@@ -23,7 +23,8 @@ public sealed class HelperCompletionEvidenceTests
     {
         var session = new OpenTapSession(new AppSettings { UseMockVisa = true }, bench: bench);
         var plan = new TestPlan(); plan.ChildTestSteps.Add(new PassingStep());
-        typeof(OpenTapSession).GetField("_plan", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(session, plan);
+        typeof(OpenTapSession).GetMethod("BindPlan", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(session, [plan, "completion.TapPlan", "completion", null, null]);
         return session;
     }
 

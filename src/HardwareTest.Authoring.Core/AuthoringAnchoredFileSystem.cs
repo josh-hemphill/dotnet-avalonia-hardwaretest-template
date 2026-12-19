@@ -87,6 +87,7 @@ internal sealed class AuthoringAnchoredDirectory : IDisposable
             string target;
             try
             {
+                AuthoringAnchoredNative.RequireSharedRead(handle);
                 target = AuthoringAnchoredNative.FinalPath(handle);
             }
             catch (IOException error)
@@ -418,6 +419,16 @@ internal static class AuthoringAnchoredNative
         return new SafeFileHandle((IntPtr)descriptor, ownsHandle: true);
     }
 
+    // Native openat bypasses the advisory lock used by FileStream on Unix.
+    // Take a nonblocking shared lock on the exact descriptor until it closes.
+    internal static void RequireSharedRead(SafeFileHandle handle)
+    {
+        const int shared = 1;
+        const int nonBlocking = 4;
+        if (!OperatingSystem.IsWindows() && Flock(handle, shared | nonBlocking) != 0)
+            throw UnixError("The captured input is locked or cannot be shared for reading.");
+    }
+
     internal static SafeFileHandle Duplicate(SafeFileHandle handle)
     {
         if (OperatingSystem.IsWindows())
@@ -686,6 +697,9 @@ internal static class AuthoringAnchoredNative
 
     [DllImport("libc", EntryPoint = "openat", SetLastError = true)]
     private static extern int OpenAt(int directory, [MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
+
+    [DllImport("libc", EntryPoint = "flock", SetLastError = true)]
+    private static extern int Flock(SafeFileHandle file, int operation);
 
     [DllImport("libc", EntryPoint = "dup", SetLastError = true)]
     private static extern int Dup(int descriptor);

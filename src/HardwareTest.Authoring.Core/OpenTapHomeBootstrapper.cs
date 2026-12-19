@@ -75,7 +75,7 @@ public sealed class OpenTapHomeBootstrapper : IOpenTapHomeBootstrapper
         var owned = Path.Combine(ownedParent, ".ht-bootstrap-" + Guid.NewGuid().ToString("N"));
         try
         {
-            var selected = AuthoringBuildService.CaptureTree(homeRoot, "operation-home", true);
+            var selected = CaptureSelectedHome(homeRoot);
             if (options.RequireFreshHome && (selected.Files.Count != 0 || selected.Links.Count != 0))
                 throw new AuthoringWorkspaceException($"An OpenTAP home appeared during package preparation. Retry with an unused path: {homeRoot}");
             var identity = new AuthoringBuildRequest(workspace.Root, new PackOptions(), [selected], AuthoringBuildService.CaptureEnvironment());
@@ -112,6 +112,15 @@ public sealed class OpenTapHomeBootstrapper : IOpenTapHomeBootstrapper
             return new OpenTapHome(homeRoot);
         }
         finally { if (Directory.Exists(owned)) Directory.Delete(owned, recursive: true); }
+    }
+
+    private static BuildInputTree CaptureSelectedHome(string root)
+    {
+        try { return AuthoringBuildService.CaptureTree(root, "operation-home", true); }
+        catch (IOException error)
+        {
+            throw new AuthoringWorkspaceException($"Cannot capture the selected OpenTAP home: {error.Message}", error);
+        }
     }
 
     // The operation child already owns a cloned home and publishes through its coordinator.
