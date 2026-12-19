@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using HardwareTest.Core.Credentials;
 using HardwareTest.Reporting.NativePrinting;
 using Xunit;
 
@@ -12,11 +13,11 @@ public sealed class WindowsReportPrintingTests
         if (!OperatingSystem.IsWindows()) return;
         IPrintWorker worker = new StaPrintWorker();
         var caller = Environment.CurrentManagedThreadId;
-        var observed = await worker.RunAsync(() => (Environment.CurrentManagedThreadId, Thread.CurrentThread.GetApartmentState()));
+        var observed = await worker.RunAsync(_ => (Environment.CurrentManagedThreadId, Thread.CurrentThread.GetApartmentState()));
         Assert.NotEqual(caller, observed.CurrentManagedThreadId);
         Assert.Equal(ApartmentState.STA, observed.Item2);
-        _ = await Assert.ThrowsAsync<IOException>(() => worker.RunAsync<int>(() => throw new IOException("renderer failure")));
-        Assert.Equal(42, await worker.RunAsync(() => 42));
+        _ = await Assert.ThrowsAsync<IOException>(() => worker.RunAsync<int>(_ => throw new IOException("renderer failure")));
+        Assert.Equal(42, await worker.RunAsync(_ => 42));
     }
 
     [Fact]
@@ -110,6 +111,47 @@ public sealed class WindowsReportPrintingTests
         Assert.Equal(0, fixture.Session.DocumentsStarted);
         Assert.True(fixture.Session.Disposed);
         Assert.True(fixture.Document.Disposed);
+    }
+
+    [Fact]
+    public async Task Authorization_is_consumed_after_dialog_and_immediately_before_StartDoc()
+    {
+        var fixture = new Fixture(1);
+        var consumed = 0;
+        var revoked = 0;
+        using var authorization = Authorization(
+            "report.pdf",
+            _ => Interlocked.Increment(ref consumed),
+            _ => Interlocked.Increment(ref revoked));
+        fixture.Backend.OnDialog = () => Assert.Equal(0, Volatile.Read(ref consumed));
+        fixture.Session.OnStartDocument = () => Assert.Equal(1, Volatile.Read(ref consumed));
+
+        var result = await fixture.Service.PrintJobAsync("report.pdf", authorization);
+
+        Assert.Equal(PrintOutcome.Submitted, result.Outcome);
+        Assert.Equal(1, consumed);
+        Assert.Equal(0, revoked);
+    }
+
+    [Theory]
+    [InlineData(PrintDialogAction.Cancel)]
+    [InlineData(PrintDialogAction.Apply)]
+    public async Task Dialog_without_print_revokes_unconsumed_authorization(PrintDialogAction action)
+    {
+        var fixture = new Fixture(1);
+        fixture.Session.Action = action;
+        var consumed = 0;
+        var revoked = 0;
+        var authorization = Authorization(
+            "report.pdf",
+            _ => Interlocked.Increment(ref consumed),
+            _ => Interlocked.Increment(ref revoked));
+
+        _ = await fixture.Service.PrintJobAsync("report.pdf", authorization);
+
+        Assert.Equal(0, consumed);
+        Assert.Equal(1, revoked);
+        Assert.Equal(0, fixture.Session.DocumentsStarted);
     }
 
     [Theory]
@@ -220,8 +262,30 @@ public sealed class WindowsReportPrintingTests
             Service = new WindowsReportPrintService(_ => Task.FromResult((nint)42), Backend, new Renderer(Document), new Worker());
         }
     }
-    private sealed class Worker : IPrintWorker { public Task<T> RunAsync<T>(Func<T> action) => Task.Run(action); }
-    private sealed class Renderer(Document document) : IPdfPrintRenderer { public IPdfPrintDocument Open(string pdfPath) => document; }
+    private static ReportActionAuthorization Authorization(
+        string path,
+        Action<ReportActionSubmission> consume,
+        Action<Guid> revoke)
+    {
+        var authorization = new ReportActionAuthorization(
+            Guid.NewGuid(), ReportActionKind.Print, "run", "revision", "certification", path, consume, revoke);
+        Assert.True(authorization.TryAdopt(
+            authorization.TransitionId, "run", "revision", "certification", path));
+        return authorization;
+    }
+    private sealed class Worker : IPrintWorker
+    {
+        public Task<T> RunAsync<T>(Func<CancellationToken, T> action, CancellationToken cancellationToken = default)
+            => Task.Run(() => action(cancellationToken), cancellationToken);
+    }
+    private sealed class Renderer(Document document) : IPdfPrintRenderer
+    {
+        public IPdfPrintDocument Open(string pdfPath, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return document;
+        }
+    }
     private sealed class Backend(Session session) : IWindowsPrintBackend
     {
         public nint Owner { get; private set; }
@@ -235,8 +299,9 @@ public sealed class WindowsReportPrintingTests
         public List<Page> Pages { get; } = [];
         public Action? OnRender { get; set; }
         public bool Disposed { get; private set; }
-        public IPrintPage RenderPage(int zeroBasedPage)
+        public IPrintPage RenderPage(int zeroBasedPage, CancellationToken cancellationToken = default)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             Rendered.Add(zeroBasedPage);
             var page = new Page();
             Pages.Add(page);
@@ -270,7 +335,8 @@ public sealed class WindowsReportPrintingTests
         public Action? OnDraw { get; set; }
         public Action? OnEndPage { get; set; }
         public Action? OnEndDocument { get; set; }
-        public void StartDocument(string title) { if (FailureStage == "start") throw new IOException("StartDoc failed"); DocumentsStarted++; }
+        public Action? OnStartDocument { get; set; }
+        public void StartDocument(string title) { if (FailureStage == "start") throw new IOException("StartDoc failed"); DocumentsStarted++; OnStartDocument?.Invoke(); }
         public void StartPage() { }
         public void DrawPage(IPrintPage page, PrintRectangle rectangle) { if (FailureStage == "draw") throw new IOException("StretchDIBits failed"); Drawn++; OnDraw?.Invoke(); }
         public void EndPage() => OnEndPage?.Invoke();

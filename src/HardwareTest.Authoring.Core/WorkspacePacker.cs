@@ -31,6 +31,7 @@ public sealed class PackOptions
 
     public Action<PackPreflightReport>? PreflightCompleted { get; init; }
     internal Action<string>? Progress { get; init; }
+    internal Action<AuthoringCaptureBoundary>? CaptureBoundary { get; init; }
 }
 
 public sealed record ShipDependency(string Package, string Version, bool Optional = false, string? When = null);
@@ -103,12 +104,7 @@ public static partial class WorkspacePacker
     }
 
     private static string ResolvePlansDirectory(AuthoringWorkspace workspace)
-    {
-        var relative = AuthoringManifest.RelativePlansDirectory(workspace.Manifest.PlansDirectory);
-        return Path.IsPathRooted(relative)
-            ? Path.GetFullPath(relative)
-            : Path.GetFullPath(Path.Combine(workspace.Root, relative));
-    }
+        => AuthoringWorkspaceLoader.ResolvePlansDirectory(workspace);
 
     private static string CreateTapPackage(
         OpenTapHome home,

@@ -1,6 +1,7 @@
 using System.Reflection;
 using HardwareTest.Core.Settings;
 using HardwareTest.OpenTap.Host;
+using HardwareTest.OpenTap.Plugins.Basic;
 using HardwareTest.OpenTap.Plugins.Instruments;
 using HardwareTest.Tests.Fixtures;
 using InstrumentComponents.Drivers;
@@ -15,8 +16,35 @@ public sealed class PlanDeviceAdmissionTests
 {
     public PlanDeviceAdmissionTests() => _ = PublishedLibraryMetadataFixture.Assembly;
     private static void Bind(OpenTapSession session, TestPlan plan) => typeof(OpenTapSession).GetMethod("BindPlan", BindingFlags.Instance | BindingFlags.NonPublic)!
-        .Invoke(session, [plan, "admission.TapPlan", "admission", null, null]);
+        .Invoke(session, [plan, "admission.TapPlan", "admission", PlanExecutionAdmission.ForBuiltIn("admission", ProgramRequirements.Sample), null, null]);
     private static TestPlan Plan(params ITestStep[] steps) { var plan = new TestPlan(); foreach (var step in steps) plan.ChildTestSteps.Add(step); return plan; }
+    [Fact]
+    public async Task Worker_snapshot_keeps_hashes_of_the_loaded_buffers_after_sources_change()
+    {
+        using var root = new TempDataDirectory();
+        var path = Path.Combine(root.Path, "provenance.TapPlan");
+        var sidecarPath = Path.ChangeExtension(path, ".program.json");
+        Plan(new ReentrantStep()).Save(path);
+        await File.WriteAllTextAsync(sidecarPath, "{}");
+        var expected = new OpenTapProgramArtifactIdentity(
+            BenchProgramHandoff.Hash(await File.ReadAllBytesAsync(path)),
+            BenchProgramHandoff.Hash(await File.ReadAllBytesAsync(sidecarPath)));
+        var session = new OpenTapSession(new AppSettings { UseMockVisa = true });
+
+        await session.LoadPlanAsync(path);
+        await File.WriteAllTextAsync(path, "replacement plan bytes");
+        await File.WriteAllTextAsync(sidecarPath, "{\"displayName\":\"replacement\"}");
+        var snapshot = HardwareTest.OpenTap.Host.Worker.WorkerSnapshot.Capture(session);
+        var payload = HardwareTest.OpenTap.Host.Worker.WorkerProtocol.SerializePayload(snapshot,
+            HardwareTest.OpenTap.Host.Worker.WorkerJsonContext.Default.WorkerSnapshot);
+        var roundTrip = HardwareTest.OpenTap.Host.Worker.WorkerProtocol.ReadPayload(
+            new HardwareTest.OpenTap.Host.Worker.WorkerEnvelope { Payload = payload },
+            HardwareTest.OpenTap.Host.Worker.WorkerJsonContext.Default.WorkerSnapshot)!;
+
+        Assert.Equal(expected, session.LoadedProgramArtifactIdentity);
+        Assert.Equal(expected, roundTrip.LoadedProgramArtifactIdentity);
+    }
+
     [Fact]
     public void Portable_warning_survives_worker_snapshot_and_pure_station_composition_can_resolve_it()
     {
@@ -258,10 +286,12 @@ public sealed class PlanDeviceAdmissionTests
         public override void Run() { if (!Resource.IsConnected) throw new InvalidOperationException("Engine resource closed before step."); _ = entered.TrySetResult(); if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Fixture did not release engine."); UpgradeVerdict(Verdict.Pass); }
     }
 
-    public sealed class OutcomeStep : TestStep, IRegisteredDeviceStep
+    public sealed class OutcomeStep : TestStep, IRegisteredDeviceStep, IExecutionResourceCost
     {
         private readonly bool _emit; internal RegisteredInstrument Raw { get; }
         public RegisteredInstrument Instrument { get; set; }
+        public int MaximumHardwareOperations => 0;
+        public int MaximumSafetyCleanupOperations => 0;
         public OutcomeStep(string name, bool emit)
         { Name = "Outcome_" + name; _emit = emit; Raw = new() { Name = name, VisaAddress = "MOCK::SHARE", DriverId = "keysight.34401a", Commissioning = "GpibScpiConfirmed" }; Instrument = Raw; }
         public override void Run()

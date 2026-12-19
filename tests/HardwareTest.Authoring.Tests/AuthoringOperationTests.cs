@@ -452,6 +452,70 @@ public sealed class AuthoringOperationTests : IDisposable
     }
 
     [Fact]
+    public async Task Nested_plans_roundtrip_through_child_snapshot_and_publish()
+    {
+        var root = Workspace(isolatedPlans: true);
+        var plans = Path.Combine(root, "plans");
+        var nested = Path.Combine(plans, "product", "nested");
+        _ = Directory.CreateDirectory(nested);
+        foreach (var path in Directory.GetFiles(plans))
+            File.Move(path, Path.Combine(nested, Path.GetFileName(path)));
+        var manifest = AuthoringWorkspaceLoader.Load(root).Manifest;
+        manifest.PlansDirectory = Path.Combine("plans", "product", "nested");
+        AuthoringWorkspaceLoader.SaveManifest(root, manifest);
+        var output = Temp();
+        using var coordinator = Coordinator();
+
+        var result = await coordinator.RunAsync(AuthoringOperationKind.Pack, root, output)
+            .WaitAsync(TimeSpan.FromSeconds(60));
+
+        Assert.NotNull(result.Build);
+        Assert.True(File.Exists(Path.Combine(output, AuthoringBuildService.ReceiptFileName)));
+        Assert.Contains(Directory.GetFiles(output), path => path.EndsWith(".TapPackage", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task Parent_lease_rejects_root_replacement_before_publication_and_cleans_stage()
+    {
+        var root = Workspace(isolatedPlans: true);
+        var output = Temp();
+        var previous = Path.Combine(output, "existing.txt");
+        File.WriteAllText(previous, "previous");
+        File.WriteAllText(Path.Combine(root, "fixture-result-wait"), "");
+        using var coordinator = Coordinator();
+        var running = coordinator.RunAsync(AuthoringOperationKind.Pack, root, output);
+        await WaitFor(root, "fixture-prepared", TimeSpan.FromSeconds(60), running);
+        var owned = File.ReadAllLines(Path.Combine(root, "fixture-child.json"))[1];
+        var retained = root + "-retained";
+        Directory.Move(root, retained);
+        _ = Directory.CreateDirectory(root);
+        AuthoringWorkspaceLoader.SaveManifest(root, new AuthoringManifest
+        {
+            SchemaVersion = AuthoringSchemaVersions.Manifest,
+            PlansDirectory = ".",
+        });
+
+        try
+        {
+            File.WriteAllText(Path.Combine(owned, "fixture-release"), "");
+            var error = await Assert.ThrowsAsync<AuthoringWorkspaceException>(() =>
+                running.WaitAsync(TimeSpan.FromSeconds(30)));
+            Assert.Contains("BUILD_INPUT_CHANGED", error.ToString(), StringComparison.Ordinal);
+            Assert.Equal("previous", File.ReadAllText(previous));
+            Assert.Equal([previous], Directory.GetFiles(output));
+            Assert.False(Directory.Exists(owned));
+        }
+        finally
+        {
+            if (Directory.Exists(owned)) File.WriteAllText(Path.Combine(owned, "fixture-release"), "");
+            try { await running; }
+            catch (Exception) { }
+            Directory.Delete(root, recursive: true);
+            Directory.Move(retained, root);
+        }
+    }
+
+    [Fact]
     public async Task Cancelled_bootstrap_never_changes_selected_home()
     {
         var root = Workspace();

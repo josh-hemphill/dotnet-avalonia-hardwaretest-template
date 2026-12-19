@@ -1,6 +1,7 @@
 using System.CommandLine;
 using HardwareTest.Core.Settings;
 using HardwareTest.Deployment;
+using HardwareTest.MachinePolicy;
 using HardwareTest.OpenTap.Host;
 
 namespace HardwareTest.Authoring;
@@ -21,7 +22,7 @@ public static class AuthoringCli
 
         try
         {
-            return RunCore(args, output, error);
+            return RunCore(args, output, error, null);
         }
         catch (AuthoringWorkspaceException ex)
         {
@@ -35,7 +36,15 @@ public static class AuthoringCli
         }
     }
 
-    private static int RunCore(IReadOnlyList<string> args, TextWriter output, TextWriter error)
+    internal static int Run(IReadOnlyList<string> args, TextWriter output, TextWriter error,
+        MachinePolicySnapshot approvalPolicy)
+    {
+        try { return RunCore(args, output, error, approvalPolicy); }
+        catch (Exception ex) { error.WriteLine(ex.Message); return 1; }
+    }
+
+    private static int RunCore(IReadOnlyList<string> args, TextWriter output, TextWriter error,
+        MachinePolicySnapshot? approvalPolicy)
     {
         var root = new Command("HardwareTest.Authoring", "HardwareTest authoring commands");
         var bootstrapOption = new Option<bool>("--bootstrap");
@@ -53,6 +62,10 @@ public static class AuthoringCli
         var outputOption = new Option<string?>("--out");
         var openTapHomeOption = new Option<string?>("--opentap-home");
         var formatOption = new Option<string?>("--format");
+        var deploymentReleaseOption = new Option<string?>("--deployment-release-sha256");
+        var deploymentRidOption = new Option<string?>("--deployment-runtime-identifier");
+        var deploymentBuildHostOption = new Option<string?>("--deployment-build-host");
+        var deploymentRuntimeOption = new Option<string?>("--deployment-runtime");
         var helpOption = new Option<bool>("--help", "-h");
         var workspaceArgument = new Argument<string[]>("workspace") { Arity = ArgumentArity.ZeroOrMore };
         root.Add(bootstrapOption);
@@ -70,6 +83,10 @@ public static class AuthoringCli
         root.Add(outputOption);
         root.Add(openTapHomeOption);
         root.Add(formatOption);
+        root.Add(deploymentReleaseOption);
+        root.Add(deploymentRidOption);
+        root.Add(deploymentBuildHostOption);
+        root.Add(deploymentRuntimeOption);
         root.Add(helpOption);
         root.Add(workspaceArgument);
 
@@ -125,6 +142,23 @@ public static class AuthoringCli
         var packageLock = parsed.GetValue(packageLockOption);
         var packageFolder = parsed.GetValue(packageFolderOption);
         var packageRepository = parsed.GetValue(packageRepositoryOption);
+        var stageValues = new[] { parsed.GetValue(deploymentReleaseOption), parsed.GetValue(deploymentRidOption),
+            parsed.GetValue(deploymentBuildHostOption), parsed.GetValue(deploymentRuntimeOption) };
+        ProductionAuthoringStage? productionStage = null;
+        if (stageValues.Any(value => value is not null))
+        {
+            if (stageValues.Any(string.IsNullOrWhiteSpace)
+                || command is not (AuthoringCliCommand.Bootstrap or AuthoringCliCommand.Pack)
+                || !Path.IsPathFullyQualified(stageValues[2]!)
+                || !Path.IsPathFullyQualified(stageValues[3]!))
+            {
+                error.WriteLine("Deployment authoring requires release, runtime identifier, absolute build host and runtime inputs with --bootstrap or --pack.");
+                return UsageExitCode;
+            }
+            productionStage = new(stageValues[0]!, stageValues[1]!, Path.GetFullPath(stageValues[2]!),
+                Path.GetFullPath(stageValues[3]!), Environment.ProcessPath
+                    ?? throw new InvalidDataException("The authoring tool executable path is unavailable."));
+        }
         if (localPackages.Length != 0 && (command != AuthoringCliCommand.Bootstrap || !offline || packageLock is not null))
         {
             error.WriteLine("Use --local-package with --bootstrap --offline and omit --package-lock.");
@@ -151,17 +185,22 @@ public static class AuthoringCli
 
         return command switch
         {
-            AuthoringCliCommand.Bootstrap => RunBootstrap(workspace, ResolveOpenTapHome(parsed.GetValue(openTapHomeOption)), offline, localPackages, packageLock, output),
+            AuthoringCliCommand.Bootstrap => RunBootstrap(workspace, ResolveOpenTapHome(parsed.GetValue(openTapHomeOption)), offline,
+                localPackages, packageLock, output, productionStage, approvalPolicy),
             AuthoringCliCommand.Validate => RunValidate(workspace, parsed.GetValue(strictOption), format, ResolveOpenTapHome(parsed.GetValue(openTapHomeOption)), output),
-            AuthoringCliCommand.Pack => RunPack(workspace, parsed.GetValue(outputOption), ResolveOpenTapHome(parsed.GetValue(openTapHomeOption)), parsed.GetValue(offlineOption), output, error),
+            AuthoringCliCommand.Pack => RunPack(workspace, parsed.GetValue(outputOption), ResolveOpenTapHome(parsed.GetValue(openTapHomeOption)),
+                parsed.GetValue(offlineOption), output, error, productionStage, approvalPolicy),
             AuthoringCliCommand.Compat => RunCompat(workspace, ResolveOpenTapHome(parsed.GetValue(openTapHomeOption)), parsed.GetValue(offlineOption), output, error),
             AuthoringCliCommand.EvalFormulas => RunEvalFormulas(workspace, output, error),
-            AuthoringCliCommand.LockPackages => RunLockPackages(workspace, parsed.GetValue(outputOption), packageFolder, packageRepository, output, error),
+            AuthoringCliCommand.LockPackages => RunLockPackages(workspace, parsed.GetValue(outputOption), packageFolder,
+                packageRepository, output, error, approvalPolicy),
             _ => UsageExitCode,
         };
     }
 
-    private static int RunBootstrap(string workspaceRoot, string? homeDirectory, bool offline, IReadOnlyList<string> localPackages, string? packageLock, TextWriter output)
+    private static int RunBootstrap(string workspaceRoot, string? homeDirectory, bool offline,
+        IReadOnlyList<string> localPackages, string? packageLock, TextWriter output,
+        ProductionAuthoringStage? productionStage, MachinePolicySnapshot? approvalPolicy)
     {
         var workspace = AuthoringWorkspaceLoader.Load(workspaceRoot);
         DirectoryInfo? scratch = null;
@@ -173,7 +212,16 @@ public static class AuthoringCli
                 localPackages = StationWorkspacePackages.StageLockedAsync(packageLock, scratch.FullName, StationDeployment.CurrentRid).GetAwaiter().GetResult();
             }
 
-            var home = new OpenTapHomeBootstrapper().Bootstrap(workspace, new BootstrapOptions
+            var selectedHome = Path.GetFullPath(string.IsNullOrWhiteSpace(homeDirectory)
+                ? Path.Combine(workspace.Root, OpenTapHomeBootstrapper.DefaultHomeRelativePath) : homeDirectory);
+            var policy = productionStage?.Require(selectedHome, approvalPolicy);
+            var bootstrapper = new OpenTapHomeBootstrapper
+            {
+                ApprovalPolicy = policy ?? approvalPolicy,
+                ValidatePreparedHome = productionStage is null ? null
+                    : (prepared, token) => _ = productionStage.Require(prepared, policy, token),
+            };
+            var home = bootstrapper.Bootstrap(workspace, new BootstrapOptions
             {
                 HomeDirectory = homeDirectory,
                 Offline = offline || packageLock is not null,
@@ -186,15 +234,16 @@ public static class AuthoringCli
         finally { scratch?.Delete(recursive: true); }
     }
 
-    private static int RunLockPackages(string workspaceRoot, string? outputDirectory, string? folder, string? repository, TextWriter output, TextWriter error)
+    private static int RunLockPackages(string workspaceRoot, string? outputDirectory, string? folder,
+        string? repository, TextWriter output, TextWriter error, MachinePolicySnapshot? approvalPolicy)
     {
         if (string.IsNullOrWhiteSpace(outputDirectory))
         {
             error.WriteLine("--lock-packages requires --out <new-directory>.");
             return UsageExitCode;
         }
-
-        output.WriteLine(AuthoringPackageLock.Create(workspaceRoot, outputDirectory, folder, repository, error.WriteLine));
+        output.WriteLine(AuthoringPackageLock.Create(workspaceRoot, outputDirectory, folder, repository,
+            error.WriteLine, approvalPolicy));
         return 0;
     }
 
@@ -220,12 +269,19 @@ public static class AuthoringCli
         string? homeDirectory,
         bool offline,
         TextWriter output,
-        TextWriter error)
+        TextWriter error,
+        ProductionAuthoringStage? productionStage,
+        MachinePolicySnapshot? approvalPolicy)
     {
         if (string.IsNullOrWhiteSpace(outputDirectory))
         {
             error.WriteLine("--pack requires --out <directory>.");
             WriteUsage(output);
+            return UsageExitCode;
+        }
+        if (productionStage is not null && string.IsNullOrWhiteSpace(homeDirectory))
+        {
+            error.WriteLine("Deployment packing requires an explicit --opentap-home.");
             return UsageExitCode;
         }
 
@@ -236,30 +292,50 @@ public static class AuthoringCli
             home = new OpenTapHome(Path.GetFullPath(homeDirectory));
         }
 
-        var manifest = WorkspacePacker.Pack(
-            workspace,
-            outputDirectory,
-            new PackOptions
-            {
-                Home = home,
-                TuiHome = home,
-                Offline = offline,
-                PreflightCompleted = report =>
-                {
-                    output.WriteLine($"Authoring home: {report.Home?.Root ?? "not prepared"}");
-                    output.WriteLine($"Compatibility home: {report.TuiHome?.Root ?? "not prepared"}");
-                    foreach (var finding in report.Findings.Where(f => !f.IsError)) output.WriteLine(finding.DisplayText);
-                    foreach (var file in report.IncludedFiles) output.WriteLine($"include {file}");
-                    foreach (var file in report.ExcludedPlans) output.WriteLine($"exclude {file}");
-                },
-            });
-        output.WriteLine($"{manifest.PackageName} {manifest.Version}");
-        foreach (var file in manifest.Files)
+        var stagePolicy = productionStage?.Require(home?.Root
+            ?? Path.Combine(workspace.Root, OpenTapHomeBootstrapper.DefaultHomeRelativePath), approvalPolicy);
+        var requestedOutput = Path.GetFullPath(outputDirectory);
+        var stagedOutput = productionStage is null ? requestedOutput
+            : Path.Combine(Path.GetDirectoryName(requestedOutput)!, ".deployment-pack-" + Guid.NewGuid().ToString("N"));
+        try
         {
-            output.WriteLine(file);
-        }
+            var manifest = WorkspacePacker.Pack(
+                workspace,
+                stagedOutput,
+                new PackOptions
+                {
+                    Home = home,
+                    TuiHome = home,
+                    Offline = offline,
+                    DotNetExecutable = productionStage?.BuildHost,
+                    PreflightCompleted = report =>
+                    {
+                        output.WriteLine($"Authoring home: {report.Home?.Root ?? "not prepared"}");
+                        output.WriteLine($"Compatibility home: {report.TuiHome?.Root ?? "not prepared"}");
+                        foreach (var finding in report.Findings.Where(f => !f.IsError)) output.WriteLine(finding.DisplayText);
+                        foreach (var file in report.IncludedFiles) output.WriteLine($"include {file}");
+                        foreach (var file in report.ExcludedPlans) output.WriteLine($"exclude {file}");
+                    },
+                });
+            if (productionStage is not null)
+            {
+                _ = productionStage.Require(home!.Root, stagePolicy);
+                if (Directory.Exists(requestedOutput) || File.Exists(requestedOutput))
+                    throw new IOException($"Choose a new output directory: {requestedOutput}");
+                Directory.Move(stagedOutput, requestedOutput);
+            }
+            output.WriteLine($"{manifest.PackageName} {manifest.Version}");
+            foreach (var file in manifest.Files)
+            {
+                output.WriteLine(file);
+            }
 
-        return 0;
+            return 0;
+        }
+        finally
+        {
+            if (productionStage is not null && Directory.Exists(stagedOutput)) Directory.Delete(stagedOutput, recursive: true);
+        }
     }
 
     private static int RunCompat(
@@ -374,6 +450,15 @@ public static class AuthoringCli
         }
 
         return false;
+    }
+
+    private sealed record ProductionAuthoringStage(string ReleaseSha256, string RuntimeIdentifier,
+        string BuildHost, string Runtime, string Tool)
+    {
+        internal MachinePolicySnapshot Require(string home, MachinePolicySnapshot? policy,
+            CancellationToken cancellationToken = default)
+            => MachinePolicyAuthoring.Require(ReleaseSha256, RuntimeIdentifier, BuildHost, Tool, Runtime,
+                home, cancellationToken, policy);
     }
 
     /// CLI --opentap-home wins; otherwise authoring-preferences.json OpenTapHomeOverride.

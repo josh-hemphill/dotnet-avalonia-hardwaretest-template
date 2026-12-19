@@ -11,46 +11,87 @@ namespace HardwareTest.Reporting;
 public interface IReportPrintService
 {
     Task<string> PrintAsync(string pdfPath, CancellationToken cancellationToken = default);
+
+    Task<string> PrintAsync(
+        string pdfPath,
+        ReportActionAuthorization? authorization,
+        CancellationToken cancellationToken = default)
+    {
+        if (authorization is null) return PrintAsync(pdfPath, cancellationToken);
+        authorization.Dispose();
+        return Task.FromException<string>(
+            new InvalidOperationException("This print backend cannot consume report authorization."));
+    }
 }
 
 public interface IReportDesktopActions
 {
     Task<string?> SaveCopyAsync(string pdfPath, CancellationToken cancellationToken = default);
+    Task<string?> SaveCopyAsync(
+        string pdfPath,
+        ReportActionAuthorization? authorization,
+        CancellationToken cancellationToken = default)
+    {
+        if (authorization is null) return SaveCopyAsync(pdfPath, cancellationToken);
+        authorization.Dispose();
+        return Task.FromException<string?>(
+            new InvalidOperationException("This save backend cannot consume report authorization."));
+    }
     Task OpenInViewerAsync(string pdfPath, CancellationToken cancellationToken = default);
 }
 
 public sealed class ReportDesktopActions(Func<Window?> window, string managedRunsDirectory, PdfViewerLauncher? viewer = null) : IReportDesktopActions
 {
     public async Task<string?> SaveCopyAsync(string pdfPath, CancellationToken cancellationToken = default)
+        => await SaveCopyAsync(pdfPath, null, cancellationToken).ConfigureAwait(false);
+
+    public async Task<string?> SaveCopyAsync(
+        string pdfPath,
+        ReportActionAuthorization? authorization,
+        CancellationToken cancellationToken = default)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        var destination = await Dispatcher.UIThread.InvokeAsync(async () =>
+        try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var owner = window() ?? throw new InvalidOperationException("No desktop window is available.");
-            return await owner.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+            var destination = await Dispatcher.UIThread.InvokeAsync(async () =>
             {
-                Title = "Save a copy",
-                SuggestedFileName = Path.GetFileName(pdfPath),
-                DefaultExtension = "pdf",
-                FileTypeChoices = [new FilePickerFileType("PDF document") { Patterns = ["*.pdf"] }],
-                ShowOverwritePrompt = true,
+                cancellationToken.ThrowIfCancellationRequested();
+                var owner = window() ?? throw new InvalidOperationException("No desktop window is available.");
+                return await owner.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+                {
+                    Title = "Save a copy",
+                    SuggestedFileName = Path.GetFileName(pdfPath),
+                    DefaultExtension = "pdf",
+                    FileTypeChoices = [new FilePickerFileType("PDF document") { Patterns = ["*.pdf"] }],
+                    ShowOverwritePrompt = true,
+                });
             });
-        });
-        if (destination is null) return null;
-        using (destination)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (ReportAttestationService.PathEquals(destination.TryGetLocalPath(), Path.GetFullPath(pdfPath)))
-                throw new IOException("Choose a different file to preserve this report.");
-            var localPath = destination.TryGetLocalPath()
-                ?? throw new IOException("Choose a local folder to save a report copy safely.");
-            await Task.Run(() => CopyToLocalPathAsync(pdfPath, localPath, cancellationToken, managedRunsDirectory), cancellationToken);
-            return destination.Name;
+            if (destination is null) return null;
+            using (destination)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (ReportAttestationService.PathEquals(destination.TryGetLocalPath(), Path.GetFullPath(pdfPath)))
+                    throw new IOException("Choose a different file to preserve this report.");
+                var localPath = destination.TryGetLocalPath()
+                    ?? throw new IOException("Choose a local folder to save a report copy safely.");
+                await Task.Run(() => CopyToLocalPathAsync(
+                    pdfPath, localPath, authorization, cancellationToken, managedRunsDirectory), cancellationToken);
+                return destination.Name;
+            }
         }
+        finally { authorization?.Dispose(); }
     }
 
     public static async Task CopyToLocalPathAsync(string sourcePath, string destinationPath, CancellationToken cancellationToken = default,
+        string? managedRunsDirectory = null)
+        => await CopyToLocalPathAsync(sourcePath, destinationPath, null, cancellationToken, managedRunsDirectory)
+            .ConfigureAwait(false);
+
+    public static async Task CopyToLocalPathAsync(
+        string sourcePath,
+        string destinationPath,
+        ReportActionAuthorization? authorization,
+        CancellationToken cancellationToken = default,
         string? managedRunsDirectory = null)
     {
         if (ReportAttestationService.PathEquals(Path.GetFullPath(sourcePath), Path.GetFullPath(destinationPath)))
@@ -58,7 +99,10 @@ public sealed class ReportDesktopActions(Func<Window?> window, string managedRun
         ValidateCopyDestination(destinationPath, managedRunsDirectory);
 
         var bytes = await File.ReadAllBytesAsync(sourcePath, cancellationToken).ConfigureAwait(false);
-        await AtomicFile.WriteAllBytesAsync(destinationPath, bytes, cancellationToken).ConfigureAwait(false);
+        if (authorization is null)
+            await AtomicFile.WriteAllBytesAsync(destinationPath, bytes, cancellationToken).ConfigureAwait(false);
+        else
+            await AtomicFile.WriteAllBytesAsync(destinationPath, bytes, authorization, cancellationToken).ConfigureAwait(false);
     }
 
     internal static void ValidateCopyDestination(string destinationPath, string? managedRunsDirectory)

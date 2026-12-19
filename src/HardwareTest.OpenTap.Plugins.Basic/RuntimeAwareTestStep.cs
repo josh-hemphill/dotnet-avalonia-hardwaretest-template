@@ -27,6 +27,12 @@ public abstract class RuntimeAwareTestStep : TestStep, IRuntimeAwareStep
 
     protected void WaitIfPaused() => _runtime?.WaitIfPaused();
 
+    protected void ReserveHardwareOperations(int count)
+        => (_runtime as IExecutionResourceBudget)?.ReserveHardwareOperations(count);
+
+    protected void ReserveSafetyCleanupOperations(int count)
+        => (_runtime as IExecutionResourceBudget)?.ReserveSafetyCleanupOperations(count);
+
     protected OperatorInteractionResponse RequestInteraction(OperatorInteractionRequest request)
         => _runtime?.RequestInteraction(request.ForStep(Id, Name))
            ?? OperatorInteractionResponse.Cancel(request.Id);

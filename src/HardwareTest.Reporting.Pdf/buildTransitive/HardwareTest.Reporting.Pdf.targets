@@ -1,0 +1,30 @@
+<Project>
+  <ItemGroup Condition="'$(RuntimeIdentifier)' != ''">
+    <_HardwareTestReportWorker Include="$(MSBuildThisFileDirectory)..\tools\report-worker\$(RuntimeIdentifier)\**\*" />
+    <Content Include="@(_HardwareTestReportWorker)"
+             Link="report-worker\$(RuntimeIdentifier)\%(RecursiveDir)%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest"
+             Visible="false" />
+  </ItemGroup>
+  <Target Name="RequireHardwareTestReportWorkerPackage" BeforeTargets="Build;Publish"
+          Condition="'$(RuntimeIdentifier)' != ''">
+    <Error Condition="'@(_HardwareTestReportWorker)' == ''"
+           Text="HardwareTest.Reporting.Pdf does not contain a report worker for $(RuntimeIdentifier)." />
+  </Target>
+  <Target Name="ProtectHardwareTestReportWorker"
+          AfterTargets="CopyFilesToOutputDirectory;Publish"
+          Condition="'$(RuntimeIdentifier)' != ''">
+    <PropertyGroup>
+      <_HardwareTestReportWorkerDirectory Condition="'$(PublishDir)' != '' And Exists('$(PublishDir)report-worker/$(RuntimeIdentifier)')">$(PublishDir)report-worker/$(RuntimeIdentifier)</_HardwareTestReportWorkerDirectory>
+      <_HardwareTestReportWorkerDirectory Condition="'$(_HardwareTestReportWorkerDirectory)' == ''">$(TargetDir)report-worker/$(RuntimeIdentifier)</_HardwareTestReportWorkerDirectory>
+      <_HardwareTestReportWorkerOutput>$(_HardwareTestReportWorkerDirectory)/HardwareTest.Report.Worker</_HardwareTestReportWorkerOutput>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(_HardwareTestReportWorkerDirectory)/.OpenTapIgnore"
+                      Lines="Dedicated report worker runtime; do not scan for OpenTAP plugins."
+                      Overwrite="true"
+                      Condition="Exists('$(_HardwareTestReportWorkerDirectory)')" />
+    <Exec Command="chmod 700 &quot;$(_HardwareTestReportWorkerOutput)&quot;"
+          Condition="$([MSBuild]::IsOSUnixLike()) And Exists('$(_HardwareTestReportWorkerOutput)')" />
+  </Target>
+</Project>

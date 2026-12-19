@@ -1,5 +1,4 @@
 using System.Collections.ObjectModel;
-using System.Runtime.Versioning;
 using System.Threading.Tasks;
 using Avalonia.Media.Imaging;
 using HardwareTest.Core.Credentials;
@@ -9,15 +8,14 @@ using HardwareTest.Core.Settings;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.Reporting;
 using HardwareTest.Reporting.NativePrinting;
+using HardwareTest.Reporting.Pdf;
 using HardwareTest.UiThreading;
-using PDFtoImage;
 using ReactiveUI;
 using ReactiveUI.SourceGenerators;
-using SkiaSharp;
 
 namespace HardwareTest.Features.ReportPreview;
 
-public partial class ReportPreviewViewModel : ReactiveObject
+public partial class ReportPreviewViewModel : ReactiveObject, IDisposable
 {
     private readonly IRunStore _runStore;
     private readonly IReportService _reportService;
@@ -30,10 +28,14 @@ public partial class ReportPreviewViewModel : ReactiveObject
     private bool _selectionLoading;
     private bool _actionInProgress;
     internal Func<string, List<Bitmap>>? PreviewRenderer { get; set; }
+    internal Func<string, CancellationToken, IReadOnlyList<ReportPreviewPage>>? EncodedPreviewRenderer { get; set; }
+    internal Func<ReportPreviewPage, Bitmap>? PreviewBitmapDecoder { get; set; }
     private readonly SemaphoreSlim _actionGate = new(1, 1);
+    private readonly SemaphoreSlim _previewSwapGate = new(1, 1);
     private CancellationTokenSource _selectionCancellation = new();
     private CancellationTokenSource? _signingCancellation;
     private CancellationTokenSource? _printCancellation;
+    private OwnedEvidenceSnapshot? _viewerEvidence;
     private long _selectionVersion;
     private PendingAction? _pending;
     private OperatorCredential? _capturedCredential;
@@ -128,16 +130,7 @@ public partial class ReportPreviewViewModel : ReactiveObject
             }
             IsBusy = true;
             IsLoadingReport = true;
-            PdfPath = path;
-            ReportSummary = "Loading report…";
             Status = "Loading report…";
-            // Dispose any previously rendered bitmaps before clearing the collection to avoid leaks.
-            foreach (var bitmap in Pages)
-            {
-                bitmap.Dispose();
-            }
-
-            Pages.Clear();
             this.RaisePropertyChanged(nameof(ShowEmptyState));
         }).ConfigureAwait(false);
         if (selection is null) return null;
@@ -145,21 +138,6 @@ public partial class ReportPreviewViewModel : ReactiveObject
         _operatorSession?.TouchActivity();
         try
         {
-            string summary;
-            try
-            {
-                var selectedRun = await Task.Run(() => FindRunForPdfAsync(path)).ConfigureAwait(false);
-                summary = await Task.Run(() => DescribeReport(selectedRun, path)).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                summary = "Verification failed: " + ex.Message;
-            }
-            if (version != _selectionVersion) return null;
-            await RunOnUiAsync(() =>
-            {
-                if (version == _selectionVersion) ReportSummary = summary;
-            }).ConfigureAwait(false);
             if (!File.Exists(path))
             {
                 await RunOnUiAsync(() =>
@@ -169,24 +147,43 @@ public partial class ReportPreviewViewModel : ReactiveObject
                 return null;
             }
 
+            string summary;
+            TestRunRecord? selectedRun = null;
+            RunReportArtifact? artifact = null;
+            Exception? ownershipFailure = null;
             try
             {
-                // PDFtoImage is desktop-only; the Avalonia shell does not ship other RIDs.
-#pragma warning disable CA1416
-                var bitmaps = await Task.Run(() => PreviewRenderer?.Invoke(path) ?? RenderPages(path)).ConfigureAwait(false);
-#pragma warning restore CA1416
+                selectedRun = await Task.Run(() => FindRunForPdfAsync(path)).ConfigureAwait(false)
+                    ?? throw new InvalidDataException("The selected PDF is not owned by a saved run.");
+                artifact = selectedRun.Reports.FirstOrDefault(report =>
+                    ReportAttestationService.PathEquals(report.PdfPath, path))
+                    ?? throw new InvalidDataException("The selected PDF is not an unambiguous report artifact.");
+                summary = await Task.Run(() => DescribeReport(selectedRun, path)).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                ownershipFailure = ex;
+                summary = "Verification failed: " + ex.Message;
+            }
+            if (version != _selectionVersion) return null;
+            if (ownershipFailure is not null)
+            {
                 await RunOnUiAsync(() =>
                 {
-                    if (version != _selectionVersion)
-                    {
-                        foreach (var bitmap in bitmaps) bitmap.Dispose();
-                        return;
-                    }
-                    foreach (var bitmap in bitmaps) Pages.Add(bitmap);
-
-                    Status = $"Previewing {path} ({Pages.Count} page(s) shown).";
-                    this.RaisePropertyChanged(nameof(ShowEmptyState));
+                    if (version == _selectionVersion) Status = summary;
                 }).ConfigureAwait(false);
+                return null;
+            }
+            if (selectedRun is null || artifact is null)
+                throw new InvalidDataException("The selected PDF ownership lookup did not complete.");
+            using var evidence = RunEvidenceFiles.Capture(_runStore.GetRunDirectory(selectedRun.RunId), path,
+                RunEvidenceFiles.LocationFor(artifact), Path.GetFileName(path));
+            var previewPath = evidence.Path;
+
+            try
+            {
+                if (!await ReplacePreviewAsync(path, previewPath, summary, selection).ConfigureAwait(false))
+                    return null;
             }
             catch (Exception ex)
             {
@@ -196,6 +193,7 @@ public partial class ReportPreviewViewModel : ReactiveObject
                     Status = $"Preview failed: {ex.Message}";
                     this.RaisePropertyChanged(nameof(ShowEmptyState));
                 }).ConfigureAwait(false);
+                return null;
             }
         }
         finally
@@ -321,7 +319,10 @@ public partial class ReportPreviewViewModel : ReactiveObject
             _selectionCancellation.Cancel();
             _selectionCancellation.Dispose();
             _selectionCancellation = new CancellationTokenSource();
-            _signingCancellation?.Cancel();
+            var signingCancellation = _signingCancellation;
+            _signingCancellation = null;
+            signingCancellation?.Cancel();
+            signingCancellation?.Dispose();
             _pending = null;
             _capturedCredential = null;
         }
@@ -345,18 +346,22 @@ public partial class ReportPreviewViewModel : ReactiveObject
         return version;
     }
 
-    private async Task PerformActionAsync(ActionKind action, string path, CancellationToken token)
+    private async Task PerformActionAsync(
+        ActionKind action,
+        string path,
+        CancellationToken token,
+        ReportActionAuthorization? authorization = null)
     {
         token.ThrowIfCancellationRequested();
         string message;
         switch (action)
         {
             case ActionKind.Print:
-                message = await PrintSelectedAsync(path, token).ConfigureAwait(false);
+                message = await PrintSelectedAsync(path, token, authorization).ConfigureAwait(false);
                 break;
             case ActionKind.Save:
                 var saved = _desktop is null ? throw new InvalidOperationException("Saving is unavailable.")
-                    : await _desktop.SaveCopyAsync(path, token).ConfigureAwait(false);
+                    : await _desktop.SaveCopyAsync(path, authorization, token).ConfigureAwait(false);
                 message = saved is null ? "Save cancelled." : "Saved a copy to " + saved;
                 break;
             case ActionKind.Open:
@@ -375,7 +380,10 @@ public partial class ReportPreviewViewModel : ReactiveObject
         }
     }
 
-    private async Task<string> PrintSelectedAsync(string path, CancellationToken selectionToken)
+    private async Task<string> PrintSelectedAsync(
+        string path,
+        CancellationToken selectionToken,
+        ReportActionAuthorization? authorization)
     {
         if (_printer is null) return "Printing is unavailable.";
         CancellationTokenSource cancellation;
@@ -399,7 +407,7 @@ public partial class ReportPreviewViewModel : ReactiveObject
             }).ConfigureAwait(false);
             cancellation.Token.ThrowIfCancellationRequested();
             // Await the actual job: native dialog/driver calls cannot be interrupted safely.
-            message = await _printer.PrintAsync(path, cancellation.Token).ConfigureAwait(false);
+            message = await _printer.PrintAsync(path, authorization, cancellation.Token).ConfigureAwait(false);
             return message;
         }
         catch (OperationCanceledException) { return message; }
@@ -437,14 +445,52 @@ public partial class ReportPreviewViewModel : ReactiveObject
             await RequestActionAsync(ActionKind.Print, selection.Version, selection.Token).ConfigureAwait(false);
     }
 
+    public async Task PrintFromPathAsync(ReportActionAuthorization authorization)
+    {
+        ArgumentNullException.ThrowIfNull(authorization);
+        var expectedTransitionId = authorization.TransitionId;
+        try
+        {
+            if (authorization.Action != ReportActionKind.Print) return;
+            var selection = await LoadFromPathCoreAsync(authorization.PdfPath, _selectionVersion).ConfigureAwait(false);
+            if (selection is null) return;
+            var run = await FindRunForPdfAsync(authorization.PdfPath).ConfigureAwait(false);
+            var artifact = run?.Reports.FirstOrDefault(item => ReportArtifactRoles.IsIssued(item.Role)
+                && ReportAttestationService.PathEquals(item.PdfPath, authorization.PdfPath));
+            if (run is null || artifact?.RevisionId is null
+                || !authorization.TryAdopt(
+                    expectedTransitionId,
+                    run.RunId,
+                    artifact.RevisionId,
+                    artifact.Kind,
+                    artifact.PdfPath))
+            {
+                await RunOnUiAsync(() => Status = "Certified print handoff no longer matches the loaded revision.").ConfigureAwait(false);
+                return;
+            }
+
+            await RequestActionAsync(
+                ActionKind.Print,
+                selection.Version,
+                selection.Token,
+                authorization).ConfigureAwait(false);
+        }
+        finally
+        {
+            authorization.Dispose();
+        }
+    }
+
     private string DescribeReport(TestRunRecord? run, string path)
     {
         var artifact = run?.Reports.FirstOrDefault(r => ReportAttestationService.PathEquals(r.PdfPath, path));
         if (run is null || artifact is null || !ReportArtifactRoles.IsIssued(artifact.Role)) return "Unsigned · working copy";
         var stamp = ReportAttestationService.FindForArtifact(run, artifact);
-        var label = _attestation?.HasValidAttestationForPdf(run, artifact.Kind, path) == true
-            ? stamp?.Kind == AttestationKind.Signed ? stamp.Algorithm == AttestationAlgorithm.MockHmac ? "Digitally signed (mock)" : "Digitally signed" : "Presence attested"
-            : "Verification failed";
+        var label = string.Equals(stamp?.Kind, AttestationKind.Presence, StringComparison.OrdinalIgnoreCase)
+            ? "Presence recorded · fresh capture required for each action"
+            : _attestation?.HasValidAttestationForPdf(run, artifact.Kind, path) == true
+                ? stamp?.Algorithm == AttestationAlgorithm.MockHmac ? "Digitally signed (mock)" : "Digitally signed"
+                : "Verification failed";
         return $"{label} · {stamp?.DisplayName ?? "Unknown signer"} · {stamp?.CapturedAt:u} · revision {artifact.RevisionNumber}";
     }
 
@@ -472,31 +518,4 @@ public partial class ReportPreviewViewModel : ReactiveObject
         return null;
     }
 
-    [SupportedOSPlatform("windows")]
-    [SupportedOSPlatform("linux")]
-    [SupportedOSPlatform("macos")]
-    private static List<Bitmap> RenderPages(string path)
-    {
-        lock (SharedPdfRenderingGate.SyncRoot)
-        {
-            using var input = File.OpenRead(path);
-            var images = Conversion.ToImages(input).Take(10).ToList();
-            var result = new List<Bitmap>(images.Count);
-            foreach (var skBitmap in images)
-            {
-                result.Add(ToAvaloniaBitmap(skBitmap));
-                skBitmap.Dispose();
-            }
-
-            return result;
-        }
-    }
-
-    private static Bitmap ToAvaloniaBitmap(SKBitmap skBitmap)
-    {
-        using var image = SKImage.FromBitmap(skBitmap);
-        using var data = image.Encode(SKEncodedImageFormat.Png, 90);
-        using var stream = data.AsStream();
-        return new Bitmap(stream);
-    }
 }

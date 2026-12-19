@@ -1,3 +1,4 @@
+using HardwareTest.Core.Credentials;
 using System;
 using System.Collections.ObjectModel;
 using System.Threading.Tasks;
@@ -467,13 +468,19 @@ public partial class MainWindowViewModel : ReactiveObject
         _ = ReportPreview.LoadFromPathAsync(path);
     }
 
-    private void OnCertifiedPrintReady(object? sender, string path)
+    private void OnCertifiedPrintReady(object? sender, ReportActionAuthorization authorization)
     {
+        if (!authorization.IsActive)
+        {
+            authorization.Dispose();
+            return;
+        }
         NavigateToPageId(ShellNavigationPolicy.ReportPreview);
-        _ = PrintCertifiedAsync(path);
+        _ = PrintCertifiedAsync(authorization);
     }
 
-    private async Task PrintCertifiedAsync(string path) => await ReportPreview.PrintFromPathAsync(path).ConfigureAwait(true);
+    private async Task PrintCertifiedAsync(ReportActionAuthorization authorization)
+        => await ReportPreview.PrintFromPathAsync(authorization).ConfigureAwait(true);
 
     private void RaiseTransportProps()
     {

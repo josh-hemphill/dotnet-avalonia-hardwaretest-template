@@ -91,6 +91,9 @@ public sealed partial class DeviceOperationStep : TestStep, IFormatName, IRegist
     [Browsable(false), XmlIgnore]
     public IReadOnlyList<string> RequiredOperations => Array.AsReadOnly([Operation]);
 
+    [Browsable(false), XmlIgnore]
+    public int? MaximumHardwareOperations => 1;
+
     public string? ManagedTransportIssue() => ConfiguredTransportIssue(null, managedTextKnown: true);
 
     public string? ConfiguredTransportIssue(InstrumentComponents.Scpi.MessageCapabilities? capabilities, bool managedTextKnown = false, DeviceBinding? configuredBinding = null)

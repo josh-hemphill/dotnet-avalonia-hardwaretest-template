@@ -81,6 +81,7 @@ public partial class RunTestViewModel
             () => CurrentStepPath);
         Run = new RunExecutionViewModel(
             this,
+            _plan,
             runSession,
             station,
             session,

@@ -14,6 +14,206 @@ public sealed class AuthoringOpenTapCollection;
 public sealed class PlanCompilerTests
 {
     [Fact]
+    public void Contained_nested_workspace_packs_from_captured_staging()
+    {
+        var root = NestedPackWorkspace();
+        var workspace = AuthoringWorkspaceLoader.Load(root);
+        var output = AuthoringBuildSnapshotTests.Temp();
+
+        var manifest = WorkspacePacker.Pack(workspace, output,
+            new PackOptions { Home = AuthoringBuildSnapshotTests.Home(workspace), Offline = true });
+
+        Assert.Equal("HardwareTest Template Program", manifest.PackageName);
+        Assert.True(File.Exists(Path.Combine(output, AuthoringBuildService.ReceiptFileName)));
+        Assert.Contains(Directory.EnumerateFiles(output), path => path.EndsWith(".TapPackage", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public void Anchored_capture_refuses_redirection_and_returns_original_bytes_or_reports_unlink(
+        bool materialize, bool replaceAfterOpen)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var root = NewTempDir();
+        var outside = NewTempDir();
+        var input = Path.Combine(root, "input.bin");
+        var external = Path.Combine(outside, "outside.bin");
+        var original = System.Text.Encoding.UTF8.GetBytes("original-contained-bytes");
+        File.WriteAllBytes(input, original);
+        File.WriteAllText(external, "outside-bytes");
+        var replaced = false;
+        Action<AuthoringCaptureBoundary> boundary = current =>
+        {
+            var expected = replaceAfterOpen ? AuthoringCaptureStages.FileOpened : AuthoringCaptureStages.BeforeFileOpen;
+            if (replaced || current.Stage != expected || current.RelativePath != "input.bin") return;
+            replaced = true;
+            File.Delete(input);
+            _ = File.CreateSymbolicLink(input, external);
+        };
+
+        if (!replaceAfterOpen)
+        {
+            var error = Assert.Throws<AuthoringWorkspaceException>(() =>
+                AuthoringBuildService.CaptureTree(root, "test", false, materialize: materialize, boundary: boundary));
+            Assert.Contains("BUILD_CONTAINMENT", error.Message, StringComparison.Ordinal);
+            return;
+        }
+
+        try
+        {
+            var tree = AuthoringBuildService.CaptureTree(root, "test", false,
+                materialize: materialize, boundary: boundary);
+            var captured = Assert.Single(tree.Files);
+            Assert.Equal(AuthoringBuildService.Hash(original), captured.Hash);
+            Assert.Equal(materialize ? original : Array.Empty<byte>(), captured.Bytes);
+        }
+        catch (AuthoringWorkspaceException error)
+        {
+            // Unlink updates the opened inode's change time on Linux.
+            Assert.Contains("BUILD_INPUT_CHANGED", error.Message, StringComparison.Ordinal);
+        }
+        Assert.True(replaced);
+        Assert.Equal("outside-bytes", File.ReadAllText(external));
+        Assert.Contains("BUILD_CONTAINMENT", Assert.Throws<AuthoringWorkspaceException>(() =>
+            AuthoringBuildService.CaptureTree(root, "test", false, materialize: materialize)).Message,
+            StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Concurrent_unlink_returns_opened_bytes_or_specific_change_refusal(bool materialize)
+    {
+        var root = NewTempDir();
+        var input = Path.Combine(root, "input.bin");
+        var original = System.Text.Encoding.UTF8.GetBytes("opened-contained-bytes");
+        File.WriteAllBytes(input, original);
+        var unlinked = false;
+
+        try
+        {
+            var tree = AuthoringBuildService.CaptureTree(root, "test", false, materialize: materialize,
+                boundary: current =>
+                {
+                    if (unlinked || current.Stage != AuthoringCaptureStages.FileOpened
+                        || current.RelativePath != "input.bin") return;
+                    unlinked = true;
+                    File.Delete(input);
+                });
+            var captured = Assert.Single(tree.Files);
+            Assert.Equal(AuthoringBuildService.Hash(original), captured.Hash);
+            Assert.Equal(materialize ? original : Array.Empty<byte>(), captured.Bytes);
+        }
+        catch (AuthoringWorkspaceException error)
+        {
+            Assert.Contains("BUILD_INPUT_CHANGED", error.ToString(), StringComparison.Ordinal);
+        }
+
+        Assert.True(unlinked);
+        Assert.False(File.Exists(input));
+    }
+
+    [Fact]
+    public void Manifest_change_after_load_stops_before_publication()
+    {
+        var root = NestedPackWorkspace();
+        var workspace = AuthoringWorkspaceLoader.Load(root);
+        var output = AuthoringBuildSnapshotTests.Temp();
+        var previous = Path.Combine(output, "previous.TapPackage");
+        File.WriteAllText(previous, "previous");
+        var changed = false;
+        var options = new PackOptions
+        {
+            Home = AuthoringBuildSnapshotTests.Home(workspace),
+            Offline = true,
+            CaptureBoundary = boundary =>
+            {
+                if (changed || boundary.Stage != AuthoringCaptureStages.WorkspaceLoaded) return;
+                changed = true;
+                var manifest = AuthoringWorkspaceLoader.Load(root).Manifest;
+                manifest.PlansDirectory = Path.Combine("..", "outside");
+                AuthoringWorkspaceLoader.SaveManifest(root, manifest);
+            },
+        };
+
+        var error = Assert.Throws<AuthoringWorkspaceException>(() => WorkspacePacker.Pack(workspace, output, options));
+
+        Assert.True(changed);
+        Assert.Contains("BUILD_INPUT_CHANGED", error.Message, StringComparison.Ordinal);
+        Assert.Equal("previous", File.ReadAllText(previous));
+        Assert.Equal([previous], Directory.GetFiles(output));
+    }
+
+    [Fact]
+    public void Replaced_workspace_root_after_capture_cannot_prepare_or_disturb_output()
+    {
+        var root = NestedPackWorkspace();
+        var workspace = AuthoringWorkspaceLoader.Load(root);
+        var request = AuthoringBuildService.CaptureSaved(workspace,
+            new PackOptions { Home = AuthoringBuildSnapshotTests.Home(workspace), Offline = true });
+        var staging = Path.Combine(AuthoringBuildSnapshotTests.Temp(), "owned-staging");
+        var output = AuthoringBuildSnapshotTests.Temp();
+        var previous = Path.Combine(output, "previous.TapPackage");
+        File.WriteAllText(previous, "previous");
+        var retained = root + "-retained";
+        Directory.Move(root, retained);
+        _ = Directory.CreateDirectory(root);
+        AuthoringWorkspaceLoader.SaveManifest(root, new AuthoringManifest
+        {
+            SchemaVersion = AuthoringSchemaVersions.Manifest,
+            PlansDirectory = ".",
+        });
+
+        var error = Assert.Throws<AuthoringWorkspaceException>(() =>
+            AuthoringBuildService.PrepareOwned(request, staging));
+
+        Assert.Contains("BUILD_INPUT_CHANGED", error.ToString(), StringComparison.Ordinal);
+        Assert.Equal("previous", File.ReadAllText(previous));
+        Assert.Equal([previous], Directory.GetFiles(output));
+        Assert.False(Directory.Exists(staging));
+        Directory.Delete(root, recursive: true);
+        Directory.Move(retained, root);
+    }
+
+    [Fact]
+    public void Replaced_workspace_root_after_preparation_cannot_publish_and_staging_is_removed()
+    {
+        var root = NestedPackWorkspace();
+        var workspace = AuthoringWorkspaceLoader.Load(root);
+        var request = AuthoringBuildService.CaptureSaved(workspace,
+            new PackOptions { Home = AuthoringBuildSnapshotTests.Home(workspace), Offline = true });
+        var staging = Path.Combine(AuthoringBuildSnapshotTests.Temp(), "owned-staging");
+        var output = AuthoringBuildSnapshotTests.Temp();
+        var previous = Path.Combine(output, "previous.TapPackage");
+        File.WriteAllText(previous, "previous");
+        var retained = root + "-retained";
+
+        using (var prepared = AuthoringBuildService.PrepareOwned(request, staging))
+        {
+            Directory.Move(root, retained);
+            _ = Directory.CreateDirectory(root);
+            AuthoringWorkspaceLoader.SaveManifest(root, new AuthoringManifest
+            {
+                SchemaVersion = AuthoringSchemaVersions.Manifest,
+                PlansDirectory = ".",
+            });
+
+            var error = Assert.Throws<AuthoringWorkspaceException>(() =>
+                AuthoringBuildService.Publish(prepared, output));
+            Assert.Contains("BUILD_INPUT_CHANGED", error.ToString(), StringComparison.Ordinal);
+            Assert.Equal("previous", File.ReadAllText(previous));
+            Assert.Equal([previous], Directory.GetFiles(output));
+        }
+
+        Assert.False(Directory.Exists(staging));
+        Directory.Delete(root, recursive: true);
+        Directory.Move(retained, root);
+    }
+
+    [Fact]
     public void Plugin_search_adds_current_basic_and_mixin_directories()
     {
         AuthoringPluginSearch.Search();
@@ -856,6 +1056,22 @@ public sealed class PlanCompilerTests
         var dir = Path.Combine(Path.GetTempPath(), "ht-plancompiler-" + Guid.NewGuid().ToString("N"));
         _ = Directory.CreateDirectory(dir);
         return dir;
+    }
+
+    private static string NestedPackWorkspace()
+    {
+        var root = AuthoringBuildSnapshotTests.Workspace();
+        var plans = Path.Combine(root, "plans", "nested");
+        _ = Directory.CreateDirectory(plans);
+        foreach (var path in Directory.EnumerateFiles(root)
+            .Where(path => Path.GetFileName(path) != AuthoringWorkspaceLoader.ManifestFileName))
+        {
+            File.Move(path, Path.Combine(plans, Path.GetFileName(path)));
+        }
+        var manifest = AuthoringWorkspaceLoader.Load(root).Manifest;
+        manifest.PlansDirectory = Path.Combine("plans", "nested");
+        AuthoringWorkspaceLoader.SaveManifest(root, manifest);
+        return root;
     }
 
     private static string FindRepoRoot()

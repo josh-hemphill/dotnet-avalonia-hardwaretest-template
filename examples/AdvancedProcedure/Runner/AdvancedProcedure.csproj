@@ -13,5 +13,8 @@
     <ProjectReference Include="../../../src/HardwareTest.Reporting/HardwareTest.Reporting.csproj" />
     <ProjectReference Include="../../../src/HardwareTest.OpenTap.Host/HardwareTest.OpenTap.Host.csproj" />
     <ProjectReference Include="../../../src/HardwareTest.OpenTap.Worker/HardwareTest.OpenTap.Worker.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../../../src/HardwareTest.Report.Worker/HardwareTest.Report.Worker.csproj"
+                      ReferenceOutputAssembly="false" Private="false" />
   </ItemGroup>
+  <Import Project="../../../src/HardwareTest.Report.Worker/ReportWorkerPublish.targets" />
 </Project>

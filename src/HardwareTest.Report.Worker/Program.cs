@@ -1,0 +1,38 @@
+using System.Globalization;
+using HardwareTest.Reporting.Pdf;
+
+namespace HardwareTest.Report.Worker;
+
+public static class Program
+{
+    public static int Main(string[] args)
+    {
+        CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+        CultureInfo.CurrentUICulture = CultureInfo.InvariantCulture;
+        CultureInfo.DefaultThreadCurrentCulture = CultureInfo.InvariantCulture;
+        CultureInfo.DefaultThreadCurrentUICulture = CultureInfo.InvariantCulture;
+        if (args is not [ReportWorkerClient.WorkerSwitch]) return 64;
+        var directory = Directory.GetCurrentDirectory();
+        var ready = false;
+        try
+        {
+            // Resolve the runtime globalization library before the filesystem sandbox is active.
+            if (OperatingSystem.IsLinux()) _ = CultureInfo.GetCultureInfo("en-US").CompareInfo;
+            ReportWorkerSandbox.Prepare(directory);
+            using var output = Console.OpenStandardOutput();
+            output.WriteByte(ReportWorkerClient.WorkerReadyByte);
+            output.Flush();
+            ready = true;
+            using var input = Console.OpenStandardInput();
+            if (input.ReadByte() != ReportWorkerClient.WorkerStartByte) return 65;
+            ReportWorkerServer.Run(directory);
+            return 0;
+        }
+        catch (Exception error)
+        {
+            if (!ready) Console.Error.WriteLine(error.Message);
+            ReportWorkerServer.WriteFailure(directory, error);
+            return ready ? 0 : 70;
+        }
+    }
+}

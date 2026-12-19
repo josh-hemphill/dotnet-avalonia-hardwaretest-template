@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
+using HardwareTest.Core.Credentials;
 
 namespace HardwareTest.Core.IO;
 
@@ -12,6 +13,21 @@ public static class AtomicFile
         string destinationPath,
         byte[] content,
         CancellationToken cancellationToken = default)
+        => await WriteAllBytesCoreAsync(destinationPath, content, null, cancellationToken).ConfigureAwait(false);
+
+    /// Stages bytes first, then consumes save authority immediately before the atomic rename.
+    public static async Task WriteAllBytesAsync(
+        string destinationPath,
+        byte[] content,
+        ReportActionAuthorization authorization,
+        CancellationToken cancellationToken = default)
+        => await WriteAllBytesCoreAsync(destinationPath, content, authorization, cancellationToken).ConfigureAwait(false);
+
+    private static async Task WriteAllBytesCoreAsync(
+        string destinationPath,
+        byte[] content,
+        ReportActionAuthorization? authorization,
+        CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(destinationPath);
         ArgumentNullException.ThrowIfNull(content);
@@ -28,11 +44,18 @@ public static class AtomicFile
             await File.WriteAllBytesAsync(temp, content, cancellationToken).ConfigureAwait(false);
             await FlushToDiskAsync(temp, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
+            if (authorization is not null)
+            {
+                if (authorization.Action != ReportActionKind.SaveCopy)
+                    throw new InvalidOperationException("Report authorization is not valid for saving a copy.");
+                authorization.Consume(new ReportActionSubmission(temp));
+            }
             ReplaceDestination(temp, destinationPath);
         }
         finally
         {
             TryDelete(temp);
+            authorization?.Dispose();
         }
     }
 

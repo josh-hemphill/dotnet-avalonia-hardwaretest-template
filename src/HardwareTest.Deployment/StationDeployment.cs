@@ -40,7 +40,8 @@ public sealed partial class StationDeployment(string recipePath)
             var app = Path.Combine(stage, "app");
             await DeploymentFiles.ExtractReleaseAsync(archive, asset, app, cancellationToken).ConfigureAwait(false);
             await ValidateReleaseAsync(app, release, rid, cancellationToken).ConfigureAwait(false);
-            if (recipe.Workspace is not null) await PackWorkspaceAsync(recipe, input, app, stage, rid, cancellationToken).ConfigureAwait(false);
+            if (recipe.Workspace is not null) await PackWorkspaceAsync(recipe, input, app, stage, rid,
+                asset.Sha256, cancellationToken).ConfigureAwait(false);
             else StageProgram(recipe, input, app);
             var plugins = StagePlugins(recipe, input, stage, rid);
             var plan = await PrepareProgramAsync(app, recipe.ProgramId, cancellationToken).ConfigureAwait(false);
@@ -52,8 +53,17 @@ public sealed partial class StationDeployment(string recipePath)
                     DeploymentFiles.Under(Path.Combine(stage, "seed", "reports"), relative));
             }
 
+            var planPath = DeploymentFiles.Relative(stage, plan);
+            var sidecarPath = DeploymentFiles.Relative(stage, Path.ChangeExtension(plan, ".program.json"));
+            var handoffPath = DeploymentFiles.Relative(stage, Path.Combine(Path.GetDirectoryName(plan)!, HandoffName));
+            var files = await InventoryAsync(stage, cancellationToken).ConfigureAwait(false);
+            StationFile Pinned(string path) => files.Single(file => file.Path == path);
+            var program = new StationProgramApproval(recipe.ProgramId,
+                planPath, Pinned(planPath).Sha256,
+                sidecarPath, Pinned(sidecarPath).Sha256,
+                handoffPath, Pinned(handoffPath).Sha256);
             var receipt = new StationReceipt(1, rid, release.AppVersion, asset.Sha256.ToLowerInvariant(),
-                DeploymentFiles.Relative(stage, plan), plugins, recipe.Smoke, await InventoryAsync(stage, cancellationToken).ConfigureAwait(false));
+                planPath, plugins, recipe.Smoke, program, files);
             DeploymentFiles.Write(Path.Combine(stage, ReceiptName), receipt, StationDeploymentJson.Default.StationReceipt);
             return receipt;
         }, cancellationToken);
@@ -89,10 +99,29 @@ public sealed partial class StationDeployment(string recipePath)
         if (!actual.SequenceEqual(receipt.Files)) throw new InvalidDataException("Staged application or seed files differ from the station receipt.");
         if (!receipt.Plan.StartsWith("app/Programs/", StringComparison.Ordinal) || !File.Exists(DeploymentFiles.Under(payload, receipt.Plan)))
             throw new InvalidDataException("Station receipt does not name a deployed program.");
+        var program = receipt.Program ?? throw new InvalidDataException("Station receipt has no independently pinned program approval.");
+        if (program.ProgramId != Path.GetFileNameWithoutExtension(receipt.Plan)
+            || program.PlanPath != receipt.Plan
+            || program.SidecarPath != Path.ChangeExtension(receipt.Plan, ".program.json").Replace('\\', '/')
+            || program.HandoffPath != Path.Combine(Path.GetDirectoryName(receipt.Plan)!, HandoffName).Replace('\\', '/'))
+        {
+            throw new InvalidDataException("Station receipt program ID and installation-relative artifact paths disagree.");
+        }
+        foreach (var pin in new[]
+                 {
+                     (program.PlanPath, program.PlanSha256),
+                     (program.SidecarPath, program.SidecarSha256),
+                     (program.HandoffPath, program.HandoffSha256),
+                 })
+        {
+            var entry = receipt.Files.SingleOrDefault(file => file.Path == pin.Item1)
+                ?? throw new InvalidDataException($"Station receipt inventory is missing approved program artifact '{pin.Item1}'.");
+            if (!string.Equals(entry.Sha256, pin.Item2, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"Station receipt approval and inventory disagree for '{pin.Item1}'.");
+        }
         var plan = DeploymentFiles.Under(payload, receipt.Plan);
         var handoff = Path.Combine(Path.GetDirectoryName(plan)!, HandoffName);
-        if (File.Exists(handoff))
-            await CheckHandoffAsync(plan, handoff, create: false, cancellationToken).ConfigureAwait(false);
+        await CheckHandoffAsync(plan, handoff, create: false, cancellationToken).ConfigureAwait(false);
         var data = Path.Combine(payload, "data");
         foreach (var plugin in receipt.PluginDirectories)
         {

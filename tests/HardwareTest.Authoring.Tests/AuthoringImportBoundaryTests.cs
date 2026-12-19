@@ -1,4 +1,7 @@
 using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text.Json;
+using HardwareTest.MachinePolicy;
 using HardwareTest.OpenTap.Host;
 using Xunit;
 
@@ -11,6 +14,72 @@ public sealed class AuthoringImportBoundaryTests : IDisposable
     private static AuthoringOperationCoordinator Coordinator() => new(AuthoringChildProcessRunner.ForExecutable(Path.Combine(AppContext.BaseDirectory, "HardwareTest.Authoring.ProcessFixture.dll")));
 
     [Fact]
+    public void Direct_import_requires_an_independently_pinned_archive_digest()
+    {
+        var root = AuthoringBuildSnapshotTests.Workspace();
+        var workspace = AuthoringWorkspaceLoader.Load(root);
+        var home = AuthoringBuildSnapshotTests.Home(workspace);
+        var archivePath = Path.Combine(root, "approved.TapPackage");
+        WriteArchive(archivePath, "Approved", "1.0.0", "Plugins/Approved/plugin.dll", true);
+        var approvedBytes = File.ReadAllBytes(archivePath);
+        var approvedDigest = Convert.ToHexStringLower(SHA256.HashData(approvedBytes));
+        using (var archive = ZipFile.Open(archivePath, ZipArchiveMode.Update))
+        {
+            archive.GetEntry("Plugins/Approved/plugin.dll")!.Delete();
+            using var writer = new StreamWriter(archive.CreateEntry("Plugins/Approved/plugin.dll").Open());
+            writer.Write("supplier-modified managed payload");
+        }
+
+        var policy = PackagePolicy(root, approvedDigest, "Approved", "1.0.0");
+        var changed = ExecutablePackageTrust.Capture(archivePath);
+        var before = Snapshot(home.Root);
+        var rejected = Assert.Throws<AuthoringWorkspaceException>(() =>
+            AuthoringPackageImport.Install(changed, policy, home.Root, workspace.Manifest, CopyTree));
+        Assert.Contains("not approved", rejected.Message);
+        AssertSnapshot(before, home.Root);
+
+        File.WriteAllBytes(archivePath, approvedBytes);
+        var captured = ExecutablePackageTrust.Capture(archivePath);
+        File.WriteAllText(archivePath, "changed after capture");
+        AuthoringPackageImport.Install(captured, policy, home.Root, workspace.Manifest, CopyTree);
+        Assert.Equal("owned archive payload", File.ReadAllText(Path.Combine(home.Root, "Packages", "Approved", "Plugins", "Approved", "plugin.dll")));
+    }
+
+    [Fact]
+    public void Local_package_list_enforces_the_same_archive_approval()
+    {
+        var root = AuthoringBuildSnapshotTests.Workspace();
+        var workspace = AuthoringWorkspaceLoader.Load(root);
+        var home = AuthoringBuildSnapshotTests.Home(workspace);
+        var archivePath = Path.Combine(root, "local.TapPackage");
+        WriteArchive(archivePath, "Local", "1.0.0", "Packages/Local/local.dll", true);
+        var digest = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(archivePath)));
+        var snapshot = ExecutablePackageTrust.Capture(archivePath);
+        var wrongPolicy = PackagePolicy(root, new string('0', 64), "Local", "1.0.0");
+        Assert.Throws<InvalidDataException>(() => ExecutablePackageTrust.RequirePackageArchive(snapshot, wrongPolicy));
+        var approval = ExecutablePackageTrust.RequirePackageArchive(snapshot, PackagePolicy(root, digest, "Local", "1.0.0"));
+        Assert.Equal("Local", approval.Name);
+        Assert.False(File.Exists(Path.Combine(home.Root, "Packages", "Local", "local.dll")));
+    }
+
+    [Fact]
+    public void Unpacked_import_requires_explicit_development_mode()
+    {
+        var root = AuthoringBuildSnapshotTests.Workspace();
+        var workspace = AuthoringWorkspaceLoader.Load(root);
+        var home = AuthoringBuildSnapshotTests.Home(workspace);
+        var folder = Path.Combine(root, "unpacked-authentication");
+        _ = Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder, "package.xml"),
+            "<Package Name=\"Unpacked authentication\" Version=\"1.0.0\"><Files><File Path=\"plugin.dll\"/></Files></Package>");
+        File.WriteAllText(Path.Combine(folder, "plugin.dll"), "unsigned managed payload");
+        var rejected = Assert.Throws<AuthoringWorkspaceException>(() => new OpenTapHomeBootstrapper().Bootstrap(workspace,
+            new() { HomeDirectory = home.Root, OfflinePackagePath = folder, Offline = true }));
+        Assert.Contains("protected", rejected.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.False(File.Exists(Path.Combine(home.Root, "Packages", "Unpacked authentication", "plugin.dll")));
+    }
+
+    [Fact]
     public async Task Required_packages_can_be_imported_incrementally_even_when_instrument_components_is_still_missing()
     {
         var root = AuthoringBuildSnapshotTests.Workspace(); var workspace = AuthoringWorkspaceLoader.Load(root);
@@ -18,12 +87,17 @@ public sealed class AuthoringImportBoundaryTests : IDisposable
         workspace.Manifest.Dependencies.Add(new() { Package = "First", Version = "^1.0.0" });
         workspace.Manifest.Dependencies.Add(new() { Package = OpenTapHomeBootstrapper.InstrumentComponentsPackageName, Version = PublishedInstrumentComponents.BundledVersion });
         AuthoringWorkspaceLoader.SaveManifest(root, workspace.Manifest);
+        var first = Path.Combine(root, "First.TapPackage");
+        WriteArchive(first, "First", "1.2.0", "payload.txt", true);
+        _ = AuthoringMachinePolicyFixture.ApprovePackages(root,
+            (first, "First", "1.2.0"),
+            (PublishedLibraryFixture.Archive, OpenTapHomeBootstrapper.InstrumentComponentsPackageName,
+                PublishedInstrumentComponents.BundledVersion));
         using var coordinator = Coordinator();
         foreach (var name in new[] { "First", OpenTapHomeBootstrapper.InstrumentComponentsPackageName })
         {
             var archive = name == OpenTapHomeBootstrapper.InstrumentComponentsPackageName
                 ? PublishedLibraryFixture.Archive : Path.Combine(root, name + ".TapPackage");
-            if (name == "First") WriteArchive(archive, name, "1.2.0", "payload.txt", true);
             _ = await coordinator.RunAsync(AuthoringOperationKind.Bootstrap, root, home: home.Root, offlinePackagePath: archive);
             Assert.True(AuthoringEnvironmentAssessment.Packages(workspace.Manifest, home).Single(p => p.Package == name).Satisfied);
             if (name == "First")
@@ -64,6 +138,8 @@ public sealed class AuthoringImportBoundaryTests : IDisposable
         File.WriteAllText(Path.Combine(installed, "payload.txt"), "existing payload must never repair an incomplete import");
         var before = Snapshot(home.Root); var archive = Path.Combine(root, "independent.TapPackage");
         WriteArchive(archive, "Independent", invalid == "version" ? "2.0.0" : invalid == "invalid-version" ? "invalid" : "1.1.0", invalid == "unsafe" ? "../payload.txt" : "payload.txt", invalid is "version" or "invalid-version");
+        _ = AuthoringMachinePolicyFixture.ApprovePackages(root, (archive, "Independent",
+            invalid == "version" ? "2.0.0" : invalid == "invalid-version" ? "invalid" : "1.1.0"));
         using var coordinator = Coordinator();
         _ = await Assert.ThrowsAsync<AuthoringWorkspaceException>(() => coordinator.RunAsync(AuthoringOperationKind.Bootstrap, root, home: home.Root, offlinePackagePath: archive));
         AssertSnapshot(before, home.Root);
@@ -77,6 +153,7 @@ public sealed class AuthoringImportBoundaryTests : IDisposable
         var root = AuthoringBuildSnapshotTests.Workspace(); var workspace = AuthoringWorkspaceLoader.Load(root); var home = AuthoringBuildSnapshotTests.Home(workspace);
         var archive = Path.Combine(root, "layout.TapPackage");
         WriteArchive(archive, "Layout", "1.0.0", "Plugins/Layout/payload.txt", true, rooted);
+        _ = AuthoringMachinePolicyFixture.ApprovePackages(root, (archive, "Layout", "1.0.0"));
         using var coordinator = Coordinator();
         _ = await coordinator.RunAsync(AuthoringOperationKind.Bootstrap, root, home: home.Root, offlinePackagePath: archive);
         var metadata = OpenTapHomeBootstrapper.ListInstalledPackages(home).Single(p => p.Name == "Layout");
@@ -152,6 +229,7 @@ public sealed class AuthoringImportBoundaryTests : IDisposable
             using var extra = new StreamWriter(archive.CreateEntry("selected.marker").Open()); extra.Write("unlisted replacement");
         }
         File.WriteAllText(Path.Combine(home.Root, "OpenTap.dll"), "old root engine sentinel");
+        _ = AuthoringMachinePolicyFixture.ApprovePackages(root, (archivePath, "OpenTAP", engine.Version));
         using var coordinator = Coordinator();
         _ = await coordinator.RunAsync(AuthoringOperationKind.Bootstrap, root, home: home.Root, offlinePackagePath: archivePath);
         foreach (var file in payload) Assert.Equal(file.Value, File.ReadAllBytes(Path.Combine(home.Root, file.Key)));
@@ -165,7 +243,11 @@ public sealed class AuthoringImportBoundaryTests : IDisposable
     {
         var root = AuthoringBuildSnapshotTests.Workspace();
         var workspace = AuthoringWorkspaceLoader.Load(root);
-        var home = AuthoringBuildSnapshotTests.Home(workspace);
+        var sourceHome = AuthoringBuildSnapshotTests.Home(workspace);
+        var developmentRoot = Path.Combine(root, "development-homes");
+        var home = new OpenTapHome(Path.Combine(developmentRoot, "metadata-error"));
+        CopyTree(sourceHome.Root, home.Root);
+        var policy = AuthoringMachinePolicyFixture.Development(root, developmentRoot);
         var engine = OpenTapHomeBootstrapper.ListInstalledPackages(home).Single(package => package.Name == "OpenTAP");
         var before = Snapshot(home.Root);
         var folder = Path.Combine(root, "engine-import");
@@ -177,8 +259,8 @@ public sealed class AuthoringImportBoundaryTests : IDisposable
         File.WriteAllText(Path.Combine(folder, "package.xml"),
             $"""<Package Name="OpenTAP" Version="{engine.Version}"><Files><File Path="{nested}" /></Files></Package>""");
 
-        var error = Assert.Throws<AuthoringWorkspaceException>(() => new OpenTapHomeBootstrapper().Bootstrap(workspace,
-            new() { HomeDirectory = home.Root, OfflinePackagePath = folder, Offline = true }));
+        var error = Assert.Throws<AuthoringWorkspaceException>(() => new OpenTapHomeBootstrapper { ApprovalPolicy = policy }.Bootstrap(workspace,
+            new() { HomeDirectory = home.Root, OfflinePackagePath = folder, Offline = true, AllowUnsignedDevelopmentPackages = true }));
 
         Assert.Contains("validated package metadata", error.Message);
         AssertSnapshot(before, home.Root);
@@ -196,7 +278,9 @@ public sealed class AuthoringImportBoundaryTests : IDisposable
         var root = AuthoringBuildSnapshotTests.Workspace(); var workspace = AuthoringWorkspaceLoader.Load(root); var home = AuthoringBuildSnapshotTests.Home(workspace);
         var before = Snapshot(home.Root); var archive = Path.Combine(root, "foreign.TapPackage");
         WriteArchive(archive, "Foreign", "1.0.0", runtime, true, rooted: true);
-        _ = Assert.Throws<AuthoringWorkspaceException>(() => new OpenTapHomeBootstrapper().Bootstrap(workspace, new() { HomeDirectory = home.Root, OfflinePackagePath = archive, Offline = true }));
+        var policy = PackagePolicy(root, Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(archive))), "Foreign", "1.0.0");
+        _ = Assert.Throws<AuthoringWorkspaceException>(() => new OpenTapHomeBootstrapper { ApprovalPolicy = policy }.Bootstrap(workspace,
+            new() { HomeDirectory = home.Root, OfflinePackagePath = archive, Offline = true }));
         AssertSnapshot(before, home.Root);
     }
 
@@ -205,29 +289,65 @@ public sealed class AuthoringImportBoundaryTests : IDisposable
     [InlineData(true)]
     public void Unpacked_import_rejects_duplicate_and_case_colliding_declarations_without_changing_home(bool differingCase)
     {
-        var root = AuthoringBuildSnapshotTests.Workspace(); var workspace = AuthoringWorkspaceLoader.Load(root); var home = AuthoringBuildSnapshotTests.Home(workspace);
+        var root = AuthoringBuildSnapshotTests.Workspace(); var workspace = AuthoringWorkspaceLoader.Load(root);
+        var developmentRoot = Path.Combine(root, "development-homes");
+        var home = new OpenTapHome(Path.Combine(developmentRoot, "duplicate-import"));
+        CopyTree(AuthoringBuildSnapshotTests.Home(workspace).Root, home.Root);
+        var policy = AuthoringMachinePolicyFixture.Development(root, developmentRoot);
         var folder = Path.Combine(root, "unpacked"); _ = Directory.CreateDirectory(folder);
         var second = differingCase ? "Payload.txt" : "payload.txt";
         File.WriteAllText(Path.Combine(folder, "package.xml"), $"<Package Name=\"Unpacked\" Version=\"1.0.0\"><Files><File Path=\"payload.txt\"/><File Path=\"{second}\"/></Files></Package>");
         File.WriteAllText(Path.Combine(folder, "payload.txt"), "first bytes"); File.WriteAllText(Path.Combine(folder, second), "second bytes");
         var before = Snapshot(home.Root);
-        _ = Assert.Throws<AuthoringWorkspaceException>(() => new OpenTapHomeBootstrapper().Bootstrap(workspace, new() { HomeDirectory = home.Root, OfflinePackagePath = folder, Offline = true }));
+        _ = Assert.Throws<AuthoringWorkspaceException>(() => new OpenTapHomeBootstrapper { ApprovalPolicy = policy }.Bootstrap(workspace,
+            new() { HomeDirectory = home.Root, OfflinePackagePath = folder, Offline = true, AllowUnsignedDevelopmentPackages = true }));
         AssertSnapshot(before, home.Root);
     }
 
     [Fact]
     public void Public_unpacked_import_publishes_complete_package_while_other_required_package_stays_missing()
     {
-        var root = AuthoringBuildSnapshotTests.Workspace(); var workspace = AuthoringWorkspaceLoader.Load(root); var home = AuthoringBuildSnapshotTests.Home(workspace);
+        var root = AuthoringBuildSnapshotTests.Workspace(); var workspace = AuthoringWorkspaceLoader.Load(root);
+        var developmentRoot = Path.Combine(root, "development-homes");
+        var home = new OpenTapHome(Path.Combine(developmentRoot, "authorized-unpacked"));
+        CopyTree(AuthoringBuildSnapshotTests.Home(workspace).Root, home.Root);
+        var policy = AuthoringMachinePolicyFixture.Development(root, developmentRoot);
         workspace.Manifest.Dependencies.Add(new() { Package = "Unpacked", Version = "^1.0.0" });
         workspace.Manifest.Dependencies.Add(new() { Package = OpenTapHomeBootstrapper.InstrumentComponentsPackageName, Version = PublishedInstrumentComponents.BundledVersion });
         var folder = Path.Combine(root, "unpacked"); _ = Directory.CreateDirectory(folder);
         File.WriteAllText(Path.Combine(folder, "package.xml"), "<Package Name=\"Unpacked\" Version=\"1.2.0\"><Files><File Path=\"payload.txt\"/></Files></Package>");
         File.WriteAllText(Path.Combine(folder, "payload.txt"), "complete owned package");
-        _ = new OpenTapHomeBootstrapper().Bootstrap(workspace, new() { HomeDirectory = home.Root, OfflinePackagePath = folder, Offline = true });
+        _ = new OpenTapHomeBootstrapper { ApprovalPolicy = policy }.Bootstrap(workspace,
+            new() { HomeDirectory = home.Root, OfflinePackagePath = folder, Offline = true, AllowUnsignedDevelopmentPackages = true });
         Assert.True(AuthoringEnvironmentAssessment.Packages(workspace.Manifest, home).Single(package => package.Package == "Unpacked").Satisfied);
         Assert.False(AuthoringEnvironmentAssessment.Packages(workspace.Manifest, home).Single(package => package.Package == OpenTapHomeBootstrapper.InstrumentComponentsPackageName).Satisfied);
         Assert.Equal("complete owned package", File.ReadAllText(Path.Combine(home.Root, "Packages", "Unpacked", "payload.txt")));
+    }
+
+    private static MachinePolicySnapshot PackagePolicy(string root, string digest, string name, string version)
+    {
+        var installation = Path.Combine(root, "deployed");
+        var policy = new MachinePolicyV1
+        {
+            SchemaVersion = 1,
+            StationId = "authoring-test",
+            StationMode = MachinePolicyStore.ProductionMode,
+            InstallationDirectory = installation,
+            Backend = "fixture",
+            ModulePath = Path.Combine(installation, "module.dll"),
+            ModuleSha256 = new string('1', 64),
+            ApprovedSigners = ["fixture-release"],
+            PackagePins = [new() { Sha256 = digest, Signer = "fixture-release", Name = name, Version = version }]
+        };
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(policy, MachinePolicyJsonContext.Default.MachinePolicyV1);
+        return MachinePolicyStore.ParseForTests(bytes);
+    }
+
+    private static void CopyTree(string source, string destination)
+    {
+        _ = Directory.CreateDirectory(destination);
+        foreach (var file in Directory.EnumerateFiles(source)) File.Copy(file, Path.Combine(destination, Path.GetFileName(file)), true);
+        foreach (var directory in Directory.EnumerateDirectories(source)) CopyTree(directory, Path.Combine(destination, Path.GetFileName(directory)));
     }
 
     private static void WriteArchive(string path, string name, string version, string declared, bool include, bool rooted = false)

@@ -1,10 +1,12 @@
 using System;
+using System.Text.Json;
 using Avalonia;
 using HardwareTest.Core.Diagnostics;
 using HardwareTest.Core.Logging;
 using HardwareTest.Core.Settings;
 using HardwareTest.Crash;
 using HardwareTest.OpenTap.Host;
+using HardwareTest.MachinePolicy;
 using ReactiveUI.Avalonia;
 using Serilog;
 
@@ -15,8 +17,16 @@ internal static class Program
     [STAThread]
     public static int Main(string[] args)
     {
-        if (DeploymentSmokeCommand.TryRun(args, AppContext.BaseDirectory, out var smokeExitCode)) return smokeExitCode;
+        // Bundle check/install authenticates its manifest independently and must remain usable
+        // from the matching released baseline before the destination is installed.
         if (OfflineBenchCli.TryRun(args, AppContext.BaseDirectory, Console.Out, out var offlineExitCode)) return offlineExitCode;
+        try { _ = HardwareTest.MachinePolicy.MachinePolicyRuntime.RequireInstalledApplication(AppContext.BaseDirectory); }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException)
+        {
+            Console.Error.WriteLine("Protected station policy rejected this Operator: " + error.Message);
+            return 1;
+        }
+        if (DeploymentSmokeCommand.TryRun(args, AppContext.BaseDirectory, out var smokeExitCode)) return smokeExitCode;
         try { args = OfflineBenchStartup.PrepareArguments(args, AppContext.BaseDirectory); }
         catch (Exception error)
         {
@@ -64,6 +74,18 @@ internal static class Program
             AppSettingsEnvironmentBinder.ReadEnvironment(),
             parsed.Overlays,
             warn: message => Log.Warning("{ConfigWarning}", message)).GetAwaiter().GetResult();
+
+        try
+        {
+            store.ApplyMachinePolicy(MachineSigningPolicyProjection.TryLoadCurrent());
+        }
+        catch (Exception error) when (error is MachinePolicyException or IOException
+                                      or UnauthorizedAccessException or PlatformNotSupportedException)
+        {
+            Log.Error(error, "Machine policy validation failed before application composition.");
+            Console.Error.WriteLine(error.Message);
+            return 1;
+        }
 
         CrashHandler.Configure(store, buildInfo);
         LogStageDelta(stage1, store);

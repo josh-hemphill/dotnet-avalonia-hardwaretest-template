@@ -8,3 +8,30 @@ if (!pdf.AsSpan().StartsWith("%PDF-"u8))
     throw new InvalidDataException("The NuGet package did not render a waveform PDF.");
 
 Console.WriteLine($"Waveform PDF rendered from the installed NuGet package ({pdf.Length} bytes).");
+
+var workerName = OperatingSystem.IsWindows()
+    ? ReportWorkerClient.ExecutableName + ".exe"
+    : ReportWorkerClient.ExecutableName;
+var worker = Path.Combine(
+    AppContext.BaseDirectory, "report-worker", System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier, workerName);
+if (!File.Exists(worker))
+    throw new FileNotFoundException("The NuGet package did not publish its dedicated report worker.", worker);
+var openTapIgnore = Path.Combine(Path.GetDirectoryName(worker)!, ".OpenTapIgnore");
+if (!File.Exists(openTapIgnore))
+    throw new FileNotFoundException("The dedicated report worker runtime is not excluded from OpenTAP discovery.", openTapIgnore);
+
+var sentinel = Environment.GetEnvironmentVariable("HARDWARETEST_REPORT_SENTINEL");
+if (!string.IsNullOrWhiteSpace(sentinel))
+{
+    var source = $"#read(\"{sentinel.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal)}\")";
+    try
+    {
+        _ = new TypstPdfRenderer().Compile(new TypstReportAssets(source, new Dictionary<string, byte[]>()));
+        throw new InvalidOperationException("The sandboxed report worker read an out-of-stage sentinel.");
+    }
+    catch (Exception error) when ((error is InvalidDataException or InvalidOperationException)
+        && !error.Message.Contains("out-of-stage sentinel", StringComparison.Ordinal))
+    {
+        Console.WriteLine("The packaged worker denied the out-of-stage sentinel.");
+    }
+}

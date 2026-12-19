@@ -26,12 +26,12 @@ public sealed class PdfViewerLauncher(
         {
             var owner = await ownerHandle(cancellationToken).ConfigureAwait(false);
             if (owner == 0) throw new InvalidOperationException("No window is available for the PDF viewer chooser.");
-            _ = await worker.RunAsync(() =>
+            _ = await worker.RunAsync(token =>
             {
-                cancellationToken.ThrowIfCancellationRequested();
+                token.ThrowIfCancellationRequested();
                 backend.ChooseApplication(owner, pdfPath);
                 return true;
-            }).ConfigureAwait(false);
+            }, cancellationToken).ConfigureAwait(false);
         }
     }
 }

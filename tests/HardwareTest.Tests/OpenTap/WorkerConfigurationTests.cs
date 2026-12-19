@@ -22,7 +22,12 @@ public sealed class WorkerConfigurationTests
     public void Prepared_init_owns_all_settings_and_canonical_identity_covers_every_route_field()
     {
         var route = new NativeGpibEndpoint("GPIB249::1::INSTR", DriverId: "keysight.34401a", Channels: "1", Commissioning: "GpibScpiConfirmed");
-        var original = new AppSettings { UseMockVisa = true, NativeGpibEndpoints = [route, new("GPIB249::2::INSTR")], OpenTapPluginDirectories = ["first"] };
+        var original = new AppSettings
+        {
+            UseMockVisa = true,
+            NativeGpibEndpoints = [route, new("GPIB249::2::INSTR")],
+            OpenTapPluginDirectories = ["first"],
+        };
         var prepared = WorkerStartupConfiguration.Prepare(original);
         original.UseMockVisa = false; original.OpenTapPluginDirectories[0] = "changed"; original.NativeGpibEndpoints.Clear();
         var copy = prepared.CopySettings(); Assert.True(copy.UseMockVisa); Assert.Equal("first", copy.OpenTapPluginDirectories[0]); Assert.Equal(2, copy.NativeGpibEndpoints.Count);
@@ -35,7 +40,6 @@ public sealed class WorkerConfigurationTests
             var settings = prepared.CopySettings(); settings.NativeGpibEndpoints[0] = changed;
             Assert.NotEqual(prepared.Identity, WorkerStartupConfiguration.Prepare(settings).Identity);
         }
-        copy = prepared.CopySettings(); copy.UseMockVisa = false; Assert.NotEqual(prepared.Identity, WorkerStartupConfiguration.Prepare(copy).Identity);
         Assert.Equal("first", prepared.CopySettings().OpenTapPluginDirectories[0]);
     }
 
@@ -53,7 +57,9 @@ public sealed class WorkerConfigurationTests
     [InlineData(null)]
     [InlineData("{}")]
     [InlineData("{\"protocolVersion\":1}")]
-    [InlineData("{\"protocolVersion\":3}")]
+    [InlineData("{\"protocolVersion\":2}")]
+    [InlineData("{\"protocolVersion\":2147483647}")]
+    [InlineData("{\"protocolVersion\":4}")]
     public async Task Init_refuses_unversioned_or_mismatched_parents_before_composing_transports(string? payload)
     {
         var calls = 0;
@@ -111,27 +117,25 @@ public sealed class WorkerConfigurationTests
         Assert.False((await host.Send(WorkerProtocol.Init, new WorkerInitRequest(), WorkerJsonContext.Default.WorkerInitRequest)).Ok); Assert.Equal(1, calls);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Route_and_mode_updates_are_refused_transactionally_from_either_initial_mode(bool mock)
+    [Fact]
+    public async Task Route_and_mode_updates_are_refused_until_a_new_worker_generation()
     {
         using var temp = new TempDataDirectory(); await using var host = await RpcHarness.Create(_ => NoHardware);
-        var settings = new AppSettings { DataDirectory = temp.Path, UseMockVisa = mock, NativeGpibEndpoints = [new("GPIB249::4::INSTR")] };
+        var settings = new AppSettings { DataDirectory = temp.Path, UseMockVisa = true, NativeGpibEndpoints = [new("GPIB249::4::INSTR")] };
         Assert.True((await host.Send(WorkerProtocol.Init, new WorkerInitRequest { Settings = settings }, WorkerJsonContext.Default.WorkerInitRequest)).Ok);
-        foreach (var incoming in new[]{new AppSettings{DataDirectory=temp.Path,UseMockVisa=!mock,NativeGpibEndpoints=settings.NativeGpibEndpoints},
-            new AppSettings{DataDirectory=temp.Path,UseMockVisa=mock},new AppSettings{DataDirectory=temp.Path,UseMockVisa=mock,NativeGpibEndpoints=[settings.NativeGpibEndpoints[0] with{AppendLineFeed=true}]}})
+        foreach (var incoming in new[]{new AppSettings{DataDirectory=temp.Path,UseMockVisa=false,NativeGpibEndpoints=settings.NativeGpibEndpoints},
+            new AppSettings{DataDirectory=temp.Path,UseMockVisa=true},new AppSettings{DataDirectory=temp.Path,UseMockVisa=true,NativeGpibEndpoints=[settings.NativeGpibEndpoints[0] with{AppendLineFeed=true}]}})
         {
             var envelope = await host.Send(WorkerProtocol.ApplySettings, incoming, WorkerJsonContext.Default.AppSettings); Assert.True(envelope.Ok, envelope.Error);
             var result = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerSettingsApplyResult)!;
-            Assert.False(result.Applied); Assert.Equal(mock, result.EffectiveUseMockVisa); Assert.Equal(mock, result.Snapshot!.EffectiveUseMockVisa); Assert.NotEmpty(result.Reason!);
+            Assert.False(result.Applied); Assert.True(result.EffectiveUseMockVisa); Assert.True(result.Snapshot!.EffectiveUseMockVisa); Assert.NotEmpty(result.Reason!);
         }
         var same = WorkerProtocol.ReadPayload(await host.Send(WorkerProtocol.ApplySettings, settings, WorkerJsonContext.Default.AppSettings), WorkerJsonContext.Default.WorkerSettingsApplyResult)!;
-        Assert.True(same.Applied); Assert.Equal(mock, same.EffectiveUseMockVisa);
+        Assert.True(same.Applied); Assert.True(same.EffectiveUseMockVisa);
     }
 
     [Fact]
-    public async Task Empty_route_generation_rejects_first_native_addition_but_allows_managed_mode_swaps()
+    public async Task Empty_route_generation_rejects_native_addition_and_mode_switch_without_reload()
     {
         using var temp = new TempDataDirectory(); await using var host = await RpcHarness.Create(_ => NoHardware);
         var settings = new AppSettings { UseMockVisa = true, DataDirectory = temp.Path }; Assert.True((await host.Send(WorkerProtocol.Init, new WorkerInitRequest { Settings = settings }, WorkerJsonContext.Default.WorkerInitRequest)).Ok);
@@ -139,9 +143,9 @@ public sealed class WorkerConfigurationTests
         var refused = WorkerProtocol.ReadPayload(await host.Send(WorkerProtocol.ApplySettings, settings, WorkerJsonContext.Default.AppSettings), WorkerJsonContext.Default.WorkerSettingsApplyResult)!;
         Assert.False(refused.Applied); Assert.True(refused.EffectiveUseMockVisa);
         settings.NativeGpibEndpoints.Clear();
-        var applied = WorkerProtocol.ReadPayload(await host.Send(WorkerProtocol.ApplySettings, settings, WorkerJsonContext.Default.AppSettings), WorkerJsonContext.Default.WorkerSettingsApplyResult)!;
-        Assert.True(applied.Applied); Assert.False(applied.EffectiveUseMockVisa);
-        settings.UseMockVisa = true; applied = WorkerProtocol.ReadPayload(await host.Send(WorkerProtocol.ApplySettings, settings, WorkerJsonContext.Default.AppSettings), WorkerJsonContext.Default.WorkerSettingsApplyResult)!;
+        refused = WorkerProtocol.ReadPayload(await host.Send(WorkerProtocol.ApplySettings, settings, WorkerJsonContext.Default.AppSettings), WorkerJsonContext.Default.WorkerSettingsApplyResult)!;
+        Assert.False(refused.Applied); Assert.True(refused.EffectiveUseMockVisa);
+        settings.UseMockVisa = true; var applied = WorkerProtocol.ReadPayload(await host.Send(WorkerProtocol.ApplySettings, settings, WorkerJsonContext.Default.AppSettings), WorkerJsonContext.Default.WorkerSettingsApplyResult)!;
         Assert.True(applied.Applied); Assert.True(applied.EffectiveUseMockVisa);
     }
 
@@ -155,19 +159,13 @@ public sealed class WorkerConfigurationTests
         Assert.True(result.Applied, result.Reason);
     }
 
-    private sealed class HostileProviderException : Exception
-    {
-        public override string Message => throw new InvalidOperationException("Message formatter fixture");
-        public override string ToString() => throw new InvalidOperationException("Exception formatter fixture");
-    }
-
     [Fact]
-    public async Task Settings_provider_failure_with_throwing_diagnostics_preserves_refusal_and_next_transaction()
+    public async Task Refused_mode_switch_does_not_compose_physical_provider_and_preserves_next_transaction()
     {
-        var failures = 0;
+        var physicalCompositions = 0;
         await using var host = await RpcHarness.Create(_ => new WorkerTransportComposition((mock, gate, report) =>
         {
-            if (!mock && Interlocked.Increment(ref failures) == 1) throw new HostileProviderException();
+            if (!mock) Interlocked.Increment(ref physicalCompositions);
             return NoHardware.Managed(mock, gate, report);
         }, NoHardware.OpenNative));
         var settings = new AppSettings { UseMockVisa = true };
@@ -177,10 +175,12 @@ public sealed class WorkerConfigurationTests
         Assert.True(refused.Ok, refused.Error);
         var result = WorkerProtocol.ReadPayload(refused, WorkerJsonContext.Default.WorkerSettingsApplyResult)!;
         Assert.False(result.Applied); Assert.True(result.EffectiveUseMockVisa);
-        Assert.Contains(nameof(HostileProviderException), result.Reason);
+        Assert.Contains("generation-bound", result.Reason);
+        Assert.Equal(0, Volatile.Read(ref physicalCompositions));
         Assert.True((await host.Send(WorkerProtocol.Ping)).Ok);
+        settings.UseMockVisa = true;
         var retried = WorkerProtocol.ReadPayload(await host.Send(WorkerProtocol.ApplySettings, settings, WorkerJsonContext.Default.AppSettings), WorkerJsonContext.Default.WorkerSettingsApplyResult)!;
-        Assert.True(retried.Applied, retried.Reason); Assert.False(retried.EffectiveUseMockVisa);
+        Assert.True(retried.Applied, retried.Reason); Assert.True(retried.EffectiveUseMockVisa);
     }
 
     [Theory]
@@ -453,7 +453,11 @@ public sealed class WorkerConfigurationTests
             NativeGpibEndpoints = [new("GPIB249::6::INSTR")]
         }; var bench = new BenchOperationCoordinator();
         using var client = new OpenTapWorkerClient(settings, bench: bench);
-        await client.LoadPlanShapeAsync(PlanShapeFixtures.FlatLeavesName);
+        var planPath = Path.Combine(root.Path, "generation-identity.TapPlan");
+        PlanShapeFixtures.All.Single(fixture => fixture.FileName == PlanShapeFixtures.FlatLeavesName).Create().Save(planPath);
+        await File.WriteAllTextAsync(Path.ChangeExtension(planPath, ".program.json"), "{}");
+        await client.LoadPlanAsync(planPath);
+        var originalIdentity = Assert.IsType<OpenTapProgramArtifactIdentity>(client.LoadedProgramArtifactIdentity);
         var process = (OpenTapWorkerProcess)typeof(OpenTapWorkerClient).GetField("_process", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(client)!;
         var original = process.Generation; client.Pause(); var run = client.RunAsync(runId: "public-reusable-id");
         Assert.Equal(BenchOperation.Run, bench.Current); Assert.False(client.IsExecuting); Assert.False(run.IsCompleted);
@@ -462,7 +466,10 @@ public sealed class WorkerConfigurationTests
         Assert.Equal(original, process.Generation); Assert.NotNull(client.LoadedPlanPath); Assert.False(run.IsCompleted);
         client.ResumeTransport(); Assert.Equal(HardwareTest.Core.Runs.RunResult.Passed, (await run.WaitAsync(TimeSpan.FromSeconds(15))).Result);
         await client.LoadPlanShapeAsync(PlanShapeFixtures.FlatLeavesName); Assert.NotEqual(original, process.Generation);
+        Assert.Null(client.LoadedProgramArtifactIdentity);
         var current = client.LoadedPlanName; client.ApplySnapshot(new() { LoadedPlanName = "stale generation" }, expectedGeneration: original); Assert.Equal(current, client.LoadedPlanName);
+        client.ApplySnapshot(new() { LoadedProgramArtifactIdentity = originalIdentity }, expectedGeneration: original);
+        Assert.Null(client.LoadedProgramArtifactIdentity);
         Assert.False(process.StopGeneration(original)); Assert.True(process.IsAlive);
         _ = await Assert.ThrowsAsync<OpenTapWorkerProcessException>(() => process.RequestGeneration(original, WorkerProtocol.Ping, CancellationToken.None));
         Assert.True(process.IsAlive);

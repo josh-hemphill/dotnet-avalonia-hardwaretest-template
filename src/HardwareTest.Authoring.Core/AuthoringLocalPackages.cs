@@ -4,15 +4,27 @@ namespace HardwareTest.Authoring;
 
 internal static class AuthoringLocalPackages
 {
-    internal static void Install(IReadOnlyList<string> paths, OpenTapHome home)
+    internal static void Install(IReadOnlyList<string> paths, OpenTapHome home, bool allowUnsignedDevelopment = false,
+        CancellationToken cancellationToken = default, ExecutablePackageReadBudget? budget = null,
+        HardwareTest.MachinePolicy.MachinePolicySnapshot? approvalPolicy = null)
     {
         var dependencies = new List<AuthoringPackageDependency>();
         foreach (var path in paths)
         {
-            var file = new FileInfo(path);
-            if (!file.Exists) throw new AuthoringWorkspaceException($"Local OpenTAP package was not found: {path}");
-            if (file.Length > OfflineBenchArchive.MaximumFileBytes) throw new AuthoringWorkspaceException($"Local OpenTAP package exceeds the supported size: {path}");
-            var package = OfflineBenchArchive.Read(File.ReadAllBytes(path), OfflineBenchBundle.CurrentOS, OfflineBenchBundle.CurrentArchitecture, CancellationToken.None);
+            HardwareTest.OpenTap.Host.AuthoringArchiveSnapshot snapshot;
+            HardwareTest.MachinePolicy.MachinePackagePin? approval;
+            try
+            {
+                snapshot = ExecutablePackageTrust.Capture(path, cancellationToken, budget);
+                approval = ExecutablePackageTrust.RequirePackageArchive(snapshot, home: home.Root,
+                    allowUnsignedDevelopment: allowUnsignedDevelopment, approvalPolicy: approvalPolicy);
+            }
+            catch (InvalidDataException error) { throw new AuthoringWorkspaceException(error.Message, error); }
+            var package = OfflineBenchArchive.Read(snapshot.Bytes, OfflineBenchBundle.CurrentOS,
+                OfflineBenchBundle.CurrentArchitecture, cancellationToken, packageBudget: budget,
+                packageSha256: snapshot.Sha256);
+            try { ExecutablePackageTrust.RequirePackageIdentity(approval, package.Name, package.Version); }
+            catch (InvalidDataException error) { throw new AuthoringWorkspaceException(error.Message, error); }
             if (OfflineBenchBundle.IsRuntimeProvidedPackage(package.Name))
                 throw new AuthoringWorkspaceException($"Local OpenTAP package cannot replace a bundled dependency: {package.Name}");
             foreach (var (relative, bytes) in package.Payload)

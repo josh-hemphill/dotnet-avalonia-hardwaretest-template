@@ -41,7 +41,8 @@ public sealed partial class StationDeployment
         return [.. directories.Order(StringComparer.Ordinal)];
     }
 
-    private static async Task PackWorkspaceAsync(StationRecipe recipe, string input, string app, string stage, string rid, CancellationToken token)
+    private static async Task PackWorkspaceAsync(StationRecipe recipe, string input, string app, string stage,
+        string rid, string releaseSha256, CancellationToken token)
     {
         var workspace = Resolve(input, recipe.Workspace!);
         var author = Executable(Path.Combine(app, "authoring"), "HardwareTest.Authoring");
@@ -53,9 +54,20 @@ public sealed partial class StationDeployment
             if (recipe.AuthoringHome is not null) DeploymentFiles.CopyTree(Resolve(input, recipe.AuthoringHome), home, token);
             var localPackages = await StageWorkspacePackagesAsync(recipe, input, scratch.FullName, rid, token).ConfigureAwait(false);
             var packageArguments = localPackages.SelectMany(path => new[] { "--local-package", path });
-            _ = await DeploymentProcess.RunAsync(author, ["--bootstrap", workspace, "--offline", "--opentap-home", home, .. packageArguments], stage, token).ConfigureAwait(false);
+            var buildHost = ResolveBuildHost();
+            var runtime = Path.Combine(app, "tap.dll");
+            var policy = HardwareTest.MachinePolicy.MachinePolicyStore.LoadRequired(token);
+            RequireStage();
+            var stageArguments = new[] { "--deployment-release-sha256", releaseSha256,
+                "--deployment-runtime-identifier", rid, "--deployment-build-host", buildHost,
+                "--deployment-runtime", runtime };
+            _ = await DeploymentProcess.RunAsync(author, ["--bootstrap", workspace, "--offline", "--opentap-home", home,
+                .. packageArguments, .. stageArguments], stage, token).ConfigureAwait(false);
             // Packing runs strict validation on the plans included in the shipping manifest.
-            _ = await DeploymentProcess.RunAsync(author, ["--pack", workspace, "--offline", "--out", dist, "--opentap-home", home], stage, token).ConfigureAwait(false);
+            RequireStage();
+            _ = await DeploymentProcess.RunAsync(author, ["--pack", workspace, "--offline", "--out", dist,
+                "--opentap-home", home, .. stageArguments], stage, token).ConfigureAwait(false);
+            RequireStage();
             var packed = DeploymentFiles.Read(Path.Combine(dist, "ship-manifest.json"), DeploymentInputJson.Default.PackedWorkspace);
             var packages = packed.Files.Where(file => file.EndsWith(".TapPackage", StringComparison.OrdinalIgnoreCase))
                 .Select(file => DeploymentFiles.Under(dist, file)).ToArray();
@@ -66,10 +78,7 @@ public sealed partial class StationDeployment
             var repository = Directory.CreateDirectory(Path.Combine(scratch.FullName, "local-repository")).FullName;
             // Use the build host's .NET installation, as Authoring does for package creation.
             // The Windows tap.exe apphost can bind to the Operator's colocated self-contained runtime.
-            var dotnetRoot = Environment.GetEnvironmentVariable("DOTNET_ROOT");
-            var dotnet = string.IsNullOrWhiteSpace(dotnetRoot) ? null : Executable(dotnetRoot, "dotnet");
-            if (dotnet is null || !File.Exists(dotnet)) dotnet = "dotnet";
-            _ = await DeploymentProcess.RunAsync(dotnet, [Path.Combine(app, "tap.dll"), "package", "install", "--non-interactive",
+            _ = await DeploymentProcess.RunAsync(buildHost, [Path.Combine(app, "tap.dll"), "package", "install", "--non-interactive",
                 "--unpack-only", "--no-cache", "--repository", repository, "--target", app, .. packages], scratch.FullName, token).ConfigureAwait(false);
             await StagePackedProgramAsync(app, recipe.ProgramId, (packed.PackageName, packed.Version), packages, token).ConfigureAwait(false);
             foreach (var item in packed.Files.Where(file => file.StartsWith("shell-apps/", StringComparison.Ordinal)
@@ -77,8 +86,29 @@ public sealed partial class StationDeployment
             {
                 DeploymentFiles.CopyTree(DeploymentFiles.Under(dist, item), DeploymentFiles.Under(Path.Combine(stage, "seed"), item), token);
             }
+
+            void RequireStage()
+                => _ = HardwareTest.MachinePolicy.MachinePolicyAuthoring.Require(releaseSha256, rid,
+                    buildHost, author, runtime, home, token, policy);
         }
         finally { scratch.Delete(recursive: true); }
+    }
+
+    private static string ResolveBuildHost()
+    {
+        var dotnetRoot = Environment.GetEnvironmentVariable("DOTNET_ROOT");
+        if (!string.IsNullOrWhiteSpace(dotnetRoot))
+        {
+            var rooted = Executable(dotnetRoot, "dotnet");
+            if (File.Exists(rooted)) return Path.GetFullPath(rooted);
+        }
+        foreach (var directory in (Environment.GetEnvironmentVariable("PATH") ?? string.Empty)
+            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var candidate = Executable(directory, "dotnet");
+            if (File.Exists(candidate)) return Path.GetFullPath(candidate);
+        }
+        throw new InvalidDataException("Production workspace packing requires an absolute approved dotnet build host.");
     }
 
     private static async Task<string[]> StageWorkspacePackagesAsync(StationRecipe recipe, string input, string scratch, string rid, CancellationToken token)

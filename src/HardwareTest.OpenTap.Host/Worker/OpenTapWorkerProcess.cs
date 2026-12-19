@@ -32,6 +32,7 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
     private int _disposed;
     private long _lostGeneration = -1;
     private Task _lostConnectionDrain = Task.CompletedTask;
+    private string[] _executableArguments = [];
     internal Func<long, Task>? LostConnectionRetirement { get; init; }
 
     private Task BeginLostConnectionRetirement(long generation)
@@ -47,6 +48,16 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
     }
 
     public string? ExecutablePath { get; } = executablePath;
+
+    internal void SetExecutableArguments(IReadOnlyList<string> arguments)
+    {
+        ArgumentNullException.ThrowIfNull(arguments);
+        lock (_lifecycleSync)
+        {
+            if (_process is not null) throw new InvalidOperationException("Worker startup arguments cannot change after process startup.");
+            _executableArguments = [.. arguments];
+        }
+    }
 
     public bool IsAlive
     {
@@ -139,6 +150,10 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
             CreateNoWindow = true,
             StandardErrorEncoding = Encoding.UTF8
         };
+        foreach (var argument in _executableArguments) psi.ArgumentList.Add(argument);
+        // A worker receives only the explicit Init snapshot. User/CLI environment policy and
+        // plugin overlays cannot become an alternate authority in the child.
+        psi.Environment.Clear();
         psi.Environment["DOTNET_SYSTEM_CONSOLE_ALLOW_ANSI_COLOR_REDIRECTION"] = "false";
         var process = new Process { StartInfo = psi, EnableRaisingEvents = true };
         process.ErrorDataReceived += (_, eventArgs) =>
@@ -158,6 +173,8 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
                 RequireRetirementComplete();
                 committingReplacement?.Invoke(); // Internal view invalidation, before old-channel commitment.
                 StopUnderLock(writeDossier: false);
+                if (startup.MachinePolicy is { } launchPolicy)
+                    _ = launchPolicy.Revalidate();
                 generation = Generation;
                 _lastExitCode = null;
                 if (!process.Start()) throw new InvalidOperationException($"Failed to start OpenTAP worker '{exe}'.");
@@ -177,6 +194,10 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
                     WorkerJsonContext.Default.JsonElement, deadline.Token).WaitAsync(deadline.Token).ConfigureAwait(false);
                 if (!init.Ok) throw new InvalidOperationException(init.Error ?? "OpenTAP worker init failed.");
                 var snapshot = RequireIsolatedWatchdog(init);
+                if (startup.MachinePolicy is { } policy && (!string.Equals(snapshot.MachinePolicyDigest, policy.Digest, StringComparison.Ordinal)
+                    || snapshot.MachinePolicyGeneration != policy.Policy.Generation
+                    || !string.Equals(snapshot.MachineStationId, policy.Policy.StationId, StringComparison.Ordinal)))
+                    throw new InvalidOperationException("Worker did not independently confirm the Operator machine policy.");
                 if (startup.SimulationDigest is { } digest)
                 {
                     if (snapshot.EffectiveUseMockVisa != true
@@ -245,6 +266,11 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
     internal Task WaitForLostConnectionRetirementAsync()
     {
         lock (_lifecycleSync) return _lostConnectionDrain;
+    }
+
+    internal bool OwnsGeneration(long generation)
+    {
+        lock (_lifecycleSync) return Generation == generation && _process is not null;
     }
 
     internal async Task<bool> WaitForExitGenerationAsync(long generation, TimeSpan timeout)
@@ -333,8 +359,8 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
             var stderr = StderrTail.Trim();
             var connectionFailure = new OpenTapWorkerProcessException(
                 string.IsNullOrWhiteSpace(stderr) ? ex.Message : $"{ex.Message} {stderr}");
-            // Start the finite child-exit budget before awaiting an entered caller
-            // progress handler. The run owner subsequently joins both lifetimes.
+            // Commit generation retirement before awaiting an entered caller progress
+            // handler. Retirement dispatches independent safety before its exit budget.
             try { await BeginLostConnectionRetirement(generation).ConfigureAwait(false); }
             catch (Exception cleanup) { throw new AggregateException("Worker connection and retirement failed.", connectionFailure, cleanup); }
             throw connectionFailure;

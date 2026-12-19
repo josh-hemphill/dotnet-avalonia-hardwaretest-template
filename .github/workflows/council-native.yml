@@ -1,0 +1,75 @@
+name: Council native verification
+on:
+  push:
+    branches: [codex/council-native-review]
+permissions:
+  contents: read
+concurrency:
+  group: council-native-review
+  cancel-in-progress: true
+jobs:
+  native:
+    name: ${{ matrix.rid }} verification
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            rid: win-x64
+          - os: macos-latest
+            rid: osx-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_NOLOGO: 1
+      DOTNET_PROCESSOR_COUNT: 4
+      RID: ${{ matrix.rid }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68
+        with:
+          dotnet-version: 10.0.302
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/hardwaretest-dotnet
+      - name: Verify installed package and isolated worker
+        shell: python
+        run: |
+          import os, pathlib, platform, shutil, subprocess
+          from pathlib import Path
+          def dotnet(*args):
+              subprocess.run(["dotnet", *map(str,args)],check=True)
+          dotnet("--info")
+          rid = os.environ["RID"]
+          assert platform.machine().lower() in (["arm64","aarch64"] if rid=="osx-arm64" else ["x86_64","amd64"])
+          root = Path(os.environ["RUNNER_TEMP"]) / "report-verification"
+          consumer = root / "consumer"
+          consumer.mkdir(parents=True)
+          worker = "src/HardwareTest.Report.Worker"
+          dotnet("restore",worker,"-p:Configuration=Release","--locked-mode","-p:NuGetAudit=false")
+          for target in ("win-x64","osx-arm64","linux-x64"):
+              dotnet("publish",worker,"-c","Release","-r",target,"--self-contained","true","--no-restore","-p:PublishSingleFile=false","-p:PublishTrimmed=false","-o",root/"workers"/target)
+          dotnet("pack","src/HardwareTest.Reporting.Pdf","-c","Release","--no-restore","-r",rid,"-p:PackageVersion=0.0.1-review","-o",root,"-p:ReportWorkerPublishRoot="+(root/"workers").as_posix()+"/")
+          fixture = Path("tools/ci/fixtures/pdf-consumer")
+          shutil.copy(fixture/"Program.cs",consumer)
+          shutil.copy(fixture/"PdfConsumer.csproj.in",consumer/"PdfConsumer.csproj")
+          os.chdir(consumer)
+          dotnet("restore","-s",root,"-s","https://api.nuget.org/v3/index.json","--packages",root/"cache","-p:NuGetAudit=false","-r",rid,"-p:PdfPackageVersion=0.0.1-review")
+          dotnet("publish","--no-restore","-r",rid,"-c","Release","-p:PdfPackageVersion=0.0.1-review","-o",root/"app")
+          os.chdir(root)
+          sentinel=root/"sentinel.txt"
+          sentinel.write_text("native verification")
+          os.environ["HARDWARETEST_REPORT_SENTINEL"]=str(sentinel)
+          dotnet(root/"app"/"PdfConsumer.dll")
+          assert (root/"app"/"report-worker"/rid/".OpenTapIgnore").exists()
+      - name: Native policy, worker, admission, and evidence tests
+        if: ${{ !cancelled() }}
+        run: dotnet test tests/HardwareTest.Tests -p:RestoreLockedMode=true -p:NuGetAudit=false --filter "FullyQualifiedName~MachinePolicyTests|FullyQualifiedName~Pkcs11OperatorCredentialBrokerTests|FullyQualifiedName~SmartCardSigningRouterTests|FullyQualifiedName~StationDeploymentTests|FullyQualifiedName~ReportWorkerContainmentTests|FullyQualifiedName~ReportWorkerLimitsTests|FullyQualifiedName~FileRunStoreTests|FullyQualifiedName~ReportRevisionTests|FullyQualifiedName~ProgramExecutionAdmissionTests|FullyQualifiedName~HelperWorkerQualificationTests|FullyQualifiedName~OpenTapWorkerKillTests|FullyQualifiedName~ReportAttestationServiceTests" --logger "console;verbosity=normal"
+      - name: Native workspace handle and archive tests
+        if: ${{ !cancelled() }}
+        run: dotnet test tests/HardwareTest.Authoring.Tests -p:RestoreLockedMode=true -p:NuGetAudit=false --filter "FullyQualifiedName~AuthoringImportBoundaryTests|FullyQualifiedName~AuthoringOfflineImportTests|FullyQualifiedName~AuthoringPackageDownloadTests|FullyQualifiedName~AuthoringWorkspaceLoaderTests|FullyQualifiedName~PlanCompilerTests|FullyQualifiedName~AuthoringOperationTests|FullyQualifiedName~OfflineBenchBundleExporterTests" --logger "console;verbosity=normal"
+      - name: Preview and print tests with recording outputs
+        if: ${{ !cancelled() }}
+        run: dotnet test tests/HardwareTest.ViewModels.Tests -p:RestoreLockedMode=true -p:NuGetAudit=false --filter "FullyQualifiedName~ReportActionTests|FullyQualifiedName~WindowsReportPrintingTests|FullyQualifiedName~LpReportPrintServiceTests|FullyQualifiedName~SelectedIssuedEvidenceTests" --logger "console;verbosity=normal"

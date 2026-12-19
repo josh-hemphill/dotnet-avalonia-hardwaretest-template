@@ -25,6 +25,27 @@ public interface IStepRuntime
         => RequestInteraction(OperatorInteractionRequest.ConfirmOnly(message));
 }
 
+/// Runtime-owned meter for physical operations initiated by plan steps.
+public interface IExecutionResourceBudget
+{
+    void ReserveHardwareOperations(int count);
+
+    /// Safety cleanup has separate finite authority and is not charged to ordinary work.
+    void ReserveSafetyCleanupOperations(int count) { }
+}
+
+/// <summary>
+/// Trusted upper bounds for a step whose work cannot be inferred from a bundled
+/// production step type. The host refuses safety cleanup without an explicit,
+/// independently metered cleanup bound.
+/// </summary>
+public interface IExecutionResourceCost
+{
+    int MaximumHardwareOperations { get; }
+
+    int MaximumSafetyCleanupOperations { get; }
+}
+
 /// Used when a step has no attached run context (idle / after detach).
 public sealed class NoOpStepRuntime : IStepRuntime
 {

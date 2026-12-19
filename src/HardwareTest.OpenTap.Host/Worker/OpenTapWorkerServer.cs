@@ -3,6 +3,7 @@ using System.Threading.Channels;
 using HardwareTest.Core.Engine;
 using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Settings;
+using HardwareTest.MachinePolicy;
 using HardwareTest.OpenTap.Plugins.Basic;
 using Serilog;
 using StreamJsonRpc;
@@ -13,11 +14,14 @@ namespace HardwareTest.OpenTap.Host.Worker;
 /// Worker-process dispatcher: one in-process <see cref="OpenTapSession"/> exposed over JSON-RPC.
 public static class OpenTapWorkerServer
 {
+    internal const string FixtureMachinePolicyFileName = ".worker-machine-policy.fixture.json";
     public static Task RunAsync(Stream input, Stream output, CancellationToken cancellationToken)
         => RunCoreAsync(input, output, cancellationToken, null, null);
     internal static Task RunIsolatedAsync(Stream input, Stream output, Action expire,
-        Func<AppSettings, WorkerTransportComposition>? fixtureComposition = null)
-        => RunCoreAsync(input, output, CancellationToken.None, fixtureComposition, null, expire);
+        Func<AppSettings, WorkerTransportComposition>? fixtureComposition = null,
+        Action<string?>? machineScopeValidator = null)
+        => RunCoreAsync(input, output, CancellationToken.None, fixtureComposition, null, expire,
+            machineScopeValidator: machineScopeValidator);
 
     internal static Task RunAsync(Stream input, Stream output, CancellationToken cancellationToken,
         Func<AppSettings, WorkerTransportComposition> fixtureComposition, Action<OpenTapRunControlState>? beforeRunDispatch = null,
@@ -28,11 +32,11 @@ public static class OpenTapWorkerServer
     }
     private static async Task RunCoreAsync(Stream input, Stream output, CancellationToken cancellationToken,
         Func<AppSettings, WorkerTransportComposition>? fixtureComposition, Action<OpenTapRunControlState>? beforeRunDispatch, Action? expire = null,
-        Action<Thread>? launchDeadline = null)
+        Action<Thread>? launchDeadline = null, Action<string?>? machineScopeValidator = null)
     {
         var handler = new HeaderDelimitedMessageHandler(output, input, WorkerProtocol.CreateFormatter());
         using var rpc = new JsonRpc(handler);
-        var target = new RpcTarget(rpc, fixtureComposition, beforeRunDispatch, expire, launchDeadline);
+        var target = new RpcTarget(rpc, fixtureComposition, beforeRunDispatch, expire, launchDeadline, machineScopeValidator);
         rpc.AddLocalRpcTarget(target);
         rpc.Disconnected += (_, _) => target.Disconnect();
         rpc.StartListening();
@@ -66,7 +70,8 @@ public static class OpenTapWorkerServer
         Func<OpenTapSession> requireSession,
         Func<WorkerSnapshot> requireSnapshot,
         OpenTapRunControlState? admittedRunControl,
-        Func<AppSettings, WorkerTransportComposition>? fixtureComposition)
+        Func<AppSettings, WorkerTransportComposition>? fixtureComposition,
+        Action<string?>? machineScopeValidator = null)
     {
         var method = envelope.Method;
 
@@ -98,7 +103,21 @@ public static class OpenTapWorkerServer
                         var init = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerInitRequest);
                         if (init?.ProtocolVersion != WorkerProtocol.SchemaVersion)
                             throw new InvalidDataException("Stop watchdog protocol mismatch. Install matching Operator and Worker versions.");
-                        var settings = WorkerStartupConfiguration.Prepare(init.Settings ?? new AppSettings()).CopySettings();
+                        machineScopeValidator?.Invoke(init.MachinePolicyIdentity);
+                        var requestedSettings = init.Settings ?? new AppSettings();
+                        PhysicalPolicySnapshot? fixturePolicy = null;
+                        if (fixtureComposition is not null && PlanExecutionAdmission.RequiresPhysicalAdmission(requestedSettings))
+                        {
+                            fixturePolicy = PhysicalAdmissionPolicy.LoadForTests(Path.Combine(requestedSettings.DataDirectory,
+                                FixtureMachinePolicyFileName));
+                        }
+                        var prepared = WorkerStartupConfiguration.Prepare(requestedSettings, fixturePolicy);
+                        var settings = prepared.CopySettings();
+                        var policy = prepared.MachinePolicy;
+                        if (policy is not null && (!string.Equals(init.MachinePolicyDigest, policy.Digest, StringComparison.Ordinal)
+                            || init.MachinePolicyGeneration != policy.Policy.Generation
+                            || !string.Equals(init.MachineStationId, policy.Policy.StationId, StringComparison.Ordinal)))
+                            throw new InvalidDataException("Operator and Worker machine-policy identities disagree; reload the canonical installation.");
                         var composition = fixtureComposition?.Invoke(settings);
                         if (fixtureComposition is not null && (composition?.Managed is null || composition.OpenNative is null))
                             throw new InvalidOperationException("A fixture must replace both managed and native transports.");
@@ -116,13 +135,18 @@ public static class OpenTapWorkerServer
                             log,
                             visa,
                             bench,
-                            cancelExecuteWithToken: true, clock: null, nativeOpen: composition?.OpenNative);
+                            cancelExecuteWithToken: true, clock: null, nativeOpen: composition?.OpenNative,
+                            machinePolicy: policy is null ? null : policy.Revalidate,
+                            qualificationFixture: fixtureComposition is not null);
                         // Publish only after complete construction; the Init admission
                         // state keeps every other nontrivial method out until its reply is ready.
                         setSettings(settings); setVisa(visa); setSession(session);
                         var snapshot = requireSnapshot();
                         snapshot.EffectiveNativeGpibSimulationDigest = session.NativeGpibSimulationDigest;
                         snapshot.EffectiveNativeGpibInterfaceClear = session.NativeGpibInterfaceClearEnabled;
+                        snapshot.MachinePolicyDigest = policy?.Digest;
+                        snapshot.MachinePolicyGeneration = policy?.Policy.Generation;
+                        snapshot.MachineStationId = policy?.Policy.StationId;
                         writeOk(envelope.Id, method, WorkerProtocol.SerializePayload(snapshot, WorkerJsonContext.Default.WorkerSnapshot));
                         return;
                     }
@@ -143,7 +167,9 @@ public static class OpenTapWorkerServer
                     {
                         var incoming = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.AppSettings)
                             ?? throw new InvalidDataException("Worker settings are missing.");
-                        incoming = WorkerStartupConfiguration.Prepare(incoming).CopySettings();
+                        // Settings updates cannot resolve or replace machine policy. Native identity
+                        // changes are refused below and require a freshly admitted Worker generation.
+                        incoming = WorkerStartupConfiguration.CloneSettings(incoming);
                         var current = getSettings(); var controller = getVisa() ?? throw new InvalidOperationException("Worker is not initialized.");
                         var directories = incoming.OpenTapPluginDirectories?.ToList() ?? throw new InvalidDataException("Plugin directories are missing.");
                         bool applied = false; string? reason = null;
@@ -151,9 +177,9 @@ public static class OpenTapWorkerServer
                         {
                             reason = "Native route declarations changed. Recreate the Worker before applying these settings.";
                         }
-                        else if (current.NativeGpibEndpoints.Count > 0 && incoming.UseMockVisa != controller.EffectiveUseMockVisa)
+                        else if (incoming.UseMockVisa != controller.EffectiveUseMockVisa)
                         {
-                            reason = "Commissioned routes fix this Worker's VISA mode. Recreate the Worker to change it.";
+                            reason = "VISA mode is generation-bound. Recreate the Worker and reload the plan to change it.";
                         }
                         else if (!controller.TryApply(incoming.UseMockVisa, out var modeReason))
                         {
@@ -162,7 +188,9 @@ public static class OpenTapWorkerServer
                         else
                         {
                             // Every fallible conversion/allocation precedes the mode commit.
-                            incoming.OpenTapPluginDirectories = directories; CopySettings(current, incoming); applied = true;
+                            incoming.OpenTapPluginDirectories = directories; CopySettings(current, incoming);
+                            requireSession().InvalidatePreparedRun();
+                            applied = true;
                         }
                         var outcome = new WorkerSettingsApplyResult { Applied = applied, EffectiveUseMockVisa = controller.EffectiveUseMockVisa, Reason = reason };
                         JsonElement payload;
@@ -284,6 +312,16 @@ public static class OpenTapWorkerServer
                         return;
                     }
 
+                case WorkerProtocol.PrepareRun:
+                    {
+                        var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerPrepareRunRequest)
+                                  ?? throw new InvalidOperationException("prepareRun requires a payload.");
+                        var prepared = requireSession().PrepareRunChallenge(req.RunId, req.StepPath, req.IncludeCleanup);
+                        writeOk(envelope.Id, method,
+                            WorkerProtocol.SerializePayload(prepared, WorkerJsonContext.Default.WorkerPrepareRunResult));
+                        return;
+                    }
+
                 case WorkerProtocol.Run:
                     {
                         var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerRunRequest)
@@ -293,7 +331,7 @@ public static class OpenTapWorkerServer
                         // The Worker owns this token before dispatch. Abort can cancel the attempt
                         // even if the OpenTAP execution context has yet to be created.
                         var summary = await requireSession()
-                            .RunWorkerAsync(progress, admittedRunControl!, req.RunId)
+                            .RunWorkerAsync(progress, admittedRunControl!, req.RunId, permit: req.Permit)
                             .ConfigureAwait(false);
                         WriteRunOutcome(summary);
                         return;
@@ -307,7 +345,7 @@ public static class OpenTapWorkerServer
                             p => writeEvent(envelope.Id, WorkerProtocol.Progress, p));
                         // Cooperative cancel is Abort; see Run above.
                         var summary = await requireSession()
-                            .RunWorkerAsync(progress, admittedRunControl!, req.RunId, req.StepPath, req.IncludeCleanup)
+                            .RunWorkerAsync(progress, admittedRunControl!, req.RunId, req.StepPath, req.IncludeCleanup, req.Permit)
                             .ConfigureAwait(false);
                         WriteRunOutcome(summary);
                         return;
@@ -359,6 +397,7 @@ public static class OpenTapWorkerServer
                                 },
                                 new DutIdentity(req.Serial, req.PartNumber, req.Revision, req.Family)
                                 {
+                                    OperatorName = req.OperatorName,
                                     SessionFields = req.SessionFields,
                                 })
                             .ConfigureAwait(false);
@@ -507,7 +546,7 @@ public static class OpenTapWorkerServer
     }
 
     private sealed class RpcTarget(JsonRpc rpc, Func<AppSettings, WorkerTransportComposition>? fixtureComposition, Action<OpenTapRunControlState>? beforeRunDispatch,
-        Action? expire, Action<Thread>? launchDeadline)
+        Action? expire, Action<Thread>? launchDeadline, Action<string?>? machineScopeValidator)
     {
         private readonly ILogger _log = Log.ForContext(typeof(OpenTapWorkerServer));
         private OpenTapSession? _session;
@@ -780,7 +819,7 @@ public static class OpenTapWorkerServer
                 {
                     return DispatchAsync(envelope, session => _session = session, () => _visa, visa => _visa = visa,
                     () => _settings, settings => _settings = settings, _log, WriteOk, WriteError, WriteEvent,
-                    RequireSession, RequireSnapshot, admittedControl, fixtureComposition);
+                    RequireSession, RequireSnapshot, admittedControl, fixtureComposition, machineScopeValidator);
                 }
 
                 Exception? executionFailure = null;
