@@ -178,6 +178,11 @@ def main():
         if action == "station":
             installed = Path(sys.argv[3]).resolve(strict=True)
             installed = secure_installation(installed)
+            if WINDOWS:
+                # Follow the documented installer step before smoke starts the AppContainer.
+                provision = Path(__file__).resolve().parents[1] / "Provision-ReportWorker.ps1"
+                subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-File", str(provision),
+                                "-ApplicationDirectory", str(installed / "app")], check=True)
             approve_station(policy, installed)
             (scratch / "fixture-station.txt").write_text(str(installed), encoding="utf-8")
         else:

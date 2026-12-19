@@ -83,6 +83,7 @@ public sealed partial class AuthoringWorkspaceInitializer
         var ownedDirectories = new List<string>();
         var stagedFiles = new Dictionary<string, byte[]>(pathComparer);
         var stagedDirectories = new List<string>();
+        AuthoringWorkspace? published = null;
         void RecordStagedFile(string relative)
         {
             var path = WorkspacePath(staging, relative);
@@ -137,7 +138,7 @@ public sealed partial class AuthoringWorkspaceInitializer
             AuthoringWorkspaceLoader.SaveManifest(staging, preview.Manifest);
             RecordStagedFile(AuthoringWorkspaceLoader.ManifestFileName);
             // Load the same source representation the application will open before publication.
-            _ = AuthoringSourceWorkspaceLoader.Load(staging);
+            ValidateStagedSources(staging);
             cancellationToken.ThrowIfCancellationRequested();
             ValidateDestinations(preview.Destination, preview.Files);
             if (!Directory.Exists(preview.Destination))
@@ -148,7 +149,7 @@ public sealed partial class AuthoringWorkspaceInitializer
                 _beforeRootMove?.Invoke(staging);
                 cancellationToken.ThrowIfCancellationRequested();
                 ValidateOwnedPublications(staging, stagedFiles, stagedDirectories);
-                _ = AuthoringSourceWorkspaceLoader.Load(staging);
+                ValidateStagedSources(staging);
                 cancellationToken.ThrowIfCancellationRequested();
                 ValidateDestinations(preview.Destination, preview.Files);
                 Directory.Move(staging, preview.Destination);
@@ -160,10 +161,10 @@ public sealed partial class AuthoringWorkspaceInitializer
                 stagedFiles.Clear(); stagedDirectories.Clear();
                 _afterRootMove?.Invoke(preview.Destination);
                 cancellationToken.ThrowIfCancellationRequested();
-                var workspace = AuthoringSourceWorkspaceLoader.Load(preview.Destination).Files;
+                published = AuthoringSourceWorkspaceLoader.Load(preview.Destination).Files;
                 ValidateOwnedPublications(preview.Destination, ownedFiles, ownedDirectories);
                 cancellationToken.ThrowIfCancellationRequested();
-                return workspace;
+                return published;
             }
             // Move whole staged directories exclusively; never claim a preexisting directory.
             foreach (var relative in new[] { "plans", "authoring-drafts" })
@@ -174,7 +175,7 @@ public sealed partial class AuthoringWorkspaceInitializer
                 ValidateDestinations(preview.Destination, preview.Files, ownedDirectories);
                 ValidateOwnedPublications(staging, stagedFiles, stagedDirectories);
                 ValidateOwnedPublications(preview.Destination, ownedFiles, ownedDirectories);
-                if (ownedDirectories.Count == 0) _ = AuthoringSourceWorkspaceLoader.Load(staging);
+                if (ownedDirectories.Count == 0) ValidateStagedSources(staging);
                 var source = WorkspacePath(staging, relative);
                 var contents = stagedFiles.Where(file => AuthoringDocumentStore.SamePath(Path.GetDirectoryName(file.Key)!, source, isDirectory: true)).ToArray();
                 Directory.Move(source, destination);
@@ -200,7 +201,7 @@ public sealed partial class AuthoringWorkspaceInitializer
                 ownedFiles.Add(destination, bytes);
                 _ = stagedFiles.Remove(source);
             }
-            var published = AuthoringSourceWorkspaceLoader.Load(preview.Destination).Files;
+            published = AuthoringSourceWorkspaceLoader.Load(preview.Destination).Files;
             ValidateOwnedPublications(staging, stagedFiles, stagedDirectories);
             ValidateOwnedPublications(preview.Destination, ownedFiles, ownedDirectories);
             cancellationToken.ThrowIfCancellationRequested();
@@ -208,10 +209,18 @@ public sealed partial class AuthoringWorkspaceInitializer
         }
         catch
         {
+            published?.WorkspaceLease?.Dispose();
             CleanupOwned(preview.Destination, ownedFiles, ownedDirectories);
             throw;
         }
         finally { CleanupOwned(staging, stagedFiles, stagedDirectories); }
+    }
+
+    private static void ValidateStagedSources(string staging)
+    {
+        // A live handle to a child directory can block moving its parent on Windows.
+        // Only the workspace loaded at the published destination retains a lease.
+        AuthoringSourceWorkspaceLoader.Load(staging).Files.WorkspaceLease?.Dispose();
     }
 
     private static void CleanupOwned(string root, IReadOnlyDictionary<string, byte[]> files, IReadOnlyList<string> directories)
