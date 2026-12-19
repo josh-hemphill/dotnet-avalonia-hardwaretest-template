@@ -14,6 +14,27 @@ namespace HardwareTest.Tests.Reporting;
 public sealed class TypstReportLibraryTests
 {
     [Fact]
+    public async Task Capture_counts_stay_with_their_execution_including_zero_and_interleaved_rows()
+    {
+        using var temp = new TempDataDirectory();
+        _ = Write(temp, "custom.typ", """
+            #import "lib/sample-chart.typ": evaluated-results
+            #let verdict(id) = (stepRunId: id, rowVerdict: "Passed", value: 1, metricKey: "rail")
+            #let route(id) = (stepRunId: id, producerStepId: "shared", name: "case.route", stepPath: "Rail")
+            #evaluated-results((
+              samples: (verdict("a"), verdict("b"), verdict("c"), (stepRunId: "a", sampleIndex: 0),
+                        (stepRunId: "b", sampleIndex: 0), (stepRunId: "a", sampleIndex: 1),
+                        (stepRunId: "c", sampleIndex: none), (stepRunId: "other", sampleIndex: 3)),
+              events: (route("a"), route("b"), route("c")),
+            ))
+            """);
+        using var reports = Service(temp);
+        var text = ReadText(await reports.CompileTemplateAsync(Run()));
+        foreach (var expected in new[] { "Execution a · 2 capture points", "Execution b · 1 capture points", "Execution c · 0 capture points" })
+            Assert.Contains(expected, text, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Station_libraries_keep_relative_imports_and_are_reloaded_between_compiles()
     {
         using var temp = new TempDataDirectory();

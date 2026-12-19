@@ -22,6 +22,8 @@ import { run, runCapture } from "./lib/run.ts";
 
 export const releaseRids = ["win-x64", "linux-x64"] as const;
 export type ReleaseRid = (typeof releaseRids)[number];
+const reportWorkerRids = ["linux-x64", "win-x64", "osx-arm64"] as const;
+type ReportWorkerRid = (typeof reportWorkerRids)[number];
 export type Asset = { rid: ReleaseRid; file: string; sha256: string };
 export type Build = {
     tag: string;
@@ -98,17 +100,25 @@ async function validateSdk(
     expectedId: SdkId,
     tag: string,
 ): Promise<void> {
-    await run(["unzip", "-tq", path]);
+    // Every release runner provisions Python. Windows does not provide Info-ZIP.
     const spec = await runCapture([
-        "unzip",
-        "-p",
+        process.platform === "win32" ? "python" : "python3",
+        "-I", "-c",
+        [
+            "import sys, zipfile",
+            "with zipfile.ZipFile(sys.argv[1]) as package:",
+            "    if package.testzip() is not None: raise ValueError('Invalid package CRC')",
+            "    if package.namelist().count(sys.argv[2]) != 1: raise ValueError('Expected one package specification')",
+            "    sys.stdout.buffer.write(package.read(sys.argv[2]))",
+        ].join("\n"),
         path,
         `${expectedId}.nuspec`,
     ]);
+    if (spec.code !== 0) throw new Error(`Cannot unzip ${expectedId} for release validation.`);
     const id = spec.stdout.match(/<id>\s*([^<]+?)\s*<\/id>/)?.[1];
     const version = spec.stdout.match(/<version>\s*([^<]+?)\s*<\/version>/)
         ?.[1];
-    if (spec.code !== 0 || id !== expectedId || version !== tag.slice(1)) {
+    if (id !== expectedId || version !== tag.slice(1)) {
         throw new Error(
             `${expectedId} package identity differs from the native release.`,
         );
@@ -119,7 +129,7 @@ async function validateSdk(
 async function stagePdfDependencyFeed(
     root: string,
     feed: string,
-    rid: ReleaseRid,
+    rid: ReportWorkerRid,
 ): Promise<void> {
     const assets = await json<{
         targets: Record<string, Record<string, { type: string }>>;
@@ -169,7 +179,7 @@ async function stagePdfDependencyFeed(
 async function verifyPdfPackage(
     root: string,
     feed: string,
-    rid: ReleaseRid,
+    rid: ReportWorkerRid,
     tag: string,
 ): Promise<void> {
     const consumer = join(feed, "pdf-consumer");
@@ -224,6 +234,18 @@ async function verifyPdfPackage(
     const packageBytes = await fs.readFile(
         join(feed, sdkFileName("HardwareTest.Reporting.Pdf", tag)),
     );
+    const packageEntries = await runCapture([
+        process.platform === "win32" ? "python" : "python3",
+        "-I", "-c",
+        "import sys, zipfile; print('\\n'.join(zipfile.ZipFile(sys.argv[1]).namelist()))",
+        join(feed, sdkFileName("HardwareTest.Reporting.Pdf", tag)),
+    ]);
+    for (const workerRid of reportWorkerRids) {
+        const prefix = `tools/report-worker/${workerRid}/`;
+        if (packageEntries.code !== 0 || !packageEntries.stdout.split(/\r?\n/).some((entry) => entry.startsWith(prefix))) {
+            throw new Error(`The PDF package is missing its ${workerRid} report worker.`);
+        }
+    }
     if (
         assets.libraries[identity]?.sha512 !==
             createHash("sha512").update(packageBytes).digest("base64")
@@ -243,7 +265,7 @@ async function verifyPdfPackage(
             }`,
         );
     }
-    await run([
+    const consumerCommand = [
         "dotnet",
         "run",
         "-c",
@@ -252,7 +274,98 @@ async function verifyPdfPackage(
         rid,
         "--no-restore",
         version,
-    ], { cwd: consumer });
+    ];
+    await run(consumerCommand, { cwd: consumer });
+
+    const sentinel = join(feed, "report-worker-sentinel.txt");
+    await fs.writeFile(sentinel, "report worker must not read this file");
+    await run(consumerCommand, {
+        cwd: consumer,
+        env: { HARDWARETEST_REPORT_SENTINEL: sentinel },
+    });
+
+    const suffix = rid === "win-x64" ? ".exe" : "";
+    const consumerOutput = join(
+        consumer,
+        "bin",
+        "Release",
+        "net10.0",
+        rid,
+    );
+    const consumerExecutable = join(consumerOutput, `PdfConsumer${suffix}`);
+    const packagedWorker = join(
+        consumerOutput,
+        "report-worker",
+        rid,
+        `HardwareTest.Report.Worker${suffix}`,
+    );
+    const heldWorker = packagedWorker + ".missing";
+    await fs.rename(packagedWorker, heldWorker);
+    try {
+        const missing = await runCapture([consumerExecutable], { cwd: consumer });
+        if (
+            missing.code === 0 ||
+            !`${missing.stdout} ${missing.stderr}`.includes("dedicated report worker")
+        ) {
+            throw new Error("The PDF consumer did not fail closed when its worker was missing.");
+        }
+    } finally {
+        await fs.rename(heldWorker, packagedWorker);
+    }
+}
+
+async function verifyPdfWorkerPackage(
+    rid: ReportWorkerRid,
+    requestedTag?: string,
+): Promise<void> {
+    const root = repoRoot();
+    const tag = requestedTag ?? "v0.1.0-preview.1";
+    parseReleaseTag(tag);
+    const scratch = await fs.mkdtemp(
+        join(tmpdir(), "hardwaretest-pdf-worker-"),
+    );
+    try {
+        const workerRoot = join(scratch, "report-worker-package");
+        for (const workerRid of reportWorkerRids) {
+            await run([
+                "dotnet",
+                "publish",
+                "src/HardwareTest.Report.Worker",
+                "-c",
+                "Release",
+                "-r",
+                workerRid,
+                "--no-restore",
+                "-p:PublishSelfContained=true",
+                "-p:PublishSingleFile=false",
+                "-p:PublishTrimmed=false",
+                "-o",
+                join(workerRoot, workerRid),
+            ], { cwd: root });
+        }
+        await run([
+            "dotnet",
+            "pack",
+            "src/HardwareTest.Reporting.Pdf",
+            "-c",
+            "Release",
+            "--no-restore",
+            "-r",
+            rid,
+            `-p:PackageVersion=${tag.slice(1)}`,
+            `-p:ReportWorkerPublishRoot=${workerRoot}/`,
+            "-o",
+            scratch,
+        ], { cwd: root });
+        const packet = join(
+            scratch,
+            sdkFileName("HardwareTest.Reporting.Pdf", tag),
+        );
+        await validateSdk(packet, "HardwareTest.Reporting.Pdf", tag);
+        await verifyPdfPackage(root, scratch, rid, tag);
+    } finally {
+        await fs.rm(scratch, { recursive: true, force: true });
+    }
 }
 
 export async function stageSample(
@@ -447,6 +560,12 @@ async function verifyExtracted(
     const suffix = rid === "win-x64" ? ".exe" : "";
     const operator = join(app, `HardwareTest${suffix}`);
     const worker = join(app, `HardwareTest.OpenTap.Worker${suffix}`);
+    const reportWorker = join(
+        app,
+        "report-worker",
+        rid,
+        `HardwareTest.Report.Worker${suffix}`,
+    );
     const author = join(app, "authoring", `HardwareTest.Authoring${suffix}`);
     const deploy = join(
         app,
@@ -454,7 +573,7 @@ async function verifyExtracted(
         "deploy",
         `HardwareTest.Deploy${suffix}`,
     );
-    for (const file of [operator, worker, author, deploy]) {
+    for (const file of [operator, worker, reportWorker, author, deploy]) {
         const info = await fs.stat(file);
         if (!info.isFile() || (rid === "linux-x64" && !(info.mode & 0o111))) {
             throw new Error(`Archive lost executable: ${file}`);
@@ -837,7 +956,7 @@ async function bundle(
             const sdk: SdkAsset[] = [];
             if (rid === "linux-x64") {
                 for (const id of releaseSdkIds) {
-                    await run([
+                    const packArguments = [
                         "dotnet",
                         "pack",
                         `src/${id}`,
@@ -849,7 +968,29 @@ async function bundle(
                         `-p:PackageVersion=${tag.slice(1)}`,
                         "-o",
                         scratch,
-                    ], { cwd: root });
+                    ];
+                    if (id === "HardwareTest.Reporting.Pdf") {
+                        const workerRoot = join(scratch, "report-worker-package");
+                        for (const workerRid of reportWorkerRids) {
+                            await run([
+                                "dotnet",
+                                "publish",
+                                "src/HardwareTest.Report.Worker",
+                                "-c",
+                                "Release",
+                                "-r",
+                                workerRid,
+                                "--no-restore",
+                                "-p:PublishSelfContained=true",
+                                "-p:PublishSingleFile=false",
+                                "-p:PublishTrimmed=false",
+                                "-o",
+                                join(workerRoot, workerRid),
+                            ], { cwd: root });
+                        }
+                        packArguments.push(`-p:ReportWorkerPublishRoot=${workerRoot}/`);
+                    }
+                    await run(packArguments, { cwd: root });
                     const file = sdkFileName(id, tag);
                     const packet = join(scratch, file);
                     await validateSdk(packet, id, tag);
@@ -1061,9 +1202,15 @@ if (import.meta.main) {
             await bundle(args[1] as ReleaseRid, resolve(args[2]), args[3]);
         } else if (args[0] === "collect" && args.length === 4) {
             await collect(resolve(args[1]), resolve(args[2]), args[3]);
+        } else if (
+            args[0] === "verify-pdf-worker" &&
+            (args.length === 2 || args.length === 3) &&
+            reportWorkerRids.includes(args[1] as ReportWorkerRid)
+        ) {
+            await verifyPdfWorkerPackage(args[1] as ReportWorkerRid, args[2]);
         } else {
             throw new Error(
-                "Usage: release.ts bundle <rid> <output> [tag] | collect <artifacts> <output> <tag>",
+                "Usage: release.ts bundle <rid> <output> [tag] | collect <artifacts> <output> <tag> | verify-pdf-worker <rid> [tag]",
             );
         }
     } catch (error) {

@@ -124,6 +124,20 @@ public sealed class ArchitectureRulesTests
     }
 
     [Fact]
+    public void Report_worker_has_no_UI_or_station_dependencies()
+    {
+        AssertNoForbiddenReference(
+            typeof(Report.Worker.Program).Assembly,
+            name => name.StartsWith("Avalonia", StringComparison.OrdinalIgnoreCase)
+                || name.StartsWith("HardwareTest.Core", StringComparison.OrdinalIgnoreCase)
+                || name.StartsWith("HardwareTest.OpenTap", StringComparison.OrdinalIgnoreCase)
+                || name.StartsWith("OpenTap", StringComparison.OrdinalIgnoreCase),
+            "Native report processing stays in a minimal worker without Operator or station dependencies.");
+        Assert.Null(typeof(HardwareTest.Reporting.Pdf.TypstPdfRenderer).Assembly.GetType(
+            "HardwareTest.Reporting.Pdf.StartupHook", throwOnError: false));
+    }
+
+    [Fact]
     public void PlanValidate_must_not_reference_Avalonia()
     {
         AssertNoForbiddenReference(

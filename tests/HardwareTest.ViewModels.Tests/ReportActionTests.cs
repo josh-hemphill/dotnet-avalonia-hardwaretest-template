@@ -1,4 +1,9 @@
 using System.Text.Json;
+using System.Buffers.Binary;
+using Avalonia;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform;
+using Avalonia.Skia;
 using HardwareTest.Core.Credentials;
 using HardwareTest.Core.Reporting;
 using HardwareTest.Core.Runs;
@@ -8,6 +13,7 @@ using HardwareTest.Core.Storage;
 using HardwareTest.Features.ReportPreview;
 using HardwareTest.Features.Results;
 using HardwareTest.Reporting;
+using HardwareTest.Reporting.Pdf;
 using HardwareTest.ViewModels.Tests.Fakes;
 using Xunit;
 
@@ -16,6 +22,8 @@ namespace HardwareTest.ViewModels.Tests;
 public sealed class ReportActionTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "report-actions-" + Guid.NewGuid().ToString("N"));
+
+    static ReportActionTests() => SkiaPlatform.Initialize(new SkiaOptions());
 
     [Fact]
     public async Task Standalone_sign_creates_revision_and_previews_without_print_or_save()
@@ -31,6 +39,199 @@ public sealed class ReportActionTests : IDisposable
         Assert.Contains("Digitally signed", vm.ReportSummary);
         Assert.Empty(actions.Prints);
         Assert.Empty(actions.Saves);
+    }
+
+    [Fact]
+    public async Task Dimension_mismatch_keeps_active_report_without_entering_decoder()
+    {
+        var store = new FileRunStore(_root);
+        var first = await SeedAsync(store, "preview-a");
+        var second = await SeedAsync(store, "preview-b");
+        var decodeCalls = 0;
+        var vm = new ReportPreviewViewModel(store, new FakeReportService())
+        {
+            UiScheduler = action => action(),
+            EncodedPreviewRenderer = (path, _) =>
+                [new ReportPreviewPage(PngEnvelope(1, 1), path == second.Reports[0].PdfPath ? 2 : 1, 1)],
+            PreviewBitmapDecoder = page =>
+            {
+                decodeCalls++;
+                return new WriteableBitmap(new PixelSize(page.Width, page.Height), new Vector(96, 96),
+                    PixelFormat.Bgra8888, AlphaFormat.Premul);
+            },
+        };
+        await vm.LoadFromPathAsync(first.Reports[0].PdfPath);
+        Assert.Equal(1, decodeCalls);
+
+        await vm.LoadFromPathAsync(second.Reports[0].PdfPath);
+
+        Assert.Equal(1, decodeCalls);
+        Assert.Equal(first.Reports[0].PdfPath, vm.PdfPath);
+        _ = Assert.Single(vm.Pages);
+        vm.Dispose();
+    }
+
+    [Fact]
+    public async Task Malformed_png_keeps_active_report_without_entering_decoder()
+    {
+        var store = new FileRunStore(_root);
+        var first = await SeedAsync(store, "malformed-a");
+        var second = await SeedAsync(store, "malformed-b");
+        var decodeCalls = 0;
+        var vm = new ReportPreviewViewModel(store, new FakeReportService())
+        {
+            UiScheduler = action => action(),
+            EncodedPreviewRenderer = (path, _) => path == second.Reports[0].PdfPath
+                ? [new ReportPreviewPage([1, 2, 3], 1, 1)]
+                : [new ReportPreviewPage(PngEnvelope(1, 1), 1, 1)],
+            PreviewBitmapDecoder = page =>
+            {
+                decodeCalls++;
+                return new WriteableBitmap(new PixelSize(page.Width, page.Height), new Vector(96, 96),
+                    PixelFormat.Bgra8888, AlphaFormat.Premul);
+            },
+        };
+        await vm.LoadFromPathAsync(first.Reports[0].PdfPath);
+
+        await vm.LoadFromPathAsync(second.Reports[0].PdfPath);
+
+        Assert.Equal(1, decodeCalls);
+        Assert.Equal(first.Reports[0].PdfPath, vm.PdfPath);
+        _ = Assert.Single(vm.Pages);
+        vm.Dispose();
+    }
+
+    [Fact]
+    public async Task Over_limit_page_keeps_active_report_without_entering_decoder()
+    {
+        var store = new FileRunStore(_root);
+        var first = await SeedAsync(store, "page-limit-a");
+        var second = await SeedAsync(store, "page-limit-b");
+        var decodeCalls = 0;
+        var vm = new ReportPreviewViewModel(store, new FakeReportService())
+        {
+            UiScheduler = action => action(),
+            EncodedPreviewRenderer = (path, _) => path == second.Reports[0].PdfPath
+                ? [new ReportPreviewPage(PngEnvelope(5000, 4000), 5000, 4000)]
+                : [new ReportPreviewPage(PngEnvelope(1, 1), 1, 1)],
+            PreviewBitmapDecoder = page =>
+            {
+                decodeCalls++;
+                return new WriteableBitmap(new PixelSize(page.Width, page.Height), new Vector(96, 96),
+                    PixelFormat.Bgra8888, AlphaFormat.Premul);
+            },
+        };
+        await vm.LoadFromPathAsync(first.Reports[0].PdfPath);
+
+        await vm.LoadFromPathAsync(second.Reports[0].PdfPath);
+
+        Assert.Equal(1, decodeCalls);
+        Assert.Equal(first.Reports[0].PdfPath, vm.PdfPath);
+        _ = Assert.Single(vm.Pages);
+        vm.Dispose();
+    }
+
+    [Fact]
+    public async Task Cumulative_limit_keeps_active_report_without_entering_decoder()
+    {
+        var store = new FileRunStore(_root);
+        var first = await SeedAsync(store, "aggregate-limit-a");
+        var second = await SeedAsync(store, "aggregate-limit-b");
+        var decodeCalls = 0;
+        var vm = new ReportPreviewViewModel(store, new FakeReportService())
+        {
+            UiScheduler = action => action(),
+            EncodedPreviewRenderer = (path, _) => path == second.Reports[0].PdfPath
+                ? Enumerable.Range(0, 10)
+                    .Select(_ => new ReportPreviewPage(PngEnvelope(1800, 1800), 1800, 1800)).ToArray()
+                : [new ReportPreviewPage(PngEnvelope(1, 1), 1, 1)],
+            PreviewBitmapDecoder = page =>
+            {
+                decodeCalls++;
+                return new WriteableBitmap(new PixelSize(page.Width, page.Height), new Vector(96, 96),
+                    PixelFormat.Bgra8888, AlphaFormat.Premul);
+            },
+        };
+        await vm.LoadFromPathAsync(first.Reports[0].PdfPath);
+
+        await vm.LoadFromPathAsync(second.Reports[0].PdfPath);
+
+        Assert.Equal(1, decodeCalls);
+        Assert.Equal(first.Reports[0].PdfPath, vm.PdfPath);
+        _ = Assert.Single(vm.Pages);
+        vm.Dispose();
+    }
+
+    [Fact]
+    public async Task Ten_page_replacement_releases_old_set_before_decoding_new_set()
+    {
+        var store = new FileRunStore(_root);
+        var first = await SeedAsync(store, "ten-page-a");
+        var second = await SeedAsync(store, "ten-page-b");
+        var before = ReportDecodedImageBudget.Current;
+        long peak = 0;
+        var vm = new ReportPreviewViewModel(store, new FakeReportService())
+        {
+            UiScheduler = action => action(),
+            EncodedPreviewRenderer = (_, _) => Enumerable.Range(0, 10)
+                .Select(_ => new ReportPreviewPage(PngEnvelope(1224, 1584), 1224, 1584)).ToArray(),
+            PreviewBitmapDecoder = page =>
+            {
+                peak = Math.Max(peak, ReportDecodedImageBudget.Current.Pixels - before.Pixels);
+                return new WriteableBitmap(
+                new PixelSize(page.Width, page.Height), new Vector(96, 96),
+                PixelFormat.Bgra8888, AlphaFormat.Premul);
+            },
+        };
+        await vm.LoadFromPathAsync(first.Reports[0].PdfPath);
+
+        await vm.LoadFromPathAsync(second.Reports[0].PdfPath);
+
+        Assert.Equal(second.Reports[0].PdfPath, vm.PdfPath);
+        Assert.Equal(10, vm.Pages.Count);
+        Assert.InRange(peak, 10L * 1224 * 1584, ReportWorkerLimits.MaxPreviewPixels);
+        var held = ReportDecodedImageBudget.Current;
+        Assert.Equal(before.Pixels + 19_388_160L, held.Pixels);
+        Assert.True(held.Pixels <= before.Pixels + ReportWorkerLimits.MaxPreviewPixels);
+        vm.Dispose();
+    }
+
+    [Fact]
+    public async Task Decoder_failure_after_over_budget_swap_restores_previous_report()
+    {
+        var store = new FileRunStore(_root);
+        var first = await SeedAsync(store, "restore-a");
+        var second = await SeedAsync(store, "restore-b");
+        var failNextDecode = false;
+        var vm = new ReportPreviewViewModel(store, new FakeReportService())
+        {
+            UiScheduler = action => action(),
+            EncodedPreviewRenderer = (_, _) => Enumerable.Range(0, 10)
+                .Select(_ => new ReportPreviewPage(PngEnvelope(1224, 1584), 1224, 1584)).ToArray(),
+            PreviewBitmapDecoder = page =>
+            {
+                if (failNextDecode)
+                {
+                    failNextDecode = false;
+                    throw new InvalidDataException("controlled decoder failure");
+                }
+                return new WriteableBitmap(new PixelSize(page.Width, page.Height), new Vector(96, 96),
+                    PixelFormat.Bgra8888, AlphaFormat.Premul);
+            },
+        };
+        var before = ReportDecodedImageBudget.Current;
+        await vm.LoadFromPathAsync(first.Reports[0].PdfPath);
+        var active = ReportDecodedImageBudget.Current;
+        failNextDecode = true;
+
+        await vm.LoadFromPathAsync(second.Reports[0].PdfPath);
+
+        Assert.Equal(first.Reports[0].PdfPath, vm.PdfPath);
+        Assert.Equal(10, vm.Pages.Count);
+        Assert.Contains("Preview failed", vm.Status, StringComparison.Ordinal);
+        Assert.Equal(active, ReportDecodedImageBudget.Current);
+        vm.Dispose();
+        Assert.Equal(before, ReportDecodedImageBudget.Current);
     }
 
     [Theory]
@@ -86,7 +287,7 @@ public sealed class ReportActionTests : IDisposable
         var returned = loaded.Reports.Single(r => r.RevisionId == interleaved.ReturnedRevisionId);
         Assert.NotEqual(returned.RevisionId, ReportRevisions.Latest(loaded, ReportKinds.Certification)!.RevisionId);
         Assert.Equal(returned.PdfPath, vm.PdfPath);
-        Assert.Equal(returned.PdfPath, Assert.Single(actions.Saves));
+        Assert.Equal(await File.ReadAllBytesAsync(returned.PdfPath), Assert.Single(actions.SavedBytes));
         Assert.True(service.HasValidAttestation(loaded, ReportKinds.Certification, returned.RevisionId));
     }
 
@@ -105,8 +306,9 @@ public sealed class ReportActionTests : IDisposable
         await vm.SignAndContinueCommand.ExecuteAsync();
         await vm.SignAndContinueCommand.ExecuteAsync();
         var issued = ReportRevisions.Latest((await new FileRunStore(_root).LoadAsync(run.RunId))!, ReportKinds.Certification)!;
-        Assert.Equal(issued.PdfPath, Assert.Single(save ? actions.Saves : actions.Prints));
-        if (save) Assert.Equal(await File.ReadAllBytesAsync(issued.PdfPath), await File.ReadAllBytesAsync(actions.Destination));
+        var expectedBytes = await File.ReadAllBytesAsync(issued.PdfPath);
+        Assert.Equal(expectedBytes, Assert.Single(save ? actions.SavedBytes : actions.PrintedBytes));
+        if (save) Assert.Equal(expectedBytes, await File.ReadAllBytesAsync(actions.Destination));
     }
 
     [Theory]
@@ -134,9 +336,8 @@ public sealed class ReportActionTests : IDisposable
         }
         else
         {
-            Assert.Equal(issued.PdfPath, Assert.Single(actions.Prints));
+            Assert.Equal(issuedBytes, Assert.Single(actions.PrintedBytes));
             Assert.Equal(issued.PdfPath, vm.PdfPath);
-            Assert.Equal(issuedBytes, await File.ReadAllBytesAsync(actions.Prints[0]));
         }
         var persisted = (await new FileRunStore(_root).LoadAsync(run.RunId))!;
         _ = Assert.Single(persisted.Reports, r => ReportArtifactRoles.IsIssued(r.Role));
@@ -287,6 +488,55 @@ public sealed class ReportActionTests : IDisposable
         Assert.Equal(1, desktop.SaveCalls);
     }
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task Queued_save_or_print_revalidates_after_reselection_or_revocation(
+        bool save,
+        bool reselect)
+    {
+        var store = new FileRunStore(_root);
+        var run = await SeedAsync(store, "queued-action");
+        var other = await SeedAsync(store, "queued-action-replacement");
+        var settings = new AppSettings { RequireAttestationBeforeExport = true };
+        var service = new ReportAttestationService(
+            new MockOperatorCredentialBroker(canSign: true), store, settings);
+        Assert.True((await service.AttestAsync(run, ReportKinds.Certification)).Succeeded);
+        var issued = ReportRevisions.Latest(run, ReportKinds.Certification)!;
+        var actions = new HeldDesktopActions();
+        var vm = new ReportPreviewViewModel(store, new FakeReportService(), attestation: service,
+            desktop: actions, printer: actions, settings: settings)
+        { UiScheduler = action => action(), PreviewRenderer = _ => [] };
+        await vm.LoadFromPathAsync(issued.PdfPath);
+
+        var action = save
+            ? vm.SaveCopyCommand.ExecuteAsync()
+            : vm.PrintCommand.ExecuteAsync();
+        await actions.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        if (reselect)
+        {
+            await vm.LoadFromPathAsync(other.Reports[0].PdfPath);
+        }
+        else
+        {
+            // Ordinary saves preserve issued history. Revoke the active credential policy.
+            Assert.True(service.HasValidAttestationForPdf(run, issued.Kind, issued.PdfPath));
+            settings.UseMockOperatorCredential = false;
+            Assert.False(service.HasValidAttestationForPdf(run, issued.Kind, issued.PdfPath));
+        }
+        _ = actions.Release.TrySetResult();
+
+        await action;
+
+        Assert.Equal(0, actions.SaveToCalls);
+        Assert.Equal(0, actions.PrintCalls);
+        if (reselect) Assert.Equal(other.Reports[0].PdfPath, vm.PdfPath);
+        else Assert.Contains(save ? "Save was cancelled" : "authorization changed",
+            vm.Status, StringComparison.OrdinalIgnoreCase);
+    }
+
     [Fact]
     public async Task Selecting_older_revision_keeps_exact_bytes_for_save_print_and_viewer()
     {
@@ -299,9 +549,10 @@ public sealed class ReportActionTests : IDisposable
         await vm.SaveCopyCommand.ExecuteAsync();
         await vm.PrintCommand.ExecuteAsync();
         await vm.OpenInViewerCommand.ExecuteAsync();
-        Assert.Equal(first.PdfPath, Assert.Single(actions.Saves));
-        Assert.Equal(first.PdfPath, Assert.Single(actions.Prints));
-        Assert.Equal(first.PdfPath, Assert.Single(actions.Opens));
+        var expectedBytes = await File.ReadAllBytesAsync(first.PdfPath);
+        Assert.Equal(expectedBytes, Assert.Single(actions.SavedBytes));
+        Assert.Equal(expectedBytes, Assert.Single(actions.PrintedBytes));
+        Assert.Equal(expectedBytes, Assert.Single(actions.OpenedBytes));
         Assert.Contains("revision 1", vm.ReportSummary);
         Assert.Equal(await File.ReadAllBytesAsync(first.PdfPath), await File.ReadAllBytesAsync(actions.Destination));
     }
@@ -333,7 +584,8 @@ public sealed class ReportActionTests : IDisposable
         var actions = new Actions(Path.Combine(_root, "saved.pdf"));
         var vm = new ReportPreviewViewModel(store, new FakeReportService(), attestation: delayed, printer: actions, desktop: actions)
         {
-            UiScheduler = action => action()
+            UiScheduler = action => action(),
+            PreviewRenderer = _ => [],
         };
         await vm.LoadFromPathAsync(original.Reports[0].PdfPath);
         await vm.PrintCommand.ExecuteAsync();
@@ -422,7 +674,8 @@ public sealed class ReportActionTests : IDisposable
         var actions = new Actions(Path.Combine(_root, "unused.pdf")) { CancelSave = true };
         var vm = new ReportPreviewViewModel(store, new FakeReportService(), attestation: service, printer: actions, desktop: actions, settings: settings)
         {
-            UiScheduler = action => action()
+            UiScheduler = action => action(),
+            PreviewRenderer = _ => [],
         };
         await vm.LoadFromPathAsync(run.Reports[0].PdfPath);
         Assert.Contains("Unsigned", vm.ReportSummary);
@@ -457,7 +710,7 @@ public sealed class ReportActionTests : IDisposable
         _ = delayed.Release.TrySetResult();
         await loading;
         await vm.PrintCommand.ExecuteAsync();
-        Assert.Equal(second.Reports[0].PdfPath, Assert.Single(actions.Prints));
+        Assert.Equal(await File.ReadAllBytesAsync(second.Reports[0].PdfPath), Assert.Single(actions.PrintedBytes));
     }
 
     [Fact]
@@ -742,10 +995,43 @@ public sealed class ReportActionTests : IDisposable
         var actions = new Actions(Path.Combine(_root, "saved.pdf"));
         var vm = new ReportPreviewViewModel(store, new FakeReportService(), attestation: service, printer: actions, desktop: actions, settings: settings)
         {
-            UiScheduler = action => action()
+            UiScheduler = action => action(),
+            PreviewRenderer = _ => [],
         };
         await vm.LoadFromPathAsync(run.Reports[0].PdfPath);
         return (run, vm, actions, service);
+    }
+
+    private static byte[] PngEnvelope(int width, int height)
+    {
+        var bytes = new List<byte> { 137, 80, 78, 71, 13, 10, 26, 10 };
+        var header = new byte[13];
+        BinaryPrimitives.WriteUInt32BigEndian(header.AsSpan(0, 4), checked((uint)width));
+        BinaryPrimitives.WriteUInt32BigEndian(header.AsSpan(4, 4), checked((uint)height));
+        header[8] = 8;
+        header[9] = 6;
+        AddPngChunk(bytes, "IHDR"u8, header);
+        AddPngChunk(bytes, "IDAT"u8, []);
+        AddPngChunk(bytes, "IEND"u8, []);
+        return [.. bytes];
+    }
+
+    private static void AddPngChunk(List<byte> output, ReadOnlySpan<byte> type, ReadOnlySpan<byte> data)
+    {
+        var encoded = new byte[4];
+        BinaryPrimitives.WriteUInt32BigEndian(encoded, checked((uint)data.Length));
+        output.AddRange(encoded);
+        output.AddRange(type.ToArray());
+        output.AddRange(data.ToArray());
+        var crc = uint.MaxValue;
+        foreach (var value in type.ToArray().Concat(data.ToArray()))
+        {
+            crc ^= value;
+            for (var bit = 0; bit < 8; bit++)
+                crc = (crc & 1) == 0 ? crc >> 1 : 0xEDB88320u ^ (crc >> 1);
+        }
+        BinaryPrimitives.WriteUInt32BigEndian(encoded, ~crc);
+        output.AddRange(encoded);
     }
 
     private static async Task<TestRunRecord> SeedAsync(FileRunStore store, string id)
@@ -757,17 +1043,22 @@ public sealed class ReportActionTests : IDisposable
         return run;
     }
 
-    private sealed class Actions(string destination) : IReportPrintService, IReportDesktopActions
+    private sealed class Actions(string destination) : IReportPrintService, IReportDesktopActions,
+        IRevalidatingReportSaveActions
     {
         public string Destination => destination;
         public bool CancelSave { get; init; }
         public List<string> Prints { get; } = [];
         public List<string> Saves { get; } = [];
         public List<string> Opens { get; } = [];
+        public List<byte[]> PrintedBytes { get; } = [];
+        public List<byte[]> SavedBytes { get; } = [];
+        public List<byte[]> OpenedBytes { get; } = [];
         public Task<string> PrintAsync(string pdfPath, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
             Prints.Add(pdfPath);
+            PrintedBytes.Add(File.ReadAllBytes(pdfPath));
             return Task.FromResult("Print requested.");
         }
         public async Task<string?> SaveCopyAsync(string pdfPath, CancellationToken cancellationToken = default)
@@ -775,12 +1066,28 @@ public sealed class ReportActionTests : IDisposable
             if (CancelSave) return null;
             await ReportDesktopActions.CopyToLocalPathAsync(pdfPath, destination, cancellationToken);
             Saves.Add(pdfPath);
+            SavedBytes.Add(await File.ReadAllBytesAsync(pdfPath, cancellationToken));
             return destination;
+        }
+        public Task<IReportSaveTarget?> PickSaveCopyDestinationAsync(
+            string pdfPath, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult<IReportSaveTarget?>(CancelSave ? null : new SaveTarget(destination));
+        }
+        public async Task<string> SaveCopyToAsync(
+            string pdfPath, IReportSaveTarget target, CancellationToken cancellationToken = default)
+        {
+            await ReportDesktopActions.CopyToLocalPathAsync(pdfPath, target.LocalPath, cancellationToken);
+            Saves.Add(pdfPath);
+            SavedBytes.Add(await File.ReadAllBytesAsync(pdfPath, cancellationToken));
+            return target.DisplayName;
         }
         public Task OpenInViewerAsync(string pdfPath, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
             Opens.Add(pdfPath);
+            OpenedBytes.Add(File.ReadAllBytes(pdfPath));
             return Task.CompletedTask;
         }
     }
@@ -822,11 +1129,13 @@ public sealed class ReportActionTests : IDisposable
         }
     }
 
-    private sealed class HeldDesktopActions : IReportDesktopActions, IReportPrintService
+    private sealed class HeldDesktopActions : IReportDesktopActions, IReportPrintService,
+        IRevalidatingReportSaveActions
     {
         public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int SaveCalls { get; private set; }
+        public int SaveToCalls { get; private set; }
         public int PrintCalls { get; private set; }
         public int OpenCalls { get; private set; }
         public async Task<string?> SaveCopyAsync(string path, CancellationToken cancellationToken = default)
@@ -837,10 +1146,50 @@ public sealed class ReportActionTests : IDisposable
             cancellationToken.ThrowIfCancellationRequested();
             return "saved.pdf";
         }
+        public async Task<IReportSaveTarget?> PickSaveCopyDestinationAsync(
+            string path, CancellationToken cancellationToken = default)
+        {
+            SaveCalls++;
+            _ = Started.TrySetResult();
+            await Release.Task;
+            cancellationToken.ThrowIfCancellationRequested();
+            return new SaveTarget("saved.pdf");
+        }
+        public Task<string> SaveCopyToAsync(
+            string path, IReportSaveTarget target, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            SaveToCalls++;
+            return Task.FromResult(target.DisplayName);
+        }
         public Task<string> PrintAsync(string path, CancellationToken cancellationToken = default)
-        { PrintCalls++; return Task.FromResult("Submitted."); }
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            PrintCalls++;
+            return Task.FromResult("Submitted.");
+        }
+        public async Task<string> PrintAsync(
+            string path,
+            Func<CancellationToken, Task<bool>> revalidate,
+            CancellationToken cancellationToken = default)
+        {
+            _ = Started.TrySetResult();
+            await Release.Task;
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!await revalidate(cancellationToken))
+                return "Print cancelled because the selected report or its authorization changed.";
+            PrintCalls++;
+            return "Submitted.";
+        }
         public Task OpenInViewerAsync(string path, CancellationToken cancellationToken = default)
         { OpenCalls++; return Task.CompletedTask; }
+    }
+
+    private sealed class SaveTarget(string path) : IReportSaveTarget
+    {
+        public string DisplayName => Path.GetFileName(path);
+        public string LocalPath => Path.GetFullPath(path);
+        public void Dispose() { }
     }
 
     private sealed class DelayedAttestation : IReportAttestationService

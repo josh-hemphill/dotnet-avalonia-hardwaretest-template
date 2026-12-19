@@ -10,10 +10,26 @@ public interface ILpPrintBackend
 public sealed class LpReportPrintService(ILpPrintBackend backend) : IReportPrintService
 {
     public async Task<string> PrintAsync(string pdfPath, CancellationToken cancellationToken = default)
+        => await PrintCoreAsync(
+            pdfPath, revalidate: null, cancellationToken: cancellationToken).ConfigureAwait(false);
+
+    public async Task<string> PrintAsync(
+        string pdfPath,
+        Func<CancellationToken, Task<bool>> revalidate,
+        CancellationToken cancellationToken = default)
+        => await PrintCoreAsync(pdfPath, revalidate, cancellationToken)
+            .ConfigureAwait(false);
+
+    private async Task<string> PrintCoreAsync(
+        string pdfPath,
+        Func<CancellationToken, Task<bool>>? revalidate,
+        CancellationToken cancellationToken)
     {
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (revalidate is not null && !await revalidate(cancellationToken).ConfigureAwait(false))
+                return "Print cancelled because the selected report or its authorization changed.";
             var exitCode = await backend.SubmitAsync(pdfPath, cancellationToken).ConfigureAwait(false);
             return exitCode == 0
                 ? "Submitted to printer."

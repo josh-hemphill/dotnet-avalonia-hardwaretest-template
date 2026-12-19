@@ -1,0 +1,45 @@
+<Project>
+  <Target Name="StageHardwareTestReportWorkerForBuild"
+          AfterTargets="Build"
+          Condition="'$(RuntimeIdentifier)' != '' And '$(TargetDir)' != ''">
+    <PropertyGroup>
+      <_ReportWorkerBuildDir>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)bin/$(Configuration)/$(TargetFramework)/$(RuntimeIdentifier)/'))</_ReportWorkerBuildDir>
+    </PropertyGroup>
+    <MSBuild Projects="$(MSBuildThisFileDirectory)HardwareTest.Report.Worker.csproj"
+             Targets="Build"
+             BuildInParallel="false"
+             Properties="Configuration=$(Configuration);TargetFramework=$(TargetFramework);RuntimeIdentifier=$(RuntimeIdentifier);SelfContained=true" />
+    <WriteLinesToFile File="$(_ReportWorkerBuildDir).OpenTapIgnore"
+                      Lines="Dedicated report worker runtime; do not scan for OpenTAP plugins."
+                      Overwrite="true" />
+    <ItemGroup>
+      <_ReportWorkerBuildFiles Include="$(_ReportWorkerBuildDir)**/*" />
+    </ItemGroup>
+    <Error Condition="'@(_ReportWorkerBuildFiles)' == ''"
+           Text="The dedicated report worker build output is missing for $(RuntimeIdentifier)." />
+    <Copy SourceFiles="@(_ReportWorkerBuildFiles)"
+          DestinationFiles="@(_ReportWorkerBuildFiles->'$(TargetDir)report-worker/$(RuntimeIdentifier)/%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true" />
+    <Exec Command="chmod 755 &quot;$(TargetDir)report-worker/$(RuntimeIdentifier)/HardwareTest.Report.Worker&quot;"
+          Condition="$([MSBuild]::IsOSUnixLike()) And Exists('$(TargetDir)report-worker/$(RuntimeIdentifier)/HardwareTest.Report.Worker')" />
+  </Target>
+
+  <Target Name="PublishHardwareTestReportWorker"
+          BeforeTargets="Publish"
+          Condition="'$(RuntimeIdentifier)' != '' And '$(PublishDir)' != ''">
+    <PropertyGroup>
+      <_ReportWorkerPublishDir>$([System.IO.Path]::GetFullPath('$(PublishDir)report-worker/$(RuntimeIdentifier)/'))</_ReportWorkerPublishDir>
+    </PropertyGroup>
+    <MSBuild Projects="$(MSBuildThisFileDirectory)HardwareTest.Report.Worker.csproj"
+             Targets="Publish"
+             BuildInParallel="false"
+             Properties="Configuration=$(Configuration);TargetFramework=$(TargetFramework);RuntimeIdentifier=$(RuntimeIdentifier);SelfContained=true;PublishSingleFile=false;PublishTrimmed=false;PublishDir=$(_ReportWorkerPublishDir)" />
+    <WriteLinesToFile File="$(_ReportWorkerPublishDir).OpenTapIgnore"
+                      Lines="Dedicated report worker runtime; do not scan for OpenTAP plugins."
+                      Overwrite="true" />
+    <Error Condition="!Exists('$(_ReportWorkerPublishDir)HardwareTest.Report.Worker$(_NativeExecutableExtension)')"
+           Text="The dedicated report worker was not published for $(RuntimeIdentifier)." />
+    <Exec Command="chmod 755 &quot;$(_ReportWorkerPublishDir)HardwareTest.Report.Worker&quot;"
+          Condition="$([MSBuild]::IsOSUnixLike()) And Exists('$(_ReportWorkerPublishDir)HardwareTest.Report.Worker')" />
+  </Target>
+</Project>

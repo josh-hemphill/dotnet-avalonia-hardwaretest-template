@@ -14,7 +14,20 @@ public sealed class WindowsReportPrintService(
     public async Task<string> PrintAsync(string pdfPath, CancellationToken cancellationToken = default)
         => (await PrintJobAsync(pdfPath, cancellationToken).ConfigureAwait(false)).Message;
 
+    public async Task<string> PrintAsync(
+        string pdfPath,
+        Func<CancellationToken, Task<bool>> revalidate,
+        CancellationToken cancellationToken = default)
+        => (await PrintJobAsync(pdfPath, revalidate, cancellationToken).ConfigureAwait(false)).Message;
+
     public async Task<PrintResult> PrintJobAsync(string pdfPath, CancellationToken cancellationToken = default)
+        => await PrintJobAsync(
+            pdfPath, revalidate: null, cancellationToken: cancellationToken).ConfigureAwait(false);
+
+    private async Task<PrintResult> PrintJobAsync(
+        string pdfPath,
+        Func<CancellationToken, Task<bool>>? revalidate,
+        CancellationToken cancellationToken)
     {
         var acquired = false;
         try
@@ -25,17 +38,24 @@ public sealed class WindowsReportPrintService(
             cancellationToken.ThrowIfCancellationRequested();
             if (owner == 0) throw new InvalidOperationException("No window is available to own the native print dialog.");
             // Do not cancel this await: a blocking native call still owns the document/DC until it returns.
-            return await worker.RunAsync(() => Execute(pdfPath, owner, cancellationToken)).ConfigureAwait(false);
+            return await worker.RunAsync(
+                token => Execute(pdfPath, owner, revalidate, token), cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) { return new(PrintOutcome.Cancelled, "Print cancelled. No submission was confirmed."); }
         catch (Exception ex) { return new(PrintOutcome.Failed, "Print failed: " + ex.Message + " Retry, save a copy, or open the PDF viewer."); }
         finally { if (acquired) _ = _jobGate.Release(); }
     }
 
-    private PrintResult Execute(string path, nint owner, CancellationToken token)
+    private PrintResult Execute(
+        string path,
+        nint owner,
+        Func<CancellationToken, Task<bool>>? revalidate,
+        CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        using var document = renderer.Open(path);
+        if (revalidate is not null && !revalidate(token).GetAwaiter().GetResult())
+            return new(PrintOutcome.Cancelled, "Print cancelled because the selected report or its authorization changed.");
+        using var document = renderer.Open(path, token);
         token.ThrowIfCancellationRequested();
         using var session = backend.ShowDialog(owner, document.PageSizes.Count);
         token.ThrowIfCancellationRequested();
@@ -47,13 +67,15 @@ public sealed class WindowsReportPrintService(
         try
         {
             token.ThrowIfCancellationRequested();
+            if (revalidate is not null && !revalidate(token).GetAwaiter().GetResult())
+                return new(PrintOutcome.Cancelled, "Print cancelled because the selected report or its authorization changed.");
             session.StartDocument(Path.GetFileName(path));
             started = true;
             token.ThrowIfCancellationRequested();
             foreach (var index in PrintGeometry.EnumeratePages(ranges))
             {
                 token.ThrowIfCancellationRequested();
-                using var page = document.RenderPage(index);
+                using var page = document.RenderPage(index, token);
                 token.ThrowIfCancellationRequested();
                 var destination = PrintGeometry.Fit(document.PageSizes[index], session.Metrics);
                 session.StartPage();
@@ -81,16 +103,25 @@ public sealed class WindowsReportPrintService(
 [SupportedOSPlatform("windows")]
 public sealed class StaPrintWorker : IPrintWorker
 {
-    public Task<T> RunAsync<T>(Func<T> action)
+    public Task<T> RunAsync<T>(
+        Func<CancellationToken, T> action,
+        CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(action);
+        cancellationToken.ThrowIfCancellationRequested();
         var result = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
         var thread = new Thread(() =>
         {
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 Marshal.ThrowExceptionForHR(OleInitialize(0));
                 T value;
-                try { value = action(); }
+                try
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    value = action(cancellationToken);
+                }
                 finally { OleUninitialize(); }
                 _ = result.TrySetResult(value);
             }
