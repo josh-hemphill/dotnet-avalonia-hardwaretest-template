@@ -1,6 +1,7 @@
 using System.Reflection;
 using HardwareTest.Core.Settings;
 using HardwareTest.OpenTap.Host;
+using HardwareTest.OpenTap.Plugins.Basic;
 using HardwareTest.OpenTap.Plugins.Instruments;
 using HardwareTest.Tests.Fixtures;
 using InstrumentComponents.Drivers;
@@ -258,10 +259,12 @@ public sealed class PlanDeviceAdmissionTests
         public override void Run() { if (!Resource.IsConnected) throw new InvalidOperationException("Engine resource closed before step."); _ = entered.TrySetResult(); if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Fixture did not release engine."); UpgradeVerdict(Verdict.Pass); }
     }
 
-    public sealed class OutcomeStep : TestStep, IRegisteredDeviceStep
+    public sealed class OutcomeStep : TestStep, IRegisteredDeviceStep, IExecutionResourceCost
     {
         private readonly bool _emit; internal RegisteredInstrument Raw { get; }
         public RegisteredInstrument Instrument { get; set; }
+        public int MaximumHardwareOperations => 0;
+        public int MaximumSafetyCleanupOperations => 0;
         public OutcomeStep(string name, bool emit)
         { Name = "Outcome_" + name; _emit = emit; Raw = new() { Name = name, VisaAddress = "MOCK::SHARE", DriverId = "keysight.34401a", Commissioning = "GpibScpiConfirmed" }; Instrument = Raw; }
         public override void Run()

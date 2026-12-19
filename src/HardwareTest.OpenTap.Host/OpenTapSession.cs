@@ -37,6 +37,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
     private readonly IBenchOperationCoordinator? _bench;
     private readonly bool _cancelExecuteWithToken;
     private readonly IClock _clock;
+    private readonly ExecutionResourceLimits? _resourceLimits;
     /// 0 = idle, 1 = a run holds the single-flight gate.
     private int _runGate;
     private bool _editingPlan;
@@ -69,13 +70,15 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         : this(settings, logger, visaBroker, bench, cancelExecuteWithToken, clock, null) { }
     internal OpenTapSession(AppSettings? settings, ILogger? logger, IVisaBroker? visaBroker,
         IBenchOperationCoordinator? bench, bool cancelExecuteWithToken, IClock? clock,
-        Func<string, Ivi.Visa.AccessModes, int, Ivi.Visa.IVisaSession>? nativeOpen)
+        Func<string, Ivi.Visa.AccessModes, int, Ivi.Visa.IVisaSession>? nativeOpen,
+        ExecutionResourceLimits? resourceLimits = null)
     {
         _settings = settings ?? new AppSettings();
         _logger = logger ?? Serilog.Log.ForContext<OpenTapSession>();
         _bench = bench;
         _cancelExecuteWithToken = cancelExecuteWithToken;
         _clock = clock ?? SystemClock.Instance;
+        _resourceLimits = resourceLimits;
         _serialDataDirectory = _settings.DataDirectory;
         _serialEndpoints = StationSerialEndpoint.Canonicalize(_settings.SerialEndpoints, allowMock: _settings.UseMockVisa && _settings.NativeGpibSimulation is not null)
             .ToFrozenDictionary(endpoint => endpoint.Slot, StringComparer.OrdinalIgnoreCase);
@@ -545,7 +548,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
 
             OpenTapStepTree.ResetLiveState(_stepTree, resetStepIds);
             context = new OpenTapRunContext(_settings, _logger, _cancelExecuteWithToken, _clock,
-                referencePrepared, referenceAcquisition, workerControl)
+                referencePrepared, referenceAcquisition, workerControl, _resourceLimits)
             { InstallExecutionTransport = _catalog.ExecutionTransportInstaller, RestorationOwner = restoration };
             _activeContext = context;
             // Begin CTS before releasing the lock so Abort in the worker IPC loop cannot

@@ -4,7 +4,7 @@ namespace HardwareTest.OpenTap.Plugins.Basic;
 
 [Display("Identity Check", Groups: ["HardwareTest", "Identity"], Description: "Query instrument *IDN?.")]
 [AllowAnyChild]
-public sealed class IdentityCheckStep : TestStep
+public sealed class IdentityCheckStep : RuntimeAwareTestStep
 {
     [Display("Instrument")]
     public HardwareDmm Instrument { get; set; } = null!;
@@ -21,6 +21,7 @@ public sealed class IdentityCheckStep : TestStep
             return;
         }
 
+        ReserveHardwareOperations(BasicExecutionLimits.IdentityHardwareOperations);
         var idn = Instrument.QueryIdn();
         Log.Info("IDN={0}; DUT={1}", idn, Dut?.SerialNumber ?? "(none)");
         Results.Publish("Identity", ["Idn", "DutSerial"], idn, Dut?.SerialNumber ?? string.Empty);
@@ -69,6 +70,8 @@ public sealed class AcquireVoltageStep : RuntimeAwareTestStep
             return;
         }
 
+        var hardwareOperations = BasicExecutionLimits.AcquisitionHardwareOperations(SampleCount, IntervalMs);
+        ReserveHardwareOperations(hardwareOperations);
         Instrument.ConfigureDcVolts();
         var values = new List<double>(SampleCount);
         var failed = false;
@@ -135,6 +138,8 @@ public sealed class MeanGteStep : RuntimeAwareTestStep
             return;
         }
 
+        var hardwareOperations = BasicExecutionLimits.MeasurementHardwareOperations(SampleCount);
+        ReserveHardwareOperations(hardwareOperations);
         var values = new List<double>(SampleCount);
         for (var i = 0; i < SampleCount; i++)
         {
@@ -172,13 +177,13 @@ public sealed class SafeShutdownStep : RuntimeAwareTestStep, ISafeShutdownStep
 
     public override void Run()
     {
-        WaitIfPaused();
         if (Instrument is null)
         {
             UpgradeVerdict(Verdict.Pass);
             return;
         }
 
+        ReserveSafetyCleanupOperations(2);
         Instrument.OutputOff();
         Instrument.Reset();
         Log.Info("Safe shutdown complete for {0}", DmmStepAccess.InstrumentResourceLabel(Instrument));
@@ -413,7 +418,8 @@ public sealed class RepeatLoopStep : RuntimeAwareTestStep
 
     public override void Run()
     {
-        var n = Math.Max(1, Count);
+        BasicExecutionLimits.ValidateRepeatCount(Count, nameof(Count));
+        var n = Count;
         for (var i = 0; i < n; i++)
         {
             TapThread.ThrowIfAborted();
