@@ -238,6 +238,101 @@ public sealed class RunTestViewModelTests
         Assert.Equal(evidence, final.Simulation);
     }
 
+    [Theory]
+    [InlineData(false, false, RunResult.Passed)]
+    [InlineData(true, false, RunResult.Cancelled)]
+    [InlineData(false, true, RunResult.Error)]
+    public async Task Admitted_program_hashes_survive_source_changes_and_every_run_record(
+        bool selected, bool throwDuringRun, RunResult expectedResult)
+    {
+        var directory = Directory.CreateTempSubdirectory("run-provenance-");
+        try
+        {
+            var planPath = Path.Combine(directory.FullName, "program-identity.TapPlan");
+            var sidecarPath = Path.ChangeExtension(planPath, ".program.json");
+            await File.WriteAllTextAsync(planPath, "plan revision one");
+            await File.WriteAllTextAsync(sidecarPath, "{}");
+            var planSha256 = BenchProgramHandoff.Hash(await File.ReadAllBytesAsync(planPath));
+            var sidecarSha256 = BenchProgramHandoff.Hash(await File.ReadAllBytesAsync(sidecarPath));
+            using var store = new FakeRunStore();
+            var reachedTerminalSave = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseTerminalSave = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            store.BeforeTerminalSave = () =>
+            {
+                _ = reachedTerminalSave.TrySetResult();
+                return releaseTerminalSave.Task;
+            };
+            var sourcesChanged = false;
+            void ChangeSources()
+            {
+                if (sourcesChanged) return;
+                sourcesChanged = true;
+                File.WriteAllText(planPath, "plan revision two");
+                File.WriteAllText(sidecarPath, "{\"displayName\":\"revision two\"}");
+            }
+            var tap = new FakeOpenTapSession { CompletionResult = expectedResult };
+            tap.SummarySamplesFactory = (_, _) =>
+            {
+                ChangeSources();
+                return [];
+            };
+            if (throwDuringRun)
+            {
+                tap.RunResponse = _ =>
+                {
+                    ChangeSources();
+                    throw new IOException("Worker failed after admission.");
+                };
+            }
+            var settings = new AppSettings { IsEngineerDebugMode = true, UseMockVisa = true };
+            var vm = CreateVm(tap, settings: settings, store: store);
+            vm.IsEngineerDebugMode = true;
+            vm.UiScheduler = action => action();
+            await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+            vm.ProgramSelection.RequestPlanFilePath = _ => Task.FromResult<string?>(planPath);
+            await vm.ProgramSelection.OpenPlanFileCommand.ExecuteAsync();
+            await ConfirmReadyAsync(vm, "SN-PROVENANCE");
+            var leaf = Flatten(vm.StepTree.Hierarchy).First(step => step.Children.Count == 0);
+            vm.StepTree.SelectedStep = leaf;
+
+            var run = selected
+                ? vm.Run.RunSelectedCommand.ExecuteAsync()
+                : vm.Run.RunCommand.ExecuteAsync();
+            string? runId = null;
+            try
+            {
+                await reachedTerminalSave.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                runId = Assert.Single(await store.ListAsync()).RunId;
+                var provisional = Assert.IsType<TestRunRecord>(await store.LoadAsync(runId));
+                Assert.True(provisional.IsInProgress);
+                Assert.Equal(planSha256, provisional.PlanSha256);
+                Assert.Equal(sidecarSha256, provisional.ProgramSidecarSha256);
+                Assert.Equal(selected ? RunExecutionScopes.SelectedStep : RunExecutionScopes.FullSuite,
+                    provisional.ExecutionScope);
+            }
+            finally
+            {
+                _ = releaseTerminalSave.TrySetResult();
+            }
+
+            await run.WaitAsync(TimeSpan.FromSeconds(5));
+            var terminal = Assert.IsType<TestRunRecord>(await store.LoadAsync(runId!));
+            Assert.False(terminal.IsInProgress);
+            Assert.Equal(expectedResult, terminal.Result);
+            Assert.Equal(planSha256, terminal.PlanSha256);
+            Assert.Equal(sidecarSha256, terminal.ProgramSidecarSha256);
+            Assert.Equal(selected ? RunExecutionScopes.SelectedStep : RunExecutionScopes.FullSuite,
+                terminal.ExecutionScope);
+            Assert.True(sourcesChanged);
+            Assert.NotEqual(planSha256, BenchProgramHandoff.Hash(await File.ReadAllBytesAsync(planPath)));
+            Assert.NotEqual(sidecarSha256, BenchProgramHandoff.Hash(await File.ReadAllBytesAsync(sidecarPath)));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
     [Fact]
     public async Task Scripted_run_automatically_renders_diagnostics_and_preserves_production_station_health()
     {

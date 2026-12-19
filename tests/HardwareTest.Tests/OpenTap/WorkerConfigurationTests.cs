@@ -53,7 +53,8 @@ public sealed class WorkerConfigurationTests
     [InlineData(null)]
     [InlineData("{}")]
     [InlineData("{\"protocolVersion\":1}")]
-    [InlineData("{\"protocolVersion\":3}")]
+    [InlineData("{\"protocolVersion\":2}")]
+    [InlineData("{\"protocolVersion\":2147483647}")]
     public async Task Init_refuses_unversioned_or_mismatched_parents_before_composing_transports(string? payload)
     {
         var calls = 0;
@@ -453,7 +454,11 @@ public sealed class WorkerConfigurationTests
             NativeGpibEndpoints = [new("GPIB249::6::INSTR")]
         }; var bench = new BenchOperationCoordinator();
         using var client = new OpenTapWorkerClient(settings, bench: bench);
-        await client.LoadPlanShapeAsync(PlanShapeFixtures.FlatLeavesName);
+        var planPath = Path.Combine(root.Path, "generation-identity.TapPlan");
+        PlanShapeFixtures.All.Single(fixture => fixture.FileName == PlanShapeFixtures.FlatLeavesName).Create().Save(planPath);
+        await File.WriteAllTextAsync(Path.ChangeExtension(planPath, ".program.json"), "{}");
+        await client.LoadPlanAsync(planPath);
+        var originalIdentity = Assert.IsType<OpenTapProgramArtifactIdentity>(client.LoadedProgramArtifactIdentity);
         var process = (OpenTapWorkerProcess)typeof(OpenTapWorkerClient).GetField("_process", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(client)!;
         var original = process.Generation; client.Pause(); var run = client.RunAsync(runId: "public-reusable-id");
         Assert.Equal(BenchOperation.Run, bench.Current); Assert.False(client.IsExecuting); Assert.False(run.IsCompleted);
@@ -462,7 +467,10 @@ public sealed class WorkerConfigurationTests
         Assert.Equal(original, process.Generation); Assert.NotNull(client.LoadedPlanPath); Assert.False(run.IsCompleted);
         client.ResumeTransport(); Assert.Equal(HardwareTest.Core.Runs.RunResult.Passed, (await run.WaitAsync(TimeSpan.FromSeconds(15))).Result);
         await client.LoadPlanShapeAsync(PlanShapeFixtures.FlatLeavesName); Assert.NotEqual(original, process.Generation);
+        Assert.Null(client.LoadedProgramArtifactIdentity);
         var current = client.LoadedPlanName; client.ApplySnapshot(new() { LoadedPlanName = "stale generation" }, expectedGeneration: original); Assert.Equal(current, client.LoadedPlanName);
+        client.ApplySnapshot(new() { LoadedProgramArtifactIdentity = originalIdentity }, expectedGeneration: original);
+        Assert.Null(client.LoadedProgramArtifactIdentity);
         Assert.False(process.StopGeneration(original)); Assert.True(process.IsAlive);
         _ = await Assert.ThrowsAsync<OpenTapWorkerProcessException>(() => process.RequestGeneration(original, WorkerProtocol.Ping, CancellationToken.None));
         Assert.True(process.IsAlive);

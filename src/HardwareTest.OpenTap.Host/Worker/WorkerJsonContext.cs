@@ -43,6 +43,7 @@ namespace HardwareTest.OpenTap.Host.Worker;
 [JsonSerializable(typeof(List<OpenTapStepNode>))]
 [JsonSerializable(typeof(OpenTapInstrumentSlot))]
 [JsonSerializable(typeof(List<OpenTapInstrumentSlot>))]
+[JsonSerializable(typeof(OpenTapProgramArtifactIdentity))]
 [JsonSerializable(typeof(OpenTapProgress))]
 [JsonSerializable(typeof(OpenTapRunSummary))]
 [JsonSerializable(typeof(OpenTapParameterInfo))]
