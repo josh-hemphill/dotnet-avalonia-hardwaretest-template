@@ -120,10 +120,11 @@ public sealed class ReportAttestationService : IReportAttestationService
         if (string.IsNullOrWhiteSpace(artifact.RunSnapshotPath)) return false;
         try
         {
-            var snapshotPath = resolvePath?.Invoke(artifact.RunSnapshotPath) ?? artifact.RunSnapshotPath;
-            var saved = JsonSerializer.Deserialize(File.ReadAllBytes(snapshotPath), AppJsonContext.Default.TestRunRecord);
-            if (saved is null) return false;
             var stamp = resolvePath is null ? FindForArtifact(run, artifact) : FindRecordedAttestation(run, artifact);
+            if (stamp is null) return false;
+            var snapshot = ReadEvidence(run, artifact.RunSnapshotPath, RunEvidenceFiles.LocationFor(artifact), resolvePath);
+            var saved = JsonSerializer.Deserialize(snapshot, AppJsonContext.Default.TestRunRecord);
+            if (saved is null) return false;
             if (string.IsNullOrWhiteSpace(saved.OperatorName) && stamp?.DisplayName == run.OperatorName)
                 saved.OperatorName = run.OperatorName;
             return ReportRevisions.SameRenderedEvidence(run, saved);
@@ -139,31 +140,37 @@ public sealed class ReportAttestationService : IReportAttestationService
     public static bool HasIntactIssuedFiles(TestRunRecord run, RunReportArtifact artifact, Func<string, string>? resolvePath = null)
     {
         var stamp = FindRecordedAttestation(run, artifact);
-        var pdfPath = resolvePath?.Invoke(artifact.PdfPath) ?? artifact.PdfPath;
         if (artifact.RevisionId is null && stamp is null) return true;
-        if (stamp?.SidecarPath is not { } recordedSidecarPath) return false;
-        var sidecarPath = resolvePath?.Invoke(recordedSidecarPath) ?? recordedSidecarPath;
-        if (artifact.RevisionId is null)
+        if (stamp?.SidecarPath is not { } || string.IsNullOrWhiteSpace(artifact.PdfPath)) return false;
+        try
         {
-            if (!SidecarMatches(stamp, artifact.SidecarSha256, requireHash: false, sidecarPath)) return false;
-            var signed = string.Equals(stamp.Kind, AttestationKind.Signed, StringComparison.OrdinalIgnoreCase);
-            if (string.IsNullOrWhiteSpace(stamp.PdfSha256)) return !signed;
-            if (!File.Exists(pdfPath) || !string.Equals(HashFile(pdfPath), stamp.PdfSha256, StringComparison.OrdinalIgnoreCase))
-                return false;
-            if (!signed) return true;
-            // This helper checks package/history integrity; HasValidArtifact applies current authorization policy.
-            return stamp.EmbeddedInPdf
-                ? EmbeddedSignatureMatches(stamp, pdfPath, stamp.PdfSha256)
-                : SignatureMatches(stamp, stamp.PdfSha256, sidecarPath, allowMockSignature: true);
-        }
+            var location = RunEvidenceFiles.LocationFor(artifact);
+            var sidecarPath = ExpectedSidecarPath(run, artifact);
+            var sidecar = ReadEvidence(run, sidecarPath, RunEvidenceLocation.Issued, resolvePath);
+            var pdf = ReadEvidence(run, artifact.PdfPath, location, resolvePath);
+            if (artifact.RevisionId is null)
+            {
+                if (!SidecarMatches(run, stamp, artifact.SidecarSha256, sidecar, sidecarPath, requireHash: false)) return false;
+                var signed = string.Equals(stamp.Kind, AttestationKind.Signed, StringComparison.OrdinalIgnoreCase);
+                if (string.IsNullOrWhiteSpace(stamp.PdfSha256)) return !signed;
+                var pdfHash = HashBytes(pdf);
+                if (!string.Equals(pdfHash, stamp.PdfSha256, StringComparison.OrdinalIgnoreCase)) return false;
+                if (!signed) return true;
+                return stamp.EmbeddedInPdf
+                    ? EmbeddedSignatureMatches(stamp, pdf, pdfHash, stamp.Thumbprint)
+                    : SignatureMatches(stamp, pdfHash, sidecar, allowMockSignature: true);
+            }
 
-        if (string.IsNullOrWhiteSpace(artifact.RunSnapshotPath)) return false;
-        var snapshotPath = resolvePath?.Invoke(artifact.RunSnapshotPath) ?? artifact.RunSnapshotPath;
-        return File.Exists(pdfPath)
-            && string.Equals(HashFile(pdfPath), stamp.PdfSha256, StringComparison.OrdinalIgnoreCase)
-            && File.Exists(snapshotPath)
-            && string.Equals(HashFile(snapshotPath), stamp.RunJsonSha256, StringComparison.OrdinalIgnoreCase)
-            && SidecarMatches(stamp, artifact.SidecarSha256, sidecarPath: sidecarPath);
+            if (string.IsNullOrWhiteSpace(artifact.RunSnapshotPath)) return false;
+            var snapshot = ReadEvidence(run, artifact.RunSnapshotPath, location, resolvePath);
+            return string.Equals(HashBytes(pdf), stamp.PdfSha256, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(HashBytes(snapshot), stamp.RunJsonSha256, StringComparison.OrdinalIgnoreCase)
+                && SidecarMatches(run, stamp, artifact.SidecarSha256, sidecar, sidecarPath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
+        {
+            return false;
+        }
     }
 
     private bool HasValidArtifact(TestRunRecord run, RunReportArtifact? artifact)
@@ -175,20 +182,35 @@ public sealed class ReportAttestationService : IReportAttestationService
         }
 
         var pdfPath = artifact?.PdfPath;
-        if (string.IsNullOrWhiteSpace(pdfPath) || !File.Exists(pdfPath))
+        if (string.IsNullOrWhiteSpace(pdfPath))
+        {
+            return false;
+        }
+        byte[] pdf;
+        byte[] sidecar;
+        string expectedSidecar;
+        try
+        {
+            var location = RunEvidenceFiles.LocationFor(artifact!);
+            pdf = ReadEvidence(run, pdfPath, location);
+            expectedSidecar = ExpectedSidecarPath(run, artifact!);
+            sidecar = ReadEvidence(run, expectedSidecar, RunEvidenceLocation.Issued);
+            if (artifact!.RevisionId is not null)
+            {
+                if (string.IsNullOrWhiteSpace(artifact.RunSnapshotPath)) return false;
+                var snapshot = ReadEvidence(run, artifact.RunSnapshotPath, location);
+                if (!string.Equals(HashBytes(snapshot), attestation.RunJsonSha256, StringComparison.OrdinalIgnoreCase)
+                    || !SidecarMatches(run, attestation, artifact.SidecarSha256, sidecar, expectedSidecar)) return false;
+            }
+            else if (!SidecarMatches(run, attestation, artifact.SidecarSha256, sidecar, expectedSidecar,
+                         requireHash: false)) return false;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
         {
             return false;
         }
 
-        if (artifact!.RevisionId is not null && (string.IsNullOrWhiteSpace(artifact.RunSnapshotPath)
-            || !File.Exists(artifact.RunSnapshotPath)
-            || !string.Equals(HashFile(artifact.RunSnapshotPath), attestation.RunJsonSha256, StringComparison.OrdinalIgnoreCase)
-            || !SidecarMatches(attestation, artifact.SidecarSha256)))
-        {
-            return false;
-        }
-
-        var pdfHash = HashFile(pdfPath);
+        var pdfHash = HashBytes(pdf);
         if (!string.Equals(pdfHash, attestation.PdfSha256, StringComparison.OrdinalIgnoreCase))
         {
             return false;
@@ -197,12 +219,12 @@ public sealed class ReportAttestationService : IReportAttestationService
         if (string.Equals(attestation.Kind, AttestationKind.Signed, StringComparison.OrdinalIgnoreCase)
             && attestation.EmbeddedInPdf)
         {
-            return ApprovedEmbeddedSignatureMatches(attestation, pdfPath, pdfHash);
+            return ApprovedEmbeddedSignatureMatches(attestation, pdf, pdfHash);
         }
 
         if (string.Equals(attestation.Kind, AttestationKind.Signed, StringComparison.OrdinalIgnoreCase))
         {
-            return SignatureMatches(attestation, pdfHash, attestation.SidecarPath, AllowsMockAttestation());
+            return SignatureMatches(attestation, pdfHash, sidecar, AllowsMockAttestation());
         }
 
         return string.Equals(attestation.Kind, AttestationKind.Presence, StringComparison.OrdinalIgnoreCase)
@@ -281,7 +303,7 @@ public sealed class ReportAttestationService : IReportAttestationService
             return Failure(captured, "The prepared signer does not support the selected signing contract.");
         }
 
-        var runHash = HashBytes(JsonSerializer.SerializeToUtf8Bytes(run, AppJsonContext.Default.TestRunRecord));
+        var runHash = HashBytes(RunEvidenceFiles.SerializeForPersistence(run, _runStore.GetRunDirectory(run.RunId)));
 
         var (Pdf, Error) = await CompileCandidateAsync(run, targetKind, captured,
             signer.IsMock ? AttestationSignatureFormat.DetachedSidecar : AttestationSignatureFormat.PadesBasic, cancellationToken)
@@ -357,7 +379,7 @@ public sealed class ReportAttestationService : IReportAttestationService
         {
             return Failure(captured, Error ?? "Certification PDF is missing. Generate reports first.");
         }
-        var runHash = HashBytes(JsonSerializer.SerializeToUtf8Bytes(run, AppJsonContext.Default.TestRunRecord));
+        var runHash = HashBytes(RunEvidenceFiles.SerializeForPersistence(run, _runStore.GetRunDirectory(run.RunId)));
         return await PublishAsync(run, kind, captured, Pdf, runHash,
             AttestationKind.Presence, null, embedded: false, baseline, cancellationToken).ConfigureAwait(false);
     }
@@ -455,8 +477,17 @@ public sealed class ReportAttestationService : IReportAttestationService
         if (_reports is null)
         {
             var path = ResolveWorkingPdfPath(run, targetKind);
-            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path) || new FileInfo(path).Length == 0)
+            if (string.IsNullOrWhiteSpace(path))
                 return (null, "Certification PDF is missing. Generate reports first.");
+            try
+            {
+                if (ReadEvidence(run, path, RunEvidenceLocation.RunRoot).Length == 0)
+                    return (null, "Certification PDF is missing. Generate reports first.");
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                return (null, "Certification PDF is missing or is not owned by this run. Generate reports first.");
+            }
         }
 
         var overlay = new ReportAttestation
@@ -504,23 +535,26 @@ public sealed class ReportAttestationService : IReportAttestationService
 
     public static ReportAttestation? FindForArtifact(TestRunRecord run, RunReportArtifact artifact)
     {
-        if (string.IsNullOrWhiteSpace(artifact.PdfPath) || !File.Exists(artifact.PdfPath)) return null;
+        if (string.IsNullOrWhiteSpace(artifact.PdfPath)) return null;
         try
         {
-            var hash = HashFile(artifact.PdfPath);
+            var hash = HashBytes(ReadEvidence(run, artifact.PdfPath, RunEvidenceFiles.LocationFor(artifact)));
             var stamp = FindRecordedAttestation(run, artifact);
             return string.Equals(stamp?.PdfSha256, hash, StringComparison.OrdinalIgnoreCase) ? stamp : null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { return null; }
     }
 
     public static ReportAttestation? FindRecordedAttestation(TestRunRecord run, RunReportArtifact artifact)
     {
         if (string.IsNullOrWhiteSpace(artifact.PdfPath)) return null;
-        var sidecarPath = Path.ChangeExtension(artifact.PdfPath, ".attestation.json");
-        return run.Attestations.LastOrDefault(a => a.RevisionId == artifact.RevisionId
+        string sidecarPath;
+        try { sidecarPath = ExpectedSidecarPath(run, artifact); }
+        catch (InvalidDataException) { return null; }
+        var matches = run.Attestations.Where(a => a.RevisionId == artifact.RevisionId
             && string.Equals(a.ReportKind, artifact.Kind, StringComparison.OrdinalIgnoreCase)
-            && PathEquals(a.SidecarPath, sidecarPath));
+            && PathEquals(NormalizeEvidencePath(run, a.SidecarPath), sidecarPath)).ToArray();
+        return matches.Length == 1 ? matches[0] : null;
     }
 
     public static string? ResolveDefaultWorkingPdfPath(TestRunRecord run, string defaultKind)
@@ -610,40 +644,47 @@ public sealed class ReportAttestationService : IReportAttestationService
 
     private static string HashBytes(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
 
-    private static string HashFile(string path)
+    private static byte[] ReadEvidence(TestRunRecord run, string path, RunEvidenceLocation location,
+        Func<string, string>? resolvePath = null)
     {
-        using var stream = File.OpenRead(path);
-        return Convert.ToHexString(SHA256.HashData(stream));
+        if (resolvePath is not null) return File.ReadAllBytes(resolvePath(path));
+        return string.IsNullOrWhiteSpace(run.EvidenceDirectory)
+            ? File.ReadAllBytes(path)
+            : RunEvidenceFiles.ReadAllBytes(run, path, location);
     }
 
-    private static bool EmbeddedSignatureMatches(ReportAttestation attestation, string pdfPath, string pdfHash)
-        => EmbeddedSignatureMatches(attestation, pdfPath, pdfHash, attestation.Thumbprint);
+    private static string ExpectedSidecarPath(TestRunRecord run, RunReportArtifact artifact)
+        => string.IsNullOrWhiteSpace(run.EvidenceDirectory)
+            ? Path.ChangeExtension(artifact.PdfPath, ".attestation.json")
+            : RunEvidenceFiles.ExpectedSidecarPath(run, artifact);
 
-    private bool ApprovedEmbeddedSignatureMatches(ReportAttestation attestation, string pdfPath, string pdfHash)
+    private static string? NormalizeEvidencePath(TestRunRecord run, string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return path;
+        if (Path.IsPathFullyQualified(path)) return Path.GetFullPath(path);
+        return string.IsNullOrWhiteSpace(run.EvidenceDirectory)
+            ? path.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar)
+            : Path.GetFullPath(path.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar),
+                run.EvidenceDirectory);
+    }
+
+    private bool ApprovedEmbeddedSignatureMatches(ReportAttestation attestation, byte[] pdf, string pdfHash)
     {
         var approvedThumbprint = ApprovedSignerThumbprint(attestation.Thumbprint);
         return approvedThumbprint is not null
-            && EmbeddedSignatureMatches(attestation, pdfPath, pdfHash, approvedThumbprint);
+            && EmbeddedSignatureMatches(attestation, pdf, pdfHash, approvedThumbprint);
     }
 
     private static bool EmbeddedSignatureMatches(
-        ReportAttestation attestation, string pdfPath, string pdfHash, string? expectedSignerThumbprint)
+        ReportAttestation attestation, byte[] pdf, string pdfHash, string? expectedSignerThumbprint)
     {
         if (!string.Equals(pdfHash, attestation.PdfSha256, StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
 
-        try
-        {
-            var pdf = File.ReadAllBytes(pdfPath);
-            return string.Equals(attestation.SignatureFormat, AttestationSignatureFormat.PadesBasic, StringComparison.Ordinal)
-                && PadesSignature.TryVerify(pdf, expectedSignerThumbprint, out _);
-        }
-        catch (IOException)
-        {
-            return false;
-        }
+        return string.Equals(attestation.SignatureFormat, AttestationSignatureFormat.PadesBasic, StringComparison.Ordinal)
+            && PadesSignature.TryVerify(pdf, expectedSignerThumbprint, out _);
     }
 
     private string? ApprovedSignerThumbprint(string? recordedThumbprint)
@@ -702,16 +743,10 @@ public sealed class ReportAttestationService : IReportAttestationService
     private static bool SignatureMatches(
         ReportAttestation attestation,
         string pdfHash,
-        string? sidecarPath,
+        byte[] sidecarBytes,
         bool allowMockSignature)
     {
-        if (string.IsNullOrWhiteSpace(sidecarPath) || !File.Exists(sidecarPath))
-        {
-            return false;
-        }
-
-        using var stream = File.OpenRead(sidecarPath);
-        var sidecar = JsonSerializer.Deserialize(stream, AppJsonContext.Default.ReportAttestationSidecar);
+        var sidecar = JsonSerializer.Deserialize(sidecarBytes, AppJsonContext.Default.ReportAttestationSidecar);
         if (sidecar?.SignatureBase64 is null
             || !string.Equals(attestation.SignatureFormat, AttestationSignatureFormat.DetachedSidecar, StringComparison.Ordinal)
             || !string.Equals(pdfHash, attestation.PdfSha256, StringComparison.OrdinalIgnoreCase))
@@ -740,25 +775,41 @@ public sealed class ReportAttestationService : IReportAttestationService
         return false;
     }
 
-    private static bool SidecarMatches(ReportAttestation attestation, string? expectedHash, bool requireHash = true, string? sidecarPath = null)
+    private static bool SidecarMatches(TestRunRecord run, ReportAttestation attestation, string? expectedHash,
+        byte[] sidecarBytes, string expectedSidecarPath, bool requireHash = true)
     {
-        sidecarPath ??= attestation.SidecarPath;
-        if (string.IsNullOrWhiteSpace(sidecarPath) || (requireHash && string.IsNullOrWhiteSpace(expectedHash)))
+        if (requireHash && string.IsNullOrWhiteSpace(expectedHash))
             return false;
         try
         {
             if (!string.IsNullOrWhiteSpace(expectedHash)
-                && !string.Equals(HashFile(sidecarPath), expectedHash, StringComparison.OrdinalIgnoreCase))
+                && !string.Equals(HashBytes(sidecarBytes), expectedHash, StringComparison.OrdinalIgnoreCase))
             {
                 return false;
             }
 
-            using var stream = File.OpenRead(sidecarPath);
-            var sidecar = JsonSerializer.Deserialize(stream, AppJsonContext.Default.ReportAttestationSidecar);
-            return sidecar is not null && JsonSerializer.Serialize(sidecar.Attestation, AppJsonContext.Default.ReportAttestation)
-                == JsonSerializer.Serialize(attestation, AppJsonContext.Default.ReportAttestation);
+            // Hash the exact stored bytes before interpreting them. The sidecar's own path is never opened.
+            var sidecar = JsonSerializer.Deserialize(sidecarBytes, AppJsonContext.Default.ReportAttestationSidecar);
+            if (sidecar is null) return false;
+            var expected = NormalizeEvidencePath(run, expectedSidecarPath);
+            if (!PathEquals(NormalizeEvidencePath(run, attestation.SidecarPath), expected)
+                || !PathEquals(NormalizeEvidencePath(run, sidecar.Attestation.SidecarPath), expected))
+                return false;
+
+            var recorded = JsonSerializer.Deserialize(
+                JsonSerializer.Serialize(attestation, AppJsonContext.Default.ReportAttestation),
+                AppJsonContext.Default.ReportAttestation)!;
+            var stored = JsonSerializer.Deserialize(
+                JsonSerializer.Serialize(sidecar.Attestation, AppJsonContext.Default.ReportAttestation),
+                AppJsonContext.Default.ReportAttestation)!;
+            recorded.SidecarPath = stored.SidecarPath = "<owned-sidecar>";
+            return JsonSerializer.Serialize(stored, AppJsonContext.Default.ReportAttestation)
+                == JsonSerializer.Serialize(recorded, AppJsonContext.Default.ReportAttestation);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return false; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
+        {
+            return false;
+        }
     }
 
 }

@@ -261,8 +261,18 @@ public sealed class TypstReportServiceTests
         var runStore = new FileRunStore(temp.RunsDirectory);
         var run = CreateRun();
         await runStore.SaveAsync(run);
-        var sidecar = Path.Combine(runStore.GetRunDirectory(run.RunId), "certification.attestation.json");
+        var issued = Path.Combine(runStore.GetRunDirectory(run.RunId), ReportArtifactRoles.DirectoryName,
+            "certification.pdf");
+        _ = Directory.CreateDirectory(Path.GetDirectoryName(issued)!);
+        await File.WriteAllTextAsync(issued, "%PDF-legacy-issued");
+        var sidecar = Path.ChangeExtension(issued, ".attestation.json");
         await File.WriteAllTextAsync(sidecar, "{}");
+        run.Reports.Add(new RunReportArtifact
+        {
+            Kind = ReportKinds.Certification,
+            Role = ReportArtifactRoles.Issued,
+            PdfPath = issued,
+        });
         run.Attestations.Add(new ReportAttestation
         {
             Kind = AttestationKind.Presence,
@@ -336,7 +346,7 @@ public sealed class TypstReportServiceTests
             GeneratedAt = DateTimeOffset.UtcNow,
             Role = ReportArtifactRoles.Issued,
         });
-        var sidecar = Path.Combine(dir, "certification.attestation.json");
+        var sidecar = Path.ChangeExtension(issuedPath, ".attestation.json");
         await File.WriteAllTextAsync(sidecar, "{}");
         run.Attestations.Add(new ReportAttestation
         {
@@ -440,11 +450,18 @@ public sealed class TypstReportServiceTests
         var run = CreateRun();
         var dir = runStore.GetRunDirectory(run.RunId);
         _ = Directory.CreateDirectory(dir);
-        var pdfPath = Path.Combine(dir, "certification.pdf");
+        var pdfPath = Path.Combine(dir, ReportArtifactRoles.DirectoryName, "certification.pdf");
+        _ = Directory.CreateDirectory(Path.GetDirectoryName(pdfPath)!);
         var prior = "%PDF-1.4 prior"u8.ToArray();
         await File.WriteAllBytesAsync(pdfPath, prior);
-        var sidecar = Path.Combine(dir, "certification.attestation.json");
+        var sidecar = Path.ChangeExtension(pdfPath, ".attestation.json");
         await File.WriteAllTextAsync(sidecar, "{}");
+        run.Reports.Add(new RunReportArtifact
+        {
+            Kind = ReportKinds.Certification,
+            Role = ReportArtifactRoles.Issued,
+            PdfPath = pdfPath,
+        });
         run.Attestations.Add(new ReportAttestation
         {
             Kind = AttestationKind.Signed,
@@ -639,7 +656,7 @@ public sealed class TypstReportServiceTests
         {
             Kind = ReportKinds.Status,
             Role = "review",
-            PdfPath = Path.Combine(temp.Path, "review.pdf"),
+            PdfPath = Path.Combine(store.GetRunDirectory(run.RunId), "review.pdf"),
         };
         await File.WriteAllTextAsync(review.PdfPath, "review artifact");
         run.Reports.Add(review);

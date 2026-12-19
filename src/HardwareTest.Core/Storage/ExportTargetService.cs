@@ -1,6 +1,7 @@
 using HardwareTest.Core.IO;
 using HardwareTest.Core.Settings;
 using Serilog;
+using System.Security.Cryptography;
 
 namespace HardwareTest.Core.Storage;
 
@@ -19,7 +20,46 @@ public interface IExportTargetService
     /// Atomically write bytes under the target (temp → flush → rename).
     string WriteAtomic(ExportTarget target, string relativePath, byte[] content, long? minFreeBytes = null);
     /// Publishes a package folder under the target and returns its path. Re-exports use a new directory.
-    string ExportPackage(ExportTarget target, string packageFolderName, IEnumerable<(string SourcePath, string RelativeName)> files);
+    string ExportPackage(ExportTarget target, string packageFolderName,
+        IEnumerable<(string SourcePath, string RelativeName)> files,
+        ExportPublicationAuthorization? authorization = null);
+}
+
+/// <summary>One publication decision that is rechecked and consumed immediately before package visibility.</summary>
+public sealed class ExportPublicationAuthorization(Func<bool> policy)
+{
+    private readonly object _gate = new();
+    private int _state;
+
+    public void Revoke()
+    {
+        lock (_gate)
+        {
+            if (_state == 0) _state = 2;
+        }
+    }
+
+    public void ValidateAndConsume()
+    {
+        lock (_gate) ValidateAndConsumeCore();
+    }
+
+    internal void ValidateConsumeAndPublish(Action publication)
+    {
+        ArgumentNullException.ThrowIfNull(publication);
+        lock (_gate)
+        {
+            ValidateAndConsumeCore();
+            publication();
+        }
+    }
+
+    private void ValidateAndConsumeCore()
+    {
+        if (_state != 0 || !policy())
+            throw new UnauthorizedAccessException("Export authorization is no longer valid; authorize a fresh export.");
+        _state = 1;
+    }
 }
 
 /// Removable media + configured ExportDirectory targets with atomic writes.
@@ -29,6 +69,11 @@ public sealed class ExportTargetService(
     ILogger? log = null,
     Func<IEnumerable<ExportTarget>>? removableRoots = null) : IExportTargetService
 {
+    [ThreadStatic]
+    internal static Action<int>? StagedFileForTesting;
+    [ThreadStatic]
+    internal static Action<string>? BeforePublicationForTesting;
+
     private readonly AppSettings _settings = settings;
     private readonly string _dataDirectory = dataDirectory;
     private readonly ILogger? _log = log;
@@ -137,7 +182,8 @@ public sealed class ExportTargetService(
     public string ExportPackage(
         ExportTarget target,
         string packageFolderName,
-        IEnumerable<(string SourcePath, string RelativeName)> files)
+        IEnumerable<(string SourcePath, string RelativeName)> files,
+        ExportPublicationAuthorization? authorization = null)
     {
         ArgumentNullException.ThrowIfNull(target);
         var safeName = Sanitize(packageFolderName);
@@ -156,12 +202,15 @@ public sealed class ExportTargetService(
 
         EnsureSpace(target, total, minFreeBytes: null);
 
+        var destination = FirstAvailableDestination(packageRoot);
         var staging = packageRoot + ".tmp-" + Guid.NewGuid().ToString("N");
         _ = Directory.CreateDirectory(staging);
         try
         {
-            foreach (var (source, relative) in fileList)
+            var staged = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+            for (var index = 0; index < fileList.Count; index++)
             {
+                var (source, relative) = fileList[index];
                 if (!File.Exists(source))
                 {
                     _log?.Warning("Export source disappeared: {Path}", source);
@@ -174,22 +223,31 @@ public sealed class ExportTargetService(
                         [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
                         StringSplitOptions.RemoveEmptyEntries));
                 _ = Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-                File.Copy(source, dest, overwrite: false);
+                if (!staged.TryAdd(dest, CopyAndHash(source, dest)))
+                    throw new IOException($"An export package contains duplicate destination '{relative}'.");
+                StagedFileForTesting?.Invoke(index + 1);
             }
 
-            for (var index = 1; ; index++)
+            var observed = Directory.EnumerateFiles(staging, "*", SearchOption.AllDirectories).ToArray();
+            if (observed.Length != staged.Count)
+                throw new InvalidDataException("Export staging contains unexpected files.");
+            foreach (var path in observed)
             {
-                var destination = index == 1 ? packageRoot : FormattableString.Invariant($"{packageRoot}-{index}");
-                try
-                {
-                    Directory.Move(staging, destination);
-                    return destination;
-                }
-                catch (IOException) when (Directory.Exists(destination) || File.Exists(destination))
-                {
-                    // A previous or concurrent export owns this name.
-                }
+                if (!staged.TryGetValue(path, out var expected)
+                    || !SHA256.HashData(File.ReadAllBytes(path)).AsSpan().SequenceEqual(expected))
+                    throw new InvalidDataException("Export staging changed before publication.");
             }
+
+            BeforePublicationForTesting?.Invoke(destination);
+            (authorization ?? new ExportPublicationAuthorization(() => true)).ValidateConsumeAndPublish(() =>
+            {
+                try { Directory.Move(staging, destination); }
+                catch (IOException error) when (Directory.Exists(destination) || File.Exists(destination))
+                {
+                    throw new IOException("The export destination was claimed during publication; authorize a fresh export.", error);
+                }
+            });
+            return destination;
         }
         finally
         {
@@ -205,6 +263,31 @@ public sealed class ExportTargetService(
                 }
             }
         }
+    }
+
+    private static string FirstAvailableDestination(string packageRoot)
+    {
+        for (var index = 1; ; index++)
+        {
+            var destination = index == 1 ? packageRoot : FormattableString.Invariant($"{packageRoot}-{index}");
+            if (!Directory.Exists(destination) && !File.Exists(destination)) return destination;
+        }
+    }
+
+    private static byte[] CopyAndHash(string sourcePath, string destinationPath)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        using var source = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var destination = new FileStream(destinationPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        var buffer = new byte[81920];
+        int read;
+        while ((read = source.Read(buffer, 0, buffer.Length)) != 0)
+        {
+            hash.AppendData(buffer, 0, read);
+            destination.Write(buffer, 0, read);
+        }
+        destination.Flush(flushToDisk: true);
+        return hash.GetHashAndReset();
     }
 
     private void EnsureSpace(ExportTarget target, long neededBytes, long? minFreeBytes)
