@@ -27,6 +27,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
     private readonly object _sync = new();
     private readonly OpenTapHostCatalog _catalog;
     private TestPlan? _plan;
+    private ProgramExecutionAdmission? _executionAdmission;
     private IReadOnlyDictionary<string, string> _stationSlotAddresses = FrozenDictionary<string, string>.Empty;
     private List<Instrument> _instruments = [];
     private HardwareDut? _dut;
@@ -36,6 +37,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
     private List<OpenTapInstrumentSlot> _slots = [];
     private readonly IBenchOperationCoordinator? _bench;
     private readonly bool _cancelExecuteWithToken;
+    private readonly bool _enforceDeploymentApproval;
     private readonly IClock _clock;
     /// 0 = idle, 1 = a run holds the single-flight gate.
     private int _runGate;
@@ -66,15 +68,17 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         IBenchOperationCoordinator? bench = null,
         bool cancelExecuteWithToken = false,
         IClock? clock = null)
-        : this(settings, logger, visaBroker, bench, cancelExecuteWithToken, clock, null) { }
+        : this(settings, logger, visaBroker, bench, cancelExecuteWithToken, clock, null, true) { }
     internal OpenTapSession(AppSettings? settings, ILogger? logger, IVisaBroker? visaBroker,
         IBenchOperationCoordinator? bench, bool cancelExecuteWithToken, IClock? clock,
-        Func<string, Ivi.Visa.AccessModes, int, Ivi.Visa.IVisaSession>? nativeOpen)
+        Func<string, Ivi.Visa.AccessModes, int, Ivi.Visa.IVisaSession>? nativeOpen,
+        bool enforceDeploymentApproval)
     {
         _settings = settings ?? new AppSettings();
         _logger = logger ?? Serilog.Log.ForContext<OpenTapSession>();
         _bench = bench;
         _cancelExecuteWithToken = cancelExecuteWithToken;
+        _enforceDeploymentApproval = enforceDeploymentApproval;
         _clock = clock ?? SystemClock.Instance;
         _serialDataDirectory = _settings.DataDirectory;
         _serialEndpoints = StationSerialEndpoint.Canonicalize(_settings.SerialEndpoints, allowMock: _settings.UseMockVisa && _settings.NativeGpibSimulation is not null)
@@ -166,7 +170,18 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         }
 
         var display = Path.GetFileNameWithoutExtension(fixtureFileName);
-        BindPlan(Create(), fixtureFileName, display);
+        var plan = Create();
+        BindExternalPlan(
+            plan,
+            fixtureFileName,
+            display,
+            spectrumEnvelopes: null,
+            simulationScenario: null,
+            executionAdmission: new ProgramExecutionAdmission(
+                loadedPlan: plan,
+                sidecar: null,
+                requirements: ProgramRequirements.Sample,
+                deploymentApproval: null));
         return Task.CompletedTask;
     }
 
@@ -193,11 +208,19 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         IReadOnlyList<SpectrumEnvelope> spectrumEnvelopes = [];
         string? simulationScenario = null;
         var sidecarPath = Path.ChangeExtension(tapPlanPath, ".program.json");
+        byte[]? sidecarSource = null;
+        ProgramSidecar? sidecar = null;
         if (File.Exists(sidecarPath))
         {
-            var raw = File.ReadAllText(sidecarPath);
+            sidecarSource = File.ReadAllBytes(sidecarPath);
+            using var sidecarStream = new MemoryStream(sidecarSource, writable: false);
+            using var sidecarReader = new StreamReader(
+                sidecarStream,
+                new System.Text.UTF8Encoding(false, true),
+                detectEncodingFromByteOrderMarks: true);
+            var raw = sidecarReader.ReadToEnd();
             ProgramSidecar.RequireSupportedJson(raw);
-            var sidecar = JsonSerializer.Deserialize(raw, ProgramCatalogJsonContext.Default.ProgramSidecar)
+            sidecar = JsonSerializer.Deserialize(raw, ProgramCatalogJsonContext.Default.ProgramSidecar)
                 ?? throw new InvalidOperationException("The program's operator settings are empty. Prepare the complete program again.");
             spectrumEnvelopes = sidecar.SpectrumEnvelopes ?? [];
             simulationScenario = sidecar.NativeGpibSimulationScenario;
@@ -215,8 +238,16 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
                 throw new InvalidOperationException("OPERATOR_REFERENCE_GUARD_MISSING: This program declares reference acceptance but its compiled plan has no operator capability guard. Recompile with the current authoring app and prepare the complete program again.");
             }
         }
-        BindPlan(plan, tapPlanPath, string.IsNullOrWhiteSpace(plan.Name) ? Path.GetFileNameWithoutExtension(tapPlanPath) : plan.Name,
-            spectrumEnvelopes, simulationScenario);
+        var executionAdmission = ProgramExecutionAdmission.Create(
+            plan,
+            tapPlanPath,
+            source,
+            sidecarPath,
+            sidecarSource,
+            sidecar,
+            requireDeploymentApproval: RequiresDeploymentApproval);
+        BindExternalPlan(plan, tapPlanPath, string.IsNullOrWhiteSpace(plan.Name) ? Path.GetFileNameWithoutExtension(tapPlanPath) : plan.Name,
+            spectrumEnvelopes, simulationScenario, executionAdmission);
         return Task.CompletedTask;
     }
 
@@ -225,6 +256,9 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
     internal string? NativeGpibSimulationDigest => _catalog.Simulation?.Digest;
     private readonly FrozenDictionary<string, StationSerialEndpoint> _serialEndpoints;
     private readonly string _serialDataDirectory;
+    private bool RequiresDeploymentApproval => _enforceDeploymentApproval
+        && (!_settings.UseMockVisa
+            || _serialEndpoints.Values.Any(endpoint => !StationSerialEndpoint.IsMockAddress(endpoint.Address)));
 
     internal bool NativeGpibInterfaceClearEnabled => _catalog.NativeGpib?.InterfaceClearEnabled == true;
 
@@ -284,7 +318,30 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         return FreezeSpectrumAsync(observed, cancellationToken);
     }
 
-    private void BindPlan(TestPlan plan, string path, string displayName, IReadOnlyList<SpectrumEnvelope>? spectrumEnvelopes = null, string? simulationScenario = null)
+    private void BindPlan(
+        TestPlan plan,
+        string path,
+        string displayName,
+        IReadOnlyList<SpectrumEnvelope>? spectrumEnvelopes = null,
+        string? simulationScenario = null)
+        => BindPlanCore(plan, path, displayName, spectrumEnvelopes, simulationScenario, executionAdmission: null);
+
+    private void BindExternalPlan(
+        TestPlan plan,
+        string path,
+        string displayName,
+        IReadOnlyList<SpectrumEnvelope>? spectrumEnvelopes,
+        string? simulationScenario,
+        ProgramExecutionAdmission executionAdmission)
+        => BindPlanCore(plan, path, displayName, spectrumEnvelopes, simulationScenario, executionAdmission);
+
+    private void BindPlanCore(
+        TestPlan plan,
+        string path,
+        string displayName,
+        IReadOnlyList<SpectrumEnvelope>? spectrumEnvelopes,
+        string? simulationScenario,
+        ProgramExecutionAdmission? executionAdmission)
     {
         lock (_sync)
         {
@@ -299,7 +356,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             var slots = InstrumentSlotCollector.FromPlan(plan, null, null, _serialEndpoints, _catalog.Simulation is not null).ToList();
             _referenceAcceptancePrepared = false; _referenceAcquisition = false;
             _rootPaths = new();
-            _plan = plan; _bindingRestoreFailure = null;
+            _plan = plan; _executionAdmission = executionAdmission; _bindingRestoreFailure = null;
             _stationSlotAddresses = FrozenDictionary<string, string>.Empty;
             _simulationScenario = simulationScenario;
             _spectrumEnvelopes = spectrumEnvelopes ?? []; _instruments = instruments; _dut = dut;
@@ -469,6 +526,15 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         {
             try
             {
+                var admittedPlan = _plan ?? throw new InvalidOperationException("Load a plan before running.");
+                if (_executionAdmission is { } executionAdmission)
+                {
+                    includeCleanup = executionAdmission.RequireBeforeRun(
+                        admittedPlan,
+                        _dutIdentity,
+                        includeCleanup,
+                        requireDeploymentApproval: RequiresDeploymentApproval);
+                }
                 restoration = RestorationAttempt.Admit(_serialDataDirectory);
                 if (workerControl is not null)
                 {
@@ -631,6 +697,9 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
                     };
                 }
             }
+            _executionAdmission?.RequireImmediatelyBeforeExecute(
+                plan,
+                requireDeploymentApproval: RequiresDeploymentApproval);
             completedSummary = await context.ExecuteOwnedAsync(
                     plan,
                     LoadedPlanName,

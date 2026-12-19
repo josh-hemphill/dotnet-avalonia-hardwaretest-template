@@ -196,6 +196,7 @@ public sealed class WorkerStationDutRequest
     public string? PartNumber { get; set; }
     public string? Revision { get; set; }
     public string Family { get; set; } = "generic";
+    public string? OperatorName { get; set; }
     public Dictionary<string, JsonElement> SessionFields { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public bool ReferenceAcceptancePrepared { get; set; }
     public bool ReferenceAcquisition { get; set; }

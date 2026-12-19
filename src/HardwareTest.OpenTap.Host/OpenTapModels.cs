@@ -9,6 +9,7 @@ namespace HardwareTest.OpenTap.Host;
 
 public sealed record DutIdentity(string Serial, string? PartNumber = null, string? Revision = null, string Family = "generic")
 {
+    public string? OperatorName { get; init; }
     public IReadOnlyDictionary<string, JsonElement> SessionFields { get; init; } = FrozenDictionary<string, JsonElement>.Empty;
 }
 

@@ -48,8 +48,8 @@ public sealed class PlanContractBatchReport
     public int WarningCount => Plans.Sum(p => p.WarningCount);
 }
 
-/// Authoring checks for TapPlans destined for the HardwareTest Run board.
-/// Does not gate operator Run — warnings stay informational for the engineer loop.
+/// Contract checks for TapPlans destined for the HardwareTest Run board.
+/// Authoring reports all findings; the physical Worker reuses loaded-plan errors as a final gate.
 public static class PlanContractValidator
 {
     public const int ChromeUsefulNestDepth = 3;
@@ -210,21 +210,19 @@ public static class PlanContractValidator
             var plan = TestPlan.Load(tapPlanPath);
             if (options.ValidateNativeInventory) LogicalInstrumentBindings.Canonicalize(plan, tapPlanPath);
             if (options.ValidateStationSerialBindings) CheckStationSerialBindings(plan, options.Settings, context, findings);
-            AnalyzePlan(plan, includeCleanup, sidecar, findings, context, planId, options.ValidateNativeInventory);
+            findings.AddRange(ValidateLoadedPlan(
+                plan,
+                sidecar,
+                includeCleanup,
+                context,
+                planId,
+                options.ValidateNativeInventory));
             if (options.ValidateNativeInventory)
             {
                 try { PlanDeviceOverlay.ValidateVisaBindings(plan, context!); }
                 catch (Exception error) when (error is ArgumentException or InvalidOperationException or InstrumentComponents.Drivers.DriverException)
                 {
                     findings.Add(Error("DEVICE_STATION_BINDING", error.Message));
-                }
-            }
-            foreach (var step in plan.ChildTestSteps.OfType<IProcedureAuthoring>())
-            {
-                try { step.ValidateAuthoring(); }
-                catch (Exception error)
-                {
-                    findings.Add(Error("PROCEDURE_CONFIGURATION", error.Message));
                 }
             }
         }
@@ -375,6 +373,36 @@ public static class PlanContractValidator
 
         includeCleanup = parsed.SelectionIncludesCleanup ?? true;
         return parsed;
+    }
+
+    internal static IReadOnlyList<PlanContractFinding> ValidateLoadedPlan(
+        TestPlan plan,
+        ProgramSidecar? sidecar,
+        bool includeCleanup,
+        StationDeviceContext? stationContext = null,
+        string? planId = null,
+        bool requireResolved = false)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        var findings = new List<PlanContractFinding>();
+        AnalyzePlan(
+            plan,
+            includeCleanup,
+            sidecar,
+            findings,
+            stationContext,
+            string.IsNullOrWhiteSpace(planId) ? "loaded-plan" : planId,
+            requireResolved);
+        foreach (var step in plan.ChildTestSteps.OfType<IProcedureAuthoring>())
+        {
+            try { step.ValidateAuthoring(); }
+            catch (Exception error)
+            {
+                findings.Add(Error("PROCEDURE_CONFIGURATION", error.Message));
+            }
+        }
+
+        return findings;
     }
 
     private static void AnalyzePlan(

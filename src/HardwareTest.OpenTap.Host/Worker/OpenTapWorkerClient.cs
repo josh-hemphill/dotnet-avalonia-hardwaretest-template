@@ -159,6 +159,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
                 PartNumber = dut.PartNumber,
                 Revision = dut.Revision,
                 Family = dut.Family,
+                OperatorName = dut.OperatorName,
                 SessionFields = new(dut.SessionFields, StringComparer.OrdinalIgnoreCase),
                 ReferenceAcceptancePrepared = station.ReferenceAcceptancePrepared,
                 ReferenceAcquisition = station.ReferenceAcquisition,

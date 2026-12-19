@@ -52,7 +52,8 @@ public sealed class ProgramCatalogTests
             Assert.Equal("Custom Suite", entry.DisplayName);
             Assert.Equal("power", entry.DutFamily);
             Assert.True(entry.Requirements.RequirePartNumber);
-            Assert.False(entry.Requirements.RequireOperator);
+            Assert.True(entry.Requirements.RequireOperator);
+            Assert.True(entry.Requirements.RequireSerial);
             Assert.Equal(ProgramLoadKind.TapPlanFile, entry.LoadKind);
         }
         finally
@@ -79,9 +80,10 @@ public sealed class ProgramCatalogTests
                 }
                 """);
             var entry = ProgramCatalog.Enumerate([dir]).First(e => e.Id == "fields");
-            Assert.False(entry.Requirements.RequireSerial);
+            Assert.True(entry.Requirements.RequireSerial);
             Assert.True(entry.Requirements.RequireRevision);
             Assert.False(entry.Requirements.RequirePartNumber);
+            Assert.True(entry.Requirements.RequireOperator);
         }
         finally
         {
@@ -90,7 +92,7 @@ public sealed class ProgramCatalogTests
     }
 
     [Fact]
-    public void Enumerate_station_health_sidecar_defaults_require_serial_false()
+    public void Enumerate_station_health_sidecar_cannot_remove_identity_baseline()
     {
         var dir = Path.Combine(Path.GetTempPath(), "program-catalog-health-" + Guid.NewGuid().ToString("N"));
         _ = Directory.CreateDirectory(dir);
@@ -109,7 +111,8 @@ public sealed class ProgramCatalogTests
 
             var entry = ProgramCatalog.Enumerate([dir]).First(e => e.Id == "bench-cal");
             Assert.Equal(HardwareTest.Core.StationHealth.ProgramKinds.StationHealth, entry.ProgramKind);
-            Assert.False(entry.Requirements.RequireSerial);
+            Assert.True(entry.Requirements.RequireSerial);
+            Assert.True(entry.Requirements.RequireOperator);
             Assert.Equal("line-2", entry.StationHealthProfileId);
         }
         finally

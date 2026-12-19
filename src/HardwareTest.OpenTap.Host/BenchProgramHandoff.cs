@@ -76,7 +76,8 @@ public static class BenchProgramHandoff
         }
     }
 
-    /// Legacy loose plans remain supported; a present receipt must match both files.
+    /// Legacy loose plans remain available for mock/development use; a present receipt must match both files.
+    /// Physical execution additionally requires the station deployment inventory at the Worker boundary.
     public static BenchProgramReceipt? ValidateProgram(string planPath)
     {
         var path = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(planPath))!, ReceiptFileName);

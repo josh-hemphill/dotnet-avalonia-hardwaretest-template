@@ -116,7 +116,10 @@ public static class OpenTapWorkerServer
                             log,
                             visa,
                             bench,
-                            cancelExecuteWithToken: true, clock: null, nativeOpen: composition?.OpenNative);
+                            cancelExecuteWithToken: true,
+                            clock: null,
+                            nativeOpen: composition?.OpenNative,
+                            enforceDeploymentApproval: fixtureComposition is null);
                         // Publish only after complete construction; the Init admission
                         // state keeps every other nontrivial method out until its reply is ready.
                         setSettings(settings); setVisa(visa); setSession(session);
@@ -359,6 +362,7 @@ public static class OpenTapWorkerServer
                                 },
                                 new DutIdentity(req.Serial, req.PartNumber, req.Revision, req.Family)
                                 {
+                                    OperatorName = req.OperatorName,
                                     SessionFields = req.SessionFields,
                                 })
                             .ConfigureAwait(false);

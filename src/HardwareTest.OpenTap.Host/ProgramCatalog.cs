@@ -407,7 +407,7 @@ public static class ProgramCatalog
         };
     }
 
-    private static ProgramRequirements BuildRequirements(ProgramSidecar? sidecar, string family)
+    internal static ProgramRequirements BuildRequirements(ProgramSidecar? sidecar, string family)
     {
         var baseline = ProgramRequirements.FromFamily(family);
         if (sidecar is null)
@@ -415,31 +415,19 @@ public static class ProgramCatalog
             return baseline;
         }
 
-        var requireSerial = sidecar.RequireSerial ?? baseline.RequireSerial;
-        if (sidecar.RequireSerial is null && ProgramKinds.IsStationHealth(sidecar.ProgramKind))
-        {
-            requireSerial = false;
-        }
-
-        if (sidecar.RequiredFields is not null)
-        {
-            var fields = RequiredFieldIds.FromSidecar(sidecar);
-            return new ProgramRequirements
-            {
-                RequireSerial = RequiredFieldIds.Contains(fields, RequiredFieldIds.Serial),
-                RequirePartNumber = RequiredFieldIds.Contains(fields, RequiredFieldIds.PartNumber),
-                RequireRevision = RequiredFieldIds.Contains(fields, RequiredFieldIds.Revision),
-                RequireOperator = RequiredFieldIds.Contains(fields, RequiredFieldIds.Operator),
-                SessionFields = sidecar.SessionFields ?? [],
-            };
-        }
-
+        // Program metadata may add evidence requirements, but it cannot remove the
+        // deployment baseline. Trusted built-ins declare their exceptions directly.
+        var fields = RequiredFieldIds.FromSidecar(sidecar);
         return new ProgramRequirements
         {
-            RequireSerial = requireSerial,
-            RequirePartNumber = sidecar.RequirePartNumber ?? baseline.RequirePartNumber,
-            RequireRevision = sidecar.RequireRevision ?? baseline.RequireRevision,
-            RequireOperator = sidecar.RequireOperator ?? baseline.RequireOperator,
+            RequireSerial = baseline.RequireSerial || RequiredFieldIds.Contains(fields, RequiredFieldIds.Serial)
+                || sidecar.RequireSerial == true,
+            RequirePartNumber = baseline.RequirePartNumber || RequiredFieldIds.Contains(fields, RequiredFieldIds.PartNumber)
+                || sidecar.RequirePartNumber == true,
+            RequireRevision = baseline.RequireRevision || RequiredFieldIds.Contains(fields, RequiredFieldIds.Revision)
+                || sidecar.RequireRevision == true,
+            RequireOperator = baseline.RequireOperator || RequiredFieldIds.Contains(fields, RequiredFieldIds.Operator)
+                || sidecar.RequireOperator == true,
             SessionFields = sidecar.SessionFields ?? [],
         };
     }
