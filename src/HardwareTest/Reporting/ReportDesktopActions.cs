@@ -132,9 +132,22 @@ public sealed class ReportDesktopActions(Func<Window?> window, string managedRun
         // A symlink may itself point through the system /var or /tmp aliases.
         // Ask Darwin for the complete existing parent chain on both sides of the check.
         if (!OperatingSystem.IsMacOS()) return current;
-        var resolved = ResolveMacDirectory(current, 0);
-        if (resolved == 0) throw new IOException("Cannot verify the save destination directory.");
-        try { return System.Runtime.InteropServices.Marshal.PtrToStringUTF8(resolved) ?? throw new IOException("Invalid save directory."); }
+        var ancestor = current;
+        nint resolved;
+        while ((resolved = ResolveMacDirectory(ancestor, 0)) == 0)
+        {
+            const int NoSuchFileOrDirectory = 2;
+            if (System.Runtime.InteropServices.Marshal.GetLastPInvokeError() != NoSuchFileOrDirectory ||
+                new DirectoryInfo(ancestor).LinkTarget is not null)
+                throw new IOException("Cannot verify the save destination directory.");
+            ancestor = Path.GetDirectoryName(ancestor) ?? throw new IOException("Missing save directory root.");
+        }
+        try
+        {
+            var canonical = System.Runtime.InteropServices.Marshal.PtrToStringUTF8(resolved)
+                ?? throw new IOException("Invalid save directory.");
+            return ancestor == current ? canonical : Path.Combine(canonical, Path.GetRelativePath(ancestor, current));
+        }
         finally { FreePath(resolved); }
     }
 

@@ -25,8 +25,19 @@ public sealed class MachinePolicyTests
         var formatted = string.Join(":", Enumerable.Repeat("ab", 20));
         Assert.Equal(new string('A', 40), MachinePolicyLoader.NormalizeCertificateThumbprint(new string('a', 40)));
         var valid = PolicyFiles(signers: [formatted]);
-        Assert.Equal(string.Concat(Enumerable.Repeat("AB", 20)), Assert.Single(MachinePolicyLoader.LoadForExecutable(
-            valid.OperatorPath, valid.Trust, valid.PolicyPath, valid.Now).ApprovedSignerThumbprints));
+        var normalized = string.Concat(Enumerable.Repeat("AB", 20));
+        Assert.Equal(normalized, MachinePolicyLoader.NormalizeCertificateThumbprint(formatted));
+        if (OperatingSystem.IsMacOS())
+        {
+            var denial = Assert.Throws<MachinePolicyException>(() => MachinePolicyLoader.LoadForExecutable(
+                valid.OperatorPath, valid.Trust, valid.PolicyPath, valid.Now));
+            Assert.Contains("PKCS#11 is disabled on macOS", denial.Message, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Equal(normalized, Assert.Single(MachinePolicyLoader.LoadForExecutable(
+                valid.OperatorPath, valid.Trust, valid.PolicyPath, valid.Now).ApprovedSignerThumbprints));
+        }
         foreach (var raw in new[] { new string('A', 64), formatted + "!", new string('A', 39) })
         {
             Assert.Null(MachinePolicyLoader.NormalizeCertificateThumbprint(raw));

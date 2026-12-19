@@ -65,7 +65,24 @@ internal static class MachinePolicyFixture
     }
 
     private static byte[] NativeImage()
-        => File.ReadAllBytes(Environment.ProcessPath ?? typeof(MachinePolicyFixture).Assembly.Location);
+    {
+        if (!OperatingSystem.IsMacOS())
+            return File.ReadAllBytes(Environment.ProcessPath ?? typeof(MachinePolicyFixture).Assembly.Location);
+        // The recording backend models a supported Linux device, not a Mach-O loader.
+        // Supply only inert architecture metadata. No native library is loaded by this fake.
+        var architecture = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture;
+        var header = new byte[20];
+        "\u007fELF"u8.CopyTo(header);
+        header[4] = 2;
+        header[5] = 1;
+        header[18] = architecture switch
+        {
+            System.Runtime.InteropServices.Architecture.Arm64 => 183,
+            System.Runtime.InteropServices.Architecture.X64 => 62,
+            _ => throw new PlatformNotSupportedException(),
+        };
+        return header;
+    }
 
     private sealed class NativeLease(
         string canonicalPath,
