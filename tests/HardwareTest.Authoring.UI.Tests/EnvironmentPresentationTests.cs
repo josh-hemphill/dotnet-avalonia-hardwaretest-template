@@ -1,3 +1,4 @@
+using HardwareTest.Authoring.Tests;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
 using Avalonia.Input.Platform;
@@ -58,6 +59,7 @@ public sealed class EnvironmentPresentationTests
         _ = Directory.CreateDirectory(home); File.WriteAllText(Path.Combine(home, "marker.txt"), "preserved");
         var archive = Path.Combine(workspace.Root, "manual.TapPackage");
         AuthoringEnvironmentBuildWindowTests.WriteArchive(archive, "Download fixture", "1.2.0");
+        _ = AuthoringMachinePolicyFixture.ApprovePackages(workspace.Root, (archive, "Download fixture", "1.2.0"));
         var picker = new TestWorkspacePicker { Path = archive };
         _ = fixture.Show(offlinePackagePicker: picker); fixture.OpenRememberedWorkspace(); fixture.NavigateTask(3);
         fixture.ViewModel.OpenTapHomeOverride = home;
