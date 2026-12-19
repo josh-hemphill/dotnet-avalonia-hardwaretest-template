@@ -136,7 +136,7 @@ public sealed class ReportPreviewUiThreadTests
             attestation: new ReportAttestationService(
                 new MockOperatorCredentialBroker(canSign: true),
                 store,
-                settings));
+                settings)) { PreviewRenderer = _ => [] };
         await vm.LoadFromPathAsync(pdf);
         await vm.PrintCommand.ExecuteAsync();
         Assert.True(vm.ShowSigningPrompt);
