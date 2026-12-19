@@ -7,9 +7,7 @@ internal sealed record AuthoringPackageApproval(
     string Version,
     string Repository,
     string Sha256,
-    long CompressedBytes,
-    long ExpandedBytes,
-    int Entries);
+    long CompressedBytes);
 
 /// Downloads into operation-owned staging; publication still uses the checked bootstrap transaction.
 internal static class AuthoringPackageDownloads
@@ -34,7 +32,8 @@ internal static class AuthoringPackageDownloads
         Action<AuthoringPackageApproval>? beforeParse = null,
         AuthoringArchiveLimits? limits = null,
         TimeSpan? downloadDeadline = null,
-        CancellationToken cancellationToken = default, HardwareTest.MachinePolicy.MachinePolicySnapshot? approvalPolicy = null)
+        CancellationToken cancellationToken = default, HardwareTest.MachinePolicy.MachinePolicySnapshot? approvalPolicy = null,
+        Action? beforeInspection = null)
     {
         var missing = AuthoringEnvironmentAssessment.Packages(manifest, new(home)).Where(p => !p.Optional && !p.Satisfied).ToArray();
         if (missing.Length == 0) return;
@@ -79,22 +78,23 @@ internal static class AuthoringPackageDownloads
             var archive = Path.Combine(owned, Guid.NewGuid().ToString("N") + ".TapPackage");
             progress?.Invoke($"Downloading {requirement.Package} ({requirement.Version})");
             AuthoringArchiveSnapshot snapshot;
+            HardwareTest.MachinePolicy.MachinePackagePin? pin = null;
+            AuthoringPackageApproval? approval = null;
             using (var source = (download ?? Download)(requirement, repository, cancellationToken))
                 snapshot = AuthoringPackageImport.CaptureArchive(source, archive, cancellationToken,
-                    selectedLimits, operationBudget);
+                    selectedLimits, operationBudget, (digest, length) =>
+                    {
+                        approval = new(requirement.Package, requirement.Version, repository, digest, length);
+                        if (approve is null)
+                            pin = (approvalPolicy ?? HardwareTest.MachinePolicy.MachinePolicyStore.LoadRequired(cancellationToken))
+                                .RequirePackage(digest);
+                        else if (!approve(approval))
+                            throw new AuthoringWorkspaceException($"Downloaded archive for '{requirement.Package}' was not approved for this exact digest.");
+                    }, beforeInspection);
             cancellationToken.ThrowIfCancellationRequested();
-            var approval = new AuthoringPackageApproval(requirement.Package, requirement.Version, repository,
-                snapshot.Sha256, snapshot.CompressedBytes, snapshot.ExpandedBytes, snapshot.Entries);
-            var pin = approve is null
-                ? (approvalPolicy ?? HardwareTest.MachinePolicy.MachinePolicyStore.LoadRequired(cancellationToken)).RequirePackage(snapshot.Sha256)
-                : null;
-            if (approve is not null && !approve(approval))
-                throw new AuthoringWorkspaceException($"Downloaded archive for '{requirement.Package}' was not approved for this exact digest.");
-            cancellationToken.ThrowIfCancellationRequested();
-            // Approval is bound to all captured resource pins. Reopen immediately before parsing so
-            // the parser and importer consume the exact private snapshot that was approved.
+            // Revalidate both the approved digest and the subsequently measured resource limits.
             snapshot = AuthoringPackageImport.ReopenArchiveSnapshot(snapshot, cancellationToken);
-            beforeParse?.Invoke(approval);
+            beforeParse?.Invoke(approval!);
             cancellationToken.ThrowIfCancellationRequested();
             var package = PackageDef.FromPackage(snapshot.Path);
             cancellationToken.ThrowIfCancellationRequested();

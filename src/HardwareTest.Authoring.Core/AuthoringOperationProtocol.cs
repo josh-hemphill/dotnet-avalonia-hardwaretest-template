@@ -15,8 +15,7 @@ public sealed record AuthoringOperationResult(string? Home, PlanContractBatchRep
 }
 internal sealed record AuthoringChildRequest(int Version, string Id, AuthoringOperationKind Kind, string WorkspaceRoot,
     string OwnedRoot, string? Home, bool Offline, string? OfflinePackageSha256 = null,
-    long? OfflinePackageLength = null, long? OfflinePackageExpandedBytes = null,
-    int? OfflinePackageEntries = null,
+    long? OfflinePackageLength = null,
     string PackageRepositoryUrl = AuthoringPackageDownloads.DefaultRepository, string? ImportHomeOverride = null,
     string WorkspaceRootIdentity = "")
 {
@@ -116,16 +115,13 @@ public static class AuthoringOperationChild
                 AuthoringBuildService.Materialize(file, destination);
             }
             var importPath = Path.Combine(request.OwnedRoot, "import.TapPackage");
-            AuthoringArchiveSnapshot? importSnapshot = null;
-            if (request.OfflinePackageSha256 is not null)
+            AuthoringPackageReceipt? importSnapshot = null;
+            if (request.OfflinePackageSha256 is not null || request.OfflinePackageLength is not null)
             {
                 if (request.Kind != AuthoringOperationKind.Bootstrap || request.OfflinePackageLength is null
-                    || request.OfflinePackageExpandedBytes is null || request.OfflinePackageEntries is null)
+                    || string.IsNullOrEmpty(request.OfflinePackageSha256))
                     throw new InvalidDataException("Offline import identity differs from captured request.");
-                importSnapshot = AuthoringPackageImport.OpenArchiveSnapshot(importPath,
-                    request.OfflinePackageSha256, request.OfflinePackageLength.Value,
-                    request.OfflinePackageExpandedBytes.Value, request.OfflinePackageEntries.Value,
-                    cancellationToken);
+                importSnapshot = new(importPath, request.OfflinePackageSha256, request.OfflinePackageLength.Value);
             }
 
             var home = (bootstrapper ?? new OpenTapHomeBootstrapper()).BootstrapOwned(workspace, new BootstrapOptions

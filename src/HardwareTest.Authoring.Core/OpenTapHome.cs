@@ -20,7 +20,7 @@ public sealed class BootstrapOptions
 
     public CancellationToken CancellationToken { get; init; }
 
-    internal AuthoringArchiveSnapshot? OfflinePackageSnapshot { get; init; }
+    internal AuthoringPackageReceipt? OfflinePackageSnapshot { get; init; }
     /// <summary>Allows unsigned inputs only when protected machine policy also selects an isolated development root.</summary>
     public bool AllowUnsignedDevelopmentPackages { get; init; }
 
