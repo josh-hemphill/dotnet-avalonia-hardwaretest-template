@@ -606,6 +606,12 @@
           "StreamJsonRpc": "[2.25.29, )"
         }
       },
+      "hardwaretest.report.worker": {
+        "type": "Project",
+        "dependencies": {
+          "HardwareTest.Reporting.Pdf": "[0.1.0, )"
+        }
+      },
       "hardwaretest.reporting": {
         "type": "Project",
         "dependencies": {
@@ -616,6 +622,7 @@
       "hardwaretest.reporting.pdf": {
         "type": "Project",
         "dependencies": {
+          "PDFtoImage": "[5.4.0, )",
           "System.Security.Cryptography.Pkcs": "[10.0.14, )",
           "TypstInterop": "[2.1.0, )",
           "miPDFlib": "[1.5.2, )"

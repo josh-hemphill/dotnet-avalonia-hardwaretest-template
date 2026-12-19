@@ -31,6 +31,8 @@
     <ProjectReference Include="..\HardwareTest.ShellApps.Notes\HardwareTest.ShellApps.Notes.csproj" />
     <ProjectReference Include="..\HardwareTest.OpenTap.Host\HardwareTest.OpenTap.Host.csproj" />
     <ProjectReference Include="..\HardwareTest.OpenTap.Worker\HardwareTest.OpenTap.Worker.csproj" />
+    <ProjectReference Include="..\HardwareTest.Report.Worker\HardwareTest.Report.Worker.csproj"
+                      ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\HardwareTest.Widgets\HardwareTest.Widgets.csproj" />
   </ItemGroup>
 
@@ -67,5 +69,6 @@
     </PackageReference>
   </ItemGroup>
   <Import Project="../HardwareTest.OpenTap.Host/OpenTapSdkRuntime.targets" />
+  <Import Project="../HardwareTest.Report.Worker/ReportWorkerPublish.targets" />
   <Import Project="OfflineBenchCapability.targets" />
 </Project>

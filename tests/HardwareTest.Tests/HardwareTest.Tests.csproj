@@ -14,6 +14,7 @@
     <ProjectReference Include="..\..\src\HardwareTest.Core\HardwareTest.Core.csproj" />
     <ProjectReference Include="../../examples/AdvancedProcedure/Plugin/HardwareTest.Examples.AdvancedProcedure.csproj" />
     <ProjectReference Include="../../src/HardwareTest.Reporting/HardwareTest.Reporting.csproj" />
+    <ProjectReference Include="../../src/HardwareTest.Report.Worker/HardwareTest.Report.Worker.csproj" />
     <ProjectReference Include="..\..\src\HardwareTest.Deployment\HardwareTest.Deployment.csproj" />
     <ProjectReference Include="..\..\src\HardwareTest.OpenTap.Host\HardwareTest.OpenTap.Host.csproj" />
     <ProjectReference Include="..\..\src\HardwareTest.OpenTap.Worker\HardwareTest.OpenTap.Worker.csproj" />
@@ -51,4 +52,5 @@
     </PackageReference>
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
   </ItemGroup>
+  <Import Project="../../src/HardwareTest.Report.Worker/ReportWorkerPublish.targets" />
 </Project>

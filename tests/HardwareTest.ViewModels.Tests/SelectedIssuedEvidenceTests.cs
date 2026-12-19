@@ -215,7 +215,7 @@ public sealed class SelectedIssuedEvidenceTests : IDisposable
 
         await vm.PrintCommand.ExecuteAsync();
 
-        Assert.Equal(tamperOld ? null : old.PdfPath, printer.PrintedPath);
+        Assert.Equal(tamperOld ? null : await File.ReadAllBytesAsync(old.PdfPath), printer.PrintedBytes);
         Assert.False(vm.ShowSigningPrompt);
         Assert.Equal(old.PdfPath, vm.PdfPath);
         if (tamperOld) Assert.Contains("issued revision remains unchanged", vm.Status, StringComparison.Ordinal);
@@ -224,11 +224,11 @@ public sealed class SelectedIssuedEvidenceTests : IDisposable
 
     private sealed class CapturingPrinter : IReportPrintService
     {
-        public string? PrintedPath { get; private set; }
+        public byte[]? PrintedBytes { get; private set; }
         public Task<string> PrintAsync(string pdfPath, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            PrintedPath = pdfPath;
+            PrintedBytes = File.ReadAllBytes(pdfPath);
             return Task.FromResult("Submitted to printer.");
         }
     }
@@ -278,13 +278,13 @@ public sealed class SelectedIssuedEvidenceTests : IDisposable
         { UiScheduler = action => action(), PreviewRenderer = _ => [] };
         await preview.LoadFromPathAsync(upper);
         await preview.PrintCommand.ExecuteAsync();
-        Assert.Null(printer.PrintedPath);
+        Assert.Null(printer.PrintedBytes);
         Assert.False(preview.ShowSigningPrompt);
         Assert.Equal(upper, preview.PdfPath);
         Assert.Contains("issued revision remains unchanged", preview.Status, StringComparison.Ordinal);
         await preview.LoadFromPathAsync(old.PdfPath);
         await preview.PrintCommand.ExecuteAsync();
-        Assert.Equal(old.PdfPath, printer.PrintedPath);
+        Assert.Equal(await File.ReadAllBytesAsync(old.PdfPath), printer.PrintedBytes);
         Assert.False(preview.ShowSigningPrompt);
     }
 
@@ -315,22 +315,39 @@ public sealed class SelectedIssuedEvidenceTests : IDisposable
             case "Print": await preview.PrintCommand.ExecuteAsync(); break;
         }
         var blocked = required && action != "Open";
-        Assert.Equal(blocked ? null : selected.PdfPath, actions.Path);
+        Assert.Equal(blocked ? null : await File.ReadAllBytesAsync(selected.PdfPath), actions.Bytes);
         Assert.False(preview.ShowSigningPrompt);
         Assert.Equal(selected.PdfPath, preview.PdfPath);
         Assert.False(preview.IsBusy);
         if (blocked) Assert.Contains("Report action failed", preview.Status, StringComparison.Ordinal);
     }
 
-    private sealed class CapturingActions : IReportDesktopActions, IReportPrintService
+    private sealed class CapturingActions : IReportDesktopActions, IReportPrintService,
+        IRevalidatingReportSaveActions
     {
-        public string? Path { get; private set; }
+        public byte[]? Bytes { get; private set; }
         public Task<string?> SaveCopyAsync(string path, CancellationToken cancellationToken = default)
-        { cancellationToken.ThrowIfCancellationRequested(); Path = path; return Task.FromResult<string?>("saved.pdf"); }
+        { cancellationToken.ThrowIfCancellationRequested(); Bytes = File.ReadAllBytes(path); return Task.FromResult<string?>("saved.pdf"); }
+        public Task<IReportSaveTarget?> PickSaveCopyDestinationAsync(
+            string path, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult<IReportSaveTarget?>(new SaveTarget());
+        }
+        public Task<string> SaveCopyToAsync(
+            string path, IReportSaveTarget target, CancellationToken cancellationToken = default)
+        { cancellationToken.ThrowIfCancellationRequested(); Bytes = File.ReadAllBytes(path); return Task.FromResult(target.DisplayName); }
         public Task<string> PrintAsync(string path, CancellationToken cancellationToken = default)
-        { cancellationToken.ThrowIfCancellationRequested(); Path = path; return Task.FromResult("Printed."); }
+        { cancellationToken.ThrowIfCancellationRequested(); Bytes = File.ReadAllBytes(path); return Task.FromResult("Printed."); }
         public Task OpenInViewerAsync(string path, CancellationToken cancellationToken = default)
-        { cancellationToken.ThrowIfCancellationRequested(); Path = path; return Task.CompletedTask; }
+        { cancellationToken.ThrowIfCancellationRequested(); Bytes = File.ReadAllBytes(path); return Task.CompletedTask; }
+
+        private sealed class SaveTarget : IReportSaveTarget
+        {
+            public string DisplayName => "saved.pdf";
+            public string LocalPath => System.IO.Path.Combine(System.IO.Path.GetTempPath(), "saved.pdf");
+            public void Dispose() { }
+        }
     }
 
     private async Task<(FileRunStore, TestRunRecord, ReportAttestationService, RunReportArtifact, RunReportArtifact)> CreateIssuesAsync(bool unrevisioned)

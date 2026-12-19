@@ -12,11 +12,11 @@ public sealed class WindowsReportPrintingTests
         if (!OperatingSystem.IsWindows()) return;
         IPrintWorker worker = new StaPrintWorker();
         var caller = Environment.CurrentManagedThreadId;
-        var observed = await worker.RunAsync(() => (Environment.CurrentManagedThreadId, Thread.CurrentThread.GetApartmentState()));
+        var observed = await worker.RunAsync(_ => (Environment.CurrentManagedThreadId, Thread.CurrentThread.GetApartmentState()));
         Assert.NotEqual(caller, observed.CurrentManagedThreadId);
         Assert.Equal(ApartmentState.STA, observed.Item2);
-        _ = await Assert.ThrowsAsync<IOException>(() => worker.RunAsync<int>(() => throw new IOException("renderer failure")));
-        Assert.Equal(42, await worker.RunAsync(() => 42));
+        _ = await Assert.ThrowsAsync<IOException>(() => worker.RunAsync<int>(_ => throw new IOException("renderer failure")));
+        Assert.Equal(42, await worker.RunAsync(_ => 42));
     }
 
     [Fact]
@@ -220,8 +220,19 @@ public sealed class WindowsReportPrintingTests
             Service = new WindowsReportPrintService(_ => Task.FromResult((nint)42), Backend, new Renderer(Document), new Worker());
         }
     }
-    private sealed class Worker : IPrintWorker { public Task<T> RunAsync<T>(Func<T> action) => Task.Run(action); }
-    private sealed class Renderer(Document document) : IPdfPrintRenderer { public IPdfPrintDocument Open(string pdfPath) => document; }
+    private sealed class Worker : IPrintWorker
+    {
+        public Task<T> RunAsync<T>(Func<CancellationToken, T> action, CancellationToken cancellationToken = default)
+            => Task.Run(() => action(cancellationToken), cancellationToken);
+    }
+    private sealed class Renderer(Document document) : IPdfPrintRenderer
+    {
+        public IPdfPrintDocument Open(string pdfPath, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return document;
+        }
+    }
     private sealed class Backend(Session session) : IWindowsPrintBackend
     {
         public nint Owner { get; private set; }
@@ -235,8 +246,9 @@ public sealed class WindowsReportPrintingTests
         public List<Page> Pages { get; } = [];
         public Action? OnRender { get; set; }
         public bool Disposed { get; private set; }
-        public IPrintPage RenderPage(int zeroBasedPage)
+        public IPrintPage RenderPage(int zeroBasedPage, CancellationToken cancellationToken = default)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             Rendered.Add(zeroBasedPage);
             var page = new Page();
             Pages.Add(page);

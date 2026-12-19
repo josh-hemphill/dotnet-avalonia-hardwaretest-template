@@ -20,9 +20,12 @@ public interface IPrintPage : IDisposable
 public interface IPdfPrintDocument : IDisposable
 {
     IReadOnlyList<PdfPageSize> PageSizes { get; }
-    IPrintPage RenderPage(int zeroBasedPage);
+    IPrintPage RenderPage(int zeroBasedPage, CancellationToken cancellationToken = default);
 }
-public interface IPdfPrintRenderer { IPdfPrintDocument Open(string pdfPath); }
+public interface IPdfPrintRenderer
+{
+    IPdfPrintDocument Open(string pdfPath, CancellationToken cancellationToken = default);
+}
 public interface IWindowsPrintBackend
 {
     IWindowsPrintSession ShowDialog(nint owner, int pageCount);
@@ -40,7 +43,10 @@ public interface IWindowsPrintSession : IDisposable
     void EndDocument();
     void AbortDocument();
 }
-public interface IPrintWorker { Task<T> RunAsync<T>(Func<T> action); }
+public interface IPrintWorker
+{
+    Task<T> RunAsync<T>(Func<CancellationToken, T> action, CancellationToken cancellationToken = default);
+}
 
 public static class SharedPdfRenderingGate
 {

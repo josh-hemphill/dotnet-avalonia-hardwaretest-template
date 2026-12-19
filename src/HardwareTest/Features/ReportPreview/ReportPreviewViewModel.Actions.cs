@@ -17,6 +17,7 @@ public partial class ReportPreviewViewModel
         long version;
         CancellationToken token;
         string? path;
+        PreviewState? preview;
         lock (_selectionLock)
         {
             if (_selectionLoading || (expectedVersion is not null && expectedVersion != _selectionVersion)
@@ -24,12 +25,14 @@ public partial class ReportPreviewViewModel
             version = _selectionVersion;
             token = _selectionCancellation.Token;
             path = PdfPath;
+            preview = _activePreview;
         }
         var selectedPath = path;
         try
         {
             await BeginActionAsync().ConfigureAwait(false);
-            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path) || preview is null
+                || preview.Released || !ReportAttestationService.PathEquals(preview.SelectedPath, path))
             {
                 await RunOnUiAsync(() => { if (version == _selectionVersion) Status = "No PDF selected."; }).ConfigureAwait(false);
                 return;
@@ -87,8 +90,14 @@ public partial class ReportPreviewViewModel
                 if (selection is null) return;
                 version = selection.Version;
                 token = selection.Token;
+                lock (_selectionLock)
+                {
+                    preview = _activePreview;
+                    if (preview is null || preview.Released
+                        || !ReportAttestationService.PathEquals(preview.SelectedPath, path)) return;
+                }
             }
-            await PerformActionAsync(action, path, token).ConfigureAwait(false);
+            await PerformActionAsync(action, path, preview, version, token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
@@ -220,7 +229,15 @@ public partial class ReportPreviewViewModel
                 }).ConfigureAwait(false);
                 return;
             }
-            await PerformActionAsync(pending.Action, revision.PdfPath, selection.Token).ConfigureAwait(false);
+            PreviewState? preview;
+            lock (_selectionLock)
+            {
+                preview = _activePreview;
+                if (preview is null || preview.Released
+                    || !ReportAttestationService.PathEquals(preview.SelectedPath, revision.PdfPath)) return;
+            }
+            await PerformActionAsync(
+                pending.Action, revision.PdfPath, preview, selection.Version, selection.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
