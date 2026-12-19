@@ -355,6 +355,43 @@ public sealed class ReportAttestationServiceTests
         Assert.False(authorization.IsActive);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Simulation_profile_alone_blocks_ordinary_mock_evidence_and_revokes_pending_actions(bool canSign)
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var run = await SeedCertificationRunAsync(store);
+        Assert.Null(run.Simulation);
+        var settings = new AppSettings
+        {
+            UseMockVisa = true, UseMockOperatorCredential = true,
+            RequireAttestationBeforeExport = true, AllowPresenceInLieuOfSigning = true,
+        };
+        var service = new FixtureReportAttestationService(new MockOperatorCredentialBroker(canSign: canSign),
+            store, settings);
+        var issued = await service.AttestForActionAsync(run, ReportKinds.Certification, ReportActionKind.Print);
+        Assert.True(issued.Succeeded, issued.Message);
+        var grant = Assert.IsType<ReportActionAuthorization>(issued.Authorization);
+        var artifact = Assert.Single(run.Reports, item => item.RevisionId == issued.Attestation!.RevisionId);
+        Assert.True(grant.TryAdopt(grant.TransitionId, run.RunId, artifact.RevisionId!, artifact.Kind, artifact.PdfPath));
+        Assert.Equal(canSign, service.HasValidAttestation(run, ReportKinds.Certification));
+
+        settings.NativeGpibSimulation = new("transcript.json", new string('A', 64));
+        Assert.Empty(settings.NativeGpibEndpoints);
+        Assert.Empty(settings.SerialEndpoints);
+        Assert.False(service.HasValidAttestation(run, ReportKinds.Certification));
+        Assert.Throws<InvalidOperationException>(() => grant.Consume(new ReportActionSubmission(artifact.PdfPath)));
+        var denied = await service.AttestForActionAsync(run, ReportKinds.Certification, ReportActionKind.Print);
+        Assert.False(denied.Succeeded);
+        Assert.Null(denied.Authorization);
+        Assert.Single(run.Attestations);
+        settings.NativeGpibSimulation = null;
+        Assert.Equal(canSign, service.HasValidAttestation(run, ReportKinds.Certification));
+        Assert.True((await service.AttestForActionAsync(run, ReportKinds.Certification, ReportActionKind.Print)).Succeeded);
+    }
+
     [Fact]
     public async Task Simulation_provenance_is_diagnostic_only_and_cannot_issue()
     {

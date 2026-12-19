@@ -887,6 +887,7 @@ public class ReportAttestationService : IReportAttestationService
     private bool AllowsMockSession(ReportPolicySnapshot policy, IOperatorCredentialBroker broker)
         => broker.IsMock && policy.IsIsolatedNonProduction
             && _settings.UseMockOperatorCredential && _settings.UseMockVisa
+            && _settings.NativeGpibSimulation is null
             && _settings.NativeGpibEndpoints.Count == 0 && _settings.SerialEndpoints.Count == 0;
 
     private bool AllowsPhysicalSession(ReportPolicySnapshot policy, IOperatorCredentialBroker broker)
