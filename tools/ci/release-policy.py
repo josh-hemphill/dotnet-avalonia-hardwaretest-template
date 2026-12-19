@@ -81,8 +81,29 @@ def secure_windows(path):
     acl("/setowner", "*S-1-5-32-544")
 
 
+def approve_station(policy, installation):
+    receipt = installation / "station-receipt.json"
+    info = json.loads(receipt.read_bytes())
+    release = policy["authoringPins"][0]
+    if (info["releaseSha256"].lower() != release["releaseSha256"].lower()
+            or info["rid"] != release["runtimeIdentifier"]):
+        raise ValueError("Installed fixture does not match the test release")
+    module = installation / "app" / "HardwareTest.dll"
+    policy.update(installationDirectory=str(installation), modulePath=str(module), moduleSha256=digest(module),
+                  releasePins=[dict(receiptSha256=digest(receipt), releaseSha256=info["releaseSha256"],
+                                    runtimeIdentifier=info["rid"], signer=SIGNER)])
+
+
+def write_protected(target, saved):
+    if WINDOWS:
+        target.write_bytes(saved.read_bytes())
+        secure_windows(target)
+    else:
+        subprocess.run(["sudo", "install", "-o", "root", "-g", "root", "-m", "0644", str(saved), str(target)], check=True)
+
+
 def main():
-    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("HARDWARETEST_RELEASE_RUNNER") != "github-hosted":
+    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RELEASE_FIXTURE_RUNNER_KIND") != "github-hosted":
         raise RuntimeError("Only a disposable hosted runner can provision a release test fixture")
     scratch = Path(sys.argv[1]).resolve(strict=True)
     action = sys.argv[2]
@@ -110,14 +131,15 @@ def main():
             return
         existing = json.loads(saved.read_bytes())
         policy = existing.get("packages", existing)
-        extend(policy, action, Path(sys.argv[3]))
+        if action == "station":
+            installed = Path(sys.argv[3]).resolve(strict=True)
+            approve_station(policy, installed)
+            (scratch / "fixture-station.txt").write_text(str(installed), encoding="utf-8")
+        else:
+            extend(policy, action, Path(sys.argv[3]))
     payload = policy
     saved.write_text(json.dumps(payload), encoding="utf-8")
-    if WINDOWS:
-        target.write_bytes(saved.read_bytes())
-        secure_windows(target)
-    else:
-        subprocess.run(["sudo", "install", "-o", "root", "-g", "root", "-m", "0644", str(saved), str(target)], check=True)
+    write_protected(target, saved)
 
 
 if __name__ == "__main__":
