@@ -39,7 +39,7 @@ internal static partial class ProcedureVerification
         var rejected = await worker.RunSelectionAsync(selector.Path, cancellationToken: timeout.Token);
         Check(rejected.Result == RunResult.Error && rejected.Samples.Count == 0
             && rejected.ErrorMessage?.Contains("Run the full procedure", StringComparison.Ordinal) == true,
-            "A selected suite bypassed prerequisites or failed to explain how to run it.");
+            $"A selected suite bypassed prerequisites or failed to explain how to run it. Result {rejected.Result}, samples {rejected.Samples.Count}, error {rejected.ErrorMessage}");
 
         var cancelled = await RespondAsync(worker, [], cancelAtConfiguration: true, timeout.Token);
         Check(cancelled.Result == RunResult.Cancelled, $"Unexpected cancel result {cancelled.Result}.");
@@ -51,7 +51,7 @@ internal static partial class ProcedureVerification
         Check(interrupted.Result == RunResult.Cancelled && HasFixtureReset(interrupted)
             && interrupted.Events.Any(mark => mark.Name == "fixture.configuration.started" && mark.Label == "Crossed")
             && !interrupted.Events.Any(mark => mark.Name == "fixture.configuration"),
-            "Aborting a started configuration did not reset the fixture or recorded a completion.");
+            $"Aborting a started configuration did not reset the fixture or recorded a completion. {interrupted.Result}, {interrupted.ErrorMessage}, reset {HasFixtureReset(interrupted)}");
         Console.WriteLine("Cancelled at the prompt and during simulated settling. Both runs reset with no configuration completion.");
 
         await worker.LoadPlanAsync(programPath, timeout.Token);

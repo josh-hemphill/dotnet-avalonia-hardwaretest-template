@@ -458,7 +458,8 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
                 _commissioningUses,
                 StopForResourceLimit,
                 retentionBudget,
-                ContinueOrdinaryWork);
+                ContinueOrdinaryWork,
+                CanRetainCancellationEvent);
 
             var journal = new DeviceOperationJournal(plan, Guid.NewGuid(),
                 DeviceRecoveryPolicy.Read(Environment.GetEnvironmentVariable(DeviceRecoveryPolicy.Variable), _logger),
@@ -681,6 +682,13 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
                 catch { /* Diagnostics cannot strand run ownership. */ }
             }
         }
+    }
+
+    private bool CanRetainCancellationEvent()
+    {
+        if (!Control.IsCancellationRequested || ResourceLimitMessage is not null) return false;
+        var elapsed = _clock.UtcNow - _runStartedAt;
+        return elapsed >= TimeSpan.Zero && elapsed < _resourceLimits.MaximumRunDuration;
     }
 
     private bool ContinueOrdinaryWork()
