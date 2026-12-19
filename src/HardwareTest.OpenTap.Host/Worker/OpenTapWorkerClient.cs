@@ -90,6 +90,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
     private readonly CancellationToken _shutdownToken;
     private CancellationTokenSource? _runStartup;
     private int _physicalUnavailable;
+    internal TimeSpan ReadinessTimeout { get; init; } = TimeSpan.FromSeconds(15);
     /// Test-only policy injection used by the separately built Worker fixture. Production
     /// composition has no setter and always resolves the platform machine location.
     internal PhysicalPolicySnapshot? TestMachinePolicy { get; init; }
@@ -864,7 +865,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
                         terminalSafetyConfirmed = false;
                     if (!terminalSafetyConfirmed)
                     {
-                        Volatile.Write(ref _physicalUnavailable, 1);
+                        Interlocked.CompareExchange(ref _physicalUnavailable, 1, 0);
                         summary = summary with
                         {
                             Result = RunResult.Error,
@@ -897,7 +898,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
                 {
                     if (!terminalSafetyConfirmed)
                     {
-                        Volatile.Write(ref _physicalUnavailable, 1);
+                        Interlocked.CompareExchange(ref _physicalUnavailable, 1, 0);
                         TryInvalidatePhysicalRecovery("Physical execution ended without matched terminal station safety feedback.");
                     }
                     if (!await DisablePhysicalEnableOnceAsync("Physical enable retirement failed.").ConfigureAwait(false))
@@ -953,14 +954,15 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         }
 
         var generation = _runGeneration;
-        var response = await _process.RequestGeneration(generation, WorkerProtocol.PrepareRun,
-            new WorkerPrepareRunRequest { RunId = runId, StepPath = stepPath, IncludeCleanup = includeCleanup },
-            WorkerJsonContext.Default.WorkerPrepareRunRequest, cancellationToken, runAttempt: _runAttempt)
-            .ConfigureAwait(false);
-        ThrowIfFailed(response);
-        var prepared = WorkerProtocol.ReadPayload(response, WorkerJsonContext.Default.WorkerPrepareRunResult)
-            ?? throw new InvalidOperationException("Worker physical readiness response was empty.");
-        if (!prepared.Required) return null;
+        var channel = _process.ReadinessFor(generation);
+        if (channel is null) return null; // Only mock initialization omits the channel.
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        budget.CancelAfter(ReadinessTimeout);
+        var token = budget.Token;
+        var prepared = await channel.ExchangeAsync(new WorkerPrepareRunRequest
+            { RunId = runId, StepPath = stepPath, IncludeCleanup = includeCleanup }, token).ConfigureAwait(false);
+        if (prepared.Error is { } errorMessage) throw new InvalidOperationException(errorMessage);
+        if (!prepared.Required) throw new InvalidOperationException("Worker did not require physical readiness.");
         var challenge = prepared.Challenge ?? throw new InvalidOperationException("Worker omitted its physical readiness challenge.");
         var operatorPolicy = TestMachinePolicy is { } fixturePolicy
             ? fixturePolicy.Revalidate()
@@ -972,14 +974,29 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         }
         if (_safety is not IPhysicalRunInterlock interlock)
             throw new InvalidOperationException("Physical execution requires a recording station interlock adapter; the no-op controller is never accepted.");
-        if (Volatile.Read(ref _physicalUnavailable) != 0 && !interlock.IsRecoveryConfirmed)
-            throw new InvalidOperationException("Physical execution remains unavailable until fresh independent recovery feedback matches this station.");
-        if (!interlock.IsArmed || !interlock.IsRecoveryConfirmed)
-            throw new InvalidOperationException("The station interlock is not armed with current recovery feedback.");
         var expiry = DateTimeOffset.FromUnixTimeMilliseconds(challenge.ExpiresAtUnixMilliseconds);
-        if (expiry <= _clock.UtcNow) throw new InvalidOperationException("Worker physical readiness challenge expired before adapter confirmation.");
-        var lease = interlock.Acquire(new PhysicalRunChallenge(challenge.StationId, challenge.Nonce,
-            expiry, challenge.CanonicalBytes()));
+        var recovery = new PhysicalRecoveryChallenge(challenge.StationId, challenge.SessionGeneration,
+            challenge.PolicyDigest, challenge.Nonce, expiry);
+        IPhysicalRunLease lease;
+        Task<IPhysicalRunLease>? acquisition = null;
+        try
+        {
+            var feedback = await Task.Run(() => interlock.ConfirmRecoveryAsync(recovery, token), token)
+                .WaitAsync(token).ConfigureAwait(false);
+            if (!interlock.IsArmed || !feedback.Safe || feedback.Challenge != recovery || expiry <= _clock.UtcNow)
+                throw new InvalidOperationException("Physical execution remains unavailable until fresh independent recovery feedback matches this station.");
+            if (Volatile.Read(ref _physicalUnavailable) == 2)
+                throw new InvalidOperationException("Interlock failed to persist recovery invalidation. Service is required.");
+            acquisition = Task.Run(() => interlock.AcquireAsync(new PhysicalRunChallenge(challenge.StationId,
+                challenge.Nonce, expiry, challenge.CanonicalBytes()), token), token);
+            lease = await acquisition.WaitAsync(token).ConfigureAwait(false);
+        }
+        catch
+        {
+            TryInvalidatePhysicalRecovery("Physical recovery or enable was not confirmed before admission.");
+            if (acquisition is not null) _ = WithdrawLateAcquisitionAsync(acquisition);
+            throw;
+        }
         try
         {
             if (!lease.IsPhysicalEnableAsserted || lease.Signature.Length == 0 || string.IsNullOrWhiteSpace(lease.SignerId))
@@ -990,9 +1007,12 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
                 SignerId = lease.SignerId,
                 Signature = [.. lease.Signature],
             };
-            if (payload is WorkerRunRequest full) full.Permit = permit;
-            else ((WorkerRunSelectionRequest)(object)payload!).Permit = permit;
-            Volatile.Write(ref _physicalUnavailable, 0);
+            var receipt = await channel.ExchangeAsync(new WorkerPrepareRunRequest { ControlPermit = permit }, token)
+                .ConfigureAwait(false);
+            if (!receipt.Accepted || expiry <= _clock.UtcNow || _process.Generation != generation)
+                throw new InvalidOperationException(receipt.Error ?? "Worker did not accept the current permit.");
+            if (Interlocked.CompareExchange(ref _physicalUnavailable, 0, 1) == 2)
+                throw new InvalidOperationException("Interlock recovery invalidation remains unresolved.");
             return lease;
         }
         catch
@@ -1011,6 +1031,18 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             finally { lease.Dispose(); }
             throw;
         }
+    }
+
+    private async Task WithdrawLateAcquisitionAsync(Task<IPhysicalRunLease> acquisition)
+    {
+        try
+        {
+            using var lease = await acquisition.ConfigureAwait(false);
+            using var stop = new CancellationTokenSource(_killTimeout);
+            await lease.DisablePhysicalEnableAsync(stop.Token).WaitAsync(stop.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (acquisition.IsCanceled) { }
+        catch (Exception error) { _logger.Warning(error, "Failed or delayed station acquisition remained unavailable."); }
     }
 
     private void HandleRunEvent(WorkerEnvelope envelope, IProgress<OpenTapProgress>? progress)
@@ -1628,10 +1660,11 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
     private void TryInvalidatePhysicalRecovery(string reason)
     {
         if (_safety is not IPhysicalRunInterlock interlock) return;
-        Volatile.Write(ref _physicalUnavailable, 1);
+        Interlocked.CompareExchange(ref _physicalUnavailable, 1, 0);
         try { interlock.InvalidateRecovery(reason); }
         catch (Exception error)
         {
+            Volatile.Write(ref _physicalUnavailable, 2);
             try { _logger.Warning(error, "Station interlock recovery invalidation failed; physical reuse remains locally latched."); }
             catch { /* Diagnostics cannot clear the local physical-unavailable latch. */ }
         }

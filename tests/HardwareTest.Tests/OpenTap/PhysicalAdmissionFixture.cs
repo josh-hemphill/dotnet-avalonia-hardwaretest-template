@@ -89,8 +89,24 @@ internal sealed class PhysicalAdmissionFixture : IDisposable
         public void SafeIdle() => _ = Interlocked.Increment(ref _fallbacks);
         public void InvalidateRecovery(string reason)
         {
+            if (FailInvalidation) throw new InvalidOperationException("Fixture invalidation failed.");
             IsRecoveryConfirmed = false;
             RecoveryInvalidation = reason;
+        }
+        internal PhysicalRecoveryFeedback? LastFeedback { get; private set; }
+        internal bool ReplayFeedback { get; set; }
+        internal bool StallRecovery { get; set; }
+        internal bool FailInvalidation { get; set; }
+        public async Task<PhysicalRecoveryFeedback> ConfirmRecoveryAsync(PhysicalRecoveryChallenge challenge, CancellationToken token)
+        {
+            if (StallRecovery) await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            if (ReplayFeedback && LastFeedback is not null) return LastFeedback;
+            return LastFeedback = new PhysicalRecoveryFeedback(challenge, IsRecoveryConfirmed);
+        }
+        public Task<IPhysicalRunLease> AcquireAsync(PhysicalRunChallenge challenge, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            return Task.FromResult(Acquire(challenge));
         }
         public IPhysicalRunLease Acquire(PhysicalRunChallenge challenge)
         {

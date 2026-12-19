@@ -129,14 +129,16 @@ internal static class WindowsReportWorkerLauncher
             childInput.Dispose();
             childOutput.Dispose();
             childError.Dispose();
+            // CreatePipe produces synchronous handles. Keep the native process handle
+            // until all parent streams are ready so a setup failure can still reap it.
+            var input = new FileStream(parentInput, FileAccess.Write, 4096, isAsync: false);
+            var output = new FileStream(parentOutput, FileAccess.Read, 4096, isAsync: false);
+            var errorStream = new FileStream(parentError, FileAccess.Read, 4096, isAsync: false);
+            var error = new StreamReader(errorStream, Encoding.UTF8, true, 1024, leaveOpen: false);
             CloseHandle(processInfo.Thread);
             CloseHandle(processInfo.Process);
             processInfo = default;
 
-            var input = new FileStream(parentInput, FileAccess.Write, 4096, isAsync: true);
-            var output = new FileStream(parentOutput, FileAccess.Read, 4096, isAsync: true);
-            var errorStream = new FileStream(parentError, FileAccess.Read, 4096, isAsync: true);
-            var error = new StreamReader(errorStream, Encoding.UTF8, true, 1024, leaveOpen: false);
             return new WindowsWorkerProcess(process, input, output, error);
         }
         catch (Exception launchError)
@@ -204,10 +206,12 @@ internal static class WindowsReportWorkerLauncher
 
     private static nint GetOrCreateAppContainerSid()
     {
-        var result = DeriveAppContainerSidFromAppContainerName(ProfileName, out var sid);
-        if (result >= 0) return sid;
-        result = CreateAppContainerProfile(ProfileName, "HardwareTest report worker",
-            "No-capability native report processing", 0, 0, out sid);
+        // Deriving a SID alone does not provision the user's profile.
+        const int alreadyExists = unchecked((int)0x800700B7);
+        var result = CreateAppContainerProfile(ProfileName, "HardwareTest report worker",
+            "No-capability native report processing", 0, 0, out var sid);
+        if (result == alreadyExists)
+            result = DeriveAppContainerSidFromAppContainerName(ProfileName, out sid);
         if (result < 0)
             throw new Win32Exception(result & 0xffff, "Could not create the report worker AppContainer profile.");
         return sid;
@@ -253,7 +257,10 @@ internal static class WindowsReportWorkerLauncher
     }
 
     private static void ThrowLastError(string message)
-        => throw new Win32Exception(Marshal.GetLastPInvokeError(), message);
+    {
+        int code = Marshal.GetLastPInvokeError();
+        throw new Win32Exception(code, $"{message} (Win32 {code})");
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct SecurityAttributes

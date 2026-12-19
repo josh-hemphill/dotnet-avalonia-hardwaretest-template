@@ -6,9 +6,13 @@ namespace HardwareTest.Core.Engine;
 /// </summary>
 public interface IPhysicalRunInterlock : ISafetyController
 {
-    bool IsRecoveryConfirmed { get; }
+    /// Sample independent station feedback for this attempt, including after app or Worker restart.
+    /// A stale observation or unresolved persistent latch must return Safe=false.
+    Task<PhysicalRecoveryFeedback> ConfirmRecoveryAsync(PhysicalRecoveryChallenge challenge, CancellationToken token);
     void InvalidateRecovery(string reason);
-    IPhysicalRunLease Acquire(PhysicalRunChallenge challenge);
+    /// Persist a pending-use latch before asserting enable. Cancellation must withdraw enable.
+    /// Release the latch only after matched safe terminal feedback or independent station recovery.
+    Task<IPhysicalRunLease> AcquireAsync(PhysicalRunChallenge challenge, CancellationToken token);
 }
 
 /// <summary>
@@ -23,6 +27,10 @@ public interface IPhysicalRunInterlockFactory
 
 public sealed record MachineInterlockConfiguration(string StationId, long PolicyGeneration,
     string PolicyDigest, string ModulePath);
+
+public sealed record PhysicalRecoveryChallenge(string StationId, string SessionGeneration, string PolicyDigest,
+    string Nonce, DateTimeOffset ExpiresAt);
+public sealed record PhysicalRecoveryFeedback(PhysicalRecoveryChallenge Challenge, bool Safe);
 
 public sealed record PhysicalRunChallenge(string StationId, string Nonce,
     DateTimeOffset ExpiresAt, byte[] CanonicalBytes);

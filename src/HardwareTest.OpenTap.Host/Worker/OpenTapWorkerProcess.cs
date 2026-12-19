@@ -24,6 +24,17 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
     private readonly object _lifecycleSync = new();
     private readonly SemaphoreSlim _startGate = new(1, 1);
     private long _generation;
+    private PhysicalReadinessChannel? _readiness;
+
+    internal PhysicalReadinessChannel? ReadinessFor(long generation)
+    {
+        lock (_lifecycleSync)
+        {
+            if (_process is null || Generation != generation)
+                throw new InvalidOperationException("Worker generation changed before readiness.");
+            return _readiness;
+        }
+    }
     internal long Generation => Interlocked.Read(ref _generation);
     private int? _lastExitCode;
     private Process? _process;
@@ -174,7 +185,11 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
                 committingReplacement?.Invoke(); // Internal view invalidation, before old-channel commitment.
                 StopUnderLock(writeDossier: false);
                 if (startup.MachinePolicy is { } launchPolicy)
+                {
                     _ = launchPolicy.Revalidate();
+                    _readiness = new PhysicalReadinessChannel();
+                    psi.Environment[PhysicalReadinessChannel.AddressVariable] = _readiness.Address;
+                }
                 generation = Generation;
                 _lastExitCode = null;
                 if (!process.Start()) throw new InvalidOperationException($"Failed to start OpenTAP worker '{exe}'.");
@@ -404,6 +419,8 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
     private void StopUnderLock(bool writeDossier)
     {
         _ = writeDossier;
+        _readiness?.Dispose();
+        _readiness = null;
         try
         {
             _rpc?.Dispose();

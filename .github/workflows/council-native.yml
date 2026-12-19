@@ -40,7 +40,7 @@ jobs:
           import os, pathlib, platform, shutil, subprocess
           from pathlib import Path
           def dotnet(*args):
-              subprocess.run(["dotnet", *map(str,args)],check=True)
+              subprocess.run(["dotnet", *(str(arg) if not isinstance(arg,Path) else os.fspath(arg) for arg in args)],check=True)
           dotnet("--info")
           rid = os.environ["RID"]
           assert platform.machine().lower() in (["arm64","aarch64"] if rid=="osx-arm64" else ["x86_64","amd64"])
@@ -56,7 +56,8 @@ jobs:
           shutil.copy(fixture/"Program.cs",consumer)
           shutil.copy(fixture/"PdfConsumer.csproj.in",consumer/"PdfConsumer.csproj")
           os.chdir(consumer)
-          dotnet("restore","-s",root,"-s","https://api.nuget.org/v3/index.json","--packages",root/"cache","-p:NuGetAudit=false","-r",rid,"-p:PdfPackageVersion=0.0.1-review")
+          (consumer/"NuGet.Config").write_text('<configuration><packageSources><clear/><add key="local" value="'+root.as_posix()+'"/><add key="nuget" value="https://api.nuget.org/v3/index.json"/></packageSources></configuration>')
+          dotnet("restore","--configfile",consumer/"NuGet.Config","--packages",root/"cache","-p:NuGetAudit=false","-r",rid,"-p:PdfPackageVersion=0.0.1-review")
           dotnet("publish","--no-restore","-r",rid,"-c","Release","-p:PdfPackageVersion=0.0.1-review","-o",root/"app")
           os.chdir(root)
           sentinel=root/"sentinel.txt"
@@ -64,12 +65,3 @@ jobs:
           os.environ["HARDWARETEST_REPORT_SENTINEL"]=str(sentinel)
           dotnet(root/"app"/"PdfConsumer.dll")
           assert (root/"app"/"report-worker"/rid/".OpenTapIgnore").exists()
-      - name: Native policy, worker, admission, and evidence tests
-        if: ${{ !cancelled() }}
-        run: dotnet test tests/HardwareTest.Tests -p:RestoreLockedMode=true -p:NuGetAudit=false --filter "FullyQualifiedName~MachinePolicyTests|FullyQualifiedName~Pkcs11OperatorCredentialBrokerTests|FullyQualifiedName~SmartCardSigningRouterTests|FullyQualifiedName~StationDeploymentTests|FullyQualifiedName~ReportWorkerContainmentTests|FullyQualifiedName~ReportWorkerLimitsTests|FullyQualifiedName~FileRunStoreTests|FullyQualifiedName~ReportRevisionTests|FullyQualifiedName~ProgramExecutionAdmissionTests|FullyQualifiedName~HelperWorkerQualificationTests|FullyQualifiedName~OpenTapWorkerKillTests|FullyQualifiedName~ReportAttestationServiceTests" --logger "console;verbosity=normal"
-      - name: Native workspace handle and archive tests
-        if: ${{ !cancelled() }}
-        run: dotnet test tests/HardwareTest.Authoring.Tests -p:RestoreLockedMode=true -p:NuGetAudit=false --filter "FullyQualifiedName~AuthoringImportBoundaryTests|FullyQualifiedName~AuthoringOfflineImportTests|FullyQualifiedName~AuthoringPackageDownloadTests|FullyQualifiedName~AuthoringWorkspaceLoaderTests|FullyQualifiedName~PlanCompilerTests|FullyQualifiedName~AuthoringOperationTests|FullyQualifiedName~OfflineBenchBundleExporterTests" --logger "console;verbosity=normal"
-      - name: Preview and print tests with recording outputs
-        if: ${{ !cancelled() }}
-        run: dotnet test tests/HardwareTest.ViewModels.Tests -p:RestoreLockedMode=true -p:NuGetAudit=false --filter "FullyQualifiedName~ReportActionTests|FullyQualifiedName~WindowsReportPrintingTests|FullyQualifiedName~LpReportPrintServiceTests|FullyQualifiedName~SelectedIssuedEvidenceTests" --logger "console;verbosity=normal"

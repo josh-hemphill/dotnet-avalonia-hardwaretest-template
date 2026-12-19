@@ -147,6 +147,68 @@ public sealed class HelperWorkerQualificationTests
         Assert.False(File.Exists(Path.Combine(root.Path, "provider-entered")));
     }
     [Fact]
+    public async Task Recovery_feedback_from_before_replacement_cannot_enable_a_fresh_worker()
+    {
+        using var root = new TempDataDirectory();
+        _ = PrepareScript(root.Path, false);
+        var path = SavePlan(root.Path, owned: true);
+        using var station = PreparePhysicalFixture(root.Path, path);
+        using (var first = new OpenTapWorkerClient(Settings(root.Path), safety: station.Interlock,
+            executablePath: FixturePath()) { TestMachinePolicy = station.Policy })
+        {
+            await first.LoadPlanAsync(path);
+            await ApplyQualificationIdentity(first);
+            station.Interlock.WithdrawOnAcquire = true;
+            _ = await first.RunAsync().WaitAsync(TimeSpan.FromSeconds(20));
+            Assert.False(station.Interlock.IsRecoveryConfirmed);
+        }
+        var stale = Assert.IsType<HardwareTest.Core.Engine.PhysicalRecoveryFeedback>(station.Interlock.LastFeedback);
+        station.Interlock.ReplayFeedback = true;
+        station.Interlock.WithdrawOnAcquire = false;
+        using var replacement = new OpenTapWorkerClient(Settings(root.Path), safety: station.Interlock,
+            executablePath: FixturePath()) { TestMachinePolicy = station.Policy };
+        await replacement.LoadPlanAsync(path);
+        await ApplyQualificationIdentity(replacement);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => replacement.RunAsync());
+        Assert.Contains("fresh independent", error.Message);
+        Assert.Equal(1, station.Interlock.Dispatches);
+        Assert.False(File.Exists(Path.Combine(root.Path, "provider-entered")));
+        station.Interlock.ReplayFeedback = false;
+        station.Interlock.IsRecoveryConfirmed = true;
+        var run = await replacement.RunAsync().WaitAsync(TimeSpan.FromSeconds(45));
+        Assert.NotEqual(stale.Challenge.SessionGeneration, station.Interlock.LastFeedback!.Challenge.SessionGeneration);
+        Assert.Equal(2, station.Interlock.Dispatches);
+        Assert.Equal(RunResult.Passed, run.Result);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Bounded_recovery_times_out_without_enable_even_when_latch_persistence_fails(bool failInvalidation)
+    {
+        using var root = new TempDataDirectory();
+        _ = PrepareScript(root.Path, false);
+        var path = SavePlan(root.Path, owned: true);
+        using var station = PreparePhysicalFixture(root.Path, path);
+        using var worker = new OpenTapWorkerClient(Settings(root.Path), safety: station.Interlock,
+            executablePath: FixturePath()) { TestMachinePolicy = station.Policy, ReadinessTimeout = TimeSpan.FromSeconds(2) };
+        await worker.LoadPlanAsync(path);
+        await ApplyQualificationIdentity(worker);
+        station.Interlock.StallRecovery = true;
+        station.Interlock.FailInvalidation = failInvalidation;
+        try
+        {
+            var result = await worker.RunAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(RunResult.Cancelled, result.Result);
+        }
+        catch (OperationCanceledException) { }
+        station.Interlock.StallRecovery = false;
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => worker.RunAsync());
+        Assert.Equal(0, station.Interlock.Dispatches);
+        Assert.False(File.Exists(Path.Combine(root.Path, "provider-entered")));
+    }
+
+    [Fact]
     public async Task Failed_terminal_feedback_latches_physical_reuse_until_independent_recovery()
     {
         using var root = new TempDataDirectory();

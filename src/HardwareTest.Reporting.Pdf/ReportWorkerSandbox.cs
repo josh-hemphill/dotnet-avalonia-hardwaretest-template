@@ -55,15 +55,34 @@ internal static class ReportWorkerSandbox
         SetAndVerifyLimit(0, (ulong)Math.Ceiling(ReportWorkerLimits.MaxCpuTime.TotalSeconds));
         SetAndVerifyLimit(1, (ulong)ReportWorkerLimits.MaxEncodedPrintBytes);
         SetAndVerifyLimit(4, 0);
-        SetAndVerifyLimit(OperatingSystem.IsMacOS() ? 5 : 9,
-            (ulong)ReportWorkerLimits.MaxWorkerAddressSpaceBytes);
+        if (OperatingSystem.IsMacOS())
+        {
+            // Darwin includes the already reserved system shared region in the task map.
+            // Measure before accepting data. Refuse unknown sizes or an excessive working set.
+            using var task = System.Diagnostics.Process.GetCurrentProcess();
+            SetAndVerifyLimit(5, DarwinAddressLimit(task.VirtualMemorySize64, task.WorkingSet64));
+        }
+        else SetAndVerifyLimit(9, (ulong)ReportWorkerLimits.MaxWorkerAddressSpaceBytes);
+    }
+
+    internal static ulong DarwinAddressLimit(long reserved, long resident)
+    {
+        if (reserved <= 0 || resident <= 0 || resident > reserved || resident > ReportWorkerLimits.MaxWorkerMemoryBytes)
+            throw new InvalidOperationException("Cannot establish the initial report worker memory budget.");
+        // Keep the 3 GiB total for small maps. For large runtime reservations, count the
+        // full resident allowance against the budget even before it has been consumed.
+        long growth = ReportWorkerLimits.MaxWorkerAddressSpaceBytes - ReportWorkerLimits.MaxWorkerMemoryBytes;
+        return checked((ulong)Math.Max(ReportWorkerLimits.MaxWorkerAddressSpaceBytes, reserved + growth));
     }
 
     private static void SetAndVerifyLimit(int resource, ulong value)
     {
         var requested = new UnixLimit { Current = value, Maximum = value };
         if (setrlimit(resource, ref requested) != 0)
-            throw new Win32Exception(Marshal.GetLastPInvokeError(), "Could not install a report worker resource limit.");
+        {
+            int code = Marshal.GetLastPInvokeError();
+            throw new Win32Exception(code, $"Could not install report worker limit {resource} at {value} (errno {code}).");
+        }
         if (getrlimit(resource, out var actual) != 0 || actual.Current != value || actual.Maximum != value)
             throw new InvalidOperationException("The operating system did not retain a report worker resource limit.");
     }

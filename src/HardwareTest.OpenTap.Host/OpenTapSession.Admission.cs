@@ -11,6 +11,19 @@ public sealed partial class OpenTapSession
 {
     private readonly string _physicalSessionGeneration = Guid.NewGuid().ToString("N");
     private WorkerRunChallenge? _pendingPhysicalChallenge;
+    private WorkerRunPermit? _controlPermit;
+
+    internal void ReceiveControlPermit(WorkerRunPermit permit)
+    {
+        lock (_sync)
+        {
+            if (_controlPermit is not null || _pendingPhysicalChallenge is not { } pending ||
+                permit.Challenge?.Nonce != pending.Nonce || permit.Challenge.SessionGeneration != _physicalSessionGeneration ||
+                pending.ExpiresAtUnixMilliseconds <= _clock.UtcNow.ToUnixTimeMilliseconds())
+                throw new InvalidOperationException("A current single-use readiness challenge is required.");
+            _controlPermit = permit;
+        }
+    }
 
     internal WorkerPrepareRunResult PrepareRunChallenge(string runId, string? selectionPath, bool includeCleanup)
     {
@@ -41,6 +54,7 @@ public sealed partial class OpenTapSession
                 PolicyDigest = current.PolicyDigest,
                 BindingDigest = PhysicalBindingDigest(current, intent),
             };
+            _controlPermit = null;
             _pendingPhysicalChallenge = challenge; // Replacement revokes the previous nonce.
             return new() { Required = true, Challenge = challenge };
         }
@@ -55,6 +69,7 @@ public sealed partial class OpenTapSession
             return;
         }
 
+        permit ??= Interlocked.Exchange(ref _controlPermit, null);
         var pending = Interlocked.Exchange(ref _pendingPhysicalChallenge, null)
             ?? throw new InvalidOperationException("Physical execution requires a fresh single-use readiness challenge.");
         if (permit?.Challenge is null || permit.Signature.Length == 0)
@@ -132,7 +147,11 @@ public sealed partial class OpenTapSession
         => left.Length == right.Length && CryptographicOperations.FixedTimeEquals(
             Encoding.ASCII.GetBytes(left.ToUpperInvariant()), Encoding.ASCII.GetBytes(right.ToUpperInvariant()));
 
-    private void InvalidateRunChallenge() => Interlocked.Exchange(ref _pendingPhysicalChallenge, null);
+    private void InvalidateRunChallenge()
+    {
+        Interlocked.Exchange(ref _pendingPhysicalChallenge, null);
+        Interlocked.Exchange(ref _controlPermit, null);
+    }
 
     internal void InvalidatePreparedRun() => InvalidateRunChallenge();
 }

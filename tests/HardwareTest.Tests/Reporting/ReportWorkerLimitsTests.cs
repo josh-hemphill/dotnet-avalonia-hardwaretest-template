@@ -7,6 +7,18 @@ namespace HardwareTest.Tests.Reporting;
 public sealed class ReportWorkerLimitsTests
 {
     [Fact]
+    public void Darwin_budget_accounts_for_runtime_reservations_before_releasing_native_work()
+    {
+        const long gib = 1L << 30;
+        Assert.Equal((ulong)(3 * gib), ReportWorkerSandbox.DarwinAddressLimit(gib / 2, gib / 8));
+        Assert.Equal((ulong)(403 * gib - ReportWorkerLimits.MaxWorkerMemoryBytes),
+            ReportWorkerSandbox.DarwinAddressLimit(400 * gib, gib / 8));
+        Assert.Throws<InvalidOperationException>(() => ReportWorkerSandbox.DarwinAddressLimit(0, 0));
+        Assert.Throws<InvalidOperationException>(() => ReportWorkerSandbox.DarwinAddressLimit(400 * gib, gib));
+        Assert.Throws<OverflowException>(() => ReportWorkerSandbox.DarwinAddressLimit(long.MaxValue, gib / 8));
+    }
+
+    [Fact]
     public void Preview_rejects_extreme_page_geometry_before_rasterization()
     {
         var error = Assert.Throws<InvalidDataException>(() =>

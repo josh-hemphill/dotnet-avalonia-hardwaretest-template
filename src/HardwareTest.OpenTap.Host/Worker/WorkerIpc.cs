@@ -191,6 +191,7 @@ public sealed class WorkerRunSelectionRequest
 
 public sealed class WorkerPrepareRunRequest
 {
+    public WorkerRunPermit? ControlPermit { get; set; }
     public string RunId { get; set; } = string.Empty;
     public string? StepPath { get; set; }
     public bool IncludeCleanup { get; set; } = true;
@@ -198,6 +199,8 @@ public sealed class WorkerPrepareRunRequest
 
 public sealed class WorkerPrepareRunResult
 {
+    public bool Accepted { get; set; }
+    public string? Error { get; set; }
     public bool Required { get; set; }
     public WorkerRunChallenge? Challenge { get; set; }
 }

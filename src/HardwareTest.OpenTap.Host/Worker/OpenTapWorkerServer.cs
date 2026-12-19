@@ -37,6 +37,9 @@ public static class OpenTapWorkerServer
         var handler = new HeaderDelimitedMessageHandler(output, input, WorkerProtocol.CreateFormatter());
         using var rpc = new JsonRpc(handler);
         var target = new RpcTarget(rpc, fixtureComposition, beforeRunDispatch, expire, launchDeadline, machineScopeValidator);
+        using var stopReadiness = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        if (expire is not null && Environment.GetEnvironmentVariable(PhysicalReadinessChannel.AddressVariable) is { Length: > 0 } address)
+            _ = PhysicalReadinessChannel.ServeAsync(address, target.ReadinessSession, stopReadiness.Token);
         rpc.AddLocalRpcTarget(target);
         rpc.Disconnected += (_, _) => target.Disconnect();
         rpc.StartListening();
@@ -44,7 +47,7 @@ public static class OpenTapWorkerServer
         Exception? connectionFailure = null;
         try { await rpc.Completion.ConfigureAwait(false); }
         catch (Exception error) { connectionFailure = error; }
-        finally { target.Disconnect(); }
+        finally { stopReadiness.Cancel(); target.Disconnect(); }
         // This property is only a drain fence after listening has stopped.
         try { await rpc.DispatchCompletion.ConfigureAwait(false); }
         catch (Exception error)
@@ -312,16 +315,6 @@ public static class OpenTapWorkerServer
                         return;
                     }
 
-                case WorkerProtocol.PrepareRun:
-                    {
-                        var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerPrepareRunRequest)
-                                  ?? throw new InvalidOperationException("prepareRun requires a payload.");
-                        var prepared = requireSession().PrepareRunChallenge(req.RunId, req.StepPath, req.IncludeCleanup);
-                        writeOk(envelope.Id, method,
-                            WorkerProtocol.SerializePayload(prepared, WorkerJsonContext.Default.WorkerPrepareRunResult));
-                        return;
-                    }
-
                 case WorkerProtocol.Run:
                     {
                         var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerRunRequest)
@@ -331,7 +324,7 @@ public static class OpenTapWorkerServer
                         // The Worker owns this token before dispatch. Abort can cancel the attempt
                         // even if the OpenTAP execution context has yet to be created.
                         var summary = await requireSession()
-                            .RunWorkerAsync(progress, admittedRunControl!, req.RunId, permit: req.Permit)
+                            .RunWorkerAsync(progress, admittedRunControl!, req.RunId)
                             .ConfigureAwait(false);
                         WriteRunOutcome(summary);
                         return;
@@ -345,7 +338,7 @@ public static class OpenTapWorkerServer
                             p => writeEvent(envelope.Id, WorkerProtocol.Progress, p));
                         // Cooperative cancel is Abort; see Run above.
                         var summary = await requireSession()
-                            .RunWorkerAsync(progress, admittedRunControl!, req.RunId, req.StepPath, req.IncludeCleanup, req.Permit)
+                            .RunWorkerAsync(progress, admittedRunControl!, req.RunId, req.StepPath, req.IncludeCleanup)
                             .ConfigureAwait(false);
                         WriteRunOutcome(summary);
                         return;
@@ -949,6 +942,8 @@ public static class OpenTapWorkerServer
             }
             return response ?? Refuse(envelope, "Worker request completed without a response.");
         }
+
+        internal OpenTapSession ReadinessSession() => RequireSession();
 
         private OpenTapSession RequireSession()
             => _session ?? throw new InvalidOperationException("Worker is not initialized.");
