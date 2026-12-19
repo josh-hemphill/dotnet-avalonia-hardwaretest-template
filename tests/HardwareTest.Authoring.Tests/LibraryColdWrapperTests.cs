@@ -20,7 +20,7 @@ public sealed class LibraryColdWrapperTests
     [InlineData("disabled-repeat", false)]
     public async Task Cold_opaque_wrappers_preserve_lifecycle_source_and_refuse_phase_movement_after_preparation(string shape, bool identity)
     {
-        var package = PublishedLibraryFixture.PackageRoot;
+        var package = PublishedLibraryFixture.Archive;
         var root = Path.Combine(Path.GetTempPath(), "ht-library-wrapper-" + Guid.NewGuid().ToString("N"));
         _ = Directory.CreateDirectory(root);
         try
@@ -31,7 +31,7 @@ public sealed class LibraryColdWrapperTests
                 Dependencies = [new() { Package = AuthoringInstrumentCatalog.LibraryPackage, Version = PublishedInstrumentComponents.BundledVersion }],
                 InstrumentComponentsPackage = package
             }, []);
-            _ = new OpenTapHomeBootstrapper().Bootstrap(workspace, new() { HomeDirectory = home.Root, Offline = true });
+            _ = AuthoringMachinePolicyFixture.ForLibrary(root, package).Bootstrap(workspace, new() { HomeDirectory = home.Root, Offline = true });
             var supply = AuthoringInstrumentCatalog.Discover(home).Single(adapter => adapter.DisplayName == "DC Power Supply");
             var binding = new InstrumentRef("Supply", supply.TypeId, "TCPIP0::192.0.2.8::inst0::INSTR");
             var draft = new AuthoringPlanInitializer().Construct(new("wrapped")

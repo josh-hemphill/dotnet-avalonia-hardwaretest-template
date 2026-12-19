@@ -11,4 +11,7 @@ method bool TryGetStepConditionSummary(string stepPath, out string summary)
 method bool TrySetStepEnabled(string stepPath, bool enabled)
 prop string LoadedPlanName { get; }
 prop string LoadedPlanPath { get; }
+prop string LoadedPlanSha256 { get; }
+prop HardwareTest.OpenTap.Host.OpenTapProgramArtifactIdentity LoadedProgramArtifactIdentity { get; }
+prop string LoadedProgramSidecarSha256 { get; }
 prop System.Collections.Generic.IReadOnlyList<HardwareTest.OpenTap.Host.OpenTapStepNode> StepTree { get; }

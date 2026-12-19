@@ -21,6 +21,33 @@ public sealed class ProgramRequirements
             ? Sample
             : new ProgramRequirements { RequireSerial = true, RequireOperator = true };
 
+    /// Plan metadata may add evidence fields, but it cannot remove the deployment baseline.
+    public static ProgramRequirements FromSidecar(ProgramSidecar? sidecar, string? family)
+        => FromSidecar(sidecar, family, false);
+
+    internal static ProgramRequirements FromSidecar(ProgramSidecar? sidecar, string? family, bool mockHealth)
+    {
+        var baseline = mockHealth ? new ProgramRequirements { RequireSerial = false, RequireOperator = false } : FromFamily(family);
+        if (sidecar is null)
+        {
+            return baseline;
+        }
+
+        var fields = RequiredFieldIds.FromSidecar(sidecar);
+        return new ProgramRequirements
+        {
+            RequireSerial = baseline.RequireSerial || sidecar.RequireSerial == true
+                || RequiredFieldIds.Contains(fields, RequiredFieldIds.Serial),
+            RequirePartNumber = baseline.RequirePartNumber || sidecar.RequirePartNumber == true
+                || RequiredFieldIds.Contains(fields, RequiredFieldIds.PartNumber),
+            RequireRevision = baseline.RequireRevision || sidecar.RequireRevision == true
+                || RequiredFieldIds.Contains(fields, RequiredFieldIds.Revision),
+            RequireOperator = baseline.RequireOperator || sidecar.RequireOperator == true
+                || RequiredFieldIds.Contains(fields, RequiredFieldIds.Operator),
+            SessionFields = sidecar.SessionFields ?? [],
+        };
+    }
+
     /// Merges DUT metadata hints from a loaded plan into requirements.
     public ProgramRequirements WithDutHints(bool hasPartNumberField, bool hasRevisionField)
         => new()

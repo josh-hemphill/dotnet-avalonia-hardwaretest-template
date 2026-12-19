@@ -2,7 +2,7 @@
 
 Render Typst reports and vector waveform figures, or verify an embedded HardwareTest PAdES certification, from a .NET 10 tool. The package has no dependency on HardwareTest Core, VISA, OpenTAP, Avalonia, or a smart-card provider.
 
-Use a concrete runtime identifier such as `linux-x64` or `win-x64` when restoring and publishing a program that renders Typst. NuGet resolves the matching Typst native engine. Restore the pinned packages from an approved feed when building offline. Keep the published native files with the application.
+Use a concrete runtime identifier such as `linux-x64` or `win-x64` when restoring and publishing a program that renders Typst. NuGet resolves the matching Typst native engine and copies the self-contained report worker to `report-worker/<rid>/`. Report operations fail closed if that worker or its OS sandbox is unavailable; the package never reuses the caller as a native worker. Restore the pinned packages from an approved feed when building offline and keep the complete worker directory with the application.
 
 For example, add the exact released or source-built package to a .NET 10 application. Set `PDF_VERSION` to the version on the approved feed and `RID` to the target platform.
 
@@ -24,4 +24,15 @@ File.WriteAllBytes("report.pdf", pdf);
 
 `PadesSignature.TryVerify` validates the complete PDF against an expected certificate thumbprint. It verifies the HardwareTest certification profile and file integrity. The caller supplies the signer identity it trusts and applies its own certificate trust policy. `ReportAttestationService` resolves that identity from the station-managed `ApprovedReportSignerThumbprints` allowlist; the thumbprint persisted beside a run is audit metadata, not its trust anchor.
 
-Build the NuGet package from a source checkout with `dotnet pack src/HardwareTest.Reporting.Pdf -c Release -r <rid> -o <feed>`. The standard Operator build uses this project through the in-repo reporting integration, which connects the renderer to run storage, evidence policy, and smart-card providers. Source-based Operator hosts can register that integration alongside `AddHardwareTestCore` with `AddHardwareTestReporting`.
+Build each supported worker before packing the NuGet package:
+
+```sh
+for RID in linux-x64 win-x64 osx-arm64; do
+  dotnet publish src/HardwareTest.Report.Worker -c Release -r "$RID" -p:PublishSelfContained=true -o "<worker-root>/$RID"
+done
+dotnet pack src/HardwareTest.Reporting.Pdf -c Release -r linux-x64 -p:ReportWorkerPublishRoot=<worker-root>/ -o <feed>
+```
+
+The standard Operator and AdvancedProcedure Runner publish the same worker automatically. The in-repo reporting integration connects the renderer to run storage, evidence policy, and smart-card providers. Source-based Operator hosts can register that integration alongside `AddHardwareTestCore` with `AddHardwareTestReporting`.
+
+See `docs/report-worker-isolation.md` in the source repository for the supported OS isolation baseline and resource budgets.

@@ -409,6 +409,9 @@ public sealed class TypstReportService(
             ["title"] = title,
             ["runId"] = run.RunId,
             ["planName"] = run.PlanName,
+            ["planSha256"] = run.PlanSha256 ?? "Not recorded",
+            ["programSidecarSha256"] = run.ProgramSidecarSha256
+                ?? (run.PlanSha256 is null ? "Not recorded" : "Not present"),
             ["stationHealth"] = health,
             ["stationHealthVariance"] = variance ? "pending" : string.Empty,
             ["executionScope"] = run.ExecutionScopeText,

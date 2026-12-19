@@ -514,13 +514,14 @@ async function requireMatchingBuild(recipe: string, kitLock: string, rid: string
     return built;
 }
 
-async function station(
+export async function station(
     kit: string,
     recipe: string,
     directory: string,
     config: string | undefined,
     projects: string[],
     productBuild = false,
+    prepareSmoke?: (installed: string) => Promise<string>,
 ): Promise<void> {
     await requireAbsent(directory);
     const rid = nativeRid();
@@ -607,7 +608,7 @@ async function station(
             await run([
                 deploy,
                 "smoke",
-                installed,
+                prepareSmoke ? await prepareSmoke(installed) : installed,
                 join(directory, "evidence"),
             ]);
         }

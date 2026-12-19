@@ -324,6 +324,7 @@
         "dependencies": {
           "HardwareTest.Core": "[0.1.0, )",
           "HardwareTest.Deployment": "[0.1.0, )",
+          "HardwareTest.MachinePolicy": "[0.1.0, )",
           "HardwareTest.OpenTap.Host": "[0.1.0, )",
           "HardwareTest.OpenTap.Plugins.Basic": "[0.2.0, )",
           "HardwareTest.OpenTap.Plugins.Mixins": "[0.1.0, )",
@@ -335,6 +336,7 @@
       "hardwaretest.core": {
         "type": "Project",
         "dependencies": {
+          "HardwareTest.MachinePolicy": "[0.1.0, )",
           "IviFoundation.Visa": "[8.0.2, )",
           "Microsoft.Extensions.Configuration": "[10.0.12, )",
           "Microsoft.Extensions.Configuration.Binder": "[10.0.12, )",
@@ -354,12 +356,19 @@
         }
       },
       "hardwaretest.deployment": {
+        "type": "Project",
+        "dependencies": {
+          "HardwareTest.MachinePolicy": "[0.1.0, )"
+        }
+      },
+      "hardwaretest.machinepolicy": {
         "type": "Project"
       },
       "hardwaretest.opentap.host": {
         "type": "Project",
         "dependencies": {
           "HardwareTest.Core": "[0.1.0, )",
+          "HardwareTest.MachinePolicy": "[0.1.0, )",
           "HardwareTest.OpenTap.Plugins.Basic": "[0.2.0, )",
           "HardwareTest.OpenTap.Plugins.Instruments": "[0.1.0, )",
           "HardwareTest.OpenTap.Plugins.Mixins": "[0.1.0, )",

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using HardwareTest.Deployment;
+using HardwareTest.MachinePolicy;
 using HardwareTest.OpenTap.Host;
 
 namespace HardwareTest.Authoring;
@@ -7,13 +8,16 @@ namespace HardwareTest.Authoring;
 internal static class AuthoringPackageLock
 {
     internal static string Create(string workspaceRoot, string outputDirectory, string? packageFolder, string? repository,
-        Action<string>? progress)
+        Action<string>? progress, MachinePolicySnapshot? approvalPolicy = null,
+        AuthoringArchiveLimits? archiveLimits = null, Action<string>? beforeParse = null)
     {
         var rid = StationDeployment.CurrentRid;
         if (repository is not null) _ = AuthoringPackageDownloads.RepositoryUri(repository);
         var destination = Path.GetFullPath(outputDirectory);
         OfflineBenchPackageInventory.RequireRegular(destination);
         if (Path.Exists(destination)) throw new AuthoringWorkspaceException("Choose a new output directory for the OpenTAP package lock.");
+        var policy = approvalPolicy ?? MachinePolicyStore.LoadRequired();
+        var packageBudget = new ExecutablePackageReadBudget();
 
         var parent = Directory.CreateDirectory(Path.GetDirectoryName(destination)!).FullName;
         var inputs = Directory.CreateTempSubdirectory("ht-package-lock-");
@@ -23,7 +27,8 @@ internal static class AuthoringPackageLock
             var options = new OfflineBenchExportOptions(OfflineBenchBundle.CurrentOS, OfflineBenchBundle.CurrentArchitecture,
                 DownloadMissing: repository is not null, RepositoryUrl: repository ?? AuthoringPackageDownloads.DefaultRepository)
             { Progress = progress };
-            var inventory = new OfflineBenchPackageInventory(inputs.FullName, options, CancellationToken.None);
+            var inventory = new OfflineBenchPackageInventory(inputs.FullName, options, CancellationToken.None,
+                approvalPolicy: policy, packageBudget: packageBudget, archiveLimits: archiveLimits, beforeParse: beforeParse);
             var manifestPath = Path.Combine(Path.GetFullPath(workspaceRoot), AuthoringWorkspaceLoader.ManifestFileName);
             var captured = inventory.Capture(manifestPath);
             var workspace = AuthoringWorkspaceLoader.Load(workspaceRoot);
@@ -52,7 +57,8 @@ internal static class AuthoringPackageLock
             foreach (var plugin in workspace.Manifest.PluginProjects)
                 inventory.AddArchive(Path.GetFullPath(plugin, workspace.Root), 0);
 
-            var dependencies = new OfflineBenchPackageResolver(inventory, inputs.FullName, options, CancellationToken.None, useReleaseBaseline: true)
+            var dependencies = new OfflineBenchPackageResolver(inventory, options, CancellationToken.None,
+                useReleaseBaseline: true)
                 .Resolve(workspace.Manifest).Where(dependency => dependency.Archive.Length != 0).ToArray();
             _ = Directory.CreateDirectory(Path.Combine(stage, "packages"));
             var packages = new List<StationLockedWorkspacePackage>();
@@ -67,7 +73,8 @@ internal static class AuthoringPackageLock
                 archives.Add(path);
             }
 
-            AuthoringLocalPackages.Install(archives, home);
+            AuthoringLocalPackages.Install(archives, home, budget: packageBudget, approvalPolicy: policy,
+                archiveLimits: archiveLimits, beforeParse: beforeParse);
             var packageLock = new StationWorkspacePackageLock(1, rid, [.. packages]);
             using (var output = File.Open(Path.Combine(stage, StationWorkspacePackages.LockFileName), FileMode.CreateNew, FileAccess.Write))
                 JsonSerializer.Serialize(output, packageLock, StationDeploymentJson.Default.StationWorkspacePackageLock);

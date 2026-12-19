@@ -70,6 +70,12 @@ public sealed record OfflineBenchInstallation
     public string RequiredOperatorBuild { get; init; } = string.Empty;
     public string PlanId { get; init; } = string.Empty;
     public string ExportId { get; init; } = string.Empty;
+    public string PlanPath { get; init; } = string.Empty;
+    public string PlanSha256 { get; init; } = string.Empty;
+    public string SidecarPath { get; init; } = string.Empty;
+    public string SidecarSha256 { get; init; } = string.Empty;
+    public string HandoffPath { get; init; } = string.Empty;
+    public string HandoffSha256 { get; init; } = string.Empty;
     public List<OfflineBenchFile> RuntimeFiles { get; init; } = [];
 }
 

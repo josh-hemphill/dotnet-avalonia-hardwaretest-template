@@ -32,18 +32,14 @@ public partial class SettingsViewModel
     {
         var s = settingsStore.AppSettings;
         PhysicalSigningBackend = s.PhysicalSigningBackend;
-        PhysicalSigningBackendReadOnly = settingsStore.IsOverridden(nameof(AppSettings.PhysicalSigningBackend));
+        PhysicalSigningBackendReadOnly = true;
         Pkcs11LibraryPath = s.Pkcs11LibraryPath;
-        Pkcs11LibraryPathReadOnly = settingsStore.IsOverridden(nameof(AppSettings.Pkcs11LibraryPath));
+        Pkcs11LibraryPathReadOnly = true;
         CheckSigningSetupCommand = ReactiveCommand.CreateFromTask(async () =>
         {
-            var snapshot = new AppSettings
-            {
-                PhysicalSigningBackend = PhysicalSigningBackendReadOnly ? settingsStore.AppSettings.PhysicalSigningBackend : PhysicalSigningBackend,
-                Pkcs11LibraryPath = Pkcs11LibraryPathReadOnly ? settingsStore.AppSettings.Pkcs11LibraryPath : Pkcs11LibraryPath,
-            };
-            var result = await Task.Run(() => SigningSetupDiagnostics.Check(snapshot));
-            await UiDispatch.RunAsync(() => SigningSetupStatus = $"{result.Backend}; {result.Architecture}; module: {result.ResolvedModule ?? "none"}; stage: {result.Stage}; available: {result.Available}; code: {result.NativeCode?.ToString() ?? "none"}. {result.Message}", UiScheduler);
+            var result = await Task.Run(() => SigningSetupDiagnostics.Check(settingsStore.AppSettings));
+            var signerStatus = await Task.Run(() => HardwareTest.Core.Settings.MachineSigningPolicyProjection.ReportSignerStatus(settingsStore.AppSettings));
+            await UiDispatch.RunAsync(() => SigningSetupStatus = $"{signerStatus} {result.Backend}; {result.Architecture}; module: {result.ResolvedModule ?? "none"}; stage: {result.Stage}; available: {result.Available}; code: {result.NativeCode?.ToString() ?? "none"}. {result.Message}", UiScheduler);
         });
         UseMockOperatorCredential = s.UseMockOperatorCredential;
         RequireCredentialForOperator = s.RequireCredentialForOperator;
@@ -60,8 +56,6 @@ public partial class SettingsViewModel
     /// Writes writable credential flags onto AppSettings before persist.
     private void ApplyCredentialSettings(AppSettings settings)
     {
-        if (!PhysicalSigningBackendReadOnly) settings.PhysicalSigningBackend = PhysicalSigningBackend;
-        if (!Pkcs11LibraryPathReadOnly) settings.Pkcs11LibraryPath = Pkcs11LibraryPath;
         if (!UseMockOperatorCredentialReadOnly)
         {
             settings.UseMockOperatorCredential = UseMockOperatorCredential;

@@ -10,10 +10,21 @@ public static class OfflineBenchInstaller
 {
     public static OfflineBenchInstallResult Install(string root, string sourceOperatorDirectory, string destination,
         string freshDataDirectory, CancellationToken cancellationToken = default)
-        => Install(root, sourceOperatorDirectory, destination, freshDataDirectory, cancellationToken, null);
+        => InstallCore(root, sourceOperatorDirectory, destination, freshDataDirectory, cancellationToken, null, null);
 
     internal static OfflineBenchInstallResult Install(string root, string sourceOperatorDirectory, string destination,
         string freshDataDirectory, CancellationToken cancellationToken, Action<OfflineBenchPublicationStage>? publicationObserver)
+        => InstallCore(root, sourceOperatorDirectory, destination, freshDataDirectory, cancellationToken, null, publicationObserver);
+
+    internal static OfflineBenchInstallResult Install(string root, string sourceOperatorDirectory, string destination,
+        string freshDataDirectory, HardwareTest.MachinePolicy.MachinePolicySnapshot approvalPolicy,
+        CancellationToken cancellationToken = default, Action<OfflineBenchPublicationStage>? publicationObserver = null)
+        => InstallCore(root, sourceOperatorDirectory, destination, freshDataDirectory, cancellationToken, approvalPolicy, publicationObserver);
+
+    private static OfflineBenchInstallResult InstallCore(string root, string sourceOperatorDirectory, string destination,
+        string freshDataDirectory, CancellationToken cancellationToken,
+        HardwareTest.MachinePolicy.MachinePolicySnapshot? approvalPolicy,
+        Action<OfflineBenchPublicationStage>? publicationObserver)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!Path.IsPathFullyQualified(destination) || !Path.IsPathFullyQualified(freshDataDirectory))
@@ -30,7 +41,10 @@ public static class OfflineBenchInstaller
             throw new InvalidDataException("Fresh application/data destinations cannot overlap each other, the bundle or the running operator runtime.");
         }
 
-        var snapshot = OfflineBenchBundle.Capture(root, OfflineBenchBundle.CurrentOS, OfflineBenchBundle.CurrentArchitecture, cancellationToken);
+        var snapshot = approvalPolicy is null
+            ? OfflineBenchBundle.Capture(root, OfflineBenchBundle.CurrentOS, OfflineBenchBundle.CurrentArchitecture, cancellationToken)
+            : OfflineBenchBundle.Capture(root, OfflineBenchBundle.CurrentOS, OfflineBenchBundle.CurrentArchitecture,
+                cancellationToken, approvalPolicy);
         var runtime = OfflineBenchRuntime.Capture(sourceOperatorDirectory, snapshot, cancellationToken, out var runtimeModes);
         var id = Guid.NewGuid().ToString("N");
         var appParent = Path.GetDirectoryName(destination)!;
@@ -39,6 +53,10 @@ public static class OfflineBenchInstaller
         var dataStage = Path.Combine(dataParent, ".offline-data-" + id);
         var published = false;
         var reservedData = false;
+        var programDirectory = OfflineBenchBundle.ProgramDirectory(snapshot.Manifest.PlanId) + "/";
+        var planPath = programDirectory + snapshot.Manifest.PlanId + ".TapPlan";
+        var sidecarPath = programDirectory + snapshot.Manifest.PlanId + ".program.json";
+        var handoffPath = programDirectory + BenchProgramHandoff.ReceiptFileName;
         var installation = new OfflineBenchInstallation
         {
             InstallId = id,
@@ -48,6 +66,12 @@ public static class OfflineBenchInstaller
             RequiredOperatorBuild = snapshot.Manifest.RequiredOperatorBuild,
             PlanId = snapshot.Manifest.PlanId,
             ExportId = snapshot.Manifest.ExportId,
+            PlanPath = planPath,
+            PlanSha256 = OfflineBenchPaths.HashBytes(snapshot.Files[planPath]),
+            SidecarPath = sidecarPath,
+            SidecarSha256 = OfflineBenchPaths.HashBytes(snapshot.Files[sidecarPath]),
+            HandoffPath = handoffPath,
+            HandoffSha256 = OfflineBenchPaths.HashBytes(snapshot.Files[handoffPath]),
         };
         try
         {
@@ -99,7 +123,6 @@ public static class OfflineBenchInstaller
                 }
             }
 
-            var programDirectory = OfflineBenchBundle.ProgramDirectory(snapshot.Manifest.PlanId) + "/";
             foreach (var name in new[] { snapshot.Manifest.PlanId + ".TapPlan", snapshot.Manifest.PlanId + ".program.json", BenchProgramHandoff.ReceiptFileName })
                 Put(programDirectory + name, snapshot.Files[programDirectory + name]);
             installation = installation with

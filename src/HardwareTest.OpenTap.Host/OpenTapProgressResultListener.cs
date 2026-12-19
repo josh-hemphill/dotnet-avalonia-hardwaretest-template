@@ -32,7 +32,12 @@ internal sealed partial class ProgressResultListener : ResultListener
     private readonly Func<bool> _isCancellationRequested;
     private readonly OpenTapFileResultExporter? _export;
     private readonly Action<string>? _instrumentPublicationFailure;
+    private readonly Action<string>? _resourceLimitFailure;
+    private readonly ResultRetentionBudget _retentionBudget;
+    private readonly Func<bool> _continueOrdinaryWork;
+    private readonly Func<bool> _canRetainCancellationEvidence;
     private readonly Stack<LoopContext> _loops = new();
+    private int _resourceLimitReported;
     private int _stepIndex;
     private int _stepCount = 1;
     private long _lastSampleReportTimestamp;
@@ -56,7 +61,11 @@ internal sealed partial class ProgressResultListener : ResultListener
         Action<string>? instrumentPublicationFailure = null,
         IReadOnlyDictionary<Guid, string>? authoredSlots = null,
         List<CommissioningEvidence>? definitions = null,
-        List<CommissioningUse>? uses = null)
+        List<CommissioningUse>? uses = null,
+        Action<string>? resourceLimitFailure = null,
+        ResultRetentionBudget? retentionBudget = null,
+        Func<bool>? continueOrdinaryWork = null,
+        Func<bool>? canRetainCancellationEvidence = null)
     {
         _progress = HardwareObserverContext.Wrap(progress);
         _samples = samples;
@@ -75,6 +84,10 @@ internal sealed partial class ProgressResultListener : ResultListener
         _isCancellationRequested = isCancellationRequested ?? (() => false);
         _export = export;
         _instrumentPublicationFailure = instrumentPublicationFailure;
+        _resourceLimitFailure = resourceLimitFailure;
+        _retentionBudget = retentionBudget ?? new ResultRetentionBudget();
+        _continueOrdinaryWork = continueOrdinaryWork ?? (() => true);
+        _canRetainCancellationEvidence = canRetainCancellationEvidence ?? (() => false);
         Name = "HardwareTestProgress";
     }
 
@@ -140,6 +153,11 @@ internal sealed partial class ProgressResultListener : ResultListener
     public override void OnTestStepRunCompleted(TestStepRun stepRun)
     {
         FlushCoalescedSample();
+        if (!ReserveCompletedStep())
+        {
+            return;
+        }
+
         var id = stepRun.TestStepId.ToString();
         var started = _stepStarted.TryGetValue(id, out var s) ? s : _clock.UtcNow;
         var verdict = stepRun.Verdict.ToString();
@@ -181,6 +199,52 @@ internal sealed partial class ProgressResultListener : ResultListener
     }
 
     private double OverallPercent => Math.Min(100, (double)_stepIndex / _stepCount * 100);
+
+    private bool ReserveResult(ResultTable result)
+    {
+        // A cancelled plan can still publish its final reset event. Charge it to
+        // the same retention budget without reopening measurement or device work.
+        if (!_continueOrdinaryWork() && !(string.Equals(result.Name, "Event", StringComparison.OrdinalIgnoreCase)
+            && _canRetainCancellationEvidence()))
+        {
+            return false;
+        }
+
+        if (_retentionBudget.TryReserve(result))
+        {
+            return true;
+        }
+
+        ReportResourceLimit();
+        return false;
+    }
+
+    private bool ReserveCompletedStep()
+    {
+        // An already-started step can finish after Stop. Record its terminal
+        // verdict under the same deadline and retention limits as cleanup events.
+        if (!_continueOrdinaryWork() && !_canRetainCancellationEvidence())
+        {
+            return false;
+        }
+
+        if (_retentionBudget.TryReserve(1, 512))
+        {
+            return true;
+        }
+
+        ReportResourceLimit();
+        return false;
+    }
+
+    private void ReportResourceLimit()
+    {
+        if (Interlocked.Exchange(ref _resourceLimitReported, 1) == 0)
+        {
+            _resourceLimitFailure?.Invoke(
+                $"Run exceeded the retained-result budget of {_retentionBudget.MaximumRows} rows or {_retentionBudget.MaximumBytes} estimated bytes.");
+        }
+    }
 
     private static bool IsFirstEnabledDirectChild(ITestStep child, ITestStep parent)
     {

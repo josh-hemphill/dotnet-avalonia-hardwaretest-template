@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using HardwareTest.Core.Settings;
+using HardwareTest.MachinePolicy;
 using HardwareTest.OpenTap.Plugins.Instruments;
 
 namespace HardwareTest.OpenTap.Host.Worker;
@@ -14,7 +15,8 @@ internal sealed class WorkerStartupConfiguration
     internal bool UseMockVisa { get; }
     internal string? SimulationDigest { get; }
     internal bool InterfaceClearEnabled { get; }
-    private WorkerStartupConfiguration(AppSettings settings)
+    internal PhysicalPolicySnapshot? MachinePolicy { get; }
+    private WorkerStartupConfiguration(AppSettings settings, PhysicalPolicySnapshot? machinePolicy)
     {
         var routes = CanonicalRoutes(settings.NativeGpibEndpoints);
         if (settings.NativeGpibSimulation is { } profile)
@@ -23,21 +25,45 @@ internal sealed class WorkerStartupConfiguration
                 throw new InvalidDataException("Scripted native GPIB requires mock VISA and explicit native routes without physical interface clear.");
             settings.NativeGpibSimulation = profile.Resolve(settings.DataDirectory);
         }
-        Identity = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
+        MachinePolicy = machinePolicy;
+        var nativeIdentity = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
             new WorkerNativeConfiguration(settings.UseMockVisa, routes, settings.NativeGpibSimulation,
                 CanonicalSerialMappings(settings)),
             WorkerJsonContext.Default.WorkerNativeConfiguration)));
+        Identity = machinePolicy is null ? nativeIdentity : nativeIdentity + ":" + machinePolicy.Digest;
         SimulationDigest = settings.NativeGpibSimulation?.Sha256;
         UseMockVisa = settings.UseMockVisa;
         InterfaceClearEnabled = !UseMockVisa && routes.Any(route => route.EnableInterfaceClearOnSafetyStop);
-        InitPayload = WorkerProtocol.SerializePayload(new WorkerInitRequest { Settings = settings }, WorkerJsonContext.Default.WorkerInitRequest);
+        InitPayload = WorkerProtocol.SerializePayload(new WorkerInitRequest
+        {
+            Settings = settings,
+            MachinePolicyIdentity = string.IsNullOrWhiteSpace(settings.MachinePolicyIdentity)
+                ? null
+                : settings.MachinePolicyIdentity,
+            MachinePolicyDigest = machinePolicy?.Digest,
+            MachinePolicyGeneration = machinePolicy?.Policy.Generation,
+            MachineStationId = machinePolicy?.Policy.StationId,
+        }, WorkerJsonContext.Default.WorkerInitRequest);
     }
-    internal static WorkerStartupConfiguration Prepare(AppSettings settings)
+    internal static WorkerStartupConfiguration Prepare(AppSettings settings, PhysicalPolicySnapshot? policy = null)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        var owned = CloneSettings(settings);
+        if (PlanExecutionAdmission.RequiresPhysicalAdmission(owned))
+            policy ??= HardwareTest.MachinePolicy.PhysicalAdmissionPolicy.LoadInstalled(AppContext.BaseDirectory);
+        else if (policy is not null)
+            throw new InvalidDataException("Mock-only Worker startup cannot carry a physical machine-policy identity.");
+        return new(owned, policy);
+    }
+    internal static AppSettings CloneSettings(AppSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
         var bytes = JsonSerializer.SerializeToUtf8Bytes(settings, WorkerJsonContext.Default.AppSettings);
         var owned = JsonSerializer.Deserialize(bytes, WorkerJsonContext.Default.AppSettings) ?? throw new InvalidDataException("Worker settings are missing.");
-        return new(owned);
+        owned.MachinePolicyIdentity = settings.MachinePolicyIdentity;
+        owned.MachinePolicyGeneration = settings.MachinePolicyGeneration;
+        owned.MachinePolicyInstallationPath = settings.MachinePolicyInstallationPath;
+        return owned;
     }
     internal AppSettings CopySettings() => WorkerProtocol.ReadPayload(new WorkerEnvelope { Payload = InitPayload }, WorkerJsonContext.Default.WorkerInitRequest)?.Settings
         ?? throw new InvalidDataException("Prepared Worker settings are missing.");
@@ -58,5 +84,10 @@ internal sealed class WorkerStartupConfiguration
 
     private static StationSerialEndpoint[] CanonicalSerialMappings(AppSettings settings)
         => StationSerialEndpoint.Canonicalize(settings.SerialEndpoints, allowMock: settings.UseMockVisa && settings.NativeGpibSimulation is not null);
+
 }
-public sealed record WorkerNativeConfiguration(bool UseMockVisa, NativeGpibEndpoint[] Routes, NativeGpibSimulationProfile? Simulation = null, StationSerialEndpoint[]? SerialEndpoints = null);
+public sealed record WorkerNativeConfiguration(
+    bool UseMockVisa,
+    NativeGpibEndpoint[] Routes,
+    NativeGpibSimulationProfile? Simulation = null,
+    StationSerialEndpoint[]? SerialEndpoints = null);

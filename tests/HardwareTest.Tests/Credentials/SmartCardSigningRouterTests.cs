@@ -1,5 +1,7 @@
 using HardwareTest.Core.Credentials;
 using HardwareTest.Core.Settings;
+using HardwareTest.MachinePolicy;
+using HardwareTest.Tests.Fixtures;
 using Xunit;
 
 namespace HardwareTest.Tests.Credentials;
@@ -18,7 +20,7 @@ public sealed class SmartCardSigningRouterTests
     public async Task Selected_backend_failure_never_substitutes_another_provider(CredentialFailureKind failure)
     {
         var windows = new Provider(failure); var pkcs = new Provider();
-        var router = Router(new AppSettings { PhysicalSigningBackend = PhysicalSigningBackend.Windows }, windows, pkcs);
+        var router = Router(MachinePolicyFixture.Policy(MachineSigningBackend.Windows), windows, pkcs);
         var prepared = await router.PrepareSigningAsync(Credential, "app-pin");
         Assert.Null(prepared.Session);
         Assert.Equal(1, windows.PrepareCount);
@@ -28,14 +30,17 @@ public sealed class SmartCardSigningRouterTests
     }
 
     [Theory]
-    [InlineData(PhysicalSigningBackend.Pkcs11, "", false)]
-    [InlineData(PhysicalSigningBackend.Pkcs11, "explicit-module", false)]
-    [InlineData(PhysicalSigningBackend.Windows, "explicit-module", true)]
-    [InlineData(PhysicalSigningBackend.Windows, "", true)]
-    public async Task Explicit_backend_is_authoritative_regardless_of_pkcs11_path(PhysicalSigningBackend backend, string path, bool selectsWindows)
+    [InlineData(MachineSigningBackend.Pkcs11, false)]
+    [InlineData(MachineSigningBackend.Windows, true)]
+    public async Task Machine_policy_backend_is_authoritative(MachineSigningBackend backend, bool selectsWindows)
     {
         var windows = new Provider(); var pkcs = new Provider();
-        var router = Router(new AppSettings { PhysicalSigningBackend = backend, Pkcs11LibraryPath = path }, windows, pkcs);
+        var settings = new AppSettings
+        {
+            PhysicalSigningBackend = selectsWindows ? PhysicalSigningBackend.Pkcs11 : PhysicalSigningBackend.Windows,
+            Pkcs11LibraryPath = "operator-module",
+        };
+        var router = Router(MachinePolicyFixture.Policy(backend), windows, pkcs, settings);
         var prepared = await router.PrepareSigningAsync(Credential, "app-pin");
         using var session = prepared.Session;
         Assert.NotNull(session);
@@ -45,10 +50,10 @@ public sealed class SmartCardSigningRouterTests
     }
 
     [Fact]
-    public async Task Unknown_backend_fails_before_querying_either_provider()
+    public async Task Disabled_policy_fails_before_querying_either_provider()
     {
         var windows = new Provider(); var pkcs = new Provider();
-        var result = await Router(new AppSettings { PhysicalSigningBackend = (PhysicalSigningBackend)123 }, windows, pkcs)
+        var result = await Router(MachinePolicyFixture.Policy(MachineSigningBackend.Disabled), windows, pkcs)
             .PrepareSigningAsync(Credential);
         Assert.Equal(CredentialFailureKind.ConfigurationError, result.Failure!.FailureKind);
         Assert.Equal(0, windows.PrepareCount);
@@ -56,40 +61,61 @@ public sealed class SmartCardSigningRouterTests
     }
 
     [Fact]
-    public async Task Settings_snapshot_and_outer_gate_survive_preparation_and_retained_session()
+    public async Task One_policy_snapshot_survives_operator_settings_changes_and_retained_session()
     {
-        var settings = new AppSettings { PhysicalSigningBackend = PhysicalSigningBackend.Windows }; var windows = new Provider(); var pkcs = new Provider();
+        var settings = new AppSettings { PhysicalSigningBackend = PhysicalSigningBackend.Pkcs11, Pkcs11LibraryPath = "operator-module" };
+        var original = MachinePolicyFixture.Policy(MachineSigningBackend.Windows);
+        var current = original;
+        var windows = new Provider(); var pkcs = new Provider();
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         windows.BeforePrepare = async () => { entered.SetResult(); await release.Task; };
-        AppSettings? snapshot = null;
-        var router = new SmartCardSigningRouter(settings, new MockOperatorCredentialBroker(), captured => { snapshot = captured; return windows; }, _ => pkcs);
+        EffectiveMachinePolicy? snapshot = null;
+        var router = new SmartCardSigningRouter(settings, new MockOperatorCredentialBroker(),
+            captured => { snapshot = captured; return windows; }, _ => pkcs, () => current);
         var preparing = router.PrepareSigningAsync(Credential); await entered.Task;
-        settings.PhysicalSigningBackend = PhysicalSigningBackend.Pkcs11; settings.Pkcs11LibraryPath = "new-module";
+        settings.PhysicalSigningBackend = PhysicalSigningBackend.Pkcs11;
+        settings.Pkcs11LibraryPath = "changed-operator-module";
+        current = MachinePolicyFixture.Policy(MachineSigningBackend.Pkcs11);
         var presence = router.WaitForPresenceAsync(TimeSpan.FromSeconds(1)); Assert.False(presence.IsCompleted);
         release.SetResult(); var result = await preparing; var session = result.Session!;
-        Assert.Equal(PhysicalSigningBackend.Windows, snapshot!.PhysicalSigningBackend); Assert.Equal("", snapshot.Pkcs11LibraryPath);
+        Assert.Equal(original.Identity, snapshot!.Identity);
+        Assert.Equal(MachineSigningBackend.Windows, snapshot.SigningBackend);
         Assert.False(presence.IsCompleted); var signed = await session.TrySignPayloadAsync([1], Credential);
         Assert.True(signed.Succeeded); Assert.Equal(1, windows.SignCount); Assert.Equal(0, pkcs.SignCount);
         session.Dispose(); Assert.True((await presence).Succeeded);
     }
+
     [Fact]
     public void Windows_setup_diagnostic_checks_store_without_private_key_API()
     {
         var checks = 0;
-        var diagnostic = SigningSetupDiagnostics.Check(new AppSettings { PhysicalSigningBackend = PhysicalSigningBackend.Windows }, () => true, () => checks++);
+        var diagnostic = SigningSetupDiagnostics.Check(
+            () => MachinePolicyFixture.Policy(MachineSigningBackend.Windows),
+            new MachinePolicyFixture.NativeTrust(), () => true, () => checks++);
         Assert.True(diagnostic.Available); Assert.Null(diagnostic.ResolvedModule); Assert.Equal("windows-store", diagnostic.Stage);
         Assert.Equal(1, checks); Assert.Contains("have not been tested", diagnostic.Message);
     }
+
     [Fact]
-    public void Explicit_path_diagnostic_never_queries_Windows_store()
+    public void Pkcs11_diagnostic_never_queries_Windows_store_or_loads_native_code()
     {
-        var diagnostic = SigningSetupDiagnostics.Check(new AppSettings { Pkcs11LibraryPath = "invalid\0module" }, () => true, () => throw new Exception("Should not inspect store"));
-        Assert.False(diagnostic.Available); Assert.Equal("module-discovery", diagnostic.Stage);
+        var trust = new MachinePolicyFixture.NativeTrust();
+        var diagnostic = SigningSetupDiagnostics.Check(
+            () => MachinePolicyFixture.Policy(), trust, () => true, () => throw new Exception("Should not inspect store"));
+        Assert.True(diagnostic.Available); Assert.Equal("module-approval", diagnostic.Stage);
+        Assert.Equal(1, trust.OpenCount);
     }
+
     private static OperatorCredential Credential => new() { Thumbprint = "synthetic" };
-    private static SmartCardSigningRouter Router(AppSettings settings, Provider windows, Provider pkcs)
-        => new(settings, new MockOperatorCredentialBroker(), _ => windows, _ => pkcs);
+
+    private static SmartCardSigningRouter Router(
+        EffectiveMachinePolicy policy,
+        Provider windows,
+        Provider pkcs,
+        AppSettings? settings = null)
+        => new(settings ?? new AppSettings(), new MockOperatorCredentialBroker(), _ => windows, _ => pkcs, () => policy);
+
     private sealed class Provider(CredentialFailureKind? failure = null) : IOperatorCredentialBroker, IPreparedCredentialSession, IEmbeddedPdfSigningBroker
     {
         public int PrepareCount { get; private set; }

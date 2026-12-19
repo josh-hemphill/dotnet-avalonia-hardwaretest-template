@@ -41,6 +41,9 @@ complete matching release. Bundles do not upgrade or downgrade this baseline.
 Open **Prepare bench files** for a saved, compiled program and choose **Include
 packages for an offline bench**. Select the bench platform and destination.
 Compatible local archives and the prepared authoring home can supply packages.
+Before the home is inspected, its complete canonical inventory must match an
+independently issued production `authoringPins` entry; an unsigned-development
+label or its later removal never authorizes package collection.
 An optional local package folder provides manual fallback. Downloading missing
 packages is explicit and uses the configured HTTPS repository; credentials and
 repository query tokens are never shipped.
@@ -70,6 +73,14 @@ files are preserved. Checked package inclusion never degrades to program-only.
 Cancellation after publication reports completion truthfully. Copy the complete
 folder to removable media, preserving its contents.
 
+Before transfer, the release/deployment system must authenticate the bundle and
+an administrator must pin the SHA-256 of the exact `offline-bench.json` bytes,
+target, operator build and signer in the destination machine's protected policy.
+This approval must come from an independently authenticated release record,
+never a digest copied from the removable bundle, CLI, user settings or process
+environment. The approved manifest binds the target, operator build,
+program/export identity, complete dependency closure and every payload digest.
+
 ## W7b Check and prepare a separate installation — P5/P7
 
 On the disconnected bench, **Settings → Offline bench bundle** accepts the bundle
@@ -85,8 +96,11 @@ hashes, then the matching build and target. An absent, altered or older operator
 is refused before invoking unsupported flags; it must not accidentally open its
 GUI. OS helper prerequisites or policy failures give a manual route through the
 matching current operator's Settings instructions, without bypassing policy.
-Hashes establish content integrity, not publisher authenticity: obtain packages
-and the operator from trusted sources.
+Before parsing package metadata, the operator requires the selected manifest to
+match its deployment-owned approval. A supplier who changes package DLLs and
+regenerates the co-travelling hashes therefore cannot pass check or installation.
+There is no unsigned development override in this Operator/physical-execution
+path.
 
 Installation requires a **nonexistent application destination and nonexistent
 data directory**, separate from each other, the bundle and the source runtime.

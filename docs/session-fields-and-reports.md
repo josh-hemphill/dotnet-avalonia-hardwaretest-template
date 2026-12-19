@@ -51,6 +51,12 @@ reports/
 
 The program mapping takes precedence over the station mapping. The existing built-in status and certification templates apply when those kinds have no explicit mapping. An unmapped custom kind blocks Run with a configuration error. Explicit template assets are copied into the run's `report-assets/` directory at startup and recorded by SHA-256 in `run.json`. Keep that directory with the saved run to regenerate its custom PDFs after a program or station update. The bundled [Typst plot library](typst-report-chart-generation.md) is available to custom templates.
 
+## Move saved report evidence safely
+
+Keep a run directory together with its `run.json`, working PDFs, `issued/` history, attestation sidecars, snapshots, and `opentap-results/` files. New run and suite records store those evidence locations relative to each member's run directory. The application binds them to the independently selected run directory when loading, then reads report evidence through a verified file handle and a private snapshot. Filesystem links, hard-linked files, non-regular files, paths outside the role-specific directory, and ambiguous revision metadata are refused.
+
+Older records with absolute evidence paths can be migrated without changing signed sidecars or snapshots: open them in their original contained run tree and save the record once, then move the complete runs tree. The save rewrites only location fields in `run.json` and embedded suite members as relative paths. An absolute path already outside the owning run directory is treated as tampered evidence and cannot be migrated by the application.
+
 ## Verify the example
 
 1. Run the Advanced Procedure Operator demo. Select **Advanced Fixture Procedure (Simulation)** and enter `00042` in **Job order number** while confirming the session.

@@ -17,6 +17,8 @@
 == Summary
 - *Run ID:* #sys.inputs.runId
 - *Plan / Suite:* #sys.inputs.planName
+- *Plan SHA-256:* #sys.inputs.planSha256
+- *Program metadata SHA-256:* #sys.inputs.programSidecarSha256
 - *Execution scope:* #sys.inputs.executionScope
 - *DUT Serial:* #sys.inputs.dutSerial
 - *Result:* #sys.inputs.result

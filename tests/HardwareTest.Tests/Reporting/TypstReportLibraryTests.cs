@@ -30,14 +30,18 @@ public sealed class TypstReportLibraryTests
         var reopened = (await store.LoadAsync(run.RunId))!;
         Assert.Equal(scope, reopened.ExecutionScope);
         using var reports = new TypstReportService(store, settings);
-        var attestation = new ReportAttestationService(new MockOperatorCredentialBroker(), store, settings, reports: new(() => reports));
+        var attestation = new FixtureReportAttestationService(new MockOperatorCredentialBroker(), store, settings, reports: new(() => reports));
         var outcome = await attestation.AttestAsync(reopened, ReportKinds.Certification, skipSigning: presence);
         var reloaded = (await store.LoadAsync(run.RunId))!;
         var issued = reloaded.Attestations.Count;
         var valid = attestation.HasValidAttestation(reloaded, ReportKinds.Certification);
         var eligible = scope == "full-suite";
-        Assert.True(outcome.Succeeded == eligible && (issued > 0) == eligible && valid == eligible,
-            $"scope={scope}, presence={presence}, succeeded={outcome.Succeeded}, persisted={issued}, valid={valid}");
+        Assert.Equal(eligible, outcome.Succeeded);
+        Assert.Equal(eligible ? 1 : 0, issued);
+        if (eligible)
+            Assert.Equal(presence ? AttestationKind.Presence : AttestationKind.Signed, reloaded.Attestations[0].Kind);
+        // A presence receipt authorizes only its original action.
+        Assert.Equal(eligible && !presence, valid);
     }
 
     [Fact]
@@ -154,12 +158,33 @@ public sealed class TypstReportLibraryTests
         Assert.False(Directory.Exists(Path.Combine(store.GetRunDirectory(run.RunId), "issued")));
         saved.ExecutionScope = RunExecutionScopes.FullSuite;
         _ = await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveAsync(saved));
-        var service = new ReportAttestationService(new MockOperatorCredentialBroker(), store, settings, reports: new(() => reports));
+        var service = new FixtureReportAttestationService(new MockOperatorCredentialBroker(), store, settings, reports: new(() => reports));
         var result = await service.AttestAsync(saved, ReportKinds.Status);
         Assert.False(result.Succeeded);
         var reopened = (await store.LoadAsync(run.RunId))!;
         Assert.Empty(reopened.Attestations);
         Assert.True(reopened.IsDiagnosticSelection);
+    }
+
+    [Fact]
+    public async Task Capture_counts_stay_with_their_execution_including_zero_and_interleaved_rows()
+    {
+        using var temp = new TempDataDirectory();
+        _ = Write(temp, "custom.typ", """
+            #import "lib/sample-chart.typ": evaluated-results
+            #let verdict(id) = (stepRunId: id, rowVerdict: "Passed", value: 1, metricKey: "rail")
+            #let route(id) = (stepRunId: id, producerStepId: "shared", name: "case.route", stepPath: "Rail")
+            #evaluated-results((
+              samples: (verdict("a"), verdict("b"), verdict("c"), (stepRunId: "a", sampleIndex: 0),
+                        (stepRunId: "b", sampleIndex: 0), (stepRunId: "a", sampleIndex: 1),
+                        (stepRunId: "c", sampleIndex: none), (stepRunId: "other", sampleIndex: 3)),
+              events: (route("a"), route("b"), route("c")),
+            ))
+            """);
+        using var reports = Service(temp);
+        var text = ReadText(await reports.CompileTemplateAsync(Run()));
+        foreach (var expected in new[] { "Execution a · 2 capture points", "Execution b · 1 capture points", "Execution c · 0 capture points" })
+            Assert.Contains(expected, text, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -554,7 +579,7 @@ public sealed class TypstReportLibraryTests
         var text = ReadText(await reports.CompileTemplateAsync(reopened));
         Assert.Contains("SIMULATION", text, StringComparison.Ordinal);
         _ = await Assert.ThrowsAsync<InvalidDataException>(() => reports.CompileReportAsync(reopened, ReportKinds.Certification));
-        var attestation = new ReportAttestationService(new MockOperatorCredentialBroker(), store, settings);
+        var attestation = new FixtureReportAttestationService(new MockOperatorCredentialBroker(), store, settings);
         Assert.False((await attestation.AttestAsync(reopened, ReportKinds.Certification)).Succeeded);
         Assert.Empty((await store.LoadAsync(saved.RunId))!.Attestations);
     }

@@ -39,7 +39,7 @@ public sealed class DiagnosticSuitePublicationTests
         var aggregate = await runs.LoadAsync(stale.SuiteRunId);
         if (aggregate is not null)
         {
-            var issuer = new ReportAttestationService(new MockOperatorCredentialBroker(), runs, settings, reports: new(() => reports));
+            var issuer = new FixtureReportAttestationService(new MockOperatorCredentialBroker(), runs, settings, reports: new(() => reports));
             var outcome = await issuer.AttestAsync(aggregate, ReportKinds.Certification, skipSigning: true);
             Assert.Fail($"Unexpected aggregate published. Presence approved: {outcome.Succeeded}.");
         }
@@ -89,7 +89,7 @@ public sealed class DiagnosticSuitePublicationTests
         await suites.SaveAsync(suite);
         var settings = new AppSettings { DataDirectory = temp.Path, AllowPresenceInLieuOfSigning = true };
         using var reports = new TypstReportService(runs, settings);
-        var issuer = new ReportAttestationService(new MockOperatorCredentialBroker(), runs, settings, reports: new(() => reports));
+        var issuer = new FixtureReportAttestationService(new MockOperatorCredentialBroker(), runs, settings, reports: new(() => reports));
         var ordinary = new TestRunRecord { RunId = suite.SuiteRunId, Result = RunResult.Passed };
         _ = await Assert.ThrowsAsync<InvalidOperationException>(() => operation switch
         {

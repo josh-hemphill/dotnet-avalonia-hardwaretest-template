@@ -15,6 +15,17 @@ public abstract partial class DeviceWorkflowStep
         DeviceZeroSpanStep => DeviceWorkflowOperations.ZeroSpan,
         _ => throw new InvalidOperationException("Unknown composite step."),
     };
+
+    [System.ComponentModel.Browsable(false), System.Xml.Serialization.XmlIgnore]
+    public int? MaximumHardwareOperations => this switch
+    {
+        DeviceScalarSeriesStep scalar => scalar.Count,
+        DeviceDcPollingStep polling => checked(polling.Count + 2),
+        DeviceScopeCaptureStep scope => checked(Channels(scope.CaptureChannels).Length + 2),
+        DeviceZeroSpanStep zeroSpan => checked(zeroSpan.MaximumReadinessQueries + 7),
+        _ => null,
+    };
+
     /// <summary>Passive configured-step validation. Does not open a transport, resolve
     /// physical facts or replace actual opened recipe admission.</summary>
     public string? ValidationIssue(DeviceBinding? knownBinding = null, bool allowUnresolvedConfiguration = false)

@@ -32,7 +32,8 @@ public static class ReportRevisions
         public void Dispose() => gate.Release();
     }
 
-    internal static async Task<IDisposable> LockAllAsync(IEnumerable<string> directories, CancellationToken cancellationToken)
+    internal static async Task<IDisposable> LockAllAsync(IEnumerable<string> directories, CancellationToken cancellationToken,
+        bool writes = false)
     {
         var leases = new List<IDisposable>();
         try
@@ -40,7 +41,8 @@ public static class ReportRevisions
             foreach (var directory in directories.Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase)
                          .Order(StringComparer.OrdinalIgnoreCase))
             {
-                leases.Add(await LockAsync(directory, cancellationToken).ConfigureAwait(false));
+                var lease = writes ? LockWriteAsync(directory, cancellationToken) : LockAsync(directory, cancellationToken);
+                leases.Add(await lease.ConfigureAwait(false));
             }
 
             return new CompositeLease(leases);
@@ -66,6 +68,7 @@ public static class ReportRevisions
             AppJsonContext.Default.TestRunRecord)!;
         copy.IsSchemaReadOnly = run.IsSchemaReadOnly;
         copy.StoredSchemaVersion = run.StoredSchemaVersion;
+        copy.EvidenceDirectory = run.EvidenceDirectory;
         return copy;
     }
 
@@ -76,6 +79,7 @@ public static class ReportRevisions
         var candidate = Clone(baseline?.Run ?? run);
         await FileSuiteRunStore.RequireCompatibleAggregateAsync(candidate, store, cancellationToken).ConfigureAwait(false);
         if (baseline is null) await RefreshHistoryAsync(candidate, store, cancellationToken).ConfigureAwait(false);
+        RunEvidenceFiles.BindToRunDirectory(candidate, store.GetRunDirectory(candidate.RunId));
         StationHealthEvidence.Validate(candidate, seal: true);
         return (candidate, baseline);
     }
@@ -108,9 +112,14 @@ public static class ReportRevisions
             SchemaDocumentTypes.TestRunRecord, committed.StoredSchemaVersion, SchemaVersions.TestRunRecord, committed.AppVersion));
         }
 
+        if (!string.Equals(run.RunId, committed.RunId, StringComparison.Ordinal))
+            throw new InvalidDataException("This run directory already belongs to a different run.");
         if (run.IsDiagnosticSelection != committed.IsDiagnosticSelection)
             throw new InvalidOperationException("The saved diagnostic scope cannot be changed. Reload the original run.");
 
+        // A regenerated aggregate or a fresh child DTO can default to the
+        // current schema even when its stored ordinary run is still v5.
+        run.SchemaVersion = committed.SchemaVersion;
         var issued = committed.Reports.Where(r => ReportArtifactRoles.IsIssued(r.Role)).ToList();
         issued.AddRange(run.Reports.Where(r => ReportArtifactRoles.IsIssued(r.Role)
             && !issued.Any(c => c.RevisionId == r.RevisionId && (r.RevisionId is not null || c.PdfPath == r.PdfPath)
@@ -139,6 +148,7 @@ public static class ReportRevisions
         destination.OperatorName = source.OperatorName;
         destination.SchemaVersion = source.SchemaVersion;
         destination.StationHealthSha256 = source.StationHealthSha256;
+        destination.EvidenceDirectory = source.EvidenceDirectory;
     }
 
     public static RunReportArtifact? Latest(TestRunRecord run, string kind) => run.Reports
@@ -180,26 +190,34 @@ public sealed class FileReportRevisionStore(IRunStore runs, IClock? clock = null
     public async Task CommitFromEvidenceAsync(TestRunRecord run, string kind, byte[] pdf, ReportAttestationSidecar sidecar,
         RunEvidenceSnapshot? baseline, CancellationToken cancellationToken = default, bool operationLockHeld = false)
     {
-        using var operation = operationLockHeld ? null : await ReportRevisions.LockAsync(runs.GetRunDirectory(run.RunId), cancellationToken).ConfigureAwait(false);
+        var runDirectory = runs.GetRunDirectory(run.RunId);
+        using var operation = operationLockHeld ? null : await ReportRevisions.LockAsync(runDirectory, cancellationToken).ConfigureAwait(false);
         if (PortableFileNames.Sanitize(kind) != kind || kind is "." or "..")
             throw new ArgumentException("Report kind must be a portable filename.", nameof(kind));
-        ReportEvidenceWriteGuard.RequireReportWritable(run, runs.GetRunDirectory(run.RunId));
+        ReportEvidenceWriteGuard.RequireReportWritable(run, runDirectory);
         ReportEvidenceWriteGuard.RequireCompletedAttempt(run);
         if (run.IsDiagnosticSelection) throw new InvalidOperationException("Diagnostic selections cannot be certified.");
         if (run.Simulation is not null) throw new InvalidOperationException("Simulation reports support diagnostic use only.");
         var candidate = ReportRevisions.Clone(run);
         await FileSuiteRunStore.RequireCompatibleAggregateAsync(candidate, runs, cancellationToken).ConfigureAwait(false);
         await ReportRevisions.RefreshHistoryAsync(candidate, runs, cancellationToken).ConfigureAwait(false);
-        var snapshot = JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord);
+        RunEvidenceFiles.BindToRunDirectory(candidate, runDirectory);
+        var snapshot = RunEvidenceFiles.SerializeForPersistence(run, runDirectory);
+        var snapshotHash = Convert.ToHexString(SHA256.HashData(snapshot));
+        if (string.IsNullOrWhiteSpace(sidecar.Attestation.RunJsonSha256))
+            sidecar.Attestation.RunJsonSha256 = snapshotHash;
+        else if (!string.Equals(snapshotHash, sidecar.Attestation.RunJsonSha256, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Issued report snapshot does not match the evidence that was signed.");
         var id = Guid.NewGuid().ToString("N");
-        var parent = PathContainment.CombineUnderRoot(runs.GetRunDirectory(run.RunId), "issued", kind);
+        var parent = PathContainment.CombineUnderRoot(runDirectory, "issued", kind);
         var destination = Path.Combine(parent, id);
         var stage = Path.Combine(parent, ".staging-" + id);
         sidecar = JsonSerializer.Deserialize(JsonSerializer.Serialize(sidecar, AppJsonContext.Default.ReportAttestationSidecar),
             AppJsonContext.Default.ReportAttestationSidecar)!;
         var document = sidecar.Attestation;
         document.RevisionId = id;
-        document.SidecarPath = Path.Combine(destination, kind + "-" + id + ".attestation.json");
+        document.SidecarPath = Path.Combine("issued", kind, id, kind + "-" + id + ".attestation.json")
+            .Replace('\\', '/');
         var artifact = new RunReportArtifact
         {
             Kind = kind,
@@ -218,16 +236,19 @@ public sealed class FileReportRevisionStore(IRunStore runs, IClock? clock = null
         candidate.Attestations.Add(document);
         if (string.IsNullOrWhiteSpace(candidate.OperatorName)) candidate.OperatorName = document.DisplayName;
         _ = Directory.CreateDirectory(stage);
+        var destinationCreated = false;
         try
         {
             await AtomicFile.WriteAllBytesAsync(Path.Combine(stage, kind + "-" + id + ".pdf"), pdf, cancellationToken).ConfigureAwait(false);
-            await AtomicFile.WriteAllTextAsync(Path.Combine(stage, "run.snapshot.json"), snapshot, cancellationToken).ConfigureAwait(false);
+            await AtomicFile.WriteAllBytesAsync(Path.Combine(stage, "run.snapshot.json"), snapshot, cancellationToken).ConfigureAwait(false);
             await AtomicFile.WriteJsonAsync(Path.Combine(stage, kind + "-" + id + ".attestation.json"), sidecar,
                 AppJsonContext.Default.ReportAttestationSidecar, cancellationToken).ConfigureAwait(false);
             artifact.SidecarSha256 = Convert.ToHexString(SHA256.HashData(
                 await File.ReadAllBytesAsync(Path.Combine(stage, kind + "-" + id + ".attestation.json"), cancellationToken).ConfigureAwait(false)));
             cancellationToken.ThrowIfCancellationRequested();
             Directory.Move(stage, destination);
+            destinationCreated = true;
+            RunEvidenceFiles.BindToRunDirectory(candidate, runDirectory);
             await runs.PublishReportEvidenceAsync(candidate, baseline, workingKinds: [], cancellationToken).ConfigureAwait(false);
             run.Reports = candidate.Reports;
             run.Attestations = candidate.Attestations;
@@ -236,7 +257,7 @@ public sealed class FileReportRevisionStore(IRunStore runs, IClock? clock = null
         }
         catch
         {
-            if (Directory.Exists(destination)) Directory.Delete(destination, recursive: true);
+            if (destinationCreated && Directory.Exists(destination)) Directory.Delete(destination, recursive: true);
             throw;
         }
         finally

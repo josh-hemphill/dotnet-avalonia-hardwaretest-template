@@ -15,19 +15,24 @@ public sealed record AuthoringOperationResult(string? Home, PlanContractBatchRep
 }
 internal sealed record AuthoringChildRequest(int Version, string Id, AuthoringOperationKind Kind, string WorkspaceRoot,
     string OwnedRoot, string? Home, bool Offline, string? OfflinePackageSha256 = null,
-    string PackageRepositoryUrl = AuthoringPackageDownloads.DefaultRepository, string? ImportHomeOverride = null)
+    long? OfflinePackageLength = null,
+    string PackageRepositoryUrl = AuthoringPackageDownloads.DefaultRepository, string? ImportHomeOverride = null,
+    string WorkspaceRootIdentity = "")
 {
     public string ResolveSelectedHome() => Path.GetFullPath(string.IsNullOrWhiteSpace(Home)
         ? Path.Combine(WorkspaceRoot, OpenTapHomeBootstrapper.DefaultHomeRelativePath) : Home);
 }
-internal sealed record AuthoringSnapshot(string Root, string Home, string TuiHome, string DotNetExecutable, bool Offline,
+internal sealed record AuthoringSnapshot(string Root, string WorkspaceRootIdentity, string Home, string TuiHome,
+    string DotNetExecutable, bool Offline,
     IReadOnlyList<BuildInputTree> Trees, IReadOnlyList<AuthoringBuildEnvironmentIdentity> Environment)
 {
     public static AuthoringSnapshot From(AuthoringBuildRequest request) => new(request.WorkspaceRoot,
+        request.WorkspaceRootIdentity,
         request.Options.Home!.Root, request.Options.TuiHome!.Root, request.Options.DotNetExecutable!, request.Options.Offline,
         request.Trees, request.Environment);
-    public AuthoringBuildRequest ToRequest()
+    public AuthoringBuildRequest ToRequest(AuthoringWorkspaceLease parentLease)
     {
+        parentLease.Authenticate(Root, WorkspaceRootIdentity);
         // The protocol carries environment hashes only; inherited credentials never enter result files.
         var request = new AuthoringBuildRequest(Root, new PackOptions
         {
@@ -35,14 +40,16 @@ internal sealed record AuthoringSnapshot(string Root, string Home, string TuiHom
             TuiHome = new(TuiHome),
             DotNetExecutable = DotNetExecutable,
             Offline = Offline
-        }, Trees, AuthoringBuildService.CaptureEnvironment());
+        }, Trees, AuthoringBuildService.CaptureEnvironment(), parentLease);
         if (!request.Environment.SequenceEqual(Environment))
             throw new AuthoringWorkspaceException("BUILD_ENVIRONMENT_CHANGED: Child and parent inherited environments differ.");
         return request;
     }
 }
 internal sealed record AuthoringChildResult(int Version, string Id, AuthoringOperationKind Kind,
-    string OwnedRoot, AuthoringOperationResult? Result, AuthoringSnapshot? Snapshot, BuildInputTree? SelectedHome, BuildInputTree? ManifestIdentity, string? ReceiptHash, IReadOnlyList<AuthoringBuildEnvironmentIdentity> Environment, string? Error);
+    string OwnedRoot, AuthoringOperationResult? Result, AuthoringSnapshot? Snapshot, BuildInputTree? SelectedHome,
+    BuildInputTree? ManifestIdentity, string? ReceiptHash, IReadOnlyList<AuthoringBuildEnvironmentIdentity> Environment,
+    string WorkspaceRootIdentity, string? Error);
 
 [JsonSerializable(typeof(AuthoringChildRequest))]
 [JsonSerializable(typeof(AuthoringChildResult))]
@@ -55,33 +62,45 @@ internal partial class AuthoringOperationJsonContext : JsonSerializerContext;
 public static class AuthoringOperationChild
 {
     public const string Switch = "--authoring-operation";
-    public static int Run(string requestPath)
+    public static int Run(string requestPath) => Run(requestPath, null);
+
+    internal static int Run(string requestPath, OpenTapHomeBootstrapper? bootstrapper)
     {
         var request = JsonSerializer.Deserialize(File.ReadAllBytes(requestPath), AuthoringOperationJsonContext.Default.AuthoringChildRequest)
             ?? throw new InvalidDataException("Empty operation request.");
         if (request.Version != 1 || !Guid.TryParseExact(request.Id, "N", out _)
+            || string.IsNullOrWhiteSpace(request.WorkspaceRootIdentity)
             || Path.GetFullPath(requestPath) != Path.Combine(Path.GetFullPath(request.OwnedRoot), "request.json"))
         {
             throw new InvalidDataException("Unsupported operation request or ownership.");
         }
 
+        using var operationCancellation = new AuthoringOperationCancellation(request.OwnedRoot);
+        var cancellationToken = operationCancellation.Token;
         AuthoringChildResult response;
         BuildInputTree? selectedHome = null;
         BuildInputTree? manifestIdentity = null;
+        var observedRootIdentity = string.Empty;
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            using var workspaceLease = AuthoringWorkspaceLease.Open(request.WorkspaceRoot, request.WorkspaceRootIdentity);
+            observedRootIdentity = workspaceLease.RootIdentity;
             if (request.Kind == AuthoringOperationKind.ImportWorkspace)
             {
                 Stage("Importing workspace and test programs");
                 var draft = AuthoringSourceWorkspaceLoader.LoadForEditing(request.WorkspaceRoot, request.ImportHomeOverride);
                 var imported = new AuthoringOperationResult(request.ResolveSelectedHome(), null, null) { ImportedWorkspace = AuthoringImportSnapshot.Capture(draft) };
-                return WriteResult(new(1, request.Id, request.Kind, request.OwnedRoot, imported, null, null, null, null, [], null));
+                workspaceLease.Revalidate();
+                return WriteResult(new(1, request.Id, request.Kind, request.OwnedRoot, imported, null, null, null,
+                    null, [], observedRootIdentity, null));
             }
 
             manifestIdentity = AuthoringBuildService.CaptureTree(request.WorkspaceRoot, "workspace", false,
-                path => Path.GetFileName(path) == AuthoringWorkspaceLoader.ManifestFileName);
+                path => Path.GetFileName(path) == AuthoringWorkspaceLoader.ManifestFileName,
+                expectedRootIdentity: observedRootIdentity, retainedRoot: workspaceLease.Root);
             Stage("Prepare authoring environment");
-            var workspace = AuthoringWorkspaceLoader.Load(request.WorkspaceRoot);
+            var workspace = AuthoringWorkspaceLoader.Load(workspaceLease);
             var selectedRoot = request.ResolveSelectedHome();
             var originalHome = AuthoringBuildService.CaptureTree(selectedRoot, "operation-home", true);
             selectedHome = originalHome with { Materialize = false, Files = originalHome.Files.Select(file => file with { Bytes = [] }).ToArray() };
@@ -89,25 +108,31 @@ public static class AuthoringOperationChild
             _ = Directory.CreateDirectory(isolatedHome);
             foreach (var file in originalHome.Files)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var destination = Path.Combine(isolatedHome, file.RelativePath);
                 AuthoringBuildService.EnsureContained(isolatedHome, destination);
                 _ = Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
                 AuthoringBuildService.Materialize(file, destination);
             }
             var importPath = Path.Combine(request.OwnedRoot, "import.TapPackage");
-            if (request.OfflinePackageSha256 is not null && (request.Kind != AuthoringOperationKind.Bootstrap
-                || AuthoringBuildService.Hash(File.ReadAllBytes(importPath)) != request.OfflinePackageSha256))
+            AuthoringPackageReceipt? importSnapshot = null;
+            if (request.OfflinePackageSha256 is not null || request.OfflinePackageLength is not null)
             {
-                throw new InvalidDataException("Offline import identity differs from captured request.");
+                if (request.Kind != AuthoringOperationKind.Bootstrap || request.OfflinePackageLength is null
+                    || string.IsNullOrEmpty(request.OfflinePackageSha256))
+                    throw new InvalidDataException("Offline import identity differs from captured request.");
+                importSnapshot = new(importPath, request.OfflinePackageSha256, request.OfflinePackageLength.Value);
             }
 
-            var home = new OpenTapHomeBootstrapper().BootstrapOwned(workspace, new BootstrapOptions
+            var home = (bootstrapper ?? new OpenTapHomeBootstrapper()).BootstrapOwned(workspace, new BootstrapOptions
             {
                 HomeDirectory = isolatedHome,
                 Offline = request.Offline,
                 PackageRepositoryUrl = request.PackageRepositoryUrl,
                 Progress = Stage,
-                OfflinePackagePath = request.OfflinePackageSha256 is null ? null : importPath
+                OfflinePackagePath = request.OfflinePackageSha256 is null ? null : importPath,
+                OfflinePackageSnapshot = importSnapshot,
+                CancellationToken = cancellationToken
             });
             AuthoringOperationResult result;
             AuthoringSnapshot? snapshot = null;
@@ -115,9 +140,12 @@ public static class AuthoringOperationChild
             if (request.Kind == AuthoringOperationKind.Pack)
             {
                 Stage("Capture saved bytes");
-                var captured = AuthoringBuildService.CaptureSaved(workspace, new PackOptions { Home = home, Offline = request.Offline, Progress = Stage });
+                var captured = AuthoringBuildService.CaptureSaved(workspace,
+                    new PackOptions { Home = home, Offline = request.Offline, Progress = Stage }, workspaceLease);
+                var capturedWithoutSelectedHome = captured;
                 captured = new AuthoringBuildRequest(captured.WorkspaceRoot, captured.Options,
-                    captured.Trees.Append(selectedHome).ToArray(), captured.EnvironmentValues);
+                    captured.Trees.Append(selectedHome).ToArray(), captured.EnvironmentValues, workspaceLease);
+                capturedWithoutSelectedHome.ReleaseWorkspaceLease();
                 // Parent owns this tree and is responsible for disposal after the child exits.
                 Stage("Compile, validate, check compatibility and package");
                 var prepared = AuthoringBuildService.PrepareOwned(captured, Path.Combine(request.OwnedRoot, "prepared"));
@@ -146,12 +174,16 @@ public static class AuthoringOperationChild
                     : throw new InvalidDataException("Unknown operation kind.");
             }
 
-            response = new(1, request.Id, request.Kind, request.OwnedRoot, result, snapshot, selectedHome, manifestIdentity, receiptHash, AuthoringBuildService.EnvironmentIdentity(AuthoringBuildService.CaptureEnvironment()), null);
+            workspaceLease.Revalidate();
+            response = new(1, request.Id, request.Kind, request.OwnedRoot, result, snapshot, selectedHome,
+                manifestIdentity, receiptHash, AuthoringBuildService.EnvironmentIdentity(AuthoringBuildService.CaptureEnvironment()),
+                observedRootIdentity, null);
         }
         catch (Exception error)
         {
             Console.Error.WriteLine(error);
-            response = new(1, request.Id, request.Kind, request.OwnedRoot, null, null, null, null, null, [], error.Message);
+            response = new(1, request.Id, request.Kind, request.OwnedRoot, null, null, null, null, null, [],
+                observedRootIdentity, error.Message);
         }
         return WriteResult(response);
 
@@ -164,6 +196,7 @@ public static class AuthoringOperationChild
 
         void Stage(string stage)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var path = Path.Combine(request.OwnedRoot, "progress.json");
             PublishProgress(path, JsonSerializer.SerializeToUtf8Bytes(new AuthoringOperationProgress(stage), AuthoringOperationJsonContext.Default.AuthoringOperationProgress));
         }
@@ -177,5 +210,63 @@ public static class AuthoringOperationChild
         // destination whose readers share deletion; MoveFileEx overwrite does not.
         if (File.Exists(path)) File.Replace(temporary, path, null);
         else File.Move(temporary, path);
+    }
+}
+
+internal sealed class AuthoringOperationCancellation : IDisposable
+{
+    internal const string FileName = "operation-cancel";
+    internal const string AcknowledgedFileName = "operation-cancelled";
+    private readonly CancellationTokenSource cancellation = new();
+    private readonly CancellationTokenSource monitoring = new();
+    private readonly Task watcher;
+
+    internal AuthoringOperationCancellation(string ownedRoot)
+    {
+        var path = Path.Combine(ownedRoot, FileName);
+        watcher = Task.Run(async () =>
+        {
+            try
+            {
+                while (!monitoring.IsCancellationRequested)
+                {
+                    if (File.Exists(path))
+                    {
+                        cancellation.Cancel();
+                        try { File.WriteAllText(Path.Combine(ownedRoot, AcknowledgedFileName), ""); }
+                        catch (DirectoryNotFoundException) { }
+                        catch (IOException) { }
+                        catch (UnauthorizedAccessException) { }
+                        return;
+                    }
+                    await Task.Delay(10, monitoring.Token).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException) when (monitoring.IsCancellationRequested) { }
+        });
+    }
+
+    internal CancellationToken Token => cancellation.Token;
+
+    internal static void Signal(string ownedRoot)
+    {
+        var path = Path.Combine(ownedRoot, FileName);
+        try
+        {
+            using var signal = new FileStream(path, FileMode.OpenOrCreate, FileAccess.Write,
+                FileShare.Read | FileShare.Delete);
+        }
+        catch (DirectoryNotFoundException) { }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    public void Dispose()
+    {
+        monitoring.Cancel();
+        try { watcher.GetAwaiter().GetResult(); }
+        catch (OperationCanceledException) { }
+        monitoring.Dispose();
+        cancellation.Dispose();
     }
 }

@@ -4,6 +4,7 @@ using HardwareTest.Core.Runs;
 using HardwareTest.Core.Settings;
 using HardwareTest.Core.Time;
 using HardwareTest.Reporting.Pdf;
+using HardwareTest.MachinePolicy;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace HardwareTest.Reporting;
@@ -24,6 +25,7 @@ public static class ReportingServiceCollectionExtensions
                 sp.GetRequiredService<IOperatorCredentialBroker>(),
                 sp.GetRequiredService<IRunStore>(),
                 sp.GetRequiredService<AppSettings>(),
+                sp.GetRequiredService<IMachinePolicyProvider>(),
                 sp.GetRequiredService<IClock>(),
                 new Lazy<IReportService>(sp.GetRequiredService<IReportService>)));
         return services;

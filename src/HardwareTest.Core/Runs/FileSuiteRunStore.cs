@@ -19,14 +19,18 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
     public FileSuiteRunStore(IRunStore runStore, string runsDirectory)
     {
         _runStore = runStore;
-        _runsDirectory = runsDirectory;
+        _runsDirectory = Path.GetFullPath(runsDirectory);
         _ = Directory.CreateDirectory(_runsDirectory);
+        RunEvidenceFiles.RequireOrdinaryDirectory(_runsDirectory);
     }
 
     public string GetSuiteRunDirectory(string suiteRunId)
     {
+        RunEvidenceFiles.RequireOrdinaryDirectory(_runsDirectory);
         var dir = PathContainment.CombineUnderRoot(_runsDirectory, "suites", Sanitize(suiteRunId));
         _ = Directory.CreateDirectory(dir);
+        RunEvidenceFiles.RequireOrdinaryDirectory(Path.GetDirectoryName(dir)!);
+        RunEvidenceFiles.RequireOrdinaryDirectory(dir);
         return dir;
     }
 
@@ -37,7 +41,8 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
         if (run.IsDiagnosticSelection) return;
         var root = Path.GetDirectoryName(store.GetRunDirectory(run.RunId))!;
         var path = PathContainment.CombineUnderRoot(root, "suites", Sanitize(run.RunId), "suite-run.json");
-        if (!File.Exists(path)) return;
+        RequireSuiteDocument(path);
+        if (!File.Exists(path) && !File.Exists(path + ".bak")) return;
         var saved = await new FileSuiteRunStore(store, root).LoadAsync(run.RunId, token).ConfigureAwait(false);
         if (saved is null || saved.PlanRuns.Any(member => member.IsDiagnosticSelection))
             throw new InvalidOperationException("Cannot use a saved diagnostic suite ID for an ordinary run or report.");
@@ -60,6 +65,7 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
     private async Task<string?> SaveCoreAsync(SuiteRunRecord suiteRun, Func<SuiteRunRecord, Task<string>>? render,
         bool persistSuite, CancellationToken cancellationToken)
     {
+        RequireSuiteIdentity(suiteRun, suiteRun.SuiteRunId);
         if (suiteRun.IsSchemaReadOnly)
         {
             var futureChild = suiteRun.PlanRuns.FirstOrDefault(child => child.IsSchemaReadOnly);
@@ -76,6 +82,8 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
         candidate.PlanRuns = [.. suiteRun.PlanRuns.Select(ReportRevisions.Clone)];
         ReportEvidenceWriteGuard.RequireDistinctRunDirectories(candidate);
         var dir = GetSuiteRunDirectory(candidate.SuiteRunId);
+        var path = Path.Combine(dir, "suite-run.json");
+        RequireSuiteDocument(path);
         using var write = await ReportRevisions.LockWriteAsync(dir, cancellationToken).ConfigureAwait(false);
         var committed = await LoadAsync(candidate.SuiteRunId, cancellationToken).ConfigureAwait(false);
         if (committed?.IsSchemaReadOnly == true)
@@ -100,13 +108,19 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
             }
         }
         ReportEvidenceWriteGuard.RequireDistinctRunDirectories(candidate);
+        var memberDirectories = RequireMemberMapping(candidate.PlanRuns);
         var aggregateDirectory = _runStore.GetRunDirectory(candidate.SuiteRunId);
-        using var members = await ReportRevisions.LockAllAsync(candidate.PlanRuns.Select(r => _runStore.GetRunDirectory(r.RunId))
+        using var members = await ReportRevisions.LockAllAsync(memberDirectories.Values
             .Append(aggregateDirectory), cancellationToken).ConfigureAwait(false);
         // Exclude a competing direct SaveAsync before the first aggregate exists.
         // A renderer takes its own write lease and checks its publication baseline.
         using var reservation = render is null
             ? await ReportRevisions.LockWriteAsync(aggregateDirectory, cancellationToken).ConfigureAwait(false) : null;
+        // A direct run save takes only the write gate. Keep it outside the
+        // interval from member validation through publication of the suite.
+        var files = _runStore as FileRunStore;
+        using var memberWrites = files is null ? null
+            : await ReportRevisions.LockAllAsync(memberDirectories.Values, cancellationToken, writes: true).ConfigureAwait(false);
         var aggregate = await _runStore.LoadAsync(candidate.SuiteRunId, cancellationToken).ConfigureAwait(false);
         var diagnostic = candidate.PlanRuns.Any(run => run.IsDiagnosticSelection);
         if ((aggregate is not null && aggregate.IsDiagnosticSelection != diagnostic)
@@ -116,11 +130,15 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
         if (diagnostic && render is null && !string.IsNullOrWhiteSpace(candidate.ReportPdfPath)
             && (aggregate is null || !aggregate.Reports.Any(report => report.PdfPath == candidate.ReportPdfPath)))
             throw new InvalidOperationException("The suite report is not part of the saved diagnostic evidence.");
-        var path = Path.Combine(dir, "suite-run.json");
         DocumentSchemaGate.RequireWritable(SchemaDocumentTypes.SuiteRunRecord, candidate.SchemaVersion, SchemaVersions.SuiteRunRecord, path);
         await CurrentDocumentFile.ValidateWriteDestinationAsync(path, AppJsonContext.Default.SuiteRunRecord,
             SchemaDocumentTypes.SuiteRunRecord, SchemaVersions.SuiteRunRecord, cancellationToken).ConfigureAwait(false);
-        // Validate the whole batch before saving any child.
+
+        // Bind every embedded record to its independently mapped run directory before history can be interpreted.
+        foreach (var child in candidate.PlanRuns)
+            RunEvidenceFiles.BindToRunDirectory(child, memberDirectories[child.RunId]);
+
+        // Refresh all candidates before any child write. A later or embedded-only member can still veto the batch.
         foreach (var child in candidate.PlanRuns)
         {
             if (child.IsSchemaReadOnly)
@@ -129,9 +147,13 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
                 SchemaDocumentTypes.TestRunRecord, child.StoredSchemaVersion, SchemaVersions.TestRunRecord, child.AppVersion));
             }
 
+            var childDirectory = memberDirectories[child.RunId];
+            var childPath = Path.Combine(childDirectory, "run.json");
+            RunEvidenceFiles.RequireRunDocument(childPath);
+            RunEvidenceFiles.RequireRunDocument(childPath + ".bak");
             DocumentSchemaGate.RequireWritable(SchemaDocumentTypes.TestRunRecord, child.SchemaVersion, SchemaVersions.TestRunRecord,
-                Path.Combine(_runStore.GetRunDirectory(child.RunId), "run.json"), child.AppVersion);
-            await CurrentDocumentFile.ValidateWriteDestinationAsync(Path.Combine(_runStore.GetRunDirectory(child.RunId), "run.json"),
+                childPath, child.AppVersion);
+            await CurrentDocumentFile.ValidateWriteDestinationAsync(childPath,
                 AppJsonContext.Default.TestRunRecord, SchemaDocumentTypes.TestRunRecord, SchemaVersions.TestRunRecord,
                 cancellationToken).ConfigureAwait(false);
             await RequireCompatibleAggregateAsync(child, _runStore, cancellationToken).ConfigureAwait(false);
@@ -140,7 +162,28 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
             StationHealthEvidence.Validate(child, seal: true);
             _ = CommissioningKey.Resolve(child);
             await ReportRevisions.RefreshHistoryAsync(child, _runStore, cancellationToken).ConfigureAwait(false);
+            RunEvidenceFiles.BindToRunDirectory(child, childDirectory);
         }
+
+        // History refresh can add evidence that was absent from the incoming suite, so preflight the complete batch again.
+        foreach (var child in candidate.PlanRuns)
+        {
+            var childDirectory = memberDirectories[child.RunId];
+            RunEvidenceFiles.Validate(child, childDirectory);
+            StationHealthEvidence.Validate(child, seal: true);
+            _ = CommissioningKey.Resolve(child);
+        }
+
+        // Commit the member identities before the first aggregate can become visible.
+        // Report-only callers leave previously stored children and the suite link alone.
+        foreach (var child in candidate.PlanRuns)
+        {
+            if (!persistSuite && await _runStore.LoadAsync(child.RunId, cancellationToken).ConfigureAwait(false) is not null)
+                continue;
+            if (files is null) await _runStore.SaveAsync(child, cancellationToken).ConfigureAwait(false);
+            else await files.SaveSuiteMemberAsync(child, cancellationToken).ConfigureAwait(false);
+        }
+
         if (render is not null)
         {
             candidate.ReportPdfPath = await render(candidate).ConfigureAwait(false);
@@ -152,14 +195,14 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
             // Once the report is committed, finish publishing the suite link.
             cancellationToken = CancellationToken.None;
         }
-        foreach (var planRun in candidate.PlanRuns)
-        {
-            await _runStore.SaveAsync(planRun, cancellationToken).ConfigureAwait(false);
-        }
 
+        var persisted = JsonSerializer.Deserialize(JsonSerializer.Serialize(candidate, AppJsonContext.Default.SuiteRunRecord),
+            AppJsonContext.Default.SuiteRunRecord)!;
+        persisted.PlanRuns = [.. candidate.PlanRuns.Select(child =>
+            RunEvidenceFiles.CloneForPersistence(child, memberDirectories[child.RunId]))];
         await CurrentDocumentFile.WriteAsync(
                 path,
-                candidate,
+                persisted,
                 AppJsonContext.Default.SuiteRunRecord,
                 SchemaDocumentTypes.SuiteRunRecord, candidate.SchemaVersion, SchemaVersions.SuiteRunRecord, cancellationToken)
             .ConfigureAwait(false);
@@ -175,9 +218,16 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
     public async Task<SuiteRunRecord?> LoadAsync(string suiteRunId, CancellationToken cancellationToken = default)
     {
         var path = Path.Combine(GetSuiteRunDirectory(suiteRunId), "suite-run.json");
-        var (suite, status) = await CurrentDocumentFile.ReadAsync(path, AppJsonContext.Default.SuiteRunRecord,
+        RequireSuiteDocument(path);
+        var (suite, status, bytes) = await CurrentDocumentFile.ReadWithBytesAsync(path, AppJsonContext.Default.SuiteRunRecord,
             SchemaDocumentTypes.SuiteRunRecord, SchemaVersions.SuiteRunRecord, cancellationToken).ConfigureAwait(false);
         if (suite is null) return null;
+        var directory = Path.GetDirectoryName(path)!;
+        if (bytes is null
+            || !RunEvidenceFiles.MatchesDocument(directory, path, bytes))
+            throw new InvalidDataException("Saved suite changed while its ownership record was being read.");
+        RequireSuiteIdentity(suite, suiteRunId);
+        var memberDirectories = RequireMemberMapping(suite.PlanRuns);
         suite.StoredSchemaVersion = status.StoredVersion;
         suite.IsSchemaReadOnly = status.IsReadOnly;
         foreach (var child in suite.PlanRuns)
@@ -189,9 +239,44 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
             child.IsSchemaReadOnly = DocumentSchemaGate.Evaluate(
                 SchemaDocumentTypes.TestRunRecord, child.SchemaVersion, SchemaVersions.TestRunRecord, child.AppVersion).IsReadOnly;
             suite.IsSchemaReadOnly |= child.IsSchemaReadOnly;
+            if (!child.IsSchemaReadOnly)
+                RunEvidenceFiles.BindToRunDirectory(child, memberDirectories[child.RunId]);
         }
 
         return suite;
+    }
+
+    private Dictionary<string, string> RequireMemberMapping(IReadOnlyList<TestRunRecord> members)
+    {
+        if (members is null || members.Any(member => member is null))
+            throw new InvalidDataException("Saved suite has incomplete member records.");
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        var directories = new HashSet<string>(OperatingSystem.IsWindows()
+            ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        foreach (var member in members)
+        {
+            if (string.IsNullOrWhiteSpace(member.RunId) || !result.TryAdd(member.RunId, _runStore.GetRunDirectory(member.RunId)))
+                throw new InvalidDataException("Saved suite has duplicate or empty member identities.");
+            var directory = result[member.RunId];
+            RunEvidenceFiles.RequireOrdinaryDirectory(directory);
+            if (!directories.Add(Path.GetFullPath(directory))
+                || !PathContainment.IsUnderRoot(_runsDirectory, directory))
+                throw new InvalidDataException("Saved suite members do not map unambiguously beneath the trusted run store.");
+        }
+        return result;
+    }
+
+    private static void RequireSuiteIdentity(SuiteRunRecord suite, string expectedId)
+    {
+        if (string.IsNullOrWhiteSpace(suite.SuiteRunId)
+            || !string.Equals(suite.SuiteRunId, expectedId, StringComparison.Ordinal))
+            throw new InvalidDataException("Saved suite identity does not match its independently selected directory.");
+    }
+
+    private static void RequireSuiteDocument(string path)
+    {
+        RunEvidenceFiles.RequireRunDocument(path);
+        RunEvidenceFiles.RequireRunDocument(path + ".bak");
     }
 
     private static string Sanitize(string id) => HardwareTest.Core.IO.PortableFileNames.Sanitize(id);

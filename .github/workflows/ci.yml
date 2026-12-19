@@ -80,6 +80,18 @@ jobs:
       suite: publish
       profile: full
 
+  report-worker:
+    needs: policy
+    strategy:
+      fail-fast: false
+      matrix:
+        rid: [linux-x64, win-x64, osx-arm64]
+    uses: ./.github/workflows/ci-suite.yml
+    with:
+      rid: ${{ matrix.rid }}
+      suite: report-worker
+      profile: full
+
   # Preserve required check identities. Never turn a failed/missing required
   # child into a successful aggregate through GitHub's implicit skip handling.
   test:

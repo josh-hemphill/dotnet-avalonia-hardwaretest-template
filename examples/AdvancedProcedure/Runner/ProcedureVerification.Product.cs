@@ -35,6 +35,11 @@ internal static partial class ProcedureVerification
                 CrashEnabled = false,
                 OpenTapPluginDirectories = [localizedPlugin]
             };
+            // Match the deployed smoke client. The worker independently reloads the
+            // protected policy and rejects a missing or stale station identity.
+            var installedOperator = MachineSigningPolicyProjection.OperatorExecutablePath(app);
+            MachineSigningPolicyProjection.Apply(settings,
+                HardwareTest.MachinePolicy.MachinePolicyLoader.TryLoadForExecutable(installedOperator));
             await VerifyProductReportAsync(source, smokeRun, settings, edited, token);
             if (edited) return;
 

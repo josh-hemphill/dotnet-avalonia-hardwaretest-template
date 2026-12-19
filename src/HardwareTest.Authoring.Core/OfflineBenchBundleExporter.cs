@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Xml.Linq;
+using HardwareTest.MachinePolicy;
 using HardwareTest.OpenTap.Host;
 
 namespace HardwareTest.Authoring;
@@ -9,6 +10,7 @@ public sealed record OfflineBenchExportOptions(string TargetOS, string TargetArc
     string RepositoryUrl = "https://packages.opentap.io")
 {
     public Action<string>? Progress { get; init; }
+    internal MachinePolicySnapshot? ApprovalPolicy { get; init; }
 }
 
 public sealed record OfflineBenchExportResult(string Directory, OfflineBenchBundleManifest Manifest, string Summary);
@@ -92,10 +94,17 @@ public static class OfflineBenchBundleExporter
                 if (File.Exists(path)) inventory.AddArchive(path, 0);
                 else throw new AuthoringWorkspaceException("Declared plugin archive is missing: " + path + ". Restore it or choose a matching manual package folder.");
             }
-            inventory.AddInstalledHome(options.OpenTapHomeDirectory ?? Path.Combine(saved.Root, ".authoring", "opentap"));
+            var selectedHome = options.OpenTapHomeDirectory ?? Path.Combine(saved.Root, ".authoring", "opentap");
+            try { ExecutablePackageTrust.RequireProductionHome(selectedHome, options.ApprovalPolicy, cancellationToken); }
+            catch (InvalidDataException error) { throw new AuthoringWorkspaceException(error.Message, error); }
+            inventory.AddInstalledHome(selectedHome);
+            // Bind the captured package inventory to the same independently approved home bytes.
+            try { ExecutablePackageTrust.RequireProductionHome(selectedHome, options.ApprovalPolicy, cancellationToken); }
+            catch (InvalidDataException error) { throw new AuthoringWorkspaceException(error.Message, error); }
             var releases = Path.Combine(AppContext.BaseDirectory, "PublishedArtifacts");
             if (Directory.Exists(releases)) inventory.AddFolder(releases, 2);
-            var packages = new OfflineBenchPackageResolver(inventory, inputs, options, cancellationToken).Resolve(resolverManifest);
+            var packages = new OfflineBenchPackageResolver(inventory, options, cancellationToken)
+                .Resolve(resolverManifest);
             var manifest = new OfflineBenchBundleManifest
             {
                 PlanId = planId,
@@ -133,7 +142,7 @@ public static class OfflineBenchBundleExporter
                 manifest.Files.Add(new() { Path = Path.GetRelativePath(staging, file).Replace('\\', '/'), Length = new FileInfo(file).Length, Sha256 = BenchProgramHandoff.Hash(File.ReadAllBytes(file)) });
             File.WriteAllText(Path.Combine(staging, OfflineBenchBundle.ManifestFileName), JsonSerializer.Serialize(manifest, OfflineBenchJsonContext.Default.OfflineBenchBundleManifest));
             options.Progress?.Invoke("Checking the complete bundle, dependency closure and file integrity…");
-            _ = OfflineBenchBundle.Validate(staging, options.TargetOS, options.TargetArchitecture, cancellationToken);
+            _ = OfflineBenchBundle.ValidateForExport(staging, options.TargetOS, options.TargetArchitecture, cancellationToken);
             options.Progress?.Invoke("Rechecking captured inputs and publishing the complete offline bundle…");
             RequireCurrent();
             if (Directory.Exists(destination))
@@ -164,7 +173,7 @@ public static class OfflineBenchBundleExporter
 
     private static string ValidatePrior(string directory, string planId, OfflineBenchExportOptions options)
     {
-        var manifest = OfflineBenchBundle.Validate(directory, options.TargetOS, options.TargetArchitecture);
+        var manifest = OfflineBenchBundle.ValidateForExport(directory, options.TargetOS, options.TargetArchitecture);
         if (manifest.PlanId != planId) throw new AuthoringWorkspaceException("The destination belongs to another program; choose another output folder.");
         return TreeFingerprint(directory);
     }

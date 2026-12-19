@@ -91,6 +91,106 @@ public sealed class TypstReportServiceTests
             Assert.Contains("SELECTED SCOPE PASSED", text, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(ReportKinds.Status)]
+    [InlineData(ReportKinds.Certification)]
+    public async Task Generated_report_exposes_exact_program_artifact_hashes(string kind)
+    {
+        using var temp = new TempDataDirectory();
+        var run = CreateRun();
+        run.PlanSha256 = new string('a', 64);
+        run.ProgramSidecarSha256 = new string('b', 64);
+        using var reports = new TypstReportService(
+            new FileRunStore(temp.RunsDirectory),
+            new AppSettings { EmbedPlotsInReport = false });
+
+        var bytes = await CompileOrSkipAsync(() => reports.CompileReportAsync(run, kind));
+
+        using var pdf = PdfDocument.Open(bytes);
+        var text = PdfTextExtractor.ExtractText(pdf);
+        Assert.Contains("Plan SHA-256:", text, StringComparison.Ordinal);
+        Assert.Contains(run.PlanSha256!, text, StringComparison.Ordinal);
+        Assert.Contains("Program metadata SHA-256:", text, StringComparison.Ordinal);
+        Assert.Contains(run.ProgramSidecarSha256!, text, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(ReportKinds.Status)]
+    [InlineData(ReportKinds.Certification)]
+    public async Task Legacy_report_marks_absent_program_hashes_unknown(string kind)
+    {
+        using var temp = new TempDataDirectory();
+        var run = CreateRun();
+        using var reports = new TypstReportService(
+            new FileRunStore(temp.RunsDirectory),
+            new AppSettings { EmbedPlotsInReport = false });
+
+        var bytes = await CompileOrSkipAsync(() => reports.CompileReportAsync(run, kind));
+
+        using var pdf = PdfDocument.Open(bytes);
+        var text = PdfTextExtractor.ExtractText(pdf);
+        Assert.Contains("Plan SHA-256: Not recorded", text, StringComparison.Ordinal);
+        Assert.Contains("Program metadata SHA-256: Not recorded", text, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(ReportKinds.Status)]
+    [InlineData(ReportKinds.Certification)]
+    public async Task External_report_marks_missing_optional_sidecar_not_present(string kind)
+    {
+        using var temp = new TempDataDirectory();
+        var run = CreateRun();
+        run.PlanSha256 = new string('e', 64);
+        using var reports = new TypstReportService(
+            new FileRunStore(temp.RunsDirectory),
+            new AppSettings { EmbedPlotsInReport = false });
+
+        var bytes = await CompileOrSkipAsync(() => reports.CompileReportAsync(run, kind));
+
+        using var pdf = PdfDocument.Open(bytes);
+        var text = PdfTextExtractor.ExtractText(pdf);
+        Assert.Contains(run.PlanSha256!, text, StringComparison.Ordinal);
+        Assert.Contains("Program metadata SHA-256: Not present", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Signed_pdf_and_snapshot_bind_exact_program_artifact_hashes()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var settings = new AppSettings
+        {
+            DataDirectory = temp.Path,
+            EmbedPlotsInReport = false,
+            UseMockOperatorCredential = true,
+        };
+        var run = CreateRun();
+        run.PlanSha256 = new string('c', 64);
+        run.ProgramSidecarSha256 = new string('d', 64);
+        await store.SaveAsync(run);
+        using var reports = new TypstReportService(store, settings);
+        _ = await CompileOrSkipAsync(() => reports.GenerateReportsAsync(run, [ReportKinds.Certification]));
+        var attestations = new FixtureReportAttestationService(
+            new MockOperatorCredentialBroker(canSign: true),
+            store,
+            settings,
+            reports: new Lazy<IReportService>(() => reports));
+
+        var result = await CompileOrSkipAsync(() => attestations.AttestAsync(run, ReportKinds.Certification));
+
+        Assert.True(result.Succeeded, result.Message);
+        var issued = ReportRevisions.Latest(run, ReportKinds.Certification)!;
+        using var pdf = PdfDocument.Open(await File.ReadAllBytesAsync(issued.PdfPath));
+        var text = PdfTextExtractor.ExtractText(pdf);
+        Assert.Contains(run.PlanSha256!, text, StringComparison.Ordinal);
+        Assert.Contains(run.ProgramSidecarSha256!, text, StringComparison.Ordinal);
+        var snapshot = JsonSerializer.Deserialize(
+            await File.ReadAllBytesAsync(issued.RunSnapshotPath!),
+            AppJsonContext.Default.TestRunRecord)!;
+        Assert.Equal(run.PlanSha256, snapshot.PlanSha256);
+        Assert.Equal(run.ProgramSidecarSha256, snapshot.ProgramSidecarSha256);
+    }
+
     [Fact]
     public async Task GeneratePdfAsync_writes_pdf_and_updates_run()
     {
@@ -261,8 +361,18 @@ public sealed class TypstReportServiceTests
         var runStore = new FileRunStore(temp.RunsDirectory);
         var run = CreateRun();
         await runStore.SaveAsync(run);
-        var sidecar = Path.Combine(runStore.GetRunDirectory(run.RunId), "certification.attestation.json");
+        var issued = Path.Combine(runStore.GetRunDirectory(run.RunId), ReportArtifactRoles.DirectoryName,
+            "certification.pdf");
+        _ = Directory.CreateDirectory(Path.GetDirectoryName(issued)!);
+        await File.WriteAllTextAsync(issued, "%PDF-legacy-issued");
+        var sidecar = Path.ChangeExtension(issued, ".attestation.json");
         await File.WriteAllTextAsync(sidecar, "{}");
+        run.Reports.Add(new RunReportArtifact
+        {
+            Kind = ReportKinds.Certification,
+            Role = ReportArtifactRoles.Issued,
+            PdfPath = issued,
+        });
         run.Attestations.Add(new ReportAttestation
         {
             Kind = AttestationKind.Presence,
@@ -336,7 +446,7 @@ public sealed class TypstReportServiceTests
             GeneratedAt = DateTimeOffset.UtcNow,
             Role = ReportArtifactRoles.Issued,
         });
-        var sidecar = Path.Combine(dir, "certification.attestation.json");
+        var sidecar = Path.ChangeExtension(issuedPath, ".attestation.json");
         await File.WriteAllTextAsync(sidecar, "{}");
         run.Attestations.Add(new ReportAttestation
         {
@@ -440,11 +550,18 @@ public sealed class TypstReportServiceTests
         var run = CreateRun();
         var dir = runStore.GetRunDirectory(run.RunId);
         _ = Directory.CreateDirectory(dir);
-        var pdfPath = Path.Combine(dir, "certification.pdf");
+        var pdfPath = Path.Combine(dir, ReportArtifactRoles.DirectoryName, "certification.pdf");
+        _ = Directory.CreateDirectory(Path.GetDirectoryName(pdfPath)!);
         var prior = "%PDF-1.4 prior"u8.ToArray();
         await File.WriteAllBytesAsync(pdfPath, prior);
-        var sidecar = Path.Combine(dir, "certification.attestation.json");
+        var sidecar = Path.ChangeExtension(pdfPath, ".attestation.json");
         await File.WriteAllTextAsync(sidecar, "{}");
+        run.Reports.Add(new RunReportArtifact
+        {
+            Kind = ReportKinds.Certification,
+            Role = ReportArtifactRoles.Issued,
+            PdfPath = pdfPath,
+        });
         run.Attestations.Add(new ReportAttestation
         {
             Kind = AttestationKind.Signed,
@@ -639,7 +756,7 @@ public sealed class TypstReportServiceTests
         {
             Kind = ReportKinds.Status,
             Role = "review",
-            PdfPath = Path.Combine(temp.Path, "review.pdf"),
+            PdfPath = Path.Combine(store.GetRunDirectory(run.RunId), "review.pdf"),
         };
         await File.WriteAllTextAsync(review.PdfPath, "review artifact");
         run.Reports.Add(review);

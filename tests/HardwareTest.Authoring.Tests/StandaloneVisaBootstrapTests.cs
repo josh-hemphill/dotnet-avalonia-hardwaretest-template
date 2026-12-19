@@ -68,7 +68,7 @@ public sealed class StandaloneVisaBootstrapTests(BundledHomeFixture installed) :
                 writer.Write("<Package Name=\"Unrelated\" Version=\"1.0.0\"><Files><File Path=\"payload.txt\"/></Files></Package>");
             using (var writer = new StreamWriter(zip.CreateEntry("payload.txt").Open())) writer.Write("unrelated payload");
         }
-        var error = Assert.Throws<AuthoringWorkspaceException>(() => new OpenTapHomeBootstrapper().Bootstrap(Workspace(),
+        var error = Assert.Throws<AuthoringWorkspaceException>(() => (archive is null ? new OpenTapHomeBootstrapper() : AuthoringMachinePolicyFixture.ForPackages(_root, (archive, "Unrelated", "1.0.0"))).Bootstrap(Workspace(),
             new() { HomeDirectory = home.Root, Offline = true, OfflinePackagePath = archive }));
         Assert.Contains("unsupported", error.Message);
         foreach (var file in before) Assert.Equal(file.Value, File.ReadAllBytes(Path.Combine(home.Root, file.Key)));
@@ -114,7 +114,7 @@ public sealed class StandaloneVisaBootstrapTests(BundledHomeFixture installed) :
                 writer.Write("<Package Name=\"Unrelated\" Version=\"1.0.0\"><Files><File Path=\"payload.txt\"/></Files></Package>");
             using (var writer = new StreamWriter(zip.CreateEntry("payload.txt").Open())) writer.Write("unrelated payload");
         }
-        var error = Assert.Throws<AuthoringWorkspaceException>(() => new OpenTapHomeBootstrapper().Bootstrap(workspace,
+        var error = Assert.Throws<AuthoringWorkspaceException>(() => AuthoringMachinePolicyFixture.ForPackages(_root, (archive, "Unrelated", "1.0.0")).Bootstrap(workspace,
             new() { HomeDirectory = home.Root, Offline = true, OfflinePackagePath = archive }));
         Assert.Contains("version mismatch", error.Message);
         Assert.Equal(before.Keys.Order(), Directory.GetFiles(home.Root, "*", SearchOption.AllDirectories).Select(path => Path.GetRelativePath(home.Root, path)).Order());
@@ -195,14 +195,14 @@ public sealed class StandaloneVisaBootstrapTests(BundledHomeFixture installed) :
         var before = Snapshot(home);
         if (selectedLibrary)
         {
-            var error = Assert.Throws<AuthoringWorkspaceException>(() => new OpenTapHomeBootstrapper().Bootstrap(workspace,
+            var error = Assert.Throws<AuthoringWorkspaceException>(() => AuthoringMachinePolicyFixture.ForPackages(_root, (archive, "Unrelated", "1.0.0")).Bootstrap(workspace,
                 new() { HomeDirectory = home.Root, Offline = true, OfflinePackagePath = archive }));
             Assert.Contains("version mismatch", error.Message);
             AssertSnapshot(before, home);
         }
         else
         {
-            _ = new OpenTapHomeBootstrapper().Bootstrap(workspace, new() { HomeDirectory = home.Root, Offline = true, OfflinePackagePath = archive });
+            _ = AuthoringMachinePolicyFixture.ForPackages(_root, (archive, "Unrelated", "1.0.0")).Bootstrap(workspace, new() { HomeDirectory = home.Root, Offline = true, OfflinePackagePath = archive });
             Assert.Contains(OpenTapHomeBootstrapper.ListInstalledPackages(home), package => package.Name == "Unrelated");
             Assert.False(StandaloneVisaReadiness.RequiresStandaloneReadiness(home));
         }

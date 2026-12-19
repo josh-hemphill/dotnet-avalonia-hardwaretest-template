@@ -1,6 +1,9 @@
+using System.Security.Cryptography;
 using HardwareTest.Core.Credentials;
 using HardwareTest.Core.Settings;
+using HardwareTest.MachinePolicy;
 using HardwareTest.Reporting.Pdf;
+using HardwareTest.Tests.Fixtures;
 using HardwareTest.Tests.Reporting;
 using Net.Pkcs11Interop.Common;
 using Xunit;
@@ -20,23 +23,212 @@ public sealed class Pkcs11OperatorCredentialBrokerTests
         Assert.False(result.Succeeded);
         Assert.False(result.PresenceFallbackAllowed);
         Assert.Equal(CredentialFailureKind.ConfigurationError, result.FailureKind);
-        Assert.Equal("module-load", result.Stage);
+        Assert.Equal("module-approval", result.Stage);
     }
 
     [Fact]
-    public void Configured_pkcs11_module_path_wins_discovery() => Assert.Equal("vendor-piv-module.so", Pkcs11ModuleResolver.Resolve(" vendor-piv-module.so "));
+    public void Operator_configured_module_is_not_a_policy_source()
+    {
+        var settings = new AppSettings
+        {
+            Pkcs11LibraryPath = Path.Combine(Path.GetTempPath(), "operator-module.dll"),
+        };
+        MachineSigningPolicyProjection.Apply(settings, null);
+        Assert.Equal(PhysicalSigningBackend.Disabled, settings.PhysicalSigningBackend);
+        Assert.Equal(string.Empty, settings.Pkcs11LibraryPath);
+    }
 
     [Fact]
-    public void Discovery_does_not_return_an_unloadable_bare_library_name()
+    public void Tampered_module_at_approved_path_fails_digest_validation()
     {
-        var rooted = Path.Combine(Path.GetTempPath(), "missing-opensc-pkcs11.so");
+        var trust = new MachinePolicyFixture.NativeTrust();
+        var policy = MachinePolicyFixture.Policy(moduleSha256: new string('0', 64));
 
-        var resolved = Pkcs11ModuleResolver.ResolveCandidates(
-            [rooted, "missing-opensc-pkcs11.so"],
-            _ => false,
-            _ => false);
+        var rejection = Assert.Throws<Pkcs11ModuleApprovalException>(
+            () => Pkcs11ModuleResolver.ResolveApproved(policy, trust));
 
-        Assert.Null(resolved);
+        Assert.Equal(1, trust.OpenCount);
+        Assert.NotNull(rejection.InnerException);
+    }
+
+    [Fact]
+    public void Deployment_pinned_module_reaches_loader_with_recorded_identity()
+    {
+        var trust = new MachinePolicyFixture.NativeTrust { LoadPath = "/proc/self/fd/approved-fixture" };
+        var policy = MachinePolicyFixture.Policy();
+        string? loadedPath = null;
+
+        var result = Pkcs11ModuleResolver.OpenApproved(
+            policy,
+            trust,
+            path => loadedPath = path);
+
+        Assert.Equal(trust.LoadPath, result);
+        Assert.Equal(trust.LoadPath, loadedPath);
+        Assert.Equal(1, trust.OpenCount);
+    }
+
+    [Theory]
+    [InlineData("unowned")]
+    [InlineData("linked")]
+    [InlineData("remote")]
+    [InlineData("changed")]
+    [InlineData("mismatched")]
+    public async Task Rejected_trust_boundary_invokes_no_native_loader(string rejection)
+    {
+        var trust = new MachinePolicyFixture.NativeTrust { Reject = true, RejectReason = rejection };
+        var loads = 0;
+        var broker = new Pkcs11OperatorCredentialBroker(
+            () => MachinePolicyFixture.Policy(),
+            _ => { loads++; return new PreparedPkcs11Tests.TestBackend(); },
+            trust,
+            presence: new MockOperatorCredentialBroker(),
+            signPdf: PadesSignature.TrySign);
+
+        var result = await broker.PrepareSigningAsync(CapturedBadge(), "1234");
+
+        Assert.Null(result.Session);
+        Assert.Equal(CredentialFailureKind.ConfigurationError, result.Failure!.FailureKind);
+        Assert.Equal(0, loads);
+    }
+
+    [Fact]
+    public void Replacement_at_validation_boundary_loads_only_the_approved_snapshot()
+    {
+        var loads = 0;
+        var trust = new MachinePolicyFixture.NativeTrust { LoadPath = "/proc/self/fd/sealed-approved" };
+        trust.BeforeRevalidate = trust.ReplaceWithHarmlessModule;
+
+        var loaded = Pkcs11ModuleResolver.OpenApproved(MachinePolicyFixture.Policy(), trust, path =>
+        {
+            loads++;
+            Assert.True(trust.RetainsOpenedObject);
+            Assert.Equal(trust.LoadPath, path);
+            return path;
+        });
+
+        Assert.Equal(trust.LoadPath, loaded);
+        Assert.Equal(1, loads);
+    }
+
+    [Fact]
+    public void Linux_sealed_image_survives_real_file_replacement_before_fake_load()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var temp = new TempDataDirectory();
+        var path = Path.Combine(temp.Path, "approved.so");
+        var approved = File.ReadAllBytes(Environment.ProcessPath!);
+        File.WriteAllBytes(path, approved);
+        var policy = MachinePolicyFixture.Policy(
+            moduleRoot: temp.Path, modulePath: path,
+            moduleSha256: Convert.ToHexString(SHA256.HashData(approved)));
+        var trust = new FixtureFileTrust();
+        var loads = 0;
+        var sealedPath = Pkcs11ModuleResolver.OpenApproved(policy, trust, image =>
+        {
+            var replacement = path + ".replacement";
+            File.WriteAllText(replacement, "unapproved");
+            File.Move(replacement, path, overwrite: true);
+            Assert.Equal("unapproved", File.ReadAllText(path));
+            Assert.StartsWith("/proc/self/fd/", image, StringComparison.Ordinal);
+            Assert.True(approved.AsSpan().SequenceEqual(File.ReadAllBytes(image)));
+            loads++;
+            return image;
+        });
+
+        Assert.Equal(1, loads);
+        Assert.False(File.Exists(sealedPath));
+        _ = Assert.Throws<Pkcs11ModuleApprovalException>(() =>
+            Pkcs11ModuleResolver.OpenApproved(policy, trust, _ => ++loads));
+        Assert.Equal(1, loads);
+    }
+
+    [Theory]
+    [InlineData("fixed", 1)]
+    [InlineData("whole", 1)]
+    [InlineData("removable", 0)]
+    [InlineData("missing", 0)]
+    [InlineData("unknown", 0)]
+    [InlineData("usb", 0)]
+    [InlineData("virtual", 0)]
+    [InlineData("mismatch", 0)]
+    [InlineData("unresolved", 0)]
+    public void Linux_module_media_uses_open_device_and_refuses_unverified_ext4(string scenario, int expected)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var temp = new TempDataDirectory();
+        var path = Path.Combine(temp.Path, "approved.so");
+        var approved = File.ReadAllBytes(Environment.ProcessPath!);
+        File.WriteAllBytes(path, approved);
+        var policy = MachinePolicyFixture.Policy(moduleRoot: temp.Path, modulePath: path,
+            moduleSha256: Convert.ToHexString(SHA256.HashData(approved)));
+        var sys = Path.Combine(temp.Path, "sys");
+        var index = Directory.CreateDirectory(Path.Combine(sys, "dev", "block"));
+        using var handle = File.OpenHandle(path);
+        var key = LinuxBlockMedia.DeviceKey(PlatformMachineTrustProvider.LinuxTrust.DeviceNumber(handle));
+        Assert.Equal("259:513", LinuxBlockMedia.DeviceKey((259UL << 8) | (2UL << 20) | 1));
+        var location = scenario switch
+        {
+            "usb" => "pci0000:00/usb1/1-2/block/sda",
+            "virtual" => "virtual/block/dm-0",
+            "whole" => "pci0000:00/ata1/host0/target0/block/sda",
+            _ => "pci0000:00/0000:01:00.0/nvme/nvme0/nvme0n1",
+        };
+        var disk = Directory.CreateDirectory(Path.Combine(sys, "devices", location));
+        var node = scenario == "whole" ? disk : disk.CreateSubdirectory(disk.Name + "p1");
+        if (scenario != "whole") File.WriteAllText(Path.Combine(node.FullName, "partition"), "1");
+        if (scenario != "unresolved") Directory.CreateSymbolicLink(Path.Combine(index.FullName, key), node.FullName);
+        File.WriteAllText(Path.Combine(node.FullName, "dev"), scenario == "mismatch" ? "wrong" : key);
+        if (scenario != "missing") File.WriteAllText(Path.Combine(disk.FullName, "removable"),
+            scenario switch { "removable" => "1", "unknown" => "?", _ => "0" });
+        var loads = 0;
+        var trust = new FixtureFileTrust(sys);
+        int Load() => Pkcs11ModuleResolver.OpenApproved(policy, trust, _ => ++loads);
+        if (expected == 1) Assert.Equal(1, Load());
+        else _ = Assert.Throws<Pkcs11ModuleApprovalException>(() => Load());
+        Assert.Equal(expected, loads);
+    }
+
+    // Real retained descriptor and sealing. The media fixtures substitute the mount metadata and sysfs.
+    private sealed class FixtureFileTrust(string? sys = null) : IMachineTrustProvider
+    {
+        public ITrustedFileLease OpenRead(string path) => new FileLease(path);
+        public ITrustedNativeModuleLease OpenNativeModule(string root, string path, string expectedSha256)
+        {
+            var lease = OpenRead(path);
+            try
+            {
+                if (sys is not null)
+                    LinuxBlockMedia.RequireFixed(PlatformMachineTrustProvider.LinuxTrust.DeviceNumber(
+                        ((FileStream)lease.Content).SafeFileHandle), 0xEF53, sys);
+            }
+            catch { lease.Dispose(); throw; }
+            return PlatformMachineTrustProvider.LinuxTrust.SealValidatedSource(lease, expectedSha256);
+        }
+
+        private sealed class FileLease(string path) : ITrustedFileLease
+        {
+            public string CanonicalPath => path;
+            public Stream Content { get; } = File.OpenRead(path);
+            public void Dispose() => Content.Dispose();
+        }
+    }
+
+    [Fact]
+    public void Stale_module_approval_fails_and_rotated_policy_opens_the_replacement()
+    {
+        var trust = new MachinePolicyFixture.NativeTrust();
+        var stale = MachinePolicyFixture.Policy();
+        trust.ReplaceWithHarmlessModule();
+        var loads = 0;
+
+        _ = Assert.Throws<Pkcs11ModuleApprovalException>(() =>
+            Pkcs11ModuleResolver.OpenApproved(stale, trust, _ => ++loads));
+        var rotated = MachinePolicyFixture.Policy(moduleSha256: trust.CurrentSha256);
+        var result = Pkcs11ModuleResolver.OpenApproved(rotated, trust, _ => ++loads);
+
+        Assert.Equal(1, result);
+        Assert.Equal(1, loads);
     }
 
     [Theory]
@@ -170,10 +362,10 @@ public sealed class Pkcs11OperatorCredentialBrokerTests
     }
 
     [Fact]
-    public void Setup_diagnostics_handles_invalid_explicit_path_without_identity_or_pin()
+    public void Setup_diagnostics_ignores_operator_path_without_identity_or_pin()
     {
         var result = SigningSetupDiagnostics.Check(new AppSettings { Pkcs11LibraryPath = "invalid\0module" });
-        Assert.False(result.Available); Assert.Equal("module-discovery", result.Stage);
+        Assert.False(result.Available); Assert.Equal("machine-policy", result.Stage);
         Assert.DoesNotContain("invalid", result.Message, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -198,7 +390,8 @@ public sealed class Pkcs11OperatorCredentialBrokerTests
     }
 
     private static Pkcs11OperatorCredentialBroker CreateBroker(IOperatorCredentialPresenceBroker? presence = null)
-        => new(new AppSettings { Pkcs11LibraryPath = "definitely-not-a-real-pkcs11-module" }, presence: presence, signPdf: PadesSignature.TrySign);
+        => new(() => MachinePolicyFixture.Policy(), _ => throw new DllNotFoundException(),
+            new MachinePolicyFixture.NativeTrust { Reject = true }, presence: presence, signPdf: PadesSignature.TrySign);
 
     private static OperatorCredential CapturedBadge()
         => new() { DisplayName = "Jane Certifier", Serial = "badge-1", Thumbprint = "001122" };

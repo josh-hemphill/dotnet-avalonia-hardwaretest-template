@@ -49,7 +49,7 @@ public sealed class PlanContractBatchReport
 }
 
 /// Authoring checks for TapPlans destined for the HardwareTest Run board.
-/// Does not gate operator Run — warnings stay informational for the engineer loop.
+/// Operator physical execution reuses the safety-relevant error subset immediately before Run.
 public static class PlanContractValidator
 {
     public const int ChromeUsefulNestDepth = 3;
@@ -62,6 +62,8 @@ public static class PlanContractValidator
         public const string DuplicateLeafPath = "DUPLICATE_LEAF_PATH";
         public const string NestDepth = "NEST_DEPTH";
         public const string MissingSafeShutdown = "MISSING_SAFE_SHUTDOWN";
+        public const string UnprovenShutdownSequence = "UNPROVEN_SHUTDOWN_SEQUENCE";
+        public const string UnsafeShutdownOrder = "UNSAFE_SHUTDOWN_ORDER";
         public const string NoRebindableSlot = "NO_REBINDABLE_SLOT";
         public const string Restoration = "INVALID_RESTORATION";
         public const string DialogStep = "DIALOG_STEP";
@@ -86,6 +88,39 @@ public static class PlanContractValidator
         public const string ReferenceRules = "REFERENCE_RULES";
         public const string ReferenceGuard = "REFERENCE_RUNTIME_GUARD";
         public const string StationSerialBinding = "STATION_SERIAL_BINDING";
+    }
+
+    private static readonly HashSet<string> ExecutionBlockingCodes = new(StringComparer.Ordinal)
+    {
+        Codes.DuplicateLeafPath,
+        Codes.MissingSafeShutdown,
+        Codes.UnsafeShutdownOrder,
+        Codes.UnprovenShutdownSequence,
+        Codes.NoRebindableSlot,
+        Codes.Restoration,
+        Codes.DialogStep,
+        Codes.MissingIdentity,
+        Codes.MissingDut,
+        Codes.ReferenceRules,
+        Codes.ReferenceGuard,
+        Codes.SidecarInvalid,
+        "DEVICE_CONFIGURATION",
+        "DEVICE_TRANSPORT",
+        "DEVICE_STATION_UNRESOLVED",
+    };
+
+    internal static IReadOnlyList<PlanContractFinding> ValidateExecution(TestPlan plan, ProgramSidecar? sidecar)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        var findings = new List<PlanContractFinding>();
+        AnalyzePlan(plan, true, sidecar, findings, null, "loaded", false);
+        // Only a loaded physical plan has final device bindings. Authored templates
+        // can contain multiple serialized copies of the same logical instrument.
+        ValidateShutdownOrder(plan, findings);
+        return findings
+            .Where(finding => finding.Severity == PlanContractSeverity.Error
+                && ExecutionBlockingCodes.Contains(finding.Code))
+            .ToArray();
     }
 
     public static PlanContractBatchReport Validate(
@@ -407,12 +442,13 @@ public static class PlanContractValidator
                 $"Nest depth {nestDepth} exceeds chrome-useful depth {ChromeUsefulNestDepth} (Stages → Sections → Nested). Deeper groups still run as leaves."));
         }
 
-        var hasSafeShutdown = OpenTapStepTree.Flatten(plan).Any(OpenTapStepKinds.IsSafeShutdown);
+        var hasSafeShutdown = OpenTapStepTree.Flatten(plan)
+            .Any(step => OpenTapStepKinds.IsSafeShutdown(step) && PlanDeviceOverlay.IsEnabled(step));
         if (includeCleanup && !hasSafeShutdown)
         {
             findings.Add(Error(
                 Codes.MissingSafeShutdown,
-                "Plan has no Safe Shutdown step (HardwareTest or Instrument Components). Add one, or set selectionIncludesCleanup: false in the sidecar for software-only selection."));
+                "Plan has no enabled Safe Shutdown step (HardwareTest or Instrument Components). Add one; sidecar cleanup opt-out applies only to mock software execution."));
         }
 
         var hasRebindable = InstrumentResourceAccess.CollectFromPlan(plan).Any(InstrumentResourceAccess.HasWritableResourceProperty);
@@ -515,6 +551,50 @@ public static class PlanContractValidator
         if (ProgramSpectrumDeclarations.ProducerError(sidecar?.SpectrumEnvelopes, plan) is { } spectrumError)
             findings.Add(Error(Codes.SidecarInvalid, spectrumError));
         PlanContractPlanChecks.Analyze(plan, sidecar, findings);
+    }
+
+    private static void ValidateShutdownOrder(TestPlan plan, List<PlanContractFinding> findings)
+    {
+        var enabled = OpenTapStepTree.Flatten(plan).Where(PlanDeviceOverlay.IsEnabled).ToArray();
+        var order = new Dictionary<Instrument, (int LastOperation, int LastShutdown)>(ReferenceEqualityComparer.Instance);
+        for (var index = 0; index < enabled.Length; index++)
+        {
+            var step = enabled[index];
+            var shutdown = OpenTapStepKinds.IsSafeShutdown(step);
+            var ordinaryOperation = !shutdown && !OpenTapStepKinds.IsIdentity(step) && step.ChildTestSteps.Count == 0;
+            if (!shutdown && !ordinaryOperation) continue;
+            var devices = InstrumentResourceAccess.CollectFromStep(step).ToArray();
+            // Flattened positions only imply execution order inside known serial containers.
+            // A custom parent can skip, reorder or overlap its children, even when enabled.
+            if ((shutdown || devices.Length != 0) && !HasSerialAncestors(step))
+            {
+                findings.Add(Error(Codes.UnprovenShutdownSequence,
+                    $"Cannot prove device cleanup order for '{step.Name}'. Use serial groups or positive bounded repeats."));
+                continue;
+            }
+            foreach (var instrument in devices)
+            {
+                var state = order.GetValueOrDefault(instrument, (LastOperation: -1, LastShutdown: -1));
+                order[instrument] = shutdown ? (state.LastOperation, index) : (index, state.LastShutdown);
+            }
+        }
+
+        foreach (var (instrument, state) in order)
+        {
+            if (state.LastOperation < 0 || state.LastShutdown > state.LastOperation) continue;
+            var name = string.IsNullOrWhiteSpace(instrument.Name) ? instrument.GetType().Name : instrument.Name;
+            findings.Add(Error(Codes.UnsafeShutdownOrder,
+                $"Enabled device '{name}' needs an enabled Safe Shutdown after its final operation, with every shutdown ancestor enabled."));
+        }
+    }
+
+    private static bool HasSerialAncestors(ITestStep step)
+    {
+        for (var parent = step.Parent; parent is ITestStep ancestor; parent = ancestor.Parent)
+        {
+            if (ancestor is not (TestGroupStep or RepeatLoopStep { Count: > 0 })) return false;
+        }
+        return true;
     }
 
     private static void AnalyzeReferenceAcceptance(TestPlan plan, ProgramSidecar? sidecar, List<PlanContractFinding> findings)

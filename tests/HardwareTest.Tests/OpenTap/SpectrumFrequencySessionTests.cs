@@ -241,8 +241,10 @@ public sealed class SpectrumFrequencySessionTests
         Assert.False(Assert.Single(Assert.Single(session.StepTree).Children).Enabled);
     }
 
-    public sealed class FixtureCleanupStep : TestStep, ISafeShutdownStep
+    public sealed class FixtureCleanupStep : TestStep, ISafeShutdownStep, IExecutionResourceCost
     {
+        public int MaximumHardwareOperations => 0;
+        public int MaximumSafetyCleanupOperations => 0;
         public override void Run() => UpgradeVerdict(Verdict.Pass);
     }
 

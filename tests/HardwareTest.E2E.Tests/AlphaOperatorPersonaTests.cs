@@ -40,6 +40,7 @@ public sealed class AlphaOperatorPersonaTests
             window.GetVisualDescendants().OfType<ComboBox>().Single(box => AutomationProperties.GetName(box) == "Program" && box.IsEffectivelyVisible).SelectedItem = run.ProgramSelection.Programs.Single(item => item.Id == id);
             await E2EHarness.WaitUntilAsync(() => Descendants(run.StepTree.FullHierarchy).Any(node => node.Name == "Commissioned voltage"));
             Type(window, window.GetVisualDescendants().OfType<TextBox>().Single(box => box.Name == "DutSerialBox" && box.IsEffectivelyVisible), overload ? "OVERLOAD-001" : "ZERO-001");
+            Type(window, window.GetVisualDescendants().OfType<TextBox>().Single(box => box.Name == "TechnicianBox" && box.IsEffectivelyVisible), "Alpha QA");
             Activate(window, window.GetVisualDescendants().OfType<Button>().Single(button => Equals(button.Content, "Confirm Session") && button.IsEffectivelyVisible));
             await E2EHarness.WaitUntilAsync(() => run.Workspace.ShowSteps);
             Activate(window, window.GetVisualDescendants().OfType<Button>().Single(button => AutomationProperties.GetName(button) == "Run" && button.IsEffectivelyVisible));
@@ -108,6 +109,7 @@ public sealed class AlphaOperatorPersonaTests
             window.GetVisualDescendants().OfType<ComboBox>().Single(box => AutomationProperties.GetName(box) == "Program" && box.IsEffectivelyVisible).SelectedItem = run.ProgramSelection.Programs.Single(item => item.Id == "alpha-pause");
             await E2EHarness.WaitUntilAsync(() => Descendants(run.StepTree.FullHierarchy).Any(node => node.Name == "Following current"));
             Type(window, window.GetVisualDescendants().OfType<TextBox>().Single(box => box.Name == "DutSerialBox" && box.IsEffectivelyVisible), "PAUSE-001");
+            Type(window, window.GetVisualDescendants().OfType<TextBox>().Single(box => box.Name == "TechnicianBox" && box.IsEffectivelyVisible), "Alpha QA");
             Activate(window, window.GetVisualDescendants().OfType<Button>().Single(button => Equals(button.Content, "Confirm Session") && button.IsEffectivelyVisible));
             await E2EHarness.WaitUntilAsync(() => run.Workspace.ShowSteps);
             for (var attempt = 0; attempt < 3; attempt++)
@@ -250,6 +252,7 @@ public sealed class AlphaOperatorPersonaTests
             Capture(window, $"operator-run-awaiting-session-{width}");
             var serial = window.GetVisualDescendants().OfType<TextBox>().Where(control => control.IsEffectivelyVisible).Single(box => box.Name == "DutSerialBox");
             Type(window, serial, "ALPHA-PERSONA-001");
+            Type(window, window.GetVisualDescendants().OfType<TextBox>().Single(box => box.Name == "TechnicianBox" && box.IsEffectivelyVisible), "Alpha QA");
             Activate(window, window.GetVisualDescendants().OfType<Button>().Where(control => control.IsEffectivelyVisible).Single(button => Equals(button.Content, "Confirm Session")));
             await E2EHarness.WaitUntilAsync(() => run.Workspace.ShowSteps);
             Capture(window, $"operator-run-ready-{width}");
@@ -360,6 +363,7 @@ public sealed class AlphaOperatorPersonaTests
             await E2EHarness.WaitUntilAsync(() => run.StepTree.FullHierarchy.Any(node => node.Name == "Confirm serviced fixture"), failureMessage: "Service plan did not load: " + run.Status);
             Capture(window, "operator-run-blocked-900");
             Type(window, window.GetVisualDescendants().OfType<TextBox>().Where(control => control.IsEffectivelyVisible).Single(box => box.Name == "DutSerialBox"), "SERVICE-001");
+            Type(window, window.GetVisualDescendants().OfType<TextBox>().Single(box => box.Name == "TechnicianBox" && box.IsEffectivelyVisible), "Alpha QA");
             Activate(window, window.GetVisualDescendants().OfType<Button>().Where(control => control.IsEffectivelyVisible).Single(button => Equals(button.Content, "Confirm Session")));
             await E2EHarness.WaitUntilAsync(() => run.Workspace.ShowSteps);
             Activate(window, window.GetVisualDescendants().OfType<Button>().Where(control => control.IsEffectivelyVisible).Single(button => AutomationProperties.GetName(button) == "Run"));
@@ -491,6 +495,7 @@ public sealed class AlphaOperatorPersonaTests
             window.GetVisualDescendants().OfType<ComboBox>().Single(box => AutomationProperties.GetName(box) == "Program" && box.IsEffectivelyVisible).SelectedItem = run.ProgramSelection.Programs.Single(item => item.Id == "alpha-error");
             await E2EHarness.WaitUntilAsync(() => Descendants(run.StepTree.FullHierarchy).Any(step => step.Name == "Current measurement (simulated error)"));
             Type(window, window.GetVisualDescendants().OfType<TextBox>().Single(box => box.Name == "DutSerialBox" && box.IsEffectivelyVisible), "PROTOCOL-ERROR-001");
+            Type(window, window.GetVisualDescendants().OfType<TextBox>().Single(box => box.Name == "TechnicianBox" && box.IsEffectivelyVisible), "Alpha QA");
             Activate(window, window.GetVisualDescendants().OfType<Button>().Single(button => Equals(button.Content, "Confirm Session") && button.IsEffectivelyVisible));
             await E2EHarness.WaitUntilAsync(() => run.Workspace.ShowSteps);
             Activate(window, window.GetVisualDescendants().OfType<Button>().Single(button => AutomationProperties.GetName(button) == "Run" && button.IsEffectivelyVisible));

@@ -47,7 +47,7 @@ public static class InstrumentResourceAccess
         }
     }
 
-    private static IEnumerable<Instrument> CollectFromStep(ITestStep step)
+    internal static IEnumerable<Instrument> CollectFromStep(ITestStep step)
     {
         foreach (var prop in step.GetType().GetProperties(BindingFlags.Instance | BindingFlags.Public))
         {
