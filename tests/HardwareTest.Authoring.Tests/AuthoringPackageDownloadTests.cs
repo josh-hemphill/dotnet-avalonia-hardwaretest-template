@@ -1,12 +1,7 @@
 using System.Diagnostics;
 using System.IO.Compression;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
 using System.Xml.Linq;
 using HardwareTest.Authoring;
-using HardwareTest.MachinePolicy;
-using HardwareTest.OpenTap.Host;
 using Xunit;
 
 namespace HardwareTest.Authoring.Tests;
@@ -46,20 +41,15 @@ public sealed class AuthoringPackageDownloadTests : IDisposable
         var workspace = new AuthoringWorkspace(root, manifest, []);
         var requested = new List<string>();
         var stages = new List<string>();
-        var archives = new Dictionary<string, byte[]>
-        {
-            ["Required fixture"] = ArchiveBytes("Required fixture", "1.2.0", "Transitive fixture"),
-            ["Transitive fixture"] = ArchiveBytes("Transitive fixture", "1.2.0"),
-        };
         var bootstrap = new OpenTapHomeBootstrapper
         {
-            ApprovalPolicy = PackagePolicy(archives.Select(item => (item.Value, item.Key, "1.2.0"))),
-            DownloadPackage = (requirement, repository, output, token) =>
+            ApproveDownloadedPackage = _ => true,
+            DownloadPackage = (requirement, repository, _) =>
             {
                 Assert.Equal("https://packages.example.test/feed", repository);
-                token.ThrowIfCancellationRequested();
                 requested.Add(requirement.Package);
-                output.Write(archives[requirement.Package]);
+                return Archive(requirement.Package, "1.2.0",
+                    requirement.Package == "Required fixture" ? "Transitive fixture" : null);
             }
         };
         var options = new BootstrapOptions
@@ -91,22 +81,15 @@ public sealed class AuthoringPackageDownloadTests : IDisposable
         _ = Directory.CreateDirectory(home);
         File.WriteAllText(Path.Combine(home, "marker.txt"), "preserved");
         var workspace = new AuthoringWorkspace(root, new() { Dependencies = [new() { Package = "Required fixture", Version = "^1.0.0" }] }, []);
-        var downloadedName = failure == "identity" ? "Wrong fixture" : "Required fixture";
-        var downloadedVersion = failure == "version" ? "2.0.0" : "1.2.0";
-        var downloaded = failure is "network" or "invalid-archive" ? null
-            : ArchiveBytes(downloadedName, downloadedVersion, failure == "transitive" ? "Missing transitive" : null);
-        var approvals = downloaded is null
-            ? Array.Empty<(byte[] Bytes, string Name, string Version)>()
-            : [(downloaded, downloadedName, downloadedVersion)];
         var bootstrap = new OpenTapHomeBootstrapper
         {
-            ApprovalPolicy = PackagePolicy(approvals),
-            DownloadPackage = (requirement, _, output, token) =>
+            ApproveDownloadedPackage = _ => true,
+            DownloadPackage = (requirement, _, _) =>
             {
-                token.ThrowIfCancellationRequested();
                 if (failure == "network" || requirement.Package == "Missing transitive") throw new IOException("Repository unavailable");
-                if (failure == "invalid-archive") { using var writer = new StreamWriter(output, new UTF8Encoding(false), 1024, leaveOpen: true); writer.Write("partial archive"); writer.Flush(); return; }
-                output.Write(downloaded!);
+                if (failure == "invalid-archive") return new MemoryStream("partial archive"u8.ToArray());
+                return Archive(failure == "identity" ? "Wrong fixture" : requirement.Package,
+                    failure == "version" ? "2.0.0" : "1.2.0", failure == "transitive" ? "Missing transitive" : null);
             }
         };
         var error = Assert.Throws<AuthoringWorkspaceException>(() => bootstrap.Bootstrap(workspace, new() { HomeDirectory = home, Offline = false }));
@@ -122,38 +105,260 @@ public sealed class AuthoringPackageDownloadTests : IDisposable
     {
         var workspace = new AuthoringWorkspace(root, new() { Dependencies = [new() { Package = "Required fixture", Version = "^1.0.0" }] }, []);
         var contacted = false;
-        var bootstrap = new OpenTapHomeBootstrapper { DownloadPackage = (_, _, _, _) => contacted = true };
+        var bootstrap = new OpenTapHomeBootstrapper
+        {
+            DownloadPackage = (_, _, _) => { contacted = true; return Stream.Null; },
+            ApproveDownloadedPackage = _ => true
+        };
         _ = Assert.Throws<AuthoringWorkspaceException>(() => bootstrap.Bootstrap(workspace, new() { HomeDirectory = Path.Combine(root, "selected"), Offline = true }));
         Assert.False(contacted);
     }
 
-    [Fact]
-    public void Streaming_and_aggregate_limits_reject_chunked_overflow()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Machine_pin_is_required_before_the_first_zip_read_for_downloads(bool dependency)
     {
-        using var stream = new AuthoringPackageDownloads.BoundedPackageStream(8, CancellationToken.None);
-        stream.Write(new byte[4]);
-        stream.Write(new byte[4]);
-        _ = Assert.Throws<InvalidDataException>(() => stream.WriteByte(0));
-        _ = Assert.Throws<InvalidDataException>(() => stream.SetLength(9));
+        using var direct = Archive("Required fixture", "1.2.0", "Transitive fixture");
+        var path = Path.Combine(root, "approved.TapPackage");
+        File.WriteAllBytes(path, direct.ToArray());
+        var policy = AuthoringMachinePolicyFixture.ForPackages(root, (path, "Required fixture", "1.2.0")).ApprovalPolicy;
+        var inspections = 0;
+        var home = Path.Combine(root, "pin-check");
+        var bootstrap = new OpenTapHomeBootstrapper
+        {
+            ApprovalPolicy = policy,
+            DownloadPackage = (requirement, _, _) => dependency && requirement.Package == "Required fixture"
+                ? new MemoryStream(direct.ToArray()) : new MemoryStream("unapproved"u8.ToArray()),
+            BeforeArchiveInspection = () => inspections++
+        };
+        var error = Assert.Throws<AuthoringWorkspaceException>(() => bootstrap.Bootstrap(RequiredWorkspace(),
+            new() { HomeDirectory = home, Offline = false }));
+        Assert.Contains("not approved by the protected machine policy", error.ToString(), StringComparison.Ordinal);
+        Assert.Equal(dependency ? 1 : 0, inspections);
+        Assert.False(Directory.Exists(home));
+    }
 
-        var budget = new ExecutablePackageReadBudget(7);
-        _ = ExecutablePackageTrust.Capture(new MemoryStream(new byte[] { 1, 1, 1, 1 }), default, budget);
-        _ = Assert.Throws<InvalidDataException>(() =>
-            ExecutablePackageTrust.Capture(new MemoryStream(new byte[] { 2, 2, 2, 2 }), default, budget));
+    [Fact]
+    public void Unapproved_download_never_reaches_package_parser_or_selected_home()
+    {
+        var home = Path.Combine(root, "selected");
+        _ = Directory.CreateDirectory(home);
+        File.WriteAllText(Path.Combine(home, "marker.txt"), "prior home");
+        var inspections = 0;
+        var parsed = 0;
+        var workspace = RequiredWorkspace();
+        var bootstrap = new OpenTapHomeBootstrapper
+        {
+            DownloadPackage = (_, _, _) => Archive("Required fixture", "1.2.0"),
+            ApproveDownloadedPackage = _ => false,
+            BeforeArchiveInspection = () => inspections++,
+            BeforeParseDownloadedPackage = _ => parsed++
+        };
 
-        var expanded = new ExecutablePackageReadBudget(7, maximumEntries: 2);
-        expanded.ReserveExpanded(new string('A', 64), "first", 4);
-        _ = Assert.Throws<InvalidDataException>(() => expanded.ReserveExpanded(new string('B', 64), "second", 4));
+        _ = Assert.Throws<AuthoringWorkspaceException>(() => bootstrap.Bootstrap(workspace,
+            new() { HomeDirectory = home, Offline = false }));
 
-        var repeated = new ExecutablePackageReadBudget(8, maximumEntries: 1);
-        var repeatedSnapshot = ExecutablePackageTrust.Capture(new MemoryStream(new byte[] { 3, 3, 3, 3 }), default, repeated);
-        _ = ExecutablePackageTrust.Capture(new MemoryStream(repeatedSnapshot.Bytes), default, repeated);
-        repeated.ReserveExpanded(repeatedSnapshot.Sha256, "payload", 4);
-        repeated.ReserveExpanded(repeatedSnapshot.Sha256, "payload", 4);
+        Assert.Equal(0, inspections);
+        Assert.Equal(0, parsed);
+        Assert.Equal("prior home", File.ReadAllText(Path.Combine(home, "marker.txt")));
+        Assert.Single(Directory.GetFiles(home, "*", SearchOption.AllDirectories));
+    }
 
-        using var canceled = new CancellationTokenSource(); canceled.Cancel();
-        _ = Assert.Throws<OperationCanceledException>(() =>
-            ExecutablePackageTrust.Capture(new MemoryStream(new byte[1]), canceled.Token));
+    [Fact]
+    public void Chunked_download_enforces_exact_and_one_over_compressed_limits_before_approval()
+    {
+        using var archive = Archive("Required fixture", "1.2.0");
+        var bytes = archive.ToArray();
+        var exactHome = Path.Combine(root, "exact");
+        var exact = new OpenTapHomeBootstrapper
+        {
+            ArchiveLimits = AuthoringArchiveLimits.Default with { MaximumArchiveBytes = bytes.Length },
+            DownloadPackage = (_, _, _) => new ChunkedStream(bytes, 7),
+            ApproveDownloadedPackage = _ => true
+        };
+        var installed = exact.Bootstrap(RequiredWorkspace(), new() { HomeDirectory = exactHome, Offline = false });
+        Assert.True(AuthoringEnvironmentAssessment.Packages(RequiredWorkspace().Manifest, installed).Single().Satisfied);
+
+        var refusedHome = Path.Combine(root, "one-over");
+        _ = Directory.CreateDirectory(refusedHome);
+        File.WriteAllText(Path.Combine(refusedHome, "marker.txt"), "prior home");
+        var approvals = 0;
+        var parsed = 0;
+        var oneOver = new OpenTapHomeBootstrapper
+        {
+            ArchiveLimits = AuthoringArchiveLimits.Default with { MaximumArchiveBytes = bytes.Length - 1 },
+            DownloadPackage = (_, _, _) => new ChunkedStream(bytes, 7),
+            ApproveDownloadedPackage = _ => { approvals++; return true; },
+            BeforeParseDownloadedPackage = _ => parsed++
+        };
+
+        _ = Assert.Throws<AuthoringWorkspaceException>(() => oneOver.Bootstrap(RequiredWorkspace(),
+            new() { HomeDirectory = refusedHome, Offline = false }));
+        Assert.Equal(0, approvals);
+        Assert.Equal(0, parsed);
+        Assert.Equal(["marker.txt"], Directory.GetFiles(refusedHome, "*", SearchOption.AllDirectories).Select(Path.GetFileName));
+    }
+
+    [Fact]
+    public void Unapproved_transitive_dependency_never_reaches_its_parser_or_selected_home()
+    {
+        using var direct = Archive("Required fixture", "1.2.0", "Transitive fixture");
+        using var transitive = Archive("Transitive fixture", "1.2.0");
+        var directBytes = direct.ToArray();
+        var transitiveBytes = transitive.ToArray();
+        var home = Path.Combine(root, "unapproved-transitive");
+        _ = Directory.CreateDirectory(home);
+        File.WriteAllText(Path.Combine(home, "marker.txt"), "prior home");
+        var inspections = 0;
+        var parsed = new List<string>();
+        var bootstrap = new OpenTapHomeBootstrapper
+        {
+            ArchiveLimits = AuthoringArchiveLimits.Default with
+            { MaximumArchiveBytes = directBytes.Length + transitiveBytes.Length },
+            DownloadPackage = (requirement, _, _) => new ChunkedStream(
+                requirement.Package == "Required fixture" ? directBytes : transitiveBytes, 17),
+            ApproveDownloadedPackage = approval => approval.Package != "Transitive fixture",
+            BeforeArchiveInspection = () => inspections++,
+            BeforeParseDownloadedPackage = approval => parsed.Add(approval.Package)
+        };
+
+        _ = Assert.Throws<AuthoringWorkspaceException>(() => bootstrap.Bootstrap(RequiredWorkspace(),
+            new() { HomeDirectory = home, Offline = false }));
+
+        Assert.Equal(1, inspections);
+        Assert.Equal(["Required fixture"], parsed);
+        Assert.Equal("prior home", File.ReadAllText(Path.Combine(home, "marker.txt")));
+        Assert.Equal(["marker.txt"], Directory.GetFiles(home, "*", SearchOption.AllDirectories)
+            .Select(Path.GetFileName));
+    }
+
+    [Theory]
+    [InlineData("compressed")]
+    [InlineData("expanded")]
+    [InlineData("entries")]
+    public void Dependency_downloads_share_one_aggregate_archive_budget(string budget)
+    {
+        using var direct = Archive("Required fixture", "1.2.0", "Transitive fixture");
+        using var transitive = Archive("Transitive fixture", "1.2.0");
+        var directBytes = direct.ToArray();
+        var transitiveBytes = transitive.ToArray();
+        var directUsage = Usage(directBytes);
+        var transitiveUsage = Usage(transitiveBytes);
+        var home = Path.Combine(root, "aggregate");
+        _ = Directory.CreateDirectory(home);
+        File.WriteAllText(Path.Combine(home, "marker.txt"), "prior home");
+        var parsed = new List<string>();
+        var limits = budget switch
+        {
+            "compressed" => AuthoringArchiveLimits.Default with
+            { MaximumArchiveBytes = directBytes.Length + transitiveBytes.Length - 1 },
+            "expanded" => AuthoringArchiveLimits.Default with
+            { MaximumExpandedBytes = directUsage.ExpandedBytes + transitiveUsage.ExpandedBytes - 1 },
+            "entries" => AuthoringArchiveLimits.Default with
+            { MaximumEntries = directUsage.Entries + transitiveUsage.Entries - 1 },
+            _ => throw new ArgumentOutOfRangeException(nameof(budget))
+        };
+        var bootstrap = new OpenTapHomeBootstrapper
+        {
+            ArchiveLimits = limits,
+            DownloadPackage = (requirement, _, _) => new ChunkedStream(
+                requirement.Package == "Required fixture" ? directBytes : transitiveBytes, 11),
+            ApproveDownloadedPackage = _ => true,
+            BeforeParseDownloadedPackage = approval => parsed.Add(approval.Package)
+        };
+
+        _ = Assert.Throws<AuthoringWorkspaceException>(() => bootstrap.Bootstrap(RequiredWorkspace(),
+            new() { HomeDirectory = home, Offline = false }));
+
+        Assert.Equal(["Required fixture"], parsed);
+        Assert.Equal(["marker.txt"], Directory.GetFiles(home, "*", SearchOption.AllDirectories).Select(Path.GetFileName));
+    }
+
+    [Fact]
+    public void Caller_cancellation_during_receipt_is_distinct_and_retry_can_succeed()
+    {
+        using var archive = Archive("Required fixture", "1.2.0");
+        var bytes = archive.ToArray();
+        var home = Path.Combine(root, "cancel-receipt");
+        _ = Directory.CreateDirectory(home);
+        File.WriteAllText(Path.Combine(home, "marker.txt"), "prior home");
+        using var cancellation = new CancellationTokenSource();
+        var cancelled = new OpenTapHomeBootstrapper
+        {
+            DownloadPackage = (_, _, _) => new CancelingStream(bytes, cancellation),
+            ApproveDownloadedPackage = _ => true
+        };
+
+        _ = Assert.Throws<OperationCanceledException>(() => cancelled.Bootstrap(RequiredWorkspace(),
+            new() { HomeDirectory = home, Offline = false, CancellationToken = cancellation.Token }));
+        Assert.Equal(["marker.txt"], Directory.GetFiles(home, "*", SearchOption.AllDirectories).Select(Path.GetFileName));
+
+        var retry = new OpenTapHomeBootstrapper
+        {
+            DownloadPackage = (_, _, _) => new ChunkedStream(bytes, 13),
+            ApproveDownloadedPackage = _ => true
+        };
+        var installed = retry.Bootstrap(RequiredWorkspace(), new() { HomeDirectory = home, Offline = false });
+        Assert.True(AuthoringEnvironmentAssessment.Packages(RequiredWorkspace().Manifest, installed).Single().Satisfied);
+    }
+
+    [Fact]
+    public void Dependency_and_approval_share_the_deadline_and_never_publish_a_partial_home()
+    {
+        var home = Path.Combine(root, "closure");
+        _ = Directory.CreateDirectory(home);
+        var marker = Path.Combine(home, "original");
+        File.WriteAllText(marker, "preserved");
+        var tokens = new List<CancellationToken>();
+        var bootstrap = new OpenTapHomeBootstrapper
+        {
+            DownloadDeadline = TimeSpan.FromSeconds(3),
+            DownloadPackage = (requirement, _, token) =>
+            {
+                tokens.Add(token);
+                return Archive(requirement.Package, "1.2.0", tokens.Count == 1 ? "Transitive fixture" : null);
+            },
+            ApproveDownloadedPackage = _ =>
+            {
+                if (tokens.Count == 2)
+                    Assert.True(tokens[0].WaitHandle.WaitOne(TimeSpan.FromSeconds(5)));
+                return true;
+            },
+        };
+        var error = Assert.Throws<AuthoringWorkspaceException>(() => bootstrap.Bootstrap(RequiredWorkspace(),
+            new() { HomeDirectory = home, Offline = false }));
+        Assert.Equal(2, tokens.Count);
+        Assert.Equal(tokens[0], tokens[1]);
+        Assert.True(tokens[0].IsCancellationRequested);
+        Assert.Contains("deadline", error.Message);
+        Assert.Equal("preserved", File.ReadAllText(marker));
+        Assert.Equal([marker], Directory.GetFiles(home, "*", SearchOption.AllDirectories));
+    }
+
+    [Fact]
+    public void Download_deadline_reports_timeout_without_publishing_partial_files()
+    {
+        var home = Path.Combine(root, "deadline");
+        _ = Directory.CreateDirectory(home);
+        File.WriteAllText(Path.Combine(home, "marker.txt"), "prior home");
+        var bootstrap = new OpenTapHomeBootstrapper
+        {
+            DownloadDeadline = TimeSpan.FromMilliseconds(1),
+            DownloadPackage = (_, _, token) =>
+            {
+                _ = token.WaitHandle.WaitOne();
+                token.ThrowIfCancellationRequested();
+                return Stream.Null;
+            },
+            ApproveDownloadedPackage = _ => true
+        };
+
+        var error = Assert.Throws<AuthoringWorkspaceException>(() => bootstrap.Bootstrap(RequiredWorkspace(),
+            new() { HomeDirectory = home, Offline = false }));
+
+        Assert.Contains("within two minutes", error.Message);
+        Assert.Equal(["marker.txt"], Directory.GetFiles(home, "*", SearchOption.AllDirectories).Select(Path.GetFileName));
     }
 
     [Theory]
@@ -165,13 +370,17 @@ public sealed class AuthoringPackageDownloadTests : IDisposable
     public void Invalid_repository_keeps_manual_fallback_available(string repository)
         => Assert.Contains("Manual download", Assert.Throws<AuthoringWorkspaceException>(() => AuthoringPackageDownloads.RepositoryUri(repository)).Message);
 
+    private AuthoringWorkspace RequiredWorkspace() => new(root,
+        new() { Dependencies = [new() { Package = "Required fixture", Version = "^1.0.0" }] }, []);
+
     internal static void WriteArchive(string path, string name, string version, string? dependency = null)
     {
-        using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-        WriteArchive(output, name, version, dependency);
+        using var source = Archive(name, version, dependency);
+        using var destination = File.Create(path);
+        source.CopyTo(destination);
     }
 
-    internal static void WriteArchive(Stream output, string name, string version, string? dependency = null)
+    private static MemoryStream Archive(string name, string version, string? dependency = null)
     {
         XNamespace ns = "http://opentap.io/schemas/package";
         var payload = $"Packages/{name}/payload.txt";
@@ -179,43 +388,53 @@ public sealed class AuthoringPackageDownloadTests : IDisposable
             new XAttribute("Architecture", "AnyCPU"), new XAttribute("OS", "Windows,Linux,MacOS"),
             new XElement(ns + "Files", new XElement(ns + "File", new XAttribute("Path", payload))),
             new XElement(ns + "Dependencies", dependency is null ? null : new XElement(ns + "Package", new XAttribute("Name", dependency), new XAttribute("Version", "^1.0.0"))));
-        using var archive = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true);
+        var stream = new MemoryStream();
+        using var archive = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true);
         using (var writer = new StreamWriter(archive.CreateEntry($"Packages/{name}/package.xml").Open())) writer.Write(metadata.ToString());
         using (var writer = new StreamWriter(archive.CreateEntry(payload).Open())) writer.Write(name + " payload");
+        archive.Dispose();
+        stream.Position = 0;
+        return stream;
     }
 
-    private static byte[] ArchiveBytes(string name, string version, string? dependency = null)
+    private static (long ExpandedBytes, int Entries) Usage(byte[] bytes)
     {
-        using var output = new MemoryStream();
-        WriteArchive(output, name, version, dependency);
-        return output.ToArray();
+        using var stream = new MemoryStream(bytes, writable: false);
+        using var archive = new ZipArchive(stream, ZipArchiveMode.Read);
+        return (archive.Entries.Sum(entry => entry.Length), archive.Entries.Count);
     }
 
-    private MachinePolicySnapshot PackagePolicy(IEnumerable<(byte[] Bytes, string Name, string Version)> packages)
+    private class ChunkedStream(byte[] bytes, int chunkSize) : Stream
     {
-        var installation = Path.Combine(root, "policy-installation");
-        var policy = new MachinePolicyV1
+        private int offset;
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => offset; set => throw new NotSupportedException(); }
+        public override int Read(byte[] buffer, int destinationOffset, int count)
         {
-            SchemaVersion = 1,
-            StationId = "download-test",
-            StationMode = MachinePolicyStore.ProductionMode,
-            InstallationDirectory = installation,
-            Backend = "fixture",
-            ModulePath = Path.Combine(installation, "module.dll"),
-            ModuleSha256 = new string('1', 64),
-            ApprovedSigners = ["fixture-release"],
-            PackagePins =
-            [
-                .. packages.Select(package => new MachinePackagePin
-                {
-                    Sha256 = Convert.ToHexString(SHA256.HashData(package.Bytes)),
-                    Signer = "fixture-release",
-                    Name = package.Name,
-                    Version = package.Version,
-                }),
-            ],
-        };
-        return MachinePolicyStore.ParseForTests(
-            JsonSerializer.SerializeToUtf8Bytes(policy, MachinePolicyJsonContext.Default.MachinePolicyV1));
+            var length = Math.Min(Math.Min(count, chunkSize), bytes.Length - offset);
+            if (length == 0) return 0;
+            Array.Copy(bytes, offset, buffer, destinationOffset, length);
+            offset += length;
+            return length;
+        }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private sealed class CancelingStream(byte[] bytes, CancellationTokenSource cancellation)
+        : ChunkedStream(bytes, 7)
+    {
+        private bool cancelled;
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            var read = base.Read(buffer, offset, count);
+            if (read > 0 && !cancelled) { cancelled = true; cancellation.Cancel(); }
+            return read;
+        }
     }
 }
