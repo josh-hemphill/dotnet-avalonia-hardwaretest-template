@@ -15,6 +15,8 @@ public sealed record AuthoringOperationResult(string? Home, PlanContractBatchRep
 }
 internal sealed record AuthoringChildRequest(int Version, string Id, AuthoringOperationKind Kind, string WorkspaceRoot,
     string OwnedRoot, string? Home, bool Offline, string? OfflinePackageSha256 = null,
+    long? OfflinePackageLength = null, long? OfflinePackageExpandedBytes = null,
+    int? OfflinePackageEntries = null,
     string PackageRepositoryUrl = AuthoringPackageDownloads.DefaultRepository, string? ImportHomeOverride = null)
 {
     public string ResolveSelectedHome() => Path.GetFullPath(string.IsNullOrWhiteSpace(Home)
@@ -67,11 +69,14 @@ public static class AuthoringOperationChild
             throw new InvalidDataException("Unsupported operation request or ownership.");
         }
 
+        using var operationCancellation = new AuthoringOperationCancellation(request.OwnedRoot);
+        var cancellationToken = operationCancellation.Token;
         AuthoringChildResult response;
         BuildInputTree? selectedHome = null;
         BuildInputTree? manifestIdentity = null;
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (request.Kind == AuthoringOperationKind.ImportWorkspace)
             {
                 Stage("Importing workspace and test programs");
@@ -91,16 +96,23 @@ public static class AuthoringOperationChild
             _ = Directory.CreateDirectory(isolatedHome);
             foreach (var file in originalHome.Files)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var destination = Path.Combine(isolatedHome, file.RelativePath);
                 AuthoringBuildService.EnsureContained(isolatedHome, destination);
                 _ = Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
                 AuthoringBuildService.Materialize(file, destination);
             }
             var importPath = Path.Combine(request.OwnedRoot, "import.TapPackage");
-            if (request.OfflinePackageSha256 is not null && (request.Kind != AuthoringOperationKind.Bootstrap
-                || AuthoringBuildService.Hash(File.ReadAllBytes(importPath)) != request.OfflinePackageSha256))
+            AuthoringArchiveSnapshot? importSnapshot = null;
+            if (request.OfflinePackageSha256 is not null)
             {
-                throw new InvalidDataException("Offline import identity differs from captured request.");
+                if (request.Kind != AuthoringOperationKind.Bootstrap || request.OfflinePackageLength is null
+                    || request.OfflinePackageExpandedBytes is null || request.OfflinePackageEntries is null)
+                    throw new InvalidDataException("Offline import identity differs from captured request.");
+                importSnapshot = AuthoringPackageImport.OpenArchiveSnapshot(importPath,
+                    request.OfflinePackageSha256, request.OfflinePackageLength.Value,
+                    request.OfflinePackageExpandedBytes.Value, request.OfflinePackageEntries.Value,
+                    cancellationToken);
             }
 
             var home = (bootstrapper ?? new OpenTapHomeBootstrapper()).BootstrapOwned(workspace, new BootstrapOptions
@@ -109,7 +121,9 @@ public static class AuthoringOperationChild
                 Offline = request.Offline,
                 PackageRepositoryUrl = request.PackageRepositoryUrl,
                 Progress = Stage,
-                OfflinePackagePath = request.OfflinePackageSha256 is null ? null : importPath
+                OfflinePackagePath = request.OfflinePackageSha256 is null ? null : importPath,
+                OfflinePackageSnapshot = importSnapshot,
+                CancellationToken = cancellationToken
             });
             AuthoringOperationResult result;
             AuthoringSnapshot? snapshot = null;
@@ -166,6 +180,7 @@ public static class AuthoringOperationChild
 
         void Stage(string stage)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var path = Path.Combine(request.OwnedRoot, "progress.json");
             PublishProgress(path, JsonSerializer.SerializeToUtf8Bytes(new AuthoringOperationProgress(stage), AuthoringOperationJsonContext.Default.AuthoringOperationProgress));
         }
@@ -179,5 +194,63 @@ public static class AuthoringOperationChild
         // destination whose readers share deletion; MoveFileEx overwrite does not.
         if (File.Exists(path)) File.Replace(temporary, path, null);
         else File.Move(temporary, path);
+    }
+}
+
+internal sealed class AuthoringOperationCancellation : IDisposable
+{
+    internal const string FileName = "operation-cancel";
+    internal const string AcknowledgedFileName = "operation-cancelled";
+    private readonly CancellationTokenSource cancellation = new();
+    private readonly CancellationTokenSource monitoring = new();
+    private readonly Task watcher;
+
+    internal AuthoringOperationCancellation(string ownedRoot)
+    {
+        var path = Path.Combine(ownedRoot, FileName);
+        watcher = Task.Run(async () =>
+        {
+            try
+            {
+                while (!monitoring.IsCancellationRequested)
+                {
+                    if (File.Exists(path))
+                    {
+                        cancellation.Cancel();
+                        try { File.WriteAllText(Path.Combine(ownedRoot, AcknowledgedFileName), ""); }
+                        catch (DirectoryNotFoundException) { }
+                        catch (IOException) { }
+                        catch (UnauthorizedAccessException) { }
+                        return;
+                    }
+                    await Task.Delay(10, monitoring.Token).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException) when (monitoring.IsCancellationRequested) { }
+        });
+    }
+
+    internal CancellationToken Token => cancellation.Token;
+
+    internal static void Signal(string ownedRoot)
+    {
+        var path = Path.Combine(ownedRoot, FileName);
+        try
+        {
+            using var signal = new FileStream(path, FileMode.OpenOrCreate, FileAccess.Write,
+                FileShare.Read | FileShare.Delete);
+        }
+        catch (DirectoryNotFoundException) { }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    public void Dispose()
+    {
+        monitoring.Cancel();
+        try { watcher.GetAwaiter().GetResult(); }
+        catch (OperationCanceledException) { }
+        monitoring.Dispose();
+        cancellation.Dispose();
     }
 }

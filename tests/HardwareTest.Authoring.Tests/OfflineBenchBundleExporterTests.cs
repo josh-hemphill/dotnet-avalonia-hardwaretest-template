@@ -267,7 +267,7 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
         var options = new OfflineBenchExportOptions(os, architecture);
         var inventory = new OfflineBenchPackageInventory(_owned, options, default);
         inventory.AddFolder(_archives, 0);
-        _ = Assert.Single(new OfflineBenchPackageResolver(inventory, _owned, options, default).Resolve(Manifest(("Device", "^1.0.0"))));
+        _ = Assert.Single(new OfflineBenchPackageResolver(inventory, options, default).Resolve(Manifest(("Device", "^1.0.0"))));
     }
 
     [Fact]
@@ -340,7 +340,7 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
         var inventory = new OfflineBenchPackageInventory(_owned, options, default);
         if (manual) inventory.AddFolder(_archives, 0);
         inventory.AddInstalledHome(home.Root);
-        var resolved = new OfflineBenchPackageResolver(inventory, _owned, options, default).Resolve(Manifest(("Device", "^1.0.0")));
+        var resolved = new OfflineBenchPackageResolver(inventory, options, default).Resolve(Manifest(("Device", "^1.0.0")));
         Assert.Equal("Device", Assert.Single(resolved).Name);
         inventory.Recheck();
 
@@ -363,7 +363,7 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
         File.WriteAllText(Path.Combine(folder, "package.xml"), "<Package Name=\"Device\" Version=\"1.0.0\"><Files><File Path=\"missing.dll\"/></Files></Package>");
         var inventory = new OfflineBenchPackageInventory(_owned, Linux, default);
         inventory.AddFolder(_archives, 0); inventory.AddInstalledHome(home);
-        Assert.Equal("Device", Assert.Single(new OfflineBenchPackageResolver(inventory, _owned, Linux, default).Resolve(Manifest(("Device", "^1.0.0")))).Name);
+        Assert.Equal("Device", Assert.Single(new OfflineBenchPackageResolver(inventory, Linux, default).Resolve(Manifest(("Device", "^1.0.0")))).Name);
     }
 
     [Fact]
@@ -468,14 +468,14 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
         File.WriteAllText(Path.Combine(Path.GetDirectoryName(helper)!, "package.xml"), $"<Package Name=\"Native helper\" Version=\"1.0.0\" OS=\"{OfflineBenchBundle.CurrentOS}\" Architecture=\"{OfflineBenchBundle.CurrentArchitecture}\"><Files><File Path=\"Packages/Native helper/helper\"/></Files></Package>");
         var options = new OfflineBenchExportOptions(OfflineBenchBundle.CurrentOS, OfflineBenchBundle.CurrentArchitecture);
         var inventory = new OfflineBenchPackageInventory(_owned, options, default); inventory.AddInstalledHome(home.Root);
-        var package = Assert.Single(new OfflineBenchPackageResolver(inventory, _owned, options, default).Resolve(Manifest(("Native helper", "^1.0.0"))));
+        var package = Assert.Single(new OfflineBenchPackageResolver(inventory, options, default).Resolve(Manifest(("Native helper", "^1.0.0"))));
         using (var zip = ZipFile.OpenRead(package.Archive))
             Assert.Equal((int)executableMode, (zip.GetEntry("Packages/Native helper/helper")!.ExternalAttributes >> 16) & 0x1FF);
         var nonExecutable = Path.Combine(_archives, "non-executable.TapPackage"); File.Copy(package.Archive, nonExecutable);
         using (var zip = ZipFile.Open(nonExecutable, ZipArchiveMode.Update)) zip.GetEntry("Packages/Native helper/helper")!.ExternalAttributes = (0x8000 | 0x1A4) << 16;
         var other = Path.Combine(_archives, "executable.TapPackage"); File.Copy(package.Archive, other);
         inventory = new OfflineBenchPackageInventory(_owned, options, default); inventory.AddFolder(_archives, 0);
-        Assert.Contains("Ambiguous", Assert.Throws<AuthoringWorkspaceException>(() => new OfflineBenchPackageResolver(inventory, _owned, options, default).Resolve(Manifest(("Native helper", "^1.0.0")))).Message);
+        Assert.Contains("Ambiguous", Assert.Throws<AuthoringWorkspaceException>(() => new OfflineBenchPackageResolver(inventory, options, default).Resolve(Manifest(("Native helper", "^1.0.0")))).Message);
     }
 
     [Fact]
@@ -518,7 +518,7 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
         SetMode(first, firstMode); SetMode(second, secondMode);
         var options = new OfflineBenchExportOptions(os, "x64");
         var inventory = new OfflineBenchPackageInventory(_owned, options, default); inventory.AddFolder(_archives, 0);
-        var result = new OfflineBenchPackageResolver(inventory, _owned, options, default).Resolve(Manifest(("Helper", "^1.0.0")));
+        var result = new OfflineBenchPackageResolver(inventory, options, default).Resolve(Manifest(("Helper", "^1.0.0")));
         Assert.Equal("Helper", Assert.Single(result).Name);
 
         static void SetMode(string path, int mode)
@@ -584,7 +584,7 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
     private IReadOnlyList<OfflineBenchCandidate> Resolve(AuthoringManifest manifest)
     {
         var inventory = new OfflineBenchPackageInventory(_owned, Linux, default); inventory.AddFolder(_archives, 0);
-        return new OfflineBenchPackageResolver(inventory, _owned, Linux, default).Resolve(manifest);
+        return new OfflineBenchPackageResolver(inventory, Linux, default).Resolve(manifest);
     }
 
     private static OfflineBenchBundleManifest ValidateApproved(string directory, string targetOS, string targetArchitecture)

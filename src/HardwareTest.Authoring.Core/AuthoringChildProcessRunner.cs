@@ -64,13 +64,12 @@ public sealed class AuthoringChildProcessRunner(string executable, IReadOnlyList
             ownership.Dispose(); process.Dispose();
             throw;
         }
-        using var cancellation = cancellationToken.Register(() => _ = Task.Run(() =>
+        using var cancellation = cancellationToken.Register(() =>
         {
-            try { SignalEndOfInput(process); ownership.Terminate(); }
-            catch (ObjectDisposedException) { }
-            catch (IOException) { }
-            catch (System.ComponentModel.Win32Exception) { }
-        }));
+            // The operation child watches this private IPC marker and can unwind bounded
+            // archive reads before the ownership scope applies its hard-stop fallback.
+            AuthoringOperationCancellation.Signal(start.WorkingDirectory);
+        });
         var reaped = false;
         using var reading = new CancellationTokenSource();
         var stdout = DrainAsync(process.StandardOutput, "stdout", log, reading.Token);
@@ -98,6 +97,11 @@ public sealed class AuthoringChildProcessRunner(string executable, IReadOnlyList
         {
             try
             {
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    AuthoringOperationCancellation.Signal(start.WorkingDirectory);
+                    await WaitForCancellationAcknowledgementAsync().ConfigureAwait(false);
+                }
                 SignalEndOfInput(process);
                 ownership.Terminate();
                 // Reap the owned process before staging cleanup. Cancellation never waits on the UI thread.
@@ -128,6 +132,14 @@ public sealed class AuthoringChildProcessRunner(string executable, IReadOnlyList
                 if (process.HasExited) throw new IOException($"Authoring ownership host exited unexpectedly ({process.ExitCode}).");
                 await Task.Delay(20, cancellationToken).ConfigureAwait(false);
             }
+        }
+
+        async Task WaitForCancellationAcknowledgementAsync()
+        {
+            var result = Path.Combine(start.WorkingDirectory, "result.json");
+            var timeout = Stopwatch.StartNew();
+            while (!File.Exists(result) && !process.HasExited && timeout.Elapsed < TimeSpan.FromSeconds(1))
+                await Task.Delay(10).ConfigureAwait(false);
         }
     }
 

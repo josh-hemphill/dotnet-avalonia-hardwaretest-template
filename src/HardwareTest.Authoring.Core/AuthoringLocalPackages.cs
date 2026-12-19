@@ -15,7 +15,7 @@ internal static class AuthoringLocalPackages
         var dependencies = new List<AuthoringPackageDependency>();
         foreach (var path in paths)
         {
-            AuthoringArchiveSnapshot snapshot;
+            HardwareTest.OpenTap.Host.AuthoringArchiveSnapshot snapshot;
             HardwareTest.MachinePolicy.MachinePackagePin? approval;
             try
             {

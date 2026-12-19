@@ -11,9 +11,13 @@ namespace HardwareTest.Authoring;
 /// Builds an isolated OpenTAP tree with Editor packs and explicitly declared instrument adapters.
 public sealed class OpenTapHomeBootstrapper : IOpenTapHomeBootstrapper
 {
-    internal AuthoringArchiveLimits ArchiveLimits { get; init; } = AuthoringArchiveLimits.Default;
+    internal Func<AuthoringPackageDependency, string, CancellationToken, Stream>? DownloadPackage { get; init; }
+    internal Func<AuthoringPackageApproval, bool>? ApproveDownloadedPackage { get; init; }
+    internal Action<AuthoringPackageApproval>? BeforeParseDownloadedPackage { get; init; }
     internal Action<string>? BeforeParseImportedPackage { get; init; }
-    internal Action<AuthoringPackageDependency, string, Stream, CancellationToken>? DownloadPackage { get; init; }
+    internal Action<string>? AfterArchiveExtractionWrite { get; init; }
+    internal AuthoringArchiveLimits ArchiveLimits { get; init; } = AuthoringArchiveLimits.Default;
+    internal TimeSpan DownloadDeadline { get; init; } = TimeSpan.FromMinutes(2);
     internal HardwareTest.MachinePolicy.MachinePolicySnapshot? ApprovalPolicy { get; init; }
     internal Action<string, CancellationToken>? ValidatePreparedHome { get; init; }
     public const string DefaultHomeRelativePath = ".authoring/opentap";
@@ -124,7 +128,18 @@ public sealed class OpenTapHomeBootstrapper : IOpenTapHomeBootstrapper
         _ = Directory.CreateDirectory(Path.Combine(homeRoot, "Packages"));
 
         var packageBudget = new ExecutablePackageReadBudget();
-        InstallOptionalFilePackage(options.OfflinePackagePath, homeRoot, workspace.Manifest,
+        if (options.OfflinePackageSnapshot is { } staged)
+        {
+            var checkedSnapshot = AuthoringPackageImport.ReopenArchiveSnapshot(staged, options.CancellationToken);
+            var ownedBytes = ExecutablePackageTrust.Capture(checkedSnapshot.Path, options.CancellationToken, packageBudget);
+            if (!HardwareTest.MachinePolicy.MachinePolicySnapshot.SameHash(ownedBytes.Sha256, checkedSnapshot.Sha256))
+                throw new AuthoringWorkspaceException("Staged package changed.");
+            var pin = ExecutablePackageTrust.RequirePackageArchive(ownedBytes, null, homeRoot,
+                options.AllowUnsignedDevelopmentPackages, ApprovalPolicy);
+            AuthoringPackageImport.InstallAuthenticated(ownedBytes, pin, homeRoot, workspace.Manifest,
+                CopyDirectory, options.CancellationToken, packageBudget, AfterArchiveExtractionWrite, BeforeParseImportedPackage);
+        }
+        else InstallOptionalFilePackage(options.OfflinePackagePath, homeRoot, workspace.Manifest,
             options.AllowUnsignedDevelopmentPackages, options.CancellationToken, packageBudget, ApprovalPolicy);
         CopyOpenTapRuntime(homeRoot);
         InstallInTreePack(homeRoot, "HardwareTest Basic", typeof(MockDmmInstrument));
@@ -140,8 +155,8 @@ public sealed class OpenTapHomeBootstrapper : IOpenTapHomeBootstrapper
 
         if (string.IsNullOrWhiteSpace(options.OfflinePackagePath) && !options.Offline)
             AuthoringPackageDownloads.Prepare(workspace.Manifest, homeRoot, options.PackageRepositoryUrl ?? AuthoringPackageDownloads.DefaultRepository,
-                options.Progress, DownloadPackage, options.AllowUnsignedDevelopmentPackages, options.CancellationToken,
-                packageBudget, ApprovalPolicy);
+                options.Progress, DownloadPackage, ApproveDownloadedPackage, BeforeParseDownloadedPackage,
+                ArchiveLimits, DownloadDeadline, options.CancellationToken, ApprovalPolicy);
 
         var home = new OpenTapHome(homeRoot);
         if (StandaloneVisaReadiness.ExecutionPrerequisite(home, requiresInstrumentLibrary: false) is { } unavailable)
@@ -436,6 +451,11 @@ public sealed class OpenTapHomeBootstrapper : IOpenTapHomeBootstrapper
         HardwareTest.MachinePolicy.MachinePolicySnapshot? approvalPolicy = null)
         => AuthoringPackageImport.Install(path, homeRoot, manifest, CopyDirectory, embeddedReleaseSha256,
             allowUnsignedDevelopment, cancellationToken, budget, approvalPolicy);
+
+    internal static void InstallFileOrDirectoryPackage(AuthoringArchiveSnapshot snapshot, string homeRoot,
+        AuthoringManifest manifest, CancellationToken cancellationToken = default)
+        => AuthoringPackageImport.Install(snapshot, homeRoot, manifest,
+            (src, dest, token) => CopyDirectory(src, dest), cancellationToken);
 
     private static void RequirePackageTrust(Action check)
     {
