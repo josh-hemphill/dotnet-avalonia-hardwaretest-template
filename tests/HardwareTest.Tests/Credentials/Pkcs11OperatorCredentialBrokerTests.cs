@@ -143,12 +143,68 @@ public sealed class Pkcs11OperatorCredentialBrokerTests
         Assert.Equal(1, loads);
     }
 
-    // Only ownership is substituted. Exercise the shipping descriptor, seals and digest.
-    private sealed class FixtureFileTrust : IMachineTrustProvider
+    [Theory]
+    [InlineData("fixed", 1)]
+    [InlineData("whole", 1)]
+    [InlineData("removable", 0)]
+    [InlineData("missing", 0)]
+    [InlineData("unknown", 0)]
+    [InlineData("usb", 0)]
+    [InlineData("virtual", 0)]
+    [InlineData("mismatch", 0)]
+    [InlineData("unresolved", 0)]
+    public void Linux_module_media_uses_open_device_and_refuses_unverified_ext4(string scenario, int expected)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var temp = new TempDataDirectory();
+        var path = Path.Combine(temp.Path, "approved.so");
+        var approved = File.ReadAllBytes(Environment.ProcessPath!);
+        File.WriteAllBytes(path, approved);
+        var policy = MachinePolicyFixture.Policy(moduleRoot: temp.Path, modulePath: path,
+            moduleSha256: Convert.ToHexString(SHA256.HashData(approved)));
+        var sys = Path.Combine(temp.Path, "sys");
+        var index = Directory.CreateDirectory(Path.Combine(sys, "dev", "block"));
+        using var handle = File.OpenHandle(path);
+        var key = LinuxBlockMedia.DeviceKey(PlatformMachineTrustProvider.LinuxTrust.DeviceNumber(handle));
+        Assert.Equal("259:513", LinuxBlockMedia.DeviceKey((259UL << 8) | (2UL << 20) | 1));
+        var location = scenario switch
+        {
+            "usb" => "pci0000:00/usb1/1-2/block/sda",
+            "virtual" => "virtual/block/dm-0",
+            "whole" => "pci0000:00/ata1/host0/target0/block/sda",
+            _ => "pci0000:00/0000:01:00.0/nvme/nvme0/nvme0n1",
+        };
+        var disk = Directory.CreateDirectory(Path.Combine(sys, "devices", location));
+        var node = scenario == "whole" ? disk : disk.CreateSubdirectory(disk.Name + "p1");
+        if (scenario != "whole") File.WriteAllText(Path.Combine(node.FullName, "partition"), "1");
+        if (scenario != "unresolved") Directory.CreateSymbolicLink(Path.Combine(index.FullName, key), node.FullName);
+        File.WriteAllText(Path.Combine(node.FullName, "dev"), scenario == "mismatch" ? "wrong" : key);
+        if (scenario != "missing") File.WriteAllText(Path.Combine(disk.FullName, "removable"),
+            scenario switch { "removable" => "1", "unknown" => "?", _ => "0" });
+        var loads = 0;
+        var trust = new FixtureFileTrust(sys);
+        int Load() => Pkcs11ModuleResolver.OpenApproved(policy, trust, _ => ++loads);
+        if (expected == 1) Assert.Equal(1, Load());
+        else _ = Assert.Throws<Pkcs11ModuleApprovalException>(() => Load());
+        Assert.Equal(expected, loads);
+    }
+
+    // Real retained descriptor and sealing. The media fixtures substitute the mount metadata and sysfs.
+    private sealed class FixtureFileTrust(string? sys = null) : IMachineTrustProvider
     {
         public ITrustedFileLease OpenRead(string path) => new FileLease(path);
         public ITrustedNativeModuleLease OpenNativeModule(string root, string path, string expectedSha256)
-            => PlatformMachineTrustProvider.LinuxTrust.SealValidatedSource(OpenRead(path), expectedSha256);
+        {
+            var lease = OpenRead(path);
+            try
+            {
+                if (sys is not null)
+                    LinuxBlockMedia.RequireFixed(PlatformMachineTrustProvider.LinuxTrust.DeviceNumber(
+                        ((FileStream)lease.Content).SafeFileHandle), 0xEF53, sys);
+            }
+            catch { lease.Dispose(); throw; }
+            return PlatformMachineTrustProvider.LinuxTrust.SealValidatedSource(lease, expectedSha256);
+        }
 
         private sealed class FileLease(string path) : ITrustedFileLease
         {

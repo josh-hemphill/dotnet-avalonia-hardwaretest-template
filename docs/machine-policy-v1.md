@@ -75,3 +75,9 @@ Rollback is paired: restore the matching installed release, evidence, and policy
 ## Isolated stations and loose diagnostics
 
 Use `mode` equal to `isolated-nonproduction` only for a provisioned isolated station. Keep `packages.stationMode` equal to `production` for its approved release inventory and set `signing.backend` to `Disabled`. The station still validates both executable hashes, release pins and station identity. Physical operation requires the independent production admission policy. Maintenance homes cannot start deployed stations. Loose mock diagnostics can run without any installed policy or deployment marker. A present but invalid policy is an error in all builds.
+
+### Linux PKCS#11 storage
+
+For Linux PKCS#11, place the policy, release evidence, Operator, Worker and approved module on verified fixed local storage, including each ancestor through the filesystem root. This release supports directly attached PCI NVMe and ATA disks and partitions on ext-family filesystems or XFS. The loader uses each retained descriptor's device number and the [kernel sysfs device index](https://www.kernel.org/doc/html/latest/filesystems/sysfs.html) to check the corresponding disk's [removable flag](https://github.com/torvalds/linux/blob/master/block/genhd.c). Keep the system sysfs view available and trusted.
+
+USB, removable, virtual, layered and unidentified storage, including Btrfs, tmpfs and overlay mounts, are unsupported for this signing path. If a station cannot establish that backing, leave PKCS#11 disabled until an administrator provisions a supported layout and revalidates the release. The independent digest, protected ownership, no-link checks and sealed copy still apply. Other signing backends and non-signing workspace operations keep their existing storage rules.

@@ -136,6 +136,9 @@ public static class MachinePolicyLoader
                     throw new MachinePolicyException("PKCS#11 is disabled on macOS until sealed loading and platform signature validation are supported.");
                 }
 
+                if (OperatingSystem.IsLinux() && trust is PlatformMachineTrustProvider)
+                    PlatformMachineTrustProvider.LinuxTrust.RequireFixedBacking(
+                        policyLease, evidenceLease, operatorLease, workerLease);
                 moduleRoot = CanonicalAbsolute(policy.Signing.ModuleRoot, "PKCS#11 module root");
                 modulePath = CanonicalAbsolute(policy.Signing.ModulePath, "PKCS#11 module path");
                 if (!IsUnder(moduleRoot, modulePath) || SamePath(moduleRoot, modulePath))

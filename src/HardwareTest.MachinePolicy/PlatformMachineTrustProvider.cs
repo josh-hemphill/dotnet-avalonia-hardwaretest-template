@@ -78,7 +78,10 @@ public sealed class PlatformMachineTrustProvider : IMachineTrustProvider
             if (!IsUnder(root, path))
                 throw new MachinePolicyException("Approved native module must remain below its protected root.");
 
-            return SealValidatedSource(OpenPath(path), expectedSha256);
+            var source = OpenPath(path);
+            try { RequireFixedBacking(source); }
+            catch { source.Dispose(); throw; }
+            return SealValidatedSource(source, expectedSha256);
         }
 
         // Takes ownership of the source, including when validation fails.
@@ -225,8 +228,34 @@ public sealed class PlatformMachineTrustProvider : IMachineTrustProvider
         private static void ThrowLastError(string operation)
             => throw new MachinePolicyException($"Could not {operation} (errno {Marshal.GetLastPInvokeError()}).");
 
+        internal static void RequireFixedBacking(params ITrustedFileLease[] leases)
+        {
+            var checkedDevices = new HashSet<ulong>();
+            foreach (var lease in leases)
+            {
+                if (lease is not LinuxFileLease local)
+                    throw new MachinePolicyException("PKCS#11 requires a retained Linux file descriptor.");
+                foreach (var handle in local.Handles)
+                {
+                    var device = DeviceNumber(handle);
+                    if (!checkedDevices.Add(device)) continue;
+                    if (fstatfs(handle.DangerousGetHandle().ToInt32(), out var fs) != 0)
+                        ThrowLastError("identify the PKCS#11 backing filesystem");
+                    LinuxBlockMedia.RequireFixed(device, fs.Type, "/sys");
+                }
+            }
+        }
+
+        internal static ulong DeviceNumber(SafeFileHandle handle)
+        {
+            if (fstat(handle.DangerousGetHandle().ToInt32(), out var status) != 0)
+                ThrowLastError("identify the PKCS#11 backing device");
+            return status.Device;
+        }
+
         private sealed class LinuxFileLease(string path, FileStream content, List<SafeFileHandle> ancestors) : ITrustedFileLease
         {
+            internal IEnumerable<SafeFileHandle> Handles => ancestors.Append(content.SafeFileHandle);
             public string CanonicalPath { get; } = path;
             public Stream Content => content;
             public void Dispose()
