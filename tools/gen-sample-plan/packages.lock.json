@@ -163,10 +163,14 @@
           "System.CommandLine": "[2.0.12, )"
         }
       },
+      "hardwaretest.machinepolicy": {
+        "type": "Project"
+      },
       "hardwaretest.opentap.host": {
         "type": "Project",
         "dependencies": {
           "HardwareTest.Core": "[0.1.0, )",
+          "HardwareTest.MachinePolicy": "[0.1.0, )",
           "HardwareTest.OpenTap.Plugins.Basic": "[0.2.0, )",
           "HardwareTest.OpenTap.Plugins.Instruments": "[0.1.0, )",
           "HardwareTest.OpenTap.Plugins.Mixins": "[0.1.0, )",

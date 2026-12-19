@@ -11,6 +11,7 @@ using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Styling;
 using Avalonia.VisualTree;
+using HardwareTest.MachinePolicy;
 using HardwareTest.OpenTap.Host;
 using Xunit;
 
@@ -96,6 +97,10 @@ public sealed class OfflineBenchExportWorkflowTests
             var trigger = fixture.Control<Button>("Prepare selected program for bench");
             trigger.BringIntoView(); AuthoringUiFixture.Drain(); AuthoringUiFixture.Click(trigger);
             var dialog = Assert.IsType<BenchExportWindow>(Assert.Single(owner.OwnedWindows));
+            var approvedHome = Path.Combine(fixture.WorkspaceRoot, OpenTapHomeBootstrapper.DefaultHomeRelativePath);
+            var approval = HomePolicy(fixture.WorkspaceRoot, approvedHome);
+            dialog.OfflineExporter = (options, target, current, token) => OfflineBenchBundleExporter.Export(
+                vm.Workspace!, id, target, options with { ApprovalPolicy = approval }, current, token);
             Assert.Equal(app.RequestedThemeVariant, dialog.ActualThemeVariant);
             var typography = new List<(string Name, double Box, double Presenter)>();
             var include = fixture.Control<CheckBox>("Include packages for an offline bench", dialog);
@@ -143,7 +148,7 @@ public sealed class OfflineBenchExportWorkflowTests
             await Until(() => prepare.IsEnabled);
             Assert.StartsWith("Offline bundle prepared", status.Text, StringComparison.Ordinal);
             var bundle = Assert.Single(Directory.EnumerateDirectories(target), path => !Path.GetFileName(path).StartsWith('.'));
-            var manifest = OfflineBenchBundle.Validate(bundle, OfflineBenchBundle.CurrentOS, OfflineBenchBundle.CurrentArchitecture);
+            var manifest = OfflineBenchBundle.ValidateForExport(bundle, OfflineBenchBundle.CurrentOS, OfflineBenchBundle.CurrentArchitecture);
             Assert.Equal(id, manifest.PlanId);
             Assert.Contains(manifest.Packages, package => package.Name == "Offline GUI manual package");
             var details = fixture.Control<TextBox>("Prepared offline bundle details", dialog);
@@ -183,6 +188,38 @@ public sealed class OfflineBenchExportWorkflowTests
         Assert.True(presenters.Length == 1,
             $"{AutomationProperties.GetName(textBox)} must have one realized PART_TextPresenter; found {presenters.Length}.");
         typography.Add((AutomationProperties.GetName(textBox) ?? textBox.Name ?? "TextBox", textBox.FontSize, presenters[0].FontSize));
+    }
+
+    private static MachinePolicySnapshot HomePolicy(string root, string home)
+    {
+        var installation = Path.Combine(root, "fixture-policy-installation");
+        var policy = new MachinePolicyV1
+        {
+            SchemaVersion = 1,
+            StationId = "authoring-ui-fixture",
+            StationMode = MachinePolicyStore.ProductionMode,
+            InstallationDirectory = installation,
+            Backend = "fixture",
+            ModulePath = Path.Combine(installation, "module.dll"),
+            ModuleSha256 = new string('1', 64),
+            ApprovedSigners = ["fixture-release"],
+            AuthoringPins =
+            [
+                new()
+                {
+                    ReleaseSha256 = new string('2', 64),
+                    RuntimeIdentifier = "fixture-rid",
+                    BuildHostSha256 = new string('3', 64),
+                    ToolSha256 = new string('4', 64),
+                    StageSha256 = new string('6', 64),
+                    RuntimeSha256 = new string('5', 64),
+                    HomeSha256 = MachinePolicyInventory.HashHome(home),
+                    Signer = "fixture-release",
+                },
+            ],
+        };
+        return MachinePolicyStore.ParseForTests(
+            JsonSerializer.SerializeToUtf8Bytes(policy, MachinePolicyJsonContext.Default.MachinePolicyV1));
     }
 
     private static void Entry(ZipArchive archive, string path, string contents)

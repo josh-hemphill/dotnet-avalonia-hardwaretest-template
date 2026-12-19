@@ -6,9 +6,12 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="HardwareTest.Tests" />
+    <InternalsVisibleTo Include="HardwareTest.Authoring.Core" />
+    <InternalsVisibleTo Include="HardwareTest.Authoring.Tests" />
     <Compile Include="../HardwareTest.Core/Settings/NativeGpibAddress.cs" Link="NativeGpibAddress.cs" />
     <Compile Include="../HardwareTest.Core/Settings/NativeGpibSimulationContract.cs" Link="NativeGpibSimulationContract.cs" />
     <Compile Include="../HardwareTest.Core/Hardware/SerialEndpointAddress.cs" Link="SerialEndpointAddress.cs" />
     <None Include="README.md" Pack="true" PackagePath="/" />
+    <ProjectReference Include="..\HardwareTest.MachinePolicy\HardwareTest.MachinePolicy.csproj" />
   </ItemGroup>
 </Project>

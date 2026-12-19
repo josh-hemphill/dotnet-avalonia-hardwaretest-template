@@ -5,7 +5,8 @@ namespace HardwareTest.Deployment;
 internal static class DeploymentProcess
 {
     public static async Task<string> RunAsync(string executable, IEnumerable<string> args, string directory,
-        CancellationToken cancellationToken, IReadOnlyDictionary<string, string>? environment = null)
+        CancellationToken cancellationToken, IReadOnlyDictionary<string, string>? environment = null,
+        bool inheritEnvironment = true)
     {
         var start = new ProcessStartInfo(executable)
         {
@@ -14,6 +15,7 @@ internal static class DeploymentProcess
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
+        if (!inheritEnvironment) start.Environment.Clear();
         foreach (var argument in args) start.ArgumentList.Add(argument);
         foreach (var key in start.Environment.Keys.Where(key => key.StartsWith("HARDWARETEST_", StringComparison.OrdinalIgnoreCase)).ToArray())
             _ = start.Environment.Remove(key);

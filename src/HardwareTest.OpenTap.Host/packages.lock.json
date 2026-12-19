@@ -235,6 +235,9 @@
           "System.CommandLine": "[2.0.12, )"
         }
       },
+      "hardwaretest.machinepolicy": {
+        "type": "Project"
+      },
       "hardwaretest.opentap.plugins.basic": {
         "type": "Project",
         "dependencies": {

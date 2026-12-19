@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Protected machine-owned deployment policy for HardwareTest production boundaries.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="HardwareTest.Tests" />
+    <InternalsVisibleTo Include="HardwareTest.Authoring.Tests" />
+    <InternalsVisibleTo Include="HardwareTest.Authoring.UI.Tests" />
+    <InternalsVisibleTo Include="HardwareTest.E2E.Tests" />
+    <InternalsVisibleTo Include="HardwareTest.Authoring.ProcessFixture" />
+    <InternalsVisibleTo Include="HardwareTest.OpenTap.WorkerFixture" />
+  </ItemGroup>
+</Project>

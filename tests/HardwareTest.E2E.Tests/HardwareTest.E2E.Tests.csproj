@@ -16,6 +16,7 @@
     <Compile Include="../HardwareTest.Tests/OpenTap/PublishedLibraryMetadataFixture.cs" Link="PublishedLibraryMetadataFixture.cs" />
     <ProjectReference Include="..\..\src\HardwareTest\HardwareTest.csproj" />
     <ProjectReference Include="..\..\src\HardwareTest.OpenTap.Worker\HardwareTest.OpenTap.Worker.csproj" />
+    <ProjectReference Include="..\HardwareTest.OpenTap.WorkerFixture\HardwareTest.OpenTap.WorkerFixture.csproj" />
   </ItemGroup>
 
   <ItemGroup>

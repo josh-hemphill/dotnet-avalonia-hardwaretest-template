@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using HardwareTest.Core.Settings;
 using HardwareTest.Deployment;
+using HardwareTest.MachinePolicy;
 using HardwareTest.Examples.AdvancedProcedure;
 using HardwareTest.Tests.Fixtures;
 using Xunit;
@@ -88,6 +89,25 @@ public sealed class StationDeploymentTests
         Assert.False(Directory.Exists(invalid));
     }
 
+    [Fact]
+    public async Task Workspace_staging_counts_copied_bytes_and_removes_incomplete_files()
+    {
+        using var temp = new TempDataDirectory();
+        var source = Path.Combine(temp.Path, "source.TapPackage");
+        var copy = Path.Combine(temp.Path, "copy.TapPackage");
+        var bytes = "approved input"u8.ToArray();
+        var hash = Convert.ToHexString(SHA256.HashData(bytes));
+        File.WriteAllBytes(source, bytes);
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            StationWorkspacePackages.StageAsync(source, copy, hash, default, bytes.Length - 1));
+        Assert.False(File.Exists(copy));
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            StationWorkspacePackages.StageAsync(source, copy, new string('0', 64), default, bytes.Length));
+        Assert.False(File.Exists(copy));
+        Assert.Equal(bytes.LongLength, await StationWorkspacePackages.StageAsync(source, copy, hash, default, bytes.Length));
+        Assert.Equal(bytes, File.ReadAllBytes(copy));
+    }
+
     [Theory]
     [InlineData("Other Device", "1.0.0")]
     [InlineData("Device", "1.1.0")]
@@ -105,8 +125,12 @@ public sealed class StationDeploymentTests
         var lockPath = Path.Combine(temp.Path, StationWorkspacePackages.LockFileName);
         File.WriteAllText(lockPath, JsonSerializer.Serialize(pin, StationDeploymentJson.Default.StationWorkspacePackageLock));
 
+        var policy = new MachinePolicySnapshot(lockPath, [], new MachinePolicyV1
+        {
+            PackagePins = [new() { Name = "Device", Version = "1.0.0", Sha256 = digest, Signer = "fixture" }],
+        });
         var failure = await Assert.ThrowsAsync<InvalidDataException>(() => StationWorkspacePackages.StageLockedAsync(
-            lockPath, Path.Combine(temp.Path, "stage"), StationDeployment.CurrentRid));
+            lockPath, Path.Combine(temp.Path, "stage"), StationDeployment.CurrentRid, default, policy));
         Assert.Contains("identity differs from its pin", failure.Message);
     }
 

@@ -11,7 +11,11 @@ namespace HardwareTest.Authoring;
 /// Builds an isolated OpenTAP tree with Editor packs and explicitly declared instrument adapters.
 public sealed class OpenTapHomeBootstrapper : IOpenTapHomeBootstrapper
 {
-    internal Action<AuthoringPackageDependency, string, string>? DownloadPackage { get; init; }
+    internal AuthoringArchiveLimits ArchiveLimits { get; init; } = AuthoringArchiveLimits.Default;
+    internal Action<string>? BeforeParseImportedPackage { get; init; }
+    internal Action<AuthoringPackageDependency, string, Stream, CancellationToken>? DownloadPackage { get; init; }
+    internal HardwareTest.MachinePolicy.MachinePolicySnapshot? ApprovalPolicy { get; init; }
+    internal Action<string, CancellationToken>? ValidatePreparedHome { get; init; }
     public const string DefaultHomeRelativePath = ".authoring/opentap";
     public const string InstrumentComponentsPackageName = "InstrumentComponents.OpenTap";
 
@@ -27,6 +31,23 @@ public sealed class OpenTapHomeBootstrapper : IOpenTapHomeBootstrapper
 
     public OpenTapHome Bootstrap(AuthoringWorkspace workspace, BootstrapOptions options)
     {
+        if (options.AllowUnsignedDevelopmentPackages)
+            throw new AuthoringWorkspaceException("Use WithDevelopmentHome for disposable unsigned development.");
+        return BootstrapCore(workspace, options, null);
+    }
+
+    /// Run a synchronous development operation inside a fresh, disposable copy.
+    /// The copy is never published, even when the operation fails or is cancelled.
+    public void WithDevelopmentHome(AuthoringWorkspace workspace, BootstrapOptions options, Action<OpenTapHome> use)
+    {
+        ArgumentNullException.ThrowIfNull(use);
+        if (!options.AllowUnsignedDevelopmentPackages || !options.Offline || options.RequireFreshHome)
+            throw new AuthoringWorkspaceException("Disposable development requires explicit offline opt-in.");
+        _ = BootstrapCore(workspace, options, use);
+    }
+
+    private OpenTapHome BootstrapCore(AuthoringWorkspace workspace, BootstrapOptions options, Action<OpenTapHome>? use)
+    {
         ArgumentNullException.ThrowIfNull(workspace);
         ArgumentNullException.ThrowIfNull(options);
 
@@ -34,13 +55,19 @@ public sealed class OpenTapHomeBootstrapper : IOpenTapHomeBootstrapper
             string.IsNullOrWhiteSpace(options.HomeDirectory)
                 ? Path.Combine(workspace.Root, DefaultHomeRelativePath)
                 : options.HomeDirectory);
+        if (use is not null)
+            RequirePackageTrust(() => _ = (ApprovalPolicy ?? HardwareTest.MachinePolicy.MachinePolicyStore.LoadRequired())
+                .RequireUnsignedDevelopmentHome(homeRoot, options.AllowUnsignedDevelopmentPackages));
+        RequirePackageTrust(() => ExecutablePackageTrust.RequireHomeMode(homeRoot,
+            options.AllowUnsignedDevelopmentPackages, ApprovalPolicy));
         if (options.RequireFreshHome)
         {
             homeRoot = Path.TrimEndingDirectorySeparator(homeRoot);
             if (Path.Exists(homeRoot) || new FileInfo(homeRoot).LinkTarget is not null)
                 throw new AuthoringWorkspaceException($"A package lock requires a new OpenTAP home. Choose an unused --opentap-home path. Existing home preserved: {homeRoot}");
         }
-        var ownedParent = options.RequireFreshHome ? Path.GetDirectoryName(homeRoot)! : Path.GetTempPath();
+        var ownedParent = options.RequireFreshHome || options.AllowUnsignedDevelopmentPackages
+            ? Path.GetDirectoryName(homeRoot)! : Path.GetTempPath();
         var owned = Path.Combine(ownedParent, ".ht-bootstrap-" + Guid.NewGuid().ToString("N"));
         try
         {
@@ -64,11 +91,20 @@ public sealed class OpenTapHomeBootstrapper : IOpenTapHomeBootstrapper
                 OfflinePackagePath = options.OfflinePackagePath,
                 LocalPackages = options.LocalPackages,
                 InstrumentComponentsPackagePath = options.InstrumentComponentsPackagePath,
-                TuiPackagePath = options.TuiPackagePath
+                TuiPackagePath = options.TuiPackagePath,
+                AllowUnsignedDevelopmentPackages = options.AllowUnsignedDevelopmentPackages,
+                CancellationToken = options.CancellationToken
             }, identity.EnvironmentValues);
             AuthoringBuildService.Recheck(identity);
+            ValidatePreparedHome?.Invoke(owned, options.CancellationToken);
+            if (use is not null)
+            {
+                options.CancellationToken.ThrowIfCancellationRequested();
+                use(new OpenTapHome(owned));
+                return new OpenTapHome(homeRoot);
+            }
             if (options.RequireFreshHome) Directory.Move(owned, homeRoot);
-            else AuthoringBuildService.Publish(owned, homeRoot, CancellationToken.None);
+            else AuthoringBuildService.Publish(owned, homeRoot, options.CancellationToken);
             return new OpenTapHome(homeRoot);
         }
         finally { if (Directory.Exists(owned)) Directory.Delete(owned, recursive: true); }
@@ -87,17 +123,25 @@ public sealed class OpenTapHomeBootstrapper : IOpenTapHomeBootstrapper
         _ = Directory.CreateDirectory(homeRoot);
         _ = Directory.CreateDirectory(Path.Combine(homeRoot, "Packages"));
 
-        InstallOptionalFilePackage(options.OfflinePackagePath, homeRoot, workspace.Manifest);
+        var packageBudget = new ExecutablePackageReadBudget();
+        InstallOptionalFilePackage(options.OfflinePackagePath, homeRoot, workspace.Manifest,
+            options.AllowUnsignedDevelopmentPackages, options.CancellationToken, packageBudget, ApprovalPolicy);
         CopyOpenTapRuntime(homeRoot);
         InstallInTreePack(homeRoot, "HardwareTest Basic", typeof(MockDmmInstrument));
         InstallInTreePack(homeRoot, "HardwareTest Mixins", typeof(AnnotationMixinBuilder));
-        if (string.IsNullOrWhiteSpace(options.OfflinePackagePath)) InstallInstrumentComponentsIfRequired(workspace, options, homeRoot, capturedEnvironment);
-        InstallStandaloneCounterpartForLibrary(workspace.Manifest, homeRoot, explicitPartialImport: !string.IsNullOrWhiteSpace(options.OfflinePackagePath));
-        InstallOptionalFilePackage(options.TuiPackagePath, homeRoot, workspace.Manifest);
-        if (options.LocalPackages.Count > 0) AuthoringLocalPackages.Install(options.LocalPackages, new OpenTapHome(homeRoot));
+        if (string.IsNullOrWhiteSpace(options.OfflinePackagePath)) InstallInstrumentComponentsIfRequired(workspace, options, homeRoot, capturedEnvironment, packageBudget);
+        InstallStandaloneCounterpartForLibrary(workspace.Manifest, homeRoot,
+            !string.IsNullOrWhiteSpace(options.OfflinePackagePath), options.CancellationToken, packageBudget);
+        InstallOptionalFilePackage(options.TuiPackagePath, homeRoot, workspace.Manifest,
+            options.AllowUnsignedDevelopmentPackages, options.CancellationToken, packageBudget, ApprovalPolicy);
+        if (options.LocalPackages.Count > 0) AuthoringLocalPackages.Install(options.LocalPackages, new OpenTapHome(homeRoot),
+            options.AllowUnsignedDevelopmentPackages, options.CancellationToken, packageBudget, ApprovalPolicy,
+            ArchiveLimits, BeforeParseImportedPackage);
 
         if (string.IsNullOrWhiteSpace(options.OfflinePackagePath) && !options.Offline)
-            AuthoringPackageDownloads.Prepare(workspace.Manifest, homeRoot, options.PackageRepositoryUrl ?? AuthoringPackageDownloads.DefaultRepository, options.Progress, DownloadPackage);
+            AuthoringPackageDownloads.Prepare(workspace.Manifest, homeRoot, options.PackageRepositoryUrl ?? AuthoringPackageDownloads.DefaultRepository,
+                options.Progress, DownloadPackage, options.AllowUnsignedDevelopmentPackages, options.CancellationToken,
+                packageBudget, ApprovalPolicy);
 
         var home = new OpenTapHome(homeRoot);
         if (StandaloneVisaReadiness.ExecutionPrerequisite(home, requiresInstrumentLibrary: false) is { } unavailable)
@@ -277,11 +321,12 @@ public sealed class OpenTapHomeBootstrapper : IOpenTapHomeBootstrapper
         }
     }
 
-    private static void InstallInstrumentComponentsIfRequired(
+    private void InstallInstrumentComponentsIfRequired(
         AuthoringWorkspace workspace,
         BootstrapOptions options,
         string homeRoot,
-        IReadOnlyDictionary<string, string?> capturedEnvironment)
+        IReadOnlyDictionary<string, string?> capturedEnvironment,
+        ExecutablePackageReadBudget packageBudget)
     {
         var required = workspace.Manifest.Dependencies.Any(d =>
             string.Equals(d.Package, InstrumentComponentsPackageName, StringComparison.OrdinalIgnoreCase));
@@ -309,7 +354,8 @@ public sealed class OpenTapHomeBootstrapper : IOpenTapHomeBootstrapper
             try
             {
                 PublishedInstrumentComponents.MaterializeArchive(archive);
-                InstallFileOrDirectoryPackage(archive, homeRoot, workspace.Manifest);
+                InstallFileOrDirectoryPackage(archive, homeRoot, workspace.Manifest, PublishedInstrumentComponents.BundledSha256,
+                    options.AllowUnsignedDevelopmentPackages, options.CancellationToken, packageBudget, ApprovalPolicy);
                 var provenance = Path.Combine(homeRoot, "Packages", InstrumentComponentsPackageName, "hardwaretest-provenance.json");
                 using var output = File.Create(provenance);
                 using var writer = new System.Text.Json.Utf8JsonWriter(output);
@@ -331,10 +377,12 @@ public sealed class OpenTapHomeBootstrapper : IOpenTapHomeBootstrapper
                 $"{AuthoringBootstrapCodes.InstrumentComponentsPackageMissing}: InstrumentComponents package not found at '{path}'.");
         }
 
-        InstallFileOrDirectoryPackage(path, homeRoot, workspace.Manifest);
+        InstallFileOrDirectoryPackage(path, homeRoot, workspace.Manifest, allowUnsignedDevelopment: options.AllowUnsignedDevelopmentPackages,
+            cancellationToken: options.CancellationToken, budget: packageBudget, approvalPolicy: ApprovalPolicy);
     }
 
-    private static void InstallStandaloneCounterpartForLibrary(AuthoringManifest manifest, string homeRoot, bool explicitPartialImport)
+    private void InstallStandaloneCounterpartForLibrary(AuthoringManifest manifest, string homeRoot,
+        bool explicitPartialImport, CancellationToken cancellationToken, ExecutablePackageReadBudget packageBudget)
     {
         var home = new OpenTapHome(homeRoot);
         if (!StandaloneVisaReadiness.RequiresStandaloneReadiness(home)
@@ -358,12 +406,15 @@ public sealed class OpenTapHomeBootstrapper : IOpenTapHomeBootstrapper
         {
             using (var source = StandaloneVisaPackage.OpenArchive())
             using (var destination = new FileStream(archive, FileMode.CreateNew, FileAccess.Write)) source.CopyTo(destination);
-            InstallFileOrDirectoryPackage(archive, homeRoot, manifest);
+            InstallFileOrDirectoryPackage(archive, homeRoot, manifest, StandaloneVisaPackage.BundledSha256,
+                cancellationToken: cancellationToken, budget: packageBudget, approvalPolicy: ApprovalPolicy);
         }
         finally { if (File.Exists(archive)) File.Delete(archive); }
     }
 
-    private static void InstallOptionalFilePackage(string? path, string homeRoot, AuthoringManifest manifest)
+    private static void InstallOptionalFilePackage(string? path, string homeRoot, AuthoringManifest manifest,
+        bool allowUnsignedDevelopment, CancellationToken cancellationToken, ExecutablePackageReadBudget packageBudget,
+        HardwareTest.MachinePolicy.MachinePolicySnapshot? approvalPolicy)
     {
         if (string.IsNullOrWhiteSpace(path))
         {
@@ -375,11 +426,22 @@ public sealed class OpenTapHomeBootstrapper : IOpenTapHomeBootstrapper
             throw new AuthoringWorkspaceException($"Optional OpenTAP package not found at '{path}'.");
         }
 
-        InstallFileOrDirectoryPackage(path, homeRoot, manifest);
+        InstallFileOrDirectoryPackage(path, homeRoot, manifest, allowUnsignedDevelopment: allowUnsignedDevelopment,
+            cancellationToken: cancellationToken, budget: packageBudget, approvalPolicy: approvalPolicy);
     }
 
-    internal static void InstallFileOrDirectoryPackage(string path, string homeRoot, AuthoringManifest manifest)
-        => AuthoringPackageImport.Install(path, homeRoot, manifest, CopyDirectory);
+    internal static void InstallFileOrDirectoryPackage(string path, string homeRoot, AuthoringManifest manifest,
+        string? embeddedReleaseSha256 = null, bool allowUnsignedDevelopment = false,
+        CancellationToken cancellationToken = default, ExecutablePackageReadBudget? budget = null,
+        HardwareTest.MachinePolicy.MachinePolicySnapshot? approvalPolicy = null)
+        => AuthoringPackageImport.Install(path, homeRoot, manifest, CopyDirectory, embeddedReleaseSha256,
+            allowUnsignedDevelopment, cancellationToken, budget, approvalPolicy);
+
+    private static void RequirePackageTrust(Action check)
+    {
+        try { check(); }
+        catch (InvalidDataException error) { throw new AuthoringWorkspaceException(error.Message, error); }
+    }
 
     private static string FindPackageXml(string packageName)
     {
