@@ -27,9 +27,9 @@ public static class ReportWorkerLimits
     public static TimeSpan MaxCpuTime { get; } = TimeSpan.FromSeconds(15);
     public static TimeSpan MaxWallTime { get; } = TimeSpan.FromSeconds(30);
     public const long WorkerGcHeapBytes = 256L * 1024 * 1024;
-    public const long WorkerGcRegionRangeBytes = 512L * 1024 * 1024;
+    public const long WorkerGcRegionRangeBytes = 256L * 1024 * 1024;
     public const int WorkerProcessorCount = 2;
-    public const int WorkerMallocArenaCount = 2;
+    public const int WorkerMallocArenaCount = 1;
 
     internal const int MaxAssetFiles = 1024;
     internal const int MaxNamedInputs = 256;

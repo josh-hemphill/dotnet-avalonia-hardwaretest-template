@@ -136,9 +136,10 @@ public sealed class ReportWorkerLimitsTests
         var environment = ReportWorkerClient.CreateRestrictedEnvironment();
 
         Assert.Equal("0x10000000", environment["DOTNET_GCHeapHardLimit"]);
-        Assert.Equal("0x20000000", environment["DOTNET_GCRegionRange"]);
+        Assert.Equal("0x10000000", environment["DOTNET_GCRegionRange"]);
         Assert.Equal("2", environment["DOTNET_PROCESSOR_COUNT"]);
-        Assert.Equal("2", environment["MALLOC_ARENA_MAX"]);
+        Assert.Equal("2", environment["RAYON_NUM_THREADS"]);
+        Assert.Equal("1", environment["MALLOC_ARENA_MAX"]);
         Assert.Equal("0", environment["DOTNET_EnableDiagnostics"]);
     }
 

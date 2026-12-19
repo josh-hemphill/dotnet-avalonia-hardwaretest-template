@@ -37,7 +37,7 @@
     <WriteLinesToFile File="$(_ReportWorkerPublishDir).OpenTapIgnore"
                       Lines="Dedicated report worker runtime; do not scan for OpenTAP plugins."
                       Overwrite="true" />
-    <Error Condition="!Exists('$(_ReportWorkerPublishDir)HardwareTest.Report.Worker$(ExecutableExtension)')"
+    <Error Condition="!Exists('$(_ReportWorkerPublishDir)HardwareTest.Report.Worker$(_NativeExecutableExtension)')"
            Text="The dedicated report worker was not published for $(RuntimeIdentifier)." />
     <Exec Command="chmod 755 &quot;$(_ReportWorkerPublishDir)HardwareTest.Report.Worker&quot;"
           Condition="$([MSBuild]::IsOSUnixLike()) And Exists('$(_ReportWorkerPublishDir)HardwareTest.Report.Worker')" />
