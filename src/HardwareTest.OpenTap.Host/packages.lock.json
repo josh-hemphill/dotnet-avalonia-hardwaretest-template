@@ -479,9 +479,6 @@
         "requested": "[2.0.12, )",
         "resolved": "2.0.12",
         "contentHash": "FpW672e6qqrTd1EfKqsvUtFZaJWlTlszUR1o8tdakXhkzKbnEZVndtpfd4K3fUPCFcIs9UmcswMyYGJP1zp/rg=="
-      },
-      "hardwaretest.machinepolicy": {
-        "type": "Project"
       }
     },
     "net10.0/linux-x64": {
@@ -519,9 +516,6 @@
         "type": "Transitive",
         "resolved": "8.0.0",
         "contentHash": "fdYxcRjQqTTacKId/2IECojlDSFvp7LP5N78+0z/xH7v/Tuw5ZAxu23Y6PTCRinqyu2ePx+Gn1098NC6jM6d+A=="
-      },
-      "hardwaretest.machinepolicy": {
-        "type": "Project"
       }
     },
     "net10.0/osx-arm64": {
@@ -559,9 +553,6 @@
         "type": "Transitive",
         "resolved": "8.0.0",
         "contentHash": "fdYxcRjQqTTacKId/2IECojlDSFvp7LP5N78+0z/xH7v/Tuw5ZAxu23Y6PTCRinqyu2ePx+Gn1098NC6jM6d+A=="
-      },
-      "hardwaretest.machinepolicy": {
-        "type": "Project"
       }
     },
     "net10.0/win-x64": {
@@ -599,9 +590,6 @@
         "type": "Transitive",
         "resolved": "8.0.0",
         "contentHash": "fdYxcRjQqTTacKId/2IECojlDSFvp7LP5N78+0z/xH7v/Tuw5ZAxu23Y6PTCRinqyu2ePx+Gn1098NC6jM6d+A=="
-      },
-      "hardwaretest.machinepolicy": {
-        "type": "Project"
       }
     }
   }

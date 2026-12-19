@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   suite:
-    runs-on: ${{ inputs.rid == 'win-x64' && 'windows-latest' || inputs.rid == 'osx-arm64' && 'macos-14' || 'ubuntu-latest' }}
+    runs-on: ${{ inputs.rid == 'win-x64' && 'windows-latest' || inputs.rid == 'osx-arm64' && 'macos-latest' || 'ubuntu-latest' }}
     timeout-minutes: 75
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
