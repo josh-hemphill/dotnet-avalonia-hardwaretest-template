@@ -29,8 +29,8 @@ try
             var artifact = await new StationDeployment(recipe).BuildArtifactAsync(name, payload, output, token);
             Console.WriteLine($"Verified {artifact.Kind} {artifact.File} · SHA-256 {artifact.Sha256}");
             return 0;
-        case ["verify-artifact", var recipe, var name, var payload, var directory]:
-            var checkedArtifact = await new StationDeployment(recipe).VerifyArtifactAsync(name, payload, directory, token);
+        case ["verify-artifact", var recipe, var name, var payload, var directory, var approvedSha256]:
+            var checkedArtifact = await new StationDeployment(recipe).VerifyArtifactAsync(name, payload, directory, approvedSha256, token);
             Console.WriteLine($"Verified {checkedArtifact.Kind} {checkedArtifact.File} · SHA-256 {checkedArtifact.Sha256}");
             return 0;
         case ["launch", var installation]:
@@ -44,7 +44,7 @@ try
                   verify <payload-or-installed-station>
                   smoke <installed-station> <new-evidence-directory>
                   artifact <recipe.json> <name> <payload> <new-artifact-directory>
-                  verify-artifact <recipe.json> <name> <payload> <artifact-directory>
+                  verify-artifact <recipe.json> <name> <payload> <artifact-directory> <approved-sha256>
                   launch <installed-station>
                 """);
             return args is ["--help"] ? 0 : 2;

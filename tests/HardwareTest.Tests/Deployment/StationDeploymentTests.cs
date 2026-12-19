@@ -235,6 +235,62 @@ public sealed class StationDeploymentTests
         Assert.False(Directory.Exists(payload));
     }
 
+    [Fact]
+    public async Task Artifact_verification_rejects_a_self_authored_receipt_without_the_approved_digest()
+    {
+        using var temp = new TempDataDirectory();
+        var fixture = CreateArtifactFixture(temp.Path, new StationCommand("unapproved-artifact-must-not-run", []));
+
+        var failure = await Assert.ThrowsAsync<InvalidDataException>(() => new StationDeployment(fixture.Recipe).VerifyArtifactAsync(
+            "kit", fixture.Payload, fixture.ArtifactDirectory, new string('0', 64)));
+
+        Assert.Contains("independently approved digest", failure.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Artifact_verification_preserves_the_verified_adapter_path_for_an_approved_digest()
+    {
+        using var temp = new TempDataDirectory();
+        var verifier = OperatingSystem.IsWindows()
+            ? new StationCommand("cmd.exe", ["/d", "/c", "exit 0"])
+            : new StationCommand("/bin/sh", ["-c", "exit 0"]);
+        var fixture = CreateArtifactFixture(temp.Path, verifier);
+
+        var receipt = await new StationDeployment(fixture.Recipe).VerifyArtifactAsync(
+            "kit", fixture.Payload, fixture.ArtifactDirectory, fixture.ArtifactSha256);
+
+        Assert.Equal(fixture.ArtifactSha256, receipt.Sha256);
+        Assert.True(receipt.VerifiedAt > DateTimeOffset.UnixEpoch);
+    }
+
+    private static (string Recipe, string Payload, string ArtifactDirectory, string ArtifactSha256) CreateArtifactFixture(
+        string root, StationCommand verifier)
+    {
+        var payload = Path.Combine(root, "payload");
+        CreatePayload(payload);
+        var artifactDirectory = Directory.CreateDirectory(Path.Combine(root, "artifacts")).FullName;
+        var artifactPath = Path.Combine(artifactDirectory, "kit.zip");
+        File.WriteAllText(artifactPath, "artifact bytes");
+        var artifactSha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(artifactPath)));
+        var stationReceiptSha256 = Convert.ToHexStringLower(SHA256.HashData(
+            File.ReadAllBytes(Path.Combine(payload, StationDeployment.ReceiptName))));
+        var artifactReceipt = new StationArtifactReceipt("kit", StationArtifactKind.Installer, "kit.zip", artifactSha256,
+            stationReceiptSha256, DateTimeOffset.UnixEpoch);
+        File.WriteAllText(Path.Combine(artifactDirectory, "artifact-receipt.json"),
+            JsonSerializer.Serialize(artifactReceipt, StationDeploymentJson.Default.StationArtifactReceipt));
+        var recipe = Path.Combine(root, "recipe.json");
+        var recipeDocument = new StationRecipe
+        {
+            SchemaVersion = 1,
+            ReleaseLock = "unused.json",
+            ProgramId = "bench",
+            ProgramDirectory = "program",
+            Artifacts = [new("kit", StationArtifactKind.Installer, "kit.zip", verifier, verifier)],
+        };
+        File.WriteAllText(recipe, JsonSerializer.Serialize(recipeDocument, StationDeploymentJson.Default.StationRecipe));
+        return (recipe, payload, artifactDirectory, artifactSha256);
+    }
+
     private static void CreatePayload(string root)
     {
         const string plan = "app/Programs/example.TapPlan";

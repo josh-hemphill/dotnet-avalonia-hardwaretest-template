@@ -20,7 +20,7 @@ public sealed partial class StationDeployment
             var buildLog = await RunAdapterAsync(artifact.Build, payload, file, stage, cancellationToken).ConfigureAwait(false);
             var hash = await DeploymentFiles.HashAsync(file, cancellationToken).ConfigureAwait(false);
             var receipt = new StationArtifactReceipt(name, artifact.Kind, artifact.File, hash, receiptHash, DateTimeOffset.UtcNow);
-            var verifyLog = await VerifyArtifactCoreAsync(artifact, receipt, payload, file, stage, cancellationToken).ConfigureAwait(false);
+            var verifyLog = await VerifyArtifactCoreAsync(artifact, receipt, receipt.Sha256, payload, file, stage, cancellationToken).ConfigureAwait(false);
             receipt = receipt with { VerifiedAt = DateTimeOffset.UtcNow };
             await File.WriteAllTextAsync(Path.Combine(stage, "build.log"), buildLog, cancellationToken).ConfigureAwait(false);
             await File.WriteAllTextAsync(Path.Combine(stage, "verify.log"), verifyLog, cancellationToken).ConfigureAwait(false);
@@ -30,8 +30,10 @@ public sealed partial class StationDeployment
     }
 
     public async Task<StationArtifactReceipt> VerifyArtifactAsync(string name, string payload, string artifactDirectory,
-        CancellationToken cancellationToken = default)
+        string approvedSha256, CancellationToken cancellationToken = default)
     {
+        if (approvedSha256 is null || approvedSha256.Length != 64 || !approvedSha256.All(char.IsAsciiHexDigit))
+            throw new InvalidDataException("Supply an independently approved artifact SHA-256.");
         var artifact = FindArtifact(name);
         payload = Path.GetFullPath(payload);
         artifactDirectory = Path.GetFullPath(artifactDirectory);
@@ -41,8 +43,10 @@ public sealed partial class StationDeployment
         var workspace = Directory.CreateTempSubdirectory("hardwaretest-verify-artifact-");
         try
         {
-            var file = DeploymentFiles.Under(artifactDirectory, artifact.File);
-            _ = await VerifyArtifactCoreAsync(artifact, receipt, payload, file, workspace.FullName, cancellationToken).ConfigureAwait(false);
+            var suppliedFile = DeploymentFiles.Under(artifactDirectory, artifact.File);
+            var file = DeploymentFiles.Under(workspace.FullName, artifact.File);
+            DeploymentFiles.Copy(suppliedFile, file);
+            _ = await VerifyArtifactCoreAsync(artifact, receipt, approvedSha256, payload, file, workspace.FullName, cancellationToken).ConfigureAwait(false);
             return receipt with { VerifiedAt = DateTimeOffset.UtcNow };
         }
         finally { workspace.Delete(recursive: true); }
@@ -55,14 +59,18 @@ public sealed partial class StationDeployment
             ?? throw new InvalidDataException($"The recipe has no artifact named '{name}'.");
     }
 
-    private async Task<string> VerifyArtifactCoreAsync(StationArtifact artifact, StationArtifactReceipt receipt, string payload,
-        string file, string work, CancellationToken token)
+    private async Task<string> VerifyArtifactCoreAsync(StationArtifact artifact, StationArtifactReceipt receipt, string approvedSha256,
+        string payload, string file, string work, CancellationToken token)
     {
         var receiptPath = Path.Combine(payload, ReceiptName);
         async Task RequireDigestsAsync()
         {
-            if (receipt.Sha256 != await DeploymentFiles.HashAsync(file, token).ConfigureAwait(false)
-                || receipt.StationReceiptSha256 != await DeploymentFiles.HashAsync(receiptPath, token).ConfigureAwait(false))
+            var artifactSha256 = await DeploymentFiles.HashAsync(file, token).ConfigureAwait(false);
+            if (!artifactSha256.Equals(approvedSha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Artifact SHA-256 differs from the independently approved digest.");
+            if (!artifactSha256.Equals(receipt.Sha256, StringComparison.OrdinalIgnoreCase)
+                || !receipt.StationReceiptSha256.Equals(await DeploymentFiles.HashAsync(receiptPath, token).ConfigureAwait(false),
+                    StringComparison.OrdinalIgnoreCase))
             {
                 throw new InvalidDataException("The artifact or station receipt differs from the verified inputs.");
             }

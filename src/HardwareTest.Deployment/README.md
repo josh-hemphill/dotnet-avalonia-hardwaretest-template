@@ -15,7 +15,7 @@ await StationDeployment.InstallAsync("station-payload", "station", cancellationT
 var evidence = await StationDeployment.SmokeAsync("station", "evidence", cancellationToken);
 ```
 
-A custom runner can inspect the smoke receipt and the full `run.json` and apply its own acceptance checks. Tooling that creates an installer or system image can call `BuildArtifactAsync`. Adapter commands receive the same staged payload that `InstallAsync` consumes. The CLI calls these SDK entry points too.
+A custom runner can inspect the smoke receipt and the full `run.json` and apply its own acceptance checks. Tooling that creates an installer or system image can call `BuildArtifactAsync`. To reverify a supplied artifact, call `VerifyArtifactAsync` with a SHA-256 obtained from an authenticated channel outside the artifact directory; the colocated receipt is not an approval source. Adapter commands receive the same staged payload that `InstallAsync` consumes. The CLI calls these SDK entry points too.
 
 The SDK package is available as `HardwareTest.Deployment.<version>.nupkg` alongside the matching GitHub Release. Use an approved NuGet feed or a local package source that contains the verified package. The package targets .NET 10 and deploys applications from the native release archive. The prebuilt release CLI runs directly on Windows or Linux x64.
 
