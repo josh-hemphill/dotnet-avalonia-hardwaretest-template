@@ -247,6 +247,11 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
         lock (_lifecycleSync) return _lostConnectionDrain;
     }
 
+    internal bool OwnsGeneration(long generation)
+    {
+        lock (_lifecycleSync) return Generation == generation && _process is not null;
+    }
+
     internal async Task<bool> WaitForExitGenerationAsync(long generation, TimeSpan timeout)
     {
         Process? process;
@@ -333,8 +338,8 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
             var stderr = StderrTail.Trim();
             var connectionFailure = new OpenTapWorkerProcessException(
                 string.IsNullOrWhiteSpace(stderr) ? ex.Message : $"{ex.Message} {stderr}");
-            // Start the finite child-exit budget before awaiting an entered caller
-            // progress handler. The run owner subsequently joins both lifetimes.
+            // Commit generation retirement before awaiting an entered caller progress
+            // handler. Retirement dispatches independent safety before its exit budget.
             try { await BeginLostConnectionRetirement(generation).ConfigureAwait(false); }
             catch (Exception cleanup) { throw new AggregateException("Worker connection and retirement failed.", connectionFailure, cleanup); }
             throw connectionFailure;

@@ -40,6 +40,32 @@ public sealed class WorkerStopWatchdogTests
         Assert.Equal(1, safety.Calls);
     }
 
+    [Fact]
+    public async Task Connection_loss_cannot_observe_exit_before_the_safety_wrapper_enters()
+    {
+        using var temp = new TempDataDirectory();
+        var safety = new Safety();
+        var scheduler = new GatedScheduler();
+        using var client = new OpenTapWorkerClient(Settings(temp.Path), safety: safety, killTimeout: TimeSpan.FromMilliseconds(200))
+        {
+            SafetyScheduler = scheduler
+        };
+        await client.LoadPlanShapeAsync(PlanShapeFixtures.FlatLeavesName);
+        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var process = (OpenTapWorkerProcess)typeof(OpenTapWorkerClient).GetField("_process", flags)!.GetValue(client)!;
+        var generation = process.Generation;
+        var retire = typeof(OpenTapWorkerClient).GetMethod("RetireLostConnectionAsync", flags)!;
+
+        var retirement = (Task)retire.Invoke(client, [generation])!;
+        await scheduler.Queued.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        await Task.Delay(TimeSpan.FromMilliseconds(500));
+        Assert.Equal(0, safety.Calls); Assert.True(process.IsAlive); Assert.Equal(generation, process.Generation); Assert.False(retirement.IsCompleted);
+
+        scheduler.RunQueued();
+        await retirement.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1, safety.Calls); Assert.False(process.IsAlive); Assert.NotEqual(generation, process.Generation);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -440,6 +466,23 @@ public sealed class WorkerStopWatchdogTests
         }
         protected override bool TryExecuteTaskInline(Task task, bool taskWasPreviouslyQueued) => false;
         protected override IEnumerable<Task> GetScheduledTasks() => [];
+    }
+
+    private sealed class GatedScheduler : TaskScheduler
+    {
+        private Task? _queued;
+        internal TaskCompletionSource Queued { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        protected override void QueueTask(Task task)
+        {
+            _queued = task;
+            _ = Queued.TrySetResult();
+        }
+        internal void RunQueued()
+        {
+            if (_queued is not { } task || !TryExecuteTask(task)) throw new InvalidOperationException("No safety task was queued.");
+        }
+        protected override bool TryExecuteTaskInline(Task task, bool taskWasPreviouslyQueued) => false;
+        protected override IEnumerable<Task> GetScheduledTasks() => _queued is { } task ? [task] : [];
     }
 
     private sealed class RejectHang : IProgress<OpenTapProgress>
