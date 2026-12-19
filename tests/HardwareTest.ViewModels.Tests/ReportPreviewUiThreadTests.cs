@@ -133,10 +133,10 @@ public sealed class ReportPreviewUiThreadTests
         var vm = new ReportPreviewViewModel(
             store,
             new FakeReportService(),
-            attestation: new ReportAttestationService(
+            attestation: new FixtureReportAttestationService(
                 new MockOperatorCredentialBroker(canSign: true),
                 store,
-                settings));
+                settings)) { PreviewRenderer = _ => [] };
         await vm.LoadFromPathAsync(pdf);
         await vm.PrintCommand.ExecuteAsync();
         Assert.True(vm.ShowSigningPrompt);

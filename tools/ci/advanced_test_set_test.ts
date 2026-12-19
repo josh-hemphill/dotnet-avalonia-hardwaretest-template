@@ -58,6 +58,8 @@ test("advanced adaptation creates explicit product identities and a complete ass
             { schemaVersion: 1, product: "PulseBoard", commit: pinned });
         assert.match(await fs.readFile(join(external, "Runner", "PulseBoard.csproj"), "utf8"),
             /\$\(HardwareTestSourceRoot\)\/src\/HardwareTest.OpenTap.Host/);
+        assert.ok((await fs.readFile(join(external, "Runner", "PulseBoard.csproj"), "utf8"))
+            .includes('<Import Project="$(HardwareTestSourceRoot)/src/HardwareTest.Report.Worker/ReportWorkerPublish.targets"'));
         assert.match(await fs.readFile(join(external, "Runner", "PulseBoard.csproj"), "utf8"),
             /EXTERNAL_PRODUCT/);
         assert.match(await fs.readFile(join(external, "README.md"), "utf8"),

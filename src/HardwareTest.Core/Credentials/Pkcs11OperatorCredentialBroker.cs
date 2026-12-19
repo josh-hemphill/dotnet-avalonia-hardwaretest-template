@@ -3,6 +3,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using HardwareTest.Core.Settings;
 using HardwareTest.Core.Time;
+using HardwareTest.MachinePolicy;
 using Net.Pkcs11Interop.Common;
 using Net.Pkcs11Interop.HighLevelAPI;
 
@@ -11,20 +12,26 @@ namespace HardwareTest.Core.Credentials;
 /// PC/SC captures identity; PKCS#11 prepares only the matching signing token.
 public sealed class Pkcs11OperatorCredentialBroker : IOperatorCredentialBroker, IEmbeddedPdfSigningBroker
 {
-    private readonly AppSettings _settings;
     private readonly IOperatorCredentialPresenceBroker _presence;
     private readonly IClock _clock;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly Func<string, IPkcs11Backend> _open;
+    private readonly Func<EffectiveMachinePolicy> _policy;
+    private readonly IMachineTrustProvider _trust;
     private readonly PdfCertificateSigner? _signPdf;
 
     public Pkcs11OperatorCredentialBroker(AppSettings settings, IClock? clock = null, IOperatorCredentialPresenceBroker? presence = null, PdfCertificateSigner? signPdf = null)
-        : this(settings, module => new Pkcs11Backend(module), clock, presence, signPdf) { }
+        : this(Pkcs11ModuleResolver.ReadCurrentPolicy, module => new Pkcs11Backend(module),
+            PlatformMachineTrustProvider.Instance, clock, presence, signPdf)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+    }
 
-    internal Pkcs11OperatorCredentialBroker(AppSettings settings, Func<string, IPkcs11Backend> open,
+    internal Pkcs11OperatorCredentialBroker(Func<EffectiveMachinePolicy> policy, Func<string, IPkcs11Backend> open,
+        IMachineTrustProvider trust,
         IClock? clock = null, IOperatorCredentialPresenceBroker? presence = null, PdfCertificateSigner? signPdf = null)
     {
-        _settings = settings; _open = open; _clock = clock ?? SystemClock.Instance;
+        _policy = policy; _open = open; _trust = trust; _clock = clock ?? SystemClock.Instance;
         _presence = presence ?? new PcscOperatorCredentialBroker(_clock);
         _signPdf = signPdf;
     }
@@ -53,12 +60,14 @@ public sealed class Pkcs11OperatorCredentialBroker : IOperatorCredentialBroker, 
         {
             if (string.IsNullOrWhiteSpace(credential.Thumbprint))
                 return Fail(CredentialFailureKind.Unavailable, "No PIV signing certificate (9C) was captured from this badge; signing cannot be bound safely.", stage);
-            var module = Pkcs11ModuleResolver.Resolve(_settings.Pkcs11LibraryPath);
-            if (module is null) return Fail(CredentialFailureKind.Unavailable, "No compatible PKCS#11 middleware was found. Configure its library path.", stage);
-            if (!Pkcs11ModuleResolver.IsCompatibleArchitecture(module))
-                return Fail(CredentialFailureKind.ConfigurationError, "PKCS#11 module architecture does not match the application process. Select matching middleware.", stage);
-            stage = "module-load";
-            backend = _open(module);
+            stage = "policy-snapshot";
+            var policy = _policy();
+            stage = "module-approval";
+            backend = Pkcs11ModuleResolver.OpenApproved(policy, _trust, module =>
+            {
+                stage = "module-load";
+                return _open(module);
+            });
             stage = "public-certificate-discovery";
             tokens.AddRange(backend.OpenTokens());
             var certificates = new List<(IPkcs11Token Token, Pkcs11Certificate Certificate, string Thumbprint)>();
@@ -175,7 +184,9 @@ public sealed class Pkcs11OperatorCredentialBroker : IOperatorCredentialBroker, 
             CKR.CKR_FUNCTION_CANCELED or CKR.CKR_CANCEL => CredentialFailureKind.Cancelled,
             CKR.CKR_DEVICE_REMOVED or CKR.CKR_TOKEN_NOT_PRESENT => CredentialFailureKind.CardRemoved,
             CKR.CKR_USER_NOT_LOGGED_IN => CredentialFailureKind.SigningFailed,
-            _ => stage == "module-load" || exception is DllNotFoundException or BadImageFormatException or FileNotFoundException or ArgumentException
+            _ => stage is "policy-snapshot" or "module-approval" or "module-load"
+                || exception is MachinePolicyException or Pkcs11ModuleApprovalException or DllNotFoundException
+                    or BadImageFormatException or FileNotFoundException or ArgumentException
                 ? CredentialFailureKind.ConfigurationError : CredentialFailureKind.SigningFailed,
         };
         var message = kind switch
@@ -184,7 +195,7 @@ public sealed class Pkcs11OperatorCredentialBroker : IOperatorCredentialBroker, 
             CredentialFailureKind.PinLocked => "Badge PIN is locked. Contact your smart-card administrator.",
             CredentialFailureKind.Cancelled => "Smart-card authentication was cancelled.",
             CredentialFailureKind.CardRemoved => "The selected signing card was removed.",
-            CredentialFailureKind.ConfigurationError => "PKCS#11 middleware could not be loaded. Check the configured path and process architecture.",
+            CredentialFailureKind.ConfigurationError => "PKCS#11 middleware was not deployment-approved or could not be loaded.",
             _ => "Smart-card operation failed.",
         };
         return CredentialSignResult.Failure(kind, message, stage, native is null ? null : (ulong)native.RV);

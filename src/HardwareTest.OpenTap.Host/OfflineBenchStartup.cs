@@ -13,6 +13,14 @@ public static class OfflineBenchStartup
     public const string LockFileName = "offline-bench-lock.json";
 
     public static string[] PrepareArguments(string[] args, string appDirectory, IDictionary? environment = null)
+        => PrepareArgumentsCore(args, appDirectory, environment, approvalPolicy: null);
+
+    internal static string[] PrepareArguments(string[] args, string appDirectory,
+        HardwareTest.MachinePolicy.MachinePolicySnapshot approvalPolicy, IDictionary? environment = null)
+        => PrepareArgumentsCore(args, appDirectory, environment, approvalPolicy);
+
+    private static string[] PrepareArgumentsCore(string[] args, string appDirectory, IDictionary? environment,
+        HardwareTest.MachinePolicy.MachinePolicySnapshot? approvalPolicy)
     {
         ArgumentNullException.ThrowIfNull(args);
         appDirectory = Path.GetFullPath(appDirectory);
@@ -31,15 +39,8 @@ public static class OfflineBenchStartup
             }
 
             BenchProgramHandoff.RequireCustomPlanId(installation.PlanId);
-            var lockPath = Path.Combine(appDirectory, LockFileName);
-            OfflineBenchPaths.RejectLinks(lockPath);
-            if (!File.Exists(lockPath) || new FileInfo(lockPath).Length > 4 * 1024 * 1024
-                || !OfflineBenchPaths.Hash(lockPath).Equals(installation.LockSha256, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidDataException("The installed bundle lock is missing or changed. Reinstall the matching bundle into fresh folders.");
-            }
-
-            OfflineBenchPaths.RejectLinks(lockPath);
+            var approvedManifest = RequireCurrentMachinePolicy(appDirectory, installation, approvalPolicy);
+            ValidateApprovedProgram(appDirectory, installation, approvedManifest);
             var data = AbsolutePath(installation.FreshDataDirectory);
             if (SamePath(data, appDirectory) || OfflineBenchPaths.IsUnder(appDirectory, data) || OfflineBenchPaths.IsUnder(data, appDirectory))
                 throw new InvalidDataException("The installation and its bound data folder must be separate.");
@@ -93,6 +94,47 @@ public static class OfflineBenchStartup
         {
             throw new InvalidDataException($"Offline installation could not start: {error.Message} Preserve the current folders and reinstall the matching bundle into NEW application and FRESH data folders if recovery is needed.", error);
         }
+    }
+
+    /// <summary>Operator and Worker independently re-resolve the installed lock against current machine policy.</summary>
+    public static OfflineBenchBundleManifest? RequireCurrentMachinePolicy(string appDirectory)
+        => RequireCurrentMachinePolicyCore(appDirectory, approvalPolicy: null);
+
+    internal static OfflineBenchBundleManifest? RequireCurrentMachinePolicy(string appDirectory,
+        HardwareTest.MachinePolicy.MachinePolicySnapshot approvalPolicy)
+        => RequireCurrentMachinePolicyCore(appDirectory, approvalPolicy);
+
+    private static OfflineBenchBundleManifest? RequireCurrentMachinePolicyCore(string appDirectory,
+        HardwareTest.MachinePolicy.MachinePolicySnapshot? approvalPolicy)
+    {
+        appDirectory = Path.GetFullPath(appDirectory);
+        var marker = Path.Combine(appDirectory, InstallationFileName);
+        if (!File.Exists(marker) && !Directory.Exists(marker) && new FileInfo(marker).LinkTarget is null) return null;
+        var (installation, _) = ReadMarker(marker, OfflineBenchJsonContext.Default.OfflineBenchInstallation, 4 * 1024 * 1024);
+        if (!SamePath(installation.AppDirectory, appDirectory))
+            throw new InvalidDataException("The installed offline policy marker does not name this canonical application directory.");
+        return RequireCurrentMachinePolicy(appDirectory, installation, approvalPolicy);
+    }
+
+    private static OfflineBenchBundleManifest RequireCurrentMachinePolicy(string appDirectory, OfflineBenchInstallation installation,
+        HardwareTest.MachinePolicy.MachinePolicySnapshot? approvalPolicy)
+    {
+        var lockPath = Path.Combine(appDirectory, LockFileName);
+        var (manifest, lockBytes) = ReadMarker(lockPath, OfflineBenchJsonContext.Default.OfflineBenchBundleManifest, 4 * 1024 * 1024);
+        var digest = OfflineBenchPaths.HashBytes(lockBytes);
+        if (!digest.Equals(installation.LockSha256, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("The installed bundle lock is missing or changed. Reinstall the matching bundle into fresh folders.");
+        var approval = approvalPolicy is null
+            ? ExecutablePackageTrust.RequireOfflineBundleManifest(lockBytes)
+            : ExecutablePackageTrust.RequireOfflineBundleManifest(lockBytes, approvalPolicy);
+        if (manifest.SchemaVersion != 1 || manifest.RequiredOperatorBuild != installation.RequiredOperatorBuild
+            || manifest.PlanId != installation.PlanId || manifest.ExportId != installation.ExportId
+            || approval.TargetOS != manifest.TargetOS || approval.TargetArchitecture != manifest.TargetArchitecture
+            || approval.RequiredOperatorBuild != manifest.RequiredOperatorBuild)
+        {
+            throw new InvalidDataException("The persisted offline lock no longer agrees with its installation and protected machine-policy approval.");
+        }
+        return manifest;
     }
 
     private static void ValidateEnvironment(IDictionary environment, string data)
@@ -185,6 +227,46 @@ public static class OfflineBenchStartup
             }
         }
         Walk(appDirectory);
+    }
+
+    private static void ValidateApprovedProgram(string appDirectory, OfflineBenchInstallation installation,
+        OfflineBenchBundleManifest manifest)
+    {
+        if (manifest.Files is null || installation.RuntimeFiles is null
+            || manifest.Files.Any(file => file is null) || installation.RuntimeFiles.Any(file => file is null))
+            throw new InvalidDataException("The installed lock and runtime inventory must contain complete entries.");
+        if (manifest.SchemaVersion != 1 || manifest.InstallerCapability != OfflineBenchBundle.InstallerCapability
+            || manifest.PlanId != installation.PlanId || manifest.ExportId != installation.ExportId
+            || manifest.RequiredOperatorBuild != installation.RequiredOperatorBuild)
+        {
+            throw new InvalidDataException("The installed lock and ownership marker identify different program releases.");
+        }
+
+        var directory = OfflineBenchBundle.ProgramDirectory(installation.PlanId) + "/";
+        var expected = new[]
+        {
+            (Path: directory + installation.PlanId + ".TapPlan", InstallationPath: installation.PlanPath, Hash: installation.PlanSha256),
+            (Path: directory + installation.PlanId + ".program.json", InstallationPath: installation.SidecarPath, Hash: installation.SidecarSha256),
+            (Path: directory + BenchProgramHandoff.ReceiptFileName, InstallationPath: installation.HandoffPath, Hash: installation.HandoffSha256),
+        };
+        foreach (var pin in expected)
+        {
+            if (pin.Path != pin.InstallationPath || !OfflineBenchPaths.IsHash(pin.Hash))
+                throw new InvalidDataException("The installation marker does not pin the canonical program pair and handoff paths.");
+            var manifestEntries = manifest.Files.Where(file => file.Path == pin.Path).Take(2).ToArray();
+            if (manifestEntries.Length != 1 || !string.Equals(manifestEntries[0].Sha256, pin.Hash, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"The installed lock does not uniquely approve '{pin.Path}'.");
+            var installedEntries = installation.RuntimeFiles.Where(file => file.Path == pin.Path).Take(2).ToArray();
+            if (installedEntries.Length != 1 || !string.Equals(installedEntries[0].Sha256, pin.Hash, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"The installed runtime inventory does not uniquely approve '{pin.Path}'.");
+            var path = OfflineBenchPaths.Under(appDirectory, pin.Path);
+            OfflineBenchPaths.RejectLinks(path);
+            if (!File.Exists(path) || !string.Equals(OfflineBenchPaths.Hash(path), pin.Hash, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"The installed approved program artifact changed: '{pin.Path}'.");
+        }
+
+        _ = BenchProgramHandoff.ValidateProgram(OfflineBenchPaths.Under(appDirectory, installation.PlanPath))
+            ?? throw new InvalidDataException("The installed approved program is missing its independent handoff receipt.");
     }
 
     private static bool IsCodeFile(string path)

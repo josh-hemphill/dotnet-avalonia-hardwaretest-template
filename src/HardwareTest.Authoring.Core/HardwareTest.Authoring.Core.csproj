@@ -12,6 +12,12 @@
     <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
       <_Parameter1>HardwareTest.Authoring.UI.Tests</_Parameter1>
     </AssemblyAttribute>
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
+      <_Parameter1>HardwareTest.Authoring.ProcessFixture</_Parameter1>
+    </AssemblyAttribute>
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
+      <_Parameter1>HardwareTest.E2E.Tests</_Parameter1>
+    </AssemblyAttribute>
   </ItemGroup>
   <ItemGroup>
     <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo"><_Parameter1>HardwareTest.StandaloneVisa.Tests</_Parameter1></AssemblyAttribute>
@@ -22,6 +28,7 @@
     <PackageReference Include="System.CommandLine" />
     <ProjectReference Include="..\HardwareTest.Core\HardwareTest.Core.csproj" />
     <ProjectReference Include="..\HardwareTest.Deployment\HardwareTest.Deployment.csproj" />
+    <ProjectReference Include="..\HardwareTest.MachinePolicy\HardwareTest.MachinePolicy.csproj" />
     <ProjectReference Include="..\HardwareTest.OpenTap.Host\HardwareTest.OpenTap.Host.csproj" />
     <ProjectReference Include="..\HardwareTest.OpenTap.Plugins.Basic\HardwareTest.OpenTap.Plugins.Basic.csproj" />
     <ProjectReference Include="..\HardwareTest.OpenTap.Plugins.Mixins\HardwareTest.OpenTap.Plugins.Mixins.csproj" />

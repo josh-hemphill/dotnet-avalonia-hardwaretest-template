@@ -5,7 +5,8 @@ namespace HardwareTest.Deployment;
 internal static class DeploymentProcess
 {
     public static async Task<string> RunAsync(string executable, IEnumerable<string> args, string directory,
-        CancellationToken cancellationToken, IReadOnlyDictionary<string, string>? environment = null)
+        CancellationToken cancellationToken, IReadOnlyDictionary<string, string>? environment = null,
+        bool inheritEnvironment = true)
     {
         var start = new ProcessStartInfo(executable)
         {
@@ -14,13 +15,9 @@ internal static class DeploymentProcess
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
+        if (!inheritEnvironment) start.Environment.Clear();
         foreach (var argument in args) start.ArgumentList.Add(argument);
-        foreach (var key in start.Environment.Keys.Where(key => key.StartsWith("HARDWARETEST_", StringComparison.OrdinalIgnoreCase)).ToArray())
-            _ = start.Environment.Remove(key);
-        if (environment is not null)
-        {
-            foreach (var (key, value) in environment) start.Environment[key] = value;
-        }
+        SanitizeEnvironment(start.Environment, environment);
 
         using var process = Process.Start(start) ?? throw new IOException($"Could not start {executable}.");
         var output = process.StandardOutput.ReadToEndAsync(cancellationToken);
@@ -38,5 +35,19 @@ internal static class DeploymentProcess
             if (!process.HasExited) process.Kill(entireProcessTree: true);
             throw;
         }
+    }
+
+    internal static void SanitizeEnvironment(
+        IDictionary<string, string?> target,
+        IReadOnlyDictionary<string, string>? allowlisted)
+    {
+        foreach (var key in target.Keys
+                     .Where(key => key.StartsWith("HARDWARETEST_", StringComparison.OrdinalIgnoreCase))
+                     .ToArray())
+        {
+            _ = target.Remove(key);
+        }
+        if (allowlisted is null) return;
+        foreach (var (key, value) in allowlisted) target[key] = value;
     }
 }

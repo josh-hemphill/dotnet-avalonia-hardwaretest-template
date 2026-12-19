@@ -1,13 +1,46 @@
+using HardwareTest.OpenTap.Plugins.Basic;
 using System.Globalization;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Settings;
+using HardwareTest.MachinePolicy;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Host.Worker;
 using Ivi.Visa;
 using CoreSession = HardwareTest.Core.Hardware.IVisaSession;
+
+if (args is ["--offline-journey-operator", var policyPath, var applicationDirectory, .. var command])
+{
+    var policy = OfflineJourneyPolicy(policyPath);
+    if (OfflineBenchCli.TryRun(command, applicationDirectory, Console.Out, out var exitCode, policy))
+    {
+        Environment.ExitCode = exitCode;
+        return;
+    }
+    _ = MachinePolicyRuntime.RequireInstalledApplication(applicationDirectory, policy);
+    var prepared = OfflineBenchStartup.PrepareArguments(command, applicationDirectory, policy);
+    var parsed = ConfigurationArgs.Parse(prepared);
+    if (!parsed.PrintConfig) throw new InvalidDataException("The offline journey fixture only launches the configuration probe.");
+    Console.WriteLine(ConfigurationBootstrap.ResolveStage1(parsed).RootDirectory);
+    return;
+}
+
+if (args is ["--offline-journey-worker", var workerPolicyPath, var workerApplicationDirectory])
+{
+    var policy = OfflineJourneyPolicy(workerPolicyPath);
+    _ = MachinePolicyRuntime.RequireInstalledApplication(workerApplicationDirectory, policy);
+    _ = OfflineBenchStartup.RequireCurrentMachinePolicy(workerApplicationDirectory, policy);
+    OpenTapPluginSearch.SearchSerialized([workerApplicationDirectory]);
+    Console.SetOut(new StreamWriter(Console.OpenStandardError(), new UTF8Encoding(false)) { AutoFlush = true });
+    await OpenTapWorkerServer.RunIsolatedAsync(Console.OpenStandardInput(), Console.OpenStandardOutput(), static () =>
+    {
+        using var worker = System.Diagnostics.Process.GetCurrentProcess();
+        worker.Kill();
+    });
+    return;
+}
 
 if (args is ["--serial-crash-fixture", var directory, var endpoint])
 {
@@ -58,6 +91,12 @@ await OpenTapWorkerServer.RunIsolatedAsync(Console.OpenStandardInput(), Console.
     },
     settings => new ScriptedStation(settings).Composition);
 
+static MachinePolicySnapshot OfflineJourneyPolicy(string path)
+{
+    path = Path.GetFullPath(path);
+    return MachinePolicyStore.ParseForTests(File.ReadAllBytes(path), path);
+}
+
 internal sealed class ScriptedStation
 {
     private readonly string _directory;
@@ -72,11 +111,40 @@ internal sealed class ScriptedStation
     private readonly bool _expectInterfaceClear;
     private readonly TaskCompletionSource _interfaceCleared = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly object _sync = new();
-    internal WorkerTransportComposition Composition => new((_, _, _) => (new RejectManaged(Fail), new EmptyDiscovery()), Open);
+    internal WorkerTransportComposition Composition => new((_, _, _) => (new RejectManaged(Fail), new EmptyDiscovery()), Open, BindRecordingDevices);
+
+    private void BindRecordingDevices(OpenTap.TestPlan plan)
+    {
+        // Transport qualification has no live device. Model the shutdown of each recorded resource
+        // with a metered step so both admission passes see exactly the objects that will run.
+        var devices = OpenTapStepTree.Flatten(plan).SelectMany(InstrumentResourceAccess.CollectFromStep)
+            .Distinct<OpenTap.Instrument>(ReferenceEqualityComparer.Instance).ToArray();
+        foreach (var device in devices)
+            plan.ChildTestSteps.Add(new RecordingShutdown { Instrument = device, Name = $"Shutdown {plan.ChildTestSteps.Count}", Trace = _directory });
+    }
+
+    public sealed class RecordingShutdown : RuntimeAwareTestStep, ISafeShutdownStep, IExecutionResourceCost
+    {
+        public OpenTap.Instrument Instrument { get; set; } = null!;
+        public string Trace { get; set; } = string.Empty;
+        public int MaximumHardwareOperations => 0;
+        public int MaximumSafetyCleanupOperations => 1;
+
+        public override void Run()
+        {
+            ReserveSafetyCleanupOperations(1);
+            File.AppendAllText(Path.Combine(Trace, "recorded-cleanup"), Instrument.Name + Environment.NewLine);
+            UpgradeVerdict(OpenTap.Verdict.Pass);
+        }
+    }
     internal ScriptedStation(AppSettings settings)
     {
         _directory = settings.DataDirectory;
-        if (File.Exists(Path.Combine(_directory, "exit-during-init.fixture"))) Environment.Exit(42);
+        if (File.Exists(Path.Combine(_directory, "exit-during-init.fixture")))
+        {
+            File.WriteAllText(Path.Combine(_directory, "init-entered.fixture"), "entered");
+            Environment.Exit(42);
+        }
         var path = Path.Combine(_directory, "worker-transport-script.json");
         if (new FileInfo(path).Length > 2000000) throw Fail("Fixture script exceeds its bound.");
         using var document = JsonDocument.Parse(File.ReadAllBytes(path));

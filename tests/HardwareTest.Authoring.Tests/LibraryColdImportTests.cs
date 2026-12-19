@@ -13,7 +13,7 @@ public sealed class LibraryColdImportTests
     [Fact]
     public async Task Actual_mixed_resource_import_preserves_unknown_configuration_and_cold_library_lifecycle_source()
     {
-        var package = PublishedLibraryFixture.PackageRoot;
+        var package = PublishedLibraryFixture.Archive;
         var root = Path.Combine(Path.GetTempPath(), "ht-library-cold-" + Guid.NewGuid().ToString("N"));
         _ = Directory.CreateDirectory(root);
         try
@@ -24,7 +24,7 @@ public sealed class LibraryColdImportTests
                 Dependencies = [new() { Package = AuthoringInstrumentCatalog.LibraryPackage, Version = HardwareTest.OpenTap.Host.PublishedInstrumentComponents.BundledVersion }],
                 InstrumentComponentsPackage = package
             }, []);
-            _ = new OpenTapHomeBootstrapper().Bootstrap(workspace, new() { HomeDirectory = home.Root, Offline = true });
+            _ = AuthoringMachinePolicyFixture.ForLibrary(root, package).Bootstrap(workspace, new() { HomeDirectory = home.Root, Offline = true });
             var supply = AuthoringInstrumentCatalog.Discover(home).Single(adapter => adapter.DisplayName == "DC Power Supply");
             var binding = new InstrumentRef("Supply", supply.TypeId, "TCPIP0::192.0.2.8::inst0::INSTR")
             { Settings = new Dictionary<string, string> { ["IoTimeoutMilliseconds"] = "8123" } };

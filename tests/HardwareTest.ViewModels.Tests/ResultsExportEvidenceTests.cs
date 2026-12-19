@@ -1,7 +1,9 @@
+using System.Text.Json;
 using HardwareTest.Core.Credentials;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Serialization;
 using HardwareTest.Core.Settings;
+using HardwareTest.Core.Storage;
 using HardwareTest.Features.Results;
 using HardwareTest.ViewModels.Tests.Fakes;
 using HardwareTest.ViewModels.Tests.Time;
@@ -12,12 +14,65 @@ namespace HardwareTest.ViewModels.Tests;
 public sealed class ResultsExportEvidenceTests
 {
     [Fact]
+    public async Task Real_store_export_publishes_owned_captured_bytes_and_relative_metadata()
+    {
+        var root = Directory.CreateTempSubdirectory("results-owned-export-");
+        try
+        {
+            var store = new FileRunStore(Path.Combine(root.FullName, "runs"));
+            var run = new TestRunRecord
+            {
+                RunId = "owned-export",
+                Result = RunResult.Passed,
+                CompletedAt = DateTimeOffset.UtcNow,
+            };
+            var pdf = Path.Combine(store.GetRunDirectory(run.RunId), "status.pdf");
+            await File.WriteAllTextAsync(pdf, "owned report bytes");
+            run.Reports = [new() { Kind = ReportKinds.Status, Role = ReportArtifactRoles.Working, PdfPath = pdf }];
+            await store.SaveAsync(run);
+            var output = Path.Combine(root.FullName, "output");
+            var targets = new ExportTargetService(new AppSettings { ExportDirectory = output }, root.FullName,
+                removableRoots: () => []);
+            var vm = new ResultsViewModel(store, new FakeReportService(), exportTargets: targets)
+            { UiScheduler = action => action() };
+            await vm.OpenRunByIdAsync(run.RunId);
+
+            await vm.ExportPackageCommand.ExecuteAsync();
+
+            var package = Path.Combine(output, "run-" + run.RunId);
+            Assert.Equal("owned report bytes", await File.ReadAllTextAsync(Path.Combine(package, "status.pdf")));
+            using var record = JsonDocument.Parse(await File.ReadAllBytesAsync(Path.Combine(package, "run.json")));
+            Assert.Equal("status.pdf", record.RootElement.GetProperty("reports")[0].GetProperty("pdfPath").GetString());
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task Presence_sidecar_is_exportable_audit_evidence_but_cannot_authorize_history()
+    {
+        using var store = new FakeRunStore();
+        var run = await CreateCertificationAsync(store);
+        var service = new FixtureReportAttestationService(
+            new MockOperatorCredentialBroker(canSign: false),
+            store,
+            new AppSettings { RequireAttestationBeforeExport = true, AllowPresenceInLieuOfSigning = true });
+        Assert.True((await service.AttestAsync(run, ReportKinds.Certification)).Succeeded);
+        var artifact = ReportRevisions.Latest(run, ReportKinds.Certification)!;
+
+        var files = ResultsViewModel.CollectExportReportFiles(run).ToArray();
+
+        Assert.Contains(files, file => file.SourcePath.EndsWith(".attestation.json", StringComparison.Ordinal));
+        Assert.False(service.HasValidAttestationForPdf(run, ReportKinds.Certification, artifact.PdfPath));
+        Assert.Null(service.AuthorizeAction(run, ReportKinds.Certification, artifact.PdfPath, ReportActionKind.ExportPackage));
+    }
+
+    [Fact]
     public async Task Export_uses_latest_issue_evidence_when_pdf_bytes_are_identical()
     {
         using var store = new FakeRunStore();
         var run = await CreateCertificationAsync(store);
         var clock = new FakeClock(DateTimeOffset.UnixEpoch);
-        var service = new ReportAttestationService(
+        var service = new FixtureReportAttestationService(
             new MockOperatorCredentialBroker(canSign: false), store,
             new AppSettings { AllowPresenceInLieuOfSigning = true }, clock,
             new Lazy<Core.Reporting.IReportService>(() => new FakeReportService()));
@@ -62,7 +117,7 @@ public sealed class ResultsExportEvidenceTests
         using var store = new FakeRunStore();
         var run = await CreateCertificationAsync(store);
         var clock = new FakeClock(DateTimeOffset.UnixEpoch);
-        var service = new ReportAttestationService(
+        var service = new FixtureReportAttestationService(
             new MockOperatorCredentialBroker(canSign: false), store,
             new AppSettings { AllowPresenceInLieuOfSigning = true }, clock);
         Assert.True((await service.AttestAsync(run, ReportKinds.Certification)).Succeeded);

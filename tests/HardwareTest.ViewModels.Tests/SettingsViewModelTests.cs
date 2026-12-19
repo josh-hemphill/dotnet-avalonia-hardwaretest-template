@@ -141,26 +141,18 @@ public sealed class SettingsViewModelTests
     }
 
     [Fact]
-    public async Task Signing_settings_are_saved_and_respect_override_locks()
+    public async Task Machine_owned_signing_settings_are_read_only_and_not_saved()
     {
         var store = new FakeSettingsStore();
+        store.AppSettings.PhysicalSigningBackend = PhysicalSigningBackend.Windows;
+        store.AppSettings.Pkcs11LibraryPath = "approved-module";
         var vm = new SettingsViewModel(store, new FakeOpenTapSession())
-        { PhysicalSigningBackend = PhysicalSigningBackend.Windows, Pkcs11LibraryPath = "explicit-module" };
+        { PhysicalSigningBackend = PhysicalSigningBackend.Pkcs11, Pkcs11LibraryPath = "operator-module" };
+        Assert.True(vm.PhysicalSigningBackendReadOnly);
+        Assert.True(vm.Pkcs11LibraryPathReadOnly);
         await vm.SaveCommand.ExecuteAsync();
         Assert.Equal(PhysicalSigningBackend.Windows, store.AppSettings.PhysicalSigningBackend);
-        Assert.Equal("explicit-module", store.AppSettings.Pkcs11LibraryPath);
-        store.Provenance =
-        [
-            new SettingProvenance { Key = nameof(AppSettings.PhysicalSigningBackend), EffectiveValue = "Windows", Source = SettingSource.Environment },
-            new SettingProvenance { Key = nameof(AppSettings.Pkcs11LibraryPath), EffectiveValue = "explicit-module", Source = SettingSource.CommandLine },
-        ];
-        var locked = new SettingsViewModel(store, new FakeOpenTapSession())
-        { PhysicalSigningBackend = PhysicalSigningBackend.Pkcs11, Pkcs11LibraryPath = "changed-module" };
-        Assert.True(locked.PhysicalSigningBackendReadOnly);
-        Assert.True(locked.Pkcs11LibraryPathReadOnly);
-        await locked.SaveCommand.ExecuteAsync();
-        Assert.Equal(PhysicalSigningBackend.Windows, store.AppSettings.PhysicalSigningBackend);
-        Assert.Equal("explicit-module", store.AppSettings.Pkcs11LibraryPath);
+        Assert.Equal("approved-module", store.AppSettings.Pkcs11LibraryPath);
     }
 
     [Fact]
@@ -169,8 +161,9 @@ public sealed class SettingsViewModelTests
         var vm = new SettingsViewModel(new FakeSettingsStore(), new FakeOpenTapSession())
         { Pkcs11LibraryPath = "missing-module-for-diagnostics" };
         await vm.CheckSigningSetupCommand.ExecuteAsync();
-        Assert.Contains("module-load", vm.SigningSetupStatus);
-        Assert.Contains("Pkcs11", vm.SigningSetupStatus);
+        Assert.Contains("machine-policy", vm.SigningSetupStatus);
+        Assert.Contains("policy", vm.SigningSetupStatus, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Disabled", vm.SigningSetupStatus);
         Assert.DoesNotContain("serial", vm.SigningSetupStatus, StringComparison.OrdinalIgnoreCase);
     }
 

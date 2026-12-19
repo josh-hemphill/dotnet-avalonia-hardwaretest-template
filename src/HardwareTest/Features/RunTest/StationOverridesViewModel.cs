@@ -64,7 +64,7 @@ public partial class StationOverridesViewModel : ReactiveObject
         ApplyParametersCommand = ReactiveCommand.CreateFromTask(ApplyParametersAsync);
     }
 
-    public ObservableCollection<InteractionFieldViewModel> ParameterFields { get; } = [];
+    public ObservableCollection<InteractionFieldViewModel> ParameterFields { get; private set; } = [];
 
     public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> ApplyDebugPatchCommand { get; }
     public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> ApplyParametersCommand { get; }
@@ -145,7 +145,8 @@ public partial class StationOverridesViewModel : ReactiveObject
             : "Station: " + string.Join(", ", _station.InstrumentSlots.Select(s => $"{s.Name}→{s.ResourceName}"));
     }
 
-    private readonly HashSet<string> _unsetNumbers = new(StringComparer.Ordinal);
+    private readonly object _parameterPublication = new();
+    private HashSet<string> _unsetNumbers = new(StringComparer.Ordinal);
     private long _parameterRefreshVersion;
     private HierarchyStepViewModel? _parameterOwner;
     private ProgramItemViewModel? _parameterProgram;
@@ -157,23 +158,25 @@ public partial class StationOverridesViewModel : ReactiveObject
 
     private async Task RefreshParameterFieldsAsync()
     {
-        var version = Interlocked.Increment(ref _parameterRefreshVersion);
+        long version;
+        lock (_parameterPublication)
+        {
+            version = Interlocked.Increment(ref _parameterRefreshVersion);
+            _parameterOwner = null;
+            _parameterProgram = null;
+            _unsetNumbers = new(StringComparer.Ordinal);
+            ParameterFields = [];
+            HasParameterFields = false;
+            this.RaisePropertyChanged(nameof(ParameterFields));
+        }
         this.RaisePropertyChanged(nameof(AllowsTemporaryDebugOverlay));
         this.RaisePropertyChanged(nameof(TemporaryDebugOverlayHint));
-        _parameterOwner = null;
-        _parameterProgram = null;
-        _unsetNumbers.Clear();
-        ParameterFields.Clear();
         var step = _getSelectedStep();
         var program = _getSelectedProgram();
         RefreshMeasurementControls(program, step);
         if (!_isEngineerDebugMode() || step is null || step.IsReadOnlyEvidence || ResolveLiveStep(step) is null)
-        {
-            HasParameterFields = false;
             return;
-        }
 
-        HasParameterFields = false;
         IReadOnlyList<OpenTapParameterInfo> parameters;
         try
         {
@@ -194,13 +197,14 @@ public partial class StationOverridesViewModel : ReactiveObject
             _setStatus("The step changed or its parameters belong to another step. Reload the plan and select the step again.");
             return;
         }
-        _parameterOwner = step;
-        _parameterProgram = program;
+        // Build privately. Selection can change while field constructors or bindings run.
+        var fields = new ObservableCollection<InteractionFieldViewModel>();
+        var unset = new HashSet<string>(StringComparer.Ordinal);
         foreach (var parameter in parameters)
         {
             if (parameter.Kind == OperatorInteractionFieldKind.Number && string.IsNullOrEmpty(parameter.Value))
-                _ = _unsetNumbers.Add(parameter.MemberKey);
-            ParameterFields.Add(new InteractionFieldViewModel(
+                _ = unset.Add(parameter.MemberKey);
+            fields.Add(new InteractionFieldViewModel(
                 new OperatorInteractionField
                 {
                     Id = parameter.MemberKey,
@@ -213,7 +217,17 @@ public partial class StationOverridesViewModel : ReactiveObject
                 isReadOnly: parameter.IsReadOnly || _isRunning()));
         }
 
-        HasParameterFields = ParameterFields.Count > 0;
+        lock (_parameterPublication)
+        {
+            if (version != _parameterRefreshVersion || !ReferenceEquals(step, _getSelectedStep())
+                || !ReferenceEquals(program, _getSelectedProgram()) || ResolveLiveStep(step) is null) return;
+            _parameterOwner = step;
+            _parameterProgram = program;
+            _unsetNumbers = unset;
+            ParameterFields = fields;
+            HasParameterFields = fields.Count > 0;
+            this.RaisePropertyChanged(nameof(ParameterFields));
+        }
     }
 
     /// Re-applies the persisted station overrides for the selected plan onto a freshly loaded plan.

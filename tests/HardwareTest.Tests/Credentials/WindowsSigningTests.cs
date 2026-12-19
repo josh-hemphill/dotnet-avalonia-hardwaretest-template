@@ -43,12 +43,12 @@ public sealed class WindowsSigningTests
         await File.WriteAllBytesAsync(working, original);
         run.Reports = [new() { Kind = ReportKinds.Certification, PdfPath = working }];
         await store.SaveAsync(run);
-        var service = new ReportAttestationService(fixture.Broker, store,
+        var service = new FixtureReportAttestationService(fixture.Broker, store,
             new AppSettings
             {
                 RequireAttestationBeforeExport = true,
                 AllowPresenceInLieuOfSigning = true,
-                ApprovedReportSignerThumbprints = [fixture.Credential.Thumbprint!],
+                ReadSigningPolicy = MachinePolicyFixture.Signers(fixture.Credential.Thumbprint!),
             });
         var result = await service.AttestAsync(run, ReportKinds.Certification, fixture.Credential);
         Assert.True(result.Succeeded, result.Message);

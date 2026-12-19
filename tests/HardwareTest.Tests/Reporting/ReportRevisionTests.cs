@@ -1,3 +1,4 @@
+using HardwareTest.Tests.Fixtures;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -165,7 +166,7 @@ public sealed class ReportRevisionTests : IDisposable
         await store.SaveAsync(run);
         var settings = new AppSettings { EmbedPlotsInReport = false, RequireAttestationBeforeExport = true };
         using var reports = new TypstReportService(store, settings);
-        var certification = new ReportAttestationService(new MockOperatorCredentialBroker(), store, settings);
+        var certification = new FixtureReportAttestationService(new MockOperatorCredentialBroker(), store, settings);
         _ = await Assert.ThrowsAsync<InvalidOperationException>(() => reports.GeneratePdfAsync(run));
         Assert.False((await certification.AttestAsync(run, ReportKinds.Certification)).Succeeded);
         Assert.Empty((await store.LoadAsync(run.RunId))!.Reports);
@@ -224,9 +225,10 @@ public sealed class ReportRevisionTests : IDisposable
     {
         var store = new FileRunStore(_root);
         var run = await SeedAsync(store);
-        var service = new ReportAttestationService(new MockOperatorCredentialBroker(canSign: true), store,
+        var service = new FixtureReportAttestationService(new MockOperatorCredentialBroker(canSign: true), store,
             new AppSettings { AllowPresenceInLieuOfSigning = true });
-        var snapshot = JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord);
+        var snapshot = Encoding.UTF8.GetString(RunEvidenceFiles.SerializeForPersistence(run,
+            store.GetRunDirectory(run.RunId)));
         Assert.True((await service.AttestAsync(run, ReportKinds.Certification)).Succeeded);
         var first = ReportRevisions.Latest(run, ReportKinds.Certification)!;
         var firstPdf = await File.ReadAllBytesAsync(first.PdfPath);
@@ -249,6 +251,43 @@ public sealed class ReportRevisionTests : IDisposable
         Assert.True(service.HasValidAttestation(run, ReportKinds.Certification, first.RevisionId));
     }
 
+    [Fact]
+    public async Task New_relative_issuance_remains_valid_after_the_run_store_moves()
+    {
+        var originalRoot = Path.Combine(_root, "original-store");
+        var store = new FileRunStore(originalRoot);
+        var run = await SeedAsync(store);
+        var service = new FixtureReportAttestationService(new MockOperatorCredentialBroker(canSign: true), store,
+            new AppSettings());
+        Assert.True((await service.AttestAsync(run, ReportKinds.Certification)).Succeeded);
+        var issued = ReportRevisions.Latest(run, ReportKinds.Certification)!;
+        var originalPdf = await File.ReadAllBytesAsync(issued.PdfPath);
+        var originalSnapshot = await File.ReadAllBytesAsync(issued.RunSnapshotPath!);
+        var originalSidecar = await File.ReadAllBytesAsync(run.Attestations[0].SidecarPath!);
+
+        using (var record = JsonDocument.Parse(await File.ReadAllBytesAsync(Path.Combine(
+                   store.GetRunDirectory(run.RunId), "run.json"))))
+        {
+            Assert.False(Path.IsPathRooted(record.RootElement.GetProperty("reports")[1].GetProperty("pdfPath").GetString()!));
+            Assert.False(Path.IsPathRooted(record.RootElement.GetProperty("attestations")[0].GetProperty("sidecarPath").GetString()!));
+        }
+        using (var sidecar = JsonDocument.Parse(originalSidecar))
+            Assert.False(Path.IsPathRooted(sidecar.RootElement.GetProperty("attestation").GetProperty("sidecarPath").GetString()!));
+
+        var movedRoot = Path.Combine(_root, "moved-store");
+        Directory.Move(originalRoot, movedRoot);
+        var movedStore = new FileRunStore(movedRoot);
+        var movedRun = Assert.IsType<TestRunRecord>(await movedStore.LoadAsync(run.RunId));
+        var movedService = new FixtureReportAttestationService(new MockOperatorCredentialBroker(canSign: true), movedStore,
+            new AppSettings());
+        var movedIssued = ReportRevisions.Latest(movedRun, ReportKinds.Certification)!;
+
+        Assert.True(movedService.HasValidAttestation(movedRun, ReportKinds.Certification));
+        Assert.Equal(originalPdf, await File.ReadAllBytesAsync(movedIssued.PdfPath));
+        Assert.Equal(originalSnapshot, await File.ReadAllBytesAsync(movedIssued.RunSnapshotPath!));
+        Assert.Equal(originalSidecar, await File.ReadAllBytesAsync(movedRun.Attestations[0].SidecarPath!));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -256,13 +295,13 @@ public sealed class ReportRevisionTests : IDisposable
     {
         var store = new FileRunStore(_root);
         var run = await SeedAsync(store);
-        var service = new ReportAttestationService(new MockOperatorCredentialBroker(canSign: true), store, new AppSettings());
+        var service = new FixtureReportAttestationService(new MockOperatorCredentialBroker(canSign: true), store, new AppSettings());
         Assert.True((await service.AttestAsync(run, ReportKinds.Certification)).Succeeded);
         var original = JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord);
         var disk = await File.ReadAllTextAsync(Path.Combine(store.GetRunDirectory(run.RunId), "run.json"));
         var priorSidecar = await File.ReadAllBytesAsync(run.Attestations[0].SidecarPath!);
         var failing = new FailingStore(store, cancel);
-        var failingService = new ReportAttestationService(new MockOperatorCredentialBroker(canSign: true), failing, new AppSettings());
+        var failingService = new FixtureReportAttestationService(new MockOperatorCredentialBroker(canSign: true), failing, new AppSettings());
         if (cancel) _ = await Assert.ThrowsAsync<OperationCanceledException>(() => failingService.AttestAsync(run, ReportKinds.Certification));
         else Assert.False((await failingService.AttestAsync(run, ReportKinds.Certification)).Succeeded);
         Assert.Equal(original, JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord));
@@ -279,7 +318,7 @@ public sealed class ReportRevisionTests : IDisposable
         var run = await SeedAsync(store);
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
-        var service = new ReportAttestationService(new MockOperatorCredentialBroker(canSign: true), store, new AppSettings());
+        var service = new FixtureReportAttestationService(new MockOperatorCredentialBroker(canSign: true), store, new AppSettings());
         _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.AttestAsync(run, ReportKinds.Certification,
             cancellationToken: cancellation.Token));
         Assert.Empty(run.Attestations);
@@ -292,7 +331,7 @@ public sealed class ReportRevisionTests : IDisposable
         var store = new FileRunStore(_root);
         var first = await SeedAsync(store);
         var stale = (await store.LoadAsync(first.RunId))!;
-        var service = new ReportAttestationService(new MockOperatorCredentialBroker(canSign: true), store, new AppSettings());
+        var service = new FixtureReportAttestationService(new MockOperatorCredentialBroker(canSign: true), store, new AppSettings());
         var results = await Task.WhenAll(service.AttestAsync(first, ReportKinds.Certification),
             service.AttestAsync(stale, ReportKinds.Certification));
         Assert.All(results, r => Assert.True(r.Succeeded));
@@ -308,7 +347,7 @@ public sealed class ReportRevisionTests : IDisposable
     {
         var store = new FileRunStore(_root);
         var run = await SeedAsync(store);
-        var service = new ReportAttestationService(new MockOperatorCredentialBroker(canSign: true), store, new AppSettings());
+        var service = new FixtureReportAttestationService(new MockOperatorCredentialBroker(canSign: true), store, new AppSettings());
         Assert.True((await service.AttestAsync(run, ReportKinds.Certification)).Succeeded);
         var first = ReportRevisions.Latest(run, ReportKinds.Certification)!;
         Assert.True((await service.AttestAsync(run, ReportKinds.Certification)).Succeeded);
@@ -324,7 +363,7 @@ public sealed class ReportRevisionTests : IDisposable
         var run = await SeedAsync(store);
         await File.WriteAllTextAsync(Path.Combine(store.GetRunDirectory(run.RunId), "issued"), "blocks directory");
         var before = JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord);
-        var service = new ReportAttestationService(new MockOperatorCredentialBroker(canSign: true), store, new AppSettings());
+        var service = new FixtureReportAttestationService(new MockOperatorCredentialBroker(canSign: true), store, new AppSettings());
         var failure = await service.AttestAsync(run, ReportKinds.Certification);
         Assert.False(failure.Succeeded);
         Assert.False(string.IsNullOrWhiteSpace(failure.Message));
@@ -339,7 +378,7 @@ public sealed class ReportRevisionTests : IDisposable
         var run = await SeedAsync(store);
         var stale = (await store.LoadAsync(run.RunId))!;
         var held = (await store.LoadAsync(run.RunId))!;
-        var service = new ReportAttestationService(new MockOperatorCredentialBroker(canSign: true), store, new AppSettings());
+        var service = new FixtureReportAttestationService(new MockOperatorCredentialBroker(canSign: true), store, new AppSettings());
         Assert.True((await service.AttestAsync(run, ReportKinds.Certification)).Succeeded);
         stale.ErrorMessage = "ordinary update";
         await store.SaveAsync(stale);
@@ -359,7 +398,7 @@ public sealed class ReportRevisionTests : IDisposable
         var store = new FileRunStore(_root);
         var run = await SeedAsync(store);
         var stale = (await store.LoadAsync(run.RunId))!;
-        var service = new ReportAttestationService(new MockOperatorCredentialBroker(canSign: true), store, new AppSettings());
+        var service = new FixtureReportAttestationService(new MockOperatorCredentialBroker(canSign: true), store, new AppSettings());
         await Task.WhenAll(service.AttestAsync(run, ReportKinds.Certification), store.SaveAsync(stale));
         var loaded = (await store.LoadAsync(run.RunId))!;
         _ = Assert.Single(loaded.Attestations);
@@ -371,7 +410,7 @@ public sealed class ReportRevisionTests : IDisposable
     {
         var store = new FileRunStore(_root);
         var run = await SeedAsync(store);
-        var service = new ReportAttestationService(new MockOperatorCredentialBroker(canSign: true), store, new AppSettings());
+        var service = new FixtureReportAttestationService(new MockOperatorCredentialBroker(canSign: true), store, new AppSettings());
         Assert.True((await service.AttestAsync(run, ReportKinds.Certification)).Succeeded);
         var artifact = ReportRevisions.Latest(run, ReportKinds.Certification)!;
         artifact.RunSnapshotPath = null;
@@ -386,7 +425,7 @@ public sealed class ReportRevisionTests : IDisposable
     {
         var store = new FileRunStore(_root);
         var run = await SeedAsync(store);
-        var stamp = new ReportAttestation { ReportKind = ReportKinds.Certification, SidecarPath = "original" };
+        var stamp = new ReportAttestation { ReportKind = ReportKinds.Certification };
         run.Attestations.Add(stamp);
         var sidecar = new ReportAttestationSidecar { Attestation = stamp };
         var revisions = new FileReportRevisionStore(new FailingStore(store, false));
@@ -394,7 +433,7 @@ public sealed class ReportRevisionTests : IDisposable
         Assert.Same(stamp, sidecar.Attestation);
         Assert.Same(stamp, run.Attestations[0]);
         Assert.Null(stamp.RevisionId);
-        Assert.Equal("original", stamp.SidecarPath);
+        Assert.Null(stamp.SidecarPath);
     }
 
     [Fact]
@@ -493,7 +532,7 @@ public sealed class ReportRevisionTests : IDisposable
         var suites = new FileSuiteRunStore(runs, _root);
         var run = await SeedAsync(runs);
         var stale = ReportRevisions.Clone(run);
-        var service = new ReportAttestationService(new MockOperatorCredentialBroker(canSign: true), runs, new AppSettings());
+        var service = new FixtureReportAttestationService(new MockOperatorCredentialBroker(canSign: true), runs, new AppSettings());
         Assert.True((await service.AttestAsync(run, ReportKinds.Certification)).Succeeded);
         var persisted = new SuiteRunRecord { SuiteRunId = "embedded-history", PlanRuns = [run] };
         await File.WriteAllTextAsync(Path.Combine(suites.GetSuiteRunDirectory(persisted.SuiteRunId), "suite-run.json"),
@@ -514,6 +553,40 @@ public sealed class ReportRevisionTests : IDisposable
         _ = Assert.Single(stale.Attestations);
         Assert.True(service.HasValidAttestation((await runs.LoadAsync(run.RunId))!, ReportKinds.Certification));
         Assert.True(service.HasValidAttestation((await suites.LoadAsync(persisted.SuiteRunId))!.PlanRuns[0], ReportKinds.Certification));
+    }
+
+    [Fact]
+    public async Task Saved_suite_and_embedded_evidence_survive_store_relocation()
+    {
+        var originalRoot = Path.Combine(_root, "suite-original");
+        var runs = new FileRunStore(originalRoot);
+        var suites = new FileSuiteRunStore(runs, originalRoot);
+        var run = await SeedAsync(runs);
+        var service = new FixtureReportAttestationService(new MockOperatorCredentialBroker(canSign: true), runs,
+            new AppSettings());
+        Assert.True((await service.AttestAsync(run, ReportKinds.Certification)).Succeeded);
+        var sidecarBytes = await File.ReadAllBytesAsync(run.Attestations[0].SidecarPath!);
+        var suite = new SuiteRunRecord { SuiteRunId = "relocatable-suite", PlanRuns = [run] };
+        await suites.SaveAsync(suite);
+        using (var document = JsonDocument.Parse(await File.ReadAllBytesAsync(Path.Combine(
+                   suites.GetSuiteRunDirectory(suite.SuiteRunId), "suite-run.json"))))
+        {
+            var embedded = document.RootElement.GetProperty("planRuns")[0];
+            Assert.False(Path.IsPathRooted(embedded.GetProperty("reports")[1].GetProperty("pdfPath").GetString()!));
+            Assert.False(Path.IsPathRooted(embedded.GetProperty("attestations")[0].GetProperty("sidecarPath").GetString()!));
+        }
+
+        var movedRoot = Path.Combine(_root, "suite-moved");
+        Directory.Move(originalRoot, movedRoot);
+        var movedRuns = new FileRunStore(movedRoot);
+        var movedSuites = new FileSuiteRunStore(movedRuns, movedRoot);
+        var loadedSuite = Assert.IsType<SuiteRunRecord>(await movedSuites.LoadAsync(suite.SuiteRunId));
+        var loadedRun = Assert.Single(loadedSuite.PlanRuns);
+        var movedService = new FixtureReportAttestationService(new MockOperatorCredentialBroker(canSign: true), movedRuns,
+            new AppSettings());
+
+        Assert.True(movedService.HasValidAttestation(loadedRun, ReportKinds.Certification));
+        Assert.Equal(sidecarBytes, await File.ReadAllBytesAsync(loadedRun.Attestations[0].SidecarPath!));
     }
 
     [Theory]
@@ -549,6 +622,38 @@ public sealed class ReportRevisionTests : IDisposable
         Assert.Equal(before, await File.ReadAllTextAsync(path));
     }
 
+    [Fact]
+    public async Task Suite_preflight_rejects_later_wrong_role_without_writing_any_record()
+    {
+        var runs = new FileRunStore(_root);
+        var suites = new FileSuiteRunStore(runs, _root);
+        var first = new TestRunRecord { RunId = "role-first", PlanName = "unchanged" };
+        await runs.SaveAsync(first);
+        var initial = new SuiteRunRecord { SuiteRunId = "role-suite", PlanRuns = [first] };
+        await suites.SaveAsync(initial);
+        var firstPath = Path.Combine(runs.GetRunDirectory(first.RunId), "run.json");
+        var suitePath = Path.Combine(suites.GetSuiteRunDirectory(initial.SuiteRunId), "suite-run.json");
+        var firstBytes = await File.ReadAllBytesAsync(firstPath);
+        var suiteBytes = await File.ReadAllBytesAsync(suitePath);
+        first.PlanName = "must not persist";
+
+        var later = new TestRunRecord { RunId = "role-later" };
+        var wrongPath = Path.Combine(runs.GetRunDirectory(later.RunId), "issued", "status.pdf");
+        _ = Directory.CreateDirectory(Path.GetDirectoryName(wrongPath)!);
+        await File.WriteAllTextAsync(wrongPath, "wrong role");
+        later.Reports = [new() { Kind = ReportKinds.Status, Role = ReportArtifactRoles.Working, PdfPath = wrongPath }];
+
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => suites.SaveAsync(new SuiteRunRecord
+        {
+            SuiteRunId = initial.SuiteRunId,
+            PlanRuns = [first, later],
+        }));
+
+        Assert.Equal(firstBytes, await File.ReadAllBytesAsync(firstPath));
+        Assert.Equal(suiteBytes, await File.ReadAllBytesAsync(suitePath));
+        Assert.False(File.Exists(Path.Combine(runs.GetRunDirectory(later.RunId), "run.json")));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -559,26 +664,31 @@ public sealed class ReportRevisionTests : IDisposable
         using var physical = new RevisionPdfBroker();
         IOperatorCredentialBroker broker = pades ? physical : new MockOperatorCredentialBroker(canSign: false);
         var reports = new RecordingReportService();
-        var service = new ReportAttestationService(broker, runs,
+        var service = new FixtureReportAttestationService(broker, runs,
             new AppSettings
             {
                 AllowPresenceInLieuOfSigning = true,
-                ApprovedReportSignerThumbprints = pades ? [physical.Thumbprint] : [],
+                ReadSigningPolicy = MachinePolicyFixture.Signers(pades ? [physical.Thumbprint] : []),
             }, reports: new Lazy<IReportService>(() => reports));
         Assert.True((await service.AttestAsync(run, ReportKinds.Certification, pin: pades ? "123456" : null)).Succeeded);
         var issued = ReportRevisions.Latest(run, ReportKinds.Certification)!;
         Assert.Equal(pades, run.Attestations[0].EmbeddedInPdf);
-        Assert.True(service.HasValidAttestation(run, ReportKinds.Certification, issued.RevisionId));
+        Assert.True(ReportAttestationService.HasIntactIssuedFiles(run, issued));
+        Assert.Equal(pades, service.HasValidAttestation(run, ReportKinds.Certification, issued.RevisionId));
+        if (!pades) Assert.Null(service.AuthorizeAction(run, ReportKinds.Certification, issued.PdfPath, ReportActionKind.Print));
         var sidecar = run.Attestations[0].SidecarPath!;
         var bytes = await File.ReadAllBytesAsync(sidecar);
         File.Delete(sidecar);
+        Assert.False(ReportAttestationService.HasIntactIssuedFiles(run, issued));
         Assert.False(service.HasValidAttestation(run, ReportKinds.Certification));
         Assert.False(service.HasValidAttestation(run, ReportKinds.Certification, issued.RevisionId));
         await File.WriteAllTextAsync(sidecar, "{}");
+        Assert.False(ReportAttestationService.HasIntactIssuedFiles(run, issued));
         Assert.False(service.HasValidAttestation(run, ReportKinds.Certification));
         Assert.False(service.HasValidAttestation(run, ReportKinds.Certification, issued.RevisionId));
         await File.WriteAllBytesAsync(sidecar, bytes);
-        Assert.True(service.HasValidAttestation(run, ReportKinds.Certification));
+        Assert.True(ReportAttestationService.HasIntactIssuedFiles(run, issued));
+        Assert.Equal(pades, service.HasValidAttestation(run, ReportKinds.Certification));
     }
 
     [Fact]
@@ -586,7 +696,7 @@ public sealed class ReportRevisionTests : IDisposable
     {
         var store = new FileRunStore(_root);
         var run = await SeedAsync(store);
-        var service = new ReportAttestationService(new MockOperatorCredentialBroker(canSign: true), store, new AppSettings());
+        var service = new FixtureReportAttestationService(new MockOperatorCredentialBroker(canSign: true), store, new AppSettings());
         Assert.True((await service.AttestAsync(run, ReportKinds.Certification)).Succeeded);
         var older = ReportRevisions.Latest(run, ReportKinds.Certification)!;
         Assert.True((await service.AttestAsync(run, ReportKinds.Certification)).Succeeded);

@@ -196,10 +196,20 @@ internal static class OpenTapParameterBridge
     private static bool InvalidMeasurement(object? source, string name, object? value)
         => (source, name) switch
         {
-            (AcquireVoltageStep or MeanGteStep, nameof(AcquireVoltageStep.SampleCount)) => value is not (int and > 0),
-            (BitSweepAcquireStep, nameof(BitSweepAcquireStep.BitCount)) => value is not (int and > 0),
-            (AcquireVoltageStep or BitSweepAcquireStep or PublishSeriesComplianceStep, nameof(AcquireVoltageStep.IntervalMs))
-                => value is not (int and >= 0),
+            (AcquireVoltageStep acquire, nameof(AcquireVoltageStep.SampleCount))
+                => value is not int count || !BasicExecutionLimits.IsValidAcquisition(count, acquire.IntervalMs),
+            (MeanGteStep, nameof(MeanGteStep.SampleCount))
+                => value is not int count || !BasicExecutionLimits.IsValidSampleCount(count),
+            (BitSweepAcquireStep sweep, nameof(BitSweepAcquireStep.BitCount))
+                => value is not int count || !BasicExecutionLimits.IsValidAcquisition(count, sweep.IntervalMs),
+            (AcquireVoltageStep acquire, nameof(AcquireVoltageStep.IntervalMs))
+                => value is not int interval || !BasicExecutionLimits.IsValidAcquisition(acquire.SampleCount, interval),
+            (BitSweepAcquireStep sweep, nameof(BitSweepAcquireStep.IntervalMs))
+                => value is not int interval || !BasicExecutionLimits.IsValidAcquisition(sweep.BitCount, interval),
+            (PublishSeriesComplianceStep, nameof(PublishSeriesComplianceStep.IntervalMs))
+                => value is not int interval || !BasicExecutionLimits.IsValidInterval(interval),
+            (RepeatLoopStep, nameof(RepeatLoopStep.Count))
+                => value is not int count || !BasicExecutionLimits.IsValidRepeatCount(count),
             (AcquireVoltageStep or BitSweepAcquireStep, nameof(AcquireVoltageStep.DwellLimitMs)) => value is not (double and >= 0),
             (AcquireVoltageStep or BitSweepAcquireStep, nameof(AcquireVoltageStep.SeriesCompliance))
                 => value is not string mode || !SeriesComplianceModes.Choices.Contains(mode, StringComparer.OrdinalIgnoreCase),

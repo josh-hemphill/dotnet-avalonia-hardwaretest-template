@@ -1,3 +1,4 @@
+using System.Text.Json;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Serialization;
 using HardwareTest.Tests.Fixtures;
@@ -140,6 +141,307 @@ public sealed class FileRunStoreTests
         Assert.Equal(run.AppVersion, loaded.AppVersion);
         Assert.Equal(run.AppCommitSha, loaded.AppCommitSha);
     }
+
+    [Fact]
+    public async Task Report_evidence_persists_as_run_relative_paths_and_loads_as_owned_files()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var run = new TestRunRecord { RunId = "owned-evidence" };
+        var directory = store.GetRunDirectory(run.RunId);
+        var working = Path.Combine(directory, "status.pdf");
+        var revision = Path.Combine(directory, "issued", "status", "rev1");
+        var issued = Path.Combine(revision, "status-rev1.pdf");
+        var snapshot = Path.Combine(revision, "run.snapshot.json");
+        var sidecar = Path.Combine(revision, "status-rev1.attestation.json");
+        _ = Directory.CreateDirectory(revision);
+        await File.WriteAllTextAsync(working, "working");
+        await File.WriteAllTextAsync(issued, "issued");
+        await File.WriteAllTextAsync(snapshot, "snapshot");
+        await File.WriteAllTextAsync(sidecar, "sidecar");
+        run.Reports =
+        [
+            new() { Kind = ReportKinds.Status, Role = ReportArtifactRoles.Working, PdfPath = working },
+            new() { Kind = ReportKinds.Status, Role = ReportArtifactRoles.Issued, RevisionId = "rev1", PdfPath = issued, RunSnapshotPath = snapshot },
+        ];
+        run.Attestations = [new() { ReportKind = ReportKinds.Status, RevisionId = "rev1", SidecarPath = sidecar }];
+
+        await store.SaveAsync(run);
+
+        using var json = JsonDocument.Parse(await File.ReadAllBytesAsync(Path.Combine(directory, "run.json")));
+        Assert.Equal("status.pdf", json.RootElement.GetProperty("reports")[0].GetProperty("pdfPath").GetString());
+        Assert.False(Path.IsPathRooted(json.RootElement.GetProperty("reports")[1].GetProperty("pdfPath").GetString()!));
+        Assert.False(Path.IsPathRooted(json.RootElement.GetProperty("attestations")[0].GetProperty("sidecarPath").GetString()!));
+        var loaded = Assert.IsType<TestRunRecord>(await store.LoadAsync(run.RunId));
+        Assert.Equal(working, loaded.Reports[0].PdfPath);
+        Assert.Equal(issued, loaded.Reports[1].PdfPath);
+        Assert.Equal(snapshot, loaded.Reports[1].RunSnapshotPath);
+        Assert.Equal(sidecar, loaded.Attestations[0].SidecarPath);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Tampered_report_path_outside_owning_run_is_rejected(bool absolute)
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var run = new TestRunRecord { RunId = absolute ? "absolute-path" : "relative-path" };
+        var directory = store.GetRunDirectory(run.RunId);
+        var outside = Path.Combine(temp.RunsDirectory, "outside.pdf");
+        await File.WriteAllTextAsync(outside, "not run evidence");
+        run.Reports = [new() { Kind = ReportKinds.Status, PdfPath = absolute ? outside : Path.Combine("..", "outside.pdf") }];
+        await File.WriteAllTextAsync(Path.Combine(directory, "run.json"), JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord));
+
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.LoadAsync(run.RunId));
+    }
+
+    [Fact]
+    public async Task Issued_report_path_through_directory_link_is_rejected()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var run = new TestRunRecord { RunId = "linked-evidence" };
+        var directory = store.GetRunDirectory(run.RunId);
+        var outside = Path.Combine(temp.Path, "outside-issued");
+        var issued = Path.Combine(directory, "issued");
+        var alias = Path.Combine(issued, "status");
+        _ = Directory.CreateDirectory(outside);
+        _ = Directory.CreateDirectory(issued);
+        await File.WriteAllTextAsync(Path.Combine(outside, "secret.pdf"), "not run evidence");
+        if (OperatingSystem.IsWindows())
+        {
+            using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{alias}\" \"{outside}\"")
+            { UseShellExecute = false, CreateNoWindow = true });
+            Assert.NotNull(process);
+            await process.WaitForExitAsync();
+            Assert.Equal(0, process.ExitCode);
+        }
+        else
+        {
+            _ = Directory.CreateSymbolicLink(alias, outside);
+        }
+
+        try
+        {
+            run.Reports = [new() { Kind = ReportKinds.Status, Role = ReportArtifactRoles.Issued, PdfPath = Path.Combine(alias, "secret.pdf") }];
+            await File.WriteAllTextAsync(Path.Combine(directory, "run.json"), JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord));
+            _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.LoadAsync(run.RunId));
+        }
+        finally { Directory.Delete(alias); }
+    }
+
+    [Fact]
+    public async Task Working_report_cannot_claim_an_issued_role_directory()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var directory = store.GetRunDirectory("wrong-role");
+        var issued = Path.Combine(directory, "issued", "status.pdf");
+        _ = Directory.CreateDirectory(Path.GetDirectoryName(issued)!);
+        await File.WriteAllTextAsync(issued, "not working evidence");
+        var run = new TestRunRecord
+        {
+            RunId = "wrong-role",
+            Reports = [new() { Kind = ReportKinds.Status, Role = ReportArtifactRoles.Working, PdfPath = issued }],
+        };
+        await File.WriteAllTextAsync(Path.Combine(directory, "run.json"),
+            JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord));
+
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.LoadAsync(run.RunId));
+    }
+
+    [Fact]
+    public async Task Legacy_issued_report_cannot_attach_a_revision_snapshot()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var directory = store.GetRunDirectory("legacy-snapshot");
+        var issuedDirectory = Path.Combine(directory, ReportArtifactRoles.DirectoryName);
+        _ = Directory.CreateDirectory(issuedDirectory);
+        await File.WriteAllTextAsync(Path.Combine(issuedDirectory, "status.pdf"), "legacy issue");
+        await File.WriteAllTextAsync(Path.Combine(issuedDirectory, "run.snapshot.json"), "unowned snapshot");
+        var run = new TestRunRecord
+        {
+            RunId = "legacy-snapshot",
+            Reports =
+            [
+                new()
+                {
+                    Kind = ReportKinds.Status,
+                    Role = ReportArtifactRoles.Issued,
+                    PdfPath = "issued/status.pdf",
+                    RunSnapshotPath = "issued/run.snapshot.json",
+                },
+            ],
+        };
+        await File.WriteAllTextAsync(Path.Combine(directory, "run.json"),
+            JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord));
+
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.LoadAsync(run.RunId));
+    }
+
+    [Fact]
+    public async Task Relative_evidence_survives_moving_the_complete_run_store()
+    {
+        using var temp = new TempDataDirectory();
+        var firstRoot = Path.Combine(temp.Path, "first-runs");
+        var first = new FileRunStore(firstRoot);
+        var run = new TestRunRecord { RunId = "movable" };
+        var pdf = Path.Combine(first.GetRunDirectory(run.RunId), "status.pdf");
+        await File.WriteAllTextAsync(pdf, "owned report");
+        run.Reports = [new() { Kind = ReportKinds.Status, Role = ReportArtifactRoles.Working, PdfPath = pdf }];
+        await first.SaveAsync(run);
+
+        var movedRoot = Path.Combine(temp.Path, "moved-runs");
+        Directory.Move(firstRoot, movedRoot);
+        var moved = new FileRunStore(movedRoot);
+        var loaded = Assert.IsType<TestRunRecord>(await moved.LoadAsync(run.RunId));
+        var captured = Path.Combine(temp.Path, "captured.pdf");
+        RunEvidenceFiles.CopyTo(moved.GetRunDirectory(run.RunId), loaded.Reports[0].PdfPath,
+            RunEvidenceLocation.RunRoot, captured);
+
+        Assert.Equal("owned report", await File.ReadAllTextAsync(captured));
+        Assert.StartsWith(movedRoot, loaded.Reports[0].PdfPath, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Contained_legacy_absolute_path_migrates_before_store_relocation()
+    {
+        using var temp = new TempDataDirectory();
+        var firstRoot = Path.Combine(temp.Path, "legacy-runs");
+        var first = new FileRunStore(firstRoot);
+        var run = new TestRunRecord { RunId = "legacy-migration" };
+        var directory = first.GetRunDirectory(run.RunId);
+        var pdf = Path.Combine(directory, "status.pdf");
+        await File.WriteAllTextAsync(pdf, "legacy bytes");
+        run.Reports = [new() { Kind = ReportKinds.Status, Role = ReportArtifactRoles.Working, PdfPath = pdf }];
+        await File.WriteAllTextAsync(Path.Combine(directory, "run.json"),
+            JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord));
+
+        var loaded = Assert.IsType<TestRunRecord>(await first.LoadAsync(run.RunId));
+        await first.SaveAsync(loaded);
+        using (var document = JsonDocument.Parse(await File.ReadAllBytesAsync(Path.Combine(directory, "run.json"))))
+            Assert.Equal("status.pdf", document.RootElement.GetProperty("reports")[0].GetProperty("pdfPath").GetString());
+
+        var movedRoot = Path.Combine(temp.Path, "legacy-moved");
+        Directory.Move(firstRoot, movedRoot);
+        var moved = new FileRunStore(movedRoot);
+        var migrated = Assert.IsType<TestRunRecord>(await moved.LoadAsync(run.RunId));
+
+        Assert.Equal("legacy bytes", await File.ReadAllTextAsync(migrated.Reports[0].PdfPath));
+    }
+
+    [Fact]
+    public async Task Working_report_file_link_is_rejected_on_load()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var run = new TestRunRecord { RunId = "linked-working" };
+        var directory = store.GetRunDirectory(run.RunId);
+        var outside = Path.Combine(temp.Path, "outside.pdf");
+        var linked = Path.Combine(directory, "status.pdf");
+        await File.WriteAllTextAsync(outside, "outside bytes");
+        _ = File.CreateSymbolicLink(linked, outside);
+        run.Reports = [new() { Kind = ReportKinds.Status, Role = ReportArtifactRoles.Working, PdfPath = "status.pdf" }];
+        await File.WriteAllTextAsync(Path.Combine(directory, "run.json"),
+            JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord));
+
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.LoadAsync(run.RunId));
+    }
+
+    [Fact]
+    public async Task Copy_uses_opened_identity_when_source_name_is_replaced()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var directory = store.GetRunDirectory("replacement");
+        var source = Path.Combine(directory, "status.pdf");
+        var original = source + ".original";
+        var captured = Path.Combine(temp.Path, "captured.pdf");
+        await File.WriteAllTextAsync(source, "original bytes");
+        Exception? replacementFailure = null;
+        RunEvidenceFiles.AfterOpenForTesting = _ =>
+        {
+            try
+            {
+                File.Move(source, original);
+                File.WriteAllText(source, "replacement bytes");
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                replacementFailure = error;
+            }
+        };
+        try
+        {
+            RunEvidenceFiles.CopyTo(directory, source, RunEvidenceLocation.RunRoot, captured);
+        }
+        finally { RunEvidenceFiles.AfterOpenForTesting = null; }
+
+        Assert.Equal("original bytes", await File.ReadAllTextAsync(captured));
+        Assert.True(replacementFailure is not null || await File.ReadAllTextAsync(source) == "replacement bytes");
+    }
+
+    [Fact]
+    public void Copy_failure_does_not_delete_a_destination_owned_by_another_attempt()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var directory = store.GetRunDirectory("existing-destination");
+        var source = Path.Combine(directory, "status.pdf");
+        var destination = Path.Combine(temp.Path, "captured.pdf");
+        File.WriteAllText(source, "owned source");
+        File.WriteAllText(destination, "other attempt");
+
+        _ = Assert.Throws<IOException>(() =>
+            RunEvidenceFiles.CopyTo(directory, source, RunEvidenceLocation.RunRoot, destination));
+
+        Assert.Equal("other attempt", File.ReadAllText(destination));
+    }
+
+    [Fact]
+    public void Opened_parent_handle_never_follows_a_replacement_link()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var directory = store.GetRunDirectory("parent-replacement");
+        var issued = Path.Combine(directory, "issued");
+        var originalIssued = Path.Combine(directory, "issued-original");
+        var revision = Path.Combine(issued, "status", "rev1");
+        var source = Path.Combine(revision, "status-rev1.pdf");
+        var outside = Path.Combine(temp.Path, "outside");
+        var redirected = Path.Combine(outside, "status", "rev1", "status-rev1.pdf");
+        var captured = Path.Combine(temp.Path, "captured-parent.pdf");
+        _ = Directory.CreateDirectory(revision);
+        _ = Directory.CreateDirectory(Path.GetDirectoryName(redirected)!);
+        File.WriteAllText(source, "original owned bytes");
+        File.WriteAllText(redirected, "redirected bytes");
+        var replaced = false;
+        RunEvidenceFiles.AfterDirectoryOpenForTesting = opened =>
+        {
+            if (replaced || !string.Equals(opened, issued, StringComparison.Ordinal)) return;
+            replaced = true;
+            Directory.Move(issued, originalIssued);
+            _ = Directory.CreateSymbolicLink(issued, outside);
+        };
+        try
+        {
+            RunEvidenceFiles.CopyTo(directory, source, RunEvidenceLocation.Issued, captured);
+        }
+        finally
+        {
+            RunEvidenceFiles.AfterDirectoryOpenForTesting = null;
+            if (new DirectoryInfo(issued).LinkTarget is not null) Directory.Delete(issued);
+            if (Directory.Exists(originalIssued)) Directory.Move(originalIssued, issued);
+        }
+
+        Assert.True(replaced);
+        Assert.Equal("original owned bytes", File.ReadAllText(captured));
+    }
+
     [Theory]
     [InlineData(3)]
     [InlineData(999)]

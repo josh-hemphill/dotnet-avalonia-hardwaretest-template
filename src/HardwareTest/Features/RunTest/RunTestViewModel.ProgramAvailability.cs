@@ -115,6 +115,11 @@ public partial class RunTestViewModel
             var afterArtifacts = ReadReferenceArtifactHashes(program);
             if (beforeArtifacts != afterArtifacts)
                 throw new InvalidOperationException("The compiled plan or sidecar changed while loading. Reload the complete bench program before Run.");
+            if (afterArtifacts is { } admitted
+                && (_plan.LoadedProgramArtifactIdentity is not { } loadedIdentity
+                    || !string.Equals(loadedIdentity.PlanSha256, admitted.Plan, StringComparison.OrdinalIgnoreCase)
+                    || !string.Equals(loadedIdentity.ProgramSidecarSha256 ?? string.Empty, admitted.Sidecar, StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidOperationException("The Worker loaded different plan or sidecar bytes. Reload the complete bench program before Run.");
             cancellationToken.ThrowIfCancellationRequested();
             if (!IsCurrent()) return;
             await StationOverrides.ApplySavedParameterOverridesAsync(program.Id, cancellationToken).ConfigureAwait(false);

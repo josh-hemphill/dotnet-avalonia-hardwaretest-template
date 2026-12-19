@@ -23,12 +23,16 @@ internal static class ReportEvidenceWriteGuard
             }
             throw new InvalidOperationException("This run is read-only; reports cannot be changed.");
         }
-        StationHealthEvidence.Validate(run);
-        _ = CommissioningKey.Resolve(run);
+        var documentPath = Path.Combine(runDirectory, "run.json");
         DocumentSchemaGate.RequireWritable(SchemaDocumentTypes.TestRunRecord, run.SchemaVersion,
-            SchemaVersions.TestRunRecord, Path.Combine(runDirectory, "run.json"), run.AppVersion);
-        CurrentDocumentFile.ValidateWriteDestinationAsync(Path.Combine(runDirectory, "run.json"),
+            SchemaVersions.TestRunRecord, documentPath, run.AppVersion);
+        RunEvidenceFiles.RequireRunDocument(documentPath);
+        RunEvidenceFiles.RequireRunDocument(documentPath + ".bak");
+        CurrentDocumentFile.ValidateWriteDestinationAsync(documentPath,
                 AppJsonContext.Default.TestRunRecord, SchemaDocumentTypes.TestRunRecord, SchemaVersions.TestRunRecord)
             .GetAwaiter().GetResult();
+        StationHealthEvidence.Validate(run);
+        _ = CommissioningKey.Resolve(run);
+        RunEvidenceFiles.Validate(run, runDirectory);
     }
 }

@@ -12,10 +12,14 @@ using HardwareTest.Deployment;
 var deployment = new StationDeployment("station-deployment.json");
 await deployment.AssembleAsync("station-payload", cancellationToken);
 await StationDeployment.InstallAsync("station-payload", "station", cancellationToken);
+// Administrator provisioning activates machine policy v1 for this installation.
+await StationDeployment.LaunchAsync("station", cancellationToken);
 var evidence = await StationDeployment.SmokeAsync("station", "evidence", cancellationToken);
 ```
 
-A custom runner can inspect the smoke receipt and the full `run.json` and apply its own acceptance checks. Tooling that creates an installer or system image can call `BuildArtifactAsync`. Adapter commands receive the same staged payload that `InstallAsync` consumes. The CLI calls these SDK entry points too.
+A custom runner can inspect the smoke receipt and the full `run.json` and apply its own acceptance checks. Tooling that creates an installer or system image can call `BuildArtifactAsync`. To reverify a supplied artifact, call `VerifyArtifactAsync` with a SHA-256 obtained from an authenticated channel outside the artifact directory; the colocated receipt is not an approval source. Adapter commands receive the same staged payload that `InstallAsync` consumes. The CLI calls these SDK entry points too.
+
+`LaunchAsync` is production-only: it requires authenticated [machine policy v1](../../docs/machine-policy-v1.md) in the fixed platform machine directory. The policy and its independent release evidence must select the canonical installation and exact Operator/Worker pair. Launch strips ambient `HARDWARETEST_*` settings and supplies only the verified installed plugin directories. Provision policy/evidence atomically after install; roll the release, evidence, and policy generation back as one pair.
 
 The SDK package is available as `HardwareTest.Deployment.<version>.nupkg` alongside the matching GitHub Release. Use an approved NuGet feed or a local package source that contains the verified package. The package targets .NET 10 and deploys applications from the native release archive. The prebuilt release CLI runs directly on Windows or Linux x64.
 
@@ -43,6 +47,14 @@ Use `verify` to check the staged application and seed inventory, executable perm
 Use a unique custom program ID. Assembly stages the selected plan and its sidecar together in the Operator catalog. For a packed workspace, the program archive must match the package name and version in Authoring’s ship manifest. It must contain the requested plan and its adjacent sidecar. A plugin cannot supply a missing plan. Nested asset paths are preserved. For a compiled directory, an existing adjacent `bench-program.json` is included automatically. Keep that receipt with its original files, or export a new set after editing. A stale receipt stops assembly. When the source has no receipt, assembly creates one for the exact staged bytes.
 
 Use the matching Operator release. Validation and smoke resolve the installed ID through the Operator catalog and check the selected path, both file hashes and the required Operator capability. Legacy loose plans directly under `Programs` remain supported.
+
+### Machine policy v1 migration and rollback
+
+Physical execution additionally requires an administrator-provisioned `policy.json` at `/etc/hardwaretest` on Linux, `/Library/Application Support/HardwareTest` on macOS, or the known `ProgramData/HardwareTest` folder on Windows. Use the existing station policy v1 envelope. Add a `physicalAdmission` section with its own schemaVersion 1, matching generation, stationId, production stationMode, canonical Operator binary directory as installationDirectory, backend, relative modulePath and moduleSha256, current ECDSA feedback signers, and each approved installation-relative plan with its plan and sidecar hashes. Match the applicable stationReceiptSha256 or offlineLockSha256 to an independently approved pin under packages. Operator and Worker validate their installed binaries against the same authenticated release evidence before using this section. A missing, inconsistent or stale section disables physical operation. The managed module must expose exactly one public parameterless `IPhysicalRunInterlockFactory` whose backend matches policy; mock-only stations do not load it. Policy pins exactly one independent `station-receipt.json` or offline lock digest. Settings, recipe seeds, command-line options, environment variables, kit files, and user data cannot supply this authority.
+
+Migrate by installing and verifying the complete release first, provisioning the interlock module and protected policy from an elevated site tool, then restarting Operator so Operator and Worker independently resolve the same policy generation. On Unix, the policy, artifacts, and ancestors must be root-owned without group/other write access; on Windows they must be Administrator/SYSTEM-owned with protected ACLs and no unprivileged write, rename, or delete grant. Do not use links or multiple approvals for one program. Retire the prior signer and policy only after the replacement station reports matched recovery feedback.
+
+Rollback is a complete, administrator-owned release operation: restore the prior application with its original receipt or offline lock and exact program pair, publish a new higher policy generation that pins those restored bytes and current signer, and restart both processes. Never copy only an old plan, sidecar, module, policy, or mutable settings file. If terminal shutdown or recovery feedback is absent, leave physical enable disabled and the station unavailable until independent recovery is confirmed.
 
 The `smoke` object uses the selected program's Operator session rules. Supply required built-in values as `dutSerial`, `dutPartNumber` and `dutRevision`. The default serial is `SMOKE`. Set `"dutSerial": ""` to exercise a serial-free station health program. Send custom fields as strings under `sessionFields`. A mock operator named `Deployment smoke test` satisfies the operator name requirement. This identity provides no physical badge or signing evidence.
 

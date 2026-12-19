@@ -22,6 +22,8 @@ public sealed partial class OpenTapSession
             else
             {
                 step.Enabled = enabled;
+                _planGeneration = checked(_planGeneration + 1);
+                InvalidateRunChallenge();
             }
             ClearReferencePreparation();
             RefreshTreeSettings();
@@ -36,7 +38,10 @@ public sealed partial class OpenTapSession
             if (IsExecuting || _editingPlan) return false;
             using var edit = EnterPlanEdit_NoLock();
 
-            if (sampleCount is <= 0 || intervalMs is < 0 || FindStepByPath(stepPath) is not AcquireVoltageStep)
+            if (FindStepByPath(stepPath) is not AcquireVoltageStep acquire
+                || !BasicExecutionLimits.IsValidAcquisition(
+                    sampleCount ?? acquire.SampleCount,
+                    intervalMs ?? acquire.IntervalMs))
             {
                 return false;
             }
@@ -136,6 +141,11 @@ public sealed partial class OpenTapSession
         }
 
         var ok = OpenTapParameterBridge.TrySet(owner, memberName, value, out var refreshTree);
+        if (ok)
+        {
+            _planGeneration = checked(_planGeneration + 1);
+            InvalidateRunChallenge();
+        }
         if (ok || refreshTree) ClearReferencePreparation();
         if (refreshTree) RefreshTreeSettings();
         return ok;
@@ -224,7 +234,12 @@ public sealed partial class OpenTapSession
             if (IsExecuting || _editingPlan) return false;
             using var edit = EnterPlanEdit_NoLock();
             var bound = TryBindSlotResource_NoLock(slotName, resource);
-            if (bound) ClearReferencePreparation();
+            if (bound)
+            {
+                _stationGeneration = checked(_stationGeneration + 1);
+                InvalidateRunChallenge();
+                ClearReferencePreparation();
+            }
             return bound;
         }
     }

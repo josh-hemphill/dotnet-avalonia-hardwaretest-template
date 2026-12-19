@@ -50,8 +50,13 @@ public sealed class BitSweepAcquireStep : RuntimeAwareTestStep
 
     public override void Run()
     {
+        var hardwareOperations = BasicExecutionLimits.AcquisitionHardwareOperations(BitCount, IntervalMs);
+        if (Instrument is not null)
+        {
+            ReserveHardwareOperations(hardwareOperations);
+        }
         WaitIfPaused();
-        var count = Math.Max(1, BitCount);
+        var count = BitCount;
         var scripted = SeriesComplianceModes.ParseScriptedValues(ScriptedValues);
         var values = new List<double>(count);
         var failed = false;
@@ -157,6 +162,7 @@ public sealed class PublishSeriesComplianceStep : RuntimeAwareTestStep
 
     public override void Run()
     {
+        BasicExecutionLimits.ValidateInterval(IntervalMs, nameof(IntervalMs));
         WaitIfPaused();
         var values = SeriesComplianceModes.ParseScriptedValues(Values);
         Publish(Results, values, LimitLow, LimitHigh, IntervalMs);

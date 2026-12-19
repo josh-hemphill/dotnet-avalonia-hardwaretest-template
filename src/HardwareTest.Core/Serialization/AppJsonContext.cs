@@ -17,6 +17,7 @@ namespace HardwareTest.Core.Serialization;
     UseStringEnumConverter = true)]
 [JsonSerializable(typeof(RestorationNotice))]
 [JsonSerializable(typeof(AppSettings))]
+[JsonSerializable(typeof(PhysicalSigningBackend))]
 [JsonSerializable(typeof(UiState))]
 [JsonSerializable(typeof(PlanSlotOverride))]
 [JsonSerializable(typeof(List<PlanSlotOverride>))]

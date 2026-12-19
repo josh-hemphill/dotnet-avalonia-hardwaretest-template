@@ -314,6 +314,10 @@ public sealed class RunFlowE2ETests
             Dispatcher.UIThread.RunJobs();
         }
         Select(SampleProgramFactory.MeanGteStepId);
+        var threshold = OpenTapParameterInfo.FormatStepMemberKey(SampleProgramFactory.MeanGteStepId.ToString(), "Threshold");
+        // The incoming parameter fields can move Apply while the setup pane is laying out.
+        await E2EHarness.WaitUntilAsync(() => vm.StationOverrides.HasParameterFields &&
+            vm.StationOverrides.ParameterFields.Any(field => field.Id == threshold));
         var details = Assert.Single(shown.Window.GetVisualDescendants().OfType<RunDetailsWorkspaceView>(), view => view.IsEffectivelyVisible);
         TextBox Field(string hint) => Assert.Single(details.GetVisualDescendants().OfType<TextBox>(), box => box.PlaceholderText == hint);
         var apply = Assert.Single(details.GetVisualDescendants().OfType<Button>(), button => Equals(button.Content, "Apply"));
@@ -323,7 +327,6 @@ public sealed class RunFlowE2ETests
         vm.StationOverrides.DebugSlotName = "DMM";
         Field("Resource").Text = "MOCK::ALTERNATE";
         var original = host.InstrumentSlots.Single(slot => slot.Name == "DMM").ResourceName;
-        var threshold = OpenTapParameterInfo.FormatStepMemberKey(SampleProgramFactory.MeanGteStepId.ToString(), "Threshold");
         foreach (var badInput in new[] { "NaN", "-Infinity", "1e999", "1.2.3" })
         {
             Field("Mean threshold").Text = badInput;
@@ -335,8 +338,12 @@ public sealed class RunFlowE2ETests
             Assert.Equal("0", unchanged);
         }
         Field("Mean threshold").Text = "-1.25";
-        Dispatcher.UIThread.RunJobs();
+        await E2EHarness.PumpUiAsync();
+        Assert.Equal("-1.25", vm.StationOverrides.DebugThresholdText);
+        var clicks = 0;
+        apply.Click += (_, _) => clicks++;
         OperatorWorkflowUiTests.Click(apply);
+        Assert.Equal(1, clicks);
         Assert.True(host.TryGetParameter(threshold, out var changed));
         Assert.Equal("-1.25", changed);
 

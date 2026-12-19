@@ -70,4 +70,24 @@ public sealed class ReportAttestationStampTests
         });
         Assert.Equal("contact: Jane Certifier (contact, CARD-1)", summary);
     }
+
+    [Fact]
+    public void Mock_evidence_is_unambiguously_nonproduction()
+    {
+        var attestation = new ReportAttestation
+        {
+            Kind = AttestationKind.Signed,
+            DisplayName = MockOperatorCredentialBroker.MockDisplayName,
+            Serial = MockOperatorCredentialBroker.MockSerial,
+            Transport = CredentialTransport.Contactless,
+            Algorithm = AttestationAlgorithm.MockHmac,
+            Source = AttestationSource.IsolatedMock,
+            NonProduction = true,
+        };
+
+        ReportAttestationStamp.FormatInputs(attestation, out var kind, out var detail, out _);
+        Assert.Contains("NON-PRODUCTION", kind, StringComparison.Ordinal);
+        Assert.StartsWith("NON-PRODUCTION", detail, StringComparison.Ordinal);
+        Assert.Contains("[NON-PRODUCTION]", ReportAttestationStamp.FormatSummary(attestation), StringComparison.Ordinal);
+    }
 }

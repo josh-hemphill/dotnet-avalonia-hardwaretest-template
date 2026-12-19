@@ -38,6 +38,15 @@ public static class Composition
         var buildInfo = OpenTapBuildInfo.Attach(BuildInfo.FromEntryAssembly());
         _ = services.AddSingleton(buildInfo);
         _ = services.AddHardwareTestCore(settingsStore);
+        // The final registration replaces Core's mock default only for a physical station.
+        // Policy fixes the module path, digest, backend, station identity, and signer set.
+        if (!settingsStore.AppSettings.UseMockVisa
+            || settingsStore.AppSettings.SerialEndpoints.Any(endpoint => endpoint is not null
+                && !StationSerialEndpoint.IsMockAddress(endpoint.Address)))
+        {
+            _ = services.AddSingleton<ISafetyController>(_ =>
+                HardwareTest.MachinePolicy.PhysicalAdmissionPolicy.LoadInstalledInterlock(AppContext.BaseDirectory));
+        }
         _ = services.AddHardwareTestReporting();
         _ = services.AddSingleton<IBenchReferenceStore>(sp => new FileBenchReferenceStore(settingsStore.RootDirectory, sp.GetRequiredService<IClock>()));
         _ = services.AddSingleton<IShellHost>(_ => new ShellHost(settingsStore));

@@ -103,7 +103,7 @@ public partial class ResultsViewModel
     [Reactive] private bool _isBusy;
 
     public event EventHandler<string>? ReportOpened;
-    public event EventHandler<string>? CertifiedPrintReady;
+    public event EventHandler<ReportActionAuthorization>? CertifiedPrintReady;
 
     public bool HasRuns => Runs.Count > 0;
 
@@ -447,8 +447,10 @@ public partial class ResultsViewModel
             var label = "Verification failed";
             try
             {
-                if (_attestation?.HasValidAttestationForPdf(run, item.Kind, item.PdfPath) == true)
-                    label = stamp?.Kind == AttestationKind.Signed ? stamp.Algorithm == AttestationAlgorithm.MockHmac ? "Digitally signed (mock)" : "Digitally signed" : "Presence attested";
+                if (string.Equals(stamp?.Kind, AttestationKind.Presence, StringComparison.OrdinalIgnoreCase))
+                    label = "Presence recorded · fresh capture required";
+                else if (_attestation?.HasValidAttestationForPdf(run, item.Kind, item.PdfPath) == true)
+                    label = stamp?.Algorithm == AttestationAlgorithm.MockHmac ? "Digitally signed (mock)" : "Digitally signed";
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { }
             return $"{label} · {stamp?.DisplayName ?? "Unknown signer"} · {stamp?.CapturedAt:u} · revision {item.RevisionNumber}";

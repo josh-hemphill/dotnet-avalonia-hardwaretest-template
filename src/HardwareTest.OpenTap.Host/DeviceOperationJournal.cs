@@ -16,7 +16,8 @@ namespace HardwareTest.OpenTap.Host;
 /// <summary>Per-attempt accounting. Broker observations are evidence, not another
 /// vote against the same operation. An unmatched observation remains fatal.</summary>
 internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, DeviceRecoveryPolicy policy, IClock clock,
-    DateTimeOffset started, CancellationToken runStop, OpenTapRunControlState control, Action<string> permanentFailure) : IDeviceOperationJournal
+    DateTimeOffset started, CancellationToken runStop, OpenTapRunControlState control, Action<string> permanentFailure,
+    Action<int> reserveHardwareOperations, ResultRetentionBudget retentionBudget, Action<string> resourceLimitFailure) : IDeviceOperationJournal
 {
     private readonly object _sync = new();
     private readonly List<Failure> _failures = [];
@@ -236,6 +237,7 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
                     _lastStarted[connection.Id] = sequence;
                 }
             }
+            reserveHardwareOperations(1);
             dispatched = true;
             var result = invoke(linked.Token);
             if (retry is not null)
@@ -385,6 +387,16 @@ internal sealed class DeviceOperationJournal(TestPlan plan, Guid attempt, Device
         };
         var data = new DeviceAuditEvent(attempt, fault.Owner.Id, fault.Owner.Owner, fault.Owner.Endpoint, fault.Owner.DriverId,
             fault.Slot, fault.Request.Operation.ToString(), fault.Sequence, sequence, fault.Reservation, fault.Replacement, detail, channel, range);
+        var estimatedBytes = PlanExecutionBudget.SaturatingAdd(
+            512,
+            PlanExecutionBudget.SaturatingMultiply(name.Length + (long)(detail?.Length ?? 0), 2));
+        if (!retentionBudget.TryReserve(1, estimatedBytes))
+        {
+            resourceLimitFailure(
+                $"Run exceeded the retained-result budget of {retentionBudget.MaximumRows} rows or {retentionBudget.MaximumBytes} estimated bytes.");
+            return;
+        }
+
         _events.Add(new()
         {
             Name = name, Timestamp = now, ElapsedMs = (now - started).TotalMilliseconds,

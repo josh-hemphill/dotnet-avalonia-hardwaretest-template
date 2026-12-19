@@ -404,8 +404,12 @@ public sealed class FixtureConfigurationsStep : RuntimeAwareTestStep
 }
 
 [Display("Fixture Safe Shutdown", Groups: ["HardwareTest Examples"])]
-public sealed class FixtureShutdownStep : RuntimeAwareTestStep, ISafeShutdownStep
+public sealed class FixtureShutdownStep : RuntimeAwareTestStep, ISafeShutdownStep, IExecutionResourceCost
 {
+    // One in-memory fixture reset, with no normal instrument operations.
+    int IExecutionResourceCost.MaximumHardwareOperations => 0;
+    int IExecutionResourceCost.MaximumSafetyCleanupOperations => 1;
+
     public override void Run()
     {
         FixtureProcedureStep.FindRoot(this).ResetFixture();

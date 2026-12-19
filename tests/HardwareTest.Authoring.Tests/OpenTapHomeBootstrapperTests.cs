@@ -116,13 +116,21 @@ public sealed class OpenTapHomeBootstrapperTests
             """.Replace("0.4.0-alpha.2", HardwareTest.OpenTap.Host.PublishedInstrumentComponents.BundledVersion));
 
         var workspace = AuthoringWorkspaceLoader.Load(workspaceRoot);
-        var home = new OpenTapHomeBootstrapper().Bootstrap(
-            workspace,
-            new BootstrapOptions { HomeDirectory = NewTempDir(), Offline = true });
-
-        Assert.Contains(
-            "InstrumentComponents.OpenTap",
-            OpenTapHomeBootstrapper.ListInstalledPackages(home).Select(p => p.Name));
+        var developmentRoot = NewTempDir();
+        var selected = Path.Combine(developmentRoot, "disposable");
+        var policy = AuthoringMachinePolicyFixture.Development(workspaceRoot, developmentRoot);
+        var bootstrapper = new OpenTapHomeBootstrapper { ApprovalPolicy = policy };
+        var observed = false;
+        bootstrapper.WithDevelopmentHome(workspace, new BootstrapOptions
+        {
+            HomeDirectory = selected, Offline = true, AllowUnsignedDevelopmentPackages = true,
+        }, home =>
+        {
+            observed = true;
+            Assert.Contains("InstrumentComponents.OpenTap", OpenTapHomeBootstrapper.ListInstalledPackages(home).Select(p => p.Name));
+        });
+        Assert.True(observed);
+        Assert.False(Directory.Exists(selected));
     }
 
     [Fact]
@@ -149,18 +157,22 @@ public sealed class OpenTapHomeBootstrapperTests
         CopyLibraryInput(icDir);
 
         var workspace = AuthoringWorkspaceLoader.Load(workspaceRoot);
-        var home = new OpenTapHomeBootstrapper().Bootstrap(
-            workspace,
-            new BootstrapOptions
-            {
-                HomeDirectory = NewTempDir(),
-                InstrumentComponentsPackagePath = icDir,
-                Offline = true,
-            });
-
-        Assert.Contains(
-            "InstrumentComponents.OpenTap",
-            OpenTapHomeBootstrapper.ListInstalledPackages(home).Select(p => p.Name));
+        var developmentRoot = NewTempDir();
+        var selected = Path.Combine(developmentRoot, "disposable");
+        var policy = AuthoringMachinePolicyFixture.Development(workspaceRoot, developmentRoot);
+        var bootstrapper = new OpenTapHomeBootstrapper { ApprovalPolicy = policy };
+        var observed = false;
+        bootstrapper.WithDevelopmentHome(workspace, new BootstrapOptions
+        {
+            HomeDirectory = selected, Offline = true, AllowUnsignedDevelopmentPackages = true,
+            InstrumentComponentsPackagePath = icDir,
+        }, home =>
+        {
+            observed = true;
+            Assert.Contains("InstrumentComponents.OpenTap", OpenTapHomeBootstrapper.ListInstalledPackages(home).Select(p => p.Name));
+        });
+        Assert.True(observed);
+        Assert.False(Directory.Exists(selected));
     }
 
     private static void CopyLibraryInput(string destination)
@@ -185,7 +197,7 @@ public sealed class OpenTapHomeBootstrapperTests
             stream.Write(Encoding.UTF8.GetBytes(xml));
         }
 
-        var home = new OpenTapHomeBootstrapper().Bootstrap(
+        var home = AuthoringMachinePolicyFixture.ForPackages(workspace.Root, (tapPackage, "TUI", "1.0.0")).Bootstrap(
             workspace,
             new BootstrapOptions
             {

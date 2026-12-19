@@ -74,8 +74,10 @@ public enum StationArtifactKind { Installer, Image }
 public sealed record StationCommand(string Executable, string[] Arguments);
 
 public sealed record StationFile(string Path, string Sha256, int? UnixMode);
+public sealed record StationProgramApproval(string ProgramId, string PlanPath, string PlanSha256,
+    string SidecarPath, string SidecarSha256, string HandoffPath, string HandoffSha256);
 public sealed record StationReceipt(int SchemaVersion, string Rid, string Release, string ReleaseSha256, string Plan,
-    string[] PluginDirectories, StationSmoke? Smoke, StationFile[] Files);
+    string[] PluginDirectories, StationSmoke? Smoke, StationProgramApproval Program, StationFile[] Files);
 public sealed record StationArtifactReceipt(string Name, StationArtifactKind Kind, string File, string Sha256, string StationReceiptSha256,
     DateTimeOffset VerifiedAt);
 public sealed record StationSmokeRequest(string Plan, string EvidenceDirectory, string[] PluginDirectories, StationSmoke Smoke);

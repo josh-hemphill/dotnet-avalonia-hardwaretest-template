@@ -12,6 +12,16 @@ public static partial class OfflineBenchRuntime
         return snapshot.Manifest;
     }
 
+    internal static OfflineBenchBundleManifest CheckBundle(string root, string operatorDirectory,
+        HardwareTest.MachinePolicy.MachinePolicySnapshot approvalPolicy, string? targetOS = null,
+        string? targetArchitecture = null, CancellationToken cancellationToken = default)
+    {
+        var snapshot = OfflineBenchBundle.Capture(root, targetOS ?? OfflineBenchBundle.CurrentOS,
+            targetArchitecture ?? OfflineBenchBundle.CurrentArchitecture, cancellationToken, approvalPolicy);
+        _ = Capture(operatorDirectory, snapshot, cancellationToken);
+        return snapshot.Manifest;
+    }
+
     internal static UnixFileMode ArchiveMode(OfflineBenchArchiveData archive, string path)
         => archive.ExecutableModes.TryGetValue(path, out var mode) ? mode & (UnixFileMode)0x1FF : (UnixFileMode)0x1A4;
 

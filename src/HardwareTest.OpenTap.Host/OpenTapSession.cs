@@ -1,7 +1,6 @@
 using System.Collections.Frozen;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
-using System.Security.Cryptography;
 using System.Text.Json;
 using HardwareTest.Core.BenchReferences;
 using HardwareTest.Core.Hardware;
@@ -9,6 +8,7 @@ using HardwareTest.Core.Runs;
 using HardwareTest.Core.Settings;
 using HardwareTest.Core.Spectra;
 using HardwareTest.Core.Time;
+using HardwareTest.MachinePolicy;
 using HardwareTest.OpenTap.Plugins.Basic;
 using OpenTap;
 using Serilog;
@@ -26,7 +26,9 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
     private readonly AppSettings _settings;
     private readonly object _sync = new();
     private readonly OpenTapHostCatalog _catalog;
+    private readonly Func<PhysicalPolicySnapshot> _machinePolicy;
     private TestPlan? _plan;
+    private PlanExecutionAdmission? _executionAdmission;
     private IReadOnlyDictionary<string, string> _stationSlotAddresses = FrozenDictionary<string, string>.Empty;
     private List<Instrument> _instruments = [];
     private HardwareDut? _dut;
@@ -37,6 +39,8 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
     private readonly IBenchOperationCoordinator? _bench;
     private readonly bool _cancelExecuteWithToken;
     private readonly IClock _clock;
+    private readonly ExecutionResourceLimits? _resourceLimits;
+    private readonly Action<TestPlan>? _bindFixtureDevices;
     /// 0 = idle, 1 = a run holds the single-flight gate.
     private int _runGate;
     private bool _editingPlan;
@@ -53,6 +57,8 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
     private bool _pausedBeforeRun;
     private bool _referenceAcceptancePrepared;
     private bool _referenceAcquisition;
+    private long _planGeneration;
+    private long _stationGeneration;
 
     /// <param name="cancelExecuteWithToken">
     /// The Worker registers the run token to abort the isolated engine thread during
@@ -66,16 +72,21 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         IBenchOperationCoordinator? bench = null,
         bool cancelExecuteWithToken = false,
         IClock? clock = null)
-        : this(settings, logger, visaBroker, bench, cancelExecuteWithToken, clock, null) { }
+        : this(settings, logger, visaBroker, bench, cancelExecuteWithToken, clock, null, null) { }
     internal OpenTapSession(AppSettings? settings, ILogger? logger, IVisaBroker? visaBroker,
         IBenchOperationCoordinator? bench, bool cancelExecuteWithToken, IClock? clock,
-        Func<string, Ivi.Visa.AccessModes, int, Ivi.Visa.IVisaSession>? nativeOpen)
+        Func<string, Ivi.Visa.AccessModes, int, Ivi.Visa.IVisaSession>? nativeOpen,
+        Func<PhysicalPolicySnapshot>? machinePolicy = null, Action<TestPlan>? bindFixtureDevices = null,
+        ExecutionResourceLimits? resourceLimits = null)
     {
         _settings = settings ?? new AppSettings();
         _logger = logger ?? Serilog.Log.ForContext<OpenTapSession>();
         _bench = bench;
         _cancelExecuteWithToken = cancelExecuteWithToken;
         _clock = clock ?? SystemClock.Instance;
+        _resourceLimits = resourceLimits;
+        _bindFixtureDevices = bindFixtureDevices;
+        _machinePolicy = machinePolicy ?? (() => PhysicalAdmissionPolicy.LoadInstalled(AppContext.BaseDirectory));
         _serialDataDirectory = _settings.DataDirectory;
         _serialEndpoints = StationSerialEndpoint.Canonicalize(_settings.SerialEndpoints, allowMock: _settings.UseMockVisa && _settings.NativeGpibSimulation is not null)
             .ToFrozenDictionary(endpoint => endpoint.Slot, StringComparer.OrdinalIgnoreCase);
@@ -84,6 +95,9 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
 
     public string? LoadedPlanPath { get; private set; }
     public string? LoadedPlanName { get; private set; }
+    public OpenTapProgramArtifactIdentity? LoadedProgramArtifactIdentity { get; private set; }
+    public string? LoadedPlanSha256 => LoadedProgramArtifactIdentity?.PlanSha256;
+    public string? LoadedProgramSidecarSha256 => LoadedProgramArtifactIdentity?.ProgramSidecarSha256;
     public IReadOnlyList<OpenTapStepNode> StepTree => _stepTree;
     public IReadOnlyList<OpenTapInstrumentSlot> InstrumentSlots => _slots;
     public bool IsExecuting => Volatile.Read(ref _runGate) != 0;
@@ -99,7 +113,8 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         cancellationToken.ThrowIfCancellationRequested();
         _catalog.EnsurePlugins();
         var plan = SampleProgramFactory.Create();
-        BindPlan(plan, SampleProgramFactory.EmbeddedName, "Sample Hardware Suite (Demo)");
+        BindAdmittedPlan(plan, SampleProgramFactory.EmbeddedName, "Sample Hardware Suite (Demo)",
+            PlanExecutionAdmission.ForBuiltIn("sample", ProgramRequirements.Sample));
         return Task.CompletedTask;
     }
 
@@ -109,7 +124,8 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         cancellationToken.ThrowIfCancellationRequested();
         _catalog.EnsurePlugins();
         var plan = BoardDemoProgramFactory.Create();
-        BindPlan(plan, BoardDemoProgramFactory.EmbeddedName, BoardDemoProgramFactory.DisplayName);
+        BindAdmittedPlan(plan, BoardDemoProgramFactory.EmbeddedName, BoardDemoProgramFactory.DisplayName,
+            PlanExecutionAdmission.ForBuiltIn("board-demo", ProgramRequirements.Sample));
         return Task.CompletedTask;
     }
 
@@ -119,7 +135,8 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         cancellationToken.ThrowIfCancellationRequested();
         _catalog.EnsurePlugins();
         var plan = SweepDemoProgramFactory.Create();
-        BindPlan(plan, SweepDemoProgramFactory.EmbeddedName, SweepDemoProgramFactory.DisplayName);
+        BindAdmittedPlan(plan, SweepDemoProgramFactory.EmbeddedName, SweepDemoProgramFactory.DisplayName,
+            PlanExecutionAdmission.ForBuiltIn("sweep-demo", ProgramRequirements.Sample));
         return Task.CompletedTask;
     }
 
@@ -129,7 +146,8 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         cancellationToken.ThrowIfCancellationRequested();
         _catalog.EnsurePlugins();
         var plan = TimingDemoProgramFactory.Create();
-        BindPlan(plan, TimingDemoProgramFactory.EmbeddedName, TimingDemoProgramFactory.DisplayName);
+        BindAdmittedPlan(plan, TimingDemoProgramFactory.EmbeddedName, TimingDemoProgramFactory.DisplayName,
+            PlanExecutionAdmission.ForBuiltIn("timing-demo", ProgramRequirements.Sample));
         return Task.CompletedTask;
     }
 
@@ -139,7 +157,8 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         cancellationToken.ThrowIfCancellationRequested();
         _catalog.EnsurePlugins();
         var plan = EnvelopeSweepDemoProgramFactory.Create();
-        BindPlan(plan, EnvelopeSweepDemoProgramFactory.EmbeddedName, EnvelopeSweepDemoProgramFactory.DisplayName);
+        BindAdmittedPlan(plan, EnvelopeSweepDemoProgramFactory.EmbeddedName, EnvelopeSweepDemoProgramFactory.DisplayName,
+            PlanExecutionAdmission.ForBuiltIn("envelope-sweep-demo", ProgramRequirements.Sample));
         return Task.CompletedTask;
     }
 
@@ -149,7 +168,9 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         cancellationToken.ThrowIfCancellationRequested();
         _catalog.EnsurePlugins();
         var plan = StationHealthDemoProgramFactory.Create();
-        BindPlan(plan, StationHealthDemoProgramFactory.EmbeddedName, StationHealthDemoProgramFactory.DisplayName);
+        BindAdmittedPlan(plan, StationHealthDemoProgramFactory.EmbeddedName, StationHealthDemoProgramFactory.DisplayName,
+            PlanExecutionAdmission.ForBuiltIn(StationHealthDemoProgramFactory.CatalogId,
+                new ProgramRequirements { RequireSerial = false, RequireOperator = false }));
         return Task.CompletedTask;
     }
 
@@ -166,7 +187,8 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         }
 
         var display = Path.GetFileNameWithoutExtension(fixtureFileName);
-        BindPlan(Create(), fixtureFileName, display);
+        BindAdmittedPlan(Create(), fixtureFileName, display,
+            PlanExecutionAdmission.ForBuiltIn(display, ProgramRequirements.Sample));
         return Task.CompletedTask;
     }
 
@@ -180,24 +202,28 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             throw new FileNotFoundException("Test plan not found.", tapPlanPath);
         }
 
-        var source = File.ReadAllBytes(tapPlanPath);
+        var (source, sidecarSource) = PlanExecutionAdmission.ReadArtifactPair(tapPlanPath);
+        var planSha256 = BenchProgramHandoff.Hash(source);
         using var stream = new MemoryStream(source, writable: false);
         var plan = TestPlan.Load(stream, Path.GetFullPath(tapPlanPath));
         var provenance = plan.ChildTestSteps.OfType<IProcedureSourceIdentity>().ToArray();
         if (provenance.Length > 0)
         {
-            var hash = Convert.ToHexStringLower(SHA256.HashData(source));
-            foreach (var owner in provenance) owner.BindPlanSha256(hash);
+            foreach (var owner in provenance) owner.BindPlanSha256(planSha256);
         }
         LogicalInstrumentBindings.Canonicalize(plan, tapPlanPath);
         IReadOnlyList<SpectrumEnvelope> spectrumEnvelopes = [];
         string? simulationScenario = null;
+        ProgramSidecar? sidecar = null;
         var sidecarPath = Path.ChangeExtension(tapPlanPath, ".program.json");
-        if (File.Exists(sidecarPath))
+        if (sidecarSource is not null)
         {
-            var raw = File.ReadAllText(sidecarPath);
+            using var sidecarStream = new MemoryStream(sidecarSource, writable: false);
+            using var sidecarReader = new StreamReader(sidecarStream, new System.Text.UTF8Encoding(false, true),
+                detectEncodingFromByteOrderMarks: true);
+            var raw = sidecarReader.ReadToEnd();
             ProgramSidecar.RequireSupportedJson(raw);
-            var sidecar = JsonSerializer.Deserialize(raw, ProgramCatalogJsonContext.Default.ProgramSidecar)
+            sidecar = JsonSerializer.Deserialize(raw, ProgramCatalogJsonContext.Default.ProgramSidecar)
                 ?? throw new InvalidOperationException("The program's operator settings are empty. Prepare the complete program again.");
             spectrumEnvelopes = sidecar.SpectrumEnvelopes ?? [];
             simulationScenario = sidecar.NativeGpibSimulationScenario;
@@ -215,8 +241,10 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
                 throw new InvalidOperationException("OPERATOR_REFERENCE_GUARD_MISSING: This program declares reference acceptance but its compiled plan has no operator capability guard. Recompile with the current authoring app and prepare the complete program again.");
             }
         }
-        BindPlan(plan, tapPlanPath, string.IsNullOrWhiteSpace(plan.Name) ? Path.GetFileNameWithoutExtension(tapPlanPath) : plan.Name,
-            spectrumEnvelopes, simulationScenario);
+        _bindFixtureDevices?.Invoke(plan);
+        var admission = PlanExecutionAdmission.ForFile(tapPlanPath, source, sidecarSource, sidecar, plan);
+        BindAdmittedPlan(plan, tapPlanPath, string.IsNullOrWhiteSpace(plan.Name) ? Path.GetFileNameWithoutExtension(tapPlanPath) : plan.Name,
+            admission, spectrumEnvelopes, simulationScenario);
         return Task.CompletedTask;
     }
 
@@ -284,7 +312,18 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         return FreezeSpectrumAsync(observed, cancellationToken);
     }
 
-    private void BindPlan(TestPlan plan, string path, string displayName, IReadOnlyList<SpectrumEnvelope>? spectrumEnvelopes = null, string? simulationScenario = null)
+    // In-memory test fixtures only. All production loaders supply explicit admission.
+    private void BindPlan(TestPlan plan, string path, string displayName,
+        IReadOnlyList<SpectrumEnvelope>? spectrumEnvelopes, string? simulationScenario)
+    {
+        if (PlanExecutionAdmission.RequiresPhysicalAdmission(_settings))
+            throw new InvalidOperationException("Synthetic plans require isolated mock settings.");
+        BindAdmittedPlan(plan, path, displayName, PlanExecutionAdmission.ForBuiltIn(displayName, ProgramRequirements.Sample),
+            spectrumEnvelopes, simulationScenario);
+    }
+
+    private void BindAdmittedPlan(TestPlan plan, string path, string displayName, PlanExecutionAdmission admission,
+        IReadOnlyList<SpectrumEnvelope>? spectrumEnvelopes = null, string? simulationScenario = null)
     {
         lock (_sync)
         {
@@ -299,15 +338,26 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             var slots = InstrumentSlotCollector.FromPlan(plan, null, null, _serialEndpoints, _catalog.Simulation is not null).ToList();
             _referenceAcceptancePrepared = false; _referenceAcquisition = false;
             _rootPaths = new();
-            _plan = plan; _bindingRestoreFailure = null;
+            _planGeneration = checked(_planGeneration + 1);
+            _stationGeneration = checked(_stationGeneration + 1);
+            InvalidateRunChallenge();
+            admission.BindGeneration(plan, _planGeneration);
+            _plan = plan; _executionAdmission = admission; _bindingRestoreFailure = null;
             _stationSlotAddresses = FrozenDictionary<string, string>.Empty;
             _simulationScenario = simulationScenario;
             _spectrumEnvelopes = spectrumEnvelopes ?? []; _instruments = instruments; _dut = dut;
-            LoadedPlanPath = path; LoadedPlanName = displayName; _stepTree = tree; _slots = slots;
+            LoadedPlanPath = path; LoadedPlanName = displayName;
+            LoadedProgramArtifactIdentity = admission.PlanSha256 is { } planHash
+                ? new OpenTapProgramArtifactIdentity(planHash, admission.SidecarSha256)
+                : null;
+            _stepTree = tree; _slots = slots;
         }
 
         Raise(nameof(LoadedPlanPath));
         Raise(nameof(LoadedPlanName));
+        Raise(nameof(LoadedProgramArtifactIdentity));
+        Raise(nameof(LoadedPlanSha256));
+        Raise(nameof(LoadedProgramSidecarSha256));
         Raise(nameof(StepTree));
         Raise(nameof(InstrumentSlots));
     }
@@ -339,6 +389,8 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
                 _dut.SetSessionFields(identity.SessionFields);
             }
             _dutIdentity = identity; _stationSlotAddresses = addresses; _slots = slots;
+            _stationGeneration = checked(_stationGeneration + 1);
+            InvalidateRunChallenge();
             _referenceAcceptancePrepared = station.ReferenceAcceptancePrepared;
             _referenceAcquisition = station.ReferenceAcceptancePrepared && station.ReferenceAcquisition;
         }
@@ -360,7 +412,8 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         IProgress<OpenTapProgress>? progress = null,
         CancellationToken cancellationToken = default,
         string? runId = null,
-        bool includeCleanup = true, OpenTapRunControlState? workerControl = null)
+        bool includeCleanup = true, OpenTapRunControlState? workerControl = null,
+        Worker.WorkerRunPermit? permit = null)
     {
         if (_plan is null)
         {
@@ -382,8 +435,12 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         OpenTapRunSummary? selectedOutcome = null; Exception? selectionFailure = null;
         try
         {
-            var cleanupSteps = includeCleanup
-                ? OpenTapStepTree.Flatten(_plan).Where(OpenTapStepKinds.IsSafeShutdown).ToList()
+            // Mock selections retain the existing explicit cleanup behavior. Physical
+            // operation requires an enabled shutdown and all its ancestors enabled.
+            var physical = PlanExecutionAdmission.RequiresPhysicalAdmission(_settings);
+            var cleanupSteps = PlanExecutionAdmission.IncludeCleanup(includeCleanup, _settings)
+                ? OpenTapStepTree.Flatten(_plan).Where(step => OpenTapStepKinds.IsSafeShutdown(step)
+                    && (!physical || PlanDeviceOverlay.IsEnabled(step))).ToList()
                 : [];
             var referenceGuards = OpenTapStepTree.Flatten(_plan).OfType<RequireOperatorReferenceAcceptanceStep>().ToArray();
             foreach (var (step, _, effective) in mask)
@@ -399,7 +456,8 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             }
 
             RefreshTreeSettings();
-            selectedOutcome = await RunAsyncCoreUnderGate(restoration, progress, cancellationToken, resetStepIds, runId, workerControl).ConfigureAwait(false);
+            selectedOutcome = await RunAsyncCoreUnderGate(restoration, progress, cancellationToken, resetStepIds,
+                runId, workerControl, permit, stepPath, includeCleanup).ConfigureAwait(false);
             return selectedOutcome;
         }
         catch (Exception error) { selectionFailure = error; throw; }
@@ -430,13 +488,14 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         => RunAsyncCore(progress, cancellationToken, runId);
 
     internal Task<OpenTapRunSummary> RunWorkerAsync(IProgress<OpenTapProgress> progress, OpenTapRunControlState control,
-        string? runId, string? selectionPath = null, bool includeCleanup = true)
-        => RunAsyncCore(progress, control.Token, runId, selectionPath, includeCleanup, control);
+        string? runId, string? selectionPath = null, bool includeCleanup = true, Worker.WorkerRunPermit? permit = null)
+        => RunAsyncCore(progress, control.Token, runId, selectionPath, includeCleanup, control, permit);
 
     private async Task<OpenTapRunSummary> RunAsyncCore(
         IProgress<OpenTapProgress>? progress,
         CancellationToken cancellationToken,
-        string? runId = null, string? selectionPath = null, bool includeCleanup = true, OpenTapRunControlState? workerControl = null)
+        string? runId = null, string? selectionPath = null, bool includeCleanup = true,
+        OpenTapRunControlState? workerControl = null, Worker.WorkerRunPermit? permit = null)
     {
         IDisposable? benchLease = null;
         if (_bench is not null && !_bench.TryEnter(BenchOperation.Run, out benchLease, out var busy))
@@ -479,11 +538,13 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
                 Raise(nameof(IsExecuting));
                 if (selectionPath is not null)
                 {
-                    summary = await RunSelectionUnderGateAsync(restoration, selectionPath, progress, acceptedStop.Token, runId, includeCleanup, workerControl).ConfigureAwait(false);
+                    summary = await RunSelectionUnderGateAsync(restoration, selectionPath, progress, acceptedStop.Token,
+                        runId, includeCleanup, workerControl, permit).ConfigureAwait(false);
                 }
                 else
                 {
-                    summary = await RunAsyncCoreUnderGate(restoration, progress, acceptedStop.Token, resetStepIds: null, runId, workerControl).ConfigureAwait(false);
+                    summary = await RunAsyncCoreUnderGate(restoration, progress, acceptedStop.Token, resetStepIds: null,
+                        runId, workerControl, permit, selectionPath: null, includeCleanup: true).ConfigureAwait(false);
                 }
             }
             catch (Exception error)
@@ -526,9 +587,11 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         RestorationAttempt? restoration, IProgress<OpenTapProgress>? progress,
         CancellationToken cancellationToken,
         HashSet<string>? resetStepIds,
-        string? runId, OpenTapRunControlState? workerControl = null)
+        string? runId, OpenTapRunControlState? workerControl = null,
+        Worker.WorkerRunPermit? permit = null, string? selectionPath = null, bool includeCleanup = true)
     {
         TestPlan plan;
+        PlanExecutionAdmission admission;
         OpenTapRunContext context;
         lock (_sync)
         {
@@ -537,6 +600,8 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             _referenceAcceptancePrepared = false;
             _referenceAcquisition = false;
             plan = _plan ?? throw new InvalidOperationException("Load a plan before running.");
+            admission = _executionAdmission
+                ?? throw new InvalidOperationException("Reload the plan before running; its execution admission is missing.");
             if (OpenTapStepTree.Flatten(plan).Any(step => step is RequireOperatorReferenceAcceptanceStep)
                 && !referencePrepared)
             {
@@ -545,7 +610,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
 
             OpenTapStepTree.ResetLiveState(_stepTree, resetStepIds);
             context = new OpenTapRunContext(_settings, _logger, _cancelExecuteWithToken, _clock,
-                referencePrepared, referenceAcquisition, workerControl)
+                referencePrepared, referenceAcquisition, workerControl, _resourceLimits)
             { InstallExecutionTransport = _catalog.ExecutionTransportInstaller, RestorationOwner = restoration };
             _activeContext = context;
             // Begin CTS before releasing the lock so Abort in the worker IPC loop cannot
@@ -631,6 +696,10 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
                     };
                 }
             }
+            var finalAdmission = admission.ValidateBeforeExecution(plan, _settings, _dutIdentity,
+                PlanExecutionAdmission.RequiresPhysicalAdmission(_settings) ? _machinePolicy() : null,
+                _planGeneration, _stationGeneration, PlanExecutionAdmission.SelectionDigest(plan));
+            ConsumeRunPermit(finalAdmission, runId ?? string.Empty, selectionPath, includeCleanup, permit);
             completedSummary = await context.ExecuteOwnedAsync(
                     plan,
                     LoadedPlanName,
@@ -645,7 +714,8 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
                     preservedEvents: null,
                     sampleScopePaths: null,
                     spectrum,
-                    overlay.AuthoredSlots, overlay.Owner, publishTerminal: false, observedSpectrum: observedSpectrum)
+                    overlay.AuthoredSlots, overlay.Owner, publishTerminal: false, observedSpectrum: observedSpectrum,
+                    executionAdmission: finalAdmission)
                 .ConfigureAwait(false);
             completedSummary = CompleteNativeSimulation(completedSummary);
             return completedSummary;
@@ -724,6 +794,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         {
             _referenceAcceptancePrepared = false;
             _referenceAcquisition = false;
+            InvalidateRunChallenge();
             _pausedBeforeRun = false;
             stop = _admittedRunStop;
             context = _activeContext;

@@ -6,6 +6,11 @@ internal sealed partial class ProgressResultListener
 {
     public override void OnResultPublished(Guid stepRunId, ResultTable result)
     {
+        if (!ReserveResult(result))
+        {
+            return;
+        }
+
         var producer = ResultProducer(stepRunId);
         try
         {
