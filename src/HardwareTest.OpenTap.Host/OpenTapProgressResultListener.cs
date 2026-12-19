@@ -35,6 +35,7 @@ internal sealed partial class ProgressResultListener : ResultListener
     private readonly Action<string>? _resourceLimitFailure;
     private readonly ResultRetentionBudget _retentionBudget;
     private readonly Func<bool> _continueOrdinaryWork;
+    private readonly Func<bool> _canRetainCancellationEvent;
     private readonly Stack<LoopContext> _loops = new();
     private int _resourceLimitReported;
     private int _stepIndex;
@@ -63,7 +64,8 @@ internal sealed partial class ProgressResultListener : ResultListener
         List<CommissioningUse>? uses = null,
         Action<string>? resourceLimitFailure = null,
         ResultRetentionBudget? retentionBudget = null,
-        Func<bool>? continueOrdinaryWork = null)
+        Func<bool>? continueOrdinaryWork = null,
+        Func<bool>? canRetainCancellationEvent = null)
     {
         _progress = HardwareObserverContext.Wrap(progress);
         _samples = samples;
@@ -85,6 +87,7 @@ internal sealed partial class ProgressResultListener : ResultListener
         _resourceLimitFailure = resourceLimitFailure;
         _retentionBudget = retentionBudget ?? new ResultRetentionBudget();
         _continueOrdinaryWork = continueOrdinaryWork ?? (() => true);
+        _canRetainCancellationEvent = canRetainCancellationEvent ?? (() => false);
         Name = "HardwareTestProgress";
     }
 
@@ -199,7 +202,10 @@ internal sealed partial class ProgressResultListener : ResultListener
 
     private bool ReserveResult(ResultTable result)
     {
-        if (!_continueOrdinaryWork())
+        // A cancelled plan can still publish its final reset event. Charge it to
+        // the same retention budget without reopening measurement or device work.
+        if (!_continueOrdinaryWork() && !(string.Equals(result.Name, "Event", StringComparison.OrdinalIgnoreCase)
+            && _canRetainCancellationEvent()))
         {
             return false;
         }

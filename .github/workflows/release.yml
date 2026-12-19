@@ -79,6 +79,8 @@ jobs:
             libfontconfig1 libfreetype6 libice6 libsm6 \
             libx11-6 libxcursor1 libxext6 libxi6 libxrandr2 libxrender1
       - name: Publish and verify the release archive
+        env:
+          HARDWARETEST_RELEASE_RUNNER: ${{ runner.environment }}
         shell: bash
         run: |
           set -euo pipefail

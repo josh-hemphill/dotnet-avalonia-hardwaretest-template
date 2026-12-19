@@ -1,5 +1,5 @@
 import { verifyNativeGpibInstaller } from "./release-native-gpib.ts";
-import { verifyAdvancedTestSet } from "./release-advanced.ts";
+import { releaseFixture, verifyAdvancedTestSet } from "./release-advanced.ts";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import * as fs from "node:fs/promises";
@@ -570,6 +570,8 @@ async function verifyExtracted(
             throw new Error(`Archive lost executable: ${file}`);
         }
     }
+    // Pin the freshly extracted stage before launching any of its programs.
+    await releaseFixture(root, scratch, "start", app, archive, rid);
     const version = await runCapture([operator, "--version"], { cwd: scratch });
     if (version.code !== 0 || version.stdout.trim() !== build.appVersion) {
         throw new Error(
@@ -601,6 +603,7 @@ async function verifyExtracted(
         "--opentap-home",
         home,
     ], { cwd: scratch, env });
+    await releaseFixture(root, scratch, "home", home);
     await run([
         author,
         "--validate",
@@ -695,6 +698,7 @@ async function verifyExtracted(
         rid,
         sha256: await hashFile(runnerPackage),
     }));
+    await releaseFixture(root, scratch, "example", runnerWorkspace);
     const runnerLock = join(scratch, "runner-packages");
     await run([
         author,
@@ -714,6 +718,7 @@ async function verifyExtracted(
         "--package-lock",
         join(runnerLock, "opentap-packages.lock.json"),
     ], { cwd: scratch, env });
+    await releaseFixture(root, scratch, "home", runnerHome);
     await run([
         author,
         "--validate",
@@ -938,7 +943,11 @@ async function bundle(
             build,
             noticeFiles,
             selectedInstrument,
-        );
+        ).finally(async () => {
+            if ((await fs.readdir(scratch)).includes("fixture-approval.json")) {
+                await releaseFixture(root, scratch, "finish");
+            }
+        });
         await publishNativeDirectory(directory, async (stage) => {
             await fs.copyFile(archive, join(stage, file));
             await writeJson(join(stage, "native-gpib-installer-proof.json"), {

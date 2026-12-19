@@ -1,0 +1,125 @@
+"""Build-only approvals for a fresh GitHub-hosted release test VM.
+
+The inputs are the CI-produced release, starter home and known sample plugin builds.
+Never install these approvals on a workstation, persistent runner or deployed station.
+"""
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+
+WINDOWS = os.name == "nt"
+SIGNER = "release-test-only"
+
+
+def digest(path):
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def inventory(root, stage=False):
+    result = hashlib.sha256()
+    paths = sorted(root.rglob("*"), key=lambda p: p.relative_to(root).as_posix().encode("utf-16-be"))
+    for path in paths:
+        relative = path.relative_to(root).as_posix()
+        if path.is_symlink() or (WINDOWS and path.is_junction()):
+            raise ValueError("Linked test input")
+        if stage and relative in ("SessionLogs", "authoring/SessionLogs", ".opentap_recent_logs", "authoring/.opentap_recent_logs"):
+            continue
+        if stage and path.suffix == ".txt" and relative.rpartition("/")[0] in ("SessionLogs", "authoring/SessionLogs"):
+            continue
+        name = relative.encode()
+        result.update((b"D" if path.is_dir() else b"F") + struct.pack("<i", len(name)) + name)
+        if not path.is_dir():
+            mode = 0 if WINDOWS else path.stat().st_mode & 0o777
+            result.update(struct.pack("<qi", path.stat().st_size, 32))
+            result.update(bytes.fromhex(digest(path)))
+            result.update(struct.pack("<i", mode))
+    return result.hexdigest()
+
+
+def initial(scratch, app, archive, rid):
+    suffix = ".exe" if WINDOWS else ""
+    host = Path(os.environ.get("DOTNET_ROOT", ".")) / ("dotnet" + suffix)
+    if not host.is_file():
+        host = Path(shutil.which("dotnet"))
+    first = dict(releaseSha256=digest(archive), runtimeIdentifier=rid, signer=SIGNER,
+                 toolSha256=digest(app / "authoring" / ("HardwareTest.Authoring" + suffix)),
+                 runtimeSha256=digest(app / "tap.dll"), buildHostSha256=digest(host),
+                 stageSha256=inventory(app, True), homeSha256=hashlib.sha256().hexdigest())
+    return dict(schemaVersion=1, stationId="release-check", stationMode="production",
+                installationDirectory=str(scratch / "uninstalled"), backend="fixture",
+                modulePath=str(scratch / "uninstalled" / "unused.dll"), moduleSha256="0" * 64,
+                approvedSigners=[SIGNER], releasePins=[], offlineBundlePins=[],
+                packagePins=[], authoringPins=[first])
+
+
+def extend(policy, action, directory):
+    if action == "home":
+        if not directory.is_dir():
+            raise ValueError("Missing isolated home")
+        value = inventory(directory)
+        if all(pin["homeSha256"] != value for pin in policy["authoringPins"]):
+            policy["authoringPins"].append(dict(policy["authoringPins"][0], homeSha256=value))
+        return
+    name = {"example": "HardwareTest Advanced Fixture", "product": "Contoso.Stations.Measurement.Plugin"}[action]
+    version = "0.2.0"
+    package = directory / (name.replace(" ", ".") + "." + version + ".TapPackage")
+    if not package.is_file() or package.is_symlink():
+        raise ValueError(f"Missing expected fixture build {package.name}")
+    policy["packagePins"].append(dict(name=name, version=version, sha256=digest(package), signer=SIGNER))
+
+
+def secure_windows(path):
+    def acl(*args):
+        subprocess.run(["icacls.exe", str(path), *args], check=True)
+    acl("/inheritance:r", "/grant:r", "*S-1-5-18:F", "*S-1-5-32-544:F")
+    acl("/setowner", "*S-1-5-32-544")
+
+
+def main():
+    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("HARDWARETEST_RELEASE_RUNNER") != "github-hosted":
+        raise RuntimeError("Only a disposable hosted runner can provision a release test fixture")
+    scratch = Path(sys.argv[1]).resolve(strict=True)
+    action = sys.argv[2]
+    folder = Path(os.environ["ProgramData"]) / "HardwareTest" if WINDOWS else Path("/etc/hardwaretest")
+    target = folder / "policy.json"
+    saved = scratch / "fixture-approval.json"
+    if action == "start":
+        app, archive, rid = sys.argv[3:]
+        policy = initial(scratch, Path(app), Path(archive), rid)
+        if WINDOWS:
+            folder.mkdir()
+            secure_windows(folder)
+        else:
+            subprocess.run(["sudo", "mkdir", "-m", "0755", str(folder)], check=True)
+    else:
+        if folder.is_symlink() or target.is_symlink() or digest(target) != digest(saved):
+            raise RuntimeError("Fixture changed during release verification")
+        if action == "finish":
+            if WINDOWS:
+                target.unlink()
+                folder.rmdir()
+            else:
+                subprocess.run(["sudo", "unlink", str(target)], check=True)
+                subprocess.run(["sudo", "rmdir", str(folder)], check=True)
+            return
+        existing = json.loads(saved.read_bytes())
+        policy = existing.get("packages", existing)
+        extend(policy, action, Path(sys.argv[3]))
+    payload = dict(schemaVersion=1, generation=1, stationId=policy["stationId"], mode="isolated-nonproduction",
+                       installationPath=policy["installationDirectory"], packages=policy)
+    saved.write_text(json.dumps(payload), encoding="utf-8")
+    if WINDOWS:
+        target.write_bytes(saved.read_bytes())
+        secure_windows(target)
+    else:
+        subprocess.run(["sudo", "install", "-o", "root", "-g", "root", "-m", "0644", str(saved), str(target)], check=True)
+
+
+if __name__ == "__main__":
+    main()

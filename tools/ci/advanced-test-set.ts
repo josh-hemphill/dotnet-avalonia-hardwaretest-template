@@ -91,6 +91,7 @@ export async function createAdvancedTestSet(
                     '$1$(HardwareTestSourceRoot)/src/$2 AdditionalProperties="SourceRevisionId=$(HardwareTestSourceRevision);SourceRevisionDate=$(HardwareTestSourceRevisionDate)"',
                 );
                 if (from.startsWith("Runner/")) {
+                    text = text.replace('<Import Project="../../../src/', '<Import Project="$(HardwareTestSourceRoot)/src/');
                     text = text.replace("<OutputType>Exe</OutputType>", "<OutputType>Exe</OutputType>\n    <DefineConstants>$(DefineConstants);EXTERNAL_PRODUCT</DefineConstants>");
                 }
                 if (from.startsWith("Plugin/")) {

@@ -247,6 +247,37 @@ public sealed class ExecutionResourceLimitTests
     }
 
     [Fact]
+    public void Cancellation_retains_reset_evidence_within_budget_and_never_restarts_measurements()
+    {
+        var events = new List<HardwareTest.Core.Runs.StoredEvent>();
+        var samples = new List<HardwareTest.Core.Runs.StoredSample>();
+        var failures = new List<string>();
+        var allowEvents = false;
+        var listener = new ProgressResultListener(null, samples, events, [], [],
+            (_, _, _, _, _) => { }, (_, _) => "fixture", new TestPlan(), HardwareTest.Core.Time.SystemClock.Instance,
+            isCancellationRequested: () => true,
+            resourceLimitFailure: failures.Add,
+            retentionBudget: new ResultRetentionBudget(maximumRows: 1, maximumBytes: 8192),
+            continueOrdinaryWork: () => false, canRetainCancellationEvent: () => allowEvents);
+        var reset = new ResultTable("Event",
+        [
+            new("Name", new[] { "fixture.reset" }),
+            new("ElapsedMs", new[] { 1.0 }),
+        ]);
+        listener.OnResultPublished(Guid.NewGuid(), reset);
+        Assert.Empty(events);
+        allowEvents = true;
+        listener.OnResultPublished(Guid.NewGuid(), SampleTable([1.0]));
+        listener.OnResultPublished(Guid.NewGuid(), reset);
+        Assert.Empty(samples);
+        Assert.Equal("fixture.reset", Assert.Single(events).Name);
+        Assert.Empty(failures);
+        listener.OnResultPublished(Guid.NewGuid(), reset);
+        Assert.Single(events);
+        Assert.Single(failures);
+    }
+
+    [Fact]
     public void Retention_exhaustion_stops_streaming_and_bounds_output()
     {
         var stored = new List<HardwareTest.Core.Runs.StoredSample>();

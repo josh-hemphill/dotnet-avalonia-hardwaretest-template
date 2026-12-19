@@ -422,6 +422,7 @@ public static class ReportWorkerClient
         restricted["DOTNET_GCHeapHardLimit"] = $"0x{ReportWorkerLimits.WorkerGcHeapBytes:X}";
         restricted["DOTNET_GCRegionRange"] = $"0x{ReportWorkerLimits.WorkerGcRegionRangeBytes:X}";
         restricted["DOTNET_PROCESSOR_COUNT"] = ReportWorkerLimits.WorkerProcessorCount.ToString();
+        restricted["RAYON_NUM_THREADS"] = ReportWorkerLimits.WorkerProcessorCount.ToString();
         restricted["MALLOC_ARENA_MAX"] = ReportWorkerLimits.WorkerMallocArenaCount.ToString();
         if (stagingDirectory is not null)
         {
