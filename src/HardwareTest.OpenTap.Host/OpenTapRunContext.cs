@@ -16,7 +16,7 @@ namespace HardwareTest.OpenTap.Host;
 
 /// One execute: CTS, pause/interaction, samples, step results, and <see cref="IStepRuntime"/>.
 /// Production <see cref="OpenTapSession"/> still single-flights; unit tests may construct two contexts.
-public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IOperatorReferenceAcceptanceRuntime, IDisposable
+public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IOperatorReferenceAcceptanceRuntime, IExecutionResourceBudget, IDisposable
 {
     private readonly List<StoredSample> _samples = [];
     private readonly List<StoredEvent> _events = [];
@@ -28,11 +28,19 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
     private readonly ILogger _logger;
     private readonly bool _cancelExecuteWithToken;
     private readonly IClock _clock;
+    private readonly ExecutionResourceLimits _resourceLimits;
+    private readonly object _safetyCleanupCreditSync = new();
     private IProgress<OpenTapProgress>? _progress;
     private readonly bool _ownsControl;
     internal RestorationAttempt? RestorationOwner { get; init; }
     private RestorationAttempt? _restoration;
     private volatile TapThread? _interventionEngine;
+    private long _hardwareOperations;
+    private long _safetyCleanupOperations;
+    private int _safetyCleanupCredit;
+    private int _safetyCleanupCreditThreadId;
+    private string? _resourceLimitMessage;
+    private DateTimeOffset _runStartedAt;
     private string? _activeRunId;
     internal Action? InstallExecutionTransport { get; init; }
 
@@ -46,7 +54,8 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
         : this(settings, logger, cancelExecuteWithToken, clock, referenceAcceptancePrepared, referenceAcquisition, null) { }
 
     internal OpenTapRunContext(AppSettings settings, ILogger logger, bool cancelExecuteWithToken, IClock? clock,
-        bool referenceAcceptancePrepared, bool referenceAcquisition, OpenTapRunControlState? admittedControl)
+        bool referenceAcceptancePrepared, bool referenceAcquisition, OpenTapRunControlState? admittedControl,
+        ExecutionResourceLimits? resourceLimits = null)
     {
         _ownsControl = admittedControl is null;
         Control = admittedControl ?? new OpenTapRunControlState();
@@ -54,6 +63,8 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
         _logger = logger;
         _cancelExecuteWithToken = cancelExecuteWithToken;
         _clock = clock ?? SystemClock.Instance;
+        _resourceLimits = resourceLimits ?? ExecutionResourceLimits.Default;
+        _resourceLimits.Validate();
         IsOperatorReferenceAcceptancePrepared = referenceAcceptancePrepared;
         IsReferenceAcquisition = referenceAcceptancePrepared && referenceAcquisition;
         Control.OperatorStateChanged += ForwardOperatorState;
@@ -71,6 +82,10 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
 
     public IReadOnlyList<StepResultRecord> Steps => _steps;
 
+    internal long ReservedHardwareOperations => Volatile.Read(ref _hardwareOperations);
+    internal long ReservedSafetyCleanupOperations => Volatile.Read(ref _safetyCleanupOperations);
+    internal string? ResourceLimitMessage => Volatile.Read(ref _resourceLimitMessage);
+
     public bool IsAwaitingOperator => Control.IsAwaitingOperator;
 
     public string? OperatorPromptMessage => Control.OperatorPromptMessage;
@@ -79,7 +94,11 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
 
     public event Action? OperatorStateChanged;
 
-    public void BeginRun(CancellationToken cancellationToken) => Control.BeginRun(cancellationToken);
+    public void BeginRun(CancellationToken cancellationToken)
+    {
+        _runStartedAt = _clock.UtcNow;
+        Control.BeginRun(cancellationToken);
+    }
 
     public void Pause() => Control.Pause();
 
@@ -88,6 +107,88 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
     public void Abort() => Control.Abort();
 
     public void WaitIfPaused() => Control.WaitIfPaused();
+
+    void IExecutionResourceBudget.ReserveHardwareOperations(int count)
+        => ReserveHardwareOperations(count);
+
+    void IExecutionResourceBudget.ReserveSafetyCleanupOperations(int count)
+        => ReserveSafetyCleanupOperations(count);
+
+    internal void ReserveHardwareOperations(int count)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(count);
+        Control.Token.ThrowIfCancellationRequested();
+        if (!ContinueOrdinaryWork())
+        {
+            throw ResourceLimitException();
+        }
+
+        while (true)
+        {
+            var current = Volatile.Read(ref _hardwareOperations);
+            if (count > _resourceLimits.MaximumHardwareOperations - current)
+            {
+                StopForResourceLimit("Run exceeded the hardware-operation budget.");
+                throw ResourceLimitException();
+            }
+
+            if (Interlocked.CompareExchange(ref _hardwareOperations, current + count, current) == current)
+            {
+                Control.Token.ThrowIfCancellationRequested();
+                return;
+            }
+        }
+    }
+
+    internal void ReserveSafetyCleanupOperations(int count)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(count);
+        count = ConsumeSafetyCleanupCredit(count);
+        if (count < 0)
+        {
+            StopForResourceLimit("Independent safety cleanup exceeded its declared operation bound.");
+            throw ResourceLimitException();
+        }
+
+        if (count == 0)
+        {
+            return;
+        }
+
+        while (true)
+        {
+            var current = Volatile.Read(ref _safetyCleanupOperations);
+            if (count > _resourceLimits.MaximumSafetyCleanupOperations - current)
+            {
+                StopForResourceLimit("Run exceeded the safety-cleanup-operation budget.");
+                throw ResourceLimitException();
+            }
+
+            if (Interlocked.CompareExchange(ref _safetyCleanupOperations, current + count, current) == current)
+            {
+                return;
+            }
+        }
+    }
+
+    private int ConsumeSafetyCleanupCredit(int count)
+    {
+        lock (_safetyCleanupCreditSync)
+        {
+            if (_safetyCleanupCreditThreadId != Environment.CurrentManagedThreadId)
+            {
+                return count;
+            }
+
+            if (count > _safetyCleanupCredit)
+            {
+                return -1;
+            }
+
+            _safetyCleanupCredit -= count;
+            return 0;
+        }
+    }
 
     public OperatorInteractionResponse RequestInteraction(OperatorInteractionRequest request)
         => RequestPrompt(request, null, live: false);
@@ -275,9 +376,18 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
         _stepStarted.Clear();
         _commissioning.Clear();
         _commissioningUses.Clear();
+        Interlocked.Exchange(ref _hardwareOperations, 0);
+        Interlocked.Exchange(ref _safetyCleanupOperations, 0);
+        lock (_safetyCleanupCreditSync)
+        {
+            _safetyCleanupCredit = 0;
+            _safetyCleanupCreditThreadId = 0;
+        }
+        Volatile.Write(ref _resourceLimitMessage, null);
         Control.BeginRun(cancellationToken);
 
         var started = _clock.UtcNow;
+        _runStartedAt = started;
         runId = string.IsNullOrWhiteSpace(runId) ? Guid.NewGuid().ToString("N") : runId.Trim();
         _activeRunId = runId;
         progress?.Report(new OpenTapProgress { Message = $"Starting '{planDisplayName ?? plan.Name}'", OverallPercent = 0 });
@@ -291,6 +401,24 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
 
         try
         {
+            try
+            {
+                PlanExecutionBudget.Validate(plan, _resourceLimits, !_settings.UseMockVisa ||
+                    (_settings.SerialEndpoints ?? []).Any(endpoint => endpoint is not null && !StationSerialEndpoint.IsMockAddress(endpoint.Address)));
+            }
+            catch (InvalidDataException error)
+            {
+                return BuildSummary(
+                    runId,
+                    planDisplayName ?? plan.Name,
+                    dutIdentity,
+                    dut,
+                    RunResult.Error,
+                    started,
+                    "Error",
+                    error.Message);
+            }
+
             OpenTapFileResultExporter? exportListener = null;
             if (_settings.ExportOpenTapResults)
             {
@@ -309,6 +437,9 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
                 }
             }
 
+            var retentionBudget = new ResultRetentionBudget(
+                _resourceLimits.MaximumRetainedRows,
+                _resourceLimits.MaximumRetainedBytes);
             var listener = new ProgressResultListener(
                 progress,
                 _samples,
@@ -324,11 +455,16 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
                 deviceFailures.Enqueue,
                 authoredSlots,
                 _commissioning,
-                _commissioningUses);
+                _commissioningUses,
+                StopForResourceLimit,
+                retentionBudget,
+                ContinueOrdinaryWork,
+                CanRetainCancellationEvidence);
 
             var journal = new DeviceOperationJournal(plan, Guid.NewGuid(),
                 DeviceRecoveryPolicy.Read(Environment.GetEnvironmentVariable(DeviceRecoveryPolicy.Variable), _logger),
-                _clock, started, Control.Token, Control, deviceFailures.Enqueue);
+                _clock, started, Control.Token, Control, deviceFailures.Enqueue,
+                ReserveHardwareOperations, retentionBudget, StopForResourceLimit);
             var abortedRetries = new List<string>();
             var inheritedConnector = global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.Connector;
             var inheritedResolver = global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.BindingResolver;
@@ -349,7 +485,9 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
                     var previousWorkflowCancellation = global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.RunCancellation;
                     var previousOperationFailure = global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.OperationFailure;
                     var previousExecutionGate = global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.WaitForExecution;
+                    var previousExecutionBudget = global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.ReserveHardwareOperations;
                     global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.WaitForExecution = WaitIfPaused;
+                    global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.ReserveHardwareOperations = ReserveHardwareOperations;
                     RegisteredDevices.OperationFailure = journal.ReportPermanent;
                     BrokerDeviceConnector.OnDeviceFailure = deviceFailures.Enqueue;
                     BrokerDeviceConnector.RunCancellation = Control.Token;
@@ -367,11 +505,20 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
                         using var abort = _cancelExecuteWithToken ? Control.Token.Register(() => engineThread.Abort()) : default;
                         _interventionEngine = engineThread;
                         plan.BreakOffered += journal.Starting;
-                        try { return plan.Execute(listeners, []); }
+                        try
+                        {
+                            using var deadline = new Timer(
+                                _ => StopForResourceLimit("Run exceeded the execution-duration budget."),
+                                null,
+                                _resourceLimits.MaximumRunDuration,
+                                Timeout.InfiniteTimeSpan);
+                            return plan.Execute(listeners, []);
+                        }
                         finally
                         {
                             plan.BreakOffered -= journal.Starting;
                             _interventionEngine = null;
+                            RunIndependentSafetyCleanup(plan, deviceFailures.Enqueue);
                             journal.Finish(listener, _events, abortedRetries);
                         }
                     }
@@ -391,6 +538,7 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
                             BrokerDeviceConnector.OnDeviceFailure = previousDeviceFailure;
                             global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.OperationFailure = previousOperationFailure;
                             global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.WaitForExecution = previousExecutionGate;
+                            global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.ReserveHardwareOperations = previousExecutionBudget;
                             exportListener?.Close();
                         }
                     }
@@ -405,6 +553,11 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
             if (result != RunResult.Cancelled)
                 foreach (var fault in abortedRetries) deviceFailures.Enqueue(fault);
             if (!deviceFailures.IsEmpty)
+            {
+                verdict = Verdict.Error;
+                result = RunResult.Error;
+            }
+            else if (Volatile.Read(ref _resourceLimitMessage) is not null)
             {
                 verdict = Verdict.Error;
                 result = RunResult.Error;
@@ -424,7 +577,9 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
                 verdict.ToString(),
                 result == RunResult.Cancelled
                     ? (Control.IsCancellationRequested ? "Safety stop" : "Cancelled") + (deviceFailures.IsEmpty ? "" : ". " + DeviceFailureText())
-                    : (!deviceFailures.IsEmpty ? DeviceFailureText()
+                    : (Volatile.Read(ref _resourceLimitMessage) is { } resourceLimit
+                        ? "Execution resource limit exceeded: " + resourceLimit
+                        : !deviceFailures.IsEmpty ? DeviceFailureText()
                         : verdict == Verdict.Fail ? "One or more steps failed" : verdict == Verdict.Error ? guidance : null));
 
             summary = await ApplySpectrumAsync(summary, spectrum ?? [], observedSpectrum).ConfigureAwait(false);
@@ -436,7 +591,8 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
         {
             MergePreservedSamples(preservedSamples, sampleScopePaths);
             MergePreservedEvents(preservedEvents, sampleScopePaths);
-            var stoppedResult = deviceFailures.IsEmpty ? RunResult.Cancelled : RunResult.Error;
+            var resourceLimit = Volatile.Read(ref _resourceLimitMessage);
+            var stoppedResult = deviceFailures.IsEmpty && resourceLimit is null ? RunResult.Cancelled : RunResult.Error;
             var summary = BuildSummary(
                 runId,
                 planDisplayName ?? plan.Name,
@@ -445,13 +601,124 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
                 stoppedResult,
                 started,
                 stoppedResult == RunResult.Cancelled ? "Aborted" : "Error",
-                deviceFailures.IsEmpty ? "Safety stop" : DeviceFailureText());
+                resourceLimit is not null
+                    ? "Execution resource limit exceeded: " + resourceLimit
+                    : deviceFailures.IsEmpty ? "Safety stop" : DeviceFailureText());
             return summary with { SpectrumEnvelopes = spectrum ?? [] };
         }
         finally
         {
             _progress = null;
         }
+    }
+
+    private void StopForResourceLimit(string message)
+    {
+        if (Interlocked.CompareExchange(ref _resourceLimitMessage, message, null) is not null)
+        {
+            return;
+        }
+
+        try { Control.Abort(); }
+        catch (Exception error) when (error is not (OutOfMemoryException or StackOverflowException))
+        {
+            _logger.Warning(error, "A run-control observer failed while stopping exhausted ordinary work.");
+        }
+        finally
+        {
+            try { _interventionEngine?.Abort(); }
+            catch (Exception) { /* Cancellation remains authoritative and the worker watchdog is active. */ }
+        }
+    }
+
+    private void RunIndependentSafetyCleanup(TestPlan plan, Action<string> reportFailure)
+    {
+        if (Volatile.Read(ref _resourceLimitMessage) is null)
+        {
+            return;
+        }
+
+        var attempted = new HashSet<Guid>();
+        foreach (var step in OpenTapStepTree.Flatten(plan))
+        {
+            var cleanupOperations = PlanExecutionBudget.IndependentSafetyCleanupOperations(step);
+            if (step is not TestStep cleanup
+                || !PlanDeviceOverlay.IsEnabled(step)
+                || !OpenTapStepKinds.IsSafeShutdown(step)
+                || _stepStarted.ContainsKey(step.Id.ToString())
+                || !attempted.Add(step.Id)
+                || cleanupOperations is null)
+            {
+                continue;
+            }
+
+            try
+            {
+                // Ordinary cancellation remains latched. Bounded cleanup uses only
+                // its separately metered authority and does not reopen ordinary work.
+                ReserveSafetyCleanupOperations(cleanupOperations.Value);
+                lock (_safetyCleanupCreditSync)
+                {
+                    _safetyCleanupCredit = cleanupOperations.Value;
+                    _safetyCleanupCreditThreadId = Environment.CurrentManagedThreadId;
+                }
+                try
+                {
+                    cleanup.Run();
+                }
+                finally
+                {
+                    lock (_safetyCleanupCreditSync)
+                    {
+                        _safetyCleanupCredit = 0;
+                        _safetyCleanupCreditThreadId = 0;
+                    }
+                }
+            }
+            catch (Exception error) when (error is not (OutOfMemoryException or StackOverflowException))
+            {
+                reportFailure($"Independent safety cleanup '{step.Name}' failed: {error.Message}");
+                try { _logger.Warning(error, "Independent safety cleanup failed for {Step}.", step.Name); }
+                catch { /* Diagnostics cannot strand run ownership. */ }
+            }
+        }
+    }
+
+    private bool CanRetainCancellationEvidence()
+    {
+        if (!Control.IsCancellationRequested || ResourceLimitMessage is not null) return false;
+        var elapsed = _clock.UtcNow - _runStartedAt;
+        return elapsed >= TimeSpan.Zero && elapsed < _resourceLimits.MaximumRunDuration;
+    }
+
+    private bool ContinueOrdinaryWork()
+    {
+        if (Control.IsCancellationRequested)
+        {
+            return false;
+        }
+
+        if (Volatile.Read(ref _resourceLimitMessage) is not null)
+        {
+            return false;
+        }
+
+        var elapsed = _clock.UtcNow - _runStartedAt;
+        if (elapsed >= TimeSpan.Zero && elapsed < _resourceLimits.MaximumRunDuration)
+        {
+            return true;
+        }
+
+        StopForResourceLimit(elapsed < TimeSpan.Zero
+            ? "Run clock regressed while enforcing the execution-duration budget."
+            : "Run exceeded the execution-duration budget.");
+        return false;
+    }
+
+    private OperationCanceledException ResourceLimitException()
+    {
+        var message = Volatile.Read(ref _resourceLimitMessage) ?? "Run exceeded an execution resource limit.";
+        return new OperationCanceledException(message, Control.Token);
     }
 
     private static Task<T> RunInEngineContextAsync<T>(Func<T> execute)

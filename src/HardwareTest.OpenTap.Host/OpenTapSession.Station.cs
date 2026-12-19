@@ -36,7 +36,10 @@ public sealed partial class OpenTapSession
             if (IsExecuting || _editingPlan) return false;
             using var edit = EnterPlanEdit_NoLock();
 
-            if (sampleCount is <= 0 || intervalMs is < 0 || FindStepByPath(stepPath) is not AcquireVoltageStep)
+            if (FindStepByPath(stepPath) is not AcquireVoltageStep acquire
+                || !BasicExecutionLimits.IsValidAcquisition(
+                    sampleCount ?? acquire.SampleCount,
+                    intervalMs ?? acquire.IntervalMs))
             {
                 return false;
             }
