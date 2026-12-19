@@ -4,11 +4,10 @@ using OpenTap.Package;
 namespace HardwareTest.Authoring;
 
 /// Backtracks across the complete dependency graph; a greedy highest-version walk breaks diamonds.
-internal sealed class OfflineBenchPackageResolver(OfflineBenchPackageInventory inventory, string owned,
+internal sealed class OfflineBenchPackageResolver(OfflineBenchPackageInventory inventory,
     OfflineBenchExportOptions options, CancellationToken cancellationToken, bool useReleaseBaseline = false)
 {
     private readonly HashSet<string> _queried = new(StringComparer.OrdinalIgnoreCase);
-    private readonly HashSet<string> _downloaded = new(StringComparer.OrdinalIgnoreCase);
     private int _attempts;
     private string _failure = "No compatible package closure was found.";
 
@@ -101,18 +100,8 @@ internal sealed class OfflineBenchPackageResolver(OfflineBenchPackageInventory i
             var available = repository.GetPackages(specifier, timeout.Token, []).Where(package => package.Name.Equals(name, StringComparison.OrdinalIgnoreCase)
                 && specifier.Version.IsCompatible(package.Version) && package.IsPlatformCompatible(architecture, options.TargetOS))
                 .OrderByDescending(package => package.Version).Take(128).ToArray();
-            var added = false;
-            foreach (var package in available)
-            {
-                timeout.Token.ThrowIfCancellationRequested();
-                if (!_downloaded.Add(package.Name + "\n" + package.Version + "\n" + package.OS + "\n" + package.Architecture)) continue;
-                options.Progress?.Invoke($"Downloading {package.Name} {package.Version} for {options.TargetOS}/{options.TargetArchitecture}…");
-                var archive = Path.Combine(owned, Guid.NewGuid().ToString("N") + ".TapPackage");
-                repository.DownloadPackage(package, archive, timeout.Token);
-                inventory.AddSnapshot(archive, 3);
-                added = true;
-            }
-            return added;
+            if (available.Length == 0) return false;
+            throw new AuthoringWorkspaceException("The configured repository exposes only an unbounded filename download API. Copy an approved matching archive into the manual package folder and retry.");
         }
         catch (OperationCanceledException error) when (!cancellationToken.IsCancellationRequested && timeout.IsCancellationRequested)
         { throw new AuthoringWorkspaceException("The package repository did not complete within two minutes. Choose matching manual archives and retry.", error); }

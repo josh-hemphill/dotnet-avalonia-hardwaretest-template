@@ -261,14 +261,14 @@
         </Expander>
         <Expander Header="Badge and report signing" HorizontalContentAlignment="Stretch" AutomationProperties.Name="Badge and signing settings">
           <StackPanel Spacing="12">
-            <TextBlock Text="Configure badge capture and report signing for this station. Site policy controls whether a signature or presence attestation is required before export or print." TextWrapping="Wrap" Opacity="0.8"/>
+            <TextBlock Text="Configure badge capture and report signing for this station. Authenticated machine policy owns the physical backend, approved middleware, and signer list; site preferences control whether attestation is required before export or print." TextWrapping="Wrap" Opacity="0.8"/>
             <Grid ColumnDefinitions="180,*" ColumnSpacing="12">
               <TextBlock x:Name="SigningBackendLabel" Text="Physical signing backend" VerticalAlignment="Center" TextWrapping="Wrap"/>
               <ComboBox Grid.Column="1" ItemsSource="{Binding SigningBackendOptions}" SelectedItem="{Binding PhysicalSigningBackend}" IsEnabled="{Binding !PhysicalSigningBackendReadOnly}" AutomationProperties.LabeledBy="{Binding #SigningBackendLabel}" MinHeight="40"/>
             </Grid>
             <Grid ColumnDefinitions="180,*" ColumnSpacing="12">
               <TextBlock x:Name="Pkcs11PathLabel" Text="PKCS#11 middleware path" VerticalAlignment="Center" TextWrapping="Wrap"/>
-              <TextBox Grid.Column="1" Text="{Binding Pkcs11LibraryPath}" IsReadOnly="{Binding Pkcs11LibraryPathReadOnly}" AutomationProperties.LabeledBy="{Binding #Pkcs11PathLabel}" PlaceholderText="Automatic discovery when empty" MinHeight="40"/>
+              <TextBox Grid.Column="1" Text="{Binding Pkcs11LibraryPath}" IsReadOnly="{Binding Pkcs11LibraryPathReadOnly}" AutomationProperties.LabeledBy="{Binding #Pkcs11PathLabel}" PlaceholderText="Set by machine policy" MinHeight="40"/>
             </Grid>
             <Button Content="Check signing setup" Command="{Binding CheckSigningSetupCommand}" Classes="operator"/>
             <TextBlock Text="{Binding SigningSetupStatus}" TextWrapping="Wrap"/>

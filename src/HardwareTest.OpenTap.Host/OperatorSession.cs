@@ -141,6 +141,7 @@ public sealed class OperatorSession(IClock? clock = null) : INotifyPropertyChang
 
     public DutIdentity ToDutIdentity() => new(DutSerial, DutPartNumber, DutRevision, DutFamily)
     {
+        OperatorName = OperatorName,
         SessionFields = SessionFields,
     };
 

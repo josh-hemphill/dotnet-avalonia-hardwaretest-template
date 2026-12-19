@@ -518,6 +518,7 @@
           "HardwareTest.Deployment": "[0.1.0, )",
           "HardwareTest.OpenTap.Host": "[0.1.0, )",
           "HardwareTest.OpenTap.Worker": "[0.1.0, )",
+          "HardwareTest.Report.Worker": "[0.1.0, )",
           "HardwareTest.Reporting": "[0.1.0, )",
           "HardwareTest.Shell.Abstractions": "[0.1.0, )",
           "HardwareTest.ShellApps.Notes": "[0.1.0, )",
@@ -535,6 +536,7 @@
       "hardwaretest.core": {
         "type": "Project",
         "dependencies": {
+          "HardwareTest.MachinePolicy": "[0.1.0, )",
           "IviFoundation.Visa": "[8.0.2, )",
           "Microsoft.Extensions.Configuration": "[10.0.12, )",
           "Microsoft.Extensions.Configuration.Binder": "[10.0.12, )",
@@ -554,12 +556,19 @@
         }
       },
       "hardwaretest.deployment": {
+        "type": "Project",
+        "dependencies": {
+          "HardwareTest.MachinePolicy": "[0.1.0, )"
+        }
+      },
+      "hardwaretest.machinepolicy": {
         "type": "Project"
       },
       "hardwaretest.opentap.host": {
         "type": "Project",
         "dependencies": {
           "HardwareTest.Core": "[0.1.0, )",
+          "HardwareTest.MachinePolicy": "[0.1.0, )",
           "HardwareTest.OpenTap.Plugins.Basic": "[0.2.0, )",
           "HardwareTest.OpenTap.Plugins.Instruments": "[0.1.0, )",
           "HardwareTest.OpenTap.Plugins.Mixins": "[0.1.0, )",
@@ -598,10 +607,17 @@
       "hardwaretest.opentap.worker": {
         "type": "Project",
         "dependencies": {
+          "HardwareTest.MachinePolicy": "[0.1.0, )",
           "HardwareTest.OpenTap.Host": "[0.1.0, )",
           "MessagePack": "[2.5.303, )",
           "OpenTAP": "[9.35.0, )",
           "StreamJsonRpc": "[2.25.29, )"
+        }
+      },
+      "hardwaretest.report.worker": {
+        "type": "Project",
+        "dependencies": {
+          "HardwareTest.Reporting.Pdf": "[0.1.0, )"
         }
       },
       "hardwaretest.reporting": {
@@ -614,6 +630,7 @@
       "hardwaretest.reporting.pdf": {
         "type": "Project",
         "dependencies": {
+          "PDFtoImage": "[5.4.0, )",
           "System.Security.Cryptography.Pkcs": "[10.0.14, )",
           "TypstInterop": "[2.1.0, )",
           "miPDFlib": "[1.5.2, )"

@@ -23,7 +23,7 @@ public sealed class OfflineBenchStartupTests
     public void Bound_copy_forces_its_fresh_data_folder_before_option_terminators_without_writing(bool terminator)
     {
         using var fixture = new StartupFixture();
-        var args = OfflineBenchStartup.PrepareArguments(terminator ? ["--print-config", "--", "--data-directory", fixture.Data] : ["--print-config"], fixture.App, new Hashtable());
+        var args = OfflineBenchStartup.PrepareArguments(terminator ? ["--print-config", "--", "--data-directory", fixture.Data] : ["--print-config"], fixture.App, fixture.Approval, new Hashtable());
         var parsed = ConfigurationArgs.Parse(args);
         Assert.Equal(fixture.Data, ConfigurationBootstrap.ResolveStage1(parsed, new Hashtable()).RootDirectory);
         Assert.Equal(new[] { OfflineBenchStartup.DataOwnershipFileName }, Directory.GetFiles(fixture.Data).Select(Path.GetFileName).ToArray());
@@ -48,7 +48,7 @@ public sealed class OfflineBenchStartupTests
         File.WriteAllText(Path.Combine(outside, "preserve.txt"), "existing evidence");
         var args = option.EndsWith('=') || option.EndsWith(':') ? new[] { option + outside } : [option, outside];
         var before = Directory.GetFiles(fixture.Root, "*", SearchOption.AllDirectories).ToDictionary(path => path, File.ReadAllBytes);
-        _ = Assert.Throws<InvalidDataException>(() => OfflineBenchStartup.PrepareArguments(args, fixture.App, new Hashtable()));
+        _ = Assert.Throws<InvalidDataException>(() => OfflineBenchStartup.PrepareArguments(args, fixture.App, fixture.Approval, new Hashtable()));
         foreach (var pair in before) Assert.Equal(pair.Value, File.ReadAllBytes(pair.Key));
         Assert.Equal(before.Count, Directory.GetFiles(fixture.Root, "*", SearchOption.AllDirectories).Length);
     }
@@ -62,7 +62,7 @@ public sealed class OfflineBenchStartupTests
     {
         using var fixture = new StartupFixture();
         var environment = new Hashtable { [key] = Path.Combine(fixture.Root, "old station") };
-        _ = Assert.Throws<InvalidDataException>(() => OfflineBenchStartup.PrepareArguments([], fixture.App, environment));
+        _ = Assert.Throws<InvalidDataException>(() => OfflineBenchStartup.PrepareArguments([], fixture.App, fixture.Approval, environment));
     }
 
     [Fact]
@@ -70,7 +70,7 @@ public sealed class OfflineBenchStartupTests
     {
         using var fixture = new StartupFixture();
         string[] args = ["--DATA-DIRECTORY=" + fixture.Data, "--use-mock-visa", "false", "--log-level", "Warning"];
-        var result = OfflineBenchStartup.PrepareArguments(args, fixture.App, new Hashtable { ["HARDWARETEST_DATA_DIRECTORY"] = fixture.Data });
+        var result = OfflineBenchStartup.PrepareArguments(args, fixture.App, fixture.Approval, new Hashtable { ["HARDWARETEST_DATA_DIRECTORY"] = fixture.Data });
         Assert.Contains("--use-mock-visa", result); Assert.Contains("Warning", result);
         Assert.Equal(fixture.Data, ConfigurationBootstrap.ResolveStage1(ConfigurationArgs.Parse(result), new Hashtable()).RootDirectory);
     }
@@ -93,7 +93,7 @@ public sealed class OfflineBenchStartupTests
             case "missing-data": Directory.Delete(fixture.Data, true); break;
         }
         var before = Directory.GetFileSystemEntries(fixture.Root, "*", SearchOption.AllDirectories).Order().ToArray();
-        var error = Assert.Throws<InvalidDataException>(() => OfflineBenchStartup.PrepareArguments([], fixture.App, new Hashtable()));
+        var error = Assert.Throws<InvalidDataException>(() => OfflineBenchStartup.PrepareArguments([], fixture.App, fixture.Approval, new Hashtable()));
         Assert.Contains("FRESH data", error.Message);
         Assert.Equal(before, Directory.GetFileSystemEntries(fixture.Root, "*", SearchOption.AllDirectories).Order().ToArray());
     }
@@ -115,7 +115,7 @@ public sealed class OfflineBenchStartupTests
             _ => marker with { InstallId = "invalid-id" },
         };
         fixture.WriteMarkers(marker);
-        _ = Assert.Throws<InvalidDataException>(() => OfflineBenchStartup.PrepareArguments([], fixture.App, new Hashtable()));
+        _ = Assert.Throws<InvalidDataException>(() => OfflineBenchStartup.PrepareArguments([], fixture.App, fixture.Approval, new Hashtable()));
     }
 
     [Fact]
@@ -123,7 +123,7 @@ public sealed class OfflineBenchStartupTests
     {
         using var fixture = new StartupFixture(); _ = Directory.CreateDirectory(Path.Combine(fixture.Data, "runs"));
         File.WriteAllText(Path.Combine(fixture.Data, "runs", "evidence.json"), "preserved run");
-        var args = OfflineBenchStartup.PrepareArguments([], fixture.App, new Hashtable());
+        var args = OfflineBenchStartup.PrepareArguments([], fixture.App, fixture.Approval, new Hashtable());
         Assert.Contains(fixture.Data, args);
         Assert.Equal("preserved run", File.ReadAllText(Path.Combine(fixture.Data, "runs", "evidence.json")));
     }
@@ -131,12 +131,12 @@ public sealed class OfflineBenchStartupTests
     [Theory]
     [InlineData("HardwareTest.dll")]
     [InlineData("HardwareTest.OpenTap.Host.dll")]
-    [InlineData("Programs/offline-startup-fixture/fixture.TapPlan")]
+    [InlineData("Programs/offline-startup-fixture/offline-startup-fixture.TapPlan")]
     public void In_place_runtime_or_program_changes_cannot_reuse_bound_qualification(string relative)
     {
         using var fixture = new StartupFixture();
         File.AppendAllText(Path.Combine(fixture.App, relative.Replace('/', Path.DirectorySeparatorChar)), "changed");
-        _ = Assert.Throws<InvalidDataException>(() => OfflineBenchStartup.PrepareArguments([], fixture.App, new Hashtable()));
+        _ = Assert.Throws<InvalidDataException>(() => OfflineBenchStartup.PrepareArguments([], fixture.App, fixture.Approval, new Hashtable()));
     }
 
     [Theory]
@@ -152,9 +152,9 @@ public sealed class OfflineBenchStartupTests
     {
         using var fixture = new StartupFixture();
         File.WriteAllText(Path.Combine(fixture.App, "cache.txt"), "normal cache");
-        Assert.Contains(fixture.Data, OfflineBenchStartup.PrepareArguments([], fixture.App, new Hashtable()));
+        Assert.Contains(fixture.Data, OfflineBenchStartup.PrepareArguments([], fixture.App, fixture.Approval, new Hashtable()));
         File.WriteAllText(Path.Combine(fixture.App, name), "new code");
-        var error = Assert.Throws<InvalidDataException>(() => OfflineBenchStartup.PrepareArguments([], fixture.App, new Hashtable()));
+        var error = Assert.Throws<InvalidDataException>(() => OfflineBenchStartup.PrepareArguments([], fixture.App, fixture.Approval, new Hashtable()));
         Assert.Contains("Unverified code", error.Message);
     }
 
@@ -174,7 +174,28 @@ public sealed class OfflineBenchStartupTests
             _ => [null!],
         };
         fixture.WriteMarkers(fixture.Installation with { RuntimeFiles = files });
-        _ = Assert.Throws<InvalidDataException>(() => OfflineBenchStartup.PrepareArguments([], fixture.App, new Hashtable()));
+        _ = Assert.Throws<InvalidDataException>(() => OfflineBenchStartup.PrepareArguments([], fixture.App, fixture.Approval, new Hashtable()));
+    }
+
+    [Theory]
+    [InlineData("path")]
+    [InlineData("plan-hash")]
+    [InlineData("sidecar-hash")]
+    [InlineData("handoff-hash")]
+    public void Installed_marker_cannot_redirect_or_reapprove_the_program_pair(string kind)
+    {
+        using var fixture = new StartupFixture();
+        var marker = kind switch
+        {
+            "path" => fixture.Installation with { PlanPath = fixture.Installation.SidecarPath },
+            "plan-hash" => fixture.Installation with { PlanSha256 = new string('0', 64) },
+            "sidecar-hash" => fixture.Installation with { SidecarSha256 = new string('0', 64) },
+            _ => fixture.Installation with { HandoffSha256 = new string('0', 64) },
+        };
+        fixture.WriteMarkers(marker);
+
+        _ = Assert.Throws<InvalidDataException>(() =>
+            OfflineBenchStartup.PrepareArguments([], fixture.App, fixture.Approval, new Hashtable()));
     }
 
     [Theory]
@@ -186,7 +207,7 @@ public sealed class OfflineBenchStartupTests
         var path = Path.Combine(fixture.Data, file); var contents = "{\"openTapPluginDirectories\":[\"/old/station/plugins\"]}";
         File.WriteAllText(path, contents);
         var before = Directory.GetFiles(fixture.Root, "*", SearchOption.AllDirectories).Order().ToArray();
-        var error = Assert.Throws<InvalidDataException>(() => OfflineBenchStartup.PrepareArguments([], fixture.App, new Hashtable()));
+        var error = Assert.Throws<InvalidDataException>(() => OfflineBenchStartup.PrepareArguments([], fixture.App, fixture.Approval, new Hashtable()));
         Assert.Contains("OpenTapPluginDirectories", error.Message); Assert.Equal(contents, File.ReadAllText(path));
         Assert.Equal(before, Directory.GetFiles(fixture.Root, "*", SearchOption.AllDirectories).Order().ToArray());
     }
@@ -196,7 +217,7 @@ public sealed class OfflineBenchStartupTests
     {
         using var fixture = new StartupFixture(); var path = Path.Combine(fixture.Data, "settings.json");
         const string contents = "{\"openTapPluginDirectories\":[],\"useMockVisa\":false}"; File.WriteAllText(path, contents);
-        Assert.Contains(fixture.Data, OfflineBenchStartup.PrepareArguments([], fixture.App, new Hashtable()));
+        Assert.Contains(fixture.Data, OfflineBenchStartup.PrepareArguments([], fixture.App, fixture.Approval, new Hashtable()));
         Assert.Equal(contents, File.ReadAllText(path));
     }
 
@@ -205,12 +226,12 @@ public sealed class OfflineBenchStartupTests
     {
         using var fixture = new StartupFixture(); var path = Path.Combine(fixture.Data, "settings.json");
         using (var stream = File.Create(path)) stream.SetLength((4 * 1024 * 1024) + 1);
-        _ = Assert.Throws<InvalidDataException>(() => OfflineBenchStartup.PrepareArguments([], fixture.App, new Hashtable()));
+        _ = Assert.Throws<InvalidDataException>(() => OfflineBenchStartup.PrepareArguments([], fixture.App, fixture.Approval, new Hashtable()));
         File.Delete(path);
         if (OperatingSystem.IsWindows()) return;
         var outside = Path.Combine(fixture.Root, "old-settings.json"); File.WriteAllText(outside, "preserve old settings");
         _ = File.CreateSymbolicLink(path, outside);
-        _ = Assert.Throws<InvalidDataException>(() => OfflineBenchStartup.PrepareArguments([], fixture.App, new Hashtable()));
+        _ = Assert.Throws<InvalidDataException>(() => OfflineBenchStartup.PrepareArguments([], fixture.App, fixture.Approval, new Hashtable()));
         Assert.Equal("preserve old settings", File.ReadAllText(outside));
     }
 
@@ -221,10 +242,10 @@ public sealed class OfflineBenchStartupTests
         using var fixture = new StartupFixture();
         var alternate = Path.Combine(fixture.Root, "linked data"); Directory.Move(fixture.Data, alternate);
         _ = Directory.CreateSymbolicLink(fixture.Data, alternate);
-        try { _ = Assert.Throws<InvalidDataException>(() => OfflineBenchStartup.PrepareArguments([], fixture.App, new Hashtable())); }
+        try { _ = Assert.Throws<InvalidDataException>(() => OfflineBenchStartup.PrepareArguments([], fixture.App, fixture.Approval, new Hashtable())); }
         finally { Directory.Delete(fixture.Data); Directory.Move(alternate, fixture.Data); }
         var owner = fixture.OwnerPath + ".original"; File.Move(fixture.OwnerPath, owner); _ = File.CreateSymbolicLink(fixture.OwnerPath, owner);
-        _ = Assert.Throws<InvalidDataException>(() => OfflineBenchStartup.PrepareArguments([], fixture.App, new Hashtable()));
+        _ = Assert.Throws<InvalidDataException>(() => OfflineBenchStartup.PrepareArguments([], fixture.App, fixture.Approval, new Hashtable()));
     }
 
     private sealed class StartupFixture : IDisposable
@@ -236,10 +257,10 @@ public sealed class OfflineBenchStartupTests
         public string OwnerPath => Path.Combine(Data, OfflineBenchStartup.DataOwnershipFileName);
         public string LockPath => Path.Combine(App, OfflineBenchStartup.LockFileName);
         public OfflineBenchInstallation Installation { get; }
+        public HardwareTest.MachinePolicy.MachinePolicySnapshot Approval { get; }
         public StartupFixture(bool marked = true)
         {
             _ = Directory.CreateDirectory(App); _ = Directory.CreateDirectory(Data);
-            File.WriteAllText(LockPath, "immutable bundle lock");
             File.WriteAllText(Path.Combine(App, "HardwareTest.dll"), "synthetic operator bytes for ownership unit test");
             File.WriteAllText(Path.Combine(App, "HardwareTest.OpenTap.Host.dll"), "synthetic host bytes for ownership unit test");
             File.WriteAllText(Path.Combine(App, "offline-bench-capability.json"), JsonSerializer.Serialize(new OfflineBenchCapabilityReceipt
@@ -249,7 +270,32 @@ public sealed class OfflineBenchStartupTests
                 RuntimeIdentifier = (OfflineBenchBundle.CurrentOS == "Windows" ? "win" : OfflineBenchBundle.CurrentOS.ToLowerInvariant()) + "-" + OfflineBenchBundle.CurrentArchitecture,
             }, OfflineBenchJsonContext.Default.OfflineBenchCapabilityReceipt));
             var program = Path.Combine(App, "Programs", "offline-startup-fixture"); _ = Directory.CreateDirectory(program);
-            File.WriteAllText(Path.Combine(program, "fixture.TapPlan"), "synthetic immutable program bytes");
+            var plan = Path.Combine(program, "offline-startup-fixture.TapPlan");
+            var sidecar = Path.Combine(program, "offline-startup-fixture.program.json");
+            var handoff = Path.Combine(program, BenchProgramHandoff.ReceiptFileName);
+            File.WriteAllText(plan, "<TestPlan><Steps /></TestPlan>");
+            File.WriteAllText(sidecar, "{}");
+            var exportId = Guid.NewGuid().ToString("N");
+            File.WriteAllText(handoff, JsonSerializer.Serialize(new BenchProgramReceipt
+            {
+                PlanId = "offline-startup-fixture", ExportId = exportId, ExportedAt = DateTimeOffset.UtcNow,
+                PlanSha256 = Hash(File.ReadAllBytes(plan)), SidecarSha256 = Hash(File.ReadAllBytes(sidecar)),
+            }, BenchHandoffJsonContext.Default.BenchProgramReceipt));
+            var approvedFiles = new[] { plan, sidecar, handoff }.Select(path => new OfflineBenchFile
+            {
+                Path = Path.GetRelativePath(App, path).Replace('\\', '/'),
+                Length = new FileInfo(path).Length,
+                Sha256 = Hash(File.ReadAllBytes(path)),
+            }).ToList();
+            File.WriteAllText(LockPath, JsonSerializer.Serialize(new OfflineBenchBundleManifest
+            {
+                PlanId = "offline-startup-fixture", ExportId = exportId, CreatedAt = DateTimeOffset.UtcNow,
+                TargetOS = OfflineBenchBundle.CurrentOS, TargetArchitecture = OfflineBenchBundle.CurrentArchitecture,
+                RequiredOperatorBuild = OfflineBenchBundle.CurrentOperatorBuild, Files = approvedFiles,
+            }, OfflineBenchJsonContext.Default.OfflineBenchBundleManifest));
+            var originalLock = File.ReadAllBytes(LockPath);
+            Approval = OfflineBenchPolicyFixture.Approve(originalLock, Root,
+                JsonSerializer.Deserialize(originalLock, OfflineBenchJsonContext.Default.OfflineBenchBundleManifest)!);
             var inventory = Directory.GetFiles(App, "*", SearchOption.AllDirectories).Where(path => path != LockPath)
                 .Select(path => new OfflineBenchFile
                 {
@@ -265,7 +311,13 @@ public sealed class OfflineBenchStartupTests
                 LockSha256 = Hash(File.ReadAllBytes(LockPath)),
                 RequiredOperatorBuild = OfflineBenchBundle.CurrentOperatorBuild,
                 PlanId = "offline-startup-fixture",
-                ExportId = Guid.NewGuid().ToString("N"),
+                ExportId = exportId,
+                PlanPath = "Programs/offline-startup-fixture/offline-startup-fixture.TapPlan",
+                PlanSha256 = Hash(File.ReadAllBytes(plan)),
+                SidecarPath = "Programs/offline-startup-fixture/offline-startup-fixture.program.json",
+                SidecarSha256 = Hash(File.ReadAllBytes(sidecar)),
+                HandoffPath = "Programs/offline-startup-fixture/bench-program.json",
+                HandoffSha256 = Hash(File.ReadAllBytes(handoff)),
                 RuntimeFiles = inventory,
             };
             if (marked) WriteMarkers(Installation);

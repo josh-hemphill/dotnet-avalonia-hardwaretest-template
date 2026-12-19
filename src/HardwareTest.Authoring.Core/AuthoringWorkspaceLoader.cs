@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text;
 
 namespace HardwareTest.Authoring;
 
@@ -27,6 +28,9 @@ public static class AuthoringWorkspaceLoader
     };
 
     public static AuthoringWorkspace Load(string root)
+        => Load(root, null);
+
+    internal static AuthoringWorkspace Load(string root, Action<AuthoringCaptureBoundary>? boundary)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
         string fullRoot;
@@ -44,6 +48,27 @@ public static class AuthoringWorkspaceLoader
             throw new AuthoringWorkspaceException($"Workspace root not found: {fullRoot}");
         }
 
+        var lease = AuthoringWorkspaceLease.Open(fullRoot);
+        return LoadOwned(lease, boundary);
+    }
+
+    internal static AuthoringWorkspace Load(AuthoringWorkspaceLease lease,
+        Action<AuthoringCaptureBoundary>? boundary = null)
+    {
+        ArgumentNullException.ThrowIfNull(lease);
+        lease.Authenticate(lease.RootPath, lease.RootIdentity);
+        return LoadOwned(lease.Retain(), boundary);
+    }
+
+    private static AuthoringWorkspace LoadOwned(AuthoringWorkspaceLease lease,
+        Action<AuthoringCaptureBoundary>? boundary)
+    {
+        var fullRoot = lease.RootPath;
+        var anchoredRoot = lease.Root;
+        try
+        {
+        boundary?.Invoke(new(AuthoringCaptureStages.RootOpened, fullRoot));
+
         var manifestPath = Path.Combine(fullRoot, ManifestFileName);
         if (!File.Exists(manifestPath))
         {
@@ -51,14 +76,23 @@ public static class AuthoringWorkspaceLoader
                 $"Missing {ManifestFileName} in '{fullRoot}'. Do not invent a product pack.");
         }
 
-        string raw;
+        byte[] manifestBytes;
         try
         {
-            raw = File.ReadAllText(manifestPath);
+            boundary?.Invoke(new(AuthoringCaptureStages.BeforeFileOpen, fullRoot, ManifestFileName));
+            manifestBytes = anchoredRoot.CaptureFile(ManifestFileName, materialize: true,
+                () => boundary?.Invoke(new(AuthoringCaptureStages.FileOpened, fullRoot, ManifestFileName))).Bytes;
         }
         catch (Exception ex)
         {
             throw new AuthoringWorkspaceException($"Failed to read {manifestPath}.", ex);
+        }
+
+        string raw;
+        using (var reader = new StreamReader(new MemoryStream(manifestBytes, writable: false), Encoding.UTF8,
+            detectEncodingFromByteOrderMarks: true))
+        {
+            raw = reader.ReadToEnd();
         }
 
         if (string.IsNullOrWhiteSpace(raw))
@@ -115,9 +149,26 @@ public static class AuthoringWorkspaceLoader
                 throw new AuthoringWorkspaceException("excludedProgramIds must be an array of nonempty program IDs.");
             if (!isFuture) AuthoringProgramAssets.Validate(manifest);
             manifest.SchemaVersion = schemaVersion;
-            var plansDirectory = ResolvePlansDirectory(fullRoot, manifest.PlansDirectory);
+            var plansDirectory = OpenPlansDirectory(lease, manifest.PlansDirectory);
+            boundary?.Invoke(new(AuthoringCaptureStages.PlansValidated, fullRoot,
+                AuthoringManifest.RelativePlansDirectory(manifest.PlansDirectory)));
             var tapPlans = EnumerateTapPlans(plansDirectory);
-            return new AuthoringWorkspace(fullRoot, manifest, tapPlans) { IsReadOnly = isFuture };
+            lease.Revalidate();
+            return new AuthoringWorkspace(fullRoot, manifest, tapPlans)
+            {
+                IsReadOnly = isFuture,
+                ManifestBytes = manifestBytes,
+                WorkspaceRootIdentity = anchoredRoot.Identity,
+                PlansRootIdentity = plansDirectory.Identity,
+                PlansRootPath = plansDirectory.DisplayPath,
+                WorkspaceLease = lease,
+            };
+        }
+        }
+        catch
+        {
+            lease.Dispose();
+            throw;
         }
     }
 
@@ -208,23 +259,79 @@ public static class AuthoringWorkspaceLoader
         }
     }
 
-    private static string ResolvePlansDirectory(string root, string? plansDirectory)
-    {
-        var relative = AuthoringManifest.RelativePlansDirectory(plansDirectory);
-        var combined = Path.IsPathRooted(relative)
-            ? relative
-            : Path.GetFullPath(Path.Combine(root, relative));
-        if (!Directory.Exists(combined))
-        {
-            throw new AuthoringWorkspaceException($"Plans directory not found: {combined}");
-        }
+    internal static string ResolvePlansDirectory(string root, string? plansDirectory)
+        => ResolvePlansDirectory(root, plansDirectory, string.Empty, string.Empty);
 
-        return combined;
+    internal static string ResolvePlansDirectory(AuthoringWorkspace workspace)
+    {
+        var resolved = workspace.WorkspaceLease is { } retained
+            ? ResolvePlansDirectory(retained, workspace.Manifest.PlansDirectory,
+                workspace.WorkspaceRootIdentity, workspace.PlansRootIdentity)
+            : ResolvePlansDirectory(workspace.Root, workspace.Manifest.PlansDirectory,
+                workspace.WorkspaceRootIdentity, workspace.PlansRootIdentity);
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (workspace.PlansRootPath.Length != 0
+            && !string.Equals(Path.GetFullPath(workspace.PlansRootPath), Path.GetFullPath(resolved), comparison))
+        {
+            throw new AuthoringWorkspaceException(
+                "BUILD_INPUT_CHANGED: plansDirectory changed after workspace validation. Reload the workspace before packing.");
+        }
+        return resolved;
     }
 
-    private static IReadOnlyList<string> EnumerateTapPlans(string plansDirectory)
-        => Directory.EnumerateFiles(plansDirectory, "*.TapPlan", SearchOption.TopDirectoryOnly)
-            .Select(Path.GetFullPath)
-            .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
-            .ToArray();
+    internal static string ResolvePlansDirectory(string root, string? plansDirectory,
+        string expectedRootIdentity, string expectedPlansIdentity)
+    {
+        var fullRoot = Path.GetFullPath(root);
+        using var lease = AuthoringWorkspaceLease.Open(fullRoot, expectedRootIdentity);
+        return ResolvePlansDirectory(lease, plansDirectory, expectedRootIdentity, expectedPlansIdentity);
+    }
+
+    private static string ResolvePlansDirectory(AuthoringWorkspaceLease lease, string? plansDirectory,
+        string expectedRootIdentity, string expectedPlansIdentity)
+    {
+        if (expectedRootIdentity.Length != 0)
+            lease.Authenticate(lease.RootPath, expectedRootIdentity);
+        var plans = OpenPlansDirectory(lease, plansDirectory);
+        if (expectedPlansIdentity.Length != 0
+            && !string.Equals(expectedPlansIdentity, plans.Identity, StringComparison.Ordinal))
+            throw new AuthoringWorkspaceException($"BUILD_INPUT_CHANGED: Plans directory identity changed: '{plans.DisplayPath}'. Capture a new build.");
+        lease.Revalidate();
+        return plans.DisplayPath;
+    }
+
+    private static AuthoringAnchoredDirectory OpenPlansDirectory(AuthoringWorkspaceLease lease, string? plansDirectory)
+    {
+        var relative = AuthoringManifest.RelativePlansDirectory(plansDirectory);
+        if (Path.IsPathRooted(relative)
+            || relative.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries)
+                .Contains("..", StringComparer.Ordinal))
+        {
+            throw new AuthoringWorkspaceException(
+                $"Plans directory must be a relative path without parent traversal: '{relative}'.");
+        }
+
+        var combined = Path.GetFullPath(Path.Combine(lease.RootPath, relative));
+        try
+        {
+            return lease.BindPlans(relative);
+        }
+        catch (IOException error)
+        {
+            throw new AuthoringWorkspaceException($"Plans directory not found: {combined}", error);
+        }
+    }
+
+    private static IReadOnlyList<string> EnumerateTapPlans(AuthoringAnchoredDirectory plansDirectory)
+    {
+        var paths = new List<string>();
+        foreach (var path in Directory.EnumerateFiles(plansDirectory.DisplayPath, "*.TapPlan", SearchOption.TopDirectoryOnly)
+            .Order(StringComparer.OrdinalIgnoreCase))
+        {
+            var name = Path.GetFileName(path);
+            plansDirectory.ValidateFile(name);
+            paths.Add(Path.GetFullPath(path));
+        }
+        return paths.AsReadOnly();
+    }
 }

@@ -5,6 +5,7 @@ using System.Security.Cryptography.X509Certificates;
 using HardwareTest.Core.Credentials;
 using HardwareTest.Core.Settings;
 using HardwareTest.Reporting.Pdf;
+using HardwareTest.Tests.Fixtures;
 using HardwareTest.Tests.Reporting;
 using Net.Pkcs11Interop.Common;
 using Xunit;
@@ -237,7 +238,8 @@ public sealed class PreparedPkcs11Tests
     }
 
     private static Pkcs11OperatorCredentialBroker Broker(TestBackend backend)
-        => new(new AppSettings { Pkcs11LibraryPath = "injected-test-module" }, _ => backend, presence: new MockOperatorCredentialBroker(), signPdf: PadesSignature.TrySign);
+        => new(() => MachinePolicyFixture.Policy(), _ => backend, new MachinePolicyFixture.NativeTrust(),
+            presence: new MockOperatorCredentialBroker(), signPdf: PadesSignature.TrySign);
 
     internal sealed class TestBackend(params IPkcs11Token[] tokens) : IPkcs11Backend
     {

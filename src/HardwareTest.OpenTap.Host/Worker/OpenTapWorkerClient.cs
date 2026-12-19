@@ -7,6 +7,7 @@ using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Settings;
 using HardwareTest.Core.Time;
+using HardwareTest.MachinePolicy;
 using HardwareTest.OpenTap.Plugins.Basic;
 using Serilog;
 using ILogger = Serilog.ILogger;
@@ -38,6 +39,8 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
     private readonly object _killLock = new();
     private List<OpenTapStepNode> _stepTree = [];
     private List<OpenTapInstrumentSlot> _slots = [];
+    private OpenTapProgramArtifactIdentity? _loadedProgramArtifactIdentity;
+    private long _loadedProgramArtifactGeneration;
     private int _runGate;
     private readonly object _interactionSync = new();
     private int _interactionVersion;
@@ -51,9 +54,8 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
     private long _runGeneration;
     private bool _startupStopRequested;
     private string? _runAttempt;
-    private Task? _runSafety;
+    private SafetyCallback? _safetyCallback;
     private bool _runRetiring;
-    private long _escalationGeneration = -1;
     // One generation can own retirement; local references keep an old observation
     // isolated even if an out-of-band safety callback outlives its child.
     private SafetyObservation? _safetyObservation;
@@ -62,6 +64,22 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         internal readonly long Generation = generation;
         internal SafetyAttemptStatus Status;
     }
+    private sealed class SafetyCallback(long generation, Task permit, bool noOp, string failureMessage)
+    {
+        internal readonly long Generation = generation;
+        internal readonly Task Permit = permit;
+        internal readonly bool NoOp = noOp;
+        internal readonly string FailureMessage = failureMessage;
+        internal readonly TaskCompletionSource StartedSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource CompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource RetirementSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal Task Started => StartedSource.Task;
+        internal Task Completion => CompletionSource.Task;
+        internal Task Retirement => RetirementSource.Task;
+        internal bool RetainForRun;
+        internal bool RetirementCommitted;
+    }
+    private readonly record struct RetirementClaim(SafetyCallback Callback, bool Dispatch, bool OwnsRetirement);
     private int _disposed;
     private readonly SemaphoreSlim _startupGate = new(1, 1);
     private readonly SemaphoreSlim _runControlGate = new(1, 1);
@@ -71,6 +89,11 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
     private readonly CancellationTokenSource _shutdown = new();
     private readonly CancellationToken _shutdownToken;
     private CancellationTokenSource? _runStartup;
+    private int _physicalUnavailable;
+    internal TimeSpan ReadinessTimeout { get; init; } = TimeSpan.FromSeconds(15);
+    /// Test-only policy injection used by the separately built Worker fixture. Production
+    /// composition has no setter and always resolves the platform machine location.
+    internal PhysicalPolicySnapshot? TestMachinePolicy { get; init; }
 
     public OpenTapWorkerClient(
         AppSettings settings,
@@ -104,6 +127,17 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
 
     public string? LoadedPlanPath { get; private set; }
     public string? LoadedPlanName { get; private set; }
+    public OpenTapProgramArtifactIdentity? LoadedProgramArtifactIdentity
+    {
+        get
+        {
+            lock (_interactionSync)
+                return _loadedProgramArtifactGeneration == _currentGeneration
+                    ? _loadedProgramArtifactIdentity : null;
+        }
+    }
+    public string? LoadedPlanSha256 => LoadedProgramArtifactIdentity?.PlanSha256;
+    public string? LoadedProgramSidecarSha256 => LoadedProgramArtifactIdentity?.ProgramSidecarSha256;
     public IReadOnlyList<OpenTapStepNode> StepTree => _stepTree;
     public IReadOnlyList<OpenTapInstrumentSlot> InstrumentSlots => _slots;
     public bool IsExecuting { get; private set; }
@@ -115,6 +149,9 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
     internal int InteractionVersion => Volatile.Read(ref _interactionVersion);
 
     public event PropertyChangedEventHandler? PropertyChanged;
+
+    internal void SetExecutableArguments(params string[] arguments)
+        => _process.SetExecutableArguments(arguments);
 
     public Task LoadPlanAsync(string tapPlanPath, CancellationToken cancellationToken = default)
         => MutateAsync(
@@ -159,6 +196,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
                 PartNumber = dut.PartNumber,
                 Revision = dut.Revision,
                 Family = dut.Family,
+                OperatorName = dut.OperatorName,
                 SessionFields = new(dut.SessionFields, StringComparer.OrdinalIgnoreCase),
                 ReferenceAcceptancePrepared = station.ReferenceAcceptancePrepared,
                 ReferenceAcquisition = station.ReferenceAcquisition,
@@ -288,6 +326,9 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         CancellationTokenSource? startup; long generation; long version; string? attempt;
         long? armedAt = null;
         TaskCompletionSource? permit = null;
+        SafetyCallback? safety = null;
+        var dispatchSafety = false;
+        var waitForIdleSafety = false;
         lock (_killLock)
         {
             if (_runGate == 0 && cancelPreparation is not null)
@@ -305,12 +346,17 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
                 _startupStopRequested = true;
                 if (_killEligible) armedAt = ArmKillTimer(version, generation);
             }
-            if (safetyStop && _runGate != 0 && !_runRetiring && _runSafety is null && _safety is not NoOpSafetyController)
+            if (safetyStop && (_runGate == 0 || !_runRetiring))
             {
                 permit = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                _runSafety = StartSafetyCallback(generation, permit.Task);
+                var safetyGeneration = generation == 0 ? _process.Generation : generation;
+                safety = JoinOrStartSafetyCallbackUnderLock(safetyGeneration, permit.Task,
+                    _runGate != 0, "ISafetyController.SafeIdle failed during safety abort.", out dispatchSafety);
+                if (!dispatchSafety) permit = null;
+                waitForIdleSafety = _runGate == 0;
             }
         }
+        if (dispatchSafety) DispatchSafetyCallback(safety!);
         try
         {
             if (startup is not null)
@@ -331,7 +377,8 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         {
             // The callback is retained before dispatch and starts after the Worker stop is submitted.
             _ = permit?.TrySetResult();
-            if (safetyStop && attempt == string.Empty) TrySafeIdle(generation, "ISafetyController.SafeIdle failed during safety abort.");
+            if (waitForIdleSafety && safety is not null && !ReferenceEquals(_retirementCallbackOwner, this))
+                safety.Completion.GetAwaiter().GetResult();
         }
     }
 
@@ -453,24 +500,33 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
 
     public void Dispose()
     {
+        var generation = _process.Generation;
+        var ownsGeneration = _process.OwnsGeneration(generation);
+        RetirementClaim? retirement = null;
         lock (_killLock)
         {
             if (_disposed != 0) return;
             Volatile.Write(ref _disposed, 1);
             _killEligible = false;
+            if (ownsGeneration && _process.Generation == generation)
+                retirement = JoinOrStartRetirementUnderLock(generation);
         }
 
+        if (retirement is { Dispatch: true } dispatch) DispatchSafetyCallback(dispatch.Callback);
+        var retirementCompletion = retirement is { } claim
+            ? CompleteRetirementAsync(claim, () => RetireUnresponsiveWorkerCoreAsync(claim.Callback, timedOut: false))
+            : Task.CompletedTask;
         _shutdown.Cancel();
         CancellationTokenSource? startup; lock (_killLock) { startup = _runStartup; _startupStopRequested = true; }
         try { startup?.Cancel(); } catch (ObjectDisposedException) { }
         var killCompletion = CompleteRunKillTimerAsync();
         if (ReferenceEquals(_retirementCallbackOwner, this))
         {
-            _ = DisposeProcessAfterKillAsync(killCompletion);
+            _ = DisposeProcessAfterKillAsync(killCompletion, retirementCompletion);
             return;
         }
 
-        DisposeProcessAfterKillAsync(killCompletion).GetAwaiter().GetResult();
+        DisposeProcessAfterKillAsync(killCompletion, retirementCompletion).GetAwaiter().GetResult();
     }
 
     private async Task MutateAsync(string method, CancellationToken cancellationToken)
@@ -590,22 +646,67 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
 
     private async Task ReleaseRunAdmissionAsync()
     {
-        Task? safety;
         lock (_killLock)
         {
             _runRetiring = true;
-            safety = _runSafety;
         }
-        try { if (safety is not null) await safety.ConfigureAwait(false); }
-        finally
+        try
+        {
+            while (true)
+            {
+                SafetyCallback? safety;
+                lock (_killLock)
+                {
+                    safety = _safetyCallback?.Generation == _runGeneration ? _safetyCallback : null;
+                    if (safety is null)
+                    {
+                        ClearAdmissionUnderLock();
+                        return;
+                    }
+                }
+                await safety.Completion.ConfigureAwait(false);
+                Task? retirement;
+                lock (_killLock)
+                {
+                    if (!ReferenceEquals(_safetyCallback, safety)) continue;
+                    retirement = safety.RetirementCommitted ? safety.Retirement : null;
+                    if (retirement is null)
+                    {
+                        safety.RetainForRun = false;
+                        ReleaseSafetyCallbackUnderLock(safety);
+                        ClearAdmissionUnderLock();
+                        return;
+                    }
+                }
+                await retirement.ConfigureAwait(false);
+                lock (_killLock)
+                {
+                    safety.RetainForRun = false;
+                    ReleaseSafetyCallbackUnderLock(safety);
+                    ClearAdmissionUnderLock();
+                    return;
+                }
+            }
+        }
+        catch
         {
             lock (_killLock)
             {
-                _runSafety = null;
-                _runStartup = null;
-                _runAttempt = null;
-                _runGate = 0;
+                if (_safetyCallback?.Generation == _runGeneration && _safetyCallback is { } safety)
+                {
+                    safety.RetainForRun = false;
+                    ReleaseSafetyCallbackUnderLock(safety);
+                }
+                ClearAdmissionUnderLock();
             }
+            throw;
+        }
+
+        void ClearAdmissionUnderLock()
+        {
+            _runStartup = null;
+            _runAttempt = null;
+            _runGate = 0;
         }
     }
 
@@ -620,9 +721,56 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         var startedAt = _clock.UtcNow;
         var planName = LoadedPlanName ?? Path.GetFileNameWithoutExtension(LoadedPlanPath) ?? string.Empty;
         var dispatched = false;
+        IPhysicalRunLease? physicalLease = null;
+        CancellationTokenRegistration withdrawal = default;
+        var terminalSafetyConfirmed = false;
+        var physicalDisableAttempted = 0;
+        var physicalDisableCompletion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         Exception? runFailure = null;
+        async Task<bool> DisablePhysicalEnableOnceAsync(string message)
+        {
+            if (Interlocked.Exchange(ref physicalDisableAttempted, 1) == 0)
+            {
+                try
+                {
+                    using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_shutdownToken);
+                    deadline.CancelAfter(_killTimeout);
+                    await physicalLease!.DisablePhysicalEnableAsync(deadline.Token)
+                        .WaitAsync(deadline.Token).ConfigureAwait(false);
+                    _ = physicalDisableCompletion.TrySetResult(true);
+                }
+                catch (Exception error)
+                {
+                    _logger.Warning(error, "{Message}", message);
+                    _ = physicalDisableCompletion.TrySetResult(false);
+                }
+            }
+            return await physicalDisableCompletion.Task.ConfigureAwait(false);
+        }
         try
         {
+            while (true)
+            {
+                Task? paused;
+                lock (_killLock)
+                {
+                    if (_startupStopRequested) throw new OperationCanceledException(startup.Token);
+                    startup.Token.ThrowIfCancellationRequested();
+                    paused = _pausedBeforeRun?.Task;
+                }
+                if (paused is null) break;
+                await paused.WaitAsync(startup.Token).ConfigureAwait(false);
+            }
+            physicalLease = await PreparePhysicalLeaseAsync(method, payload, runId, startup.Token).ConfigureAwait(false);
+            if (physicalLease is not null)
+            {
+                withdrawal = physicalLease.Withdrawal.Register(() =>
+                {
+                    TryInvalidatePhysicalRecovery("The physical-enable lease was withdrawn before terminal station feedback.");
+                    _ = DisablePhysicalEnableOnceAsync("Physical enable withdrawal failed.");
+                    Abort(safetyStop: true);
+                });
+            }
             Task<WorkerEnvelope> requestTask;
             {
                 try
@@ -697,17 +845,84 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
                     throw new InvalidOperationException("The Worker did not return verified native GPIB simulation evidence.");
                 }
 
-                return result.Summary;
+                var summary = result.Summary;
+                if (physicalLease is not null)
+                {
+                    using var terminalDeadline = CancellationTokenSource.CreateLinkedTokenSource(_shutdownToken);
+                    terminalDeadline.CancelAfter(_killTimeout);
+                    try
+                    {
+                        terminalSafetyConfirmed = await physicalLease
+                            .ConfirmTerminalSafeStateAsync(terminalDeadline.Token)
+                            .WaitAsync(terminalDeadline.Token).ConfigureAwait(false);
+                    }
+                    catch (Exception error)
+                    {
+                        _logger.Warning(error, "Independent terminal station safety feedback was unavailable.");
+                        terminalSafetyConfirmed = false;
+                    }
+                    if (!await DisablePhysicalEnableOnceAsync("Physical enable retirement failed.").ConfigureAwait(false))
+                        terminalSafetyConfirmed = false;
+                    if (!terminalSafetyConfirmed)
+                    {
+                        Interlocked.CompareExchange(ref _physicalUnavailable, 1, 0);
+                        summary = summary with
+                        {
+                            Result = RunResult.Error,
+                            Verdict = "Error",
+                            ErrorMessage = "Independent station safety did not confirm terminal shutdown; physical reuse is latched unavailable.",
+                        };
+                    }
+                }
+                return summary;
             }
         }
         catch (Exception ex) when (dispatched && (!_process.IsAlive || ex is OpenTapWorkerProcessException))
         {
             await HandleWorkerDeathAsync(ex, runId).ConfigureAwait(false);
-            return CancelledSummary(runId, planName, startedAt);
+            var lost = CancelledSummary(runId, planName, startedAt);
+            return physicalLease is null ? lost : lost with
+            {
+                Result = RunResult.Error,
+                Verdict = "Error",
+                ErrorMessage = "Physical Worker state was lost before independent terminal shutdown feedback; reuse is latched unavailable.",
+            };
         }
         catch (Exception error) { runFailure = error; throw; }
         finally
         {
+            withdrawal.Dispose();
+            if (physicalLease is not null)
+            {
+                try
+                {
+                    if (!terminalSafetyConfirmed)
+                    {
+                        Interlocked.CompareExchange(ref _physicalUnavailable, 1, 0);
+                        TryInvalidatePhysicalRecovery("Physical execution ended without matched terminal station safety feedback.");
+                    }
+                    if (!await DisablePhysicalEnableOnceAsync("Physical enable retirement failed.").ConfigureAwait(false))
+                    {
+                        terminalSafetyConfirmed = false;
+                        TryInvalidatePhysicalRecovery("Physical enable could not be withdrawn after terminal feedback.");
+                    }
+                    if (!terminalSafetyConfirmed)
+                    {
+                        SafetyCallback? callback;
+                        bool dispatch;
+                        lock (_killLock)
+                            callback = JoinOrStartSafetyCallbackUnderLock(_runGeneration, Task.CompletedTask,
+                                true, "Physical run ended without matched terminal station safety feedback.", out dispatch);
+                        if (dispatch) DispatchSafetyCallback(callback!);
+                        if (callback is not null) await callback.Completion.ConfigureAwait(false);
+                    }
+                }
+                finally
+                {
+                    try { physicalLease.Dispose(); }
+                    catch (Exception error) { _logger.Warning(error, "Physical interlock lease disposal failed."); }
+                }
+            }
             Exception? retirementFailure = null;
             try { await CompleteRunKillTimerAsync().ConfigureAwait(false); }
             catch (Exception error) { retirementFailure = error; }
@@ -719,6 +934,115 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             if (retirementFailure is not null)
                 throw runFailure is null ? retirementFailure : new AggregateException("Run and Worker retirement both failed.", runFailure, retirementFailure);
         }
+    }
+
+    private async Task<IPhysicalRunLease?> PreparePhysicalLeaseAsync<T>(string method, T payload,
+        string runId, CancellationToken cancellationToken)
+    {
+        string? stepPath = null;
+        var includeCleanup = true;
+        switch (payload)
+        {
+            case WorkerRunRequest:
+                break;
+            case WorkerRunSelectionRequest selected:
+                stepPath = selected.StepPath;
+                includeCleanup = selected.IncludeCleanup;
+                break;
+            default:
+                throw new InvalidOperationException($"Unsupported run payload for {method}.");
+        }
+
+        var generation = _runGeneration;
+        var channel = _process.ReadinessFor(generation);
+        if (channel is null) return null; // Only mock initialization omits the channel.
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        budget.CancelAfter(ReadinessTimeout);
+        var token = budget.Token;
+        var prepared = await channel.ExchangeAsync(new WorkerPrepareRunRequest
+            { RunId = runId, StepPath = stepPath, IncludeCleanup = includeCleanup }, token).ConfigureAwait(false);
+        if (prepared.Error is { } errorMessage) throw new InvalidOperationException(errorMessage);
+        if (!prepared.Required) throw new InvalidOperationException("Worker did not require physical readiness.");
+        var challenge = prepared.Challenge ?? throw new InvalidOperationException("Worker omitted its physical readiness challenge.");
+        var operatorPolicy = TestMachinePolicy is { } fixturePolicy
+            ? fixturePolicy.Revalidate()
+            : HardwareTest.MachinePolicy.PhysicalAdmissionPolicy.LoadInstalled(AppContext.BaseDirectory);
+        if (!string.Equals(challenge.PolicyDigest, operatorPolicy.Digest, StringComparison.Ordinal)
+            || !string.Equals(challenge.StationId, operatorPolicy.Policy.StationId, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("Operator and Worker no longer agree on the current machine policy; physical enable was not requested.");
+        }
+        if (_safety is not IPhysicalRunInterlock interlock)
+            throw new InvalidOperationException("Physical execution requires a recording station interlock adapter; the no-op controller is never accepted.");
+        var expiry = DateTimeOffset.FromUnixTimeMilliseconds(challenge.ExpiresAtUnixMilliseconds);
+        var recovery = new PhysicalRecoveryChallenge(challenge.StationId, challenge.SessionGeneration,
+            challenge.PolicyDigest, challenge.Nonce, expiry);
+        IPhysicalRunLease lease;
+        Task<IPhysicalRunLease>? acquisition = null;
+        try
+        {
+            var feedback = await Task.Run(() => interlock.ConfirmRecoveryAsync(recovery, token), token)
+                .WaitAsync(token).ConfigureAwait(false);
+            if (!interlock.IsArmed || !feedback.Safe || feedback.Challenge != recovery || expiry <= _clock.UtcNow)
+                throw new InvalidOperationException("Physical execution remains unavailable until fresh independent recovery feedback matches this station.");
+            if (Volatile.Read(ref _physicalUnavailable) == 2)
+                throw new InvalidOperationException("Interlock failed to persist recovery invalidation. Service is required.");
+            acquisition = Task.Run(() => interlock.AcquireAsync(new PhysicalRunChallenge(challenge.StationId,
+                challenge.Nonce, expiry, challenge.CanonicalBytes()), token), token);
+            lease = await acquisition.WaitAsync(token).ConfigureAwait(false);
+        }
+        catch
+        {
+            TryInvalidatePhysicalRecovery("Physical recovery or enable was not confirmed before admission.");
+            if (acquisition is not null) _ = WithdrawLateAcquisitionAsync(acquisition);
+            throw;
+        }
+        try
+        {
+            if (!lease.IsPhysicalEnableAsserted || lease.Signature.Length == 0 || string.IsNullOrWhiteSpace(lease.SignerId))
+                throw new InvalidOperationException("Station interlock did not return signed current safe-state feedback and physical enable.");
+            var permit = new WorkerRunPermit
+            {
+                Challenge = challenge,
+                SignerId = lease.SignerId,
+                Signature = [.. lease.Signature],
+            };
+            var receipt = await channel.ExchangeAsync(new WorkerPrepareRunRequest { ControlPermit = permit }, token)
+                .ConfigureAwait(false);
+            if (!receipt.Accepted || expiry <= _clock.UtcNow || _process.Generation != generation)
+                throw new InvalidOperationException(receipt.Error ?? "Worker did not accept the current permit.");
+            if (Interlocked.CompareExchange(ref _physicalUnavailable, 0, 1) == 2)
+                throw new InvalidOperationException("Interlock recovery invalidation remains unresolved.");
+            return lease;
+        }
+        catch
+        {
+            try
+            {
+                using var deadline = new CancellationTokenSource(_killTimeout);
+                await lease.DisablePhysicalEnableAsync(deadline.Token)
+                    .WaitAsync(deadline.Token).ConfigureAwait(false);
+            }
+            catch (Exception error)
+            {
+                TryInvalidatePhysicalRecovery("Rejected physical interlock lease could not withdraw enable.");
+                _logger.Warning(error, "Rejected physical interlock lease could not withdraw enable.");
+            }
+            finally { lease.Dispose(); }
+            throw;
+        }
+    }
+
+    private async Task WithdrawLateAcquisitionAsync(Task<IPhysicalRunLease> acquisition)
+    {
+        try
+        {
+            using var lease = await acquisition.ConfigureAwait(false);
+            using var stop = new CancellationTokenSource(_killTimeout);
+            await lease.DisablePhysicalEnableAsync(stop.Token).WaitAsync(stop.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (acquisition.IsCanceled) { }
+        catch (Exception error) { _logger.Warning(error, "Failed or delayed station acquisition remained unavailable."); }
     }
 
     private void HandleRunEvent(WorkerEnvelope envelope, IProgress<OpenTapProgress>? progress)
@@ -877,7 +1201,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
                 throw new OpenTapWorkerProcessException("The admitted Worker generation is unavailable; wait for run cleanup.");
             return _currentGeneration;
         }
-        var prepared = WorkerStartupConfiguration.Prepare(_settings);
+        var prepared = WorkerStartupConfiguration.Prepare(_settings, TestMachinePolicy);
         if (_process.IsAlive && _workerConfigurationIdentity == prepared.Identity && _currentGeneration == _process.Generation)
             return _currentGeneration;
         stop.ThrowIfCancellationRequested();
@@ -888,6 +1212,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             {
                 _currentGeneration = 0;
                 LoadedPlanPath = null; LoadedPlanName = null; _stepTree = []; _slots = [];
+                _loadedProgramArtifactIdentity = null; _loadedProgramArtifactGeneration = 0;
                 _pendingInteraction = null; IsAwaitingOperator = false; OperatorPromptMessage = null;
                 _interactionVersion++;
             }
@@ -903,6 +1228,8 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
     private void RaiseSnapshotProperties()
     {
         Raise(nameof(LoadedPlanPath)); Raise(nameof(LoadedPlanName));
+        Raise(nameof(LoadedProgramArtifactIdentity));
+        Raise(nameof(LoadedPlanSha256)); Raise(nameof(LoadedProgramSidecarSha256));
         Raise(nameof(StepTree)); Raise(nameof(InstrumentSlots)); RaiseInteractionState();
     }
 
@@ -931,6 +1258,9 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
 
             LoadedPlanPath = snapshot.LoadedPlanPath;
             LoadedPlanName = snapshot.LoadedPlanName;
+            _loadedProgramArtifactIdentity = snapshot.LoadedProgramArtifactIdentity;
+            _loadedProgramArtifactGeneration = snapshot.LoadedProgramArtifactIdentity is null
+                ? 0 : expectedGeneration ?? _currentGeneration;
             _stepTree = snapshot.StepTree;
             _slots = snapshot.InstrumentSlots;
             // Execution belongs to the admitted request. A control reply can describe
@@ -951,7 +1281,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         {
             if (_disposed != 0 || !_killEligible || _runGate == 0 || _runVersion != version
                 || _runGeneration != generation || (workerStop.HasValue && (_terminalProgress
-                    || _process.Generation != generation || _escalationGeneration == generation)))
+                    || _process.Generation != generation || IsRetirementCommittedUnderLock(generation))))
                 return null;
             TimeSpan Remaining()
             {
@@ -1005,30 +1335,33 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
                 catch (OperationCanceledException) when (cts.IsCancellationRequested) { return; }
                 catch (Exception error) { try { _logger.Warning(error, "Worker attempt-state probe did not confirm terminal execution."); } catch { } }
 
+                RetirementClaim? retirement;
                 lock (_killLock)
                 {
                     // This is the single escalation commitment. Completion/disposal either
                     // cancels before it, or joins this exact task before releasing admission.
                     if (_disposed != 0 || !ReferenceEquals(_killCts, cts) || cts.IsCancellationRequested || !_killEligible
                         || _runGate == 0 || _runVersion != version || _runGeneration != generation || _runAttempt != attempt
-                        || _process.Generation != generation || _escalationGeneration == generation)
+                        || _process.Generation != generation)
                     {
                         return;
                     }
 
-                    _escalationGeneration = generation;
+                    retirement = JoinOrStartRetirementUnderLock(generation);
                 }
-                await RetireUnresponsiveWorkerAsync(generation, timedOut: true).ConfigureAwait(false);
+                if (retirement is { Dispatch: true } dispatch) DispatchSafetyCallback(dispatch.Callback);
+                if (retirement is { } claim)
+                    await CompleteRetirementAsync(claim, () => RetireUnresponsiveWorkerCoreAsync(claim.Callback, timedOut: true)).ConfigureAwait(false);
             });
             return _killStarted;
         }
     }
 
-    private async Task DisposeProcessAfterKillAsync(Task killCompletion)
+    private async Task DisposeProcessAfterKillAsync(Task killCompletion, Task retirementCompletion)
     {
         try
         {
-            await killCompletion.ConfigureAwait(false);
+            await Task.WhenAll(killCompletion, retirementCompletion).ConfigureAwait(false);
             await _process.WaitForLostConnectionRetirementAsync().ConfigureAwait(false);
         }
         finally
@@ -1079,22 +1412,19 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         }
     }
 
-    private async Task RetireUnresponsiveWorkerAsync(long generation, bool timedOut)
+    private async Task RetireUnresponsiveWorkerCoreAsync(SafetyCallback safety, bool timedOut)
     {
-        Task safety;
-        lock (_killLock)
-        {
-            safety = _runGate != 0 && _runGeneration == generation
-                ? _runSafety ??= StartSafetyCallback(generation, Task.CompletedTask)
-                : StartSafetyCallback(generation, Task.CompletedTask);
-        }
+        await safety.Started.ConfigureAwait(false);
+        var generation = safety.Generation;
+        var stderr = string.Empty;
+        var stopped = false;
         try
         {
-            var graceExpired = await Task.WhenAny(safety, Task.Delay(WorkerStopWatchdog.SafetyGrace)).ConfigureAwait(false) != safety;
+            var graceExpired = await Task.WhenAny(safety.Completion, Task.Delay(WorkerStopWatchdog.SafetyGrace)).ConfigureAwait(false) != safety.Completion;
             RunRetirementCallback(() =>
             {
-                var stderr = _process.StderrTail;
-                var stopped = _process.StopGeneration(generation);
+                stderr = _process.StderrTail;
+                stopped = _process.StopGeneration(generation);
                 if (graceExpired)
                 {
                     try { _logger.Warning("Station safety callback exceeded its Worker shutdown grace period."); }
@@ -1102,51 +1432,144 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
                 }
                 if (stopped && timedOut)
                 {
-                    ApplyDeadSnapshot();
-                    WriteWorkerDossier(generation, _process.ExitCode, stderr, new TimeoutException("OpenTAP worker kill timeout."));
+                    ApplyDeadSnapshot(generation);
                 }
             });
         }
         finally
         {
             // Terminate the exact child on time and retain parent bench admission until its adapter finishes.
-            await safety.ConfigureAwait(false);
+            await safety.Completion.ConfigureAwait(false);
         }
+        if (stopped && timedOut)
+            WriteWorkerDossier(generation, _process.ExitCode, stderr, new TimeoutException("OpenTAP worker kill timeout."));
     }
 
     internal TaskScheduler SafetyScheduler { get; init; } = TaskScheduler.Default;
 
-    private Task StartSafetyCallback(long generation, Task permit)
+    private bool IsRetirementCommittedUnderLock(long generation)
+        => _safetyCallback is { RetirementCommitted: true } safety && safety.Generation == generation;
+
+    private SafetyCallback? JoinOrStartSafetyCallbackUnderLock(long generation, Task permit,
+        bool retainForRun, string failureMessage, out bool dispatch)
     {
-        if (_safety is NoOpSafetyController) return Task.CompletedTask;
-        void Invoke(Exception? schedulingError = null) => RunRetirementCallback(() =>
+        dispatch = false;
+        if (_process.Generation != generation) return null;
+        if (_safetyCallback is { } current)
         {
-            TrySafeIdle(generation, "ISafetyController.SafeIdle failed during Worker stop.");
+            ReleaseSafetyCallbackUnderLock(current);
+            if (_safetyCallback is { } retained && retained.Generation == generation)
+            {
+                retained.RetainForRun |= retainForRun;
+                return retained;
+            }
+        }
+
+        var safety = new SafetyCallback(generation, permit, _safety is NoOpSafetyController, failureMessage)
+        {
+            RetainForRun = retainForRun
+        };
+        _safetyCallback = safety;
+        dispatch = true;
+        return safety;
+    }
+
+    private RetirementClaim? JoinOrStartRetirementUnderLock(long generation)
+    {
+        var retainForRun = _runGate != 0 && _runGeneration == generation;
+        var safety = JoinOrStartSafetyCallbackUnderLock(generation, Task.CompletedTask, retainForRun,
+            "ISafetyController.SafeIdle failed during Worker stop.", out var dispatch);
+        if (safety is null) return null;
+        var ownsRetirement = !safety.RetirementCommitted;
+        safety.RetirementCommitted = true;
+        return new(safety, dispatch, ownsRetirement);
+    }
+
+    private void DispatchSafetyCallback(SafetyCallback safety)
+    {
+        if (safety.NoOp)
+        {
+            _ = safety.StartedSource.TrySetResult();
+            CompleteSafetyCallback(safety);
+            return;
+        }
+
+        void Invoke(Exception? schedulingError = null)
+        {
+            try
+            {
+                safety.Permit.GetAwaiter().GetResult();
+                RunRetirementCallback(() => TrySafeIdle(safety));
+            }
+            finally
+            {
+                CompleteSafetyCallback(safety);
+            }
             if (schedulingError is null) return;
             try { _logger.Warning(schedulingError, "Station safety callback used the thread pool after dedicated scheduling failed."); }
             catch { /* Diagnostics cannot interrupt retirement. */ }
-        });
+        }
+
         try
         {
-            return Task.Factory.StartNew(() =>
-            {
-                permit.GetAwaiter().GetResult();
-                Invoke();
-            }, CancellationToken.None, TaskCreationOptions.LongRunning, SafetyScheduler);
+            _ = Task.Factory.StartNew(() => Invoke(), CancellationToken.None,
+                TaskCreationOptions.LongRunning, SafetyScheduler);
         }
-        catch (Exception error) when (error is TaskSchedulerException or OutOfMemoryException)
+        catch (Exception error)
         {
             // A refused dedicated thread must not prevent the cooperative Stop
             // or fault the timer before child retirement. Retain the same permit,
             // grace and bench ownership while using the default pool instead.
-            return RunOnPoolAsync(error);
+            _ = RunOnPoolAsync(error);
         }
 
         async Task RunOnPoolAsync(Exception error)
         {
-            await permit.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+            await safety.Permit.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
             Invoke(error);
         }
+    }
+
+    private void CompleteSafetyCallback(SafetyCallback safety)
+    {
+        _ = safety.CompletionSource.TrySetResult();
+        lock (_killLock) ReleaseSafetyCallbackUnderLock(safety);
+    }
+
+    private void ReleaseSafetyCallbackUnderLock(SafetyCallback safety)
+    {
+        if (!ReferenceEquals(_safetyCallback, safety) || !safety.Completion.IsCompleted || safety.RetainForRun
+            || (safety.RetirementCommitted && !safety.Retirement.IsCompleted)) return;
+        _safetyCallback = null;
+    }
+
+    private async Task CompleteRetirementAsync(RetirementClaim claim, Func<Task> retire)
+    {
+        if (!claim.OwnsRetirement)
+        {
+            await claim.Callback.Retirement.ConfigureAwait(false);
+            return;
+        }
+
+        Exception? failure = null;
+        try
+        {
+            await retire().ConfigureAwait(false);
+        }
+        catch (Exception error)
+        {
+            failure = error;
+        }
+        finally
+        {
+            // Every retirement outcome retains its generation owner until the
+            // independent adapter has returned, including process-wait failures.
+            await claim.Callback.Completion.ConfigureAwait(false);
+            if (failure is null) _ = claim.Callback.RetirementSource.TrySetResult();
+            else _ = claim.Callback.RetirementSource.TrySetException(failure);
+            lock (_killLock) ReleaseSafetyCallbackUnderLock(claim.Callback);
+        }
+        await claim.Callback.Retirement.ConfigureAwait(false);
     }
 
     private void RunRetirementCallback(Action callback)
@@ -1159,46 +1582,67 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
 
     private async Task HandleWorkerDeathAsync(Exception ex, string runId)
     {
+        TryInvalidatePhysicalRecovery("Worker communication was lost before matched terminal station feedback.");
         await RetireLostConnectionAsync(_runGeneration).ConfigureAwait(false);
         WriteWorkerDossier(_runGeneration, _process.ExitCode, _process.StderrTail, ex, runId);
-        ApplyDeadSnapshot(); // Run dispatch has released the startup gate before notifications.
+        ApplyDeadSnapshot(_runGeneration); // Run dispatch has released the startup gate before notifications.
     }
 
     private async Task RetireLostConnectionAsync(long generation)
     {
-        // Channel loss is not proof of child exit. This budget begins in RequestCore
-        // before its local callback drain, and remains tied to the exact old child.
+        RetirementClaim? retirement;
+        lock (_killLock)
+        {
+            retirement = JoinOrStartRetirementUnderLock(generation);
+        }
+        if (retirement is not { } claim) return;
+        if (claim.Dispatch) DispatchSafetyCallback(claim.Callback);
+        await CompleteRetirementAsync(claim, () => RetireLostConnectionCoreAsync(claim.Callback)).ConfigureAwait(false);
+    }
+
+    private async Task RetireLostConnectionCoreAsync(SafetyCallback safety)
+    {
+        // Committing connection-loss retirement also commits independent station
+        // safety. Ensure the adapter has entered before observing or stopping the child.
+        await safety.Started.ConfigureAwait(false);
+        var generation = safety.Generation;
+        TryInvalidatePhysicalRecovery("Worker generation was lost and requires fresh independent recovery feedback.");
+        // Channel loss is not proof of child exit. After safety dispatch this budget
+        // begins while RequestCore still owns its local drain and remains tied to this child.
         var exited = await _process.WaitForExitGenerationAsync(generation, _killTimeout).ConfigureAwait(false);
         if (!exited)
         {
-            lock (_killLock)
-            {
-                if (_disposed != 0 || _process.Generation != generation || _escalationGeneration == generation) return;
-                _escalationGeneration = generation;
-            }
-            await RetireUnresponsiveWorkerAsync(generation, timedOut: false).ConfigureAwait(false);
+            await RetireUnresponsiveWorkerCoreAsync(safety, timedOut: false).ConfigureAwait(false);
         }
         else
         {
-            _ = _process.StopGeneration(generation);
+            try { _ = _process.StopGeneration(generation); }
+            finally { await safety.Completion.ConfigureAwait(false); }
         }
         // Init can be awaiting this drain while it owns the startup gate. Its
         // caller publishes state after gate release; retirement must not notify.
     }
 
-    private void TrySafeIdle(long generation, string failureMessage)
+    private void TrySafeIdle(SafetyCallback safety)
     {
-        if (_safety is NoOpSafetyController) return;
         SafetyObservation? observation = null;
+        var current = false;
         lock (_killLock)
         {
-            if (generation > 0 && generation == _process.Generation)
+            current = safety.Generation == _process.Generation;
+            if (current && safety.Generation > 0)
             {
-                if (_safetyObservation?.Generation != generation) _safetyObservation = new(generation);
+                if (_safetyObservation?.Generation != safety.Generation) _safetyObservation = new(safety.Generation);
                 observation = _safetyObservation;
+                // Concurrent requests already share the generation's callback. A completed
+                // earlier stop is not the entry signal for a new retirement.
                 if (observation.Status != SafetyAttemptStatus.Failed) observation.Status = SafetyAttemptStatus.Unverified;
             }
         }
+        // Publish callback entry only after the exact-generation check, then call
+        // the adapter immediately without another lock, await or identity lookup.
+        _ = safety.StartedSource.TrySetResult();
+        if (!current) return;
         try
         {
             _safety.SafeIdle();
@@ -1209,14 +1653,38 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             {
                 if (observation is { } failedObservation) failedObservation.Status = SafetyAttemptStatus.Failed;
             }
-            try { _logger.Warning(ex, "{FailureMessage}", failureMessage); } catch { /* Diagnostics cannot bypass process retirement. */ }
+            try { _logger.Warning(ex, "{FailureMessage}", safety.FailureMessage); } catch { /* Diagnostics cannot bypass process retirement. */ }
         }
     }
 
-    private void ApplyDeadSnapshot()
+    private void TryInvalidatePhysicalRecovery(string reason)
     {
+        if (_safety is not IPhysicalRunInterlock interlock) return;
+        Interlocked.CompareExchange(ref _physicalUnavailable, 1, 0);
+        try { interlock.InvalidateRecovery(reason); }
+        catch (Exception error)
+        {
+            Volatile.Write(ref _physicalUnavailable, 2);
+            try { _logger.Warning(error, "Station interlock recovery invalidation failed; physical reuse remains locally latched."); }
+            catch { /* Diagnostics cannot clear the local physical-unavailable latch. */ }
+        }
+    }
+
+    private void ApplyDeadSnapshot(long generation)
+    {
+        lock (_interactionSync)
+        {
+            if (_loadedProgramArtifactGeneration == generation)
+            {
+                _loadedProgramArtifactIdentity = null;
+                _loadedProgramArtifactGeneration = 0;
+            }
+        }
         IsExecuting = false;
         Raise(nameof(IsExecuting));
+        Raise(nameof(LoadedProgramArtifactIdentity));
+        Raise(nameof(LoadedPlanSha256));
+        Raise(nameof(LoadedProgramSidecarSha256));
         ClearInteractionState();
     }
 

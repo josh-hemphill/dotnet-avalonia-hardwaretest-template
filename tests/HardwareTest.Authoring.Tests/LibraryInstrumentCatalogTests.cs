@@ -150,7 +150,7 @@ public sealed class LibraryInstrumentCatalogTests : IDisposable
             Dependencies = [new() { Package = AuthoringInstrumentCatalog.LibraryPackage, Version = PublishedInstrumentComponents.BundledVersion }],
             InstrumentComponentsPackage = archivePath
         }, []);
-        var bootstrap = new OpenTapHomeBootstrapper();
+        var bootstrap = AuthoringMachinePolicyFixture.ForLibrary(workspace.Root, archivePath!);
         _ = bootstrap.Bootstrap(workspace, new() { HomeDirectory = home.Root, Offline = true });
         using var archive = ZipFile.OpenRead(archivePath!);
         var originals = new Dictionary<string, byte[]>();

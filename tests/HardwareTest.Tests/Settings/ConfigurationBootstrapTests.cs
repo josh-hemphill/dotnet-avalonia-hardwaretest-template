@@ -7,43 +7,35 @@ namespace HardwareTest.Tests.Settings;
 
 public sealed class ConfigurationBootstrapTests
 {
-    [Theory]
-    [InlineData("Pkcs11", PhysicalSigningBackend.Pkcs11)]
-    [InlineData("windows", PhysicalSigningBackend.Windows)]
-    [InlineData("PKCS11", PhysicalSigningBackend.Pkcs11)]
-    public async Task Signing_provider_environment_and_cli_precedence(string text, PhysicalSigningBackend expected)
+    [Fact]
+    public async Task Signing_policy_environment_and_cli_values_have_no_binding()
     {
         using var temp = new TempDataDirectory();
-        var env = new Hashtable { ["HARDWARETEST_PHYSICAL_SIGNING_BACKEND"] = "Windows" };
-        var result = await ConfigurationBootstrap.ResolveAsync(ConfigurationArgs.Parse(["--physical-signing-backend", text]), env, defaultRoot: temp.Path);
-        Assert.Equal(expected, result.Store.AppSettings.PhysicalSigningBackend);
-        Assert.Equal(SettingSource.CommandLine, result.Store.Provenance.Single(p => p.Key == nameof(AppSettings.PhysicalSigningBackend)).Source);
-    }
-
-    [Theory]
-    [InlineData("1")]
-    [InlineData("Unknown")]
-    [InlineData("Auto,Windows")]
-    public void Signing_provider_rejects_numbers_and_unknown_names(string text)
-    {
-        var binding = AppSettingsEnvironmentBinder.Bindings.Single(b => b.Key == nameof(AppSettings.PhysicalSigningBackend));
-        var settings = new AppSettings();
-        Assert.False(binding.TryApply(settings, text, out _, out var error));
-        Assert.Equal(PhysicalSigningBackend.Pkcs11, settings.PhysicalSigningBackend);
-        Assert.NotNull(error);
+        var store = new SettingsStore(temp.Path);
+        await store.LoadAsync(
+            new Dictionary<string, string> { ["PhysicalSigningBackend"] = "Windows", ["Pkcs11LibraryPath"] = "/environment.so" },
+            new Dictionary<string, string> { ["PhysicalSigningBackend"] = "Pkcs11", ["Pkcs11LibraryPath"] = "/command.so" });
+        Assert.Equal(PhysicalSigningBackend.Disabled, store.AppSettings.PhysicalSigningBackend);
+        Assert.Equal(string.Empty, store.AppSettings.Pkcs11LibraryPath);
+        Assert.DoesNotContain(AppSettingsEnvironmentBinder.Bindings, binding =>
+            binding.Key is nameof(AppSettings.PhysicalSigningBackend) or nameof(AppSettings.Pkcs11LibraryPath)
+                or nameof(AppSettings.ApprovedReportSignerThumbprints));
     }
 
     [Fact]
-    public async Task Signing_provider_and_explicit_module_persist_in_settings_file()
+    public async Task Signing_provider_and_module_cannot_be_persisted_by_operator_settings()
     {
         using var temp = new TempDataDirectory();
         var store = new SettingsStore(temp.Path); await store.LoadAsync();
         store.AppSettings.PhysicalSigningBackend = PhysicalSigningBackend.Windows;
         store.AppSettings.Pkcs11LibraryPath = "configured-module";
         await store.SaveAppSettingsAsync();
+        var saved = await File.ReadAllTextAsync(store.SettingsPath);
+        Assert.DoesNotContain("physicalSigningBackend", saved, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("pkcs11LibraryPath", saved, StringComparison.OrdinalIgnoreCase);
         var reloaded = new SettingsStore(temp.Path); await reloaded.LoadAsync();
-        Assert.Equal(PhysicalSigningBackend.Windows, reloaded.AppSettings.PhysicalSigningBackend);
-        Assert.Equal("configured-module", reloaded.AppSettings.Pkcs11LibraryPath);
+        Assert.Equal(PhysicalSigningBackend.Disabled, reloaded.AppSettings.PhysicalSigningBackend);
+        Assert.Equal(string.Empty, reloaded.AppSettings.Pkcs11LibraryPath);
     }
 
     [Fact]
@@ -381,19 +373,29 @@ public sealed class ConfigurationBootstrapTests
     }
 
     [Fact]
-    public async Task Pkcs11_library_path_supports_environment_and_command_line_precedence()
+    public async Task Pkcs11_library_and_signers_reject_environment_and_command_line_authority()
     {
         using var temp = new TempDataDirectory();
-        var env = new Hashtable { ["HARDWARETEST_PKCS11_LIBRARY"] = "/from/environment.so" };
+        var env = new Hashtable
+        {
+            ["HARDWARETEST_PKCS11_LIBRARY"] = "/from/environment.so",
+            ["HARDWARETEST_PKCS11_LIBRARY_SHA256"] = new string('A', 64),
+            ["HARDWARETEST_APPROVED_REPORT_SIGNER_THUMBPRINTS"] = new string('C', 40),
+        };
         var result = await ConfigurationBootstrap.ResolveAsync(
-            ConfigurationArgs.Parse(["--pkcs11-library", "/from/command-line.so"]),
+            ConfigurationArgs.Parse([
+                "--pkcs11-library", "/from/command-line.so",
+                "--pkcs11-library-sha256", new string('B', 64),
+            ]),
             env,
             defaultRoot: temp.Path);
 
-        Assert.Equal("/from/command-line.so", result.Store.AppSettings.Pkcs11LibraryPath);
-        Assert.Equal(
-            SettingSource.CommandLine,
-            result.Store.Provenance.Single(p => p.Key == "Pkcs11LibraryPath").Source);
+        Assert.Equal(PhysicalSigningBackend.Disabled, result.Store.AppSettings.PhysicalSigningBackend);
+        Assert.Equal(string.Empty, result.Store.AppSettings.Pkcs11LibraryPath);
+        Assert.Equal(string.Empty, result.Store.AppSettings.Pkcs11LibrarySha256);
+        Assert.Empty(result.Store.AppSettings.ApprovedReportSignerThumbprints);
+        Assert.DoesNotContain(result.Store.Provenance, p => p.Key.StartsWith("Pkcs11", StringComparison.Ordinal)
+            || p.Key == nameof(AppSettings.ApprovedReportSignerThumbprints));
     }
 
     [Fact]
@@ -541,58 +543,40 @@ public sealed class ConfigurationBootstrapTests
     }
 
     [Fact]
-    public async Task Saving_settings_preserves_approved_report_signer_list_items()
+    public async Task Saving_settings_preserves_effective_machine_signers_without_persisting_them()
     {
         using var temp = new TempDataDirectory();
         var store = new SettingsStore(temp.Path);
-        var formattedThumbprint = string.Join(':', Enumerable.Repeat("AB", 20));
-        var malformedEntry = $"{new string('C', 40)};{new string('D', 40)}";
-        store.AppSettings.ApprovedReportSignerThumbprints = [formattedThumbprint, malformedEntry];
+        var policy = MachinePolicyFixture.Policy();
+        store.ApplyMachinePolicy(policy);
 
         await store.SaveAppSettingsAsync();
 
-        Assert.Equal([formattedThumbprint, malformedEntry], store.AppSettings.ApprovedReportSignerThumbprints);
+        Assert.Equal(policy.ApprovedSignerThumbprints, store.AppSettings.ApprovedReportSignerThumbprints);
         var reloaded = new SettingsStore(temp.Path);
         await reloaded.LoadAsync();
-        Assert.Equal([formattedThumbprint, malformedEntry], reloaded.AppSettings.ApprovedReportSignerThumbprints);
+        Assert.Empty(reloaded.AppSettings.ApprovedReportSignerThumbprints);
+        reloaded.ApplyMachinePolicy(policy);
+        Assert.Equal(policy.ApprovedSignerThumbprints, reloaded.AppSettings.ApprovedReportSignerThumbprints);
     }
 
-    [Theory]
-    [InlineData(null)]
-    [InlineData("DD:DD:DD:DD:DD:DD:DD:DD:DD:DD:DD:DD:DD:DD:DD:DD:DD:DD:DD:DD")]
-    [InlineData("")]
-    [InlineData("invalid-thumbprint")]
-    public async Task Approved_report_signer_overrides_preserve_thumbprint_format_without_persisting(string? commandLine)
+    [Fact]
+    public async Task Approved_report_signer_environment_and_cli_inputs_are_ignored()
     {
         using var temp = new TempDataDirectory();
-        var store = new SettingsStore(temp.Path);
-        var fileThumbprint = new string('A', 40);
         var firstEnvironmentThumbprint = string.Join(':', Enumerable.Repeat("BB", 20));
         var secondEnvironmentThumbprint = new string('C', 40);
-        store.AppSettings.ApprovedReportSignerThumbprints = [fileThumbprint];
-        await store.SaveAppSettingsAsync();
         var env = new Hashtable
         {
             ["HARDWARETEST_APPROVED_REPORT_SIGNER_THUMBPRINTS"] =
                 $"{firstEnvironmentThumbprint};{secondEnvironmentThumbprint}",
         };
 
-        var args = commandLine is null ? [] : new[] { "--approved-report-signer-thumbprints", commandLine };
         var result = await ConfigurationBootstrap.ResolveAsync(
-            ConfigurationArgs.Parse(args), env, defaultRoot: temp.Path);
+            ConfigurationArgs.Parse(["--approved-report-signer-thumbprints", new string('D', 40)]), env, defaultRoot: temp.Path);
 
-        string[] expected = commandLine switch
-        {
-            null => [firstEnvironmentThumbprint, secondEnvironmentThumbprint],
-            "" => [],
-            _ => [commandLine],
-        };
-        Assert.Equal(expected, result.Store.AppSettings.ApprovedReportSignerThumbprints);
-        Assert.Equal(commandLine is null ? SettingSource.Environment : SettingSource.CommandLine, result.Store.Provenance.Single(
-            row => row.Key == nameof(AppSettings.ApprovedReportSignerThumbprints)).Source);
-        await result.Store.SaveAppSettingsAsync();
-        var reloaded = new SettingsStore(temp.Path);
-        await reloaded.LoadAsync();
-        Assert.Equal([fileThumbprint], reloaded.AppSettings.ApprovedReportSignerThumbprints);
+        Assert.Empty(result.Store.AppSettings.ApprovedReportSignerThumbprints);
+        Assert.DoesNotContain(result.Store.Provenance,
+            row => row.Key == nameof(AppSettings.ApprovedReportSignerThumbprints));
     }
 }

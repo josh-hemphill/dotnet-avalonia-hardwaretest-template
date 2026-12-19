@@ -228,7 +228,8 @@ public sealed class PackProtectionTests : IDisposable
             File.Move(file, Path.Combine(plans, Path.GetFileName(file)));
         workspace.Manifest.PlansDirectory = "plans";
         AuthoringWorkspaceLoader.SaveManifest(workspace.Root, workspace.Manifest);
-        workspace = workspace with { TapPlanPaths = workspace.TapPlanPaths.Select(p => Path.Combine(plans, Path.GetFileName(p))).ToArray() };
+        // Reload the new plans directory and its retained handle before testing permissions.
+        workspace = AuthoringWorkspaceLoader.Load(_workspace);
         var packageXml = Path.Combine(plans, "package.xml");
         File.WriteAllText(packageXml, "sentinel xml");
         var output = Path.Combine(_root, "dist");

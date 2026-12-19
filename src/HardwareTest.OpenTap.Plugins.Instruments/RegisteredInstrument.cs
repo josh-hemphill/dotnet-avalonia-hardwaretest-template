@@ -23,6 +23,8 @@ public interface IRegisteredDeviceValidationStep : IRegisteredDeviceStep
 public interface IRegisteredDeviceTransportStep : IRegisteredDeviceValidationStep
 {
     IReadOnlyList<string> RequiredOperations { get; }
+    /// <summary>A trusted upper bound for ordinary logical driver dispatches, or null when execution must be refused.</summary>
+    int? MaximumHardwareOperations => null;
     string? ConfiguredTransportIssue(MessageCapabilities? capabilities, bool managedTextKnown = false, DeviceBinding? configuredBinding = null);
 }
 public interface IRegisteredDeviceOperationStep : IRegisteredDeviceTransportStep
@@ -80,11 +82,13 @@ public static partial class RegisteredDevices
     private static readonly SessionLocal<Action<string, Exception>?> Failure = new(null, autoDispose: false);
     public static Action<string, Exception>? OperationFailure { get => Failure.Value; set => Failure.Value = value; }
     private static readonly SessionLocal<Action?> Gate = new(null, autoDispose: false);
+    private static readonly SessionLocal<Action<int>?> ExecutionBudget = new(null, autoDispose: false);
     private static readonly SessionLocal<CancellationToken> RunStop = new(CancellationToken.None, autoDispose: false);
     public static CancellationToken RunCancellation { get => RunStop.Value; set => RunStop.Value = value; }
     public static CancellationTokenSource LinkStepCancellation() => CancellationTokenSource.CreateLinkedTokenSource(RunCancellation, TapThread.Current.AbortToken);
     /// The owning run gates new operations; closing a resource must never wait for Resume.
     public static Action? WaitForExecution { get => Gate.Value; set => Gate.Value = value; }
+    internal static Action<int>? ReserveHardwareOperations { get => ExecutionBudget.Value; set => ExecutionBudget.Value = value; }
 
     /// Embedded OpenTAP resources deserialize per property. A named slot represents one
     /// physical device, so bind its capability steps to one instance before execution.

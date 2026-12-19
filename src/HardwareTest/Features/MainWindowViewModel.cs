@@ -1,3 +1,4 @@
+using HardwareTest.Core.Credentials;
 using System;
 using System.Collections.ObjectModel;
 using System.Threading.Tasks;
@@ -322,13 +323,20 @@ public partial class MainWindowViewModel : ReactiveObject
 
     private bool _syncingNavSelection;
 
-    public void NavigateTo(NavItem? item)
+    private ReportActionAuthorization? _printTransit;
+
+    public void NavigateTo(NavItem? item) => NavigateCore(item, null);
+
+    private void NavigateCore(NavItem? item, ReportActionAuthorization? directed)
     {
         if (item is null || _syncingNavSelection)
         {
             return;
         }
 
+        // Only the one internal Results-to-Preview navigation preserves the handoff.
+        if (directed is null || !ReferenceEquals(item.ViewModel, ReportPreview))
+            Interlocked.Exchange(ref _printTransit, null)?.Dispose();
         if (!ReferenceEquals(CurrentPage, item.ViewModel))
         {
             ReportPreview.CancelPendingAction();
@@ -466,14 +474,6 @@ public partial class MainWindowViewModel : ReactiveObject
         NavigateToPageId(ShellNavigationPolicy.ReportPreview);
         _ = ReportPreview.LoadFromPathAsync(path);
     }
-
-    private void OnCertifiedPrintReady(object? sender, string path)
-    {
-        NavigateToPageId(ShellNavigationPolicy.ReportPreview);
-        _ = PrintCertifiedAsync(path);
-    }
-
-    private async Task PrintCertifiedAsync(string path) => await ReportPreview.PrintFromPathAsync(path).ConfigureAwait(true);
 
     private void RaiseTransportProps()
     {

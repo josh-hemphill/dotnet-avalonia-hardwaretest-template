@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>HardwareTest.MachinePolicy</RootNamespace>
+    <Description>Versioned machine-owned station and native-module policy validation.</Description>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="HardwareTest.Core" />
+    <InternalsVisibleTo Include="HardwareTest.Deployment" />
+    <InternalsVisibleTo Include="HardwareTest.OpenTap.Host" />
+    <InternalsVisibleTo Include="HardwareTest.OpenTap.Worker" />
+    <InternalsVisibleTo Include="HardwareTest.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="HardwareTest.Authoring.Tests" />
+    <InternalsVisibleTo Include="HardwareTest.Authoring.UI.Tests" />
+    <InternalsVisibleTo Include="HardwareTest.E2E.Tests" />
+    <InternalsVisibleTo Include="HardwareTest.Authoring.ProcessFixture" />
+    <InternalsVisibleTo Include="HardwareTest.OpenTap.WorkerFixture" />
+  </ItemGroup>
+</Project>

@@ -5,6 +5,7 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="HardwareTest.Tests" />
     <ProjectReference Include="../HardwareTest.Deployment/HardwareTest.Deployment.csproj" />
   </ItemGroup>
 </Project>

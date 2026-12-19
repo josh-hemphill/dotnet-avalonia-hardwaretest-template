@@ -22,6 +22,13 @@ public static class ReportAttestationStamp
 
         kind = string.IsNullOrWhiteSpace(attestation.Kind) ? attestation.Transport : attestation.Kind;
         detail = $"{attestation.DisplayName} ({attestation.Transport}, {attestation.Serial})";
+        if (attestation.NonProduction
+            || string.Equals(attestation.Source, AttestationSource.IsolatedMock, StringComparison.Ordinal)
+            || string.Equals(attestation.Algorithm, AttestationAlgorithm.MockHmac, StringComparison.Ordinal))
+        {
+            kind += " [NON-PRODUCTION]";
+            detail = "NON-PRODUCTION · " + detail;
+        }
         capturedAt = attestation.CapturedAt == default
             ? string.Empty
             : attestation.CapturedAt.ToString("u", CultureInfo.InvariantCulture);
@@ -50,6 +57,9 @@ public static class ReportAttestationStamp
             ? string.Empty
             : $" at {attestation.CapturedAt.ToString("u", CultureInfo.InvariantCulture)}";
         var kind = string.IsNullOrWhiteSpace(attestation.Kind) ? attestation.Transport : attestation.Kind;
-        return $"{kind}: {attestation.DisplayName} ({attestation.Transport}, {attestation.Serial}){at}";
+        var classification = attestation.NonProduction
+            || string.Equals(attestation.Algorithm, AttestationAlgorithm.MockHmac, StringComparison.Ordinal)
+            ? " [NON-PRODUCTION]" : string.Empty;
+        return $"{kind}{classification}: {attestation.DisplayName} ({attestation.Transport}, {attestation.Serial}){at}";
     }
 }

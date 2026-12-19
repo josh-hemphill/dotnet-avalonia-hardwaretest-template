@@ -1,3 +1,7 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using HardwareTest.MachinePolicy;
 using System.IO.Compression;
 using HardwareTest.Authoring;
 using HardwareTest.OpenTap.Host;
@@ -145,15 +149,17 @@ public sealed class AuthoringCliOpenTapTests
             var dependency = Path.Combine(root, "dependency.TapPackage");
             CreateLocalPackage(package, "Device", "<Dependencies><PackageDependency Package=\"Dependency\" Version=\"1.0.0\" /></Dependencies>");
             CreateLocalPackage(dependency, "Dependency", "");
+            var approval = AuthoringMachinePolicyFixture.ApprovePackages(root,
+                (package, "Device", "1.0.0"), (dependency, "Dependency", "1.0.0"));
             using var output = new StringWriter();
             using var error = new StringWriter();
             string[] args = ["--bootstrap", workspace, "--offline", "--opentap-home", home, "--local-package", package];
 
-            Assert.NotEqual(0, AuthoringCli.Run(args, output, error));
+            Assert.NotEqual(0, AuthoringCli.Run(args, output, error, approval));
             Assert.Contains("Dependency: required 1.0.0", error.ToString(), StringComparison.Ordinal);
             Assert.False(Directory.Exists(home));
             _ = error.GetStringBuilder().Clear();
-            Assert.Equal(0, AuthoringCli.Run([.. args, "--local-package", dependency], output, error));
+            Assert.Equal(0, AuthoringCli.Run([.. args, "--local-package", dependency], output, error, approval));
             Assert.True(File.Exists(Path.Combine(home, "Packages", "Device", "package.xml")), error.ToString());
             Assert.True(File.Exists(Path.Combine(home, "Packages", "Dependency", "package.xml")), error.ToString());
         }
@@ -176,6 +182,113 @@ public sealed class AuthoringCliOpenTapTests
         }
         using var file = new StreamWriter(archive.CreateEntry(payload).Open());
         file.Write(name);
+    }
+
+    [Theory]
+    [InlineData("local")]
+    [InlineData("lock")]
+    [InlineData("seed")]
+    public async Task Protected_stage_runs_bootstrap_and_pack_in_separate_processes(string source)
+    {
+        var workspace = CopyTemplateWorkspace();
+        var root = NewTempDir();
+        var app = Path.Combine(root, "app");
+        var home = Path.Combine(root, "home");
+        var dist = Path.Combine(root, "dist");
+        var policyPath = Path.Combine(root, "approved.json");
+        var package = Path.Combine(root, "Device.TapPackage");
+        var lockPath = Path.Combine(root, "packages.lock.json");
+        var rid = RuntimeInformation.RuntimeIdentifier;
+        var release = new string('B', 64);
+        var exe = OperatingSystem.IsWindows() ? ".exe" : "";
+        var tool = Path.Combine(app, "HardwareTest.Authoring.ProcessFixture" + exe);
+        var runtime = Path.Combine(app, "tap.dll");
+        var host = Path.Combine(Environment.GetEnvironmentVariable("DOTNET_ROOT")
+            ?? Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "../../..")), "dotnet" + exe);
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(AppContext.BaseDirectory, "*", SearchOption.AllDirectories))
+            {
+                var relative = Path.GetRelativePath(AppContext.BaseDirectory, file);
+                if (relative.Split(Path.DirectorySeparatorChar)[0] is "SessionLogs" or "TestResults" or "Settings") continue;
+                var copy = Path.Combine(app, relative);
+                _ = Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
+                File.Copy(file, copy);
+            }
+            CreateLocalPackage(package, "Device", "");
+            var hash = MachinePolicyInventory.HashFile(package);
+            File.WriteAllText(lockPath, $$"""
+                {"schemaVersion":1,"rid":"{{rid}}","packages":[{"name":"Device","version":"1.0.0","source":"Device.TapPackage","sha256":"{{hash}}"}]}
+                """);
+            var control = AuthoringMachinePolicyFixture.ApprovePackages(root, (package, "Device", "1.0.0"));
+            var expected = new OpenTapHomeBootstrapper { ApprovalPolicy = control }.Bootstrap(
+                AuthoringWorkspaceLoader.Load(workspace), new BootstrapOptions
+                {
+                    HomeDirectory = source == "seed" ? home : Path.Combine(root, "reference"),
+                    Offline = true, LocalPackages = [package],
+                });
+            var stageDigest = MachinePolicyInventory.HashStage(app);
+            MachineAuthoringPin Pin(string path) => new()
+            {
+                ReleaseSha256 = release, RuntimeIdentifier = rid, Signer = "fixture",
+                ToolSha256 = MachinePolicyInventory.HashFile(tool),
+                RuntimeSha256 = MachinePolicyInventory.HashFile(runtime),
+                BuildHostSha256 = MachinePolicyInventory.HashFile(host),
+                StageSha256 = stageDigest, HomeSha256 = MachinePolicyInventory.HashHome(path),
+            };
+            var installation = Path.Combine(root, "station");
+            var policy = new MachinePolicyV1
+            {
+                SchemaVersion = 1, StationId = "fixture", StationMode = MachinePolicyStore.ProductionMode,
+                InstallationDirectory = installation, Backend = "fixture",
+                ModulePath = Path.Combine(installation, "module.dll"), ModuleSha256 = new string('1', 64),
+                ApprovedSigners = ["fixture"],
+                PackagePins = [new() { Name = "Device", Version = "1.0.0", Sha256 = hash, Signer = "fixture" }],
+                AuthoringPins = source == "seed" ? [Pin(home)] : [Pin(home), Pin(expected.Root)],
+            };
+            File.WriteAllBytes(policyPath, JsonSerializer.SerializeToUtf8Bytes(policy, MachinePolicyJsonContext.Default.MachinePolicyV1));
+            string[] inputs = source switch
+            {
+                "seed" => [], "local" => ["--local-package", package], _ => ["--package-lock", lockPath],
+            };
+            await Invoke("--bootstrap", rid, true, inputs);
+            Assert.True(File.Exists(Path.Combine(home, "Packages", "Device", "package.xml")));
+            await Invoke("--pack", "wrong-rid", false, ["--out", dist]);
+            var changed = Path.Combine(home, "unexpected.dll");
+            File.WriteAllText(changed, "changed home");
+            await Invoke("--pack", rid, false, ["--out", dist]);
+            File.Delete(changed);
+            Assert.False(Directory.Exists(dist));
+            await Invoke("--pack", rid, true, ["--out", dist]);
+            Assert.True(File.Exists(Path.Combine(dist, WorkspacePacker.ShipManifestFileName)));
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+            Directory.Delete(workspace, true);
+        }
+
+        async Task Invoke(string operation, string target, bool success, string[] extra)
+        {
+            var start = new ProcessStartInfo(tool)
+            {
+                WorkingDirectory = root, UseShellExecute = false, RedirectStandardError = true, RedirectStandardOutput = true
+            };
+            foreach (var key in start.Environment.Keys.Where(k => k.StartsWith("HARDWARETEST_", StringComparison.OrdinalIgnoreCase)).ToArray())
+                start.Environment.Remove(key);
+            string[] args = ["--test-staged-authoring", policyPath, operation, workspace, "--offline",
+                "--opentap-home", home, "--deployment-runtime-identifier", target, "--deployment-build-host", host,
+                "--deployment-runtime", runtime, "--deployment-release-sha256", release, .. extra];
+            foreach (var argument in args) start.ArgumentList.Add(argument);
+            using var child = Process.Start(start)!;
+            var output = child.StandardOutput.ReadToEndAsync();
+            var errors = child.StandardError.ReadToEndAsync();
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+            try { await child.WaitForExitAsync(deadline.Token); }
+            catch { if (!child.HasExited) child.Kill(true); throw; }
+            var diagnostic = operation + " " + await errors + " " + await output;
+            Assert.True(success == (child.ExitCode == 0), diagnostic);
+        }
     }
 
     [Fact]

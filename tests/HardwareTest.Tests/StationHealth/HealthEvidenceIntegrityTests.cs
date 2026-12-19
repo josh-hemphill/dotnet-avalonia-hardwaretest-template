@@ -83,7 +83,7 @@ public sealed class HealthEvidenceIntegrityTests
         if (saved) await store.SaveAsync(run);
         var settings = new AppSettings();
         using var reports = new TypstReportService(store, settings);
-        var service = new ReportAttestationService(new MockOperatorCredentialBroker(), store, settings,
+        var service = new FixtureReportAttestationService(new MockOperatorCredentialBroker(), store, settings,
             reports: new Lazy<IReportService>(() => reports));
         var issued = await service.AttestAsync(run, ReportKinds.Certification);
         Assert.True(issued.Succeeded, issued.Message);
@@ -112,7 +112,7 @@ public sealed class HealthEvidenceIntegrityTests
             run.StationHealth = invalid;
             _ = await Assert.ThrowsAsync<InvalidDataException>(() => reports.CompileReportAsync(run, ReportKinds.Certification));
             _ = await Assert.ThrowsAsync<InvalidDataException>(() => reports.GenerateSuitePdfAsync(suite));
-            _ = await Assert.ThrowsAsync<InvalidDataException>(() => new ReportAttestationService(
+            _ = await Assert.ThrowsAsync<InvalidDataException>(() => new FixtureReportAttestationService(
                 new MockOperatorCredentialBroker(), store, new AppSettings()).AttestAsync(run, ReportKinds.Certification));
             _ = Assert.Throws<InvalidDataException>(() => BenchReferenceEvaluator.Capture("gold", run, [], Start));
         }
@@ -123,7 +123,7 @@ public sealed class HealthEvidenceIntegrityTests
     {
         using var temp = new TempDataDirectory();
         var store = new FileRunStore(temp.RunsDirectory);
-        var suites = new FileSuiteRunStore(store, Path.Combine(temp.Path, "suites"));
+        var suites = new FileSuiteRunStore(store, temp.RunsDirectory);
         using var reports = new TypstReportService(store, new AppSettings(), suites);
         var suite = new SuiteRunRecord { SuiteRunId = "suite", StartedAt = Start, PlanRuns = [Approved()] };
         _ = await reports.GenerateSuitePdfAsync(suite);

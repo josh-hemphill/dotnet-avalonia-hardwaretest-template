@@ -8,6 +8,9 @@ public interface IOpenTapPlanSession
 {
     string? LoadedPlanPath { get; }
     string? LoadedPlanName { get; }
+    OpenTapProgramArtifactIdentity? LoadedProgramArtifactIdentity { get; }
+    string? LoadedPlanSha256 => LoadedProgramArtifactIdentity?.PlanSha256;
+    string? LoadedProgramSidecarSha256 => LoadedProgramArtifactIdentity?.ProgramSidecarSha256;
     IReadOnlyList<OpenTapStepNode> StepTree { get; }
 
     Task LoadPlanAsync(string tapPlanPath, CancellationToken cancellationToken = default);

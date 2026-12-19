@@ -124,6 +124,20 @@ public sealed class ArchitectureRulesTests
     }
 
     [Fact]
+    public void Report_worker_has_no_UI_or_station_dependencies()
+    {
+        AssertNoForbiddenReference(
+            typeof(Report.Worker.Program).Assembly,
+            name => name.StartsWith("Avalonia", StringComparison.OrdinalIgnoreCase)
+                || name.StartsWith("HardwareTest.Core", StringComparison.OrdinalIgnoreCase)
+                || name.StartsWith("HardwareTest.OpenTap", StringComparison.OrdinalIgnoreCase)
+                || name.StartsWith("OpenTap", StringComparison.OrdinalIgnoreCase),
+            "Native report processing stays in a minimal worker without Operator or station dependencies.");
+        Assert.Null(typeof(HardwareTest.Reporting.Pdf.TypstPdfRenderer).Assembly.GetType(
+            "HardwareTest.Reporting.Pdf.StartupHook", throwOnError: false));
+    }
+
+    [Fact]
     public void PlanValidate_must_not_reference_Avalonia()
     {
         AssertNoForbiddenReference(
@@ -290,6 +304,7 @@ public sealed class ArchitectureRulesTests
             Path.Combine("src", "HardwareTest", "Features", "RunTest", "RunExecutionViewModel.cs"),
             Path.Combine("src", "HardwareTest", "Features", "RunTest", "RunExecutionViewModel.Admission.cs"),
             Path.Combine("src", "HardwareTest", "Features", "RunTest", "RunExecutionViewModel.Completion.cs"),
+            Path.Combine("src", "HardwareTest", "Features", "RunTest", "RunExecutionViewModel.Pipeline.cs"),
             Path.Combine("src", "HardwareTest.OpenTap.Host", "OpenTapRunContext.cs"),
             Path.Combine("src", "HardwareTest.OpenTap.Host", "OpenTapProgressResultListener.cs"),
             Path.Combine("src", "HardwareTest.OpenTap.Host", "Worker", "OpenTapWorkerClient.cs"),
@@ -454,6 +469,7 @@ public sealed class ArchitectureRulesTests
             Path.Combine("src", "HardwareTest", "Features", "RunTest", "RunExecutionViewModel.cs"),
             Path.Combine("src", "HardwareTest", "Features", "RunTest", "RunExecutionViewModel.Admission.cs"),
             Path.Combine("src", "HardwareTest", "Features", "RunTest", "RunExecutionViewModel.Completion.cs"),
+            Path.Combine("src", "HardwareTest", "Features", "RunTest", "RunExecutionViewModel.Pipeline.cs"),
             Path.Combine("src", "HardwareTest", "Crash", "CrashHandler.cs"),
         ];
         string[] needles = ["INtpTimeSource", "ClockSkewDetector", "UdpNtpTimeSource", "NtpHost"];

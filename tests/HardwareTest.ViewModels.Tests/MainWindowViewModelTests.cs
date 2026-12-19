@@ -1,4 +1,7 @@
+using HardwareTest.Core.Credentials;
 using HardwareTest.Core.Hardware;
+using HardwareTest.Core.Reporting;
+using HardwareTest.Core.Runs;
 using HardwareTest.Core.Settings;
 using HardwareTest.Core.StationHealth;
 using HardwareTest.Features;
@@ -12,6 +15,7 @@ using HardwareTest.Features.Settings;
 using HardwareTest.Features.Shell;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Plugins.Basic;
+using HardwareTest.Reporting;
 using HardwareTest.ViewModels.Tests.Fakes;
 using HardwareTest.ViewModels.Tests.Time;
 using Xunit;
@@ -26,10 +30,11 @@ public sealed class MainWindowViewModelTests
         FakeRunControl runControl,
         RunTestViewModel? runTest = null,
         ResultsViewModel? results = null,
-        FakeRunStore? runStore = null,
+        IRunStore? runStore = null,
         SettingsViewModel? settings = null,
         IReadOnlyList<Shell.ShellPage>? extraPages = null,
-        HomeViewModel? home = null)
+        HomeViewModel? home = null,
+        ReportPreviewViewModel? reportPreview = null)
     {
         runStore ??= new FakeRunStore();
         runTest ??= new RunTestViewModel(
@@ -49,12 +54,103 @@ public sealed class MainWindowViewModelTests
             runTest,
             inspect,
             results,
-            new ReportPreviewViewModel(runStore, new FakeReportService()),
+            reportPreview ?? new ReportPreviewViewModel(runStore, new FakeReportService()),
             new InstrumentsViewModel(store, new FakeVisaDiscovery(), openTap, new MockVisaSessionFactory(new VisaSessionGate())),
             settings ?? new SettingsViewModel(store, openTap),
             runControl,
             openTap,
             extraPages: extraPages);
+    }
+
+    [Theory]
+    [InlineData("Results")]
+    [InlineData("ReportPreview")]
+    [InlineData("divert")]
+    [InlineData("failed")]
+    public async Task Certified_print_handoff_survives_navigation_and_consumes_exact_revision(string scenario)
+    {
+        var root = Directory.CreateTempSubdirectory("main-certified-print-");
+        try
+        {
+            var runStore = new FileRunStore(root.FullName);
+            var pdf = Path.Combine(runStore.GetRunDirectory("handoff"), "certification.pdf");
+            _ = Directory.CreateDirectory(Path.GetDirectoryName(pdf)!);
+            await File.WriteAllTextAsync(pdf, "%PDF typed handoff");
+            var run = new TestRunRecord
+            {
+                RunId = "handoff",
+                Result = RunResult.Passed,
+                Reports = [new RunReportArtifact { Kind = ReportKinds.Certification, PdfPath = pdf }],
+            };
+            await runStore.SaveAsync(run);
+            var appSettings = new AppSettings { RequireAttestationBeforeExport = true };
+            var attestation = new FixtureReportAttestationService(
+                new MockOperatorCredentialBroker(), runStore, appSettings);
+            Assert.True((await attestation.AttestAsync(run, ReportKinds.Certification)).Succeeded);
+            var printer = new AuthorizedPrinter();
+            var preview = new ReportPreviewViewModel(
+                runStore, new FakeReportService(), attestation: attestation, printer: printer, settings: appSettings)
+            { UiScheduler = action => action(), PreviewRenderer = _ => [] };
+            var results = new ResultsViewModel(
+                runStore, new FakeReportService(), attestation: attestation, settings: appSettings)
+            { UiScheduler = action => action(), OpenedRun = run };
+            var main = CreateMain(
+                new FakeSettingsStore(), new FakeOpenTapSession(), new FakeRunControl(),
+                results: results, runStore: runStore, reportPreview: preview);
+
+            main.NavigateToPageId(scenario == "ReportPreview" ? ShellNavigationPolicy.ReportPreview : ShellNavigationPolicy.Results);
+            results.OpenedRun = run;
+            var rendering = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var resume = new ManualResetEventSlim();
+            preview.PreviewRenderer = _ =>
+            {
+                if (scenario == "failed") throw new InvalidDataException("Fixture render failed");
+                if (scenario == "divert")
+                {
+                    rendering.TrySetResult();
+                    if (!resume.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+                }
+                return [];
+            };
+            await results.RequestCertifiedPrintAsync(pdf);
+            if (scenario == "divert")
+            {
+                await rendering.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                main.NavigateToPageId(ShellNavigationPolicy.Home);
+                resume.Set();
+            }
+            await main.PendingCertifiedPrint.WaitAsync(TimeSpan.FromSeconds(10));
+            if (scenario is "divert" or "failed")
+            {
+                Assert.False(printer.Printed.Task.IsCompleted);
+                return;
+            }
+            var printed = await printer.Printed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            var issued = ReportAttestationService.ResolveIssuedPdfPath(run, ReportKinds.Certification)!;
+            Assert.False(ReportAttestationService.PathEquals(issued, printed.Path));
+            Assert.Equal(await File.ReadAllBytesAsync(issued), printed.Bytes);
+            Assert.Same(preview, main.CurrentPage);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    private sealed class AuthorizedPrinter : IReportPrintService
+    {
+        public TaskCompletionSource<(string Path, byte[] Bytes)> Printed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task<string> PrintAsync(string pdfPath, CancellationToken cancellationToken = default)
+            => throw new InvalidOperationException("Certified printing must use typed authorization.");
+        public Task<string> PrintAsync(
+            string pdfPath,
+            ReportActionAuthorization? authorization,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Assert.NotNull(authorization);
+            authorization.Consume(new ReportActionSubmission(pdfPath));
+            _ = Printed.TrySetResult((pdfPath, File.ReadAllBytes(pdfPath)));
+            return Task.FromResult("Submitted to printer.");
+        }
     }
 
     [Fact]

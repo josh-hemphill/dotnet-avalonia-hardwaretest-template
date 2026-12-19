@@ -6,6 +6,16 @@ import type { InstrumentSelection } from "./lib/instrument_selection.ts";
 import { run, runCapture } from "./lib/run.ts";
 import { approvedNativeGpibFixture, nativeGpibInstallerProgram, nativeGpibInstallerScenario } from "./release-native-gpib.ts";
 
+import { hostedRelease, releaseFixture, smokeStation } from "./release-fixture.ts";
+import { station as installProduct } from "./source-deployment.ts";
+
+// Run the same station workflow in a child so an expected failed measurement retains its exit code.
+if (import.meta.main) {
+    if (!hostedRelease) throw new Error("Expected a hosted release test");
+    const [root, scratch, kit, recipe, directory] = process.argv.slice(2);
+    await installProduct(kit, recipe, directory, undefined, [], true, path => smokeStation(root, scratch, path));
+}
+
 type ProductReview = {
     root: string;
     scratch: string;
@@ -83,8 +93,10 @@ export async function verifyAdvancedTestSet({
         await fs.access(join(dirname(runner), "MessagePack.dll"));
         await command(["dotnet", runner, "inspect", plan]);
         await command(["dotnet", runner, "authoring-workspace", program, workspace]);
+        await releaseFixture(root, scratch, "product", workspace);
         await command([author, "--lock-packages", workspace, "--out", lock, "--package-folder", workspace]);
         await command([author, "--bootstrap", workspace, "--package-lock", join(lock, "opentap-packages.lock.json"), "--opentap-home", home]);
+        await releaseFixture(root, scratch, "home", home);
         const recipeFile = join(source, "station-deployment.json");
         const recipe = JSON.parse(await fs.readFile(recipeFile, "utf8"));
         recipe.releaseLock = resolve(releaseLock);
@@ -103,7 +115,15 @@ export async function verifyAdvancedTestSet({
         } finally {
             await fs.rename(helperBackup, helperFile);
         }
-        await command([process.execPath, deployment, "station", kit, recipeFile, baseline, "--product-build"]);
+        const productStation = (target: string) => hostedRelease
+            ? [process.execPath, join(root, "tools", "ci", "release-advanced.ts"), root, scratch, kit, recipeFile, target]
+            : [process.execPath, deployment, "station", kit, recipeFile, target, "--product-build"];
+        // The smoke deployer provisions a separate protected installation on hosted
+        // machines. Start the product verifier's worker from that same installation.
+        const verifiedStation = async (staged: string) => hostedRelease
+            ? await fs.readFile(join(scratch, "fixture-station.txt"), "utf8")
+            : staged;
+        await command(productStation(baseline));
         const receiptBytes = await fs.readFile(join(station, "station-receipt.json"));
         const receipt: { plan: string; files: { path: string }[] } = JSON.parse(receiptBytes.toString("utf8"));
         const paths = new Set(receipt.files.map(item => item.path));
@@ -120,7 +140,7 @@ export async function verifyAdvancedTestSet({
             await fs.readFile(join(evidence, "smoke-receipt.json"), "utf8"),
         );
         if (smoke.result !== "Passed") throw new Error("The installed product did not complete a simulated pass.");
-        await command(["dotnet", runner, "verify-product", station, join(evidence, "runs", smoke.runId)]);
+        await command(["dotnet", runner, "verify-product", await verifiedStation(station), join(evidence, "runs", smoke.runId)]);
         console.info(`Baseline ${rid} station receipt SHA-256 ${createHash("sha256").update(receiptBytes).digest("hex")}, run ${smoke.runId}.`);
 
         await command(["dotnet", runner, "prepare-point-failure", program, editedWorkspace, home]);
@@ -145,13 +165,13 @@ export async function verifyAdvancedTestSet({
         const edited = join(work, "edited-output");
         const editedStation = join(edited, "station");
         const editedEvidence = join(edited, "evidence");
-        const failed = await runCapture([process.execPath, deployment, "station", kit, recipeFile, edited, "--product-build"], { cwd: work });
+        const failed = await runCapture(productStation(edited), { cwd: work });
         if (failed.code !== 1) throw new Error(`Expected the edited point-failure smoke to fail: ${failed.stdout} ${failed.stderr}`);
         const editedRun: { runId: string; result: string } = JSON.parse(
             await fs.readFile(join(editedEvidence, "smoke-receipt.json"), "utf8"),
         );
         if (editedRun.result !== "Failed") throw new Error("The edited station did not execute the expected failed measurement.");
-        await command(["dotnet", runner, "verify-product", editedStation, join(editedEvidence, "runs", editedRun.runId), "--edited"]);
+        await command(["dotnet", runner, "verify-product", await verifiedStation(editedStation), join(editedEvidence, "runs", editedRun.runId), "--edited"]);
         const editedReceipt = await fs.readFile(join(editedStation, "station-receipt.json"));
         console.info(`Edited ${rid} station receipt SHA-256 ${createHash("sha256").update(editedReceipt).digest("hex")}, run ${editedRun.runId}.`);
         await fs.rm(join(edited, "payload"), { recursive: true });
@@ -183,7 +203,7 @@ export async function verifyAdvancedTestSet({
         recipe.smoke.useApprovedNativeGpibSimulation = true;
         await fs.writeFile(recipeFile, JSON.stringify(recipe));
         const mixed = join(work, "mixed-installed");
-        await command([process.execPath, deployment, "station", kit, recipeFile, mixed, "--product-build"]);
+        await command(productStation(mixed));
         const mixedEvidence = join(mixed, "evidence");
         const mixedSmoke = JSON.parse(await fs.readFile(join(mixedEvidence, "smoke-receipt.json"), "utf8"));
         const record = JSON.parse(await fs.readFile(join(mixedEvidence, "training-runs", mixedSmoke.runId, "run.json"), "utf8"));

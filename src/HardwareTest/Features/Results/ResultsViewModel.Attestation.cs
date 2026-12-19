@@ -42,24 +42,31 @@ public partial class ResultsViewModel
     private bool TryBeginCertifiedAction(
         TestRunRecord run,
         string reportKind,
-        string pendingAction)
+        string pendingAction,
+        ReportActionKind action,
+        string? issuedPdfPath,
+        bool allowNewRevision,
+        out ReportActionAuthorization? authorization)
     {
-        if (_attestation is null || !_attestation.NeedsAttestation(run, reportKind))
+        authorization = null;
+        if (_attestation is null)
+        {
+            if (_settings?.RequireAttestationBeforeExport != true) return true;
+            Status = "Report certification service is unavailable.";
+            return false;
+        }
+        if (!_attestation.NeedsAttestation(run, reportKind))
         {
             return true;
         }
 
-        var selected = pendingAction == PendingPrint ? run.Reports.FirstOrDefault(r => ReportArtifactRoles.IsIssued(r.Role)
-            && string.Equals(r.Kind, reportKind, StringComparison.OrdinalIgnoreCase)
-            && ReportAttestationService.PathEquals(r.PdfPath, _pendingPrintPath)) : null;
-        if (selected is not null
-            ? _attestation.HasValidAttestationForPdf(run, reportKind, _pendingPrintPath!)
-            : _attestation.HasValidAttestation(run, reportKind))
+        authorization = _attestation.AuthorizeAction(run, reportKind, issuedPdfPath, action);
+        if (authorization is not null)
         {
             return true;
         }
 
-        if (selected is not null)
+        if (!allowNewRevision && issuedPdfPath is not null)
         {
             Status = "Verification failed for this issued revision. Select a working report to create a new revision.";
             return false;
@@ -89,7 +96,27 @@ public partial class ResultsViewModel
     private void DismissAttestationPrompt()
     {
         _pendingAttestationVersion++;
-        _pendingAttestationCancellation?.Cancel();
+        var cancellation = _pendingAttestationCancellation;
+        _pendingAttestationCancellation = null;
+        cancellation?.Cancel();
+        cancellation?.Dispose();
+        _pendingAttestationRun = null;
+        ShowAttestationPrompt = false;
+        ShowAttestationPin = false;
+        IsCapturingAttestation = false;
+        AttestationPin = string.Empty;
+        _capturedAttestationCredential = null;
+        _pendingAttestationAction = null;
+        _pendingAttestationKind = null;
+        _pendingPrintPath = null;
+        _pendingExportRequest = null;
+        AttestationPromptStatus = string.Empty;
+    }
+
+    private void CompleteAttestationPrompt()
+    {
+        _pendingAttestationCancellation?.Dispose();
+        _pendingAttestationCancellation = null;
         _pendingAttestationRun = null;
         ShowAttestationPrompt = false;
         ShowAttestationPin = false;
@@ -137,6 +164,9 @@ public partial class ResultsViewModel
         var export = _pendingExportRequest;
         var pin = ShowAttestationPin ? AttestationPin : null;
         var credential = _capturedAttestationCredential;
+        var requestedAction = string.Equals(pending, PendingPrint, StringComparison.Ordinal)
+            ? ReportActionKind.Print
+            : ReportActionKind.ExportPackage;
         IsCapturingAttestation = true;
         if (skipSigning)
         {
@@ -154,17 +184,18 @@ public partial class ResultsViewModel
         {
             var result = await Task.Run(async () =>
             {
-                try
-                {
-                    token.ThrowIfCancellationRequested();
-                    return await _attestation.AttestAsync(run, kind, credential,
-                        pin, skipSigning, token).ConfigureAwait(false);
-                }
-                finally { capture.Dispose(); }
+                token.ThrowIfCancellationRequested();
+                return await _attestation.AttestForActionAsync(run, kind, requestedAction, credential,
+                    pin, skipSigning, token).ConfigureAwait(false);
             }).ConfigureAwait(true);
-            if (version != _pendingAttestationVersion || token.IsCancellationRequested) return;
+            if (version != _pendingAttestationVersion || token.IsCancellationRequested)
+            {
+                result.Authorization?.Dispose();
+                return;
+            }
             if (export is not null && !OwnsExportRequest(export))
             {
+                result.Authorization?.Dispose();
                 DismissAttestationPrompt();
                 return;
             }
@@ -186,14 +217,26 @@ public partial class ResultsViewModel
                 return;
             }
 
+            var authorization = result.Authorization;
+            if (authorization is null || authorization.Action != requestedAction)
+            {
+                authorization?.Dispose();
+                AttestationPromptStatus = "Report authorization was not issued for the requested action.";
+                Status = AttestationPromptStatus;
+                return;
+            }
+
             Status = result.Message;
             if (OpenedRun?.RunId == run.RunId)
             {
                 OpenedRun = run;
                 LoadReportItems(run);
             }
-            DismissAttestationPrompt();
-            await ContinuePendingActionAsync(pending, kind, run, result.Attestation?.RevisionId, export).ConfigureAwait(true);
+            // Transfer the exact request and grant before capture/prompt teardown can revoke them.
+            CompleteAttestationPrompt();
+            capture.Dispose();
+            await ContinuePendingActionAsync(
+                pending, kind, run, result.Attestation?.RevisionId, export, authorization, version).ConfigureAwait(true);
         }
         catch (OperationCanceledException)
         {
@@ -209,25 +252,58 @@ public partial class ResultsViewModel
         }
     }
 
-    private async Task ContinuePendingActionAsync(string? pending, string reportKind, TestRunRecord run, string? revisionId,
-        ExportRequest? export)
+    private async Task ContinuePendingActionAsync(
+        string? pending,
+        string reportKind,
+        TestRunRecord run,
+        string? revisionId,
+        ExportRequest? export,
+        ReportActionAuthorization authorization,
+        long expectedVersion)
     {
-        if (string.Equals(pending, PendingExport, StringComparison.Ordinal))
+        var transferred = false;
+        try
         {
-            if (export is not null) await ExportPackageCoreAsync(export).ConfigureAwait(true);
-            return;
-        }
+            if (expectedVersion != _pendingAttestationVersion || revisionId is null
+                || !string.Equals(authorization.RunId, run.RunId, StringComparison.Ordinal)
+                || !string.Equals(authorization.RevisionId, revisionId, StringComparison.Ordinal))
+                return;
 
-        if (string.Equals(pending, PendingPrint, StringComparison.Ordinal))
-        {
-            var path = revisionId is null ? null : run.Reports.FirstOrDefault(r =>
+            if (string.Equals(pending, PendingExport, StringComparison.Ordinal))
+            {
+                if (export is not null && OwnsExportRequest(export))
+                {
+                    transferred = true;
+                    await ExportPackageCoreAsync(export, authorization).ConfigureAwait(true);
+                }
+                return;
+            }
+
+            if (!string.Equals(pending, PendingPrint, StringComparison.Ordinal)) return;
+            var path = run.Reports.FirstOrDefault(r =>
                 ReportArtifactRoles.IsIssued(r.Role) && r.RevisionId == revisionId
                 && string.Equals(r.Kind, reportKind, StringComparison.OrdinalIgnoreCase))?.PdfPath;
 
-            if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+            if (!string.IsNullOrWhiteSpace(path) && File.Exists(path)
+                && ReportAttestationService.PathEquals(path, authorization.PdfPath))
             {
-                CertifiedPrintReady?.Invoke(this, path);
+                var handler = CertifiedPrintReady;
+                if (handler is null) return;
+                try
+                {
+                    handler.Invoke(this, authorization);
+                    transferred = true;
+                }
+                catch
+                {
+                    authorization.Dispose();
+                    throw;
+                }
             }
+        }
+        finally
+        {
+            if (!transferred) authorization.Dispose();
         }
     }
 
@@ -264,9 +340,35 @@ public partial class ResultsViewModel
         var kind = ReportAttestationService.KindForPdf(run, pdfPath);
         var printPath = ReportAttestationService.ResolvePrintOrExportPdfPath(run, pdfPath);
         _pendingPrintPath = printPath;
-        if (TryBeginCertifiedAction(run, kind, PendingPrint))
+        var selectedIssued = run.Reports.Any(item => ReportArtifactRoles.IsIssued(item.Role)
+            && ReportAttestationService.PathEquals(item.PdfPath, pdfPath));
+        if (TryBeginCertifiedAction(
+                run,
+                kind,
+                PendingPrint,
+                ReportActionKind.Print,
+                printPath,
+                allowNewRevision: !selectedIssued,
+                out var authorization))
         {
-            CertifiedPrintReady?.Invoke(this, printPath);
+            if (authorization is null)
+            {
+                Status = "This report does not require certification; open Preview to print it.";
+                return;
+            }
+            var handler = CertifiedPrintReady;
+            if (handler is null)
+            {
+                authorization.Dispose();
+                Status = "Print handoff is unavailable.";
+                return;
+            }
+            try { handler.Invoke(this, authorization); }
+            catch
+            {
+                authorization.Dispose();
+                throw;
+            }
         }
     }
 

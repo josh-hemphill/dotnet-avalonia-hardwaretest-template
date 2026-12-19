@@ -10,6 +10,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\HardwareTest\HardwareTest.csproj" />
+    <ProjectReference Include="..\..\src\HardwareTest.Report.Worker\HardwareTest.Report.Worker.csproj"
+                      ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\HardwareTest.Session.Contracts\HardwareTest.Session.Contracts.csproj" />
   </ItemGroup>
 
@@ -26,4 +28,8 @@
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
     </PackageReference>
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../Fixtures/ReportPolicyFixture.cs" Link="Fixtures/ReportPolicyFixture.cs" />
+  </ItemGroup>
+  <Import Project="../../src/HardwareTest.Report.Worker/ReportWorkerPublish.targets" />
 </Project>
