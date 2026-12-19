@@ -525,34 +525,11 @@ public sealed class PlatformMachineTrustProvider : IMachineTrustProvider
 
     private static class WindowsTrust
     {
-        private const uint GenericRead = 0x80000000;
-        private const uint ReadControl = 0x00020000;
-        private const uint FileReadAttributes = 0x00000080;
-        private const uint FileShareRead = 0x00000001;
-        private const uint OpenExisting = 3;
-        private const uint FileFlagBackupSemantics = 0x02000000;
-        private const uint FileFlagOpenReparsePoint = 0x00200000;
-        private const uint FileAttributeDirectory = 0x10;
-        private const uint FileAttributeReparsePoint = 0x400;
-        private const uint OwnerSecurityInformation = 0x00000001;
-        private const uint DaclSecurityInformation = 0x00000004;
-        private const int AclSizeInformationClass = 2;
-        private const int AccessAllowedAceType = 0;
-        private const int AccessAllowedCompoundAceType = 4;
-        private const int AccessAllowedObjectAceType = 5;
-        private const int AccessAllowedCallbackAceType = 9;
-        private const int AccessAllowedCallbackObjectAceType = 11;
-        private const uint AceObjectTypePresent = 0x1;
-        private const uint AceInheritedObjectTypePresent = 0x2;
-        private const uint UnsafeAccess = 0x40000000 | 0x10000000 | 0x00000002 | 0x00000004
-                                                 | 0x00000010 | 0x00000100 | 0x00010000 | 0x00040000
-                                                 | 0x00080000 | 0x00000040;
-        private static readonly string[] TrustedOwners = ["S-1-5-18", "S-1-5-32-544"];
-
         internal static ITrustedFileLease OpenRead(string path) => OpenPath(path);
 
         internal static ITrustedNativeModuleLease OpenNativeModule(string root, string path, string expectedSha256)
         {
+            WindowsAuthority.RequireDeploymentDirectory(root);
             root = Path.GetFullPath(root);
             path = Path.GetFullPath(path);
             if (!IsUnder(root, path))
@@ -579,172 +556,29 @@ public sealed class PlatformMachineTrustProvider : IMachineTrustProvider
 
         private static WindowsFileLease OpenPath(string path)
         {
-            path = Path.GetFullPath(path);
-            if (!Path.IsPathFullyQualified(path) || path.Contains('\0'))
-                throw new MachinePolicyException("Trusted Windows paths must be canonical absolute paths.");
-            var root = Path.GetPathRoot(path) ?? throw new MachinePolicyException("Trusted Windows path has no volume root.");
-            if (new DriveInfo(root).DriveType != DriveType.Fixed)
-                throw new MachinePolicyException("Trusted Windows paths must be on a fixed local volume.");
-
-            var handles = new List<SafeFileHandle>();
             try
             {
-                var relative = Path.GetRelativePath(root, path);
-                var components = relative.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
-                var current = root;
-                var rootHandle = OpenHandle(current, directory: true);
-                handles.Add(rootHandle);
-                ValidateHandle(rootHandle, current, directory: true);
-                for (var index = 0; index < components.Length; index++)
-                {
-                    current = Path.Combine(current, components[index]);
-                    var directory = index != components.Length - 1;
-                    var handle = OpenHandle(current, directory);
-                    handles.Add(handle);
-                    ValidateHandle(handle, current, directory);
-                }
-                if (components.Length == 0) throw new MachinePolicyException("Trusted path must name a regular file.");
-
-                var target = handles[^1];
-                handles.RemoveAt(handles.Count - 1);
-                var identity = Identity(target);
-                var stream = new FileStream(target, FileAccess.Read, bufferSize: 64 * 1024, isAsync: false);
-                return new WindowsFileLease(path, stream, handles, identity);
+                var policyDirectory = Path.Combine(WindowsAuthority.CommonData(), "HardwareTest");
+                var reader = IsUnder(policyDirectory, path)
+                    ? WindowsAuthority.Reader.SigningPolicy : WindowsAuthority.Reader.Binary;
+                return new(WindowsAuthority.OpenPath(path, reader));
             }
-            catch
+            catch (InvalidDataException ex)
             {
-                foreach (var handle in handles) handle.Dispose();
-                throw;
+                throw new MachinePolicyException(ex.Message, ex);
             }
         }
 
-        private static SafeFileHandle OpenHandle(string path, bool directory)
+        private sealed class WindowsFileLease(WindowsAuthority.WindowsFileLease lease) : ITrustedFileLease
         {
-            var handle = CreateFileW(path,
-                (directory ? FileReadAttributes : GenericRead) | ReadControl,
-                FileShareRead,
-                IntPtr.Zero,
-                OpenExisting,
-                FileFlagOpenReparsePoint | (directory ? FileFlagBackupSemantics : 0),
-                IntPtr.Zero);
-            if (!handle.IsInvalid) return handle;
-            var error = Marshal.GetLastPInvokeError();
-            handle.Dispose();
-            if (error is 2 or 3) throw new FileNotFoundException("Trusted machine file is absent.", path);
-            throw new MachinePolicyException($"Trusted Windows path '{path}' could not be exclusively leased ({new Win32Exception(error).Message}).");
-        }
-
-        private static void ValidateHandle(SafeFileHandle handle, string path, bool directory)
-        {
-            if (!GetFileInformationByHandle(handle, out var information)) Throw(path, "inspect file identity");
-            var isDirectory = (information.FileAttributes & FileAttributeDirectory) != 0;
-            if ((information.FileAttributes & FileAttributeReparsePoint) != 0 || isDirectory != directory)
-                throw new MachinePolicyException($"Trusted Windows path '{path}' contains a reparse point or unexpected file type.");
-            if (!directory && information.NumberOfLinks != 1)
-                throw new MachinePolicyException($"Trusted Windows file '{path}' must have one unambiguous directory entry.");
-            var final = FinalPath(handle);
-            if (!SameWindowsPath(path, final))
-                throw new MachinePolicyException($"Trusted Windows path '{path}' resolves to another object.");
-            ValidateSecurity(handle, path);
-        }
-
-        private static void ValidateSecurity(SafeFileHandle handle, string path)
-        {
-            var result = GetSecurityInfo(handle, 1, OwnerSecurityInformation | DaclSecurityInformation,
-                out var owner, out _, out var dacl, out _, out var descriptor);
-            if (result != 0) throw new MachinePolicyException($"Security descriptor for '{path}' could not be read (error {result}).");
-            try
+            public string CanonicalPath => lease.CanonicalPath;
+            public Stream Content => lease.Content;
+            public void Revalidate()
             {
-                if (!TrustedOwners.Contains(SidString(owner), StringComparer.Ordinal))
-                    throw new MachinePolicyException($"Trusted Windows path '{path}' is not owned by SYSTEM or Administrators.");
-                if (dacl == IntPtr.Zero)
-                    throw new MachinePolicyException($"Trusted Windows path '{path}' has an unrestricted DACL.");
-                if (!GetAclInformation(dacl, out var information, (uint)Marshal.SizeOf<AclSizeInformation>(), AclSizeInformationClass))
-                    Throw(path, "inspect DACL");
-                for (var index = 0; index < information.AceCount; index++)
-                {
-                    if (!GetAce(dacl, (uint)index, out var ace)) Throw(path, "inspect DACL entry");
-                    var type = Marshal.ReadByte(ace);
-                    if (type is not (AccessAllowedAceType or AccessAllowedObjectAceType
-                        or AccessAllowedCompoundAceType or AccessAllowedCallbackAceType
-                        or AccessAllowedCallbackObjectAceType)) continue;
-                    var mask = unchecked((uint)Marshal.ReadInt32(ace, 4));
-                    if ((mask & UnsafeAccess) == 0) continue;
-                    if (type != AccessAllowedAceType && type != AccessAllowedObjectAceType)
-                        throw new MachinePolicyException($"Trusted Windows path '{path}' has an unsupported writable access rule.");
-                    var sidOffset = 8;
-                    if (type == AccessAllowedObjectAceType)
-                    {
-                        var flags = unchecked((uint)Marshal.ReadInt32(ace, 8));
-                        sidOffset = 12 + ((flags & AceObjectTypePresent) != 0 ? 16 : 0)
-                                       + ((flags & AceInheritedObjectTypePresent) != 0 ? 16 : 0);
-                    }
-                    var sid = SidString(IntPtr.Add(ace, sidOffset));
-                    if (!TrustedOwners.Contains(sid, StringComparer.Ordinal))
-                        throw new MachinePolicyException($"Trusted Windows path '{path}' grants write, rename, or delete authority to '{sid}'.");
-                }
+                try { lease.Revalidate(); }
+                catch (InvalidDataException ex) { throw new MachinePolicyException(ex.Message, ex); }
             }
-            finally
-            {
-                if (descriptor != IntPtr.Zero) _ = LocalFree(descriptor);
-            }
-        }
-
-        private static FileIdentity Identity(SafeFileHandle handle)
-        {
-            if (!GetFileInformationByHandle(handle, out var value))
-                throw new MachinePolicyException("Trusted Windows file identity could not be read.");
-            return new(value.VolumeSerialNumber, value.FileIndexHigh, value.FileIndexLow, FinalPath(handle));
-        }
-
-        private static string FinalPath(SafeFileHandle handle)
-        {
-            var buffer = new char[32768];
-            var length = GetFinalPathNameByHandleW(handle, buffer, (uint)buffer.Length, 0);
-            if (length == 0 || length >= buffer.Length)
-                throw new MachinePolicyException("Trusted Windows final path could not be resolved.");
-            var path = new string(buffer, 0, (int)length);
-            return path.StartsWith("\\\\?\\UNC\\", StringComparison.OrdinalIgnoreCase)
-                ? "\\\\" + path[8..]
-                : path.StartsWith("\\\\?\\", StringComparison.Ordinal) ? path[4..] : path;
-        }
-
-        private static string SidString(IntPtr sid)
-        {
-            if (sid == IntPtr.Zero || !ConvertSidToStringSidW(sid, out var text))
-                throw new MachinePolicyException("Windows security identifier could not be resolved.");
-            try { return Marshal.PtrToStringUni(text) ?? string.Empty; }
-            finally { _ = LocalFree(text); }
-        }
-
-        private static bool SameWindowsPath(string left, string right)
-            => string.Equals(Path.GetFullPath(left).TrimEnd(Path.DirectorySeparatorChar),
-                Path.GetFullPath(right).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase);
-
-        private static void Throw(string path, string operation)
-            => throw new MachinePolicyException($"Could not {operation} for '{path}' ({new Win32Exception(Marshal.GetLastPInvokeError()).Message}).");
-
-        private sealed record FileIdentity(uint Volume, uint IndexHigh, uint IndexLow, string FinalPath);
-
-        private sealed class WindowsFileLease(
-            string path,
-            FileStream content,
-            List<SafeFileHandle> ancestors,
-            FileIdentity identity) : ITrustedFileLease
-        {
-            public string CanonicalPath { get; } = path;
-            public Stream Content => content;
-            internal void Revalidate()
-            {
-                var current = Identity(content.SafeFileHandle);
-                if (current != identity || !SameWindowsPath(CanonicalPath, current.FinalPath))
-                    throw new MachinePolicyException("Trusted Windows file identity changed while leased.");
-            }
-            public void Dispose()
-            {
-                content.Dispose();
-                foreach (var ancestor in ancestors) ancestor.Dispose();
-            }
+            public void Dispose() => lease.Dispose();
         }
 
         private sealed class WindowsNativeModuleLease(WindowsFileLease file, string sha256) : ITrustedNativeModuleLease
@@ -763,51 +597,5 @@ public sealed class PlatformMachineTrustProvider : IMachineTrustProvider
             }
             public void Dispose() => file.Dispose();
         }
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct ByHandleFileInformation
-        {
-            internal uint FileAttributes;
-            internal System.Runtime.InteropServices.ComTypes.FILETIME CreationTime;
-            internal System.Runtime.InteropServices.ComTypes.FILETIME LastAccessTime;
-            internal System.Runtime.InteropServices.ComTypes.FILETIME LastWriteTime;
-            internal uint VolumeSerialNumber;
-            internal uint FileSizeHigh;
-            internal uint FileSizeLow;
-            internal uint NumberOfLinks;
-            internal uint FileIndexHigh;
-            internal uint FileIndexLow;
-        }
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct AclSizeInformation
-        {
-            internal uint AceCount;
-            internal uint AclBytesInUse;
-            internal uint AclBytesFree;
-        }
-
-        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        private static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security,
-            uint creation, uint flags, IntPtr template);
-        [DllImport("kernel32.dll", SetLastError = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool GetFileInformationByHandle(SafeFileHandle file, out ByHandleFileInformation information);
-        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        private static extern uint GetFinalPathNameByHandleW(SafeFileHandle file, [Out] char[] path, uint length, uint flags);
-        [DllImport("advapi32.dll", SetLastError = true)]
-        private static extern uint GetSecurityInfo(SafeFileHandle handle, int objectType, uint securityInformation,
-            out IntPtr owner, out IntPtr group, out IntPtr dacl, out IntPtr sacl, out IntPtr securityDescriptor);
-        [DllImport("advapi32.dll", SetLastError = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool GetAclInformation(IntPtr acl, out AclSizeInformation information, uint length, int informationClass);
-        [DllImport("advapi32.dll", SetLastError = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool GetAce(IntPtr acl, uint index, out IntPtr ace);
-        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool ConvertSidToStringSidW(IntPtr sid, out IntPtr text);
-        [DllImport("kernel32.dll")]
-        private static extern IntPtr LocalFree(IntPtr value);
     }
 }
