@@ -51,6 +51,7 @@ public partial class ReportPreviewViewModel
             path = PdfPath;
         }
         var selectedPath = path;
+        var actionTransition = Guid.NewGuid();
         try
         {
             await BeginActionAsync().ConfigureAwait(false);
@@ -85,6 +86,8 @@ public partial class ReportPreviewViewModel
                     .ConfigureAwait(false);
             }
             transferredAuthorization = authorization;
+            if (authorization is { IsAdopted: false } && !authorization.TryBindTransition(actionTransition))
+                return;
             if (version != _selectionVersion || token.IsCancellationRequested) return;
             var needsSignature = action == ActionKind.Sign || (needsAuthorization && authorization is null);
             if (needsSignature)
@@ -145,7 +148,7 @@ public partial class ReportPreviewViewModel
                     && ReportAttestationService.PathEquals(item.PdfPath, path));
                 if (loadedRun is null || loadedArtifact?.RevisionId is null
                     || !authorization.TryAdopt(
-                        authorization.TransitionId,
+                        actionTransition,
                         loadedRun.RunId,
                         loadedArtifact.RevisionId,
                         loadedArtifact.Kind,
@@ -313,6 +316,9 @@ public partial class ReportPreviewViewModel
             if (pending.Action != ActionKind.Sign
                 && (authorization is null || authorization.Action != ToReportAction(pending.Action)))
                 throw new InvalidOperationException("Report issuance did not authorize the requested action.");
+            var revisionTransition = Guid.NewGuid();
+            if (authorization is not null && !authorization.TryBindTransition(revisionTransition))
+                throw new InvalidOperationException("This revision transition is no longer available.");
             // Transfer the pending request and grant before capture or selection teardown.
             lock (_selectionLock)
             {
@@ -326,7 +332,7 @@ public partial class ReportPreviewViewModel
             if (pending.Action != ActionKind.Sign)
             {
                 if (!authorization!.TryAdopt(
-                        authorization.TransitionId,
+                        revisionTransition,
                         pending.Run.RunId,
                         revision.RevisionId!,
                         revision.Kind,

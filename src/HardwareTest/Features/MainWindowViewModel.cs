@@ -323,13 +323,20 @@ public partial class MainWindowViewModel : ReactiveObject
 
     private bool _syncingNavSelection;
 
-    public void NavigateTo(NavItem? item)
+    private ReportActionAuthorization? _printTransit;
+
+    public void NavigateTo(NavItem? item) => NavigateCore(item, null);
+
+    private void NavigateCore(NavItem? item, ReportActionAuthorization? directed)
     {
         if (item is null || _syncingNavSelection)
         {
             return;
         }
 
+        // Only the one internal Results-to-Preview navigation preserves the handoff.
+        if (directed is null || !ReferenceEquals(item.ViewModel, ReportPreview))
+            Interlocked.Exchange(ref _printTransit, null)?.Dispose();
         if (!ReferenceEquals(CurrentPage, item.ViewModel))
         {
             ReportPreview.CancelPendingAction();
@@ -468,19 +475,38 @@ public partial class MainWindowViewModel : ReactiveObject
         _ = ReportPreview.LoadFromPathAsync(path);
     }
 
+    internal Task PendingCertifiedPrint { get; private set; } = Task.CompletedTask;
+
     private void OnCertifiedPrintReady(object? sender, ReportActionAuthorization authorization)
     {
-        if (!authorization.IsActive)
+        var transition = Guid.NewGuid();
+        if (!ReferenceEquals(sender, Results)
+            || !(ReferenceEquals(CurrentPage, Results) || ReferenceEquals(CurrentPage, ReportPreview))
+            || Results.OpenedRun?.RunId != authorization.RunId || authorization.Action != ReportActionKind.Print
+            || !authorization.TryBindTransition(transition))
         {
             authorization.Dispose();
             return;
         }
-        NavigateToPageId(ShellNavigationPolicy.ReportPreview);
-        _ = PrintCertifiedAsync(authorization);
+        Interlocked.Exchange(ref _printTransit, authorization)?.Dispose();
+        PendingCertifiedPrint = PrintCertifiedAsync(authorization, transition);
     }
 
-    private async Task PrintCertifiedAsync(ReportActionAuthorization authorization)
-        => await ReportPreview.PrintFromPathAsync(authorization).ConfigureAwait(true);
+    private async Task PrintCertifiedAsync(ReportActionAuthorization authorization, Guid transition)
+    {
+        try
+        {
+            NavigateCore(_allPages.SingleOrDefault(i => i.Id == ShellNavigationPolicy.ReportPreview), authorization);
+            if (!ReferenceEquals(CurrentPage, ReportPreview) ||
+                !ReferenceEquals(Volatile.Read(ref _printTransit), authorization) || !authorization.IsActive) return;
+            await ReportPreview.PrintFromPathAsync(authorization, transition).ConfigureAwait(true);
+        }
+        finally
+        {
+            _ = Interlocked.CompareExchange(ref _printTransit, null, authorization);
+            authorization.Dispose();
+        }
+    }
 
     private void RaiseTransportProps()
     {

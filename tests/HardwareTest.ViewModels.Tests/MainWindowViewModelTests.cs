@@ -62,8 +62,12 @@ public sealed class MainWindowViewModelTests
             extraPages: extraPages);
     }
 
-    [Fact]
-    public async Task Certified_print_handoff_survives_navigation_and_consumes_exact_revision()
+    [Theory]
+    [InlineData("Results")]
+    [InlineData("ReportPreview")]
+    [InlineData("divert")]
+    [InlineData("failed")]
+    public async Task Certified_print_handoff_survives_navigation_and_consumes_exact_revision(string scenario)
     {
         var root = Directory.CreateTempSubdirectory("main-certified-print-");
         try
@@ -94,7 +98,33 @@ public sealed class MainWindowViewModelTests
                 new FakeSettingsStore(), new FakeOpenTapSession(), new FakeRunControl(),
                 results: results, runStore: runStore, reportPreview: preview);
 
+            main.NavigateToPageId(scenario == "ReportPreview" ? ShellNavigationPolicy.ReportPreview : ShellNavigationPolicy.Results);
+            results.OpenedRun = run;
+            var rendering = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var resume = new ManualResetEventSlim();
+            preview.PreviewRenderer = _ =>
+            {
+                if (scenario == "failed") throw new InvalidDataException("Fixture render failed");
+                if (scenario == "divert")
+                {
+                    rendering.TrySetResult();
+                    if (!resume.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+                }
+                return [];
+            };
             await results.RequestCertifiedPrintAsync(pdf);
+            if (scenario == "divert")
+            {
+                await rendering.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                main.NavigateToPageId(ShellNavigationPolicy.Home);
+                resume.Set();
+            }
+            await main.PendingCertifiedPrint.WaitAsync(TimeSpan.FromSeconds(10));
+            if (scenario is "divert" or "failed")
+            {
+                Assert.False(printer.Printed.Task.IsCompleted);
+                return;
+            }
             var printed = await printer.Printed.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
             var issued = ReportAttestationService.ResolveIssuedPdfPath(run, ReportKinds.Certification)!;

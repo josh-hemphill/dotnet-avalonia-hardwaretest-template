@@ -445,13 +445,12 @@ public partial class ReportPreviewViewModel : ReactiveObject, IDisposable
             await RequestActionAsync(ActionKind.Print, selection.Version, selection.Token).ConfigureAwait(false);
     }
 
-    public async Task PrintFromPathAsync(ReportActionAuthorization authorization)
+    internal async Task PrintFromPathAsync(ReportActionAuthorization authorization, Guid expectedTransitionId)
     {
         ArgumentNullException.ThrowIfNull(authorization);
-        var expectedTransitionId = authorization.TransitionId;
         try
         {
-            if (authorization.Action != ReportActionKind.Print) return;
+            if (!authorization.IsActive || authorization.Action != ReportActionKind.Print) return;
             var selection = await LoadFromPathCoreAsync(authorization.PdfPath, _selectionVersion).ConfigureAwait(false);
             if (selection is null) return;
             var run = await FindRunForPdfAsync(authorization.PdfPath).ConfigureAwait(false);

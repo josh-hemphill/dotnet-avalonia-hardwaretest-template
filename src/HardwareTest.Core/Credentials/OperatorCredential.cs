@@ -61,6 +61,20 @@ public sealed class ReportActionAuthorization : IDisposable
     private readonly Action<ReportActionSubmission> _consume;
     private readonly Action<Guid> _revoke;
     private int _state;
+    private readonly object _transitionLock = new();
+    private Guid? _directedTransition;
+
+    /// Reserve a newly minted grant for exactly one caller-owned navigation or selection change.
+    public bool TryBindTransition(Guid id)
+    {
+        lock (_transitionLock)
+        {
+            if (id == Guid.Empty || id == TransitionId || _directedTransition.HasValue || Volatile.Read(ref _state) != 0)
+                return false;
+            _directedTransition = id;
+            return true;
+        }
+    }
 
     internal ReportActionAuthorization(
         Guid transitionId,
@@ -99,17 +113,20 @@ public sealed class ReportActionAuthorization : IDisposable
         string reportKind,
         string pdfPath)
     {
-        if (expectedTransitionId != TransitionId
-            || !string.Equals(runId, RunId, StringComparison.Ordinal)
-            || !string.Equals(revisionId, RevisionId, StringComparison.Ordinal)
-            || !string.Equals(reportKind, ReportKind, StringComparison.OrdinalIgnoreCase)
-            || !ReportActionPath.Equals(pdfPath, PdfPath))
+        lock (_transitionLock)
         {
-            Dispose();
-            return false;
-        }
+            if (expectedTransitionId != (_directedTransition ?? TransitionId)
+                || !string.Equals(runId, RunId, StringComparison.Ordinal)
+                || !string.Equals(revisionId, RevisionId, StringComparison.Ordinal)
+                || !string.Equals(reportKind, ReportKind, StringComparison.OrdinalIgnoreCase)
+                || !ReportActionPath.Equals(pdfPath, PdfPath))
+            {
+                Dispose();
+                return false;
+            }
 
-        return Interlocked.CompareExchange(ref _state, 1, 0) == 0;
+            return Interlocked.CompareExchange(ref _state, 1, 0) == 0;
+        }
     }
 
     /// <summary>Consumes the authority exactly once at the irreversible backend boundary.</summary>

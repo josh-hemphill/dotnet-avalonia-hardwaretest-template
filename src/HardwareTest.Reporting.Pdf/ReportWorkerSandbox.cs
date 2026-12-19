@@ -259,7 +259,15 @@ internal static class ReportWorkerSandbox
             input = CanonicalDirectory(input);
             output = CanonicalDirectory(output);
             var runtime = CanonicalDirectory(AppContext.BaseDirectory);
+            // The managed loader resolves each path component before opening an assembly.
+            // Permit metadata only for the finite ancestor list, never directory enumeration.
+            var ancestors = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var root in new[] { input, output, runtime })
+                for (var parent = Directory.GetParent(root); parent is not null; parent = parent.Parent)
+                    ancestors.Add(parent.FullName);
             var profile = new StringBuilder("(version 1)\n(deny default)\n")
+                .AppendLine(string.Join("\n", ancestors.Select(path => $"(allow file-read-metadata (literal \"{Escape(path)}\"))")))
+                .AppendLine("(allow file-read* (literal \"/dev/urandom\") (literal \"/dev/random\") (literal \"/dev/null\"))")
                 .AppendLine("(allow process-info*)")
                 .AppendLine("(allow signal (target self))")
                 .AppendLine("(allow sysctl-read)")

@@ -18,6 +18,12 @@ public static class Program
         {
             // Resolve the runtime globalization library before the filesystem sandbox is active.
             if (OperatingSystem.IsLinux()) _ = CultureInfo.GetCultureInfo("en-US").CompareInfo;
+            if (OperatingSystem.IsMacOS())
+            {
+                // Initialize managed protocol metadata only. The start byte still gates input and all native work.
+                _ = ReportWorkerJsonContext.Default.ReportWorkerRequest;
+                _ = ReportWorkerJsonContext.Default.ReportWorkerResponse;
+            }
             ReportWorkerSandbox.Prepare(directory);
             using var output = Console.OpenStandardOutput();
             output.WriteByte(ReportWorkerClient.WorkerReadyByte);

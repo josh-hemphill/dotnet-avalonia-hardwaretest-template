@@ -7,7 +7,10 @@ namespace HardwareTest.Features.Results;
 
 public partial class ResultsViewModel
 {
-    private sealed record ExportRequest(string RunId, long DetailVersion, ExportTarget? Target);
+    private sealed record ExportRequest(string RunId, long DetailVersion, ExportTarget? Target)
+    {
+        internal Guid Transition { get; } = Guid.NewGuid();
+    }
     private ExportRequest? _pendingExportRequest;
 
     private async Task RefreshResultsAndExportTargetsAsync()
@@ -137,6 +140,7 @@ public partial class ResultsViewModel
                 return;
             }
 
+            if (authorization is not null && !authorization.TryBindTransition(request.Transition)) return;
             var requestedTarget = request.Target;
             RefreshExportTargets(requestedTarget, selectDefault: false);
             if (!OwnsExportRequest(request)) return;
@@ -193,7 +197,7 @@ public partial class ResultsViewModel
                         && string.Equals(item.RevisionId, authorization.RevisionId, StringComparison.Ordinal)
                         && string.Equals(item.Kind, authorization.ReportKind, StringComparison.OrdinalIgnoreCase));
                     if (artifact is null || !authorization.TryAdopt(
-                            authorization.TransitionId,
+                            request.Transition,
                             run.RunId,
                             artifact.RevisionId!,
                             artifact.Kind,

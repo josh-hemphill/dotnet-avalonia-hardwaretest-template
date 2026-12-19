@@ -65,3 +65,90 @@ jobs:
           os.environ["HARDWARETEST_REPORT_SENTINEL"]=str(sentinel)
           dotnet(root/"app"/"PdfConsumer.dll")
           assert (root/"app"/"report-worker"/rid/".OpenTapIgnore").exists()
+  core:
+    name: ${{ matrix.rid }} core
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            rid: win-x64
+          - os: macos-latest
+            rid: osx-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_NOLOGO: 1
+      DOTNET_PROCESSOR_COUNT: 4
+      RID: ${{ matrix.rid }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68
+        with:
+          dotnet-version: 10.0.302
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/hardwaretest-dotnet
+      - name: Native policy, worker, admission, and evidence tests
+        if: ${{ !cancelled() }}
+        run: dotnet test tests/HardwareTest.Tests -p:RestoreLockedMode=true -p:PlatformTarget=AnyCPU -p:NuGetAudit=false --filter "FullyQualifiedName~MachinePolicyTests|FullyQualifiedName~Pkcs11OperatorCredentialBrokerTests|FullyQualifiedName~SmartCardSigningRouterTests|FullyQualifiedName~StationDeploymentTests|FullyQualifiedName~ReportWorkerContainmentTests|FullyQualifiedName~ReportWorkerLimitsTests|FullyQualifiedName~FileRunStoreTests|FullyQualifiedName~ReportRevisionTests|FullyQualifiedName~ProgramExecutionAdmissionTests|FullyQualifiedName~HelperWorkerQualificationTests|FullyQualifiedName~OpenTapWorkerKillTests|FullyQualifiedName~ReportAttestationServiceTests" --logger "console;verbosity=normal"
+  workspace:
+    name: ${{ matrix.rid }} workspace
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            rid: win-x64
+          - os: macos-latest
+            rid: osx-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_NOLOGO: 1
+      DOTNET_PROCESSOR_COUNT: 4
+      RID: ${{ matrix.rid }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68
+        with:
+          dotnet-version: 10.0.302
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/hardwaretest-dotnet
+      - name: Native workspace handle and archive tests
+        if: ${{ !cancelled() }}
+        run: dotnet test tests/HardwareTest.Authoring.Tests -p:RestoreLockedMode=true -p:PlatformTarget=AnyCPU -p:NuGetAudit=false --filter "FullyQualifiedName~AuthoringImportBoundaryTests|FullyQualifiedName~AuthoringOfflineImportTests|FullyQualifiedName~AuthoringPackageDownloadTests|FullyQualifiedName~AuthoringWorkspaceLoaderTests|FullyQualifiedName~PlanCompilerTests|FullyQualifiedName~AuthoringOperationTests|FullyQualifiedName~OfflineBenchBundleExporterTests" --logger "console;verbosity=normal"
+  preview:
+    name: ${{ matrix.rid }} preview
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            rid: win-x64
+          - os: macos-latest
+            rid: osx-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_NOLOGO: 1
+      DOTNET_PROCESSOR_COUNT: 4
+      RID: ${{ matrix.rid }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68
+        with:
+          dotnet-version: 10.0.302
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/hardwaretest-dotnet
+      - name: Preview and print tests with recording outputs
+        if: ${{ !cancelled() }}
+        run: dotnet test tests/HardwareTest.ViewModels.Tests -p:RestoreLockedMode=true -p:PlatformTarget=AnyCPU -p:NuGetAudit=false --filter "FullyQualifiedName~MainWindowViewModelTests.Certified_print|FullyQualifiedName~ReportActionTests|FullyQualifiedName~WindowsReportPrintingTests|FullyQualifiedName~LpReportPrintServiceTests|FullyQualifiedName~SelectedIssuedEvidenceTests" --logger "console;verbosity=normal"

@@ -368,13 +368,20 @@ public class ReportAttestationService : IReportAttestationService
             ? ReportKinds.Certification
             : reportKind;
         var captured = credential;
-        if (captured is null)
+        // A caller-supplied badge identifies a prompt. Presence-only authority must
+        // originate in a fresh observation from this exact broker generation.
+        if (captured is null || (!broker.IsMock && !broker.CanSign))
         {
             var capture = await broker.WaitForPresenceAsync(PresenceTimeout, cancellationToken).ConfigureAwait(false);
             if (!capture.Succeeded || capture.Credential is null)
             {
                 return Failure(null, capture.Error ?? "Present a badge to certify this report.");
             }
+            if (!broker.IsMock && (captured is not null && !string.Equals(captured.Serial,
+                    capture.Credential.Serial, StringComparison.OrdinalIgnoreCase)
+                || !IsFreshPhysicalCapture(capture.Credential)
+                || CaptureBroker() != brokerSnapshot))
+                return Failure(captured, "The current station broker did not confirm the selected badge.");
             captured = capture.Credential;
         }
 
