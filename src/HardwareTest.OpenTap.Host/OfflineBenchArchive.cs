@@ -19,13 +19,35 @@ internal static class OfflineBenchArchive
     internal const long MaximumFileBytes = 512L * 1024 * 1024;
 
     public static OfflineBenchArchiveData Read(byte[] archiveBytes, string targetOS, string targetArchitecture, CancellationToken cancellationToken,
-        OfflineBenchReadBudget? sharedBudget = null)
+        OfflineBenchReadBudget? sharedBudget = null, ExecutablePackageReadBudget? packageBudget = null,
+        string? packageSha256 = null)
     {
         using var input = new MemoryStream(archiveBytes, writable: false);
+        if (input.Length > MaximumFileBytes) throw new InvalidDataException("Offline package exceeds the archive size limit.");
+        PackageDirectoryPreflight.RequireDeclaredEntryCount(input, 10_000, cancellationToken);
         using var zip = new ZipArchive(input, ZipArchiveMode.Read);
         var budget = sharedBudget ?? new OfflineBenchReadBudget();
+        if (packageBudget is not null)
+        {
+            packageSha256 ??= OfflineBenchPaths.HashBytes(archiveBytes);
+            packageBudget.Consume(packageSha256, archiveBytes.LongLength);
+        }
         // Reserve the complete expansion before allocating any of this archive.
-        foreach (var entry in zip.Entries) { cancellationToken.ThrowIfCancellationRequested(); budget.Reserve(entry.Length); }
+        foreach (var entry in zip.Entries)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var path = OfflineBenchPaths.Relative(entry.FullName.TrimEnd('/'));
+            var kind = (entry.ExternalAttributes >> 16) & 0xF000;
+            var directory = entry.FullName.EndsWith('/');
+            if (path.Split('/').Length > 32 || entry.Length > MaximumFileBytes
+                || (directory && entry.Length != 0) || (kind != 0 && kind != (directory ? 0x4000 : 0x8000))
+                || (Path.GetFileName(path).Equals("package.xml", StringComparison.OrdinalIgnoreCase) && entry.Length > 8L * 1024 * 1024)
+                || entry.CompressedLength < (entry.Length + 999) / 1000)
+                throw new InvalidDataException("Offline package entry exceeds the supported archive limits or has an unsupported type.");
+            if (packageBudget is null) budget.Reserve(entry.Length);
+            else packageBudget.ReserveExpanded(packageSha256!,
+                OfflineBenchPaths.Relative(entry.FullName.TrimEnd('/')), entry.Length);
+        }
         var entries = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var modes = new Dictionary<string, UnixFileMode>(StringComparer.OrdinalIgnoreCase);
@@ -63,8 +85,13 @@ internal static class OfflineBenchArchive
         var dependencies = xml.Elements().Where(element => element.Name.LocalName == "Dependencies")
             .SelectMany(element => element.Elements()).Select(element =>
             {
-                if (element.Name.LocalName != "PackageDependency") throw new InvalidDataException("Unsupported package dependency declaration.");
-                var dependency = new OfflineBenchRequirement { Name = Name((string?)element.Attribute("Package")), VersionRange = ((string?)element.Attribute("Version") ?? string.Empty).Trim() };
+                var dependencyName = element.Name.LocalName switch
+                {
+                    "PackageDependency" => (string?)element.Attribute("Package"),
+                    "Package" => (string?)element.Attribute("Name"),
+                    _ => throw new InvalidDataException("Unsupported package dependency declaration."),
+                };
+                var dependency = new OfflineBenchRequirement { Name = Name(dependencyName), VersionRange = ((string?)element.Attribute("Version") ?? string.Empty).Trim() };
                 if (string.IsNullOrWhiteSpace(dependency.VersionRange)) throw new InvalidDataException("Package dependency must declare an explicit version constraint.");
                 OfflineBenchVersions.RequireValid(dependency.VersionRange);
                 return dependency;

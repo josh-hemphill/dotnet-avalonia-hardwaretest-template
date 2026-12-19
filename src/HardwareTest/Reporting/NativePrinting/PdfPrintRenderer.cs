@@ -1,5 +1,5 @@
 using System.Runtime.Versioning;
-using PDFtoImage;
+using HardwareTest.Reporting.Pdf;
 using SkiaSharp;
 
 namespace HardwareTest.Reporting.NativePrinting;
@@ -7,56 +7,65 @@ namespace HardwareTest.Reporting.NativePrinting;
 [SupportedOSPlatform("windows")]
 public sealed class PdfPrintRenderer : IPdfPrintRenderer
 {
-    public IPdfPrintDocument Open(string pdfPath) => new Document(pdfPath);
+    public IPdfPrintDocument Open(string pdfPath, CancellationToken cancellationToken = default)
+        => new Document(pdfPath, cancellationToken);
 
     private sealed class Document : IPdfPrintDocument
     {
-        private readonly FileStream _stream;
+        private readonly string _path;
         public IReadOnlyList<PdfPageSize> PageSizes { get; }
-        public Document(string path)
+        public Document(string path, CancellationToken cancellationToken)
         {
-            _stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            _path = path;
+            PageSizes = ReportWorkerClient.InspectPdf(path, cancellationToken)
+                .Select(size => new PdfPageSize(size.WidthPoints, size.HeightPoints))
+                .ToArray();
+        }
+        public IPrintPage RenderPage(int zeroBasedPage, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var expected = PrintGeometry.ValidateRasterSize(PageSizes[zeroBasedPage]);
+            var rendered = ReportWorkerClient.RenderPrintPage(_path, zeroBasedPage, cancellationToken);
+            var validated = ReportPngValidator.Validate(
+                rendered.PngBytes, rendered.Width, rendered.Height, ReportWorkerLimits.MaxEncodedPrintBytes);
+            if (validated.Pixels != checked((long)expected.Width * expected.Height))
+                throw new InvalidDataException("The report worker PNG does not match the validated print geometry.");
+            var reservation = ReportDecodedImageBudget.Reserve(validated.Pixels, validated.DecodedBytes);
+            SKBitmap? bitmap = null;
             try
             {
-                lock (SharedPdfRenderingGate.SyncRoot)
-                {
-                    var count = Conversion.GetPageCount(_stream, leaveOpen: true);
-                    _stream.Position = 0;
-                    PageSizes = Conversion.GetPageSizes(_stream, leaveOpen: true)
-                        .Select(size => new PdfPageSize(size.Width, size.Height)).ToArray();
-                    if (count < 1 || PageSizes.Count != count) throw new InvalidDataException("Could not inspect all PDF page sizes.");
-                }
+                cancellationToken.ThrowIfCancellationRequested();
+                bitmap = SKBitmap.Decode(rendered.PngBytes)
+                    ?? throw new InvalidDataException("Could not decode the bounded print page.");
+                if (bitmap.Width != expected.Width || bitmap.Height != expected.Height
+                    || bitmap.Width != rendered.Width || bitmap.Height != rendered.Height
+                    || (long)bitmap.Width * bitmap.Height > PrintGeometry.MaxPixels)
+                    throw new InvalidDataException("The report worker returned invalid print page dimensions.");
+                if (bitmap.ColorType != SKColorType.Bgra8888 || bitmap.GetPixels() == 0
+                    || (long)bitmap.RowBytes != checked((long)bitmap.Width * 4))
+                    throw new InvalidDataException("The report worker did not return a tightly packed BGRA print bitmap.");
+                cancellationToken.ThrowIfCancellationRequested();
+                return new Page(bitmap, reservation);
             }
-            catch { _stream.Dispose(); throw; }
-        }
-        public IPrintPage RenderPage(int zeroBasedPage)
-        {
-            _ = PrintGeometry.ValidateRasterSize(PageSizes[zeroBasedPage]);
-            lock (SharedPdfRenderingGate.SyncRoot)
+            catch
             {
-                _stream.Position = 0;
-                var bitmap = Conversion.ToImage(_stream, new Index(zeroBasedPage), leaveOpen: true,
-                    options: new RenderOptions(Dpi: PrintGeometry.RenderDpi, WithAspectRatio: true, BackgroundColor: SKColors.White));
-                try
-                {
-                    if (bitmap.Width < 1 || bitmap.Height < 1 || (long)bitmap.Width * bitmap.Height > PrintGeometry.MaxPixels)
-                        throw new InvalidDataException("Rendered PDF page exceeds the printing limit.");
-                    if (bitmap.ColorType != SKColorType.Bgra8888 || bitmap.GetPixels() == 0 || bitmap.RowBytes != checked(bitmap.Width * 4))
-                        throw new InvalidDataException("The PDF renderer did not return a tightly packed BGRA print bitmap.");
-                    // Transfer the renderer's buffer directly rather than allocating a second page-sized copy.
-                    return new Page(bitmap);
-                }
-                catch { bitmap.Dispose(); throw; }
+                bitmap?.Dispose();
+                reservation.Dispose();
+                throw;
             }
         }
-        public void Dispose() => _stream.Dispose();
+        public void Dispose() { }
     }
-    private sealed class Page(SKBitmap bitmap) : IPrintPage
+    private sealed class Page(SKBitmap bitmap, IDisposable reservation) : IPrintPage
     {
         public int Width => bitmap.Width;
         public int Height => bitmap.Height;
         public int Stride => bitmap.RowBytes;
         public nint Pixels => bitmap.GetPixels();
-        public void Dispose() => bitmap.Dispose();
+        public void Dispose()
+        {
+            bitmap.Dispose();
+            reservation.Dispose();
+        }
     }
 }

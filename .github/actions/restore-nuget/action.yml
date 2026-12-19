@@ -29,6 +29,7 @@ runs:
           windows-authoring-*)   writer=windows-authoring-build; project=HardwareTest.Authoring.Tests ;;
           windows-ui)            writer=windows-ui; project=HardwareTest.Authoring.UI.Tests ;;
           windows-e2e)           writer=windows-e2e; project=HardwareTest.E2E.Tests ;;
+          report-worker)         writer=report-worker; project='**' ;;
           publish)               writer=publish; project=HardwareTest.StandaloneVisa.CliFixture ;;
           *) echo "Unknown NuGet cache suite: $SUITE" >&2; exit 1 ;;
         esac

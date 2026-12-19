@@ -39,21 +39,46 @@ public sealed partial class StationDeployment(string recipePath)
         {
             var app = Path.Combine(stage, "app");
             await DeploymentFiles.ExtractReleaseAsync(archive, asset, app, cancellationToken).ConfigureAwait(false);
-            await ValidateReleaseAsync(app, release, rid, cancellationToken).ConfigureAwait(false);
-            if (recipe.Workspace is not null) await PackWorkspaceAsync(recipe, input, app, stage, rid, cancellationToken).ConfigureAwait(false);
+            var buildDigest = recipe.Workspace is not null || HardwareTest.MachinePolicy.MachinePolicyStore.IsProvisioned()
+                ? asset.Sha256 : null;
+            if (buildDigest is not null)
+                HardwareTest.MachinePolicy.MachinePolicyStore.LoadRequired(cancellationToken)
+                    .RequireBuildStage(buildDigest, app, cancellationToken);
+            await ValidateReleaseAsync(app, release, rid, buildDigest, cancellationToken).ConfigureAwait(false);
+            if (recipe.Workspace is not null) await PackWorkspaceAsync(recipe, input, app, stage, rid,
+                asset.Sha256, cancellationToken).ConfigureAwait(false);
             else StageProgram(recipe, input, app);
             var plugins = StagePlugins(recipe, input, stage, rid);
             var plan = await PrepareProgramAsync(app, recipe.ProgramId, cancellationToken).ConfigureAwait(false);
             await StageSettingsAsync(recipe, input, stage, cancellationToken).ConfigureAwait(false);
-            await ValidatePlanAsync(app, plan, plugins, HasStagedNativeGpibRoutes(stage), cancellationToken).ConfigureAwait(false);
+            // Validate using a second pristine release, never the mutated package output as executable code.
+            var validator = app;
+            if (buildDigest is not null)
+            {
+                validator = Path.Combine(stage, ".validator");
+                await DeploymentFiles.ExtractReleaseAsync(archive, asset, validator, cancellationToken).ConfigureAwait(false);
+                HardwareTest.MachinePolicy.MachinePolicyStore.LoadRequired(cancellationToken)
+                    .RequireBuildStage(buildDigest, validator, cancellationToken);
+            }
+            await ValidatePlanAsync(validator, plan, plugins, HasStagedNativeGpibRoutes(stage), buildDigest, cancellationToken).ConfigureAwait(false);
+            if (buildDigest is not null) Directory.Delete(validator, recursive: true);
             foreach (var relative in recipe.ReportAssets)
             {
                 DeploymentFiles.Copy(DeploymentFiles.Under(Path.Combine(input, "reports"), relative),
                     DeploymentFiles.Under(Path.Combine(stage, "seed", "reports"), relative));
             }
 
+            var planPath = DeploymentFiles.Relative(stage, plan);
+            var sidecarPath = DeploymentFiles.Relative(stage, Path.ChangeExtension(plan, ".program.json"));
+            var handoffPath = DeploymentFiles.Relative(stage, Path.Combine(Path.GetDirectoryName(plan)!, HandoffName));
+            var files = await InventoryAsync(stage, cancellationToken).ConfigureAwait(false);
+            StationFile Pinned(string path) => files.Single(file => file.Path == path);
+            var program = new StationProgramApproval(recipe.ProgramId,
+                planPath, Pinned(planPath).Sha256,
+                sidecarPath, Pinned(sidecarPath).Sha256,
+                handoffPath, Pinned(handoffPath).Sha256);
             var receipt = new StationReceipt(1, rid, release.AppVersion, asset.Sha256.ToLowerInvariant(),
-                DeploymentFiles.Relative(stage, plan), plugins, recipe.Smoke, await InventoryAsync(stage, cancellationToken).ConfigureAwait(false));
+                planPath, plugins, recipe.Smoke, program, files);
             DeploymentFiles.Write(Path.Combine(stage, ReceiptName), receipt, StationDeploymentJson.Default.StationReceipt);
             return receipt;
         }, cancellationToken);
@@ -89,10 +114,29 @@ public sealed partial class StationDeployment(string recipePath)
         if (!actual.SequenceEqual(receipt.Files)) throw new InvalidDataException("Staged application or seed files differ from the station receipt.");
         if (!receipt.Plan.StartsWith("app/Programs/", StringComparison.Ordinal) || !File.Exists(DeploymentFiles.Under(payload, receipt.Plan)))
             throw new InvalidDataException("Station receipt does not name a deployed program.");
+        var program = receipt.Program ?? throw new InvalidDataException("Station receipt has no independently pinned program approval.");
+        if (program.ProgramId != Path.GetFileNameWithoutExtension(receipt.Plan)
+            || program.PlanPath != receipt.Plan
+            || program.SidecarPath != Path.ChangeExtension(receipt.Plan, ".program.json").Replace('\\', '/')
+            || program.HandoffPath != Path.Combine(Path.GetDirectoryName(receipt.Plan)!, HandoffName).Replace('\\', '/'))
+        {
+            throw new InvalidDataException("Station receipt program ID and installation-relative artifact paths disagree.");
+        }
+        foreach (var pin in new[]
+                 {
+                     (program.PlanPath, program.PlanSha256),
+                     (program.SidecarPath, program.SidecarSha256),
+                     (program.HandoffPath, program.HandoffSha256),
+                 })
+        {
+            var entry = receipt.Files.SingleOrDefault(file => file.Path == pin.Item1)
+                ?? throw new InvalidDataException($"Station receipt inventory is missing approved program artifact '{pin.Item1}'.");
+            if (!string.Equals(entry.Sha256, pin.Item2, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"Station receipt approval and inventory disagree for '{pin.Item1}'.");
+        }
         var plan = DeploymentFiles.Under(payload, receipt.Plan);
         var handoff = Path.Combine(Path.GetDirectoryName(plan)!, HandoffName);
-        if (File.Exists(handoff))
-            await CheckHandoffAsync(plan, handoff, create: false, cancellationToken).ConfigureAwait(false);
+        await CheckHandoffAsync(plan, handoff, create: false, cancellationToken).ConfigureAwait(false);
         var data = Path.Combine(payload, "data");
         foreach (var plugin in receipt.PluginDirectories)
         {
@@ -170,13 +214,13 @@ public sealed partial class StationDeployment(string recipePath)
         return [.. files.OrderBy(file => file.Path, StringComparer.Ordinal)];
     }
 
-    private static async Task ValidateReleaseAsync(string app, ReleasePin release, string rid, CancellationToken token)
+    private static async Task ValidateReleaseAsync(string app, ReleasePin release, string rid, string? buildDigest, CancellationToken token)
     {
         var embedded = DeploymentFiles.Read(Path.Combine(app, "release.json"), DeploymentInputJson.Default.ReleaseIdentity);
         if (embedded != new ReleaseIdentity(release.Tag, release.Commit, release.AppVersion, release.Repository, rid))
             throw new InvalidDataException("The archive release identity differs from its pin.");
         if (!File.Exists(Executable(app, "HardwareTest.OpenTap.Worker"))) throw new InvalidDataException("The platform archive has no matching Worker.");
-        var version = await DeploymentProcess.RunAsync(Executable(app, "HardwareTest"), ["--version"], app, token).ConfigureAwait(false);
+        var version = await DeploymentProcess.RunAsync(Executable(app, "HardwareTest"), buildDigest is null ? ["--version"] : ["--inspect-workspace-build", buildDigest, "--version"], app, token).ConfigureAwait(false);
         if (version.Trim() != release.AppVersion) throw new InvalidDataException("The Operator binary does not match the pinned release.");
     }
 

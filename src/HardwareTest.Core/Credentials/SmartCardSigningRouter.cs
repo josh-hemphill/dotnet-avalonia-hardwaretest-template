@@ -1,5 +1,6 @@
 using HardwareTest.Core.Settings;
 using HardwareTest.Core.Time;
+using HardwareTest.MachinePolicy;
 
 namespace HardwareTest.Core.Credentials;
 
@@ -8,19 +9,30 @@ public sealed class SmartCardSigningRouter : IOperatorCredentialBroker, IEmbedde
 {
     private readonly AppSettings _settings;
     private readonly IOperatorCredentialPresenceBroker _presence;
-    private readonly Func<AppSettings, IOperatorCredentialBroker> _windows;
-    private readonly Func<AppSettings, IOperatorCredentialBroker> _pkcs11;
+    private readonly Func<EffectiveMachinePolicy, IOperatorCredentialBroker> _windows;
+    private readonly Func<EffectiveMachinePolicy, IOperatorCredentialBroker> _pkcs11;
+    private readonly Func<EffectiveMachinePolicy> _policy;
     private readonly SemaphoreSlim _gate = new(1, 1);
     public SmartCardSigningRouter(AppSettings settings, INativeSigningDialogOwner? owner = null, IClock? clock = null, IOperatorCredentialPresenceBroker? presence = null, PdfCertificateSigner? signPdf = null)
     {
-        _settings = settings; _presence = presence ?? new PcscOperatorCredentialBroker(clock);
+        ArgumentNullException.ThrowIfNull(settings);
+        _settings = settings;
+        _presence = presence ?? new PcscOperatorCredentialBroker(clock);
         _windows = _ => new WindowsOperatorCredentialBroker(owner, clock, _presence, signPdf);
-        _pkcs11 = snapshot => new Pkcs11OperatorCredentialBroker(snapshot, clock, _presence, signPdf);
+        _pkcs11 = snapshot => new Pkcs11OperatorCredentialBroker(() => snapshot,
+            module => new Pkcs11Backend(module), PlatformMachineTrustProvider.Instance,
+            clock, _presence, signPdf);
+        _policy = Pkcs11ModuleResolver.ReadCurrentPolicy;
         CanSignPdf = signPdf is not null;
     }
     internal SmartCardSigningRouter(AppSettings settings, IOperatorCredentialPresenceBroker presence,
-        Func<AppSettings, IOperatorCredentialBroker> windows, Func<AppSettings, IOperatorCredentialBroker> pkcs11)
-    { _settings = settings; _presence = presence; _windows = windows; _pkcs11 = pkcs11; CanSignPdf = true; }
+        Func<EffectiveMachinePolicy, IOperatorCredentialBroker> windows,
+        Func<EffectiveMachinePolicy, IOperatorCredentialBroker> pkcs11,
+        Func<EffectiveMachinePolicy> policy)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        _settings = settings; _presence = presence; _windows = windows; _pkcs11 = pkcs11; _policy = policy; CanSignPdf = true;
+    }
     public bool IsMock => false;
     public bool CanSign => true;
     public bool CanSignPdf { get; }
@@ -38,16 +50,33 @@ public sealed class SmartCardSigningRouter : IOperatorCredentialBroker, IEmbedde
         var transferred = false;
         try
         {
-            var snapshot = new AppSettings { PhysicalSigningBackend = _settings.PhysicalSigningBackend, Pkcs11LibraryPath = _settings.Pkcs11LibraryPath };
-            if (!Enum.IsDefined(snapshot.PhysicalSigningBackend))
+            EffectiveMachinePolicy snapshot;
+            try
+            {
+                snapshot = _policy();
+                MachineSigningPolicyProjection.Apply(_settings, snapshot);
+            }
+            catch (Exception error) when (error is MachinePolicyException or IOException
+                                          or UnauthorizedAccessException or PlatformNotSupportedException)
             {
                 return CredentialPreparationResult.Failed(CredentialSignResult.Failure(CredentialFailureKind.ConfigurationError,
-                    "Unknown physical signing backend.", "configuration"));
+                    "Physical signing machine policy is unavailable or invalid.", "machine-policy"));
             }
 
-            var result = snapshot.PhysicalSigningBackend == PhysicalSigningBackend.Pkcs11
-                ? await _pkcs11(snapshot).PrepareSigningAsync(credential, pin, cancellationToken).ConfigureAwait(false)
-                : await _windows(snapshot).PrepareSigningAsync(credential, cancellationToken: cancellationToken).ConfigureAwait(false);
+            var provider = snapshot.SigningBackend switch
+            {
+                MachineSigningBackend.Pkcs11 => _pkcs11(snapshot),
+                MachineSigningBackend.Windows => _windows(snapshot),
+                _ => null,
+            };
+            if (provider is null)
+            {
+                return CredentialPreparationResult.Failed(CredentialSignResult.Failure(CredentialFailureKind.ConfigurationError,
+                    "Physical signing is disabled by machine policy.", "machine-policy"));
+            }
+            var result = snapshot.SigningBackend == MachineSigningBackend.Pkcs11
+                ? await provider.PrepareSigningAsync(credential, pin, cancellationToken).ConfigureAwait(false)
+                : await provider.PrepareSigningAsync(credential, cancellationToken: cancellationToken).ConfigureAwait(false);
             if (result.Session is null) return result;
             if (result.Session is not { IsMock: false, CanSign: true }
                 || (CanSignPdf && result.Session is not ({ CanSignPdf: true } and IEmbeddedPdfSigningBroker)))

@@ -13,16 +13,15 @@ public sealed class DeploymentSmokeTests : IDisposable
     private string Programs => Path.Combine(_app.FullName, "Programs");
 
     [Fact]
-    public void Nested_health_resolves_by_id_and_keeps_deployment_identity_baseline()
+    public void Nested_health_resolves_by_id_and_accepts_no_serial()
     {
-        var plan = WriteProgram("""{"programKind":"stationHealth","requireOperator":false,"requireSerial":false}""");
+        var plan = WriteProgram("""{"programKind":"stationHealth","requireOperator":true}""");
         var program = DeploymentSmokeCommand.ResolveInstalledProgram(_app.FullName, plan);
         Assert.Equal(Id, program.Id);
         Assert.True(program.Requirements.RequireOperator);
-        Assert.True(program.Requirements.RequireSerial);
-        var identity = DeploymentSmokeCommand.ConfirmSmokeSession(program, new StationSmoke { DutSerial = "HEALTH-06" });
-        Assert.Equal("HEALTH-06", identity.Serial);
-        Assert.Equal("Deployment smoke test", identity.OperatorName);
+        Assert.False(program.Requirements.RequireSerial);
+        var identity = DeploymentSmokeCommand.ConfirmSmokeSession(program, new StationSmoke { DutSerial = "" });
+        Assert.Empty(identity.Serial);
     }
 
     [Theory]

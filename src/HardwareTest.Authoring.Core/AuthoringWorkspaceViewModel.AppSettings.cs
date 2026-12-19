@@ -212,6 +212,8 @@ public sealed partial class AuthoringWorkspaceViewModel
             Offline = options?.Offline ?? !DownloadRequiredPackages,
             PackageRepositoryUrl = options?.PackageRepositoryUrl ?? PackageRepositoryUrl,
             Progress = options?.Progress,
+            CancellationToken = options?.CancellationToken ?? default,
+            OfflinePackageSnapshot = options?.OfflinePackageSnapshot,
         };
     }
 

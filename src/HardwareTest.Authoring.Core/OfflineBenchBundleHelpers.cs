@@ -14,7 +14,7 @@ internal static class OfflineBenchBundleHelpers
             Check: sh check-offline-bundle.sh /path/to/HardwareTest
             Install: sh install-offline-bundle.sh /path/to/HardwareTest /path/to/NEW-app-folder /path/to/NEW-data-folder
             On Windows use the corresponding .cmd helpers with HardwareTest.exe and two fresh destination paths.
-            Helpers require the selected release's offline-bench-capability.json, verify the associated operator/Host DLL hashes, and compare its safe --version output with this bundle before passing offline-install flags. Hash verification checks integrity, not publisher trust; obtain the operator release from your trusted release source.
+            Helpers require the selected release's offline-bench-capability.json, verify the associated operator/Host DLL hashes, and compare its safe --version output with this bundle before passing offline-install flags. Before running a helper, an administrator must provision the exact offline-bench.json digest and target identity in the protected machine policy. Never copy that approval from this bundle, an environment variable or a command line.
             Shell helpers require sha256sum. Windows helpers use PowerShell -File without changing execution policy. If tools or policy block helpers, use the matching operator's current Settings workflow to check the bundle and copy its explicit installation command; do not try an older app with unrecognized flags.
 
             Installation creates a fresh app directory AND a fresh bound station-data directory. It never installs in place, copies old settings, downloads packages, or starts the new app. Existing station data reuse is unsupported for this bundle workflow.

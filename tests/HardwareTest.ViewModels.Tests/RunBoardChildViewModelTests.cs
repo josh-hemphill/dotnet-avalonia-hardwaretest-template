@@ -1746,6 +1746,7 @@ public sealed class RunBoardChildViewModelTests
             host,
             openTap,
             openTap,
+            openTap,
             session,
             new FakeRunControl(),
             new FakeReportService(),

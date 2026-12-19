@@ -1,8 +1,10 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
+using HardwareTest.Core.Credentials;
 using HardwareTest.Core.Settings;
 using HardwareTest.Deployment;
+using HardwareTest.MachinePolicy;
 using HardwareTest.Examples.AdvancedProcedure;
 using HardwareTest.Tests.Fixtures;
 using Xunit;
@@ -11,6 +13,18 @@ namespace HardwareTest.Tests.Deployment;
 
 public sealed class StationDeploymentTests
 {
+    [Fact]
+    public async Task Deployment_settings_cannot_seed_physical_program_authority()
+    {
+        using var temp = new TempDataDirectory();
+        var recipe = new StationRecipe { SchemaVersion = 1, ReleaseLock = "pin.json", ProgramId = "bench" };
+        var stage = Path.Combine(temp.Path, "stage");
+
+        await StationDeployment.StageSettingsAsync(recipe, temp.Path, stage, CancellationToken.None);
+
+        Assert.False(File.Exists(Path.Combine(stage, "seed", "settings.json")));
+    }
+
     [Fact]
     public void Minimal_recipe_keeps_defaults_when_optional_fields_are_omitted()
     {
@@ -88,6 +102,25 @@ public sealed class StationDeploymentTests
         Assert.False(Directory.Exists(invalid));
     }
 
+    [Fact]
+    public async Task Workspace_staging_counts_copied_bytes_and_removes_incomplete_files()
+    {
+        using var temp = new TempDataDirectory();
+        var source = Path.Combine(temp.Path, "source.TapPackage");
+        var copy = Path.Combine(temp.Path, "copy.TapPackage");
+        var bytes = "approved input"u8.ToArray();
+        var hash = Convert.ToHexString(SHA256.HashData(bytes));
+        File.WriteAllBytes(source, bytes);
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            StationWorkspacePackages.StageAsync(source, copy, hash, default, bytes.Length - 1));
+        Assert.False(File.Exists(copy));
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            StationWorkspacePackages.StageAsync(source, copy, new string('0', 64), default, bytes.Length));
+        Assert.False(File.Exists(copy));
+        Assert.Equal(bytes.LongLength, await StationWorkspacePackages.StageAsync(source, copy, hash, default, bytes.Length));
+        Assert.Equal(bytes, File.ReadAllBytes(copy));
+    }
+
     [Theory]
     [InlineData("Other Device", "1.0.0")]
     [InlineData("Device", "1.1.0")]
@@ -105,8 +138,12 @@ public sealed class StationDeploymentTests
         var lockPath = Path.Combine(temp.Path, StationWorkspacePackages.LockFileName);
         File.WriteAllText(lockPath, JsonSerializer.Serialize(pin, StationDeploymentJson.Default.StationWorkspacePackageLock));
 
+        var policy = new MachinePolicySnapshot(lockPath, [], new MachinePolicyV1
+        {
+            PackagePins = [new() { Name = "Device", Version = "1.0.0", Sha256 = digest, Signer = "fixture" }],
+        });
         var failure = await Assert.ThrowsAsync<InvalidDataException>(() => StationWorkspacePackages.StageLockedAsync(
-            lockPath, Path.Combine(temp.Path, "stage"), StationDeployment.CurrentRid));
+            lockPath, Path.Combine(temp.Path, "stage"), StationDeployment.CurrentRid, default, policy));
         Assert.Contains("identity differs from its pin", failure.Message);
     }
 
@@ -198,6 +235,181 @@ public sealed class StationDeploymentTests
     }
 
     [Fact]
+    public async Task Installed_launcher_starts_a_real_recording_operator_with_independent_policy()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        if (Environment.GetEnvironmentVariable("HT_RECORDING_OPERATOR") is { } folder)
+        {
+            var allowed = Environment.GetEnvironmentVariables().Keys.Cast<string>()
+                .Where(key => key.StartsWith("HARDWARETEST_", StringComparison.OrdinalIgnoreCase)).ToArray();
+            Assert.Equal("HARDWARETEST_OPEN_TAP_PLUGIN_DIRECTORIES", Assert.Single(allowed));
+            Assert.Equal(Path.Combine(folder, "plugins", "example"), Environment.GetEnvironmentVariable(allowed[0]));
+            // The child reads its own fixture approval after the parent's launch decision.
+            var identity = File.ReadAllText(Path.Combine(folder, "fixture-approval"));
+            var native = new MachinePolicyFixture.NativeTrust();
+            var active = MachinePolicyFixture.Policy(moduleSha256: native.CurrentSha256) with { Identity = identity };
+            var effective = new AppSettings();
+            MachineSigningPolicyProjection.Apply(effective, active);
+            Assert.Equal(PhysicalSigningBackend.Pkcs11, effective.PhysicalSigningBackend);
+            var path = Pkcs11ModuleResolver.OpenApproved(active, native, image => image);
+            File.WriteAllLines(Path.Combine(folder, "observed"), [effective.MachinePolicyIdentity, path]);
+            return;
+        }
+
+        using var temp = new TempDataDirectory();
+        var payload = Path.Combine(temp.Path, "payload");
+        var station = Path.Combine(temp.Path, "station");
+        var dotnet = Path.GetFullPath(Path.Combine(System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(),
+            "../../..", "dotnet"));
+        static string Quote(string text) => "'" + text.Replace("'", "'\"'\"'", StringComparison.Ordinal) + "'";
+        var executable = $"""
+            #!/bin/sh
+            set -eu
+            test "$1" = "--data-directory"
+            export HT_RECORDING_OPERATOR="$2"
+            export HOME="$2"
+            exec {Quote(dotnet)} {Quote(typeof(StationDeploymentTests).Assembly.Location)} -method {typeof(StationDeploymentTests).FullName}.{nameof(Installed_launcher_starts_a_real_recording_operator_with_independent_policy)}
+            """;
+        CreatePayload(payload, executable);
+        _ = await StationDeployment.InstallAsync(payload, station);
+        var data = Path.Combine(station, "data");
+        File.WriteAllText(Path.Combine(data, "fixture-approval"), "new-approval");
+        var services = new StationLaunchServices(
+            _ => MachinePolicyFixture.Policy(installation: station) with { Identity = "parent-only" },
+            (exe, args, cwd, token, env) => DeploymentProcess.RunAsync(exe, args, cwd, token, env, inheritEnvironment: false), _ => FixtureApproval(station));
+        await StationDeployment.LaunchAsync(station, services);
+        Assert.Equal(new[] { "new-approval", "/proc/self/fd/fixture" }, File.ReadAllLines(Path.Combine(data, "observed")));
+    }
+
+    [Fact]
+    public async Task Verified_launch_reloads_rotated_child_policy_and_opens_only_its_active_backend()
+    {
+        using var temp = new TempDataDirectory();
+        var payload = Path.Combine(temp.Path, "payload");
+        var station = Path.Combine(temp.Path, "station");
+        CreatePayload(payload);
+        _ = await StationDeployment.InstallAsync(payload, station);
+        var trust = new MachinePolicyFixture.NativeTrust { LoadPath = "/proc/self/fd/rotated-approved" };
+        var stale = MachinePolicyFixture.Policy(installation: station);
+        trust.ReplaceWithHarmlessModule();
+        var nativeLoads = 0;
+        _ = Assert.Throws<Pkcs11ModuleApprovalException>(() =>
+            Pkcs11ModuleResolver.OpenApproved(stale, trust, _ => ++nativeLoads));
+        var rotated = MachinePolicyFixture.Policy(installation: station, moduleSha256: trust.CurrentSha256) with
+        {
+            Identity = "ROTATED-POLICY-IDENTITY",
+            Generation = stale.Generation + 1,
+            ReleaseId = "release-b",
+        };
+        var launches = 0;
+        var policyLoads = 0;
+        string? loadedPath = null;
+        IReadOnlyDictionary<string, string>? launchedEnvironment = null;
+
+        EffectiveMachinePolicy LoadPolicy(string executable)
+        {
+            Assert.Equal(Path.Combine(station, "app", OperatingSystem.IsWindows() ? "HardwareTest.exe" : "HardwareTest"), executable);
+            policyLoads++;
+            return policyLoads == 1 ? stale : rotated;
+        }
+
+        var services = new StationLaunchServices(
+            LoadPolicy,
+            (executable, arguments, directory, token, environment) =>
+            {
+                launches++;
+                launchedEnvironment = environment;
+                Assert.Equal(Path.Combine(station, "app"), directory);
+                Assert.Equal(["--data-directory", Path.Combine(station, "data")], arguments.ToArray());
+                var childEnvironment = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["PATH"] = "/bin",
+                    ["HARDWARETEST_PKCS11_LIBRARY"] = "/operator/module.so",
+                    ["HARDWARETEST_PHYSICAL_SIGNING_BACKEND"] = "Pkcs11",
+                };
+                DeploymentProcess.SanitizeEnvironment(childEnvironment, environment);
+                Assert.Equal("/bin", childEnvironment["PATH"]);
+                Assert.DoesNotContain("HARDWARETEST_PKCS11_LIBRARY", childEnvironment.Keys);
+                Assert.DoesNotContain("HARDWARETEST_PHYSICAL_SIGNING_BACKEND", childEnvironment.Keys);
+
+                var childPolicy = LoadPolicy(executable);
+                var effective = new AppSettings();
+                MachineSigningPolicyProjection.Apply(effective, childPolicy);
+                Assert.Equal(PhysicalSigningBackend.Pkcs11, effective.PhysicalSigningBackend);
+                Assert.Equal(rotated.ModulePath, effective.Pkcs11LibraryPath);
+                Assert.Equal(rotated.Identity, effective.MachinePolicyIdentity);
+                loadedPath = Pkcs11ModuleResolver.OpenApproved(childPolicy, trust, path =>
+                {
+                    nativeLoads++;
+                    return path;
+                });
+                return Task.FromResult(string.Empty);
+            }, _ => FixtureApproval(station));
+
+        await StationDeployment.LaunchAsync(station, services);
+
+        Assert.Equal(1, launches);
+        Assert.Equal(2, policyLoads);
+        Assert.Equal(1, nativeLoads);
+        Assert.Equal(trust.LoadPath, loadedPath);
+        var pair = Assert.Single(launchedEnvironment!);
+        Assert.Equal("HARDWARETEST_OPEN_TAP_PLUGIN_DIRECTORIES", pair.Key);
+        Assert.DoesNotContain("PKCS11", pair.Value, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static MachinePolicySnapshot FixtureApproval(string installation)
+    {
+        var path = Path.Combine(installation, StationDeployment.ReceiptName);
+        var bytes = File.ReadAllBytes(path);
+        var receipt = JsonSerializer.Deserialize(bytes, StationDeploymentJson.Default.StationReceipt)!;
+        var digest = Convert.ToHexString(SHA256.HashData(bytes));
+        return new MachinePolicySnapshot(path, bytes, new MachinePolicyV1
+        {
+            SchemaVersion = 1, StationMode = "production", InstallationDirectory = installation,
+            ReleasePins = [new MachineReleasePin
+            {
+                ReceiptSha256 = digest, ReleaseSha256 = receipt.ReleaseSha256, RuntimeIdentifier = receipt.Rid
+            }]
+        });
+    }
+
+    [Fact]
+    public async Task Absent_or_invalid_machine_policy_prevents_child_launch()
+    {
+        using var temp = new TempDataDirectory();
+        var payload = Path.Combine(temp.Path, "payload");
+        var station = Path.Combine(temp.Path, "station");
+        CreatePayload(payload);
+        _ = await StationDeployment.InstallAsync(payload, station);
+        var launches = 0;
+        var absent = new StationLaunchServices(
+            _ => throw new MachinePolicyException("absent policy"),
+            (_, _, _, _, _) => { launches++; return Task.FromResult(string.Empty); }, _ => FixtureApproval(station));
+        _ = await Assert.ThrowsAsync<MachinePolicyException>(() => StationDeployment.LaunchAsync(station, absent));
+
+        var other = new EffectiveMachinePolicy("/machine/policy.json", "identity", 3, "station-a", "production",
+            Path.Combine(temp.Path, "other"), "release-a", MachineSigningBackend.Disabled, "", "", "", []);
+        var mismatched = absent with { LoadPolicy = _ => other };
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => StationDeployment.LaunchAsync(station, mismatched));
+        Assert.Equal(0, launches);
+    }
+
+    [Fact]
+    public async Task Verification_rejects_receipt_program_pins_that_disagree_with_inventory()
+    {
+        using var temp = new TempDataDirectory();
+        var payload = Path.Combine(temp.Path, "payload");
+        CreatePayload(payload);
+        var path = Path.Combine(payload, StationDeployment.ReceiptName);
+        var receipt = JsonSerializer.Deserialize(File.ReadAllText(path), StationDeploymentJson.Default.StationReceipt)!;
+        receipt = receipt with { Program = receipt.Program with { SidecarSha256 = new string('0', 64) } };
+        File.WriteAllText(path, JsonSerializer.Serialize(receipt, StationDeploymentJson.Default.StationReceipt));
+
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => StationDeployment.VerifyAsync(payload));
+        Assert.Contains("approval and inventory disagree", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Assembly_with_the_wrong_archive_digest_does_not_publish_a_payload()
     {
         using var temp = new TempDataDirectory();
@@ -235,18 +447,231 @@ public sealed class StationDeploymentTests
         Assert.False(Directory.Exists(payload));
     }
 
-    private static void CreatePayload(string root)
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("malformed")]
+    [InlineData("mismatched")]
+    public async Task Artifact_verification_rejects_unapproved_inputs_before_starting_the_adapter(string approvalCase)
+    {
+        using var temp = new TempDataDirectory();
+        var calls = Path.Combine(temp.Path, "adapter-calls.txt");
+        var fixture = CreateArtifactFixture(temp.Path, CountingAdapter(calls));
+        var approvedSha256 = approvalCase switch
+        {
+            "missing" => null,
+            "malformed" => "not-a-sha256",
+            _ => new string('0', 64),
+        };
+
+        var failure = await Assert.ThrowsAsync<InvalidDataException>(() => new StationDeployment(fixture.Recipe).VerifyArtifactAsync(
+            "kit", fixture.Payload, fixture.ArtifactDirectory, approvedSha256!));
+
+        Assert.Contains("approved", failure.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, AdapterCalls(calls));
+    }
+
+    [Fact]
+    public async Task Artifact_verification_cli_rejects_the_old_command_without_an_approved_digest()
+    {
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+
+        var code = await global::DeploymentCli.RunAsync(
+            ["verify-artifact", "recipe.json", "kit", "payload", "artifacts"], output, error);
+
+        Assert.Equal(2, code);
+        Assert.Contains("<approved-sha256>", output.ToString(), StringComparison.Ordinal);
+        Assert.Equal(string.Empty, error.ToString());
+    }
+
+    [Fact]
+    public async Task Artifact_verification_starts_the_adapter_once_for_an_approved_digest()
+    {
+        using var temp = new TempDataDirectory();
+        var calls = Path.Combine(temp.Path, "adapter-calls.txt");
+        var fixture = CreateArtifactFixture(temp.Path, CountingAdapter(calls));
+
+        var receipt = await new StationDeployment(fixture.Recipe).VerifyArtifactAsync(
+            "kit", fixture.Payload, fixture.ArtifactDirectory, fixture.ArtifactSha256);
+
+        Assert.Equal(fixture.ArtifactSha256, receipt.Sha256);
+        Assert.True(receipt.VerifiedAt > DateTimeOffset.UnixEpoch);
+        Assert.Equal(1, AdapterCalls(calls));
+    }
+
+    [Fact]
+    public async Task Artifact_verification_rejects_a_changed_payload_receipt_before_starting_the_adapter()
+    {
+        using var temp = new TempDataDirectory();
+        var calls = Path.Combine(temp.Path, "adapter-calls.txt");
+        var fixture = CreateArtifactFixture(temp.Path, CountingAdapter(calls));
+        File.AppendAllText(Path.Combine(fixture.Payload, StationDeployment.ReceiptName), "\n");
+
+        var failure = await Assert.ThrowsAsync<InvalidDataException>(() => new StationDeployment(fixture.Recipe).VerifyArtifactAsync(
+            "kit", fixture.Payload, fixture.ArtifactDirectory, fixture.ArtifactSha256));
+
+        Assert.Contains("station receipt differs", failure.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, AdapterCalls(calls));
+    }
+
+    [Fact]
+    public async Task Artifact_verification_rechecks_the_payload_receipt_after_the_adapter()
+    {
+        using var temp = new TempDataDirectory();
+        var calls = Path.Combine(temp.Path, "adapter-calls.txt");
+        var receiptPath = Path.Combine(temp.Path, "payload", StationDeployment.ReceiptName);
+        var fixture = CreateArtifactFixture(temp.Path, PayloadReceiptMutatingAdapter(calls, receiptPath));
+
+        var failure = await Assert.ThrowsAsync<InvalidDataException>(() => new StationDeployment(fixture.Recipe).VerifyArtifactAsync(
+            "kit", fixture.Payload, fixture.ArtifactDirectory, fixture.ArtifactSha256));
+
+        Assert.Contains("station receipt differs", failure.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(1, AdapterCalls(calls));
+    }
+
+    [Fact]
+    public async Task Artifact_verification_uses_the_approved_snapshot_when_the_supplied_source_changes()
+    {
+        using var temp = new TempDataDirectory();
+        var calls = Path.Combine(temp.Path, "adapter-calls.txt");
+        var supplied = Path.Combine(temp.Path, "artifacts", "kit.zip");
+        var captured = Path.Combine(temp.Path, "adapter-input.zip");
+        var fixture = CreateArtifactFixture(temp.Path, SnapshotAdapter(calls, supplied, captured));
+        var approvedBytes = File.ReadAllBytes(supplied);
+
+        var receipt = await new StationDeployment(fixture.Recipe).VerifyArtifactAsync(
+            "kit", fixture.Payload, fixture.ArtifactDirectory, fixture.ArtifactSha256);
+
+        Assert.Equal(fixture.ArtifactSha256, receipt.Sha256);
+        Assert.StartsWith("tampered", File.ReadAllText(supplied), StringComparison.Ordinal);
+        Assert.True(approvedBytes.AsSpan().SequenceEqual(File.ReadAllBytes(captured)));
+        Assert.Equal(1, AdapterCalls(calls));
+    }
+
+    [Fact]
+    public async Task Trusted_artifact_build_round_trips_through_independent_verification()
+    {
+        using var temp = new TempDataDirectory();
+        var source = Path.Combine(temp.Path, "trusted-kit.zip");
+        var buildCalls = Path.Combine(temp.Path, "build-calls.txt");
+        var verifyCalls = Path.Combine(temp.Path, "verify-calls.txt");
+        File.WriteAllText(source, "trusted artifact bytes");
+        var recipe = WriteArtifactRecipe(temp.Path, CopyingAdapter(source, buildCalls), CountingAdapter(verifyCalls));
+        var payload = Path.Combine(temp.Path, "payload");
+        var output = Path.Combine(temp.Path, "artifacts");
+        CreatePayload(payload);
+
+        var deployment = new StationDeployment(recipe);
+        var built = await deployment.BuildArtifactAsync("kit", payload, output);
+        var verified = await deployment.VerifyArtifactAsync("kit", payload, output, built.Sha256);
+
+        Assert.Equal(built.Sha256, verified.Sha256);
+        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(Path.Combine(output, "kit.zip")))), built.Sha256);
+        Assert.Equal(1, AdapterCalls(buildCalls));
+        Assert.Equal(2, AdapterCalls(verifyCalls));
+    }
+
+    private static (string Recipe, string Payload, string ArtifactDirectory, string ArtifactSha256) CreateArtifactFixture(
+        string root, StationCommand verifier)
+    {
+        var payload = Path.Combine(root, "payload");
+        CreatePayload(payload);
+        var artifactDirectory = Directory.CreateDirectory(Path.Combine(root, "artifacts")).FullName;
+        var artifactPath = Path.Combine(artifactDirectory, "kit.zip");
+        File.WriteAllText(artifactPath, "artifact bytes");
+        var artifactSha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(artifactPath)));
+        var stationReceiptSha256 = Convert.ToHexStringLower(SHA256.HashData(
+            File.ReadAllBytes(Path.Combine(payload, StationDeployment.ReceiptName))));
+        var artifactReceipt = new StationArtifactReceipt("kit", StationArtifactKind.Installer, "kit.zip", artifactSha256,
+            stationReceiptSha256, DateTimeOffset.UnixEpoch);
+        File.WriteAllText(Path.Combine(artifactDirectory, "artifact-receipt.json"),
+            JsonSerializer.Serialize(artifactReceipt, StationDeploymentJson.Default.StationArtifactReceipt));
+        var recipe = WriteArtifactRecipe(root, verifier, verifier);
+        return (recipe, payload, artifactDirectory, artifactSha256);
+    }
+
+    private static string WriteArtifactRecipe(string root, StationCommand builder, StationCommand verifier)
+    {
+        var recipe = Path.Combine(root, "recipe.json");
+        var recipeDocument = new StationRecipe
+        {
+            SchemaVersion = 1,
+            ReleaseLock = "unused.json",
+            ProgramId = "bench",
+            ProgramDirectory = "program",
+            Artifacts = [new("kit", StationArtifactKind.Installer, "kit.zip", builder, verifier)],
+        };
+        File.WriteAllText(recipe, JsonSerializer.Serialize(recipeDocument, StationDeploymentJson.Default.StationRecipe));
+        return recipe;
+    }
+
+    private static StationCommand WindowsTestAdapter(string calls, string script, params string[] arguments)
+    {
+        // A script file keeps each fixture path a separate argument even when it contains spaces.
+        var path = calls + ".ps1";
+        File.WriteAllText(path, "$ErrorActionPreference = 'Stop'\r\n" + script);
+        return new StationCommand("pwsh.exe", ["-NoProfile", "-NonInteractive", "-File", path, calls, .. arguments]);
+    }
+
+    private static StationCommand CountingAdapter(string calls) => OperatingSystem.IsWindows()
+        ? WindowsTestAdapter(calls, "[IO.File]::AppendAllText($args[0], 'call' + [Environment]::NewLine); ")
+        : new("/bin/sh", ["-c", "printf 'call\\n' >> \"$1\"", "adapter", calls]);
+
+    private static StationCommand CopyingAdapter(string source, string calls) => OperatingSystem.IsWindows()
+        ? WindowsTestAdapter(calls, "[IO.File]::AppendAllText($args[0], 'call' + [Environment]::NewLine); [IO.File]::Copy($args[1],$args[2],$true)", source, "{artifact}")
+        : new("/bin/sh", ["-c", "cp \"$1\" \"$2\" && printf 'call\\n' >> \"$3\"", "adapter", source, "{artifact}", calls]);
+
+    private static StationCommand PayloadReceiptMutatingAdapter(string calls, string receipt) => OperatingSystem.IsWindows()
+        ? WindowsTestAdapter(calls, "[IO.File]::AppendAllText($args[0], 'call' + [Environment]::NewLine); [IO.File]::WriteAllText($args[1],'tampered')", receipt)
+        : new("/bin/sh", ["-c", "printf 'call\\n' >> \"$1\" && printf tampered > \"$2\"", "adapter", calls, receipt]);
+
+    private static StationCommand SnapshotAdapter(string calls, string supplied, string captured) => OperatingSystem.IsWindows()
+        ? WindowsTestAdapter(calls, "[IO.File]::AppendAllText($args[0], 'call' + [Environment]::NewLine); [IO.File]::WriteAllText($args[1],'tampered'); [IO.File]::Copy($args[2],$args[3],$true)", supplied, "{artifact}", captured)
+        : new("/bin/sh", ["-c", "printf 'call\\n' >> \"$1\" && printf tampered > \"$2\" && cp \"$3\" \"$4\"",
+            "adapter", calls, supplied, "{artifact}", captured]);
+
+    private static int AdapterCalls(string path)
+    {
+        return File.Exists(path) ? File.ReadLines(path).Count() : 0;
+    }
+
+    private static void CreatePayload(string root, string? recordingOperator = null)
     {
         const string plan = "app/Programs/example.TapPlan";
-        var inventory = new[] { plan, "seed/plugins/example/example.dll", "seed/settings.json" }.Select(name =>
+        const string sidecar = "app/Programs/example.program.json";
+        const string handoff = "app/Programs/bench-program.json";
+        var payload = new[] { plan, sidecar, "seed/plugins/example/example.dll", "seed/settings.json" };
+        foreach (var name in payload)
         {
             var path = Path.Combine(root, name);
             _ = Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             File.WriteAllText(path, "{}");
+        }
+        var handoffPath = Path.Combine(root, handoff);
+        File.WriteAllText(handoffPath, JsonSerializer.Serialize(new ProgramHandoff(1, "example",
+            Guid.NewGuid().ToString("N"), DateTimeOffset.UtcNow,
+            Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(Path.Combine(root, plan)))),
+            Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(Path.Combine(root, sidecar)))), string.Empty),
+            DeploymentInputJson.Default.ProgramHandoff));
+        if (recordingOperator is not null && OperatingSystem.IsLinux())
+        {
+            var image = Path.Combine(root, "app", "HardwareTest");
+            _ = Directory.CreateDirectory(Path.GetDirectoryName(image)!);
+            File.WriteAllText(image, recordingOperator);
+            File.SetUnixFileMode(image, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        }
+        var inventory = new[] { plan, sidecar, handoff, "seed/plugins/example/example.dll", "seed/settings.json" }.Concat(recordingOperator is null ? Array.Empty<string>() : ["app/HardwareTest"])
+            .Order(StringComparer.Ordinal).Select(name =>
+        {
+            var path = Path.Combine(root, name);
             var mode = OperatingSystem.IsWindows() ? (int?)null : (int)File.GetUnixFileMode(path) & 0x1FF;
             return new StationFile(name, Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path))), mode);
         }).ToArray();
-        var receipt = new StationReceipt(1, StationDeployment.CurrentRid, "fixture", new string('0', 64), plan, ["plugins/example"], null, inventory);
+        StationFile Pinned(string path) => inventory.Single(file => file.Path == path);
+        var approval = new StationProgramApproval("example", plan, Pinned(plan).Sha256,
+            sidecar, Pinned(sidecar).Sha256, handoff, Pinned(handoff).Sha256);
+        var receipt = new StationReceipt(1, StationDeployment.CurrentRid, "fixture", new string('0', 64), plan,
+            ["plugins/example"], null, approval, inventory);
         File.WriteAllText(Path.Combine(root, StationDeployment.ReceiptName), JsonSerializer.Serialize(receipt, StationDeploymentJson.Default.StationReceipt));
     }
 }

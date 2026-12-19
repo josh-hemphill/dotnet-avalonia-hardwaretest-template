@@ -9,7 +9,7 @@ namespace HardwareTest.OpenTap.Host.Worker;
 /// Worker method names and source-generated payload serialization.
 public static class WorkerProtocol
 {
-    public const int SchemaVersion = 2;
+    public const int SchemaVersion = 3;
     internal const long MaxWatchdogTicks = (uint.MaxValue - 1L) * TimeSpan.TicksPerMillisecond;
 
     public const string Init = "init";
@@ -29,6 +29,7 @@ public static class WorkerProtocol
     public const string TryGetStepConditionSummary = "tryGetStepConditionSummary";
     public const string Run = "run";
     public const string RunSelection = "runSelection";
+    public const string PrepareRun = "prepareRun";
     public const string Pause = "pause";
     public const string Resume = "resume";
     public const string Abort = "abort";
@@ -93,8 +94,12 @@ public sealed class WorkerSnapshot
     public bool? EffectiveUseMockVisa { get; set; }
     public string? EffectiveNativeGpibSimulationDigest { get; set; }
     public bool? EffectiveNativeGpibInterfaceClear { get; set; }
+    public string? MachinePolicyDigest { get; set; }
+    public long? MachinePolicyGeneration { get; set; }
+    public string? MachineStationId { get; set; }
     public string? LoadedPlanPath { get; set; }
     public string? LoadedPlanName { get; set; }
+    public OpenTapProgramArtifactIdentity? LoadedProgramArtifactIdentity { get; set; }
     public List<OpenTapStepNode> StepTree { get; set; } = [];
     public List<OpenTapInstrumentSlot> InstrumentSlots { get; set; } = [];
     public bool IsExecuting { get; set; }
@@ -107,6 +112,7 @@ public sealed class WorkerSnapshot
         {
             LoadedPlanPath = session.LoadedPlanPath,
             LoadedPlanName = session.LoadedPlanName,
+            LoadedProgramArtifactIdentity = session.LoadedProgramArtifactIdentity,
             StepTree = CloneTree(session.StepTree),
             InstrumentSlots = [.. session.InstrumentSlots.Select(CloneSlot)],
             IsExecuting = session.IsExecuting,
@@ -153,6 +159,10 @@ public sealed class WorkerInitRequest
     [System.Text.Json.Serialization.JsonRequired]
     public int ProtocolVersion { get; set; } = WorkerProtocol.SchemaVersion;
     public AppSettings Settings { get; set; } = new();
+    public string? MachinePolicyIdentity { get; set; }
+    public string? MachinePolicyDigest { get; set; }
+    public long? MachinePolicyGeneration { get; set; }
+    public string? MachineStationId { get; set; }
 }
 
 public sealed class WorkerPathRequest
@@ -168,6 +178,7 @@ public sealed class WorkerFixtureRequest
 public sealed class WorkerRunRequest
 {
     public string? RunId { get; set; }
+    public WorkerRunPermit? Permit { get; set; }
 }
 
 public sealed class WorkerRunSelectionRequest
@@ -175,6 +186,49 @@ public sealed class WorkerRunSelectionRequest
     public string StepPath { get; set; } = string.Empty;
     public bool IncludeCleanup { get; set; } = true;
     public string? RunId { get; set; }
+    public WorkerRunPermit? Permit { get; set; }
+}
+
+public sealed class WorkerPrepareRunRequest
+{
+    public WorkerRunPermit? ControlPermit { get; set; }
+    public string RunId { get; set; } = string.Empty;
+    public string? StepPath { get; set; }
+    public bool IncludeCleanup { get; set; } = true;
+}
+
+public sealed class WorkerPrepareRunResult
+{
+    public bool Accepted { get; set; }
+    public string? Error { get; set; }
+    public bool Required { get; set; }
+    public WorkerRunChallenge? Challenge { get; set; }
+}
+
+public sealed class WorkerRunChallenge
+{
+    public string SessionGeneration { get; set; } = string.Empty;
+    public string RunId { get; set; } = string.Empty;
+    public string Intent { get; set; } = string.Empty;
+    public string Nonce { get; set; } = string.Empty;
+    public long IssuedAtUnixMilliseconds { get; set; }
+    public long ExpiresAtUnixMilliseconds { get; set; }
+    public string StationId { get; set; } = string.Empty;
+    public string PolicyDigest { get; set; } = string.Empty;
+    public string BindingDigest { get; set; } = string.Empty;
+
+    internal byte[] CanonicalBytes() => System.Text.Encoding.UTF8.GetBytes(string.Join("\n",
+        SessionGeneration, RunId, Intent, Nonce,
+        IssuedAtUnixMilliseconds.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        ExpiresAtUnixMilliseconds.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        StationId, PolicyDigest, BindingDigest));
+}
+
+public sealed class WorkerRunPermit
+{
+    public WorkerRunChallenge Challenge { get; set; } = new();
+    public string SignerId { get; set; } = string.Empty;
+    public byte[] Signature { get; set; } = [];
 }
 
 public sealed class WorkerResumeRequest

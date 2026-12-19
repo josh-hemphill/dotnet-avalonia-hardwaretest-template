@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Xml;
 using System.Xml.Linq;
+using HardwareTest.MachinePolicy;
 using HardwareTest.OpenTap.Host;
 using OpenTap;
 using OpenTap.Package;
@@ -17,13 +18,28 @@ internal sealed record OfflineBenchCandidate(string Name, SemanticVersion Versio
 
 /// Captures package bytes without running installers or changing the selected OpenTAP home.
 internal sealed class OfflineBenchPackageInventory(string owned, OfflineBenchExportOptions options, CancellationToken token,
-    long maximumBytes = 512L * 1024 * 1024)
+    long maximumBytes = 512L * 1024 * 1024, MachinePolicySnapshot? approvalPolicy = null,
+    ExecutablePackageReadBudget? packageBudget = null, AuthoringArchiveLimits? archiveLimits = null,
+    Action<string>? beforeParse = null)
 {
+    private readonly AuthoringArchiveLimits _limits = archiveLimits ?? AuthoringArchiveLimits.Default;
+    private readonly AuthoringArchiveOperationBudget _operation = new(archiveLimits ?? AuthoringArchiveLimits.Default);
+    private readonly HashSet<string> _inspected = new(StringComparer.OrdinalIgnoreCase);
+
+    private void Inspect(HardwareTest.OpenTap.Host.AuthoringArchiveSnapshot snapshot)
+    {
+        token.ThrowIfCancellationRequested();
+        using var input = new MemoryStream(snapshot.Bytes, writable: false);
+        AuthoringPackageImport.PreflightPackage(input, _limits, token,
+            _inspected.Contains(snapshot.Sha256) ? null : _operation);
+        _inspected.Add(snapshot.Sha256);
+    }
+
     internal readonly List<OfflineBenchCandidate> Candidates = [];
     private readonly Dictionary<string, string> _inputs = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _inputModes = new(StringComparer.Ordinal);
     private readonly List<(string Root, string[] Files)> _folders = [];
-    private sealed record Source(string? Name, string Path, int Priority, string? Home);
+    private sealed record Source(string? Name, string Path, int Priority, string? Home, string? ApprovedSha256 = null);
     private readonly List<Source> _pending = [];
     private readonly Dictionary<string, List<string>> _diagnostics = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string?> _homeIssues = new(StringComparer.Ordinal);
@@ -35,7 +51,9 @@ internal sealed class OfflineBenchPackageInventory(string owned, OfflineBenchExp
             _ = _pending.Remove(source);
             try
             {
-                if (source.Home is null) AddArchive(source.Path, source.Priority);
+                if (source.Home is null && source.ApprovedSha256 is not null)
+                    AddApprovedSnapshot(source.Path, source.ApprovedSha256, source.Priority);
+                else if (source.Home is null) AddArchive(source.Path, source.Priority);
                 else AddInstalledPackage(source.Path, source.Home);
             }
             catch (Exception error) when (error is not OperationCanceledException)
@@ -57,7 +75,7 @@ internal sealed class OfflineBenchPackageInventory(string owned, OfflineBenchExp
         var mode = ReadMode(path);
         var (bytes, hash) = ReadBounded(path, capture: true);
         if (mode != ReadMode(path)) throw Changed(path);
-        if (_inputs.TryGetValue(path, out var prior) && prior != hash) throw Changed(path);
+        if (_inputs.TryGetValue(path, out var prior) && !MachinePolicySnapshot.SameHash(prior, hash)) throw Changed(path);
         _inputs[path] = hash;
         _inputModes[path] = mode;
         return bytes;
@@ -69,7 +87,7 @@ internal sealed class OfflineBenchPackageInventory(string owned, OfflineBenchExp
         {
             token.ThrowIfCancellationRequested();
             RequireRegular(input.Key);
-            if (!File.Exists(input.Key) || ReadBounded(input.Key, capture: false).Hash != input.Value || ReadMode(input.Key) != _inputModes[input.Key]) throw Changed(input.Key);
+            if (!File.Exists(input.Key) || !MachinePolicySnapshot.SameHash(ReadBounded(input.Key, capture: false).Hash, input.Value) || ReadMode(input.Key) != _inputModes[input.Key]) throw Changed(input.Key);
         }
         foreach (var (Root, Files) in _folders)
             if (!ArchiveFiles(Root).SequenceEqual(Files, StringComparer.Ordinal)) throw Changed(Root);
@@ -87,10 +105,15 @@ internal sealed class OfflineBenchPackageInventory(string owned, OfflineBenchExp
             try
             {
                 RequireRegular(file);
-                using var archive = ZipFile.OpenRead(file);
+                var candidate = approvalPolicy is null ? null : CaptureApproved(file);
+                var snapshotPath = candidate is null ? file : WriteOwned(candidate);
+                using Stream input = candidate is null ? File.OpenRead(file) : new MemoryStream(candidate.Bytes, writable: false);
+                if (candidate is null) AuthoringPackageImport.PreflightPackage(input, _limits, token);
+                beforeParse?.Invoke(snapshotPath);
+                using var archive = new ZipArchive(input, ZipArchiveMode.Read, leaveOpen: false);
                 var metadata = archive.Entries.Where(entry => Path.GetFileName(entry.FullName).Equals("package.xml", StringComparison.OrdinalIgnoreCase)).ToArray();
                 var name = metadata.Length == 1 ? PeekArchiveName(metadata[0]) : null;
-                _pending.Add(new(name, file, priority, null));
+                _pending.Add(new(name, snapshotPath, priority, null, candidate?.Sha256));
             }
             catch (Exception error) when (error is not OperationCanceledException)
             {
@@ -104,6 +127,13 @@ internal sealed class OfflineBenchPackageInventory(string owned, OfflineBenchExp
     internal void AddArchive(string path, int priority)
     {
         options.Progress?.Invoke("Reading package archive " + Path.GetFileName(path) + "…");
+        if (approvalPolicy is not null)
+        {
+            var approved = CaptureApproved(path);
+            var snapshotPath = WriteOwned(approved);
+            ParseSnapshot(snapshotPath, approved, priority);
+            return;
+        }
         var bytes = Capture(Path.GetFullPath(path));
         var snapshot = Path.Combine(owned, Guid.NewGuid().ToString("N") + ".TapPackage");
         File.WriteAllBytes(snapshot, bytes);
@@ -113,23 +143,58 @@ internal sealed class OfflineBenchPackageInventory(string owned, OfflineBenchExp
     internal void AddSnapshot(string snapshot, int priority)
     {
         token.ThrowIfCancellationRequested();
-        _ = Capture(snapshot);
-        using var archive = ZipFile.OpenRead(snapshot);
+        if (approvalPolicy is not null)
+        {
+            var approved = CaptureApproved(snapshot);
+            var snapshotPath = WriteOwned(approved);
+            ParseSnapshot(snapshotPath, approved, priority);
+            return;
+        }
+        var bytes = Capture(snapshot);
+        ParseSnapshot(snapshot, new(bytes, OfflineBenchPaths.HashBytes(bytes)), priority);
+    }
+
+    private void AddApprovedSnapshot(string snapshot, string approvedSha256, int priority)
+    {
+        var bytes = Capture(snapshot);
+        var current = OfflineBenchPaths.HashBytes(bytes);
+        if (!MachinePolicySnapshot.SameHash(current, approvedSha256)) throw Changed(snapshot);
+        ParseSnapshot(snapshot, new(bytes, current), priority);
+    }
+
+    private void ParseSnapshot(string snapshot, HardwareTest.OpenTap.Host.AuthoringArchiveSnapshot captured, int priority)
+    {
+        Inspect(captured);
+        beforeParse?.Invoke(snapshot);
+        using var snapshotStream = new MemoryStream(captured.Bytes, writable: false);
+        using var archive = new ZipArchive(snapshotStream, ZipArchiveMode.Read, leaveOpen: false);
         var entries = new Dictionary<string, ZipArchiveEntry>(StringComparer.OrdinalIgnoreCase);
         long total = 0;
         foreach (var entry in archive.Entries)
         {
+            token.ThrowIfCancellationRequested();
             var path = SafeRelative(entry.FullName.TrimEnd('/'));
+            packageBudget?.ReserveExpanded(captured.Sha256, path, entry.Length);
             if (((entry.ExternalAttributes >> 16) & 0xF000) == 0xA000 || !entries.TryAdd(path, entry))
                 throw new AuthoringWorkspaceException("Package archive contains links or duplicate/case-colliding paths.");
+            if (entry.Length < 0 || entry.Length > maximumBytes - total)
+                throw new AuthoringWorkspaceException("Package archive expands beyond the supported payload limit.");
             total += entry.Length;
-            if (total > maximumBytes) throw new AuthoringWorkspaceException("Package archive expands beyond the supported payload limit.");
         }
         var metadata = entries.Where(pair => Path.GetFileName(pair.Key).Equals("package.xml", StringComparison.OrdinalIgnoreCase)).ToArray();
         if (metadata.Length != 1) throw new AuthoringWorkspaceException("Each package archive must contain exactly one package.xml identity.");
         using var stream = metadata[0].Value.Open();
         var xml = ReadXml(stream);
         var identity = Identity(xml);
+        if (approvalPolicy is not null)
+        {
+            try
+            {
+                var pin = ExecutablePackageTrust.RequirePackageArchive(captured, approvalPolicy);
+                ExecutablePackageTrust.RequirePackageIdentity(pin, identity.Name, identity.Version.ToString());
+            }
+            catch (InvalidDataException error) { throw new AuthoringWorkspaceException(error.Message, error); }
+        }
         if (metadata[0].Key != "package.xml" && metadata[0].Key != $"Packages/{identity.Name}/package.xml")
             throw new AuthoringWorkspaceException("Package metadata must be package.xml or Packages/<name>/package.xml.");
         var declared = PayloadPaths(xml);
@@ -149,7 +214,7 @@ internal sealed class OfflineBenchPackageInventory(string owned, OfflineBenchExp
             _ = fingerprint.Append(file).Append(':').Append(mode).Append(':').Append(Convert.ToHexString(SHA256.HashData(input))).Append('\n');
         }
         if (!Compatible(identity.OS, identity.Architecture)) return;
-        Candidates.Add(new(identity.Name, identity.Version, identity.OS, identity.Architecture, snapshot, _inputs[snapshot].ToLowerInvariant(),
+        Candidates.Add(new(identity.Name, identity.Version, identity.OS, identity.Architecture, snapshot, captured.Sha256.ToLowerInvariant(),
             BenchProgramHandoff.Hash(Encoding.UTF8.GetBytes(fingerprint.ToString())), priority, Dependencies(xml))
         { ArchiveVersion = xml.Attribute("Version")!.Value.Trim() });
     }
@@ -231,6 +296,37 @@ internal sealed class OfflineBenchPackageInventory(string owned, OfflineBenchExp
         }
 
         AddSnapshot(snapshot, 1);
+    }
+
+    private HardwareTest.OpenTap.Host.AuthoringArchiveSnapshot CaptureApproved(string path)
+    {
+        path = Path.GetFullPath(path);
+        token.ThrowIfCancellationRequested();
+        RequireRegular(path);
+        var mode = ReadMode(path);
+        try
+        {
+            var snapshot = ExecutablePackageTrust.Capture(path, token, packageBudget);
+            _ = ExecutablePackageTrust.RequirePackageArchive(snapshot, approvalPolicy!);
+            Inspect(snapshot);
+            if (mode != ReadMode(path)) throw Changed(path);
+            if (_inputs.TryGetValue(path, out var prior)
+                && !MachinePolicySnapshot.SameHash(prior, snapshot.Sha256)) throw Changed(path);
+            _inputs[path] = snapshot.Sha256;
+            _inputModes[path] = mode;
+            return snapshot;
+        }
+        catch (InvalidDataException error) { throw new AuthoringWorkspaceException(error.Message, error); }
+    }
+
+    private string WriteOwned(HardwareTest.OpenTap.Host.AuthoringArchiveSnapshot snapshot)
+    {
+        var path = Path.Combine(owned, Guid.NewGuid().ToString("N") + ".TapPackage");
+        using (var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read))
+            output.Write(snapshot.Bytes);
+        _inputs[path] = snapshot.Sha256;
+        _inputModes[path] = ReadMode(path);
+        return path;
     }
 
     private static string? PeekArchiveName(ZipArchiveEntry metadata)

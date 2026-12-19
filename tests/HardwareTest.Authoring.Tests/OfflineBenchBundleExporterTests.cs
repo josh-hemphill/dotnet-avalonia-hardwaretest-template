@@ -1,9 +1,11 @@
 using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Xml.Linq;
 using HardwareTest.Authoring;
 using HardwareTest.Deployment;
+using HardwareTest.MachinePolicy;
 using HardwareTest.OpenTap.Host;
 using Xunit;
 
@@ -26,7 +28,7 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
         manifest.PlansDirectory = ".";
         AuthoringWorkspaceLoader.SaveManifest(root, manifest);
         var os = OfflineBenchBundle.CurrentOS;
-        _ = Archive("Device", "1.0.0", os: os, dependencies: [("OpenTAP", "^9.0.0"), ("Support", "^1.0.0")]);
+        var device = Archive("Device", "1.0.0", os: os, dependencies: [("OpenTAP", "^9.0.0"), ("Support", "^1.0.0")]);
         var support = Archive("Support", "1.0.0", os: os);
         var equivalent = Archive("Support", "1.0.0", os: os, suffix: "repacked");
         using (var zip = ZipFile.Open(equivalent, ZipArchiveMode.Update))
@@ -35,7 +37,12 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
         var output = Path.Combine(_output, "locked");
         using var stdout = new StringWriter();
         using var stderr = new StringWriter();
-        Assert.True(AuthoringCli.Run(["--lock-packages", root, "--out", output, "--package-folder", _archives], stdout, stderr) == 0, stderr.ToString());
+        var deterministicSupport = new[] { support, equivalent }
+            .OrderBy(path => BenchProgramHandoff.Hash(File.ReadAllBytes(path)), StringComparer.Ordinal).First();
+        var lockApproval = AuthoringMachinePolicyFixture.ApprovePackages(root,
+            (device, "Device", "1.0.0"), (deterministicSupport, "Support", "1.0.0"));
+        Assert.True(AuthoringCli.Run(["--lock-packages", root, "--out", output, "--package-folder", _archives],
+            stdout, stderr, lockApproval) == 0, stderr.ToString());
         var lockPath = Path.Combine(output, StationWorkspacePackages.LockFileName);
         var pin = JsonSerializer.Deserialize(File.ReadAllText(lockPath), StationDeploymentJson.Default.StationWorkspacePackageLock)!;
         Assert.Equal(StationDeployment.CurrentRid, pin.Rid);
@@ -46,20 +53,114 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
         // The approved output is self-contained after the intake source is gone.
         Directory.Delete(_archives, recursive: true);
         var home = Path.Combine(_output, "opentap");
-        Assert.True(AuthoringCli.Run(["--bootstrap", root, "--package-lock", lockPath, "--opentap-home", home + Path.DirectorySeparatorChar], stdout, stderr) == 0, stderr.ToString());
+        var approval = AuthoringMachinePolicyFixture.ApprovePackages(root,
+            [.. pin.Packages.Select(package => (Path.Combine(output, package.Source), package.Name, package.Version))]);
+        Assert.True(AuthoringCli.Run(["--bootstrap", root, "--package-lock", lockPath,
+            "--opentap-home", home + Path.DirectorySeparatorChar], stdout, stderr, approval) == 0, stderr.ToString());
         Assert.Equal("payload", File.ReadAllText(Path.Combine(home, "Packages", "Support", "payload.txt")));
 
         File.WriteAllText(lockPath, JsonSerializer.Serialize(pin with { Packages = [] }, StationDeploymentJson.Default.StationWorkspacePackageLock));
-        Assert.Equal(1, AuthoringCli.Run(["--bootstrap", root, "--package-lock", lockPath, "--opentap-home", home], stdout, stderr));
+        Assert.Equal(1, AuthoringCli.Run(["--bootstrap", root, "--package-lock", lockPath,
+            "--opentap-home", home], stdout, stderr, approval));
         Assert.Contains("requires a new OpenTAP home", stderr.ToString());
         Assert.Equal("payload", File.ReadAllText(Path.Combine(home, "Packages", "Support", "payload.txt")));
         File.WriteAllText(lockPath, JsonSerializer.Serialize(pin, StationDeploymentJson.Default.StationWorkspacePackageLock));
 
         File.AppendAllText(Path.Combine(output, pin.Packages[0].Source), "tampered");
         var rejected = Path.Combine(_output, "rejected");
-        Assert.Equal(1, AuthoringCli.Run(["--bootstrap", root, "--package-lock", lockPath, "--opentap-home", rejected], stdout, stderr));
+        Assert.Equal(1, AuthoringCli.Run(["--bootstrap", root, "--package-lock", lockPath,
+            "--opentap-home", rejected], stdout, stderr, approval));
         Assert.Contains("SHA-256 differs", stderr.ToString());
         Assert.False(Directory.Exists(rejected));
+    }
+
+    [Theory]
+    [InlineData("compressed")]
+    [InlineData("entries")]
+    [InlineData("depth")]
+    [InlineData("entry")]
+    [InlineData("expanded")]
+    [InlineData("ratio")]
+    public async Task Approved_local_bootstrap_and_lock_share_exact_and_one_over_preflight(string axis)
+    {
+        var root = AuthoringBuildSnapshotTests.Workspace();
+        var manifest = Manifest(("Device", "^1.0.0"));
+        manifest.SchemaVersion = AuthoringSchemaVersions.Manifest;
+        manifest.PlansDirectory = ".";
+        AuthoringWorkspaceLoader.SaveManifest(root, manifest);
+        var workspace = AuthoringWorkspaceLoader.Load(root);
+        var payload = new string('A', 4096);
+        var device = Archive("Device", "1.0.0", os: OfflineBenchBundle.CurrentOS,
+            architecture: OfflineBenchBundle.CurrentArchitecture, payload: payload);
+        var policy = AuthoringMachinePolicyFixture.ApprovePackages(root, (device, "Device", "1.0.0"));
+        AuthoringArchiveLimits exact;
+        using (var zip = ZipFile.OpenRead(device))
+        {
+            exact = new(new FileInfo(device).Length, zip.Entries.Count,
+                zip.Entries.Max(x => x.FullName.Split('/').Length), zip.Entries.Max(x => x.Length),
+                zip.Entries.Sum(x => x.Length),
+                zip.Entries.Max(x => (x.Length + x.CompressedLength - 1) / x.CompressedLength));
+        }
+        var over = axis switch
+        {
+            "compressed" => exact with { MaximumArchiveBytes = exact.MaximumArchiveBytes - 1 },
+            "entries" => exact with { MaximumEntries = exact.MaximumEntries - 1 },
+            "depth" => exact with { MaximumPathDepth = exact.MaximumPathDepth - 1 },
+            "entry" => exact with { MaximumEntryBytes = exact.MaximumEntryBytes - 1 },
+            "expanded" => exact with { MaximumExpandedBytes = exact.MaximumExpandedBytes - 1 },
+            _ => exact with { MaximumCompressionRatio = exact.MaximumCompressionRatio - 1 },
+        };
+        var home = Directory.CreateDirectory(Path.Combine(_output, "prior")).FullName;
+        var sentinel = Path.Combine(home, "prior.txt");
+        File.WriteAllText(sentinel, "retained");
+        var parses = 0;
+        OpenTapHome Bootstrap(AuthoringArchiveLimits limits) => new OpenTapHomeBootstrapper
+        {
+            ArchiveLimits = limits, ApprovalPolicy = policy, BeforeParseImportedPackage = _ => parses++,
+        }.Bootstrap(workspace, new BootstrapOptions { Offline = true, HomeDirectory = home, LocalPackages = [device] });
+        var destination = Path.Combine(_output, "locked");
+        string CreateLock(AuthoringArchiveLimits limits) => AuthoringPackageLock.Create(
+            root, destination, _archives, null, null, policy, limits, _ => parses++);
+        _ = Assert.Throws<AuthoringWorkspaceException>(() => Bootstrap(over));
+        _ = Assert.Throws<AuthoringWorkspaceException>(() => CreateLock(over));
+        Assert.Equal(0, parses);
+        Assert.Equal("retained", File.ReadAllText(sentinel));
+        Assert.Equal([sentinel], Directory.GetFileSystemEntries(home));
+        Assert.False(Directory.Exists(destination));
+        Assert.Empty(Directory.GetDirectories(_output, ".opentap-lock-*"));
+
+        _ = Bootstrap(exact);
+        Assert.Equal(1, parses);
+        Assert.Equal(payload, File.ReadAllText(Path.Combine(home, "Packages", "Device", "payload.txt")));
+        var locked = CreateLock(exact);
+        Assert.True(parses > 1);
+        Assert.True(File.Exists(locked));
+        var pin = JsonSerializer.Deserialize(File.ReadAllText(locked), StationDeploymentJson.Default.StationWorkspacePackageLock)!;
+        var archive = Path.Combine(destination, Assert.Single(pin.Packages).Source);
+        Assert.Equal(File.ReadAllBytes(device), File.ReadAllBytes(archive));
+        var lockedHome = Path.Combine(_output, "from-lock");
+        var staging = Path.Combine(_output, "copies");
+        var unapproved = AuthoringMachinePolicyFixture.ApprovePackages(root);
+        await Assert.ThrowsAsync<InvalidDataException>(() => StationWorkspacePackages.StageLockedAsync(
+            locked, staging, StationDeployment.CurrentRid, default, unapproved));
+        Assert.False(Directory.Exists(staging));
+        var staged = await StationWorkspacePackages.StageLockedAsync(locked, staging, StationDeployment.CurrentRid, default, policy);
+        parses = 0;
+        var bootstrapper = new OpenTapHomeBootstrapper
+        {
+            ArchiveLimits = over, ApprovalPolicy = policy, BeforeParseImportedPackage = _ => parses++,
+        };
+        Assert.Throws<AuthoringWorkspaceException>(() => bootstrapper.Bootstrap(workspace, new BootstrapOptions
+        {
+            Offline = true, HomeDirectory = lockedHome, LocalPackages = staged, RequireFreshHome = true,
+        }));
+        Assert.Equal(0, parses);
+        Assert.False(Directory.Exists(lockedHome));
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+        Assert.True(AuthoringCli.Run(["--bootstrap", root, "--package-lock", locked,
+            "--opentap-home", lockedHome], stdout, stderr, policy) == 0, stderr.ToString());
+        Assert.Equal(payload, File.ReadAllText(Path.Combine(lockedHome, "Packages", "Device", "payload.txt")));
     }
 
     [Fact]
@@ -70,7 +171,8 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
         manifest.SchemaVersion = AuthoringSchemaVersions.Manifest;
         manifest.PlansDirectory = ".";
         AuthoringWorkspaceLoader.SaveManifest(root, manifest);
-        _ = Archive("Device", "1.0.0", os: OfflineBenchBundle.CurrentOS, dependencies: [("Support", "^1.0.0")]);
+        var device = Archive("Device", "1.0.0", os: OfflineBenchBundle.CurrentOS, dependencies: [("Support", "^1.0.0")]);
+        var approval = AuthoringMachinePolicyFixture.ApprovePackages(root, (device, "Device", "1.0.0"));
         var output = Path.Combine(_output, "locked");
         _ = Directory.CreateDirectory(output);
         var prior = Path.Combine(output, "keep.txt");
@@ -79,7 +181,7 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
         Assert.Equal("keep", File.ReadAllText(prior));
 
         var next = Path.Combine(_output, "next");
-        var error = Assert.Throws<AuthoringWorkspaceException>(() => AuthoringPackageLock.Create(root, next, _archives, null, null));
+        var error = Assert.Throws<AuthoringWorkspaceException>(() => AuthoringPackageLock.Create(root, next, _archives, null, null, approval));
         Assert.Contains("Cannot resolve 'Support'", error.Message);
         Assert.False(Directory.Exists(next));
     }
@@ -143,14 +245,14 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
         var changed = Archive("B", "1.0.0", dependencies: [("C", "^1.0.0")]);
         _ = Archive("C", "1.0.0"); _ = Archive("C", "2.0.0");
         var options = Linux with { PackageDirectory = _archives };
-        var result = OfflineBenchBundleExporter.Export(workspace, "offline-device", _output, options);
+        var result = ExportApproved(workspace, "offline-device", _output, options);
         var retained = File.ReadAllBytes(Path.Combine(result.Directory, OfflineBenchBundle.ManifestFileName));
         File.Delete(changed); _ = Archive("B", "1.0.0", dependencies: [("C", "^2.0.0")]);
-        var error = Assert.Throws<AuthoringWorkspaceException>(() => OfflineBenchBundleExporter.Export(workspace, "offline-device", _output, options));
+        var error = Assert.Throws<AuthoringWorkspaceException>(() => ExportApproved(workspace, "offline-device", _output, options));
         Assert.Contains("Cannot resolve 'C'", error.Message);
         Assert.Contains("^1.0.0 AND ^2.0.0", error.Message);
         Assert.Equal(retained, File.ReadAllBytes(Path.Combine(result.Directory, OfflineBenchBundle.ManifestFileName)));
-        _ = OfflineBenchBundle.Validate(result.Directory, "Linux", "x64");
+        _ = ValidateApproved(result.Directory, "Linux", "x64");
     }
 
     [Theory]
@@ -165,7 +267,7 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
         var options = new OfflineBenchExportOptions(os, architecture);
         var inventory = new OfflineBenchPackageInventory(_owned, options, default);
         inventory.AddFolder(_archives, 0);
-        _ = Assert.Single(new OfflineBenchPackageResolver(inventory, _owned, options, default).Resolve(Manifest(("Device", "^1.0.0"))));
+        _ = Assert.Single(new OfflineBenchPackageResolver(inventory, options, default).Resolve(Manifest(("Device", "^1.0.0"))));
     }
 
     [Fact]
@@ -238,7 +340,7 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
         var inventory = new OfflineBenchPackageInventory(_owned, options, default);
         if (manual) inventory.AddFolder(_archives, 0);
         inventory.AddInstalledHome(home.Root);
-        var resolved = new OfflineBenchPackageResolver(inventory, _owned, options, default).Resolve(Manifest(("Device", "^1.0.0")));
+        var resolved = new OfflineBenchPackageResolver(inventory, options, default).Resolve(Manifest(("Device", "^1.0.0")));
         Assert.Equal("Device", Assert.Single(resolved).Name);
         inventory.Recheck();
 
@@ -261,7 +363,7 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
         File.WriteAllText(Path.Combine(folder, "package.xml"), "<Package Name=\"Device\" Version=\"1.0.0\"><Files><File Path=\"missing.dll\"/></Files></Package>");
         var inventory = new OfflineBenchPackageInventory(_owned, Linux, default);
         inventory.AddFolder(_archives, 0); inventory.AddInstalledHome(home);
-        Assert.Equal("Device", Assert.Single(new OfflineBenchPackageResolver(inventory, _owned, Linux, default).Resolve(Manifest(("Device", "^1.0.0")))).Name);
+        Assert.Equal("Device", Assert.Single(new OfflineBenchPackageResolver(inventory, Linux, default).Resolve(Manifest(("Device", "^1.0.0")))).Name);
     }
 
     [Fact]
@@ -289,8 +391,8 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
         var workspace = SavedProgram();
         var archive = Archive("Device", "1.0.0", dependencies: [("Support", "^1.0.0")]);
         _ = Archive("Support", "1.0.0"); _ = Archive("Unrelated", "1.0.0");
-        var result = OfflineBenchBundleExporter.Export(workspace, "offline-device", _output, Linux with { PackageDirectory = _archives });
-        var verified = OfflineBenchBundle.Validate(result.Directory, "Linux", "x64");
+        var result = ExportApproved(workspace, "offline-device", _output, Linux with { PackageDirectory = _archives });
+        var verified = ValidateApproved(result.Directory, "Linux", "x64");
         Assert.Equal(result.Manifest.ExportId, verified.ExportId);
         Assert.Contains(verified.Packages, package => package.Name == "Device");
         Assert.Contains(verified.Packages, package => package.Name == "Support");
@@ -305,15 +407,40 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
     }
 
     [Fact]
+    public void Export_requires_the_exact_approved_home_inventory_before_collecting_plugins()
+    {
+        var workspace = SavedProgram(includeEmbeddedArchives: OperatingSystem.IsWindows() || OperatingSystem.IsMacOS());
+        _ = Archive("Device", "1.0.0");
+        var home = AuthoringBuildSnapshotTests.Home(workspace with { Manifest = new AuthoringManifest() });
+        var approval = AuthoringMachinePolicyFixture.ApproveHome(workspace.Root, home.Root);
+        var options = new OfflineBenchExportOptions("Linux", "x64", _archives, home.Root)
+        {
+            ApprovalPolicy = approval,
+        };
+
+        File.WriteAllText(Path.Combine(home.Root, "unapproved-plugin.dll"), "unapproved executable bytes");
+        var rejected = Assert.Throws<AuthoringWorkspaceException>(() => OfflineBenchBundleExporter.Export(
+            workspace, "offline-device", _output, options));
+        Assert.Contains("exact OpenTAP home inventory", rejected.Message);
+        Assert.DoesNotContain(Directory.EnumerateDirectories(_output),
+            directory => !Path.GetFileName(directory).StartsWith('.'));
+
+        File.Delete(Path.Combine(home.Root, "unapproved-plugin.dll"));
+        var result = OfflineBenchBundleExporter.Export(workspace, "offline-device", _output, options);
+        Assert.Equal("offline-device", result.Manifest.PlanId);
+    }
+
+    [Fact]
     public void Compiled_package_roots_are_required_even_when_not_declared_in_the_workspace_manifest()
     {
         var workspace = SavedProgram(); _ = Archive("Device", "1.0.0");
         Assert.DoesNotContain(workspace.Manifest.Dependencies, dependency => dependency.Package == "OpenTAP");
-        var result = OfflineBenchBundleExporter.Export(workspace, "offline-device", _output, Linux with { PackageDirectory = _archives });
+        var result = ExportApproved(workspace, "offline-device", _output, Linux with { PackageDirectory = _archives });
         Assert.Contains(result.Manifest.Packages, package => package.Name == "OpenTAP");
         foreach (var path in Directory.EnumerateFiles(_archives, "OpenTAP*.TapPackage")) File.Delete(path);
         var prior = File.ReadAllBytes(Path.Combine(result.Directory, OfflineBenchBundle.ManifestFileName));
-        Assert.Contains("OpenTAP", Assert.Throws<AuthoringWorkspaceException>(() => OfflineBenchBundleExporter.Export(workspace, "offline-device", _output, Linux with { PackageDirectory = _archives })).Message);
+        Assert.Contains("OpenTAP", Assert.Throws<AuthoringWorkspaceException>(() => ExportApproved(workspace,
+            "offline-device", _output, Linux with { PackageDirectory = _archives })).Message);
         Assert.Equal(prior, File.ReadAllBytes(Path.Combine(result.Directory, OfflineBenchBundle.ManifestFileName)));
     }
 
@@ -323,7 +450,8 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
         var workspace = SavedProgram(); _ = Archive("Device", "1.0.0");
         workspace.Manifest.Dependencies.Add(new() { Package = "OpenTAP", Version = "^0.0.1" });
         AuthoringWorkspaceLoader.SaveManifest(workspace.Root, workspace.Manifest);
-        _ = Assert.Throws<AuthoringWorkspaceException>(() => OfflineBenchBundleExporter.Export(workspace, "offline-device", _output, Linux with { PackageDirectory = _archives }));
+        _ = Assert.Throws<AuthoringWorkspaceException>(() => ExportApproved(workspace,
+            "offline-device", _output, Linux with { PackageDirectory = _archives }));
         Assert.DoesNotContain(Directory.EnumerateDirectories(_output), directory => !Path.GetFileName(directory).StartsWith('.'));
     }
 
@@ -340,14 +468,14 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
         File.WriteAllText(Path.Combine(Path.GetDirectoryName(helper)!, "package.xml"), $"<Package Name=\"Native helper\" Version=\"1.0.0\" OS=\"{OfflineBenchBundle.CurrentOS}\" Architecture=\"{OfflineBenchBundle.CurrentArchitecture}\"><Files><File Path=\"Packages/Native helper/helper\"/></Files></Package>");
         var options = new OfflineBenchExportOptions(OfflineBenchBundle.CurrentOS, OfflineBenchBundle.CurrentArchitecture);
         var inventory = new OfflineBenchPackageInventory(_owned, options, default); inventory.AddInstalledHome(home.Root);
-        var package = Assert.Single(new OfflineBenchPackageResolver(inventory, _owned, options, default).Resolve(Manifest(("Native helper", "^1.0.0"))));
+        var package = Assert.Single(new OfflineBenchPackageResolver(inventory, options, default).Resolve(Manifest(("Native helper", "^1.0.0"))));
         using (var zip = ZipFile.OpenRead(package.Archive))
             Assert.Equal((int)executableMode, (zip.GetEntry("Packages/Native helper/helper")!.ExternalAttributes >> 16) & 0x1FF);
         var nonExecutable = Path.Combine(_archives, "non-executable.TapPackage"); File.Copy(package.Archive, nonExecutable);
         using (var zip = ZipFile.Open(nonExecutable, ZipArchiveMode.Update)) zip.GetEntry("Packages/Native helper/helper")!.ExternalAttributes = (0x8000 | 0x1A4) << 16;
         var other = Path.Combine(_archives, "executable.TapPackage"); File.Copy(package.Archive, other);
         inventory = new OfflineBenchPackageInventory(_owned, options, default); inventory.AddFolder(_archives, 0);
-        Assert.Contains("Ambiguous", Assert.Throws<AuthoringWorkspaceException>(() => new OfflineBenchPackageResolver(inventory, _owned, options, default).Resolve(Manifest(("Native helper", "^1.0.0")))).Message);
+        Assert.Contains("Ambiguous", Assert.Throws<AuthoringWorkspaceException>(() => new OfflineBenchPackageResolver(inventory, options, default).Resolve(Manifest(("Native helper", "^1.0.0")))).Message);
     }
 
     [Fact]
@@ -365,7 +493,7 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
         var tapBytes = File.ReadAllBytes(tap);
         var options = new OfflineBenchExportOptions(OfflineBenchBundle.CurrentOS, OfflineBenchBundle.CurrentArchitecture,
             PackageDirectory: _archives, OpenTapHomeDirectory: home.Root);
-        var result = OfflineBenchBundleExporter.Export(workspace, "offline-device", _output, options);
+        var result = ExportApproved(workspace, "offline-device", _output, options);
         var engine = Assert.Single(result.Manifest.Packages, package => package.Name == "OpenTAP");
         using (var zip = ZipFile.OpenRead(Path.Combine(result.Directory, engine.Path)))
         {
@@ -377,7 +505,7 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
         Assert.Equal(metadata, File.ReadAllBytes(metadataPath));
         Assert.Equal(tapBytes, File.ReadAllBytes(tap));
         Assert.Equal(nonExecutable, File.GetUnixFileMode(tap));
-        _ = OfflineBenchBundle.Validate(result.Directory, options.TargetOS, options.TargetArchitecture);
+        _ = ValidateApproved(result.Directory, options.TargetOS, options.TargetArchitecture);
     }
 
     [Theory]
@@ -390,7 +518,7 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
         SetMode(first, firstMode); SetMode(second, secondMode);
         var options = new OfflineBenchExportOptions(os, "x64");
         var inventory = new OfflineBenchPackageInventory(_owned, options, default); inventory.AddFolder(_archives, 0);
-        var result = new OfflineBenchPackageResolver(inventory, _owned, options, default).Resolve(Manifest(("Helper", "^1.0.0")));
+        var result = new OfflineBenchPackageResolver(inventory, options, default).Resolve(Manifest(("Helper", "^1.0.0")));
         Assert.Equal("Helper", Assert.Single(result).Name);
 
         static void SetMode(string path, int mode)
@@ -405,15 +533,15 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
     {
         var workspace = SavedProgram(); _ = Archive("Device", "1.0.0");
         var options = Linux with { PackageDirectory = _archives };
-        var first = OfflineBenchBundleExporter.Export(workspace, "offline-device", _output, options);
+        var first = ExportApproved(workspace, "offline-device", _output, options);
         var manifest = Path.Combine(first.Directory, OfflineBenchBundle.ManifestFileName);
         var before = File.ReadAllBytes(manifest);
         using var canceled = new CancellationTokenSource(); canceled.Cancel();
-        _ = Assert.Throws<OperationCanceledException>(() => OfflineBenchBundleExporter.Export(workspace, "offline-device", _output, options, cancellationToken: canceled.Token));
-        _ = Assert.Throws<AuthoringWorkspaceException>(() => OfflineBenchBundleExporter.Export(workspace, "offline-device", _output, options, () => false));
+        _ = Assert.Throws<OperationCanceledException>(() => ExportApproved(workspace, "offline-device", _output, options, cancellationToken: canceled.Token));
+        _ = Assert.Throws<AuthoringWorkspaceException>(() => ExportApproved(workspace, "offline-device", _output, options, () => false));
         Assert.Equal(before, File.ReadAllBytes(manifest));
         var unrelated = Path.Combine(first.Directory, "keep.txt"); File.WriteAllText(unrelated, "retain");
-        _ = Assert.Throws<InvalidDataException>(() => OfflineBenchBundleExporter.Export(workspace, "offline-device", _output, options));
+        _ = Assert.Throws<InvalidDataException>(() => ExportApproved(workspace, "offline-device", _output, options));
         Assert.Equal("retain", File.ReadAllText(unrelated)); Assert.Equal(before, File.ReadAllBytes(manifest));
     }
 
@@ -422,14 +550,14 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
     {
         var workspace = SavedProgram(); var archive = Archive("Device", "1.0.0");
         var options = Linux with { PackageDirectory = _archives };
-        var first = OfflineBenchBundleExporter.Export(workspace, "offline-device", _output, options);
-        var second = OfflineBenchBundleExporter.Export(workspace, "offline-device", _output, options);
+        var first = ExportApproved(workspace, "offline-device", _output, options);
+        var second = ExportApproved(workspace, "offline-device", _output, options);
         Assert.Equal(first.Directory, second.Directory);
         Assert.NotEqual(first.Manifest.ExportId, second.Manifest.ExportId);
         var path = Path.Combine(second.Directory, OfflineBenchBundle.ManifestFileName);
         var retained = File.ReadAllBytes(path);
         var changed = false;
-        _ = Assert.Throws<AuthoringWorkspaceException>(() => OfflineBenchBundleExporter.Export(workspace, "offline-device", _output, options, () =>
+        _ = Assert.Throws<AuthoringWorkspaceException>(() => ExportApproved(workspace, "offline-device", _output, options, () =>
         {
             if (!changed && Directory.EnumerateDirectories(_output, ".offline-stage-*").Any(stage => Directory.Exists(Path.Combine(stage, "packages"))
                 && Directory.EnumerateFiles(Path.Combine(stage, "packages")).Any()))
@@ -440,7 +568,7 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
         }));
         Assert.True(changed);
         Assert.Equal(retained, File.ReadAllBytes(path));
-        Assert.Equal(second.Manifest.ExportId, OfflineBenchBundle.Validate(second.Directory, "Linux", "x64").ExportId);
+        Assert.Equal(second.Manifest.ExportId, OfflineBenchBundle.ValidateForExport(second.Directory, "Linux", "x64").ExportId);
         Assert.DoesNotContain(Directory.EnumerateDirectories(_output), directory => Path.GetFileName(directory).StartsWith(".offline-", StringComparison.Ordinal));
     }
 
@@ -449,14 +577,55 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
     [InlineData("Windows", "x86")]
     public void Unsupported_targets_are_refused_before_any_publication(string os, string architecture)
     {
-        _ = Assert.Throws<AuthoringWorkspaceException>(() => OfflineBenchBundleExporter.Export(SavedProgram(), "offline-device", _output, new(os, architecture)));
+        _ = Assert.Throws<AuthoringWorkspaceException>(() => ExportApproved(SavedProgram(), "offline-device", _output, new(os, architecture)));
         Assert.Empty(Directory.EnumerateFileSystemEntries(_output));
     }
 
     private IReadOnlyList<OfflineBenchCandidate> Resolve(AuthoringManifest manifest)
     {
         var inventory = new OfflineBenchPackageInventory(_owned, Linux, default); inventory.AddFolder(_archives, 0);
-        return new OfflineBenchPackageResolver(inventory, _owned, Linux, default).Resolve(manifest);
+        return new OfflineBenchPackageResolver(inventory, Linux, default).Resolve(manifest);
+    }
+
+    private static OfflineBenchBundleManifest ValidateApproved(string directory, string targetOS, string targetArchitecture)
+    {
+        var manifestBytes = File.ReadAllBytes(Path.Combine(directory, OfflineBenchBundle.ManifestFileName));
+        var manifest = JsonSerializer.Deserialize(manifestBytes, OfflineBenchJsonContext.Default.OfflineBenchBundleManifest)!;
+        var installation = Path.Combine(Path.GetFullPath(directory), "policy-installation");
+        var policy = new MachinePolicyV1
+        {
+            SchemaVersion = 1,
+            StationId = "authoring-export-test",
+            StationMode = MachinePolicyStore.ProductionMode,
+            InstallationDirectory = installation,
+            Backend = "fixture",
+            ModulePath = Path.Combine(installation, "module.dll"),
+            ModuleSha256 = new string('1', 64),
+            ApprovedSigners = ["fixture-release"],
+            OfflineBundlePins =
+            [
+                new()
+                {
+                    ManifestSha256 = Convert.ToHexString(SHA256.HashData(manifestBytes)),
+                    Signer = "fixture-release",
+                    TargetOS = manifest.TargetOS,
+                    TargetArchitecture = manifest.TargetArchitecture,
+                    RequiredOperatorBuild = manifest.RequiredOperatorBuild,
+                },
+            ],
+        };
+        var policyBytes = JsonSerializer.SerializeToUtf8Bytes(policy, MachinePolicyJsonContext.Default.MachinePolicyV1);
+        return OfflineBenchBundle.Validate(directory, MachinePolicyStore.ParseForTests(policyBytes), targetOS, targetArchitecture);
+    }
+
+    private static OfflineBenchExportResult ExportApproved(AuthoringWorkspace workspace, string planId,
+        string destination, OfflineBenchExportOptions options, Func<bool>? ownerIsCurrent = null,
+        CancellationToken cancellationToken = default)
+    {
+        var home = options.OpenTapHomeDirectory ?? Path.Combine(workspace.Root, ".authoring", "opentap");
+        var approval = AuthoringMachinePolicyFixture.ApproveHome(workspace.Root, home);
+        return OfflineBenchBundleExporter.Export(workspace, planId, destination,
+            options with { ApprovalPolicy = approval }, ownerIsCurrent, cancellationToken);
     }
 
     private string Archive(string name, string version, string os = "Linux", string architecture = "x64", string payload = "payload",
@@ -502,5 +671,8 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
         return AuthoringWorkspaceLoader.Load(root);
     }
 
-    public void Dispose() => AuthoringBuildSnapshotTests.CleanupOwnedFixtures();
+    public void Dispose()
+    {
+        AuthoringBuildSnapshotTests.CleanupOwnedFixtures();
+    }
 }

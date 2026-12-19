@@ -169,10 +169,10 @@ internal sealed class OpenTapFileResultExporter(string outputDirectory, ILogger?
             foreach (var column in columns)
             {
                 writer.Write(',');
-                var value = column.Data is not null && row < column.Data.Length
-                    ? FormatCell(column.Data.GetValue(row))
-                    : string.Empty;
-                writer.Write(Escape(value));
+                var rawValue = column.Data is not null && row < column.Data.Length
+                    ? column.Data.GetValue(row)
+                    : null;
+                writer.Write(Escape(FormatCell(rawValue), neutralizeFormula: !IsNumericCell(rawValue)));
             }
 
             writer.WriteLine();
@@ -254,14 +254,39 @@ internal sealed class OpenTapFileResultExporter(string outputDirectory, ILogger?
         };
     }
 
-    private static string Escape(string value)
+    private static string Escape(string value) => Escape(value, neutralizeFormula: true);
+
+    private static string Escape(string value, bool neutralizeFormula)
     {
+        if (neutralizeFormula && StartsWithSpreadsheetFormula(value)) value = "'" + value;
+
         if (value.IndexOfAny([',', '"', '\r', '\n']) < 0)
         {
             return value;
         }
 
         return "\"" + value.Replace("\"", "\"\"") + "\"";
+    }
+
+    private static bool StartsWithSpreadsheetFormula(string value)
+    {
+        foreach (var character in value)
+        {
+            if (char.IsWhiteSpace(character)) continue;
+            return character is '=' or '+' or '-' or '@';
+        }
+
+        return false;
+    }
+
+    private static bool IsNumericCell(object? value)
+    {
+        if (value is Half or Int128 or UInt128 or IntPtr or UIntPtr or System.Numerics.BigInteger) return true;
+
+        return value is not null && Type.GetTypeCode(value.GetType()) is
+            TypeCode.SByte or TypeCode.Byte or TypeCode.Int16 or TypeCode.UInt16
+            or TypeCode.Int32 or TypeCode.UInt32 or TypeCode.Int64 or TypeCode.UInt64
+            or TypeCode.Single or TypeCode.Double or TypeCode.Decimal;
     }
 
     internal static string SanitizeFileName(string name)

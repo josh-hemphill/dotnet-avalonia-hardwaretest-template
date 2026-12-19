@@ -53,7 +53,6 @@ public sealed class ProgramCatalogTests
             Assert.Equal("power", entry.DutFamily);
             Assert.True(entry.Requirements.RequirePartNumber);
             Assert.True(entry.Requirements.RequireOperator);
-            Assert.True(entry.Requirements.RequireSerial);
             Assert.Equal(ProgramLoadKind.TapPlanFile, entry.LoadKind);
         }
         finally

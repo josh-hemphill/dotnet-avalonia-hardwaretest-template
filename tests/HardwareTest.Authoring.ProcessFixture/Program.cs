@@ -3,6 +3,16 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using HardwareTest.Authoring;
+using HardwareTest.MachinePolicy;
+
+// This fixture injects a policy only in the test executable. The release entry point uses the machine store.
+if (args is ["--test-staged-authoring", var policyFile, .. var cliArguments])
+{
+    if (Environment.GetEnvironmentVariables().Keys.Cast<string>().Any(k => k.StartsWith("HARDWARETEST_", StringComparison.OrdinalIgnoreCase)))
+        throw new InvalidDataException("Station overrides were inherited.");
+    var approval = MachinePolicyStore.ParseForTests(File.ReadAllBytes(policyFile), policyFile);
+    return AuthoringCli.Run(cliArguments, Console.Out, Console.Error, approval);
+}
 
 if (args is ["--template-compatibility", var templateRoot, var templatePlan, var templateHome])
 {
@@ -220,7 +230,27 @@ if (File.Exists(Path.Combine(root, "fixture-flood")))
 }
 if (File.Exists(Path.Combine(root, "fixture-wait")))
     while (!File.Exists(Path.Combine(root, "fixture-release"))) await Task.Delay(20);
-var exitCode = AuthoringOperationChild.Run(requestPath);
+Action<string>? afterArchiveExtractionWrite = null;
+if (File.Exists(Path.Combine(root, "fixture-extraction-wait")))
+{
+    afterArchiveExtractionWrite = extractionRoot =>
+    {
+        var reached = Path.Combine(root, "fixture-extracting");
+        if (!File.Exists(reached)) Publish(reached, extractionRoot);
+        while (!File.Exists(Path.Combine(root, "fixture-extraction-release"))
+            && !File.Exists(Path.Combine(owned, AuthoringOperationCancellation.AcknowledgedFileName)))
+        {
+            Thread.Sleep(10);
+        }
+    };
+}
+var fixturePolicy = Path.Combine(root, "fixture-machine-policy.json");
+var testBootstrapper = new OpenTapHomeBootstrapper
+{
+    AfterArchiveExtractionWrite = afterArchiveExtractionWrite,
+    ApprovalPolicy = File.Exists(fixturePolicy) ? MachinePolicyStore.ParseForTests(File.ReadAllBytes(fixturePolicy), fixturePolicy) : null
+};
+var exitCode = AuthoringOperationChild.Run(requestPath, testBootstrapper);
 if (exitCode != 0) return exitCode;
 if (File.Exists(Path.Combine(root, "fixture-corrupt-version")))
 {

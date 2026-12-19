@@ -193,7 +193,12 @@ public static partial class AuthoringBuildService
             cancellationToken.ThrowIfCancellationRequested();
             return new AuthoringPreparedBuild(request, staging, new(manifest, receipt));
         }
-        catch { CleanupStaging(staging); throw; }
+        catch
+        {
+            request.ReleaseWorkspaceLease();
+            CleanupStaging(staging);
+            throw;
+        }
     }
 
     internal static void CleanupStaging(string staging)

@@ -417,16 +417,6 @@ public static class AppSettingsEnvironmentBinder
                 (s, v) => s.UseMockOperatorCredential = v,
                 env: ["HARDWARETEST_USE_MOCK_OPERATOR_CREDENTIAL"],
                 cli: ["--mock-operator-credential"]),
-            SettingBinding.PhysicalBackend(
-                "PhysicalSigningBackend",
-                env: ["HARDWARETEST_PHYSICAL_SIGNING_BACKEND"],
-                cli: ["--physical-signing-backend"]),
-            SettingBinding.String(
-                "Pkcs11LibraryPath",
-                s => s.Pkcs11LibraryPath,
-                (s, v) => s.Pkcs11LibraryPath = v,
-                env: ["HARDWARETEST_PKCS11_LIBRARY"],
-                cli: ["--pkcs11-library"]),
             SettingBinding.Bool(
                 "RequireCredentialForOperator",
                 s => s.RequireCredentialForOperator,
@@ -439,13 +429,6 @@ public static class AppSettingsEnvironmentBinder
                 (s, v) => s.RequireAttestationBeforeExport = v,
                 env: ["HARDWARETEST_REQUIRE_ATTESTATION_BEFORE_EXPORT"],
                 cli: ["--require-attestation-before-export"]),
-            SettingBinding.StringList(
-                "ApprovedReportSignerThumbprints",
-                s => s.ApprovedReportSignerThumbprints ?? [],
-                (s, v) => s.ApprovedReportSignerThumbprints = v,
-                env: ["HARDWARETEST_APPROVED_REPORT_SIGNER_THUMBPRINTS"],
-                cli: ["--approved-report-signer-thumbprints"],
-                usePathSeparator: false),
             SettingBinding.Bool(
                 "AllowPresenceInLieuOfSigning",
                 s => s.AllowPresenceInLieuOfSigning,
@@ -630,20 +613,6 @@ public sealed class SettingBinding
         string[] env,
         string[] cli)
         => Scalar(key, get, set, env, cli);
-
-    public static SettingBinding PhysicalBackend(string key, string[] env, string[] cli)
-        => new(key, env, cli, s => s.PhysicalSigningBackend.ToString(), (s, raw) =>
-        {
-            var text = raw.Trim();
-            if (!Enum.GetNames<PhysicalSigningBackend>().Any(name => string.Equals(name, text, StringComparison.OrdinalIgnoreCase))
-                || !Enum.TryParse<PhysicalSigningBackend>(text, true, out var backend))
-            {
-                return (false, s.PhysicalSigningBackend.ToString(), "expected Pkcs11 or Windows");
-            }
-
-            s.PhysicalSigningBackend = backend;
-            return (true, backend.ToString(), null);
-        });
 
     public static SettingBinding Bool(
         string key,

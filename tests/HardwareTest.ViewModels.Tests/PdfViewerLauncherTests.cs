@@ -58,6 +58,12 @@ public sealed class PdfViewerLauncherTests
     private sealed class Worker : IPrintWorker
     {
         public int Calls { get; private set; }
-        public Task<T> RunAsync<T>(Func<T> action) { Calls++; return Task.Run(action); }
+        public Task<T> RunAsync<T>(
+            Func<CancellationToken, T> action,
+            CancellationToken cancellationToken = default)
+        {
+            Calls++;
+            return Task.Run(() => action(cancellationToken), cancellationToken);
+        }
     }
 }

@@ -81,15 +81,26 @@ public sealed class HelperWorkerQualificationTests
         ExportOpenTapResults = true,
         NativeGpibEndpoints = [new(Address, MaxMessageBytes: 1000000, DriverId: "tektronix.tds1002", Commissioning: "QualifiedGpibNormalModeConfirmed;Tds2Cm;X10;X1")]
     };
+    private static PhysicalAdmissionFixture PreparePhysicalFixture(string root, string planPath)
+    {
+        var sidecar = Path.ChangeExtension(planPath, ".program.json");
+        if (!File.Exists(sidecar)) File.WriteAllText(sidecar, "{}");
+        return PhysicalAdmissionFixture.Create(root, planPath, sidecar);
+    }
+    private static Task ApplyQualificationIdentity(OpenTapWorkerClient worker)
+        => worker.ApplyStationAndDutAsync(new StationProfile(new Dictionary<string, string>()),
+            new DutIdentity("QUALIFIED-DUT") { OperatorName = "Qualification operator" });
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Actual_worker_executes_saved_legacy_and_owned_capture_and_calibrated_results(bool owned)
     {
         using var root = new TempDataDirectory(); using var evidence = new WorkerEvidence(root.Path, owned ? "scope-owned" : "scope-legacy"); var fixture = PrepareScript(root.Path, false); var path = SavePlan(root.Path, owned);
-        using var worker = new OpenTapWorkerClient(Settings(root.Path), executablePath: FixturePath());
-        await worker.LoadPlanAsync(path); var run = await worker.RunAsync().WaitAsync(TimeSpan.FromSeconds(45));
+        using var station = PreparePhysicalFixture(root.Path, path);
+        using var worker = new OpenTapWorkerClient(Settings(root.Path), safety: station.Interlock, executablePath: FixturePath()) { TestMachinePolicy = station.Policy };
+        await worker.LoadPlanAsync(path); await ApplyQualificationIdentity(worker); var run = await worker.RunAsync().WaitAsync(TimeSpan.FromSeconds(45));
         evidence.Record(run); Assert.True(run.Result == RunResult.Passed, run.ErrorMessage);
+        Assert.True(File.Exists(Path.Combine(root.Path, "recorded-cleanup")));
         Assert.True(File.Exists(Path.Combine(root.Path, "provider-released")), "Actual provider Close must complete.");
         var samples = run.Samples.Where(sample => sample.IsCapture).ToArray(); Assert.Equal(2500, samples.Length);
         var expected = fixture["expected"]!;
@@ -104,11 +115,144 @@ public sealed class HelperWorkerQualificationTests
         await worker.LoadPlanAsync(path);
     }
     [Fact]
+    public async Task Physical_worker_refusal_without_operator_and_dut_never_acquires_station_enable()
+    {
+        using var root = new TempDataDirectory();
+        _ = PrepareScript(root.Path, false);
+        var path = SavePlan(root.Path, owned: true);
+        using var station = PreparePhysicalFixture(root.Path, path);
+        using var worker = new OpenTapWorkerClient(Settings(root.Path), safety: station.Interlock,
+            executablePath: FixturePath()) { TestMachinePolicy = station.Policy };
+        await worker.LoadPlanAsync(path);
+
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => worker.RunAsync());
+
+        Assert.Equal(0, station.Interlock.Dispatches);
+        Assert.False(File.Exists(Path.Combine(root.Path, "provider-entered")));
+    }
+    [Fact]
+    public async Task Policy_replacement_after_worker_load_refuses_before_station_enable()
+    {
+        using var root = new TempDataDirectory();
+        _ = PrepareScript(root.Path, false);
+        var path = SavePlan(root.Path, owned: true);
+        using var station = PreparePhysicalFixture(root.Path, path);
+        using var worker = new OpenTapWorkerClient(Settings(root.Path), safety: station.Interlock,
+            executablePath: FixturePath()) { TestMachinePolicy = station.Policy };
+        await worker.LoadPlanAsync(path); await ApplyQualificationIdentity(worker);
+        File.AppendAllText(station.PolicyPath, " ");
+
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => worker.RunAsync());
+
+        Assert.Equal(0, station.Interlock.Dispatches);
+        Assert.False(File.Exists(Path.Combine(root.Path, "provider-entered")));
+    }
+    [Fact]
+    public async Task Recovery_feedback_from_before_replacement_cannot_enable_a_fresh_worker()
+    {
+        using var root = new TempDataDirectory();
+        _ = PrepareScript(root.Path, false);
+        var path = SavePlan(root.Path, owned: true);
+        using var station = PreparePhysicalFixture(root.Path, path);
+        using (var first = new OpenTapWorkerClient(Settings(root.Path), safety: station.Interlock,
+            executablePath: FixturePath()) { TestMachinePolicy = station.Policy })
+        {
+            await first.LoadPlanAsync(path);
+            await ApplyQualificationIdentity(first);
+            station.Interlock.WithdrawOnAcquire = true;
+            _ = await first.RunAsync().WaitAsync(TimeSpan.FromSeconds(20));
+            Assert.False(station.Interlock.IsRecoveryConfirmed);
+        }
+        var stale = Assert.IsType<HardwareTest.Core.Engine.PhysicalRecoveryFeedback>(station.Interlock.LastFeedback);
+        station.Interlock.ReplayFeedback = true;
+        station.Interlock.WithdrawOnAcquire = false;
+        using var replacement = new OpenTapWorkerClient(Settings(root.Path), safety: station.Interlock,
+            executablePath: FixturePath()) { TestMachinePolicy = station.Policy };
+        await replacement.LoadPlanAsync(path);
+        await ApplyQualificationIdentity(replacement);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => replacement.RunAsync());
+        Assert.Contains("fresh independent", error.Message);
+        Assert.Equal(1, station.Interlock.Dispatches);
+        Assert.False(File.Exists(Path.Combine(root.Path, "provider-entered")));
+        station.Interlock.ReplayFeedback = false;
+        station.Interlock.IsRecoveryConfirmed = true;
+        var run = await replacement.RunAsync().WaitAsync(TimeSpan.FromSeconds(45));
+        Assert.NotEqual(stale.Challenge.SessionGeneration, station.Interlock.LastFeedback!.Challenge.SessionGeneration);
+        Assert.Equal(2, station.Interlock.Dispatches);
+        Assert.Equal(RunResult.Passed, run.Result);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Bounded_recovery_times_out_without_enable_even_when_latch_persistence_fails(bool failInvalidation)
+    {
+        using var root = new TempDataDirectory();
+        _ = PrepareScript(root.Path, false);
+        var path = SavePlan(root.Path, owned: true);
+        using var station = PreparePhysicalFixture(root.Path, path);
+        using var worker = new OpenTapWorkerClient(Settings(root.Path), safety: station.Interlock,
+            executablePath: FixturePath()) { TestMachinePolicy = station.Policy, ReadinessTimeout = TimeSpan.FromSeconds(2) };
+        await worker.LoadPlanAsync(path);
+        await ApplyQualificationIdentity(worker);
+        station.Interlock.StallRecovery = true;
+        station.Interlock.FailInvalidation = failInvalidation;
+        try
+        {
+            var result = await worker.RunAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(RunResult.Cancelled, result.Result);
+        }
+        catch (OperationCanceledException) { }
+        station.Interlock.StallRecovery = false;
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => worker.RunAsync());
+        Assert.Equal(0, station.Interlock.Dispatches);
+        Assert.False(File.Exists(Path.Combine(root.Path, "provider-entered")));
+    }
+
+    [Fact]
+    public async Task Failed_terminal_feedback_latches_physical_reuse_until_independent_recovery()
+    {
+        using var root = new TempDataDirectory();
+        _ = PrepareScript(root.Path, false);
+        var path = SavePlan(root.Path, owned: true);
+        using var station = PreparePhysicalFixture(root.Path, path);
+        station.Interlock.TerminalSafe = false;
+        using var worker = new OpenTapWorkerClient(Settings(root.Path), safety: station.Interlock,
+            executablePath: FixturePath()) { TestMachinePolicy = station.Policy };
+        await worker.LoadPlanAsync(path); await ApplyQualificationIdentity(worker);
+
+        var failed = await worker.RunAsync().WaitAsync(TimeSpan.FromSeconds(45));
+        Assert.Equal(RunResult.Error, failed.Result);
+        Assert.False(station.Interlock.IsRecoveryConfirmed);
+        Assert.NotNull(station.Interlock.RecoveryInvalidation);
+        Assert.Equal(1, station.Interlock.Fallbacks);
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => worker.RunAsync());
+        Assert.Equal(1, station.Interlock.Dispatches);
+    }
+    [Fact]
+    public async Task Enable_withdrawal_before_dispatch_stops_generation_without_opening_provider()
+    {
+        using var root = new TempDataDirectory();
+        _ = PrepareScript(root.Path, false);
+        var path = SavePlan(root.Path, owned: true);
+        using var station = PreparePhysicalFixture(root.Path, path);
+        station.Interlock.WithdrawOnAcquire = true;
+        using var worker = new OpenTapWorkerClient(Settings(root.Path), safety: station.Interlock,
+            executablePath: FixturePath()) { TestMachinePolicy = station.Policy };
+        await worker.LoadPlanAsync(path); await ApplyQualificationIdentity(worker);
+
+        var cancelled = await worker.RunAsync().WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.Equal(RunResult.Cancelled, cancelled.Result);
+        Assert.False(File.Exists(Path.Combine(root.Path, "provider-entered")));
+        Assert.False(station.Interlock.IsRecoveryConfirmed);
+    }
+    [Fact]
     public async Task Actual_worker_abort_keeps_provider_and_process_until_real_release_and_suppresses_late_frame()
     {
         using var root = new TempDataDirectory(); using var evidence = new WorkerEvidence(root.Path, "scope-abort"); _ = PrepareScript(root.Path, true); var path = SavePlan(root.Path, true);
-        using var worker = new OpenTapWorkerClient(Settings(root.Path), executablePath: FixturePath(), killTimeout: TimeSpan.FromSeconds(20));
-        await worker.LoadPlanAsync(path); var process = File.ReadAllText(Path.Combine(root.Path, "fixture-ready"));
+        using var station = PreparePhysicalFixture(root.Path, path);
+        using var worker = new OpenTapWorkerClient(Settings(root.Path), safety: station.Interlock, executablePath: FixturePath(), killTimeout: TimeSpan.FromSeconds(20)) { TestMachinePolicy = station.Policy };
+        await worker.LoadPlanAsync(path); await ApplyQualificationIdentity(worker); var process = File.ReadAllText(Path.Combine(root.Path, "fixture-ready"));
         var progress = new ImmediateProgress();
         var run = worker.RunAsync(progress); await Marker(root.Path, "provider-entered"); worker.Abort(); await Marker(root.Path, "provider-stop-observed");
         Assert.False(run.IsCompleted); Assert.Equal(0, progress.DataFrames); Assert.False(File.Exists(Path.Combine(root.Path, "provider-released")));
@@ -192,16 +336,18 @@ public sealed class HelperWorkerQualificationTests
         File.WriteAllText(Path.Combine(root.Path, "hang-interface-clear.fixture"), "park");
         var settings = Settings(root.Path);
         settings.NativeGpibEndpoints = [settings.NativeGpibEndpoints[0] with { EnableInterfaceClearOnSafetyStop = true }];
-        using var worker = new OpenTapWorkerClient(settings, executablePath: FixturePath(), killTimeout: TimeSpan.FromSeconds(4));
         var path = SavePlan(root.Path, owned: true);
-        await worker.LoadPlanAsync(path);
+        using var station = PreparePhysicalFixture(root.Path, path);
+        using var worker = new OpenTapWorkerClient(settings, safety: station.Interlock, executablePath: FixturePath(), killTimeout: TimeSpan.FromSeconds(4)) { TestMachinePolicy = station.Policy };
+        await worker.LoadPlanAsync(path); await ApplyQualificationIdentity(worker);
         var process = File.ReadAllText(Path.Combine(root.Path, "fixture-ready"));
         var run = worker.RunAsync();
         await Marker(root.Path, "provider-entered");
         worker.Abort(safetyStop: true);
         await Marker(root.Path, "provider-interface-parked");
         var summary = await run.WaitAsync(TimeSpan.FromSeconds(15));
-        Assert.Equal(RunResult.Cancelled, summary.Result);
+        Assert.Equal(RunResult.Error, summary.Result);
+        Assert.False(station.Interlock.IsRecoveryConfirmed);
         Assert.Empty(summary.Samples);
         Assert.False(File.Exists(Path.Combine(root.Path, "provider-released")));
         await worker.LoadPlanAsync(path);
@@ -216,9 +362,10 @@ public sealed class HelperWorkerQualificationTests
         _ = PrepareScript(root.Path, abort: true, interfaceClear: true);
         var settings = Settings(root.Path);
         settings.NativeGpibEndpoints = [settings.NativeGpibEndpoints[0] with { EnableInterfaceClearOnSafetyStop = true }];
-        using var worker = new OpenTapWorkerClient(settings, executablePath: FixturePath(), killTimeout: TimeSpan.FromSeconds(24));
         var path = SavePlan(root.Path, owned: true);
-        await worker.LoadPlanAsync(path);
+        using var station = PreparePhysicalFixture(root.Path, path);
+        using var worker = new OpenTapWorkerClient(settings, safety: station.Interlock, executablePath: FixturePath(), killTimeout: TimeSpan.FromSeconds(24)) { TestMachinePolicy = station.Policy };
+        await worker.LoadPlanAsync(path); await ApplyQualificationIdentity(worker);
         var process = File.ReadAllText(Path.Combine(root.Path, "fixture-ready"));
         using var operatorStop = new CancellationTokenSource();
         var run = worker.RunAsync(cancellationToken: operatorStop.Token);
@@ -437,13 +584,23 @@ public sealed class HelperWorkerQualificationTests
         ["response"] = response
     };
 
+    private static void NameQualificationSteps(TestPlan plan)
+    {
+        var index = 0;
+        foreach (var step in OpenTapStepTree.Flatten(plan))
+            step.Name = $"Qualification {++index} {step.Name}";
+    }
+
     private static async Task<OpenTapRunSummary> RunPublishedDevice(string root, TestPlan plan, string driver, string commissioning, JsonArray transcript)
     {
         transcript.Add(new JsonObject { ["kind"] = "close" });
         var script = new JsonObject { ["Address"] = Address, ["Script"] = transcript };
         await File.WriteAllTextAsync(Path.Combine(root, "worker-transport-script.json"), script.ToJsonString());
+        NameQualificationSteps(plan);
         var path = Path.Combine(root, "device.TapPlan");
         plan.Save(path);
+        var sidecar = Path.ChangeExtension(path, ".program.json");
+        if (!File.Exists(sidecar)) await File.WriteAllTextAsync(sidecar, "{}");
         var settings = new AppSettings
         {
             UseMockVisa = false,
@@ -451,8 +608,12 @@ public sealed class HelperWorkerQualificationTests
             ExportOpenTapResults = true,
             NativeGpibEndpoints = [new(Address, MaxMessageBytes: 1000000, DriverId: driver, Commissioning: commissioning)]
         };
-        using var worker = new OpenTapWorkerClient(settings, executablePath: FixturePath());
+        using var station = PhysicalAdmissionFixture.Create(root, path, sidecar);
+        using var worker = new OpenTapWorkerClient(settings, safety: station.Interlock, executablePath: FixturePath())
+        { TestMachinePolicy = station.Policy };
         await worker.LoadPlanAsync(path);
+        await worker.ApplyStationAndDutAsync(new StationProfile(new Dictionary<string, string>()),
+            new DutIdentity("QUALIFIED-DUT") { OperatorName = "Qualification operator" });
         var run = await worker.RunAsync().WaitAsync(TimeSpan.FromSeconds(45));
         Assert.True(File.Exists(Path.Combine(root, "provider-released")), run.ErrorMessage);
         CheckTerminal(root);
@@ -526,6 +687,7 @@ public sealed class HelperWorkerQualificationTests
         {
             Operation("SpectrumAnalyzerSetInputImpedance", "ohms=1000000"); Operation("SpectrumAnalyzerSingleSweep"); Operation("SpectrumAnalyzerWaitOpc"); Operation("SpectrumAnalyzerFetchSpectrum", channel: "spectrum");
         }
+        NameQualificationSteps(plan);
         var path = Path.Combine(root.Path, "device.TapPlan"); plan.Save(path);
         if (!dc && !owned)
         {
@@ -540,6 +702,8 @@ public sealed class HelperWorkerQualificationTests
             await File.WriteAllTextAsync(Path.ChangeExtension(path, ".program.json"),
                 JsonSerializer.Serialize(new ProgramSidecar { SpectrumEnvelopes = [profile] }, ProgramCatalogJsonContext.Default.ProgramSidecar));
         }
+        var sidecarPath = Path.ChangeExtension(path, ".program.json");
+        if (!File.Exists(sidecarPath)) await File.WriteAllTextAsync(sidecarPath, "{}");
         var settings = new AppSettings
         {
             UseMockVisa = false,
@@ -547,9 +711,15 @@ public sealed class HelperWorkerQualificationTests
             ExportOpenTapResults = true,
             NativeGpibEndpoints = [new(Address, MaxMessageBytes: 1000000, DriverId: driver, Commissioning: commissioning, UngatedZeroSpanNormalModeConfirmed: dc ? null : true)]
         };
-        using var worker = new OpenTapWorkerClient(settings, executablePath: FixturePath()); await worker.LoadPlanAsync(path);
-        var execution = selected ? worker.RunSelectionAsync(Assert.Single(worker.StepTree).Path) : worker.RunAsync();
+        using var station = PhysicalAdmissionFixture.Create(root.Path, path, sidecarPath);
+        using var worker = new OpenTapWorkerClient(settings, safety: station.Interlock, executablePath: FixturePath())
+        { TestMachinePolicy = station.Policy };
+        await worker.LoadPlanAsync(path);
+        await worker.ApplyStationAndDutAsync(new StationProfile(new Dictionary<string, string>()),
+            new DutIdentity("QUALIFIED-DUT") { OperatorName = "Qualification operator" });
+        var execution = selected ? worker.RunSelectionAsync(worker.StepTree.First().Path) : worker.RunAsync();
         var run = await execution.WaitAsync(TimeSpan.FromSeconds(45)); evidence.Record(run); Assert.True(run.Result == RunResult.Passed, run.ErrorMessage); CheckTerminal(root.Path);
+        Assert.Equal(1, station.Interlock.Dispatches);
         if (scenario == "hp3585b-owned-zero-span") await CommissioningTests.VerifyCompositeAsync(root, run, commissioning);
         if (dc)
         {

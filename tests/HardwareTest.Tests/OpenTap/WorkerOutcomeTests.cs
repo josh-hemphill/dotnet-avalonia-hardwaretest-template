@@ -41,14 +41,14 @@ public sealed class WorkerOutcomeTests
 
         Assert.Null(error);
         var result = WorkerProtocol.ReadPayload(response, WorkerJsonContext.Default.WorkerSettingsApplyResult)!;
-        Assert.Equal(!reject, result.Applied);
-        Assert.Equal(reject, controller.EffectiveUseMockVisa);
-        Assert.Equal(reject, result.EffectiveUseMockVisa);
+        Assert.False(result.Applied);
+        Assert.True(controller.EffectiveUseMockVisa);
+        Assert.True(result.EffectiveUseMockVisa);
         if (reject) Assert.StartsWith("Native route declarations changed.", result.Reason);
+        else Assert.Contains("generation-bound", result.Reason);
         if (mode == SnapshotMode.Normal)
         {
-            Assert.Equal(reject, result.Snapshot!.EffectiveUseMockVisa);
-            if (!reject) Assert.Null(result.Reason);
+            Assert.True(result.Snapshot!.EffectiveUseMockVisa);
         }
         else
         {

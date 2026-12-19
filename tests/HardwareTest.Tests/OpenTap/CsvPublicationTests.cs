@@ -132,6 +132,123 @@ public sealed class CsvPublicationTests
         Assert.False(stream.CanWrite);
     }
 
+    [Fact]
+    public void Formula_like_headers_and_text_cells_are_inert_without_changing_csv_shape()
+    {
+        using var temp = new TempDataDirectory();
+        var exporter = new OpenTapFileResultExporter(temp.Path);
+        var step = Guid.NewGuid();
+        try
+        {
+            exporter.WriteUntyped(step, new ResultTable("Custom",
+            [
+                new("=Equals", new[] { "=2+2" }),
+                new("\t+Plus", new[] { "\t+2+2" }),
+                new("\r\n-Minus", new[] { "\r\n-2+2" }),
+                new(" @At,\"quoted\"", new[] { " @CONCAT(\"a,b\")" }),
+                new("Ordinary", new[] { "ordinary text" }),
+                new("Empty", new[] { string.Empty }),
+                new("Number", new[] { -12.5m }),
+            ]));
+        }
+        finally { exporter.Close(); }
+
+        var rows = ParseCsv(File.ReadAllText(Path.Combine(temp.Path, "Custom.csv")));
+        Assert.Equal(2, rows.Length);
+        Assert.All(rows, row => Assert.Equal(8, row.Length));
+        Assert.Equal(new[]
+        {
+            "StepRunId", "'=Equals", "'\t+Plus", "'\r\n-Minus", "' @At,\"quoted\"", "Ordinary", "Empty", "Number",
+        }, rows[0]);
+        Assert.Equal(new[]
+        {
+            step.ToString("D"), "'=2+2", "'\t+2+2", "'\r\n-2+2", "' @CONCAT(\"a,b\")", "ordinary text", "", "-12.5",
+        }, rows[1]);
+    }
+
+    [Fact]
+    public void Formula_like_metadata_cells_are_exported_as_inert_text()
+    {
+        using var temp = new TempDataDirectory();
+        var exporter = new OpenTapFileResultExporter(temp.Path);
+        var step = Guid.NewGuid();
+        var producer = Guid.NewGuid();
+        try
+        {
+            exporter.WriteLogicalSlot(step, producer, "\t=slot", " @owner,\"quoted\"");
+        }
+        finally { exporter.Close(); }
+
+        var rows = ParseCsv(File.ReadAllText(Path.Combine(temp.Path, "HardwareTest.AuthoredSlots.csv")));
+        Assert.Equal(2, rows.Length);
+        Assert.All(rows, row => Assert.Equal(4, row.Length));
+        Assert.Equal(new[] { "StepRunId", "ProducerStepId", "AuthoredLogicalSlot", "ActualOwnerSlot" }, rows[0]);
+        Assert.Equal(new[] { step.ToString("D"), producer.ToString("D"), "'\t=slot", "' @owner,\"quoted\"" }, rows[1]);
+    }
+
+    private static string[][] ParseCsv(string csv)
+    {
+        var rows = new List<string[]>();
+        var row = new List<string>();
+        var field = new StringBuilder();
+        var quoted = false;
+        csv = csv.TrimStart('\uFEFF');
+
+        for (var index = 0; index < csv.Length; index++)
+        {
+            var character = csv[index];
+            if (quoted)
+            {
+                if (character == '"' && index + 1 < csv.Length && csv[index + 1] == '"')
+                {
+                    _ = field.Append('"');
+                    index++;
+                }
+                else if (character == '"')
+                {
+                    quoted = false;
+                }
+                else
+                {
+                    _ = field.Append(character);
+                }
+
+                continue;
+            }
+
+            if (character == '"' && field.Length == 0)
+            {
+                quoted = true;
+            }
+            else if (character == ',')
+            {
+                row.Add(field.ToString());
+                _ = field.Clear();
+            }
+            else if (character is '\r' or '\n')
+            {
+                if (character == '\r' && index + 1 < csv.Length && csv[index + 1] == '\n') index++;
+                row.Add(field.ToString());
+                _ = field.Clear();
+                rows.Add([.. row]);
+                row.Clear();
+            }
+            else
+            {
+                _ = field.Append(character);
+            }
+        }
+
+        if (quoted) throw new InvalidDataException("CSV ended inside a quoted field.");
+        if (field.Length > 0 || row.Count > 0)
+        {
+            row.Add(field.ToString());
+            rows.Add([.. row]);
+        }
+
+        return [.. rows];
+    }
+
     private static ResultTable BooleanTable() => new(InstrumentResultTables.Boolean, [new("Value", new[] { true })]);
 
     private sealed class ObservedStream : MemoryStream

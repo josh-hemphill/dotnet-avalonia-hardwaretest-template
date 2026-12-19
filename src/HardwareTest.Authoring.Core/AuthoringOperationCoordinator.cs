@@ -93,13 +93,22 @@ public sealed class AuthoringOperationCoordinator(AuthoringChildProcessRunner ru
             Report(new("Waiting for authoring lane"));
             await Lane.WaitAsync(token).ConfigureAwait(false);
             entered = true;
+            using var workspaceLease = AuthoringWorkspaceLease.Open(Path.GetFullPath(workspaceRoot));
+            if (kind == AuthoringOperationKind.Pack)
+            {
+                // Bind the parent's plans handle from its own saved manifest before starting
+                // the child. The shared lease retains it through final publication.
+                var parent = AuthoringWorkspaceLoader.Load(workspaceLease);
+                parent.WorkspaceLease?.Dispose();
+            }
             // Workspace import reads saved plans and does not evaluate MSBuild.
             var inheritedEnvironment = kind == AuthoringOperationKind.ImportWorkspace
                 ? new Dictionary<string, string?>() : AuthoringBuildService.CaptureEnvironment();
             var importWorkspace = kind == AuthoringOperationKind.ImportWorkspace;
             var request = new AuthoringChildRequest(1, id, kind, Path.GetFullPath(workspaceRoot), owned,
                 importWorkspace || string.IsNullOrWhiteSpace(home) ? null : Path.GetFullPath(home), offline,
-                PackageRepositoryUrl: packageRepositoryUrl, ImportHomeOverride: importWorkspace ? NormalizeImportHome(home) : null);
+                PackageRepositoryUrl: packageRepositoryUrl, ImportHomeOverride: importWorkspace ? NormalizeImportHome(home) : null,
+                WorkspaceRootIdentity: workspaceLease.RootIdentity);
             _ = OperatingSystem.IsWindows()
                 ? Directory.CreateDirectory(owned)
                 : Directory.CreateDirectory(owned, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
@@ -107,9 +116,15 @@ public sealed class AuthoringOperationCoordinator(AuthoringChildProcessRunner ru
             {
                 if (!offlinePackagePath.EndsWith(".TapPackage", StringComparison.OrdinalIgnoreCase) && !offlinePackagePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
                     throw new AuthoringWorkspaceException("Choose a .TapPackage or .zip offline package.");
-                var bytes = await File.ReadAllBytesAsync(offlinePackagePath, token).ConfigureAwait(false);
-                await File.WriteAllBytesAsync(Path.Combine(owned, "import.TapPackage"), bytes, token).ConfigureAwait(false);
-                request = request with { OfflinePackageSha256 = AuthoringBuildService.Hash(bytes) };
+                var snapshot = AuthoringPackageImport.CaptureArchive(offlinePackagePath,
+                    Path.Combine(owned, "import.TapPackage"), token);
+                request = request with
+                {
+                    OfflinePackageSha256 = snapshot.Sha256,
+                    OfflinePackageLength = snapshot.CompressedBytes,
+                    OfflinePackageExpandedBytes = snapshot.ExpandedBytes,
+                    OfflinePackageEntries = snapshot.Entries
+                };
             }
             var requestPath = Path.Combine(owned, "request.json");
             await File.WriteAllBytesAsync(requestPath, JsonSerializer.SerializeToUtf8Bytes(request,
@@ -131,6 +146,9 @@ public sealed class AuthoringOperationCoordinator(AuthoringChildProcessRunner ru
                 throw new InvalidDataException("Child result does not belong to this operation.");
             if (exitCode != 0 || result.Error is not null)
                 throw new AuthoringWorkspaceException(result.Error ?? $"Authoring child exited with {exitCode}. See operation logs.");
+            if (!string.Equals(result.WorkspaceRootIdentity, workspaceLease.RootIdentity, StringComparison.Ordinal))
+                throw new InvalidDataException("Child workspace identity does not match the parent's retained root.");
+            workspaceLease.Revalidate();
             if (!AuthoringBuildService.EnvironmentIdentity(inheritedEnvironment).SequenceEqual(result.Environment))
                 throw new AuthoringWorkspaceException("BUILD_ENVIRONMENT_CHANGED: Child and parent inherited environments differ.");
             var value = result.Result ?? throw new InvalidDataException("Child omitted operation result.");
@@ -144,7 +162,13 @@ public sealed class AuthoringOperationCoordinator(AuthoringChildProcessRunner ru
             if (kind == AuthoringOperationKind.Pack)
             {
                 var snapshot = result.Snapshot ?? throw new InvalidDataException("Child omitted saved build identity.");
+                var planTrees = snapshot.Trees.Where(tree => tree.StageRelativePath == "workspace/plans").ToList();
+                if (planTrees.Count == 0 || planTrees.Any(tree =>
+                        tree.RootIdentity != workspaceLease.Plans.Identity
+                        || tree.Root != workspaceLease.Plans.DisplayPath))
+                    throw new InvalidDataException("Child plans identity differs from the retained parent directory.");
                 if (snapshot.Root != request.WorkspaceRoot || snapshot.Home != Path.Combine(owned, "home")
+                    || snapshot.WorkspaceRootIdentity != workspaceLease.RootIdentity
                     || snapshot.TuiHome != snapshot.Home || value.Build is null || value.Build.Receipt.SchemaVersion != 1 || value.Validation is not null
                     || !snapshot.Trees.Any(tree => tree.StageRelativePath == "operation-home" && tree.Root == selectedRoot && !tree.Materialize && tree.Recursive))
                 {
@@ -157,7 +181,7 @@ public sealed class AuthoringOperationCoordinator(AuthoringChildProcessRunner ru
                     throw new InvalidDataException("Child result differs from its durable receipt.");
                 }
 
-                var captured = snapshot.ToRequest();
+                var captured = snapshot.ToRequest(workspaceLease);
                 if (!captured.Inputs.SequenceEqual(value.Build.Receipt.Inputs) || !captured.Environment.SequenceEqual(value.Build.Receipt.Environment))
                     throw new InvalidDataException("Child snapshot identity differs from its durable receipt.");
                 using var prepared = new AuthoringPreparedBuild(captured, Path.Combine(owned, "prepared"), value.Build);
@@ -189,8 +213,10 @@ public sealed class AuthoringOperationCoordinator(AuthoringChildProcessRunner ru
                 var manifest = result.ManifestIdentity ?? throw new InvalidDataException("Child omitted workspace identity.");
                 if (manifest.Root != request.WorkspaceRoot || manifest.StageRelativePath != "workspace")
                     throw new InvalidDataException("Child workspace identity does not match this request.");
-                var identity = new AuthoringBuildRequest(request.WorkspaceRoot, new PackOptions(), [selected, manifest], inheritedEnvironment);
-                var workspaceIdentity = new AuthoringBuildRequest(request.WorkspaceRoot, new PackOptions(), [manifest], inheritedEnvironment);
+                var identity = new AuthoringBuildRequest(request.WorkspaceRoot, new PackOptions(), [selected, manifest],
+                    inheritedEnvironment, workspaceLease);
+                var workspaceIdentity = new AuthoringBuildRequest(request.WorkspaceRoot, new PackOptions(), [manifest],
+                    inheritedEnvironment, workspaceLease);
                 await Task.Run(() =>
                 {
                     CheckCurrent();
@@ -200,6 +226,7 @@ public sealed class AuthoringOperationCoordinator(AuthoringChildProcessRunner ru
                 }, token).ConfigureAwait(false);
             }
             CheckCurrent();
+            workspaceLease.Revalidate();
             return value;
         }
         finally

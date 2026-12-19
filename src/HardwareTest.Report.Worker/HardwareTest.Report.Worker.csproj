@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>HardwareTest.Report.Worker</RootNamespace>
+    <Description>Killable native Typst compilation and PDF preview worker for HardwareTest</Description>
+    <IsPackable>false</IsPackable>
+    <PublishSelfContained>true</PublishSelfContained>
+    <PublishSingleFile>false</PublishSingleFile>
+    <PublishTrimmed>false</PublishTrimmed>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../HardwareTest.Reporting.Pdf/HardwareTest.Reporting.Pdf.csproj" />
+  </ItemGroup>
+  <Target Name="MarkDedicatedReportWorkerBuildRuntime" AfterTargets="Build">
+    <WriteLinesToFile File="$(TargetDir).OpenTapIgnore"
+                      Lines="Dedicated report worker runtime; do not scan for OpenTAP plugins."
+                      Overwrite="true" />
+  </Target>
+  <Target Name="MarkDedicatedReportWorkerPublishedRuntime"
+          AfterTargets="Publish"
+          Condition="'$(PublishDir)' != ''">
+    <WriteLinesToFile File="$(PublishDir).OpenTapIgnore"
+                      Lines="Dedicated report worker runtime; do not scan for OpenTAP plugins."
+                      Overwrite="true" />
+  </Target>
+</Project>

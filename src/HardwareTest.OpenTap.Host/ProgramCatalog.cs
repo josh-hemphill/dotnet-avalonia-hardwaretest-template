@@ -134,6 +134,12 @@ public partial class ProgramCatalogJsonContext : JsonSerializerContext;
 public static class ProgramCatalog
 {
     public static IReadOnlyList<ProgramCatalogEntry> Enumerate(IEnumerable<string>? extraDirectories = null)
+        => EnumerateCore(extraDirectories, false);
+
+    public static IReadOnlyList<ProgramCatalogEntry> EnumerateMockSmoke(IEnumerable<string> directories)
+        => EnumerateCore(directories, true);
+
+    private static IReadOnlyList<ProgramCatalogEntry> EnumerateCore(IEnumerable<string>? extraDirectories, bool mockSmoke)
     {
         var byId = new Dictionary<string, ProgramCatalogEntry>(StringComparer.OrdinalIgnoreCase);
 
@@ -157,7 +163,7 @@ public static class ProgramCatalog
                     continue;
                 }
 
-                byId[id] = FromTapPlanFile(file, id);
+                byId[id] = FromTapPlanFile(file, id, mockSmoke);
             }
         }
 
@@ -366,12 +372,13 @@ public static class ProgramCatalog
     public static ProgramCatalogEntry FromFile(string file)
         => FromTapPlanFile(Path.GetFullPath(file), Path.GetFileNameWithoutExtension(file));
 
-    private static ProgramCatalogEntry FromTapPlanFile(string file, string id)
+    private static ProgramCatalogEntry FromTapPlanFile(string file, string id, bool mockSmoke = false)
     {
         var planHash = BenchProgramHandoff.Hash(File.ReadAllBytes(file));
         var sidecar = TryLoadSidecar(file, id, out var declarationError, out var sidecarHash);
         var family = string.IsNullOrWhiteSpace(sidecar?.DutFamily) ? "generic" : sidecar.DutFamily.Trim();
-        var requirements = BuildRequirements(sidecar, family);
+        var requirements = ProgramRequirements.FromSidecar(sidecar, family,
+            mockSmoke && ResolveProgramKind(sidecar) == ProgramKinds.StationHealth);
         var kinds = sidecar?.ReportKinds is { Length: > 0 }
             ? (IReadOnlyList<string>)sidecar.ReportKinds
             : [HardwareTest.Core.Runs.ReportKinds.Status];
@@ -404,31 +411,6 @@ public static class ProgramCatalog
             SessionFieldDeclarationError = ProgramSessionField.DeclarationError(sidecar?.SessionFields),
             PlanSha256 = planHash,
             SidecarSha256 = sidecarHash,
-        };
-    }
-
-    internal static ProgramRequirements BuildRequirements(ProgramSidecar? sidecar, string family)
-    {
-        var baseline = ProgramRequirements.FromFamily(family);
-        if (sidecar is null)
-        {
-            return baseline;
-        }
-
-        // Program metadata may add evidence requirements, but it cannot remove the
-        // deployment baseline. Trusted built-ins declare their exceptions directly.
-        var fields = RequiredFieldIds.FromSidecar(sidecar);
-        return new ProgramRequirements
-        {
-            RequireSerial = baseline.RequireSerial || RequiredFieldIds.Contains(fields, RequiredFieldIds.Serial)
-                || sidecar.RequireSerial == true,
-            RequirePartNumber = baseline.RequirePartNumber || RequiredFieldIds.Contains(fields, RequiredFieldIds.PartNumber)
-                || sidecar.RequirePartNumber == true,
-            RequireRevision = baseline.RequireRevision || RequiredFieldIds.Contains(fields, RequiredFieldIds.Revision)
-                || sidecar.RequireRevision == true,
-            RequireOperator = baseline.RequireOperator || RequiredFieldIds.Contains(fields, RequiredFieldIds.Operator)
-                || sidecar.RequireOperator == true,
-            SessionFields = sidecar.SessionFields ?? [],
         };
     }
 

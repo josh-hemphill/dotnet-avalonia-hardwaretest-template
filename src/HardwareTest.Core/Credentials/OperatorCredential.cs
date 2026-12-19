@@ -34,6 +34,137 @@ public static class AttestationSignatureFormat
     public const string DetachedSidecar = "detached-sidecar";
 }
 
+/// <summary>Protected runtime source used to issue an attestation.</summary>
+public static class AttestationSource
+{
+    public const string PhysicalCredential = "physical-credential";
+    public const string IsolatedMock = "isolated-nonproduction-mock";
+}
+
+/// <summary>The irreversible operation authorized by one report evidence decision.</summary>
+public enum ReportActionKind
+{
+    Print,
+    SaveCopy,
+    ExportPackage,
+}
+
+/// <summary>The bytes or staged package presented at the final submission boundary.</summary>
+public sealed record ReportActionSubmission(string Path, bool IsPackage = false);
+
+/// <summary>
+/// One-shot, in-memory authority for an exact report action. Construction is restricted to the
+/// reporting verifier; callers must adopt the expected transition before a backend can consume it.
+/// </summary>
+public sealed class ReportActionAuthorization : IDisposable
+{
+    private readonly Action<ReportActionSubmission> _consume;
+    private readonly Action<Guid> _revoke;
+    private int _state;
+    private readonly object _transitionLock = new();
+    private Guid? _directedTransition;
+
+    /// Reserve a newly minted grant for exactly one caller-owned navigation or selection change.
+    public bool TryBindTransition(Guid id)
+    {
+        lock (_transitionLock)
+        {
+            if (id == Guid.Empty || id == TransitionId || _directedTransition.HasValue || Volatile.Read(ref _state) != 0)
+                return false;
+            _directedTransition = id;
+            return true;
+        }
+    }
+
+    internal ReportActionAuthorization(
+        Guid transitionId,
+        ReportActionKind action,
+        string runId,
+        string revisionId,
+        string reportKind,
+        string pdfPath,
+        Action<ReportActionSubmission> consume,
+        Action<Guid> revoke)
+    {
+        TransitionId = transitionId;
+        Action = action;
+        RunId = runId;
+        RevisionId = revisionId;
+        ReportKind = reportKind;
+        PdfPath = pdfPath;
+        _consume = consume;
+        _revoke = revoke;
+    }
+
+    public Guid TransitionId { get; }
+    public ReportActionKind Action { get; }
+    public string RunId { get; }
+    public string RevisionId { get; }
+    public string ReportKind { get; }
+    public string PdfPath { get; }
+    public bool IsActive => Volatile.Read(ref _state) is 0 or 1;
+    public bool IsAdopted => Volatile.Read(ref _state) == 1;
+
+    /// <summary>Transfers an exact, verified loaded revision from navigation into its action backend.</summary>
+    public bool TryAdopt(
+        Guid expectedTransitionId,
+        string runId,
+        string revisionId,
+        string reportKind,
+        string pdfPath)
+    {
+        lock (_transitionLock)
+        {
+            if (expectedTransitionId != (_directedTransition ?? TransitionId)
+                || !string.Equals(runId, RunId, StringComparison.Ordinal)
+                || !string.Equals(revisionId, RevisionId, StringComparison.Ordinal)
+                || !string.Equals(reportKind, ReportKind, StringComparison.OrdinalIgnoreCase)
+                || !ReportActionPath.Equals(pdfPath, PdfPath))
+            {
+                Dispose();
+                return false;
+            }
+
+            return Interlocked.CompareExchange(ref _state, 1, 0) == 0;
+        }
+    }
+
+    /// <summary>Consumes the authority exactly once at the irreversible backend boundary.</summary>
+    public void Consume(ReportActionSubmission submission)
+    {
+        ArgumentNullException.ThrowIfNull(submission);
+        if (Interlocked.CompareExchange(ref _state, 2, 1) != 1)
+        {
+            throw new InvalidOperationException("Report action authorization was not adopted or was already consumed.");
+        }
+
+        try
+        {
+            _consume(submission);
+        }
+        catch
+        {
+            _revoke(TransitionId);
+            throw;
+        }
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _state, 2) != 2)
+        {
+            _revoke(TransitionId);
+        }
+    }
+}
+
+internal static class ReportActionPath
+{
+    public static bool Equals(string? left, string? right)
+        => string.Equals(left, right,
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+}
+
 /// Identity read from a smart card chip or contactless tap.
 public sealed class OperatorCredential
 {
@@ -62,6 +193,12 @@ public sealed class ReportAttestation
     public string? SignatureFormat { get; set; }
     public bool EmbeddedInPdf { get; set; }
     public DateTimeOffset CapturedAt { get; set; }
+    /// <summary>Actual snapped broker source, never a label supplied by persisted evidence.</summary>
+    public string? Source { get; set; }
+    public bool NonProduction { get; set; }
+    public string? StationId { get; set; }
+    public string? PolicyVersion { get; set; }
+    public string? PolicyDigest { get; set; }
 }
 
 /// Outcome of WaitForPresence / TrySign.
@@ -158,4 +295,6 @@ public sealed class ReportAttestationResult
     public OperatorCredential? Credential { get; init; }
     public string Message { get; init; } = string.Empty;
     public ReportAttestation? Attestation { get; init; }
+    /// <summary>Unpersisted one-shot authority; sign-only operations intentionally leave this null.</summary>
+    public ReportActionAuthorization? Authorization { get; init; }
 }

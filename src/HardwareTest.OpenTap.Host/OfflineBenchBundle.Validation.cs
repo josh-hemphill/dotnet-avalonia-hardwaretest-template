@@ -15,7 +15,18 @@ public static partial class OfflineBenchBundle
 
     public static OfflineBenchBundleManifest Validate(string root, string? targetOS = null,
         string? targetArchitecture = null, CancellationToken cancellationToken = default)
-        => Capture(root, targetOS, targetArchitecture, cancellationToken).Manifest;
+        => CaptureCore(root, targetOS, targetArchitecture, cancellationToken,
+            requireDeploymentApproval: true, approvalPolicy: null).Manifest;
+
+    internal static OfflineBenchBundleManifest Validate(string root, HardwareTest.MachinePolicy.MachinePolicySnapshot approvalPolicy,
+        string? targetOS = null, string? targetArchitecture = null, CancellationToken cancellationToken = default)
+        => CaptureCore(root, targetOS, targetArchitecture, cancellationToken,
+            requireDeploymentApproval: true, approvalPolicy: approvalPolicy).Manifest;
+
+    internal static OfflineBenchBundleManifest ValidateForExport(string root, string? targetOS,
+        string? targetArchitecture, CancellationToken cancellationToken = default)
+        => CaptureCore(root, targetOS, targetArchitecture, cancellationToken,
+            requireDeploymentApproval: false, approvalPolicy: null).Manifest;
 
     public static string Describe(OfflineBenchBundleManifest manifest)
     {
@@ -39,11 +50,29 @@ public static partial class OfflineBenchBundle
     }
 
     internal static OfflineBenchSnapshot Capture(string root, string? targetOS, string? targetArchitecture, CancellationToken cancellationToken)
+        => CaptureCore(root, targetOS, targetArchitecture, cancellationToken,
+            requireDeploymentApproval: true, approvalPolicy: null);
+
+    internal static OfflineBenchSnapshot Capture(string root, string? targetOS, string? targetArchitecture,
+        CancellationToken cancellationToken, HardwareTest.MachinePolicy.MachinePolicySnapshot approvalPolicy)
+        => CaptureCore(root, targetOS, targetArchitecture, cancellationToken,
+            requireDeploymentApproval: true, approvalPolicy: approvalPolicy);
+
+    private static OfflineBenchSnapshot CaptureCore(string root, string? targetOS, string? targetArchitecture,
+        CancellationToken cancellationToken, bool requireDeploymentApproval,
+        HardwareTest.MachinePolicy.MachinePolicySnapshot? approvalPolicy)
     {
         root = Path.GetFullPath(root);
         var tree = OfflineBenchPaths.Tree(root);
         if (!tree.TryGetValue(ManifestFileName, out var manifestPath)) throw new InvalidDataException("Select a complete offline bench bundle containing offline-bench.json.");
         var manifestBytes = ReadOwned(manifestPath, 4 * 1024 * 1024, cancellationToken);
+        HardwareTest.MachinePolicy.MachineOfflineBundlePin? deploymentApproval = null;
+        if (requireDeploymentApproval)
+        {
+            deploymentApproval = approvalPolicy is null
+                ? ExecutablePackageTrust.RequireOfflineBundleManifest(manifestBytes)
+                : ExecutablePackageTrust.RequireOfflineBundleManifest(manifestBytes, approvalPolicy);
+        }
         RequireUniqueJson(manifestBytes);
         var manifest = JsonSerializer.Deserialize(manifestBytes, OfflineBenchJsonContext.Default.OfflineBenchBundleManifest)
             ?? throw new InvalidDataException("Offline bench manifest is empty.");
@@ -57,6 +86,13 @@ public static partial class OfflineBenchBundle
             || (targetArchitecture is not null && !manifest.TargetArchitecture.Equals(targetArchitecture, StringComparison.OrdinalIgnoreCase)))
         {
             throw new InvalidDataException($"Bundle target {manifest.TargetOS}/{manifest.TargetArchitecture} does not match this operator. Inspect it on its intended target.");
+        }
+        if (deploymentApproval is not null
+            && (deploymentApproval.TargetOS != manifest.TargetOS
+                || deploymentApproval.TargetArchitecture != manifest.TargetArchitecture
+                || deploymentApproval.RequiredOperatorBuild != manifest.RequiredOperatorBuild))
+        {
+            throw new InvalidDataException("Offline bundle target or engine identity differs from its protected machine-policy pin.");
         }
 
         BenchProgramHandoff.RequireCustomPlanId(manifest.PlanId);
