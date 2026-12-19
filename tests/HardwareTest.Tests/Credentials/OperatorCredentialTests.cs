@@ -1038,7 +1038,8 @@ public sealed class ReportAttestationServiceTests
             Pkcs11LibraryPath = "injected",
             ApprovedReportSignerThumbprints = [token.Credential.Thumbprint!],
         };
-        var pkcs11 = new Pkcs11OperatorCredentialBroker(settings, _ => backend, signPdf: PadesSignature.TrySign);
+        var pkcs11 = new Pkcs11OperatorCredentialBroker(() => MachinePolicyFixture.Policy(), _ => backend,
+            new MachinePolicyFixture.NativeTrust(), signPdf: PadesSignature.TrySign);
         var router = new SettingsBackedCredentialBroker(settings, new MockOperatorCredentialBroker(), pkcs11);
         var reports = new RecordingReportService
         {
@@ -1065,7 +1066,9 @@ public sealed class ReportAttestationServiceTests
             ReturnEmptyPdf = true,
             BeforeCompile = () => { Assert.True(token.Bound); Assert.False(token.Closed); }
         };
-        var service = new ReportAttestationService(new Pkcs11OperatorCredentialBroker(settings, _ => backend, signPdf: PadesSignature.TrySign),
+        var service = new ReportAttestationService(new Pkcs11OperatorCredentialBroker(
+                () => MachinePolicyFixture.Policy(), _ => backend, new MachinePolicyFixture.NativeTrust(),
+                signPdf: PadesSignature.TrySign),
             store, settings, reports: new Lazy<IReportService>(() => reports));
         var result = await service.AttestAsync(run, ReportKinds.Certification, token.Credential, "1234");
         Assert.False(result.Succeeded);
@@ -1083,7 +1086,9 @@ public sealed class ReportAttestationServiceTests
         using var token = new PreparedPkcs11Tests.TestToken(); using var cancellation = new CancellationTokenSource();
         var backend = new PreparedPkcs11Tests.TestBackend(token);
         var settings = ApprovedFor(token.Credential, new AppSettings { Pkcs11LibraryPath = "injected" });
-        var broker = new Pkcs11OperatorCredentialBroker(settings, _ => backend, signPdf: PadesSignature.TrySign);
+        var broker = new Pkcs11OperatorCredentialBroker(
+            () => MachinePolicyFixture.Policy(), _ => backend, new MachinePolicyFixture.NativeTrust(),
+            signPdf: PadesSignature.TrySign);
         var reports = new RecordingReportService { BeforeCompile = () => cancellation.Cancel() };
         var service = new ReportAttestationService(broker, store, settings, reports: new Lazy<IReportService>(() => reports));
         _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.AttestAsync(run, ReportKinds.Certification, token.Credential, "1234", cancellationToken: cancellation.Token));
@@ -1100,7 +1105,9 @@ public sealed class ReportAttestationServiceTests
         token.BeforeSign = () => cancellation.Cancel();
         var backend = new PreparedPkcs11Tests.TestBackend(token);
         var settings = ApprovedFor(token.Credential, new AppSettings { Pkcs11LibraryPath = "injected" });
-        var service = new ReportAttestationService(new Pkcs11OperatorCredentialBroker(settings, _ => backend, signPdf: PadesSignature.TrySign), store, settings);
+        var service = new ReportAttestationService(new Pkcs11OperatorCredentialBroker(
+            () => MachinePolicyFixture.Policy(), _ => backend, new MachinePolicyFixture.NativeTrust(),
+            signPdf: PadesSignature.TrySign), store, settings);
         _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.AttestAsync(run, ReportKinds.Certification, token.Credential, "1234", cancellationToken: cancellation.Token));
         Assert.Empty(run.Attestations); Assert.Null(ReportAttestationService.ResolveIssuedPdfPath(run, ReportKinds.Certification));
         Assert.Equal(1, token.SignCount); Assert.True(token.Closed); Assert.True(backend.Closed);
@@ -1117,7 +1124,9 @@ public sealed class ReportAttestationServiceTests
         using var token = new PreparedPkcs11Tests.TestToken { SignFailure = failure };
         var backend = new PreparedPkcs11Tests.TestBackend(token);
         var settings = ApprovedFor(token.Credential, new AppSettings { Pkcs11LibraryPath = "injected", AllowPresenceInLieuOfSigning = true });
-        var service = new ReportAttestationService(new Pkcs11OperatorCredentialBroker(settings, _ => backend, signPdf: PadesSignature.TrySign), store, settings);
+        var service = new ReportAttestationService(new Pkcs11OperatorCredentialBroker(
+            () => MachinePolicyFixture.Policy(), _ => backend, new MachinePolicyFixture.NativeTrust(),
+            signPdf: PadesSignature.TrySign), store, settings);
         var result = await service.AttestAsync(run, ReportKinds.Certification, token.Credential, "1234");
         Assert.False(result.Succeeded); Assert.False(result.PinRequired); Assert.Empty(run.Attestations);
         Assert.Null(ReportAttestationService.ResolveIssuedPdfPath(run, ReportKinds.Certification));

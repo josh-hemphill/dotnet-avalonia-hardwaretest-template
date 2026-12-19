@@ -3,6 +3,12 @@
   "dependencies": {
     "net10.0": {
       "hardwaretest.deployment": {
+        "type": "Project",
+        "dependencies": {
+          "HardwareTest.MachinePolicy": "[0.1.0, )"
+        }
+      },
+      "hardwaretest.machinepolicy": {
         "type": "Project"
       }
     },

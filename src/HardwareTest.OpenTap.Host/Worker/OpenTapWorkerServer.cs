@@ -16,8 +16,10 @@ public static class OpenTapWorkerServer
     public static Task RunAsync(Stream input, Stream output, CancellationToken cancellationToken)
         => RunCoreAsync(input, output, cancellationToken, null, null);
     internal static Task RunIsolatedAsync(Stream input, Stream output, Action expire,
-        Func<AppSettings, WorkerTransportComposition>? fixtureComposition = null)
-        => RunCoreAsync(input, output, CancellationToken.None, fixtureComposition, null, expire);
+        Func<AppSettings, WorkerTransportComposition>? fixtureComposition = null,
+        Action<string?>? machineScopeValidator = null)
+        => RunCoreAsync(input, output, CancellationToken.None, fixtureComposition, null, expire,
+            machineScopeValidator: machineScopeValidator);
 
     internal static Task RunAsync(Stream input, Stream output, CancellationToken cancellationToken,
         Func<AppSettings, WorkerTransportComposition> fixtureComposition, Action<OpenTapRunControlState>? beforeRunDispatch = null,
@@ -28,11 +30,11 @@ public static class OpenTapWorkerServer
     }
     private static async Task RunCoreAsync(Stream input, Stream output, CancellationToken cancellationToken,
         Func<AppSettings, WorkerTransportComposition>? fixtureComposition, Action<OpenTapRunControlState>? beforeRunDispatch, Action? expire = null,
-        Action<Thread>? launchDeadline = null)
+        Action<Thread>? launchDeadline = null, Action<string?>? machineScopeValidator = null)
     {
         var handler = new HeaderDelimitedMessageHandler(output, input, WorkerProtocol.CreateFormatter());
         using var rpc = new JsonRpc(handler);
-        var target = new RpcTarget(rpc, fixtureComposition, beforeRunDispatch, expire, launchDeadline);
+        var target = new RpcTarget(rpc, fixtureComposition, beforeRunDispatch, expire, launchDeadline, machineScopeValidator);
         rpc.AddLocalRpcTarget(target);
         rpc.Disconnected += (_, _) => target.Disconnect();
         rpc.StartListening();
@@ -66,7 +68,8 @@ public static class OpenTapWorkerServer
         Func<OpenTapSession> requireSession,
         Func<WorkerSnapshot> requireSnapshot,
         OpenTapRunControlState? admittedRunControl,
-        Func<AppSettings, WorkerTransportComposition>? fixtureComposition)
+        Func<AppSettings, WorkerTransportComposition>? fixtureComposition,
+        Action<string?>? machineScopeValidator = null)
     {
         var method = envelope.Method;
 
@@ -98,6 +101,7 @@ public static class OpenTapWorkerServer
                         var init = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerInitRequest);
                         if (init?.ProtocolVersion != WorkerProtocol.SchemaVersion)
                             throw new InvalidDataException("Stop watchdog protocol mismatch. Install matching Operator and Worker versions.");
+                        machineScopeValidator?.Invoke(init.MachinePolicyIdentity);
                         var settings = WorkerStartupConfiguration.Prepare(init.Settings ?? new AppSettings()).CopySettings();
                         var composition = fixtureComposition?.Invoke(settings);
                         if (fixtureComposition is not null && (composition?.Managed is null || composition.OpenNative is null))
@@ -507,7 +511,7 @@ public static class OpenTapWorkerServer
     }
 
     private sealed class RpcTarget(JsonRpc rpc, Func<AppSettings, WorkerTransportComposition>? fixtureComposition, Action<OpenTapRunControlState>? beforeRunDispatch,
-        Action? expire, Action<Thread>? launchDeadline)
+        Action? expire, Action<Thread>? launchDeadline, Action<string?>? machineScopeValidator)
     {
         private readonly ILogger _log = Log.ForContext(typeof(OpenTapWorkerServer));
         private OpenTapSession? _session;
@@ -780,7 +784,7 @@ public static class OpenTapWorkerServer
                 {
                     return DispatchAsync(envelope, session => _session = session, () => _visa, visa => _visa = visa,
                     () => _settings, settings => _settings = settings, _log, WriteOk, WriteError, WriteEvent,
-                    RequireSession, RequireSnapshot, admittedControl, fixtureComposition);
+                    RequireSession, RequireSnapshot, admittedControl, fixtureComposition, machineScopeValidator);
                 }
 
                 Exception? executionFailure = null;

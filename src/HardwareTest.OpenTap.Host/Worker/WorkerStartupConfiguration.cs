@@ -30,13 +30,22 @@ internal sealed class WorkerStartupConfiguration
         SimulationDigest = settings.NativeGpibSimulation?.Sha256;
         UseMockVisa = settings.UseMockVisa;
         InterfaceClearEnabled = !UseMockVisa && routes.Any(route => route.EnableInterfaceClearOnSafetyStop);
-        InitPayload = WorkerProtocol.SerializePayload(new WorkerInitRequest { Settings = settings }, WorkerJsonContext.Default.WorkerInitRequest);
+        InitPayload = WorkerProtocol.SerializePayload(new WorkerInitRequest
+        {
+            Settings = settings,
+            MachinePolicyIdentity = string.IsNullOrWhiteSpace(settings.MachinePolicyIdentity)
+                ? null
+                : settings.MachinePolicyIdentity,
+        }, WorkerJsonContext.Default.WorkerInitRequest);
     }
     internal static WorkerStartupConfiguration Prepare(AppSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
         var bytes = JsonSerializer.SerializeToUtf8Bytes(settings, WorkerJsonContext.Default.AppSettings);
         var owned = JsonSerializer.Deserialize(bytes, WorkerJsonContext.Default.AppSettings) ?? throw new InvalidDataException("Worker settings are missing.");
+        owned.MachinePolicyIdentity = settings.MachinePolicyIdentity;
+        owned.MachinePolicyGeneration = settings.MachinePolicyGeneration;
+        owned.MachinePolicyInstallationPath = settings.MachinePolicyInstallationPath;
         return new(owned);
     }
     internal AppSettings CopySettings() => WorkerProtocol.ReadPayload(new WorkerEnvelope { Payload = InitPayload }, WorkerJsonContext.Default.WorkerInitRequest)?.Settings
