@@ -180,6 +180,12 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
             // even in an otherwise clean process. Never copy caller overrides.
             var windows = Path.GetDirectoryName(Environment.SystemDirectory)
                 ?? throw new InvalidDataException("Windows system directory is unavailable.");
+            // CommonApplicationData may be registered relative to %SystemDrive%.
+            // Resolve the drive from the OS, independent of caller configuration.
+            var volume = Path.GetPathRoot(windows);
+            if (volume is not { Length: 3 } || volume[1] != ':')
+                throw new InvalidDataException("Windows system volume is unavailable.");
+            psi.Environment["SystemDrive"] = volume[..2];
             psi.Environment["SystemRoot"] = windows;
             psi.Environment["WINDIR"] = windows;
             psi.Environment["ProgramData"] = HardwareTest.MachinePolicy.WindowsAuthority.CommonData();
