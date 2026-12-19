@@ -156,7 +156,7 @@ public sealed class RunRetentionServiceTests
     }
 }
 
-public sealed class ExportTargetServiceTests
+public sealed partial class ExportTargetServiceTests
 {
     [Fact]
     public void WriteAtomic_and_ExportPackage_round_trip()

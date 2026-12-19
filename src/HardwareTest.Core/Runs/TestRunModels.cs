@@ -107,6 +107,10 @@ public sealed class TestRunRecord
     /// Runtime: version found on disk.
     [JsonIgnore]
     public int StoredSchemaVersion { get; set; }
+
+    /// <summary>Runtime owner established by a trusted run store; never accepted from persisted metadata.</summary>
+    [JsonIgnore]
+    public string? EvidenceDirectory { get; internal set; }
 }
 
 /// One Typst PDF generated for a run (status, certification, …).

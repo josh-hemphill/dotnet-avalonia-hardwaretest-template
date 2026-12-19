@@ -55,14 +55,17 @@ public sealed class FileRunStore : IRunStore
     public FileRunStore(string runsDirectory, bool? scriptedRuns)
     {
         _scriptedRuns = scriptedRuns;
-        _runsDirectory = runsDirectory;
+        _runsDirectory = Path.GetFullPath(runsDirectory);
         _ = Directory.CreateDirectory(_runsDirectory);
+        RunEvidenceFiles.RequireOrdinaryDirectory(_runsDirectory);
     }
 
     public string GetRunDirectory(string runId)
     {
+        RunEvidenceFiles.RequireOrdinaryDirectory(_runsDirectory);
         var dir = PathContainment.CombineUnderRoot(_runsDirectory, Sanitize(runId));
         _ = Directory.CreateDirectory(dir);
+        RunEvidenceFiles.RequireOrdinaryDirectory(dir);
         return dir;
     }
 
@@ -87,12 +90,15 @@ public sealed class FileRunStore : IRunStore
                     run.AppVersion));
         }
 
-        RequireReadableEvidence(run, "run " + run.RunId);
         var dir = GetRunDirectory(run.RunId);
+        RequireOwnedRunId(run, run.RunId, dir);
+        RequireReadableEvidence(run, "run " + run.RunId, dir, bindEvidencePaths: false);
+        RequireRunDocumentFiles(Path.Combine(dir, "run.json"));
         DocumentSchemaGate.RequireWritable(SchemaDocumentTypes.TestRunRecord, run.SchemaVersion,
             SchemaVersions.TestRunRecord, Path.Combine(dir, "run.json"), run.AppVersion);
         using var write = await ReportRevisions.LockWriteAsync(dir, cancellationToken).ConfigureAwait(false);
         var candidate = ReportRevisions.Clone(run);
+        RunEvidenceFiles.BindToRunDirectory(candidate, dir);
         StationHealthEvidence.Validate(candidate, seal: true);
         if (publication is null)
         {
@@ -106,8 +112,10 @@ public sealed class FileRunStore : IRunStore
                 throw new InvalidOperationException("The saved run changed while report evidence was being prepared. Reload the run and retry.");
             if (stored is not null) ReportRevisions.MergeHistory(candidate, stored.Run, publication.WorkingKinds);
         }
+        RunEvidenceFiles.BindToRunDirectory(candidate, dir);
+        var persisted = RunEvidenceFiles.CloneForPersistence(candidate, dir);
         var path = Path.Combine(dir, "run.json");
-        await CurrentDocumentFile.WriteAsync(path, candidate, AppJsonContext.Default.TestRunRecord,
+        await CurrentDocumentFile.WriteAsync(path, persisted, AppJsonContext.Default.TestRunRecord,
                 SchemaDocumentTypes.TestRunRecord, run.SchemaVersion, SchemaVersions.TestRunRecord, cancellationToken)
             .ConfigureAwait(false);
         ReportRevisions.PublishHistory(run, candidate);
@@ -115,22 +123,30 @@ public sealed class FileRunStore : IRunStore
 
     public async Task<TestRunRecord?> LoadAsync(string runId, CancellationToken cancellationToken = default)
     {
-        var path = Path.Combine(GetRunDirectory(runId), "run.json");
-        var (run, status) = await CurrentDocumentFile.ReadAsync(path, AppJsonContext.Default.TestRunRecord,
+        var directory = GetRunDirectory(runId);
+        var path = Path.Combine(directory, "run.json");
+        RequireRunDocumentFiles(path);
+        var (run, status, bytes) = await CurrentDocumentFile.ReadWithBytesAsync(path, AppJsonContext.Default.TestRunRecord,
             SchemaDocumentTypes.TestRunRecord, SchemaVersions.TestRunRecord, cancellationToken).ConfigureAwait(false);
         if (run is null) return null;
-        RequireReadableEvidence(run, path);
+        RequireExactDocumentBytes(directory, path, bytes);
+        RequireOwnedRunId(run, runId, directory);
+        RequireReadableEvidence(run, path, directory, bindEvidencePaths: true);
         ApplySchemaStatus(run, status);
         return run;
     }
 
     public async Task<RunEvidenceSnapshot?> LoadEvidenceSnapshotAsync(string runId, CancellationToken cancellationToken = default)
     {
-        var path = Path.Combine(GetRunDirectory(runId), "run.json");
+        var directory = GetRunDirectory(runId);
+        var path = Path.Combine(directory, "run.json");
+        RequireRunDocumentFiles(path);
         var (run, status, bytes) = await CurrentDocumentFile.ReadWithBytesAsync(path, AppJsonContext.Default.TestRunRecord,
             SchemaDocumentTypes.TestRunRecord, SchemaVersions.TestRunRecord, cancellationToken).ConfigureAwait(false);
         if (run is null || bytes is null) return null;
-        RequireReadableEvidence(run, path);
+        RequireExactDocumentBytes(directory, path, bytes);
+        RequireOwnedRunId(run, runId, directory);
+        RequireReadableEvidence(run, path, directory, bindEvidencePaths: true);
         ApplySchemaStatus(run, status);
         return new RunEvidenceSnapshot(run, bytes);
     }
@@ -143,20 +159,20 @@ public sealed class FileRunStore : IRunStore
         {
             cancellationToken.ThrowIfCancellationRequested();
             var path = Path.Combine(dir, "run.json");
-            if (!File.Exists(path) && !File.Exists(path + ".bak"))
-            {
-                continue;
-            }
-
             TestRunRecord? run;
             try
             {
-                var (Document, Status) = await CurrentDocumentFile.ReadAsync(path, AppJsonContext.Default.TestRunRecord,
+                RunEvidenceFiles.RequireOrdinaryDirectory(dir);
+                RequireRunDocumentFiles(path);
+                if (!File.Exists(path) && !File.Exists(path + ".bak")) continue;
+                var (Document, Status, Bytes) = await CurrentDocumentFile.ReadWithBytesAsync(path, AppJsonContext.Default.TestRunRecord,
                     SchemaDocumentTypes.TestRunRecord, SchemaVersions.TestRunRecord, cancellationToken).ConfigureAwait(false);
                 run = Document;
                 if (run is not null)
                 {
-                    RequireReadableEvidence(run, path);
+                    RequireExactDocumentBytes(dir, path, Bytes);
+                    RequireOwnedRunId(run, Path.GetFileName(dir), dir);
+                    RequireReadableEvidence(run, path, dir, bindEvidencePaths: true);
                     ApplySchemaStatus(run, Status);
                 }
             }
@@ -201,7 +217,7 @@ public sealed class FileRunStore : IRunStore
         run.IsSchemaReadOnly = status.IsReadOnly;
     }
 
-    private void RequireReadableEvidence(TestRunRecord run, string path)
+    private void RequireReadableEvidence(TestRunRecord run, string path, string runDirectory, bool bindEvidencePaths)
     {
         StationHealthEvidence.Validate(run);
         _ = CommissioningKey.Resolve(run);
@@ -214,6 +230,33 @@ public sealed class FileRunStore : IRunStore
             || run.ReferenceEvaluations.Any(evaluation => evaluation is null))
         {
             throw new InvalidDataException($"Saved run has incomplete reference evidence: {path}. Preserve the original file and open another run or restore an intact copy.");
+        }
+
+        if (bindEvidencePaths) RunEvidenceFiles.BindToRunDirectory(run, runDirectory);
+        else RunEvidenceFiles.Validate(run, runDirectory);
+    }
+
+    private static void RequireRunDocumentFiles(string path)
+    {
+        RunEvidenceFiles.RequireRunDocument(path);
+        RunEvidenceFiles.RequireRunDocument(path + ".bak");
+    }
+
+    private static void RequireExactDocumentBytes(string directory, string path, byte[]? expected)
+    {
+        if (expected is null
+            || !RunEvidenceFiles.MatchesDocument(directory, path, expected))
+            throw new InvalidDataException("Saved run changed while its ownership record was being read.");
+    }
+
+    private static void RequireOwnedRunId(TestRunRecord run, string expectedRunId, string directory)
+    {
+        if (string.IsNullOrWhiteSpace(run.RunId)
+            || !string.Equals(run.RunId, expectedRunId, StringComparison.Ordinal)
+            || !string.Equals(Path.GetFileName(directory), Sanitize(run.RunId),
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+        {
+            throw new InvalidDataException("Saved run identity does not match its independently selected directory.");
         }
     }
 

@@ -222,7 +222,8 @@ internal sealed class CapturingExportTargetService : IExportTargetService
     public string ExportPackage(
         ExportTarget target,
         string packageFolderName,
-        IEnumerable<(string SourcePath, string RelativeName)> files)
+        IEnumerable<(string SourcePath, string RelativeName)> files,
+        ExportPublicationAuthorization? authorization = null)
     {
         var dest = Path.Combine(
             Path.GetTempPath(),
@@ -241,6 +242,7 @@ internal sealed class CapturingExportTargetService : IExportTargetService
             File.Copy(source, outPath, overwrite: true);
         }
 
+        authorization?.ValidateAndConsume();
         LastPackageDir = dest;
         return dest;
     }
