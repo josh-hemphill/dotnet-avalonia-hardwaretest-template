@@ -209,7 +209,7 @@ public static class AuthoringCli
             if (packageLock is not null)
             {
                 scratch = Directory.CreateTempSubdirectory("ht-package-lock-import-");
-                localPackages = StationWorkspacePackages.StageLockedAsync(packageLock, scratch.FullName, StationDeployment.CurrentRid).GetAwaiter().GetResult();
+                localPackages = StationWorkspacePackages.StageLockedAsync(packageLock, scratch.FullName, StationDeployment.CurrentRid, default, approvalPolicy).GetAwaiter().GetResult();
             }
 
             var selectedHome = Path.GetFullPath(string.IsNullOrWhiteSpace(homeDirectory)

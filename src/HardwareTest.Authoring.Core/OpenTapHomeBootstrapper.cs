@@ -150,7 +150,8 @@ public sealed class OpenTapHomeBootstrapper : IOpenTapHomeBootstrapper
         InstallOptionalFilePackage(options.TuiPackagePath, homeRoot, workspace.Manifest,
             options.AllowUnsignedDevelopmentPackages, options.CancellationToken, packageBudget, ApprovalPolicy);
         if (options.LocalPackages.Count > 0) AuthoringLocalPackages.Install(options.LocalPackages, new OpenTapHome(homeRoot),
-            options.AllowUnsignedDevelopmentPackages, options.CancellationToken, packageBudget, ApprovalPolicy);
+            options.AllowUnsignedDevelopmentPackages, options.CancellationToken, packageBudget, ApprovalPolicy,
+            ArchiveLimits, BeforeParseImportedPackage);
 
         if (string.IsNullOrWhiteSpace(options.OfflinePackagePath) && !options.Offline)
             AuthoringPackageDownloads.Prepare(workspace.Manifest, homeRoot, options.PackageRepositoryUrl ?? AuthoringPackageDownloads.DefaultRepository,

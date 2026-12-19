@@ -57,6 +57,10 @@ public sealed class AuthoringImportBoundaryTests : IDisposable
         var snapshot = ExecutablePackageTrust.Capture(archivePath);
         var wrongPolicy = PackagePolicy(root, new string('0', 64), "Local", "1.0.0");
         Assert.Throws<InvalidDataException>(() => ExecutablePackageTrust.RequirePackageArchive(snapshot, wrongPolicy));
+        var parsed = false;
+        Assert.Throws<AuthoringWorkspaceException>(() => AuthoringLocalPackages.Install([archivePath], home,
+            approvalPolicy: wrongPolicy, beforeParse: _ => parsed = true));
+        Assert.False(parsed);
         var approval = ExecutablePackageTrust.RequirePackageArchive(snapshot, PackagePolicy(root, digest, "Local", "1.0.0"));
         Assert.Equal("Local", approval.Name);
         Assert.False(File.Exists(Path.Combine(home.Root, "Packages", "Local", "local.dll")));

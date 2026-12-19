@@ -121,10 +121,11 @@ public sealed partial class StationDeployment
         }
 
         var stagedPackages = new List<string>();
+        var remaining = StationWorkspacePackages.MaximumClosureBytes;
         foreach (var package in recipe.WorkspacePackages.Where(package => package.Rid is null || package.Rid == rid))
         {
             var staged = Path.Combine(scratch, $"dependency-{stagedPackages.Count}.TapPackage");
-            await StationWorkspacePackages.StageAsync(Resolve(input, package.Source), staged, package.Sha256, token).ConfigureAwait(false);
+            remaining -= await StationWorkspacePackages.StageAsync(Resolve(input, package.Source), staged, package.Sha256, token, remaining).ConfigureAwait(false);
             stagedPackages.Add(staged);
         }
         return [.. stagedPackages];

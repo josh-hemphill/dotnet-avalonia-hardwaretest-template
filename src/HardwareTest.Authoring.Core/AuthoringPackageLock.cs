@@ -8,7 +8,8 @@ namespace HardwareTest.Authoring;
 internal static class AuthoringPackageLock
 {
     internal static string Create(string workspaceRoot, string outputDirectory, string? packageFolder, string? repository,
-        Action<string>? progress, MachinePolicySnapshot? approvalPolicy = null)
+        Action<string>? progress, MachinePolicySnapshot? approvalPolicy = null,
+        AuthoringArchiveLimits? archiveLimits = null, Action<string>? beforeParse = null)
     {
         var rid = StationDeployment.CurrentRid;
         if (repository is not null) _ = AuthoringPackageDownloads.RepositoryUri(repository);
@@ -27,7 +28,7 @@ internal static class AuthoringPackageLock
                 DownloadMissing: repository is not null, RepositoryUrl: repository ?? AuthoringPackageDownloads.DefaultRepository)
             { Progress = progress };
             var inventory = new OfflineBenchPackageInventory(inputs.FullName, options, CancellationToken.None,
-                approvalPolicy: policy, packageBudget: packageBudget);
+                approvalPolicy: policy, packageBudget: packageBudget, archiveLimits: archiveLimits, beforeParse: beforeParse);
             var manifestPath = Path.Combine(Path.GetFullPath(workspaceRoot), AuthoringWorkspaceLoader.ManifestFileName);
             var captured = inventory.Capture(manifestPath);
             var workspace = AuthoringWorkspaceLoader.Load(workspaceRoot);
@@ -72,7 +73,8 @@ internal static class AuthoringPackageLock
                 archives.Add(path);
             }
 
-            AuthoringLocalPackages.Install(archives, home, budget: packageBudget, approvalPolicy: policy);
+            AuthoringLocalPackages.Install(archives, home, budget: packageBudget, approvalPolicy: policy,
+                archiveLimits: archiveLimits, beforeParse: beforeParse);
             var packageLock = new StationWorkspacePackageLock(1, rid, [.. packages]);
             using (var output = File.Open(Path.Combine(stage, StationWorkspacePackages.LockFileName), FileMode.CreateNew, FileAccess.Write))
                 JsonSerializer.Serialize(output, packageLock, StationDeploymentJson.Default.StationWorkspacePackageLock);

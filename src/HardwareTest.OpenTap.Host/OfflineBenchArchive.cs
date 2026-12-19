@@ -23,6 +23,8 @@ internal static class OfflineBenchArchive
         string? packageSha256 = null)
     {
         using var input = new MemoryStream(archiveBytes, writable: false);
+        if (input.Length > MaximumFileBytes) throw new InvalidDataException("Offline package exceeds the archive size limit.");
+        PackageDirectoryPreflight.RequireDeclaredEntryCount(input, 10_000, cancellationToken);
         using var zip = new ZipArchive(input, ZipArchiveMode.Read);
         var budget = sharedBudget ?? new OfflineBenchReadBudget();
         if (packageBudget is not null)
@@ -34,6 +36,14 @@ internal static class OfflineBenchArchive
         foreach (var entry in zip.Entries)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            var path = OfflineBenchPaths.Relative(entry.FullName.TrimEnd('/'));
+            var kind = (entry.ExternalAttributes >> 16) & 0xF000;
+            var directory = entry.FullName.EndsWith('/');
+            if (path.Split('/').Length > 32 || entry.Length > MaximumFileBytes
+                || (directory && entry.Length != 0) || (kind != 0 && kind != (directory ? 0x4000 : 0x8000))
+                || (Path.GetFileName(path).Equals("package.xml", StringComparison.OrdinalIgnoreCase) && entry.Length > 8L * 1024 * 1024)
+                || entry.CompressedLength < (entry.Length + 999) / 1000)
+                throw new InvalidDataException("Offline package entry exceeds the supported archive limits or has an unsupported type.");
             if (packageBudget is null) budget.Reserve(entry.Length);
             else packageBudget.ReserveExpanded(packageSha256!,
                 OfflineBenchPaths.Relative(entry.FullName.TrimEnd('/')), entry.Length);

@@ -74,6 +74,95 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
         Assert.False(Directory.Exists(rejected));
     }
 
+    [Theory]
+    [InlineData("compressed")]
+    [InlineData("entries")]
+    [InlineData("depth")]
+    [InlineData("entry")]
+    [InlineData("expanded")]
+    [InlineData("ratio")]
+    public async Task Approved_local_bootstrap_and_lock_share_exact_and_one_over_preflight(string axis)
+    {
+        var root = AuthoringBuildSnapshotTests.Workspace();
+        var manifest = Manifest(("Device", "^1.0.0"));
+        manifest.SchemaVersion = AuthoringSchemaVersions.Manifest;
+        manifest.PlansDirectory = ".";
+        AuthoringWorkspaceLoader.SaveManifest(root, manifest);
+        var workspace = AuthoringWorkspaceLoader.Load(root);
+        var payload = new string('A', 4096);
+        var device = Archive("Device", "1.0.0", os: OfflineBenchBundle.CurrentOS,
+            architecture: OfflineBenchBundle.CurrentArchitecture, payload: payload);
+        var policy = AuthoringMachinePolicyFixture.ApprovePackages(root, (device, "Device", "1.0.0"));
+        AuthoringArchiveLimits exact;
+        using (var zip = ZipFile.OpenRead(device))
+        {
+            exact = new(new FileInfo(device).Length, zip.Entries.Count,
+                zip.Entries.Max(x => x.FullName.Split('/').Length), zip.Entries.Max(x => x.Length),
+                zip.Entries.Sum(x => x.Length),
+                zip.Entries.Max(x => (x.Length + x.CompressedLength - 1) / x.CompressedLength));
+        }
+        var over = axis switch
+        {
+            "compressed" => exact with { MaximumArchiveBytes = exact.MaximumArchiveBytes - 1 },
+            "entries" => exact with { MaximumEntries = exact.MaximumEntries - 1 },
+            "depth" => exact with { MaximumPathDepth = exact.MaximumPathDepth - 1 },
+            "entry" => exact with { MaximumEntryBytes = exact.MaximumEntryBytes - 1 },
+            "expanded" => exact with { MaximumExpandedBytes = exact.MaximumExpandedBytes - 1 },
+            _ => exact with { MaximumCompressionRatio = exact.MaximumCompressionRatio - 1 },
+        };
+        var home = Directory.CreateDirectory(Path.Combine(_output, "prior")).FullName;
+        var sentinel = Path.Combine(home, "prior.txt");
+        File.WriteAllText(sentinel, "retained");
+        var parses = 0;
+        OpenTapHome Bootstrap(AuthoringArchiveLimits limits) => new OpenTapHomeBootstrapper
+        {
+            ArchiveLimits = limits, ApprovalPolicy = policy, BeforeParseImportedPackage = _ => parses++,
+        }.Bootstrap(workspace, new BootstrapOptions { Offline = true, HomeDirectory = home, LocalPackages = [device] });
+        var destination = Path.Combine(_output, "locked");
+        string CreateLock(AuthoringArchiveLimits limits) => AuthoringPackageLock.Create(
+            root, destination, _archives, null, null, policy, limits, _ => parses++);
+        _ = Assert.Throws<AuthoringWorkspaceException>(() => Bootstrap(over));
+        _ = Assert.Throws<AuthoringWorkspaceException>(() => CreateLock(over));
+        Assert.Equal(0, parses);
+        Assert.Equal("retained", File.ReadAllText(sentinel));
+        Assert.Equal([sentinel], Directory.GetFileSystemEntries(home));
+        Assert.False(Directory.Exists(destination));
+        Assert.Empty(Directory.GetDirectories(_output, ".opentap-lock-*"));
+
+        _ = Bootstrap(exact);
+        Assert.Equal(1, parses);
+        Assert.Equal(payload, File.ReadAllText(Path.Combine(home, "Packages", "Device", "payload.txt")));
+        var locked = CreateLock(exact);
+        Assert.True(parses > 1);
+        Assert.True(File.Exists(locked));
+        var pin = JsonSerializer.Deserialize(File.ReadAllText(locked), StationDeploymentJson.Default.StationWorkspacePackageLock)!;
+        var archive = Path.Combine(destination, Assert.Single(pin.Packages).Source);
+        Assert.Equal(File.ReadAllBytes(device), File.ReadAllBytes(archive));
+        var lockedHome = Path.Combine(_output, "from-lock");
+        var staging = Path.Combine(_output, "copies");
+        var unapproved = AuthoringMachinePolicyFixture.ApprovePackages(root);
+        await Assert.ThrowsAsync<InvalidDataException>(() => StationWorkspacePackages.StageLockedAsync(
+            locked, staging, StationDeployment.CurrentRid, default, unapproved));
+        Assert.False(Directory.Exists(staging));
+        var staged = await StationWorkspacePackages.StageLockedAsync(locked, staging, StationDeployment.CurrentRid, default, policy);
+        parses = 0;
+        var bootstrapper = new OpenTapHomeBootstrapper
+        {
+            ArchiveLimits = over, ApprovalPolicy = policy, BeforeParseImportedPackage = _ => parses++,
+        };
+        Assert.Throws<AuthoringWorkspaceException>(() => bootstrapper.Bootstrap(workspace, new BootstrapOptions
+        {
+            Offline = true, HomeDirectory = lockedHome, LocalPackages = staged, RequireFreshHome = true,
+        }));
+        Assert.Equal(0, parses);
+        Assert.False(Directory.Exists(lockedHome));
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+        Assert.True(AuthoringCli.Run(["--bootstrap", root, "--package-lock", locked,
+            "--opentap-home", lockedHome], stdout, stderr, policy) == 0, stderr.ToString());
+        Assert.Equal(payload, File.ReadAllText(Path.Combine(lockedHome, "Packages", "Device", "payload.txt")));
+    }
+
     [Fact]
     public void Package_lock_failure_preserves_existing_output_and_reports_the_missing_dependency()
     {

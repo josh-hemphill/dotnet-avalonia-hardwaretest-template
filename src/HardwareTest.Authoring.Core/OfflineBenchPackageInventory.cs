@@ -19,8 +19,22 @@ internal sealed record OfflineBenchCandidate(string Name, SemanticVersion Versio
 /// Captures package bytes without running installers or changing the selected OpenTAP home.
 internal sealed class OfflineBenchPackageInventory(string owned, OfflineBenchExportOptions options, CancellationToken token,
     long maximumBytes = 512L * 1024 * 1024, MachinePolicySnapshot? approvalPolicy = null,
-    ExecutablePackageReadBudget? packageBudget = null)
+    ExecutablePackageReadBudget? packageBudget = null, AuthoringArchiveLimits? archiveLimits = null,
+    Action<string>? beforeParse = null)
 {
+    private readonly AuthoringArchiveLimits _limits = archiveLimits ?? AuthoringArchiveLimits.Default;
+    private readonly AuthoringArchiveOperationBudget _operation = new(archiveLimits ?? AuthoringArchiveLimits.Default);
+    private readonly HashSet<string> _inspected = new(StringComparer.OrdinalIgnoreCase);
+
+    private void Inspect(HardwareTest.OpenTap.Host.AuthoringArchiveSnapshot snapshot)
+    {
+        token.ThrowIfCancellationRequested();
+        using var input = new MemoryStream(snapshot.Bytes, writable: false);
+        AuthoringPackageImport.PreflightPackage(input, _limits, token,
+            _inspected.Contains(snapshot.Sha256) ? null : _operation);
+        _inspected.Add(snapshot.Sha256);
+    }
+
     internal readonly List<OfflineBenchCandidate> Candidates = [];
     private readonly Dictionary<string, string> _inputs = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _inputModes = new(StringComparer.Ordinal);
@@ -93,10 +107,10 @@ internal sealed class OfflineBenchPackageInventory(string owned, OfflineBenchExp
                 RequireRegular(file);
                 var candidate = approvalPolicy is null ? null : CaptureApproved(file);
                 var snapshotPath = candidate is null ? file : WriteOwned(candidate);
-                using var input = candidate is null ? null : new MemoryStream(candidate.Bytes, writable: false);
-                using var archive = candidate is null
-                    ? ZipFile.OpenRead(file)
-                    : new ZipArchive(input!, ZipArchiveMode.Read, leaveOpen: false);
+                using Stream input = candidate is null ? File.OpenRead(file) : new MemoryStream(candidate.Bytes, writable: false);
+                if (candidate is null) AuthoringPackageImport.PreflightPackage(input, _limits, token);
+                beforeParse?.Invoke(snapshotPath);
+                using var archive = new ZipArchive(input, ZipArchiveMode.Read, leaveOpen: false);
                 var metadata = archive.Entries.Where(entry => Path.GetFileName(entry.FullName).Equals("package.xml", StringComparison.OrdinalIgnoreCase)).ToArray();
                 var name = metadata.Length == 1 ? PeekArchiveName(metadata[0]) : null;
                 _pending.Add(new(name, snapshotPath, priority, null, candidate?.Sha256));
@@ -150,6 +164,8 @@ internal sealed class OfflineBenchPackageInventory(string owned, OfflineBenchExp
 
     private void ParseSnapshot(string snapshot, HardwareTest.OpenTap.Host.AuthoringArchiveSnapshot captured, int priority)
     {
+        Inspect(captured);
+        beforeParse?.Invoke(snapshot);
         using var snapshotStream = new MemoryStream(captured.Bytes, writable: false);
         using var archive = new ZipArchive(snapshotStream, ZipArchiveMode.Read, leaveOpen: false);
         var entries = new Dictionary<string, ZipArchiveEntry>(StringComparer.OrdinalIgnoreCase);
@@ -292,6 +308,7 @@ internal sealed class OfflineBenchPackageInventory(string owned, OfflineBenchExp
         {
             var snapshot = ExecutablePackageTrust.Capture(path, token, packageBudget);
             _ = ExecutablePackageTrust.RequirePackageArchive(snapshot, approvalPolicy!);
+            Inspect(snapshot);
             if (mode != ReadMode(path)) throw Changed(path);
             if (_inputs.TryGetValue(path, out var prior)
                 && !MachinePolicySnapshot.SameHash(prior, snapshot.Sha256)) throw Changed(path);

@@ -6,8 +6,12 @@ internal static class AuthoringLocalPackages
 {
     internal static void Install(IReadOnlyList<string> paths, OpenTapHome home, bool allowUnsignedDevelopment = false,
         CancellationToken cancellationToken = default, ExecutablePackageReadBudget? budget = null,
-        HardwareTest.MachinePolicy.MachinePolicySnapshot? approvalPolicy = null)
+        HardwareTest.MachinePolicy.MachinePolicySnapshot? approvalPolicy = null,
+        AuthoringArchiveLimits? archiveLimits = null, Action<string>? beforeParse = null)
     {
+        var limits = archiveLimits ?? AuthoringArchiveLimits.Default;
+        var operation = new AuthoringArchiveOperationBudget(limits);
+        budget ??= new ExecutablePackageReadBudget();
         var dependencies = new List<AuthoringPackageDependency>();
         foreach (var path in paths)
         {
@@ -20,6 +24,10 @@ internal static class AuthoringLocalPackages
                     allowUnsignedDevelopment: allowUnsignedDevelopment, approvalPolicy: approvalPolicy);
             }
             catch (InvalidDataException error) { throw new AuthoringWorkspaceException(error.Message, error); }
+            using (var input = new MemoryStream(snapshot.Bytes, writable: false))
+                AuthoringPackageImport.PreflightPackage(input, limits, cancellationToken, operation);
+            cancellationToken.ThrowIfCancellationRequested();
+            beforeParse?.Invoke(path);
             var package = OfflineBenchArchive.Read(snapshot.Bytes, OfflineBenchBundle.CurrentOS,
                 OfflineBenchBundle.CurrentArchitecture, cancellationToken, packageBudget: budget,
                 packageSha256: snapshot.Sha256);
@@ -29,6 +37,7 @@ internal static class AuthoringLocalPackages
                 throw new AuthoringWorkspaceException($"Local OpenTAP package cannot replace a bundled dependency: {package.Name}");
             foreach (var (relative, bytes) in package.Payload)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var target = Path.Combine(home.Root, relative.Replace('/', Path.DirectorySeparatorChar));
                 AuthoringBuildService.EnsureContained(home.Root, AuthoringBuildService.ResolvedPath(target));
                 if (File.Exists(target)) throw new AuthoringWorkspaceException($"Local OpenTAP package conflicts with a prepared file: {relative}");
