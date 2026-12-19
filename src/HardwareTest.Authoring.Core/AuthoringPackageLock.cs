@@ -57,7 +57,8 @@ internal static class AuthoringPackageLock
             foreach (var plugin in workspace.Manifest.PluginProjects)
                 inventory.AddArchive(Path.GetFullPath(plugin, workspace.Root), 0);
 
-            var dependencies = new OfflineBenchPackageResolver(inventory, inputs.FullName, options, CancellationToken.None, useReleaseBaseline: true)
+            var dependencies = new OfflineBenchPackageResolver(inventory, options, CancellationToken.None,
+                useReleaseBaseline: true)
                 .Resolve(workspace.Manifest).Where(dependency => dependency.Archive.Length != 0).ToArray();
             _ = Directory.CreateDirectory(Path.Combine(stage, "packages"));
             var packages = new List<StationLockedWorkspacePackage>();

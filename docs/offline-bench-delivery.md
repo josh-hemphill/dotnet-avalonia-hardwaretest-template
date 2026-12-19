@@ -13,10 +13,11 @@ available unchanged.
 3. Optionally choose a **Local package folder** containing trusted `.TapPackage`
    or `.zip` archives. Same-platform prepared authoring packages can also supply
    dependencies. For another platform, provide its matching original archives.
-4. Enable **Download missing packages for this bundle** if repository access is
-   available. Otherwise leave it off and use local archives. Missing packages and
-   conflicting versions identify the requirement to correct; the options remain
-   available for a retry.
+4. Enable **Download missing packages for this bundle** only when the configured
+   repository adapter can stream into the bounded intake. The current filename-only
+   OpenTAP client is refused before transfer, so use approved local archives instead.
+   Missing packages and conflicting versions identify the requirement to correct;
+   the options remain available for a retry.
 5. Choose a transfer destination and **Prepare offline bundle**. Copy the complete
    generated folder to removable media. It contains the compiled plan/settings
    pair, receipt, required package archives, exact dependency lock, checksums,

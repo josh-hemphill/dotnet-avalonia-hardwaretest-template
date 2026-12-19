@@ -103,7 +103,8 @@ public static class OfflineBenchBundleExporter
             catch (InvalidDataException error) { throw new AuthoringWorkspaceException(error.Message, error); }
             var releases = Path.Combine(AppContext.BaseDirectory, "PublishedArtifacts");
             if (Directory.Exists(releases)) inventory.AddFolder(releases, 2);
-            var packages = new OfflineBenchPackageResolver(inventory, inputs, options, cancellationToken).Resolve(resolverManifest);
+            var packages = new OfflineBenchPackageResolver(inventory, options, cancellationToken)
+                .Resolve(resolverManifest);
             var manifest = new OfflineBenchBundleManifest
             {
                 PlanId = planId,

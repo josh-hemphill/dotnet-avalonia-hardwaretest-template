@@ -107,9 +107,13 @@ public sealed class AuthoringOperationCoordinator(AuthoringChildProcessRunner ru
             {
                 if (!offlinePackagePath.EndsWith(".TapPackage", StringComparison.OrdinalIgnoreCase) && !offlinePackagePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
                     throw new AuthoringWorkspaceException("Choose a .TapPackage or .zip offline package.");
-                var bytes = await File.ReadAllBytesAsync(offlinePackagePath, token).ConfigureAwait(false);
-                await File.WriteAllBytesAsync(Path.Combine(owned, "import.TapPackage"), bytes, token).ConfigureAwait(false);
-                request = request with { OfflinePackageSha256 = AuthoringBuildService.Hash(bytes) };
+                var snapshot = AuthoringPackageImport.CaptureOpaque(offlinePackagePath,
+                    Path.Combine(owned, "import.TapPackage"), token);
+                request = request with
+                {
+                    OfflinePackageSha256 = snapshot.Sha256,
+                    OfflinePackageLength = snapshot.CompressedBytes
+                };
             }
             var requestPath = Path.Combine(owned, "request.json");
             await File.WriteAllBytesAsync(requestPath, JsonSerializer.SerializeToUtf8Bytes(request,

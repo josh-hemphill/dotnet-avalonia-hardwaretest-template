@@ -162,7 +162,7 @@ internal sealed class OfflineBenchPackageInventory(string owned, OfflineBenchExp
         ParseSnapshot(snapshot, new(bytes, current), priority);
     }
 
-    private void ParseSnapshot(string snapshot, AuthoringArchiveSnapshot captured, int priority)
+    private void ParseSnapshot(string snapshot, HardwareTest.OpenTap.Host.AuthoringArchiveSnapshot captured, int priority)
     {
         Inspect(captured);
         beforeParse?.Invoke(snapshot);
@@ -298,7 +298,7 @@ internal sealed class OfflineBenchPackageInventory(string owned, OfflineBenchExp
         AddSnapshot(snapshot, 1);
     }
 
-    private AuthoringArchiveSnapshot CaptureApproved(string path)
+    private HardwareTest.OpenTap.Host.AuthoringArchiveSnapshot CaptureApproved(string path)
     {
         path = Path.GetFullPath(path);
         token.ThrowIfCancellationRequested();
@@ -319,7 +319,7 @@ internal sealed class OfflineBenchPackageInventory(string owned, OfflineBenchExp
         catch (InvalidDataException error) { throw new AuthoringWorkspaceException(error.Message, error); }
     }
 
-    private string WriteOwned(AuthoringArchiveSnapshot snapshot)
+    private string WriteOwned(HardwareTest.OpenTap.Host.AuthoringArchiveSnapshot snapshot)
     {
         var path = Path.Combine(owned, Guid.NewGuid().ToString("N") + ".TapPackage");
         using (var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read))
