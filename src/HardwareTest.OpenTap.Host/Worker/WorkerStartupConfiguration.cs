@@ -30,6 +30,9 @@ internal sealed class WorkerStartupConfiguration
             new WorkerNativeConfiguration(settings.UseMockVisa, routes, settings.NativeGpibSimulation,
                 CanonicalSerialMappings(settings)),
             WorkerJsonContext.Default.WorkerNativeConfiguration)));
+        // Diagnostic admission uses the mode captured by Init. A mode change
+        // therefore requires a fresh idle generation and a new plan load.
+        if (settings.IsEngineerDebugMode) nativeIdentity += ":engineer";
         Identity = machinePolicy is null ? nativeIdentity : nativeIdentity + ":" + machinePolicy.Digest;
         SimulationDigest = settings.NativeGpibSimulation?.Sha256;
         UseMockVisa = settings.UseMockVisa;

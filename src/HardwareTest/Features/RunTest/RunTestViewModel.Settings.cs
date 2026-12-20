@@ -12,7 +12,10 @@ public partial class RunTestViewModel
         IsEngineerDebugMode = settings.IsEngineerDebugMode;
         settingsStore?.AppSettingsSaved += (_, _) => UiDispatch.Post(() =>
             {
-                IsEngineerDebugMode = settingsStore.AppSettings.IsEngineerDebugMode;
+                var engineer = settingsStore.AppSettings.IsEngineerDebugMode;
+                if (engineer != IsEngineerDebugMode && (IsProgramLoading || _readyProgram is not null))
+                    InvalidateSelectedProgram("Engineer/Debug mode changed. Reload programs to load the current selection in the new mode.");
+                IsEngineerDebugMode = engineer;
                 if (SessionPanel is { } panel)
                 {
                     panel.RefreshRequirementFlags();

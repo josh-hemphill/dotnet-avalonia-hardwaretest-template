@@ -36,6 +36,115 @@ public sealed class DiagnosticListTests
         return path;
     }
 
+    [Fact]
+    public async Task Reloading_programs_applies_live_debug_mode_changes_to_the_worker()
+    {
+        using var directory = new TempDataDirectory();
+        var settings = new AppSettings { DataDirectory = directory.Path, UseMockVisa = true, IsEngineerDebugMode = false };
+        using var worker = new OpenTapWorkerClient(settings);
+        OpenTapPluginSearch.SearchSerialized();
+        var program = SaveProgram(directory.Path);
+        await worker.LoadPlanAsync(program);
+        var startup = WorkerStartupConfiguration.Prepare(settings);
+        settings.IsEngineerDebugMode = true;
+        Assert.NotEqual(startup.Identity, WorkerStartupConfiguration.Prepare(settings).Identity);
+        await worker.LoadPlanAsync(program);
+        var first = await worker.RunSelectionAsync(["Tests/First"]);
+        Assert.Equal(["First"], first.Samples.Select(sample => sample.Channel));
+        Assert.True(worker.TrySetStepEnabled("Tests/Other", false));
+        Assert.Equal(RunExecutionScopes.DiagnosticSelection, (await worker.RunAsync()).ExecutionScope);
+        var pending = await worker.PrepareRunAsync(null, true, default);
+        settings.IsEngineerDebugMode = false;
+        var progress = new CountingProgress();
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => worker.PrepareRunAsync(null, true, default));
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => worker.RunVerifiedAsync(pending, progress, default, "prior"));
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => worker.RunSelectionAsync(["Tests/First"], progress));
+        Assert.Equal(0, progress.Count);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => worker.RunAsync());
+        Assert.Contains("Engineer", error.Message);
+        await worker.LoadPlanAsync(program);
+        Assert.Equal(RunExecutionScopes.FullSuite, (await worker.RunAsync()).ExecutionScope);
+        Assert.True(worker.TrySetStepEnabled("Tests/Other", false));
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => worker.RunAsync());
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Edited_step_runs_recheck_mode_after_start_notification(bool isolated, bool selected)
+    {
+        using var directory = new TempDataDirectory();
+        var settings = new AppSettings { DataDirectory = directory.Path, UseMockVisa = true, IsEngineerDebugMode = true };
+        using var worker = isolated ? new OpenTapWorkerClient(settings) : null;
+        IOpenTapSession session = isolated ? worker! : new OpenTapSession(settings);
+        OpenTapPluginSearch.SearchSerialized();
+        await session.LoadPlanAsync(SaveProgram(directory.Path));
+        Assert.True(session.TrySetStepEnabled("Tests/Other", false));
+        var plan = Assert.IsAssignableFrom<IOpenTapAdmissionSession>(session);
+        var admission = await plan.PrepareRunAsync(selected ? "Tests/First" : null, true, default);
+        Assert.Equal(RunExecutionScopes.DiagnosticSelection, admission.Evidence.ExecutionScope);
+        session.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(session.IsExecuting) && session.IsExecuting)
+                settings.IsEngineerDebugMode = false;
+        };
+        var progress = new CountingProgress();
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => plan.RunVerifiedAsync(admission, progress, default, "changed"));
+        Assert.Contains("Engineer", error.Message);
+        Assert.False(settings.IsEngineerDebugMode);
+        Assert.Equal(0, progress.Count);
+        Assert.False(session.IsExecuting);
+        var refusal = await Assert.ThrowsAsync<InvalidOperationException>(() => session.RunAsync(progress));
+        Assert.Contains("Engineer", refusal.Message);
+        Assert.Equal(0, progress.Count);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Missing_step_path_cannot_start_a_full_run(bool isolated)
+    {
+        using var directory = new TempDataDirectory();
+        var settings = new AppSettings { DataDirectory = directory.Path, UseMockVisa = true };
+        using var worker = isolated ? new OpenTapWorkerClient(settings) : null;
+        IOpenTapSession session = isolated ? worker! : new OpenTapSession(settings);
+        OpenTapPluginSearch.SearchSerialized();
+        await session.LoadPlanAsync(SaveProgram(directory.Path));
+        var progress = new CountingProgress();
+        var started = false;
+        session.PropertyChanged += (_, args) => started |= args.PropertyName == nameof(session.IsExecuting) && session.IsExecuting;
+        _ = await Assert.ThrowsAsync<ArgumentNullException>(() => session.RunSelectionAsync(stepPath: null!, progress));
+        Assert.False(started);
+        Assert.Equal(0, progress.Count);
+        Assert.Equal(RunExecutionScopes.FullSuite, (await session.RunAsync()).ExecutionScope);
+    }
+
+    [Fact]
+    public async Task Single_selection_uses_its_admitted_step_even_if_the_display_rows_are_replaced()
+    {
+        using var directory = new TempDataDirectory();
+        var session = new OpenTapSession(new AppSettings { DataDirectory = directory.Path, UseMockVisa = true });
+        OpenTapPluginSearch.SearchSerialized();
+        await session.LoadPlanAsync(SaveProgram(directory.Path));
+        var admitted = await session.PrepareRunAsync("Tests/First", false, default);
+        var rows = session.StepTree[0].Children;
+        var original = rows[0];
+        Assert.Equal(admitted.Evidence.StepId, original.Id);
+        rows[0] = new OpenTapStepNode { Name = original.Name, Path = original.Path, Id = rows[1].Id };
+        var result = await session.RunVerifiedAsync(admitted, new CountingProgress(), default, "row");
+        Assert.Equal(["First"], result.Samples.Select(sample => sample.Channel));
+        Assert.Equal(admitted.Evidence, result.Selection);
+    }
+
+    private sealed class CountingProgress : IProgress<OpenTapProgress>
+    {
+        public int Count => _count;
+        private int _count;
+        public void Report(OpenTapProgress value) => _ = Interlocked.Increment(ref _count);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

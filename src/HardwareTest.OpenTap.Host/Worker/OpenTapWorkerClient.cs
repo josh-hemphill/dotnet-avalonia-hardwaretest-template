@@ -219,7 +219,10 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
         CancellationToken cancellationToken = default,
         string? runId = null,
         bool includeCleanup = true)
-        => ExecuteAsync(CaptureAdmission(stepPath, includeCleanup), stepPath, includeCleanup, progress, cancellationToken, runId);
+    {
+        ArgumentNullException.ThrowIfNull(stepPath);
+        return ExecuteAsync(CaptureAdmission(stepPath, includeCleanup), stepPath, includeCleanup, progress, cancellationToken, runId);
+    }
 
     public void Pause()
     {
@@ -700,6 +703,12 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
     {
         var startedAt = _clock.UtcNow;
         var planName = LoadedPlanName ?? Path.GetFileNameWithoutExtension(LoadedPlanPath) ?? string.Empty;
+        var evidence = payload switch
+        {
+            WorkerRunRequest run => run.Admission?.Evidence,
+            WorkerRunSelectionRequest selected => selected.Admission?.Evidence,
+            _ => null,
+        };
         var dispatched = false;
         IPhysicalRunLease? physicalLease = null;
         CancellationTokenRegistration withdrawal = default;
@@ -741,7 +750,7 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
                 if (paused is null) break;
                 await paused.WaitAsync(startup.Token).ConfigureAwait(false);
             }
-            if (payload is WorkerRunSelectionRequest { StepPaths: not null }) RequireEngineerMode();
+            if (evidence?.ExecutionScope == RunExecutionScopes.DiagnosticSelection) RequireEngineerMode();
             physicalLease = await PreparePhysicalLeaseAsync(method, payload, runId, startup.Token).ConfigureAwait(false);
             if (physicalLease is not null)
             {
@@ -769,7 +778,7 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
                                 paused = _pausedBeforeRun?.Task;
                                 if (paused is null && IsExecuting)
                                 {
-                                    if (payload is WorkerRunSelectionRequest { StepPaths: not null }) RequireEngineerMode();
+                                    if (evidence?.ExecutionScope == RunExecutionScopes.DiagnosticSelection) RequireEngineerMode();
                                     // Queue Run under the same lock that owns pre-dispatch Abort.
                                     var version = _runVersion;
                                     var generation = _runGeneration;
@@ -815,12 +824,6 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
                 ThrowIfFailed(envelope);
                 var result = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerRunResult)
                              ?? throw new InvalidOperationException("Worker run response was empty.");
-                var evidence = payload switch
-                {
-                    WorkerRunRequest run => run.Admission?.Evidence,
-                    WorkerRunSelectionRequest selected => selected.Admission?.Evidence,
-                    _ => null,
-                };
                 if (evidence is null || result.Summary.Selection != evidence)
                     throw new InvalidOperationException("Worker returned a missing or mismatched execution scope.");
                 if (result.Snapshot is not null)

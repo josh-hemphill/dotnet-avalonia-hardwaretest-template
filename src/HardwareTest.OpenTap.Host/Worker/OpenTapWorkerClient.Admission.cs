@@ -10,7 +10,7 @@ public sealed partial class OpenTapWorkerClient : IOpenTapAdmissionSession
     private void RequireEngineerMode()
     {
         if (!_settings.IsEngineerDebugMode)
-            throw new InvalidOperationException("Diagnostic lists require Engineer/Debug mode.");
+            throw new InvalidOperationException("Diagnostic selections require Engineer/Debug mode. Reload the program to restore its authored steps.");
     }
 
     private OpenTapRunAdmission? CaptureAdmission(string? path, bool cleanup, IReadOnlyList<string>? paths = null)
@@ -18,9 +18,11 @@ public sealed partial class OpenTapWorkerClient : IOpenTapAdmissionSession
         lock (_interactionSync)
         {
             if (paths is not null) RequireEngineerMode();
-            return _planLoadId is not { } loadId ? null
-                : OpenTapRunAdmission.Capture(loadId, LoadedProgramArtifactIdentity, _stepTree, _acquisition, path, cleanup,
-                    paths is null ? null : OpenTapDiagnosticSelection.Resolve(_stepTree, paths));
+            if (_planLoadId is not { } loadId) return null;
+            var admission = OpenTapRunAdmission.Capture(loadId, LoadedProgramArtifactIdentity, _stepTree, _acquisition, path, cleanup,
+                paths is null ? null : OpenTapDiagnosticSelection.Resolve(_stepTree, paths));
+            if (admission.Evidence.ExecutionScope == RunExecutionScopes.DiagnosticSelection) RequireEngineerMode();
+            return admission;
         }
     }
 

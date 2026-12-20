@@ -464,6 +464,51 @@ public sealed class RunTestViewModelTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Operator_is_told_which_saved_overrides_to_fix_before_running(bool selected)
+    {
+        using var store = new FakeRunStore();
+        var tap = new FakeOpenTapSession(preloadSample: false) { SampleTreeFactory = DiagnosticTree };
+        var settings = new FakeSettingsStore();
+        settings.AppSettings.IsEngineerDebugMode = false;
+        var vm = CreateVm(tap, settingsStore: settings, store: store);
+        vm.UiScheduler = action => action();
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm);
+        var planId = vm.ProgramSelection.SelectedProgram!.Id;
+        var suites = tap.Tree.Single().Children;
+        vm.ApplySelectionFromInspect(suites[1].Children.Single().Path);
+        var step = suites[0].Children.Single();
+        var key = OpenTapParameterInfo.FormatStepMemberKey(step.Id, "Enabled");
+        settings.AppSettings.PlanParameterOverrides.Add(new PlanParameterOverride
+        {
+            PlanId = planId,
+            MemberKey = key,
+            Value = "False",
+        });
+
+        if (selected) await vm.Run.RunSelectedCommand.ExecuteAsync();
+        else await vm.Run.RunCommand.ExecuteAsync();
+
+        Assert.False(step.Enabled);
+        Assert.False(vm.IsSelectedProgramReady);
+        Assert.Contains("planParameterOverrides", vm.ProgramDetailsText);
+        Assert.Contains("Enabled", vm.ProgramDetailsText);
+        Assert.Contains(planId, vm.ProgramDetailsText);
+        Assert.Contains(settings.SettingsPath, vm.ProgramDetailsText);
+        Assert.Equal(0, tap.RunCount);
+        Assert.Equal(0, tap.SelectionRunCount);
+        Assert.Empty(await store.ListAsync());
+
+        // Keeping the saved value at the authored state is compatible.
+        settings.AppSettings.PlanParameterOverrides.Single().Value = "True";
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        Assert.True(vm.IsSelectedProgramReady, vm.ProgramDetailsText);
+        Assert.True(tap.Tree.Single().Children[0].Children.Single().Enabled);
+    }
+
     [Fact]
     public async Task A_rejected_saved_parameter_disables_the_program_instead_of_using_defaults()
     {
@@ -3583,6 +3628,35 @@ public sealed class RunTestViewModelTests
         Assert.True(shell.HasContent);
         Assert.Contains("Out of band", shell.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Equal("View chart", shell.PrimaryLabel);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Saving_a_changed_debug_mode_requires_a_fresh_program_load(bool engineer, bool active)
+    {
+        var store = new FakeSettingsStore { AppSettings = { IsEngineerDebugMode = engineer, UseMockVisa = true } };
+        var tap = new FakeOpenTapSession(preloadSample: false) { SampleTreeFactory = DiagnosticTree };
+        var vm = CreateVm(tap, settingsStore: store);
+        vm.UiScheduler = action => action();
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        Assert.True(vm.IsSelectedProgramReady, vm.ProgramDetailsText);
+        await store.SaveAppSettingsAsync();
+        Assert.True(vm.IsSelectedProgramReady);
+        vm.IsRunning = active;
+        store.AppSettings.IsEngineerDebugMode = !engineer;
+        await store.SaveAppSettingsAsync();
+        Assert.Equal(active, vm.IsRunning);
+        vm.IsRunning = false;
+        Assert.False(vm.IsSelectedProgramReady);
+        Assert.Contains("Reload", vm.ProgramAvailabilityMessage);
+        Assert.False(vm.CanEditDiagnostics);
+        Assert.Empty(vm.DiagnosticPaths);
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        Assert.True(vm.IsSelectedProgramReady, vm.ProgramDetailsText);
+        Assert.Equal(!engineer, vm.CanEditDiagnostics);
     }
 
     [Fact]

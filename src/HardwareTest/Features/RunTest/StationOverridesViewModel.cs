@@ -255,14 +255,23 @@ public partial class StationOverridesViewModel : ReactiveObject
         var overrides = _settings.PlanParameterOverrides.Where(o =>
                 string.Equals(o.PlanId, planId, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(o.MemberKey))
             .ToArray();
+        if (overrides.Length == 0) return;
+        var settingsPath = _settingsStore?.SettingsPath ?? "settings.json";
+        var wasAuthored = RequestedChanges(null, null).Length == 0;
         foreach (var ov in overrides)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (!await _station.TrySetParameterAsync(ov.MemberKey, ov.Value ?? string.Empty, cancellationToken).ConfigureAwait(false))
             {
-                var settingsPath = _settingsStore?.SettingsPath ?? "settings.json";
                 throw new InvalidOperationException($"Saved parameter override '{ov.MemberKey}' could not be applied. Close Operator, then correct or remove the matching planParameterOverrides entry for plan '{planId}' in '{settingsPath}'. Reopen Operator and select the program again.");
             }
+        }
+
+        // Plan parameters can forward to several Enabled members. Check the
+        // resulting selection, including aliases, after the entire replay.
+        if (wasAuthored && !_isEngineerDebugMode() && RequestedChanges(null, null).Length != 0)
+        {
+            throw new InvalidOperationException($"Saved overrides change which steps run. Close Operator and check planParameterOverrides for plan '{planId}' in '{settingsPath}'. Correct or remove entries that change Enabled, including linked parameters, then reopen Operator.");
         }
     }
 

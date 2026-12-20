@@ -423,7 +423,9 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         }
 
         var stepPath = selection.StepPath;
-        var selected = stepPath is null ? null : FindStepByPath(stepPath);
+        // DescribeRun resolved this ID from the live plan. The display tree
+        // is mutable and cannot decide which subtree runs after admission.
+        var selected = selection.StepId is null ? null : FindStepById(selection.StepId);
         if (diagnostic is null && (selected is null || !PlanDeviceOverlay.IsEnabled(selected)))
         {
             ClearReferencePreparation();
@@ -492,7 +494,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
 
     public Task<OpenTapRunSummary> RunSelectionAsync(string stepPath, IProgress<OpenTapProgress>? progress = null,
         CancellationToken cancellationToken = default, string? runId = null, bool includeCleanup = true)
-        => RunAsyncCore(progress, cancellationToken, runId, stepPath, includeCleanup);
+        => RunAsyncCore(progress, cancellationToken, runId, stepPath ?? throw new ArgumentNullException(nameof(stepPath)), includeCleanup);
 
     public Task<OpenTapRunSummary> RunSelectionAsync(IReadOnlyList<string> stepPaths, IProgress<OpenTapProgress>? progress = null,
         CancellationToken cancellationToken = default, string? runId = null)
@@ -557,6 +559,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
                 }
 
                 Raise(nameof(IsExecuting));
+                RequireSelectionMode(admission.Evidence);
                 if (selectionPath is not null || diagnostic is not null)
                 {
                     summary = await RunSelectionUnderGateAsync(restoration, admission.Evidence, diagnostic, progress, acceptedStop.Token,
@@ -721,8 +724,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             var finalAdmission = admission.ValidateBeforeExecution(plan, _settings, _dutIdentity,
                 PlanExecutionAdmission.RequiresPhysicalAdmission(_settings) ? _machinePolicy() : null,
                 _planGeneration, _stationGeneration, PlanExecutionAdmission.SelectionDigest(plan));
-            if (selection.Roots is not null && !_settings.IsEngineerDebugMode)
-                throw new InvalidOperationException("Diagnostic lists require Engineer/Debug mode.");
+            RequireSelectionMode(selection);
             ConsumeRunPermit(finalAdmission, runId ?? string.Empty, selection, permit);
             completedSummary = await context.ExecuteOwnedAsync(
                     plan,
@@ -875,7 +877,13 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
     private ITestStep? FindStepByPath(string stepPath)
     {
         if (_plan is null || OpenTapStepNode.Resolve(_stepTree, stepPath) is not { } node) return null;
-        var matches = OpenTapStepTree.Flatten(_plan).Where(step => step.Id.ToString() == node.Id).Take(2).ToArray();
+        return FindStepById(node.Id);
+    }
+
+    private ITestStep? FindStepById(string id)
+    {
+        if (_plan is null) return null;
+        var matches = OpenTapStepTree.Flatten(_plan).Where(step => step.Id.ToString() == id).Take(2).ToArray();
         return matches.Length == 1 ? matches[0] : null;
     }
 

@@ -49,6 +49,12 @@ public sealed partial class OpenTapSession : IOpenTapAdmissionSession
         return [.. steps.Select(step => (step, step.Id, step.Enabled, guards.Contains(step)))];
     }
 
+    private void RequireSelectionMode(RunSelectionEvidence selection)
+    {
+        if (selection.ExecutionScope == RunExecutionScopes.DiagnosticSelection && !_settings.IsEngineerDebugMode)
+            throw new InvalidOperationException("Diagnostic step changes require Engineer/Debug mode. Restore the authored selection and reload.");
+    }
+
     private OpenTapRunAdmission DescribeRun(string? path, bool cleanup, IReadOnlyList<string>? paths,
         out OpenTapDiagnosticSelection? diagnostic)
     {
@@ -85,8 +91,7 @@ public sealed partial class OpenTapSession : IOpenTapAdmissionSession
             (IEqualityComparer<ITestStep>)ReferenceEqualityComparer.Instance), _rootPaths, PlanExecutionAdmission.RequiresPhysicalAdmission(_settings));
         diagnostic = paths is null ? null : OpenTapDiagnosticSelection.Resolve(tree, paths);
         var request = OpenTapRunAdmission.Capture(loadId, LoadedProgramArtifactIdentity, tree, ReferenceAcquisition, path, cleanup, diagnostic);
-        if (request.Evidence.ExecutionScope == RunExecutionScopes.DiagnosticSelection && !_settings.IsEngineerDebugMode)
-            throw new InvalidOperationException("Diagnostic step changes require Engineer/Debug mode. Restore the authored selection and reload.");
+        RequireSelectionMode(request.Evidence);
         return request;
 
         static InvalidOperationException UnstablePlan()
