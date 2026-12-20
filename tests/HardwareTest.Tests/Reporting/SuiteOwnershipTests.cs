@@ -1,5 +1,6 @@
 using HardwareTest.Core.Reporting;
 using HardwareTest.Core.Runs;
+using HardwareTest.Core.Serialization;
 using HardwareTest.Core.Settings;
 using HardwareTest.Tests.Fixtures;
 using Xunit;
@@ -323,5 +324,181 @@ public sealed class SuiteOwnershipTests
         Assert.True(Assert.Single(recovered.PlanRuns).IsDiagnosticSelection);
         using var reports = new TypstReportService(runs, new AppSettings { DataDirectory = temp.Path }, suites);
         Assert.True(File.Exists(await reports.GenerateSuitePdfAsync(recovered)));
+    }
+
+    [Theory]
+    [InlineData(5, null)]
+    [InlineData(5, true)]
+    [InlineData(5, false)]
+    [InlineData(4, null)]
+    [InlineData(4, true)]
+    [InlineData(7, null)]
+    [InlineData(7, false)]
+    [InlineData(3, null)]
+    [InlineData(3, true)]
+    public async Task An_invalid_member_version_cannot_inherit_a_committed_header(int version, bool? supplyStore)
+    {
+        using var temp = new TempDataDirectory();
+        var runs = new FileRunStore(temp.RunsDirectory);
+        var suites = new FileSuiteRunStore(runs, temp.RunsDirectory);
+        using var reports = new TypstReportService(runs, new AppSettings { DataDirectory = temp.Path }, supplyStore is true ? suites : null);
+        var diagnostic = version == 5;
+        await suites.SaveAsync(Suite("batch", Run("probe", diagnostic)));
+        var before = Snapshot(temp.RunsDirectory);
+        var invalid = Run("probe", diagnostic);
+        invalid.SchemaVersion = version;
+        var request = Suite("batch", Run("new", false), invalid);
+        var error = await Record.ExceptionAsync(() =>
+            supplyStore is null ? suites.SaveAsync(request) : reports.GenerateSuitePdfAsync(request));
+        if (diagnostic) _ = Assert.IsType<InvalidDataException>(error);
+        else if (version == 3) _ = Assert.IsType<UnsupportedDocumentSchemaException>(error);
+        else _ = Assert.IsType<SchemaReadOnlyException>(error);
+        AssertUnchanged(temp.RunsDirectory, before);
+        Assert.Equal(version, invalid.SchemaVersion);
+        Assert.Null(request.ReportPdfPath);
+    }
+
+    [Theory]
+    [InlineData("reference", false, false)]
+    [InlineData("reference", true, false)]
+    [InlineData("reference", false, true)]
+    [InlineData("reference", true, true)]
+    [InlineData("referenceUses", false, false)]
+    [InlineData("referenceUses", true, true)]
+    [InlineData("reports", false, false)]
+    [InlineData("reports", true, false)]
+    [InlineData("reports", false, true)]
+    [InlineData("reports", true, true)]
+    [InlineData("attestations", false, false)]
+    [InlineData("attestations", true, false)]
+    [InlineData("attestations", false, true)]
+    [InlineData("attestations", true, true)]
+    [InlineData("samples", false, false)]
+    [InlineData("samples", true, true)]
+    public async Task Missing_evidence_cannot_be_replaced_by_defaults_during_save_or_reporting(string field, bool suite, bool report)
+    {
+        using var temp = new TempDataDirectory();
+        var runs = new FileRunStore(temp.RunsDirectory);
+        var suites = new FileSuiteRunStore(runs, temp.RunsDirectory);
+        using var reports = new TypstReportService(runs, new AppSettings { DataDirectory = temp.Path }, suites);
+        var invalid = Run("probe", false);
+        if (field == "reference") invalid.ReferenceUses = [new() { ReferenceValue = null! }];
+        else if (field == "referenceUses") invalid.ReferenceUses = null!;
+        else if (field == "reports") invalid.Reports = null!;
+        else if (field == "samples") invalid.Samples = null!;
+        else invalid.Attestations = null!;
+        var request = Suite("batch", Run("first", false), invalid);
+        var before = Snapshot(temp.RunsDirectory);
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => (suite, report) switch
+        {
+            (false, false) => runs.SaveAsync(invalid),
+            (false, true) => reports.GeneratePdfAsync(invalid),
+            (true, false) => suites.SaveAsync(request),
+            (true, true) => reports.GenerateSuitePdfAsync(request),
+        });
+        AssertUnchanged(temp.RunsDirectory, before);
+        Assert.Null(invalid.EvidenceDirectory);
+    }
+
+    [Theory]
+    [InlineData(5, false, false)]
+    [InlineData(5, true, false)]
+    [InlineData(5, false, true)]
+    [InlineData(5, true, true)]
+    [InlineData(6, true, false)]
+    [InlineData(6, false, true)]
+    public async Task A_retained_member_reserves_its_schema_through_regeneration(int version, bool backup, bool report)
+    {
+        using var temp = new TempDataDirectory();
+        var runs = new FileRunStore(temp.RunsDirectory);
+        var suites = new FileSuiteRunStore(runs, temp.RunsDirectory);
+        var member = Run("probe", false);
+        member.SchemaVersion = version;
+        await suites.SaveAsync(Suite("batch", member));
+        Directory.Delete(runs.GetRunDirectory("probe"), true);
+        var path = Path.Combine(suites.GetSuiteRunDirectory("batch"), "suite-run.json");
+        if (backup) File.Move(path, path + ".bak");
+        var before = Snapshot(temp.RunsDirectory);
+        using var reports = new TypstReportService(runs, new AppSettings { DataDirectory = temp.Path }, suites);
+        var replacement = Run("probe", false);
+        if (version == 6) replacement.SchemaVersion = 5;
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            report ? reports.GeneratePdfAsync(replacement) : runs.SaveAsync(replacement));
+        AssertUnchanged(temp.RunsDirectory, before);
+        Assert.NotEqual(version, replacement.SchemaVersion);
+        Assert.Empty(replacement.Reports);
+
+        // An ordinary writable member in a suite request inherits the saved version.
+        Assert.True(File.Exists(await reports.GenerateSuitePdfAsync(Suite("batch", replacement))));
+        Assert.Equal(version, (await runs.LoadAsync("probe"))!.SchemaVersion);
+        Assert.Equal(version, Assert.Single((await suites.LoadAsync("batch"))!.PlanRuns).SchemaVersion);
+        Directory.Delete(runs.GetRunDirectory("probe"), true);
+        await runs.SaveAsync(replacement);
+        Assert.Equal(version, (await runs.LoadAsync("probe"))!.SchemaVersion);
+    }
+
+    [Fact]
+    public async Task A_stored_member_keeps_its_version_when_added_to_another_suite()
+    {
+        using var temp = new TempDataDirectory();
+        var runs = new FileRunStore(temp.RunsDirectory);
+        var suites = new FileSuiteRunStore(runs, temp.RunsDirectory);
+        var member = Run("probe", false);
+        member.SchemaVersion = 5;
+        await suites.SaveAsync(Suite("batch", member));
+        await suites.SaveAsync(Suite("other", Run("probe", false)));
+        Assert.Equal(5, (await runs.LoadAsync("probe"))!.SchemaVersion);
+        Assert.Equal(5, Assert.Single((await suites.LoadAsync("other"))!.PlanRuns).SchemaVersion);
+    }
+
+    [Fact]
+    public async Task An_existing_schema_disagreement_blocks_suite_regeneration()
+    {
+        using var temp = new TempDataDirectory();
+        var runs = new FileRunStore(temp.RunsDirectory);
+        var suites = new FileSuiteRunStore(runs, temp.RunsDirectory);
+        var original = Suite("batch", Run("probe", false));
+        original.PlanRuns[0].SchemaVersion = 5;
+        await suites.SaveAsync(original);
+        // Model a standalone run recreated by older software after retention.
+        var file = Path.Combine(runs.GetRunDirectory("probe"), "run.json");
+        await File.WriteAllBytesAsync(file, System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
+            Run("probe", false), AppJsonContext.Default.TestRunRecord));
+        var before = Snapshot(temp.RunsDirectory);
+        using var reports = new TypstReportService(runs, new AppSettings { DataDirectory = temp.Path }, suites);
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => reports.GenerateSuitePdfAsync(original));
+        AssertUnchanged(temp.RunsDirectory, before);
+    }
+
+    [Theory]
+    [InlineData(true, false, "batch")]
+    [InlineData(false, true, "batch")]
+    [InlineData(true, true, "batch")]
+    [InlineData(false, false, "batch")]
+    [InlineData(false, true, "other")]
+    public async Task A_retained_member_is_an_update_even_before_the_first_pdf(bool persistSuite, bool backup, string batch)
+    {
+        using var temp = new TempDataDirectory();
+        var runs = new FileRunStore(temp.RunsDirectory);
+        var suites = new FileSuiteRunStore(runs, temp.RunsDirectory);
+        var original = Suite("batch", Run("probe", false));
+        await suites.SaveAsync(original);
+        Directory.Delete(runs.GetRunDirectory("probe"), true);
+        var path = Path.Combine(suites.GetSuiteRunDirectory("batch"), "suite-run.json");
+        if (backup) File.Move(path, path + ".bak");
+        var revision = Suite(batch, Run("probe", false), Run("new", false));
+        revision.Result = revision.PlanRuns[0].Result = RunResult.Failed;
+        _ = await Assert.ThrowsAsync<IOException>(() => suites.PublishReportAsync(revision, runs,
+            _ => throw new IOException("Renderer failed"), persistSuite, CancellationToken.None));
+        Assert.Null(await runs.LoadAsync("probe"));
+        Assert.Equal(RunResult.Passed, (await runs.LoadAsync("new"))!.Result);
+        Assert.Equal(RunResult.Passed, Assert.Single((await suites.LoadAsync("batch"))!.PlanRuns).Result);
+
+        using var reports = new TypstReportService(runs, new AppSettings { DataDirectory = temp.Path }, persistSuite ? suites : null);
+        Assert.True(File.Exists(await reports.GenerateSuitePdfAsync(revision)));
+        Assert.Equal(RunResult.Failed, (await runs.LoadAsync(batch))!.Result);
+        var saved = (await suites.LoadAsync("batch"))!;
+        Assert.Equal(persistSuite ? RunResult.Failed : RunResult.Passed, saved.PlanRuns[0].Result);
+        Assert.Equal(persistSuite ? RunResult.Failed : (RunResult?)null, (await runs.LoadAsync("probe"))?.Result);
     }
 }

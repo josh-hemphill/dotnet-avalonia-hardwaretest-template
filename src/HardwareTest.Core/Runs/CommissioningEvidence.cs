@@ -53,14 +53,19 @@ public sealed record CommissioningKey(string Endpoint, string DriverId, string S
         }
     }
 
-    /// Validate all definitions and usage links, including legacy scalars and commands
-    /// without samples. Pre-manifest records with inline commissioning remain readable.
-    public static IReadOnlyDictionary<CommissioningKey, string> Resolve(TestRunRecord run)
+    internal static void RequireCollections(TestRunRecord run)
     {
         if (run.Samples is null || run.Steps is null || run.Commissioning is null || run.CommissioningUses is null)
         {
             throw new InvalidDataException("Missing commissioning evidence collection.");
         }
+    }
+
+    /// Validate all definitions and usage links, including legacy scalars and commands
+    /// without samples. Pre-manifest records with inline commissioning remain readable.
+    public static IReadOnlyDictionary<CommissioningKey, string> Resolve(TestRunRecord run)
+    {
+        RequireCollections(run);
         var definitions = new Dictionary<CommissioningKey, string>();
         foreach (var entry in run.Commissioning)
         {

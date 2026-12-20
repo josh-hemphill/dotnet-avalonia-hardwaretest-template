@@ -79,6 +79,7 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
         bool persistSuite, bool reserveAggregate, CancellationToken cancellationToken)
     {
         RequireSuiteIdentity(suiteRun, suiteRun.SuiteRunId);
+        ReportEvidenceWriteGuard.RequireDistinctRunDirectories(suiteRun);
         if (suiteRun.IsSchemaReadOnly)
         {
             var futureChild = suiteRun.PlanRuns.FirstOrDefault(child => child.IsSchemaReadOnly);
@@ -90,10 +91,24 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
                     SchemaVersions.TestRunRecord, futureChild.AppVersion));
         }
 
+        // MergeHistory preserves the committed version. Validate each submitted
+        // header and its scope before a stored version can replace it.
+        foreach (var child in suiteRun.PlanRuns)
+        {
+            if (child.IsSchemaReadOnly)
+            {
+                throw new SchemaReadOnlyException(DocumentSchemaGate.Evaluate(
+                    SchemaDocumentTypes.TestRunRecord, child.StoredSchemaVersion, SchemaVersions.TestRunRecord, child.AppVersion));
+            }
+
+            DocumentSchemaGate.RequireWritable(SchemaDocumentTypes.TestRunRecord, child.SchemaVersion,
+                SchemaVersions.TestRunRecord, writerAppVersion: child.AppVersion);
+            RunExecutionScopes.RequireConsistentEvidence(child);
+        }
+        var children = suiteRun.PlanRuns.Select(ReportRevisions.Clone).ToList();
         var candidate = JsonSerializer.Deserialize(JsonSerializer.Serialize(suiteRun, AppJsonContext.Default.SuiteRunRecord),
             AppJsonContext.Default.SuiteRunRecord)!;
-        candidate.PlanRuns = [.. suiteRun.PlanRuns.Select(ReportRevisions.Clone)];
-        ReportEvidenceWriteGuard.RequireDistinctRunDirectories(candidate);
+        candidate.PlanRuns = children;
         var dir = GetSuiteRunDirectory(candidate.SuiteRunId);
         var path = Path.Combine(dir, "suite-run.json");
         RequireSuiteDocument(path);
@@ -134,8 +149,11 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
         var files = _runStore as FileRunStore;
         using var memberWrites = files is null ? null
             : await ReportRevisions.LockAllAsync(memberDirectories.Values, cancellationToken, writes: true).ConfigureAwait(false);
+        // Retention can remove run.json while an existing verdict remains in
+        // this suite or another saved suite. Defer those updates until render succeeds.
+        var existingMembers = committed?.PlanRuns.ToDictionary(member => member.RunId, member => member.SchemaVersion) ?? [];
         await SuiteMembership.RequireAvailableAsync(_runStore, _runsDirectory, candidate.PlanRuns, candidate.SuiteRunId,
-            committed is null || candidate.PlanRuns.Count != committed.PlanRuns.Count, cancellationToken).ConfigureAwait(false);
+            committed is null || candidate.PlanRuns.Count != committed.PlanRuns.Count, cancellationToken, existingMembers).ConfigureAwait(false);
         var aggregate = await _runStore.LoadAsync(candidate.SuiteRunId, cancellationToken).ConfigureAwait(false);
         var diagnostic = candidate.PlanRuns.Any(run => run.IsDiagnosticSelection);
         if ((aggregate is not null && aggregate.IsDiagnosticSelection != diagnostic)
@@ -152,19 +170,12 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
             SchemaDocumentTypes.SuiteRunRecord, SchemaVersions.SuiteRunRecord, cancellationToken).ConfigureAwait(false);
 
         // Bind every embedded record to its independently mapped run directory before history can be interpreted.
-        var existingMembers = new HashSet<string>(StringComparer.Ordinal);
         foreach (var child in candidate.PlanRuns)
             RunEvidenceFiles.BindToRunDirectory(child, memberDirectories[child.RunId]);
 
         // Refresh all candidates before any child write. A later or embedded-only member can still veto the batch.
         foreach (var child in candidate.PlanRuns)
         {
-            if (child.IsSchemaReadOnly)
-            {
-                throw new SchemaReadOnlyException(DocumentSchemaGate.Evaluate(
-                SchemaDocumentTypes.TestRunRecord, child.StoredSchemaVersion, SchemaVersions.TestRunRecord, child.AppVersion));
-            }
-
             if (SuiteMembership.IsAggregate(child))
                 throw new InvalidDataException("A suite aggregate cannot be used as a member run.");
             var childDirectory = memberDirectories[child.RunId];
@@ -181,12 +192,15 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
             RunExecutionScopes.RequireConsistentEvidence(child);
             StationHealthEvidence.Validate(child, seal: true);
             _ = CommissioningKey.Resolve(child);
-            if (await _runStore.LoadAsync(child.RunId, cancellationToken).ConfigureAwait(false) is { } stored)
+            var stored = await _runStore.LoadAsync(child.RunId, cancellationToken).ConfigureAwait(false);
+            if (existingMembers.TryGetValue(child.RunId, out var version))
+                SuiteMembership.RequireMatchingSchema((stored ?? child).SchemaVersion, version);
+            if (stored is not null)
             {
                 if (SuiteMembership.IsAggregate(stored))
                     throw new InvalidDataException("A member run ID belongs to an existing suite report. Choose a unique ID.");
                 ReportRevisions.MergeHistory(child, stored);
-                existingMembers.Add(child.RunId);
+                existingMembers[child.RunId] = stored.SchemaVersion;
             }
             RunEvidenceFiles.BindToRunDirectory(child, childDirectory);
         }
@@ -207,7 +221,7 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
         // Establish new identities before the first PDF. Existing members are
         // locked and can retain their committed verdict if rendering fails.
         foreach (var child in candidate.PlanRuns)
-            if (render is null || !existingMembers.Contains(child.RunId))
+            if (render is null || !existingMembers.ContainsKey(child.RunId))
                 await SaveMemberAsync(child).ConfigureAwait(false);
 
         if (render is not null)
@@ -221,7 +235,7 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
             // Once the report is committed, finish publishing the suite link.
             cancellationToken = CancellationToken.None;
             foreach (var child in candidate.PlanRuns)
-                if (existingMembers.Contains(child.RunId))
+                if (existingMembers.ContainsKey(child.RunId))
                     await SaveMemberAsync(child).ConfigureAwait(false);
         }
 

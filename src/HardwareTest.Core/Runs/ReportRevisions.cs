@@ -68,6 +68,8 @@ public static class ReportRevisions
 
     public static TestRunRecord Clone(TestRunRecord run)
     {
+        CommissioningKey.RequireCollections(run);
+        RunEvidenceFiles.RequireCompleteEvidence(run);
         var copy = JsonSerializer.Deserialize(JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord),
             AppJsonContext.Default.TestRunRecord)!;
         copy.IsSchemaReadOnly = run.IsSchemaReadOnly;

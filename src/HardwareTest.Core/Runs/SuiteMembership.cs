@@ -17,8 +17,14 @@ internal sealed record SuiteMembership(List<SuiteMemberId>? PlanRuns)
 
     internal static bool HasDocument(string path) => File.Exists(path) || File.Exists(path + ".bak");
 
+    internal static void RequireMatchingSchema(int version, int embeddedVersion)
+    {
+        if (version != embeddedVersion)
+            throw new InvalidOperationException("The run schema differs from a saved suite member. Reload the original suite.");
+    }
+
     internal static async Task RequireAvailableAsync(IRunStore store, string root, IEnumerable<TestRunRecord> runs,
-        string? aggregate, bool checkMembers, CancellationToken token)
+        string? aggregate, bool checkMembers, CancellationToken token, Dictionary<string, int>? existingMembers = null)
     {
         var names = new Dictionary<string, (string Directory, TestRunRecord? Run)>(StringComparer.OrdinalIgnoreCase);
         foreach (var run in runs) Add(run.RunId, run);
@@ -67,6 +73,12 @@ internal sealed record SuiteMembership(List<SuiteMemberId>? PlanRuns)
                         throw new InvalidOperationException("A saved suite member cannot become a suite aggregate.");
                     if (requested.Run.IsDiagnosticSelection != (member.ExecutionScope == RunExecutionScopes.DiagnosticSelection))
                         throw new InvalidOperationException("The saved diagnostic scope cannot be changed. Reload the original run.");
+                    // Suite saves reconcile a fresh DTO with its stored run before
+                    // comparing versions. A direct first write has no separate run.
+                    if (existingMembers is null)
+                        RequireMatchingSchema(requested.Run.SchemaVersion, member.SchemaVersion);
+                    else if (!existingMembers.TryAdd(requested.Run.RunId, member.SchemaVersion))
+                        RequireMatchingSchema(existingMembers[requested.Run.RunId], member.SchemaVersion);
                 }
             }
 
@@ -108,7 +120,7 @@ internal sealed record SuiteMembership(List<SuiteMemberId>? PlanRuns)
     }
 }
 
-internal sealed record SuiteMemberId(string? RunId, string? ExecutionScope)
+internal sealed record SuiteMemberId(string? RunId, string? ExecutionScope, int SchemaVersion)
 {
     internal string? PortableName { get; } = string.IsNullOrWhiteSpace(RunId)
         ? null : PortableFileNames.Sanitize(RunId).TrimEnd('.', ' ');

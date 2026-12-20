@@ -307,17 +307,32 @@ public static class RunEvidenceFiles
         return directory;
     }
 
-    private static void Transform(TestRunRecord run, string runDirectory, bool bind)
+    // The persistence serializer omits null properties. Check the original
+    // object as well as records read from disk before defaults can hide gaps.
+    internal static void RequireCompleteEvidence(TestRunRecord run, string? directory = null)
     {
-        ArgumentNullException.ThrowIfNull(run);
-        var root = NormalizeDirectory(runDirectory);
-        RequireOrdinaryDirectory(root);
+        if (run.ReferenceRules is null || run.ReferenceUses is null || run.ReferenceEvaluations is null
+            || run.ReferenceRules.Any(rule => rule is null)
+            || run.ReferenceUses.Any(use => use is null || use.Rule is null || use.ReferenceValue is null || use.Context is null)
+            || run.ReferenceEvaluations.Any(evaluation => evaluation is null))
+        {
+            throw new InvalidDataException($"Saved run has incomplete reference evidence: {directory ?? run.RunId}. Preserve the original file and open another run or restore an intact copy.");
+        }
+
         if (run.Reports is null || run.Attestations is null
             || run.Reports.Any(report => report is null)
             || run.Attestations.Any(stamp => stamp is null))
         {
             throw new InvalidDataException("Saved run has incomplete report evidence.");
         }
+    }
+
+    private static void Transform(TestRunRecord run, string runDirectory, bool bind)
+    {
+        ArgumentNullException.ThrowIfNull(run);
+        var root = NormalizeDirectory(runDirectory);
+        RequireOrdinaryDirectory(root);
+        RequireCompleteEvidence(run, runDirectory);
 
         var issuedKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var report in run.Reports)

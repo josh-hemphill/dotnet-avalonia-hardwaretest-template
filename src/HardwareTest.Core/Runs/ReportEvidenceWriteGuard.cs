@@ -9,6 +9,8 @@ internal static class ReportEvidenceWriteGuard
     // destination before a mixed-scope save can publish its first member.
     public static void RequireDistinctRunDirectories(SuiteRunRecord suite)
     {
+        if (suite.PlanRuns is null || suite.PlanRuns.Any(child => child is null))
+            throw new InvalidDataException("Suite has incomplete member records.");
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var id in suite.PlanRuns.Select(child => child.RunId).Prepend(suite.SuiteRunId))
         {

@@ -104,7 +104,7 @@ public sealed class FileRunStore : IRunStore
         var candidate = ReportRevisions.Clone(run);
         var dir = GetRunDirectory(candidate.RunId);
         RequireOwnedRunId(candidate, candidate.RunId, dir);
-        RequireReadableEvidence(candidate, "run " + candidate.RunId, dir, bindEvidencePaths: false);
+        RequireReadableEvidence(candidate, dir, bindEvidencePaths: false);
         RequireRunDocumentFiles(Path.Combine(dir, "run.json"));
         DocumentSchemaGate.RequireWritable(SchemaDocumentTypes.TestRunRecord, candidate.SchemaVersion,
             SchemaVersions.TestRunRecord, Path.Combine(dir, "run.json"), candidate.AppVersion);
@@ -147,7 +147,7 @@ public sealed class FileRunStore : IRunStore
         if (run is null) return null;
         RequireExactDocumentBytes(directory, path, bytes);
         RequireOwnedRunId(run, runId, directory);
-        RequireReadableEvidence(run, path, directory, bindEvidencePaths: true);
+        RequireReadableEvidence(run, directory, bindEvidencePaths: true);
         ApplySchemaStatus(run, status);
         return run;
     }
@@ -162,7 +162,7 @@ public sealed class FileRunStore : IRunStore
         if (run is null || bytes is null) return null;
         RequireExactDocumentBytes(directory, path, bytes);
         RequireOwnedRunId(run, runId, directory);
-        RequireReadableEvidence(run, path, directory, bindEvidencePaths: true);
+        RequireReadableEvidence(run, directory, bindEvidencePaths: true);
         ApplySchemaStatus(run, status);
         return new RunEvidenceSnapshot(run, bytes);
     }
@@ -188,7 +188,7 @@ public sealed class FileRunStore : IRunStore
                 {
                     RequireExactDocumentBytes(dir, path, Bytes);
                     RequireOwnedRunId(run, Path.GetFileName(dir), dir);
-                    RequireReadableEvidence(run, path, dir, bindEvidencePaths: true);
+                    RequireReadableEvidence(run, dir, bindEvidencePaths: true);
                     ApplySchemaStatus(run, Status);
                 }
             }
@@ -233,21 +233,13 @@ public sealed class FileRunStore : IRunStore
         run.IsSchemaReadOnly = status.IsReadOnly;
     }
 
-    private void RequireReadableEvidence(TestRunRecord run, string path, string runDirectory, bool bindEvidencePaths)
+    private void RequireReadableEvidence(TestRunRecord run, string runDirectory, bool bindEvidencePaths)
     {
         StationHealthEvidence.Validate(run);
         _ = CommissioningKey.Resolve(run);
         RunExecutionScopes.RequireConsistentEvidence(run);
         if (_scriptedRuns is { } scripted && scripted != (run.Simulation is not null))
             throw new InvalidDataException("This evidence belongs to a different execution mode. Open the station with the matching production or scripted profile.");
-
-        if (run.ReferenceRules is null || run.ReferenceUses is null || run.ReferenceEvaluations is null
-            || run.ReferenceRules.Any(rule => rule is null)
-            || run.ReferenceUses.Any(use => use is null || use.Rule is null || use.ReferenceValue is null || use.Context is null)
-            || run.ReferenceEvaluations.Any(evaluation => evaluation is null))
-        {
-            throw new InvalidDataException($"Saved run has incomplete reference evidence: {path}. Preserve the original file and open another run or restore an intact copy.");
-        }
 
         if (bindEvidencePaths) RunEvidenceFiles.BindToRunDirectory(run, runDirectory);
         else RunEvidenceFiles.Validate(run, runDirectory);
