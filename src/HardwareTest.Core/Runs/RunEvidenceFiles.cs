@@ -129,7 +129,7 @@ public static class RunEvidenceFiles
             {
                 if (_store is FileRunStore && expected is not null)
                 {
-                    if (!MatchesDocument(_directory, _path, expected)) throw Changed();
+                    ConfirmBytes(expected, token);
                 }
                 else
                 {
@@ -143,6 +143,25 @@ public static class RunEvidenceFiles
                 throw Changed();
             }
             RequireUnchanged();
+        }
+
+        // The store already provided the exact bytes it parsed. Recheck them in
+        // place without retaining a second large document for the preview.
+        private void ConfirmBytes(ReadOnlySpan<byte> expected, CancellationToken token)
+        {
+            using var source = OpenOwnedRead(_directory, _path, RunEvidenceLocation.RunRoot);
+            var before = OpenedFileIdentity.Read(source.SafeFileHandle);
+            if (before != _initial || before.Length != expected.Length) throw Changed();
+            Span<byte> buffer = stackalloc byte[8192];
+            while (!expected.IsEmpty)
+            {
+                token.ThrowIfCancellationRequested();
+                var read = source.Stream.Read(buffer);
+                if (read == 0 || read > expected.Length || !buffer[..read].SequenceEqual(expected[..read]))
+                    throw Changed();
+                expected = expected[read..];
+            }
+            RequireStable(before, source.SafeFileHandle);
         }
 
         private static InvalidOperationException Changed()

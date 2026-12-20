@@ -55,7 +55,9 @@ The program mapping takes precedence over the station mapping. The existing buil
 
 The report worker provides a virtual `run.json` for each template. It includes the full `reports` history and attestations for other report kinds. Prior attestations for the kind being compiled are omitted. Use `sys.inputs.attestationDetail` for the current party and print `sys.inputs.proofInstructions` for the current proof.
 
-A preview uses the run data captured when you request it. If a save, backup recovery or retention cleanup changes the saved run while the preview is queued or rendering, the application discards the preview. Reload the run and request a new preview. If retention removed the run, the preview cannot restore it.
+When you compile a template preview, the report service captures the run data before it queues the work. An ordinary save of identical run data refreshes the backup and leaves the preview valid. If a save, backup recovery or retention cleanup changes the saved run while the preview is queued or rendering, the application discards the preview. Reload the run and request a new preview. If retention removed the run, the preview cannot restore it.
+
+Opening an existing PDF in Operator displays a snapshot of that PDF. After regenerating the report, open the new copy to see its pages.
 
 The bundled status and certification templates receive one copy of the run data. A custom template, saved template snapshot or station library override also receives the same JSON in `sys.inputs.runJson` for compatibility. To send only the virtual file for a new custom template, put this exact comment on the first line of its entry point.
 
@@ -66,7 +68,9 @@ The bundled status and certification templates receive one copy of the run data.
 #sys.inputs.proofInstructions
 ```
 
-Before opting in, migrate every imported helper that uses `runJson`, including dynamic lookups through `sys.inputs.at(...)`. A helper under `lib/` can read `json("/run.json")` from the virtual root. An older application treats the first line as a comment and supplies both inputs. Remove the comment to restore both inputs for future runs. Leave the copies in saved `report-assets/` directories unchanged.
+Test your largest run with the actual template and libraries installed at the station. In a 12 MB test, sending two copies sometimes exhausted the worker's memory even when the bundled template rendered successfully. A station library override alone can cause this with the bundled entry point. The size that fits depends on the template and the data. Opt in on a new entry point for future large runs. Changing the live template does not update saved snapshots.
+
+First migrate every imported helper that uses `runJson`, including dynamic lookups through `sys.inputs.at(...)`. A helper under `lib/` can read `json("/run.json")` from the virtual root. An older application treats the first line as a comment and supplies both inputs. Remove the comment to restore both inputs for future runs. Leave the copies in saved `report-assets/` directories unchanged.
 
 ## Move saved report evidence safely
 

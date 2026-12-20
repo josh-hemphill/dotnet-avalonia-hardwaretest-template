@@ -166,7 +166,8 @@ public sealed class FileRunStore : IRunStore
         var persisted = RunEvidenceFiles.CloneForPersistence(candidate, dir);
         var path = Path.Combine(dir, "run.json");
         await CurrentDocumentFile.WriteAsync(path, persisted, AppJsonContext.Default.TestRunRecord,
-                SchemaDocumentTypes.TestRunRecord, candidate.SchemaVersion, SchemaVersions.TestRunRecord, cancellationToken)
+                SchemaDocumentTypes.TestRunRecord, candidate.SchemaVersion, SchemaVersions.TestRunRecord,
+                preserveIdenticalPrimary: publication is null && !writeHeld, cancellationToken)
             .ConfigureAwait(false);
         if (run.RunId == candidate.RunId && run.IsDiagnosticSelection == candidate.IsDiagnosticSelection)
             ReportRevisions.PublishHistory(run, candidate);

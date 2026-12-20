@@ -234,14 +234,45 @@ public sealed class TemplateInputTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
+    public async Task An_identical_ordinary_save_keeps_the_captured_preview(bool beforeRead)
+    {
+        using var temp = new TempDataDirectory();
+        var files = new FileRunStore(temp.RunsDirectory);
+        var run = new TestRunRecord { RunId = "revision", PlanName = "Unchanged" };
+        await files.SaveAsync(run);
+        var saved = Assert.IsType<RunEvidenceSnapshot>(await files.LoadEvidenceSnapshotAsync(run.RunId));
+        var store = new DuringPreview(files, async () =>
+        {
+            await files.SaveAsync(saved.Run);
+            var current = Assert.IsType<RunEvidenceSnapshot>(await files.LoadEvidenceSnapshotAsync(run.RunId));
+            Assert.Equal(saved.Json, current.Json);
+            var backup = Path.Combine(files.GetRunDirectory(run.RunId), "run.json.bak");
+            Assert.Equal(saved.Json, await File.ReadAllBytesAsync(backup));
+        }, beforeRead);
+        using var reports = new TypstReportService(store, new AppSettings { DataDirectory = temp.Path });
+
+        Assert.NotEmpty(await reports.CompileTemplateAsync(run));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public async Task Retention_during_render_rejects_the_preview_without_recreating_evidence(bool wholeDirectory)
     {
         using var temp = new TempDataDirectory();
         var files = new FileRunStore(temp.RunsDirectory);
-        var run = new TestRunRecord { RunId = "retired", PlanName = "First" };
+        var run = new TestRunRecord { RunId = "retired", PlanName = new string('x', 20_000) };
         await files.SaveAsync(run);
         var source = new RunEvidenceFiles.PreviewSource(files, run.RunId);
         var snapshot = Assert.IsType<RunEvidenceSnapshot>(await files.LoadEvidenceSnapshotAsync(run.RunId));
+        await source.ConfirmAsync(snapshot.Json, CancellationToken.None);
+        var mismatch = snapshot.Json.ToArray();
+        mismatch[^1] ^= 1;
+        source.RequireUnchanged();
+        var changed = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => source.ConfirmAsync(mismatch, CancellationToken.None));
+        Assert.Contains("saved run changed", changed.Message, StringComparison.OrdinalIgnoreCase);
+        source.RequireUnchanged();
         await source.ConfirmAsync(snapshot.Json, CancellationToken.None);
         var directory = files.GetRunDirectory(run.RunId);
 

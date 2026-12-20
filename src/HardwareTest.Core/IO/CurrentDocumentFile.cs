@@ -90,8 +90,13 @@ public static class CurrentDocumentFile
         _ = Decode(previous, typeInfo, DocumentSchemaGate.ReadHeader(previous, documentType, currentVersion, destination));
     }
 
-    public static async Task WriteAsync<T>(string path, T value, JsonTypeInfo<T> typeInfo, string documentType,
+    public static Task WriteAsync<T>(string path, T value, JsonTypeInfo<T> typeInfo, string documentType,
         int storedVersion, int currentVersion, CancellationToken cancellationToken = default)
+        => WriteAsync(path, value, typeInfo, documentType, storedVersion, currentVersion,
+            preserveIdenticalPrimary: false, cancellationToken);
+
+    internal static async Task WriteAsync<T>(string path, T value, JsonTypeInfo<T> typeInfo, string documentType,
+        int storedVersion, int currentVersion, bool preserveIdenticalPrimary, CancellationToken cancellationToken)
     {
         var gate = Gates.GetOrAdd(Path.GetFullPath(path), _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -108,6 +113,14 @@ public static class CurrentDocumentFile
                 DocumentSchemaGate.RequireCurrentHeader(previous, documentType, currentVersion, path);
                 _ = Decode(previous, typeInfo, DocumentSchemaGate.ReadHeader(previous, documentType, currentVersion, path));
                 await AtomicFile.WriteAllBytesAsync(path + ".bak", previous, cancellationToken).ConfigureAwait(false);
+                // An ordinary re-save still refreshes the backup. Avoid invalidating an
+                // in-flight preview by replacing an identical primary under the write gate.
+                if (preserveIdenticalPrimary && previous.AsSpan().SequenceEqual(bytes)
+                    && File.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReadOnly) == 0)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return;
+                }
             }
             await AtomicFile.WriteAllBytesAsync(path, bytes, cancellationToken).ConfigureAwait(false);
         }
