@@ -257,7 +257,6 @@ public partial class StationOverridesViewModel : ReactiveObject
             .ToArray();
         if (overrides.Length == 0) return;
         var settingsPath = _settingsStore?.SettingsPath ?? "settings.json";
-        var wasAuthored = RequestedChanges(null, null).Length == 0;
         foreach (var ov in overrides)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -269,9 +268,9 @@ public partial class StationOverridesViewModel : ReactiveObject
 
         // Plan parameters can forward to several Enabled members. Check the
         // resulting selection, including aliases, after the entire replay.
-        if (wasAuthored && !_isEngineerDebugMode() && RequestedChanges(null, null).Length != 0)
+        if (!_isEngineerDebugMode() && RequestedChanges(null, null).Length != 0)
         {
-            throw new InvalidOperationException($"Saved overrides change which steps run. Close Operator and check planParameterOverrides for plan '{planId}' in '{settingsPath}'. Correct or remove entries that change Enabled, including linked parameters, then reopen Operator.");
+            throw new InvalidOperationException($"The enabled steps differ from the authored plan after replaying saved overrides. Close Operator and check planParameterOverrides for plan '{planId}' in '{settingsPath}'. Correct or remove entries that change Enabled, including linked parameters, then reopen Operator.");
         }
     }
 

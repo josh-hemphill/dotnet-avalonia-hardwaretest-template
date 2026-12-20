@@ -41,6 +41,8 @@ public sealed record OpenTapRunAdmission(Guid LoadId, RunSelectionEvidence Evide
     {
         if (diagnostic is not null && (acquisition || path is not null || !includeCleanup))
             throw new InvalidOperationException("Diagnostic lists require cleanup and cannot be combined with a single step or reference acquisition.");
+        if (path is null && !includeCleanup)
+            throw new InvalidOperationException("Whole-program runs require cleanup. Only a single step can omit cleanup.");
         var selected = path is null ? null : OpenTapStepNode.Resolve(tree, path)
             ?? throw new InvalidOperationException("Selected step is missing or ambiguous. Reload and select it again.");
         var changes = RequestedChanges(tree);

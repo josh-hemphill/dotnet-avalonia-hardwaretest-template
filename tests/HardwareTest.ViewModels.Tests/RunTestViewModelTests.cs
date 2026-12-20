@@ -510,6 +510,35 @@ public sealed class RunTestViewModelTests
     }
 
     [Fact]
+    public async Task Operator_gets_replay_guidance_when_the_loaded_plan_was_already_edited()
+    {
+        using var store = new FakeRunStore();
+        var tap = new FakeOpenTapSession(preloadSample: false) { SampleTreeFactory = DiagnosticTree };
+        var settings = new FakeSettingsStore();
+        settings.AppSettings.IsEngineerDebugMode = false;
+        var vm = CreateVm(tap, settingsStore: settings, store: store);
+        vm.UiScheduler = action => action();
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm);
+        var planId = vm.ProgramSelection.SelectedProgram!.Id;
+        var suites = tap.Tree.Single().Children;
+        suites[0].Children.Single().Enabled = false;
+        settings.AppSettings.PlanParameterOverrides.Add(new PlanParameterOverride
+        {
+            PlanId = planId,
+            MemberKey = OpenTapParameterInfo.FormatStepMemberKey(suites[1].Children.Single().Id, "Enabled"),
+            Value = "False",
+        });
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            vm.StationOverrides.ApplySavedParameterOverridesAsync(planId, default));
+        Assert.Contains("planParameterOverrides", refused.Message);
+        Assert.Contains("Enabled", refused.Message);
+        Assert.Contains(planId, refused.Message);
+        Assert.Contains(settings.SettingsPath, refused.Message);
+        Assert.Equal(0, tap.RunCount);
+    }
+
+    [Fact]
     public async Task A_rejected_saved_parameter_disables_the_program_instead_of_using_defaults()
     {
         using var store = new FakeRunStore();

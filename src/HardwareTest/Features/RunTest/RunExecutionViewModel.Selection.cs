@@ -6,7 +6,7 @@ namespace HardwareTest.Features.RunTest;
 public sealed partial class RunExecutionViewModel
 {
     private IOpenTapAdmissionSession VerifiedSession => _runSession as IOpenTapAdmissionSession
-        ?? throw new InvalidOperationException("Install matching Operator and Worker versions to verify the execution scope.");
+        ?? throw new InvalidOperationException("Install matching Operator and Worker versions to verify the execution scope. Custom sessions must implement IOpenTapAdmissionSession.");
 
     private RunSelectionEvidence CaptureDiagnosticList()
     {

@@ -54,28 +54,22 @@ internal static class OpenTapStepTree
         return null;
     }
 
-    public static OpenTapStepNode? FindNodeByName(IEnumerable<OpenTapStepNode> nodes, string? name)
+    // Capture from the executing plan. Display rows can be replaced and step names can repeat.
+    public static IReadOnlyDictionary<string, string> CapturePaths(TestPlan plan)
     {
-        if (string.IsNullOrWhiteSpace(name))
+        var paths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        void Visit(ITestStepParent parent, string parentPath)
         {
-            return null;
-        }
-
-        foreach (var node in nodes)
-        {
-            if (string.Equals(node.Name, name, StringComparison.OrdinalIgnoreCase))
+            foreach (var step in parent.ChildTestSteps)
             {
-                return node;
-            }
-
-            var nested = FindNodeByName(node.Children, name);
-            if (nested is not null)
-            {
-                return nested;
+                var path = StepPath(parentPath, step.Name);
+                paths.Add(step.Id.ToString(), path);
+                Visit(step, path);
             }
         }
 
-        return null;
+        Visit(plan, string.Empty);
+        return paths;
     }
 
     public static void ResetLiveState(IEnumerable<OpenTapStepNode> nodes, HashSet<string>? resetIds = null)

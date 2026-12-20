@@ -36,6 +36,39 @@ public sealed class DiagnosticListTests
         return path;
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Whole_program_admission_cannot_omit_cleanup(bool isolated)
+    {
+        using var directory = new TempDataDirectory();
+        var settings = new AppSettings { DataDirectory = directory.Path, UseMockVisa = true };
+        using var worker = isolated ? new OpenTapWorkerClient(settings) : null;
+        IOpenTapSession session = isolated ? worker! : new OpenTapSession(settings);
+        OpenTapPluginSearch.SearchSerialized();
+        await session.LoadPlanAsync(SaveProgram(directory.Path));
+        var plan = Assert.IsAssignableFrom<IOpenTapAdmissionSession>(session);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => plan.PrepareRunAsync(null, false, default));
+        Assert.Contains("cleanup", error.Message);
+        Assert.False(session.IsExecuting);
+
+        var full = await plan.PrepareRunAsync(null, true, default);
+        Assert.True(full.Evidence.IncludeCleanup);
+        var result = await plan.RunVerifiedAsync(full, new CountingProgress(), default, "full");
+        Assert.Equal(full.Evidence, result.Selection);
+        Assert.Equal(RunExecutionScopes.FullSuite, result.ExecutionScope);
+        var step = await plan.PrepareRunAsync("Tests/First", false, default);
+        Assert.False(step.Evidence.IncludeCleanup);
+        var single = await plan.RunVerifiedAsync(step, new CountingProgress(), default, "single");
+        Assert.Equal(step.Evidence, single.Selection);
+        Assert.Equal(["First"], single.Samples.Select(sample => sample.Channel));
+
+        Assert.True(session.TrySetStepEnabled("Tests/Other", false));
+        var edited = await Assert.ThrowsAsync<InvalidOperationException>(() => plan.PrepareRunAsync(null, false, default));
+        Assert.Contains("cleanup", edited.Message);
+        Assert.False(session.IsExecuting);
+    }
+
     [Fact]
     public async Task Reloading_programs_applies_live_debug_mode_changes_to_the_worker()
     {
@@ -136,6 +169,39 @@ public sealed class DiagnosticListTests
         var result = await session.RunVerifiedAsync(admitted, new CountingProgress(), default, "row");
         Assert.Equal(["First"], result.Samples.Select(sample => sample.Channel));
         Assert.Equal(admitted.Evidence, result.Selection);
+    }
+
+    [Theory]
+    [InlineData("single")]
+    [InlineData("list")]
+    [InlineData("whole")]
+    public async Task Recorded_producer_paths_come_from_the_run_plan_when_display_rows_change(string kind)
+    {
+        using var directory = new TempDataDirectory();
+        var session = new OpenTapSession(new AppSettings { DataDirectory = directory.Path, UseMockVisa = true, IsEngineerDebugMode = true });
+        OpenTapPluginSearch.SearchSerialized();
+        await session.LoadPlanAsync(SaveProgram(directory.Path));
+        var admitted = kind switch
+        {
+            "single" => await session.PrepareRunAsync("Tests/First", false, default),
+            "list" => await session.PrepareDiagnosticAsync(["Tests/First", "Tests/Last"], default),
+            _ => await session.PrepareRunAsync(null, true, default),
+        };
+        var rows = session.StepTree[0].Children;
+        var original = rows[0];
+        var producer = Assert.Single(original.Children);
+        rows[0] = new OpenTapStepNode { Name = original.Name, Path = original.Path, Id = rows[1].Id };
+        var result = await session.RunVerifiedAsync(admitted, new CountingProgress(), default, "row");
+        Assert.Equal(admitted.Evidence, result.Selection);
+        OpenTapRunRecordingStore.WriteBeside(directory.Path, "row", [], result);
+        var saved = OpenTapRunRecordingStore.LoadBeside(directory.Path, "row").Summary.ToSummary();
+        foreach (var summary in new[] { result, saved })
+        {
+            var sample = Assert.Single(summary.Samples, item => item.Channel == "First");
+            Assert.Equal(Guid.Parse(producer.Id), sample.ProducerStepId);
+            Assert.Equal("Tests/First/Measure", sample.StepPath);
+            Assert.Equal(sample.StepPath, Assert.Single(summary.Steps, item => item.StepId == producer.Id).StepPath);
+        }
     }
 
     private sealed class CountingProgress : IProgress<OpenTapProgress>

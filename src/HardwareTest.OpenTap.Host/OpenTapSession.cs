@@ -725,6 +725,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
                 PlanExecutionAdmission.RequiresPhysicalAdmission(_settings) ? _machinePolicy() : null,
                 _planGeneration, _stationGeneration, PlanExecutionAdmission.SelectionDigest(plan));
             RequireSelectionMode(selection);
+            var paths = OpenTapStepTree.CapturePaths(plan);
             ConsumeRunPermit(finalAdmission, runId ?? string.Empty, selection, permit);
             completedSummary = await context.ExecuteOwnedAsync(
                     plan,
@@ -735,7 +736,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
                     cancellationToken,
                     runId ?? string.Empty,
                     UpdateNodeLive,
-                    ResolveStepPath,
+                    (id, _) => paths.GetValueOrDefault(id),
                     preservedSamples: null,
                     preservedEvents: null,
                     sampleScopePaths: null,
@@ -852,7 +853,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
 
     private void UpdateNodeLive(string stepId, string? name, string status, string verdict, string? keyValue)
     {
-        var node = OpenTapStepTree.FindNode(_stepTree, stepId) ?? OpenTapStepTree.FindNodeByName(_stepTree, name);
+        var node = OpenTapStepTree.FindNode(_stepTree, stepId);
         if (node is null)
         {
             return;
@@ -866,12 +867,6 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         }
 
         Raise(nameof(StepTree));
-    }
-
-    private string? ResolveStepPath(string stepId, string? name)
-    {
-        var node = OpenTapStepTree.FindNode(_stepTree, stepId) ?? OpenTapStepTree.FindNodeByName(_stepTree, name);
-        return node?.Path;
     }
 
     private ITestStep? FindStepByPath(string stepPath)
