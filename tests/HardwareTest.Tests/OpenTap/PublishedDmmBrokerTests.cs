@@ -1,8 +1,10 @@
 using System.Reflection;
 using HardwareTest.Core.Engine;
 using HardwareTest.Core.Hardware;
+using HardwareTest.Core.Settings;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Plugins.Instruments;
+using HardwareTest.Tests.Fixtures;
 using HardwareTest.Tests.Hardware;
 using InstrumentComponents.Drivers;
 using InstrumentComponents.Drivers.Catalog;
@@ -14,6 +16,62 @@ namespace HardwareTest.Tests.OpenTap;
 [Collection("OpenTapSerial")]
 public sealed class PublishedDmmBrokerTests
 {
+    [Theory]
+    [InlineData(null, 5000, true)]
+    [InlineData(null, 30_000, false)]
+    [InlineData(30_000, 30_000, true)]
+    [InlineData(30_000, 5000, false)]
+    [InlineData(1, 100, true)]
+    [InlineData(130_000, 120_000, true)]
+    public void Installed_preflight_matches_the_published_timeout_without_opening_a_device(int? authored, int station, bool valid)
+    {
+        using var root = new TempDataDirectory();
+        var path = Path.Combine(root.Path, "published.TapPlan");
+        var plan = new TestPlan();
+        var meter = PublishedLibraryFixture.CreateDmm();
+        meter.Name = "Meter";
+        if (authored is int timeout) meter.GetType().GetProperty("IoTimeoutMilliseconds")!.SetValue(meter, timeout);
+        var type = PublishedLibraryFixture.Assembly.GetType("InstrumentComponents.OpenTap.IdentityQueryStep", true)!;
+        var step = (ITestStep)Activator.CreateInstance(type)!;
+        type.GetProperty("Instrument")!.SetValue(step, meter);
+        plan.ChildTestSteps.Add(step);
+        plan.ChildTestSteps.Add(new HardwareTest.OpenTap.Plugins.Basic.SafeShutdownStep());
+        plan.Save(path);
+
+        var settings = new AppSettings
+        {
+            NativeGpibEndpoints = [new("GPIB246::7::INSTR", IoTimeoutMilliseconds: station)],
+            PlanSlotOverrides = [new() { PlanId = "published", SlotName = "Meter", Resource = "GPIB246::7::INSTR" }],
+        };
+        var broker = new RecordingVisaBroker();
+        var provider = PublishedLibraryFixture.ProviderProperty;
+        var previous = provider.GetValue(null);
+        try
+        {
+            Assert.True(InstrumentComponentsScpiIo.TryRegisterProvider(broker));
+            var report = PlanContractValidator.ValidateFile(path, new() { Settings = settings, ValidateNativeInventory = true });
+            var context = StationDeviceContext.ForDeployment("published", settings);
+            var slot = Assert.Single(InstrumentSlotCollector.FromPlan(plan, context, "published"));
+            if (valid)
+            {
+                Assert.False(report.HasErrors, string.Join(" / ", report.Findings.Select(f => f.Message)));
+                Assert.Empty(slot.ConfigurationIssue);
+                Assert.Equal("GPIB246::7::INSTR", slot.ResourceName);
+                using var overlay = PlanDeviceOverlay.Apply(plan, context);
+            }
+            else
+            {
+                Assert.Contains(report.Findings, f => f.Severity == PlanContractSeverity.Error && f.Message.Contains("I/O timeout", StringComparison.Ordinal));
+                Assert.Contains("I/O timeout", slot.ConfigurationIssue, StringComparison.Ordinal);
+                Assert.Throws<ArgumentException>(() => PlanDeviceOverlay.Apply(plan, context));
+            }
+            Assert.Equal("MOCK::INSTR0", InstrumentResourceAccess.GetResource(meter));
+            Assert.False(meter.IsConnected);
+            Assert.Equal(0, broker.OpenCount);
+        }
+        finally { provider.SetValue(null, previous); }
+    }
+
     [Theory]
     [InlineData(null, 5000)]
     [InlineData(100, 100)]

@@ -172,7 +172,9 @@ public sealed class WorkerConfigurationTests
     [InlineData("{\"protocolVersion\":2}")]
     [InlineData("{\"protocolVersion\":2147483647}")]
     [InlineData("{\"protocolVersion\":3}")]
+    [InlineData("{\"protocolVersion\":4}")]
     [InlineData("{\"protocolVersion\":5}")]
+    [InlineData("{\"protocolVersion\":6}")]
     public async Task Init_refuses_unversioned_or_mismatched_parents_before_composing_transports(string? payload)
     {
         var calls = 0;
@@ -189,6 +191,30 @@ public sealed class WorkerConfigurationTests
     }
 
     [Fact]
+    public async Task Matched_worker_preserves_the_station_timeout_across_initialization_and_settings_updates()
+    {
+        using var root = new TempDataDirectory();
+        var settings = new AppSettings
+        {
+            UseMockVisa = true,
+            DataDirectory = root.Path,
+            NativeGpibEndpoints = [new("GPIB249::4::INSTR", IoTimeoutMilliseconds: 30_000)],
+        };
+        using var worker = new OpenTapWorkerProcess();
+        await worker.StartAsync(settings, CancellationToken.None);
+        async Task<bool> Apply()
+        {
+            var reply = await worker.Request(WorkerProtocol.ApplySettings, settings, WorkerJsonContext.Default.AppSettings, CancellationToken.None);
+            Assert.True(reply.Ok, reply.Error);
+            return WorkerProtocol.ReadPayload(reply, WorkerJsonContext.Default.WorkerSettingsApplyResult)!.Applied;
+        }
+
+        Assert.True(await Apply());
+        settings.NativeGpibEndpoints[0] = settings.NativeGpibEndpoints[0] with { IoTimeoutMilliseconds = null };
+        Assert.False(await Apply());
+    }
+
+    [Fact]
     public async Task In_process_server_cannot_claim_an_isolated_watchdog()
     {
         await using var host = await RpcHarness.Create(_ => NoHardware);
@@ -197,9 +223,12 @@ public sealed class WorkerConfigurationTests
         var snapshot = WorkerProtocol.ReadPayload(reply, WorkerJsonContext.Default.WorkerSnapshot)!;
         Assert.Null(snapshot.IsolatedWatchdogVersion);
         _ = Assert.Throws<InvalidOperationException>(() => OpenTapWorkerProcess.RequireIsolatedWatchdog(reply));
-        snapshot.IsolatedWatchdogVersion = WorkerProtocol.SchemaVersion + 1;
-        reply.Payload = WorkerProtocol.SerializePayload(snapshot, WorkerJsonContext.Default.WorkerSnapshot);
-        _ = Assert.Throws<InvalidOperationException>(() => OpenTapWorkerProcess.RequireIsolatedWatchdog(reply));
+        foreach (var version in new[] { 4, 5, 6, WorkerProtocol.SchemaVersion + 1 })
+        {
+            snapshot.IsolatedWatchdogVersion = version;
+            reply.Payload = WorkerProtocol.SerializePayload(snapshot, WorkerJsonContext.Default.WorkerSnapshot);
+            _ = Assert.Throws<InvalidOperationException>(() => OpenTapWorkerProcess.RequireIsolatedWatchdog(reply));
+        }
         reply.Payload = null;
         _ = Assert.Throws<InvalidOperationException>(() => OpenTapWorkerProcess.RequireIsolatedWatchdog(reply));
     }

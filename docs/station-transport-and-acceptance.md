@@ -35,7 +35,9 @@ In Authoring, leave the registered instrument's **I/O timeout** blank to inherit
 
 Typed results record the effective `IoTimeoutMilliseconds` and `IoTimeoutSource` in `HostDeclaredCommissioning`. Sources are `Plan`, `Station`, `PlanAndStation` and `Unspecified` (the 5000 ms fallback). This setting leaves sweep, workflow, cleanup, interface-clear and worker stop deadlines unchanged.
 
-Use a matched Authoring, deployment, Operator and Worker build. Older recipe readers may reject this field and older settings readers may ignore it. Before upgrading, back up the station settings, program, plugins and recipe. To roll back, stop the run, secure equipment, drain the Worker and restore the matching previous release and configuration together. Preserve run evidence and any pending recovery duties. Revalidate the station and its timing before returning it to service.
+Use a matched Authoring, deployment, Operator and Worker build. Deployment checks the pinned release for station timeout support before staging a configured value, including one inherited from saved settings. Operator and Worker require matching protocol versions before loading a plan. Older settings readers can silently ignore a configured timeout, so keep each release’s settings in a separate directory.
+
+Before upgrading, back up the station settings, program, plugins and recipe. To roll back, stop the run, secure equipment, drain the Worker and restore the matching previous release and configuration together. Preserve run evidence and any pending recovery duties. Revalidate the station and its timing before returning it to service.
 
 ### Configure sweep and framing
 

@@ -77,6 +77,31 @@ public sealed class StationDeviceContext
         return context;
     }
 
+    // Published DeviceInstrument.Open always sends a concrete, clamped
+    // budget, even if the plan omits its default. Other legacy VISA
+    // instruments have no common timeout contract.
+    internal string ResolveVisaAddress(string planId, string slot, global::OpenTap.Instrument instrument, string address)
+    {
+        int? timeout = null;
+        for (var type = instrument.GetType(); type is not null; type = type.BaseType)
+        {
+            if (type.FullName != "InstrumentComponents.OpenTap.DeviceInstrument"
+                || type.Assembly.GetName().Name != PublishedInstrumentComponents.PackageName)
+            {
+                continue;
+            }
+
+            if (type.GetProperty("IoTimeoutMilliseconds")?.GetValue(instrument) is not int requested)
+            {
+                throw new ArgumentException($"Slot '{slot}' does not expose its published I/O timeout.");
+            }
+            timeout = Math.Clamp(requested, IviVisaSessionFactory.MinIoTimeoutMilliseconds, IviVisaSessionFactory.MaxIoTimeoutMilliseconds);
+            break;
+        }
+
+        return Resolve(planId, slot, new("", address, TimeoutMilliseconds: timeout)).Address;
+    }
+
     internal static DeviceBinding RouteBinding(NativeGpibEndpoint route)
         => new(route.DriverId, route.Address, route.Channels, route.Outputs, route.Commissioning,
             TimeoutMilliseconds: route.IoTimeoutMilliseconds, SweepTimeoutMilliseconds: route.SweepTimeoutMilliseconds,
