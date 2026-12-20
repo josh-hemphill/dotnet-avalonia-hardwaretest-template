@@ -22,6 +22,8 @@ public sealed partial class ReportActionTests
     [InlineData("sign", "read-pin", false)]
     [InlineData("sign", "rotate-before", false)]
     [InlineData("save", "rotate-pin", false)]
+    [InlineData("save", "rotate-edit", false)]
+    [InlineData("print", "rotate-revert", false)]
     [InlineData("sign", "capture", false)]
     [InlineData("save", "signing", false)]
     [InlineData("print", "signing", true)]
@@ -33,9 +35,15 @@ public sealed partial class ReportActionTests
         var run = await SeedAsync(store, "review");
         var settings = new AppSettings { RequireAttestationBeforeExport = true, AllowPresenceInLieuOfSigning = true, DataDirectory = _root };
         using var reports = new TypstReportService(store, settings);
-        var rotate = stage is "rotate-before" or "rotate-pin";
+        var rotate = stage is "rotate-before" or "rotate-pin" or "rotate-edit" or "rotate-revert";
+        var expectedPlan = stage switch
+        {
+            "rotate-edit" => "FinalPlan",
+            "rotate-revert" => "OriginalPlan",
+            _ => "UpdatedPlan",
+        };
         var before = stage is "before" or "rotate-before";
-        var pin = stage is "pin" or "rotate-pin" or "read-pin";
+        var pin = stage is "pin" or "rotate-pin" or "read-pin" or "rotate-edit" or "rotate-revert";
         var realPdf = rotate || changeRunOnly;
         if (realPdf)
         {
@@ -100,12 +108,14 @@ public sealed partial class ReportActionTests
         Assert.Contains("Review it again", vm.Status);
         Assert.Equal(1, vm.CurrentPage);
         Assert.Equal(await File.ReadAllBytesAsync(vm.PdfPath!), displayed);
-        Assert.NotEqual(original, displayed);
+        if (stage != "rotate-revert") Assert.NotEqual(original, displayed);
         if (realPdf)
         {
             Assert.NotEqual(path, vm.PdfPath);
-            Assert.Contains("UpdatedPlan", Text(displayed!));
-            Assert.DoesNotContain("OriginalPlan", Text(displayed!));
+            var previewText = Text(displayed!);
+            Assert.Contains(expectedPlan, previewText);
+            if (expectedPlan != "OriginalPlan") Assert.DoesNotContain("OriginalPlan", previewText);
+            if (expectedPlan != "UpdatedPlan") Assert.DoesNotContain("UpdatedPlan", previewText);
         }
         Assert.False(vm.ShowSigningPrompt);
         Assert.False(vm.ShowSigningPin);
@@ -139,7 +149,7 @@ public sealed partial class ReportActionTests
         var issued = Assert.Single(updated.Reports, r => ReportArtifactRoles.IsIssued(r.Role));
         Assert.Equal(Assert.Single(updated.Attestations).RevisionId, issued.RevisionId);
         Assert.Equal(issued.PdfPath, vm.PdfPath);
-        if (realPdf) Assert.Contains("UpdatedPlan", Text(await File.ReadAllBytesAsync(issued.PdfPath)));
+        if (realPdf) Assert.Contains(expectedPlan, Text(await File.ReadAllBytesAsync(issued.PdfPath)));
         if (action == "print") Assert.Equal(await File.ReadAllBytesAsync(issued.PdfPath), Assert.Single(actions.PrintBytes));
         else Assert.Empty(actions.Prints);
         if (action is "save" or "presence") Assert.Equal(await File.ReadAllBytesAsync(issued.PdfPath), Assert.Single(actions.SaveBytes));
@@ -161,7 +171,15 @@ public sealed partial class ReportActionTests
                 if (rotate)
                 {
                     _ = await reports.GenerateReportsAsync(run, [ReportKinds.Certification]);
-                    Assert.NotEqual(path, ReportAttestationService.ResolveWorkingPdfPath(run, ReportKinds.Certification));
+                    var rotated = ReportAttestationService.ResolveWorkingPdfPath(run, ReportKinds.Certification)!;
+                    Assert.NotEqual(path, rotated);
+                    if (stage is "rotate-edit" or "rotate-revert")
+                    {
+                        run.PlanName = expectedPlan;
+                        await store.SaveAsync(run);
+                        Assert.Equal(rotated, ReportAttestationService.ResolveWorkingPdfPath(run, ReportKinds.Certification));
+                        Assert.Contains("UpdatedPlan", Text(await File.ReadAllBytesAsync(rotated)));
+                    }
                 }
             }
             else

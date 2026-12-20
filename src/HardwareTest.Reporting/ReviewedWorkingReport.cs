@@ -41,10 +41,11 @@ public sealed class ReviewedWorkingReport
         var path = ReportAttestationService.ResolveWorkingPdfPath(current, _kind)
             ?? throw new InvalidDataException("Regenerate the working report in Results before signing.");
 
-        // A saved edit can leave the previous PDF at the very same path. Reopening
-        // those bytes would not show the operator what the signer will compile.
-        if (ReportAttestationService.PathEquals(path, Path)
-            && !_renderHash.AsSpan().SequenceEqual(SHA256.HashData(ReportRevisions.RenderedEvidenceIdentity(current))))
+        // A save can leave the PDF behind the run data, even after a filename
+        // rotation. The run can also revert to the original values while a
+        // different generation remains on disk. Rebuild on either change.
+        if (!ReportAttestationService.PathEquals(path, Path)
+            || !_renderHash.AsSpan().SequenceEqual(SHA256.HashData(ReportRevisions.RenderedEvidenceIdentity(current))))
         {
             var generated = await reports.GenerateReportsAsync(current, [_kind], cancellationToken: token).ConfigureAwait(false);
             path = generated.Single(r => ReportArtifactRoles.IsWorking(r.Role)
