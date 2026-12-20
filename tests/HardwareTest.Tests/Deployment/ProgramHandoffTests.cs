@@ -57,6 +57,27 @@ public sealed class ProgramHandoffTests
         Assert.Empty(receipt.RequiredOperatorCapability);
     }
 
+    [Fact]
+    public async Task A_packed_plan_and_directory_install_together_in_one_catalog()
+    {
+        using var temp = new TempDataDirectory();
+        var app = Path.Combine(temp.Path, "app");
+        _ = WriteProgram(temp.Path);
+        StationDeployment.StageProgram(Recipe, temp.Path, app);
+        const string second = "packed-program";
+        var archive = Package(temp.Path, app, "workspace", "suite/" + second + ".TapPlan",
+            "suite/" + second + ".program.json", "suite/" + Asset, "suite/other.TapPlan", "suite/other.program.json");
+        await StationDeployment.StagePackedProgramAsync(app, second, ("workspace", "1.0.0"), [archive], default, singlePair: true);
+        var firstPath = await StationDeployment.PrepareProgramAsync(app, Id, default);
+        var secondPath = await StationDeployment.PrepareProgramAsync(app, second, default);
+        Assert.False(File.Exists(Path.Combine(Path.GetDirectoryName(secondPath)!, "other.program.json")));
+        var catalog = ProgramCatalog.Enumerate([Path.Combine(app, "Programs")]);
+        Assert.Equal(firstPath, Assert.Single(catalog, item => item.Id == Id).Path);
+        Assert.Equal(secondPath, Assert.Single(catalog, item => item.Id == second).Path);
+        Assert.Equal(second, BenchProgramHandoff.ValidateProgram(secondPath)!.PlanId);
+        Assert.Equal("slot,channel", File.ReadAllText(Path.Combine(Path.GetDirectoryName(secondPath)!, Asset)));
+    }
+
     [Theory]
     [InlineData(Plan, true)]
     [InlineData(Settings, false)]
@@ -193,8 +214,8 @@ public sealed class ProgramHandoffTests
         {
             var installed = Path.Combine(app, file);
             _ = Directory.CreateDirectory(Path.GetDirectoryName(installed)!);
-            var text = file.EndsWith(Plan, StringComparison.Ordinal) ? "<TestPlan/>"
-                : file.EndsWith(Settings, StringComparison.Ordinal) ? """{"displayName":"Fixture"}""" : "slot,channel";
+            var text = file.EndsWith(".TapPlan", StringComparison.Ordinal) ? "<TestPlan/>"
+                : file.EndsWith(".program.json", StringComparison.Ordinal) ? """{"displayName":"Fixture"}""" : "slot,channel";
             File.WriteAllText(installed, text);
             _ = archive.CreateEntryFromFile(installed, file);
         }

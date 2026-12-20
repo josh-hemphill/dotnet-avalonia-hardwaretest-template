@@ -3,6 +3,7 @@ import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { productPluginFiles } from "./source-deployment.ts";
 import { exportLocalSource, localGitValue } from "./lib/local-source.ts";
 import { repoRoot } from "./lib/paths.ts";
 import { runCapture } from "./lib/run.ts";
@@ -28,6 +29,24 @@ test("source starter generates a recipe and workspace without a release download
     await fs.access(
       join(destination, recipe.workspace, `${recipe.programId}.TapPlan`),
     );
+    const pair = JSON.parse(await fs.readFile(join(destination, "station-pair.json"), "utf8"));
+    assert.equal(pair.schemaVersion, 2);
+    const [bench, dut] = pair.programs;
+    const settings = async (id: string, folder: string) => {
+      await fs.access(join(destination, folder, id + ".TapPlan"));
+      return JSON.parse(await fs.readFile(join(destination, folder, id + ".program.json"), "utf8"));
+    };
+    const health = await settings(bench.id, bench.programDirectory);
+    const gated = await settings(dut.id, dut.workspace);
+    assert.equal(health.programKind, "stationHealth");
+    assert.equal(bench.smoke.dutSerial, "");
+    assert.equal(health.sessionFields[0].id, "fixtureId");
+    assert.notEqual(bench.smoke.sessionFields.fixtureId, dut.smoke.dutSerial);
+    assert.equal(gated.requireSerial, true);
+    assert.equal(gated.requireStationHealth, true);
+    assert.equal(gated.stationHealthProfileId, health.stationHealthProfileId);
+    assert.equal(gated.stationHealthGate, "block");
+    assert.equal((await settings(recipe.programId, recipe.workspace)).requireStationHealth, undefined);
     await assert.rejects(fs.access(join(destination, ".github")), {
       code: "ENOENT",
     });
@@ -158,5 +177,105 @@ test("local source export ignores checkout edits and local export attributes", a
     assert.equal(await fs.readFile(info, "utf8"), "build.props export-ignore\n");
   } finally {
     await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("multi-program recipes pin the shared product independently of program IDs", async () => {
+  const root = await fs.mkdtemp(join(tmpdir(), "station-programs-"));
+  try {
+    const recipe = join(root, "station.json");
+    const pin = { schemaVersion: 1, product: "Bench", commit: "1".repeat(40) } as const;
+    const assembly = "HardwareTest.Examples.ProductBench";
+    const plugin = { directory: "Bench", assembly };
+    const files = [{ source: "plugin.dll", destination: "Bench/" + assembly + ".dll" }];
+    const shared = { schemaVersion: 2, programs: [{ id: "health" }, { id: "dut" }], productPlugin: plugin, pluginFiles: files };
+    const verify = async (value: unknown) => {
+      await fs.writeFile(recipe, JSON.stringify(value));
+      return productPluginFiles(recipe, pin, "linux-x64");
+    };
+    await fs.writeFile(join(root, "plugin.dll"), "test file");
+    const legacy = await verify({ schemaVersion: 1, programId: "bench", pluginFiles: files });
+    assert.deepEqual(await verify(shared), legacy);
+    const programs = Array.from({ length: 4096 }, (_, i) => ({ id: `station-${i}` }));
+    assert.deepEqual(await verify({ ...shared, programs }), legacy);
+    await assert.rejects(verify({ ...shared, programs: [...programs, { id: "extra" }] }), /4096/);
+    const document = JSON.stringify(shared).padEnd(4 * 1024 * 1024);
+    await fs.writeFile(recipe, document);
+    assert.deepEqual(await productPluginFiles(recipe, pin, "linux-x64"), legacy);
+    await fs.appendFile(recipe, " ");
+    await assert.rejects(productPluginFiles(recipe, pin, "linux-x64"), /4 MiB/);
+    await assert.rejects(verify({ schemaVersion: 1, programId: "dut", pluginFiles: files }));
+    await assert.rejects(verify({ ...shared, programId: "bench" }));
+    for (const key of ["programDirectory", "workspace", "authoringHome", "programAssets", "workspacePackages", "workspacePackageLocks", "smoke"]) {
+      await assert.rejects(verify({ ...shared, [key]: null }), /pinned product/);
+    }
+    await assert.rejects(verify({ ...shared, programs: [] }));
+    await assert.rejects(verify({ ...shared, productPlugin: undefined }));
+    await assert.rejects(verify({ ...shared, productPlugin: { ...plugin, assembly: "Other" } }));
+    await assert.rejects(verify({ ...shared, productPlugin: { ...plugin, directory: "Other" } }));
+    await assert.rejects(verify({ ...shared, pluginFiles: [...files, ...files] }));
+    await fs.writeFile(join(root, "plugin.dll"), "replaced file");
+    assert.notEqual((await verify(shared))[0].sha256, legacy[0].sha256);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("station smoke follows the verified installation when the source recipe changes", {
+  skip: process.platform !== "linux" || !nativeStation,
+}, async () => {
+  const parent = await fs.mkdtemp(join(tmpdir(), "ht-station-source-"));
+  try {
+    const kit = join(parent, "kit");
+    const recipe = join(parent, "station.json");
+    const deploy = join(kit, "deploy", "HardwareTest.Deploy");
+    await fs.mkdir(join(kit, "deploy"), { recursive: true });
+    await fs.writeFile(join(kit, "hardwaretest-release.json"), "{}");
+    // Only the native CLI is simulated. Swap the source after install, at verify.
+    await fs.writeFile(deploy, `#!/usr/bin/env node
+const fs = require("node:fs");
+const path = require("node:path");
+const root = path.resolve(__dirname, "../..");
+const [command, dir, dest, ...ids] = process.argv.slice(2);
+switch (command) {
+  case "assemble":
+    fs.mkdirSync(dest);
+    fs.copyFileSync(dir, path.join(dest, "station-receipt.json"));
+    break;
+  case "install":
+    fs.cpSync(dir, dest, { recursive: true });
+    break;
+  case "verify":
+    fs.copyFileSync(path.join(root, "replacement.json"), path.join(root, "station.json"));
+    break;
+  case "smoke":
+    fs.writeFileSync(dest, JSON.stringify({ dir, ids }));
+    break;
+  default: throw new Error(command);
+}
+`, { mode: 0o755 });
+    const pair = { schemaVersion: 2, programs: [{ id: "health" }, { id: "dut" }] };
+    const legacy = { schemaVersion: 1 };
+    const check = async (name: string, original: object, replacement: object, smoke: boolean) => {
+      const output = join(parent, name);
+      await fs.writeFile(recipe, JSON.stringify(original));
+      await fs.writeFile(join(parent, "replacement.json"), JSON.stringify(replacement));
+      const result = await runCapture([process.execPath, tool, "station", kit, recipe, output]);
+      assert.equal(result.code, 0, result.stderr);
+      assert.deepEqual(JSON.parse(await fs.readFile(recipe, "utf8")), replacement);
+      const evidence = join(output, "evidence");
+      if (smoke) {
+        assert.deepEqual(JSON.parse(await fs.readFile(evidence, "utf8")), {
+          dir: join(output, "station"), ids: [],
+        });
+      } else {
+        await assert.rejects(fs.access(evidence), { code: "ENOENT" });
+      }
+    };
+    await check("multi", pair, legacy, true);
+    await check("legacy", legacy, pair, false);
+    await check("legacy-smoke", { ...legacy, smoke: {} }, legacy, true);
+  } finally {
+    await fs.rm(parent, { recursive: true, force: true });
   }
 });
