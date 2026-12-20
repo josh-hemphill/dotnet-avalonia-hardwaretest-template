@@ -14,12 +14,14 @@ public partial class ReportPreviewView : UserControl
 
     public ReportPreviewView() => InitializeComponent();
 
+    private void OnPageLoaded(object? sender, RoutedEventArgs e) => PageScroll.ScrollToHome();
+
     private async void OnShowDetails(object? sender, RoutedEventArgs e)
     {
         if (DataContext is not ReportPreviewViewModel vm || TopLevel.GetTopLevel(this) is not Window owner) return;
         if (_details is not null) { _details.Activate(); return; }
         var fullText = string.Join(Environment.NewLine + Environment.NewLine,
-            new[] { vm.ReportSummary, vm.Status, vm.PrintStatus, vm.PdfPath }
+            new[] { vm.ReportSummary, vm.PageLocation, vm.PageMessage, vm.Status, vm.PrintStatus, vm.PdfPath }
                 .Where(value => !string.IsNullOrWhiteSpace(value)).Distinct());
         var text = new TextBox
         {
