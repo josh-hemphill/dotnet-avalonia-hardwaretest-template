@@ -66,7 +66,7 @@ internal sealed class WorkerShutdown(IVisaBroker broker, IReadOnlyList<Registere
             var binding = owner.EffectiveBinding;
             var transport = new ShutdownTransport(watchdog);
             var lease = owner.RetainForShutdown(new BrokerDeviceConnector(broker,
-                TimeSpan.FromMilliseconds(binding.TimeoutMilliseconds), transport));
+                TimeSpan.FromMilliseconds(binding.TimeoutMilliseconds ?? IviVisaSessionFactory.DefaultIoTimeoutMilliseconds), transport));
             var action = new ElectricalAction(binding.Address, binding.DriverId, $"supply-{_participants.Count + 1}-dc1",
                 "Verify simulated DC output 1 is disabled. Software readback cannot establish isolation.");
             _participants.Add(new(action, lease, transport));

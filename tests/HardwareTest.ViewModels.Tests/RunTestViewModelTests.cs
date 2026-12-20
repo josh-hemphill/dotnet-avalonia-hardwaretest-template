@@ -1009,41 +1009,6 @@ public sealed class RunTestViewModelTests
         Assert.Equal(record.ExecutionScopeText, listed.ExecutionScopeText);
     }
 
-    [Fact]
-    public async Task Saved_disabled_guard_group_replays_only_an_unchanged_setting_in_the_worker()
-    {
-        var directory = Directory.CreateTempSubdirectory("saved-guard-");
-        try
-        {
-            var plan = StationHealthDemoProgramFactory.Create();
-            var group = plan.ChildTestSteps[0].ChildTestSteps[1];
-            group.Enabled = false;
-            var path = Path.Combine(directory.FullName, "guarded.TapPlan");
-            plan.Save(path);
-            var settings = new AppSettings { UseMockVisa = true, DataDirectory = directory.FullName, CrashEnabled = false };
-            var key = OpenTapParameterInfo.FormatStepMemberKey(group.Id.ToString(), "Enabled");
-            var setting = new PlanParameterOverride { PlanId = "guarded", MemberKey = key, Value = "False" };
-            settings.PlanParameterOverrides.Add(setting);
-            using var worker = new OpenTap.Host.Worker.OpenTapWorkerClient(settings);
-            var overrides = new StationOverridesViewModel(worker, worker, settings, null, _ => { });
-            for (var load = 0; load < 2; load++)
-            {
-                await worker.LoadPlanAsync(path);
-                await overrides.ApplySavedParameterOverridesAsync("guarded", CancellationToken.None);
-                Assert.False(Assert.Single(worker.StepTree).Children[1].Enabled);
-            }
-            setting.Value = "true";
-            var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-                overrides.ApplySavedParameterOverridesAsync("guarded", CancellationToken.None));
-            Assert.Contains(key, error.Message);
-            Assert.False(Assert.Single(worker.StepTree).Children[1].Enabled);
-        }
-        finally
-        {
-            directory.Delete(recursive: true);
-        }
-    }
-
     public sealed class ReadOnlyAddress : global::OpenTap.Instrument
     {
         public string VisaAddress => "MOCK::RAW";

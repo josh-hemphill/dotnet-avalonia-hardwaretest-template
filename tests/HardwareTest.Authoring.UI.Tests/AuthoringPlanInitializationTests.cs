@@ -224,6 +224,49 @@ public sealed class AuthoringPlanInitializationTests
         Assert.Empty(fixture.Window!.OwnedWindows); Assert.Equal(["optional-task"], new AuthoringDocumentStore(fixture.WorkspaceRoot).ListDocumentIds());
     }
 
+    [AvaloniaTheory]
+    [InlineData(null, " +5000 ", "5000")]
+    [InlineData(null, "  ", null)]
+    [InlineData("99", "+100", "100")]
+    [InlineData("120001", "120000 ", "120000")]
+    public async Task New_plan_timeout_rejects_invalid_limits_and_saves_only_explicit_normalized_values(
+        string? invalid, string input, string? expected)
+    {
+        using var fixture = Loaded();
+        await fixture.WaitForReadinessAsync();
+        CurrentHardwareUiFixture.Prepare(fixture);
+        await fixture.WaitForReadinessAsync();
+        AuthoringUiFixture.Click(fixture.Control<Button>("New test plan"));
+        var dialog = AuthoringInitializationFixture.AdvancedPlan(fixture);
+        Type(fixture, dialog, "Stable plan ID", "plan-timeout");
+        Next(fixture, dialog, "Starting point");
+        Next(fixture, dialog, "Hardware");
+        var hardware = fixture.Control<ComboBox>("Hardware choice", dialog);
+        hardware.SelectedItem = hardware.Items.Single(item => item!.ToString()!.StartsWith("Create Rigol Technologies DP832", StringComparison.Ordinal));
+        Type(fixture, dialog, "Instrument address", "TCPIP::192.0.2.9::INSTR");
+        var store = new AuthoringDocumentStore(fixture.WorkspaceRoot);
+        const string field = "Instrument I/O timeout ms";
+        if (invalid is not null)
+        {
+            Type(fixture, dialog, field, invalid);
+            Type(fixture, dialog, "Instrument slot", "Supply");
+            AuthoringUiFixture.Click(fixture.Control<Button>("Next", dialog));
+            Assert.Contains("between 100 and 120000 milliseconds", fixture.Control<TextBlock>("Initialization error", dialog).Text);
+            Assert.Equal(invalid, fixture.Control<TextBox>(field, dialog).Text);
+            Assert.True(fixture.Control<TextBox>(field, dialog).IsFocused);
+            Assert.False(store.Load("plan-timeout").Exists);
+        }
+
+        Type(fixture, dialog, field, input);
+        Next(fixture, dialog, "Setup and cleanup");
+        Next(fixture, dialog, "First measurement and criterion");
+        Next(fixture, dialog, "Review and create");
+        AuthoringUiFixture.Click(fixture.Control<Button>("Create test plan", dialog));
+        Assert.Empty(fixture.Window!.OwnedWindows);
+        var saved = Assert.Single(store.Load("plan-timeout").Document!.ToDraft().Instruments);
+        Assert.Equal(expected, saved.Settings.GetValueOrDefault("IoTimeoutMilliseconds"));
+    }
+
     [AvaloniaFact]
     public async Task Missing_mock_package_remains_visible_in_review_and_saved_reopened_draft()
     {

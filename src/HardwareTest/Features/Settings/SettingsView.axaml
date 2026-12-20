@@ -169,6 +169,8 @@
                               <CheckBox Content="Require trailing LF when reading" IsChecked="{Binding RequireTrailingLineFeed}"/>
                               <TextBlock Text="Maximum message bytes"/>
                               <TextBox Text="{Binding MaxMessageBytes}" AutomationProperties.Name="Native GPIB maximum message bytes"/>
+                              <TextBlock Text="I/O timeout per transfer (100–120000 ms)" TextWrapping="Wrap"/>
+                              <TextBox Text="{Binding IoTimeoutMilliseconds}" PlaceholderText="Use plan value or 5000 ms" AutomationProperties.Name="Native GPIB I/O timeout"/>
                               <TextBlock Text="Interface clear enabled for bench safety-stop qualification" TextWrapping="Wrap"
                                          IsVisible="{Binding InterfaceClearCommissioned}"/>
                               <Expander Header="Station driver defaults (optional)" HorizontalContentAlignment="Stretch">

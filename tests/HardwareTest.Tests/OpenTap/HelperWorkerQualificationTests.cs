@@ -122,7 +122,8 @@ public sealed class HelperWorkerQualificationTests
         var path = SavePlan(root.Path, owned: true);
         using var station = PreparePhysicalFixture(root.Path, path);
         using var worker = new OpenTapWorkerClient(Settings(root.Path), safety: station.Interlock,
-            executablePath: FixturePath()) { TestMachinePolicy = station.Policy };
+            executablePath: FixturePath())
+        { TestMachinePolicy = station.Policy };
         await worker.LoadPlanAsync(path);
 
         _ = await Assert.ThrowsAsync<InvalidOperationException>(() => worker.RunAsync());
@@ -138,7 +139,8 @@ public sealed class HelperWorkerQualificationTests
         var path = SavePlan(root.Path, owned: true);
         using var station = PreparePhysicalFixture(root.Path, path);
         using var worker = new OpenTapWorkerClient(Settings(root.Path), safety: station.Interlock,
-            executablePath: FixturePath()) { TestMachinePolicy = station.Policy };
+            executablePath: FixturePath())
+        { TestMachinePolicy = station.Policy };
         await worker.LoadPlanAsync(path); await ApplyQualificationIdentity(worker);
         File.AppendAllText(station.PolicyPath, " ");
 
@@ -155,7 +157,8 @@ public sealed class HelperWorkerQualificationTests
         var path = SavePlan(root.Path, owned: true);
         using var station = PreparePhysicalFixture(root.Path, path);
         using (var first = new OpenTapWorkerClient(Settings(root.Path), safety: station.Interlock,
-            executablePath: FixturePath()) { TestMachinePolicy = station.Policy })
+            executablePath: FixturePath())
+        { TestMachinePolicy = station.Policy })
         {
             await first.LoadPlanAsync(path);
             await ApplyQualificationIdentity(first);
@@ -163,11 +166,12 @@ public sealed class HelperWorkerQualificationTests
             _ = await first.RunAsync().WaitAsync(TimeSpan.FromSeconds(20));
             Assert.False(station.Interlock.IsRecoveryConfirmed);
         }
-        var stale = Assert.IsType<HardwareTest.Core.Engine.PhysicalRecoveryFeedback>(station.Interlock.LastFeedback);
+        var stale = Assert.IsType<Core.Engine.PhysicalRecoveryFeedback>(station.Interlock.LastFeedback);
         station.Interlock.ReplayFeedback = true;
         station.Interlock.WithdrawOnAcquire = false;
         using var replacement = new OpenTapWorkerClient(Settings(root.Path), safety: station.Interlock,
-            executablePath: FixturePath()) { TestMachinePolicy = station.Policy };
+            executablePath: FixturePath())
+        { TestMachinePolicy = station.Policy };
         await replacement.LoadPlanAsync(path);
         await ApplyQualificationIdentity(replacement);
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => replacement.RunAsync());
@@ -192,7 +196,8 @@ public sealed class HelperWorkerQualificationTests
         var path = SavePlan(root.Path, owned: true);
         using var station = PreparePhysicalFixture(root.Path, path);
         using var worker = new OpenTapWorkerClient(Settings(root.Path), safety: station.Interlock,
-            executablePath: FixturePath()) { TestMachinePolicy = station.Policy, ReadinessTimeout = TimeSpan.FromSeconds(2) };
+            executablePath: FixturePath())
+        { TestMachinePolicy = station.Policy, ReadinessTimeout = TimeSpan.FromSeconds(2) };
         await worker.LoadPlanAsync(path);
         await ApplyQualificationIdentity(worker);
         station.Interlock.StallRecovery = true;
@@ -218,7 +223,8 @@ public sealed class HelperWorkerQualificationTests
         using var station = PreparePhysicalFixture(root.Path, path);
         station.Interlock.TerminalSafe = false;
         using var worker = new OpenTapWorkerClient(Settings(root.Path), safety: station.Interlock,
-            executablePath: FixturePath()) { TestMachinePolicy = station.Policy };
+            executablePath: FixturePath())
+        { TestMachinePolicy = station.Policy };
         await worker.LoadPlanAsync(path); await ApplyQualificationIdentity(worker);
 
         var failed = await worker.RunAsync().WaitAsync(TimeSpan.FromSeconds(45));
@@ -238,7 +244,8 @@ public sealed class HelperWorkerQualificationTests
         using var station = PreparePhysicalFixture(root.Path, path);
         station.Interlock.WithdrawOnAcquire = true;
         using var worker = new OpenTapWorkerClient(Settings(root.Path), safety: station.Interlock,
-            executablePath: FixturePath()) { TestMachinePolicy = station.Policy };
+            executablePath: FixturePath())
+        { TestMachinePolicy = station.Policy };
         await worker.LoadPlanAsync(path); await ApplyQualificationIdentity(worker);
 
         var cancelled = await worker.RunAsync().WaitAsync(TimeSpan.FromSeconds(15));
@@ -335,7 +342,7 @@ public sealed class HelperWorkerQualificationTests
         _ = PrepareScript(root.Path, abort: true, interfaceClear: true);
         File.WriteAllText(Path.Combine(root.Path, "hang-interface-clear.fixture"), "park");
         var settings = Settings(root.Path);
-        settings.NativeGpibEndpoints = [settings.NativeGpibEndpoints[0] with { EnableInterfaceClearOnSafetyStop = true }];
+        settings.NativeGpibEndpoints = [settings.NativeGpibEndpoints[0] with { EnableInterfaceClearOnSafetyStop = true, IoTimeoutMilliseconds = 120_000 }];
         var path = SavePlan(root.Path, owned: true);
         using var station = PreparePhysicalFixture(root.Path, path);
         using var worker = new OpenTapWorkerClient(settings, safety: station.Interlock, executablePath: FixturePath(), killTimeout: TimeSpan.FromSeconds(4)) { TestMachinePolicy = station.Policy };
@@ -361,7 +368,7 @@ public sealed class HelperWorkerQualificationTests
         using var evidence = new WorkerEvidence(root.Path, "scope-interface-clear");
         _ = PrepareScript(root.Path, abort: true, interfaceClear: true);
         var settings = Settings(root.Path);
-        settings.NativeGpibEndpoints = [settings.NativeGpibEndpoints[0] with { EnableInterfaceClearOnSafetyStop = true }];
+        settings.NativeGpibEndpoints = [settings.NativeGpibEndpoints[0] with { EnableInterfaceClearOnSafetyStop = true, IoTimeoutMilliseconds = 120_000 }];
         var path = SavePlan(root.Path, owned: true);
         using var station = PreparePhysicalFixture(root.Path, path);
         using var worker = new OpenTapWorkerClient(settings, safety: station.Interlock, executablePath: FixturePath(), killTimeout: TimeSpan.FromSeconds(24)) { TestMachinePolicy = station.Policy };
