@@ -309,14 +309,20 @@ public class ReportAttestationService : IReportAttestationService
         bool skipSigning,
         CancellationToken cancellationToken)
     {
-        ReportEvidenceWriteGuard.RequireReportWritable(run, _runStore.GetRunDirectory(run.RunId));
-        using var operation = await ReportRevisions.LockAsync(_runStore.GetRunDirectory(run.RunId), cancellationToken).ConfigureAwait(false);
-        var (candidate, baseline) = await ReportRevisions.CaptureInputsAsync(run, _runStore, cancellationToken).ConfigureAwait(false);
-        if (run.IsDiagnosticSelection || candidate.IsDiagnosticSelection)
+        var request = ReportRevisions.Clone(run);
+        var directory = _runStore.GetRunDirectory(request.RunId);
+        ReportEvidenceWriteGuard.RequireReportWritable(request, directory);
+        if (request.IsDiagnosticSelection)
+            return Failure(null, "Diagnostic selections cannot be signed or attested by badge presence.");
+        using var operation = await ReportRevisions.LockAsync(directory, cancellationToken).ConfigureAwait(false);
+        var (candidate, baseline) = await ReportRevisions.CaptureInputsAsync(request, _runStore, cancellationToken).ConfigureAwait(false);
+        if (candidate.IsDiagnosticSelection)
             return Failure(null, "Diagnostic selections cannot be signed or attested by badge presence.");
         if (candidate.IsInProgress) return Failure(credential, "Wait for the run to finish before certifying a report.");
         var result = await AttestCoreAsync(candidate, reportKind, credential, pin, skipSigning, baseline, cancellationToken).ConfigureAwait(false);
         if (!result.Succeeded) return result;
+        if (run.RunId != candidate.RunId || run.IsDiagnosticSelection != candidate.IsDiagnosticSelection)
+            return Failure(result.Credential, "The original report was published. Reload the selected run before continuing.");
         ReportRevisions.PublishHistory(run, candidate);
         if (action is null) return result; // Sign-only intentionally grants no downstream action.
 

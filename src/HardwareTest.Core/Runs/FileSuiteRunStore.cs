@@ -38,10 +38,36 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
     // and report callers must respect the suite already saved under this ID.
     internal enum Publication { SingleRun, Member, Aggregate }
 
+    // Look up aliases even on case-sensitive hosts. Empty folders are created
+    // by ordinary lookups and do not reserve an ID. Scan once for a whole batch.
+    private static void RequirePortableNames(string root, IEnumerable<string> ids, bool includeRuns, CancellationToken token)
+    {
+        var names = ids.Select(Sanitize).ToDictionary(name => name.TrimEnd('.', ' '), StringComparer.OrdinalIgnoreCase);
+        Check(Path.Combine(root, "suites"), "suite-run.json");
+        if (includeRuns) Check(root, "run.json");
+
+        void Check(string parent, string document)
+        {
+            if (!Directory.Exists(parent)) return;
+            RunEvidenceFiles.RequireOrdinaryDirectory(parent);
+            foreach (var directory in Directory.EnumerateDirectories(parent))
+            {
+                token.ThrowIfCancellationRequested();
+                var name = Path.GetFileName(directory);
+                if (!names.TryGetValue(name.TrimEnd('.', ' '), out var requested) || name == requested) continue;
+                var path = Path.Combine(directory, document);
+                if (File.Exists(path) || File.Exists(path + ".bak"))
+                    throw new InvalidDataException("A different saved run or suite already uses this portable directory name.");
+            }
+        }
+    }
+
     internal static async Task RequireCompatibleAggregateAsync(TestRunRecord run, IRunStore store, CancellationToken token,
         Publication publication = Publication.SingleRun)
     {
         var root = Path.GetDirectoryName(store.GetRunDirectory(run.RunId))!;
+        if (publication == Publication.SingleRun)
+            RequirePortableNames(root, [run.RunId], includeRuns: false, token);
         var path = PathContainment.CombineUnderRoot(root, "suites", Sanitize(run.RunId), "suite-run.json");
         RequireSuiteDocument(path);
         if (!File.Exists(path) && !File.Exists(path + ".bak")) return;
@@ -128,6 +154,7 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
         var files = _runStore as FileRunStore;
         using var memberWrites = files is null ? null
             : await ReportRevisions.LockAllAsync(memberDirectories.Values, cancellationToken, writes: true).ConfigureAwait(false);
+        RequirePortableNames(_runsDirectory, memberDirectories.Keys.Prepend(candidate.SuiteRunId), includeRuns: true, cancellationToken);
         var aggregate = await _runStore.LoadAsync(candidate.SuiteRunId, cancellationToken).ConfigureAwait(false);
         var diagnostic = candidate.PlanRuns.Any(run => run.IsDiagnosticSelection);
         if ((aggregate is not null && aggregate.IsDiagnosticSelection != diagnostic)
@@ -142,6 +169,7 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
             SchemaDocumentTypes.SuiteRunRecord, SchemaVersions.SuiteRunRecord, cancellationToken).ConfigureAwait(false);
 
         // Bind every embedded record to its independently mapped run directory before history can be interpreted.
+        var existingMembers = new HashSet<string>(StringComparer.Ordinal);
         foreach (var child in candidate.PlanRuns)
             RunEvidenceFiles.BindToRunDirectory(child, memberDirectories[child.RunId]);
 
@@ -168,7 +196,11 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
             RunExecutionScopes.RequireConsistentEvidence(child);
             StationHealthEvidence.Validate(child, seal: true);
             _ = CommissioningKey.Resolve(child);
-            await ReportRevisions.RefreshHistoryAsync(child, _runStore, cancellationToken).ConfigureAwait(false);
+            if (await _runStore.LoadAsync(child.RunId, cancellationToken).ConfigureAwait(false) is { } stored)
+            {
+                ReportRevisions.MergeHistory(child, stored);
+                existingMembers.Add(child.RunId);
+            }
             RunEvidenceFiles.BindToRunDirectory(child, childDirectory);
         }
 
@@ -181,15 +213,15 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
             _ = CommissioningKey.Resolve(child);
         }
 
-        // Commit the member identities before the first aggregate can become visible.
-        // Report-only callers leave previously stored children and the suite link alone.
+        Task SaveMemberAsync(TestRunRecord child) => files is null
+            ? _runStore.SaveAsync(child, cancellationToken)
+            : files.SaveSuiteMemberAsync(child, cancellationToken);
+
+        // Establish new identities before the first PDF. Existing members are
+        // locked and can retain their committed verdict if rendering fails.
         foreach (var child in candidate.PlanRuns)
-        {
-            if (!persistSuite && await _runStore.LoadAsync(child.RunId, cancellationToken).ConfigureAwait(false) is not null)
-                continue;
-            if (files is null) await _runStore.SaveAsync(child, cancellationToken).ConfigureAwait(false);
-            else await files.SaveSuiteMemberAsync(child, cancellationToken).ConfigureAwait(false);
-        }
+            if (render is null || !existingMembers.Contains(child.RunId))
+                await SaveMemberAsync(child).ConfigureAwait(false);
 
         if (render is not null)
         {
@@ -201,6 +233,9 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
             }
             // Once the report is committed, finish publishing the suite link.
             cancellationToken = CancellationToken.None;
+            foreach (var child in candidate.PlanRuns)
+                if (existingMembers.Contains(child.RunId))
+                    await SaveMemberAsync(child).ConfigureAwait(false);
         }
 
         var persisted = JsonSerializer.Deserialize(JsonSerializer.Serialize(candidate, AppJsonContext.Default.SuiteRunRecord),

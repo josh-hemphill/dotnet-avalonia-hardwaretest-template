@@ -32,7 +32,7 @@ public static class RunExecutionScopes
     public static void RequireConsistentEvidence(TestRunRecord run)
     {
         if (!run.IsDiagnosticSelection) return;
-        if (run.SchemaVersion < 6)
+        if (run.SchemaVersion <= SchemaVersions.PreDiagnosticTestRunRecord)
             throw new InvalidDataException("Diagnostic selections require run schema 6 or later.");
         if (run.Attestations is not { Count: 0 } || run.Reports is null || run.Reports.Any(report =>
                 report is null || report.Kind != ReportKinds.Status || !ReportArtifactRoles.IsWorking(report.Role)))

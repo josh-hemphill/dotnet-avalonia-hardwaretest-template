@@ -109,7 +109,7 @@ public sealed class FileRunStore : IRunStore
             SchemaVersions.TestRunRecord, Path.Combine(dir, "run.json"), candidate.AppVersion);
         using var write = writeHeld ? null : await ReportRevisions.LockWriteAsync(dir, cancellationToken).ConfigureAwait(false);
         await FileSuiteRunStore.RequireCompatibleAggregateAsync(candidate, this, cancellationToken,
-            publication?.Source ?? FileSuiteRunStore.Publication.SingleRun).ConfigureAwait(false);
+            writeHeld ? FileSuiteRunStore.Publication.Member : publication?.Source ?? FileSuiteRunStore.Publication.SingleRun).ConfigureAwait(false);
         RunEvidenceFiles.BindToRunDirectory(candidate, dir);
         StationHealthEvidence.Validate(candidate, seal: true);
         if (publication is null)

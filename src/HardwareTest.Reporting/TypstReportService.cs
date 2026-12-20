@@ -62,20 +62,22 @@ public sealed class TypstReportService(
         TestRunRecord run, IReadOnlyList<string> kinds, DutHistoryReport? history, ReportAttestation? compileIdentity,
         bool useSuiteAggregate, CancellationToken cancellationToken)
     {
-        ReportEvidenceWriteGuard.RequireReportWritable(run, _runStore.GetRunDirectory(run.RunId));
+        var request = ReportRevisions.Clone(run);
+        var directory = _runStore.GetRunDirectory(request.RunId);
+        ReportEvidenceWriteGuard.RequireReportWritable(request, directory);
+        var normalized = NormalizeKinds(kinds);
         // The suite store already holds this gate together with its members.
         using var operation = useSuiteAggregate ? null
-            : await ReportRevisions.LockAsync(_runStore.GetRunDirectory(run.RunId), cancellationToken).ConfigureAwait(false);
-        var (candidate, baseline) = await ReportRevisions.CaptureInputsAsync(run, _runStore, cancellationToken,
+            : await ReportRevisions.LockAsync(directory, cancellationToken).ConfigureAwait(false);
+        var (candidate, baseline) = await ReportRevisions.CaptureInputsAsync(request, _runStore, cancellationToken,
             useSuiteAggregate ? FileSuiteRunStore.Publication.Aggregate : FileSuiteRunStore.Publication.SingleRun).ConfigureAwait(false);
-        RequireMatchingScope(run, baseline?.Run);
+        RequireMatchingScope(request, baseline?.Run);
         if (useSuiteAggregate)
         {
-            candidate = ReportRevisions.Clone(run);
+            candidate = request;
             if (baseline is not null) ReportRevisions.MergeHistory(candidate, baseline.Run);
         }
         ReportEvidenceWriteGuard.RequireCompletedAttempt(candidate);
-        var normalized = NormalizeKinds(kinds);
         var artifacts = await GenerateReportsCoreAsync(candidate, normalized, history, compileIdentity, baseline, useSuiteAggregate, cancellationToken).ConfigureAwait(false);
         ReportRevisions.PublishHistory(run, candidate);
         return artifacts;
