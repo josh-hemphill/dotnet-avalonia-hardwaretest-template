@@ -151,14 +151,24 @@ internal static class VisaPreflightCommand
             var output = child.StandardOutput.ReadToEndAsync(token);
             child.WaitForExitAsync(token).GetAwaiter().GetResult();
             var text = output.GetAwaiter().GetResult();
-            return child.ExitCode == 0 && JsonSerializer.Deserialize(text, VisaInventoryJson.Default.VisaRuntimeResult)
-                is { Message.Length: > 0 } result && Enum.IsDefined(result.Status)
-                    ? result : Failed();
+            return FromWorkerOutput(child.ExitCode, text);
         }
 
         public bool WaitForExit(int milliseconds) => child.WaitForExit(milliseconds);
         public void Kill() => child.Kill(entireProcessTree: true);
         public void Dispose() => child.Dispose();
+    }
+
+    internal static VisaRuntimeResult FromWorkerOutput(int exitCode, string output)
+    {
+        if (exitCode != 0) return Failed();
+        try
+        {
+            var result = JsonSerializer.Deserialize(output, VisaInventoryJson.Default.VisaRuntimeResult);
+            return result is not null && Enum.IsDefined(result.Status) && !string.IsNullOrWhiteSpace(result.Message)
+                ? result : Failed();
+        }
+        catch (JsonException) { return Failed(); }
     }
 
     internal static int ExitCode(VisaRuntimeResult result) => result.Status switch
@@ -178,5 +188,7 @@ internal interface IVisaInventoryHelper : IDisposable
 
 internal sealed record VisaInventoryAttempt(VisaRuntimeResult Result, Task? PendingExit = null);
 
+[JsonSourceGenerationOptions(RespectRequiredConstructorParameters = true, RespectNullableAnnotations = true,
+    AllowDuplicateProperties = false)]
 [JsonSerializable(typeof(VisaRuntimeResult))]
 internal partial class VisaInventoryJson : JsonSerializerContext;

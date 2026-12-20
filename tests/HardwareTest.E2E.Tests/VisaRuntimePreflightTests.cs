@@ -231,6 +231,35 @@ public sealed class VisaRuntimePreflightTests : IDisposable
         Assert.Equal(0, helper.Kills);
     }
 
+    [Fact]
+    public void Inventory_requires_an_explicit_status_and_nonblank_message()
+    {
+        foreach (var text in new[]
+        {
+            """{"Message":"No status supplied"}""",
+            """{"Status":0}""",
+            """{"Status":0,"Message":null}""",
+            """{"Status":0,"Message":"   "}""",
+            """{"Status":42,"Message":"Unexpected status"}""",
+            """{"Status":1,"Status":0,"Message":"Duplicate status"}""",
+            "null",
+            "{",
+        })
+        {
+            var result = VisaPreflightCommand.FromWorkerOutput(0, text);
+            Assert.Equal(VisaRuntimeStatus.Unverified, result.Status);
+            Assert.Equal(2, VisaPreflightCommand.ExitCode(result));
+        }
+
+        foreach (var status in Enum.GetValues<VisaRuntimeStatus>())
+        {
+            var expected = new VisaRuntimeResult(status, "Controller inventory");
+            var output = JsonSerializer.Serialize(expected, VisaInventoryJson.Default.VisaRuntimeResult);
+            Assert.Equal(expected, VisaPreflightCommand.FromWorkerOutput(0, output));
+            Assert.Equal(VisaRuntimeStatus.Unverified, VisaPreflightCommand.FromWorkerOutput(1, output).Status);
+        }
+    }
+
     private sealed class InventoryHelper(string failure) : IVisaInventoryHelper
     {
         internal volatile bool Exited;
