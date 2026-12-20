@@ -205,10 +205,6 @@ public sealed class NativeGpibTransportTests
         }
         Assert.Equal(0, opened);
 
-        var conflict = Assert.Throws<ArgumentException>(() => native.OpenUpstreamDevice(Address, TimeSpan.FromMilliseconds(5000), new DriverSelection()));
-        Assert.Contains("I/O timeout", conflict.Message);
-        Assert.Equal(0, opened);
-
         var library = PublishedLibraryMetadataFixture.Assembly;
         var broker = UnusedBroker();
         Assert.True(InstrumentComponentsScpiIo.TryRegisterTransport(broker, native));
@@ -220,6 +216,11 @@ public sealed class NativeGpibTransportTests
                 Assert.Empty(assembly.Location);
                 Assert.Equal(32, OwnedInstrumentLibrary.Fingerprint(assembly).Length);
             }
+            // OpenUpstreamDevice requires the published VISA adapter even for a conflicting timeout.
+            var conflict = Assert.Throws<ArgumentException>(() => native.OpenUpstreamDevice(Address, TimeSpan.FromMilliseconds(5000), new DriverSelection()));
+            Assert.Contains("I/O timeout", conflict.Message);
+            Assert.Equal(0, opened);
+
             var providerType = library.GetType(InstrumentComponentsScpiIo.OpenTapScpiIoTypeName, throwOnError: true)!;
             var property = providerType.GetProperty("Provider")!;
             var open = property.PropertyType.GetMethod("Open")!;
