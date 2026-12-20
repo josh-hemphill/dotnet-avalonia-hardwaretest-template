@@ -8,12 +8,11 @@ public sealed partial class ProcedureEditorSession
     public string? RecordedResults(ProcedureEditorItem item, RunDataset? recording)
     {
         if (recording is null || recording.Run.HasWorkerLoss) return null;
-        var rows = DataEntries().Where(row => !row.Item.IsTable).ToArray();
-        var selected = rows.FirstOrDefault(candidate => candidate.Item.Id == item.Id);
+        var selected = item.IsStep || item.IsTable ? null : Index.ById(item.Id);
         var caseId = item.IsStep ? FindStep(item.Id).Element("CaseId")?.Value
             : selected is { Table: "cases" } ? selected.Item.Name : selected?.Parent is { Table: "cases" } owner ? owner.Item.Name : null;
         if (caseId is null) return null;
-        var bands = rows.Where(row => row.Parent?.Item.Name == caseId && row.Table == "criteria")
+        var bands = Index.ByTable["criteria"].Where(row => row.Parent?.Item.Name == caseId)
             .Where(row => selected?.Table != "criteria" || row.Item.Id == selected.Item.Id).ToArray();
         var scores = recording.Run.Samples.Where(sample => sample.RowVerdict is not null
             && sample.EffectiveMetricKey.StartsWith(caseId + ".", StringComparison.Ordinal)).ToArray();
