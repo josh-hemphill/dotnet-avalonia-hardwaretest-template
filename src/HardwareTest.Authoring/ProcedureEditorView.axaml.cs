@@ -23,7 +23,7 @@ public partial class ProcedureEditorView : UserControl
     private int _mode;
     private string _refreshedSearch = "";
     private bool _updating = true;
-    private IReadOnlyDictionary<string, ProcedureEditorItem> _treeItems = new Dictionary<string, ProcedureEditorItem>();
+    private IDisposable? _pendingSearch;
     private readonly Dictionary<string, Func<string>> _newFields = new(StringComparer.Ordinal);
     private Dictionary<string, string>? _rowFormDefaults;
     private string? _rowFormAnchor;
@@ -35,10 +35,12 @@ public partial class ProcedureEditorView : UserControl
         _discard = discard;
         InitializeComponent();
         ProcedureEntries.AddHandler(KeyDownEvent, OnTreeKeyDown, RoutingStrategies.Tunnel);
+        DetachedFromVisualTree += (_, _) => CancelSearch();
     }
 
     internal void LoadSession(ProcedureEditorSession session, RunDataset? recording, bool writable)
     {
+        CancelSearch();
         _updating = true;
         _session = session;
         _recording = recording;
@@ -55,16 +57,14 @@ public partial class ProcedureEditorView : UserControl
 
     private void Refresh(string? select = null)
     {
+        CancelSearch(restoreText: false);
         _updating = true;
         var search = _refreshedSearch = ProcedureSearch.Text ?? "";
         var filtering = !string.IsNullOrWhiteSpace(search);
-        var all = _session.Items(_mode == 1, "");
-        _treeItems = all.ToDictionary(item => item.Id, StringComparer.Ordinal);
-        var branches = all.Select(item => item.ParentId).OfType<string>().ToHashSet(StringComparer.Ordinal);
-        var candidates = filtering ? _session.Items(_mode == 1, search) : all;
+        var candidates = _session.Items(_mode == 1, search);
         var selectedId = select ?? _selections[_mode];
         var rows = candidates.Where(item => filtering || !Parents(item).Any(parent => _collapsedBranches.Contains(parent.Id)))
-            .Select(item => new ProcedureTreeRow(item, !filtering && branches.Contains(item.Id), !_collapsedBranches.Contains(item.Id)))
+            .Select(item => new ProcedureTreeRow(item, !filtering && _session.FirstChild(item.Id) is not null, !_collapsedBranches.Contains(item.Id)))
             .ToArray();
         ProcedureEntries.ItemsSource = rows;
         ProcedureEntries.SelectedItem = rows.FirstOrDefault(row => row.Item.Id == selectedId) ?? rows.FirstOrDefault();
@@ -77,7 +77,7 @@ public partial class ProcedureEditorView : UserControl
     private IEnumerable<ProcedureEditorItem> Parents(ProcedureEditorItem item)
     {
         var id = item.ParentId;
-        while (id is not null && _treeItems.TryGetValue(id, out var parent))
+        while (id is not null && _session.FindItem(id) is { } parent)
         {
             yield return parent;
             id = parent.ParentId;
@@ -117,14 +117,41 @@ public partial class ProcedureEditorView : UserControl
         if (ProcedureEntries.SelectedItem is { } selected) ProcedureEntries.ScrollIntoView(selected);
     }
 
-    private void OnSearchChanged(object? sender, TextChangedEventArgs e)
+    private void OnSearchChanging(object? sender, TextChangingEventArgs e)
     {
-        if (!_updating && (ProcedureSearch.Text ?? "") != _refreshedSearch) _ = Attempt(() => { CommitFields(); Refresh(); });
+        if (_updating) return;
+        CancelSearch(restoreText: false);
+        if ((ProcedureSearch.Text ?? "") == _refreshedSearch) return;
+
+        // A cancelled tick may already be queued. Only the latest request can commit
+        // the currently displayed fields and replace the selection.
+        IDisposable? request = null;
+        request = DispatcherTimer.RunOnce(() =>
+        {
+            if (!ReferenceEquals(request, _pendingSearch)) return;
+            _pendingSearch = null;
+            if (!IsEffectivelyVisible || !Attempt(CommitFields))
+            {
+                ProcedureSearch.Text = _refreshedSearch;
+                return;
+            }
+            _ = Attempt(() => Refresh());
+        }, TimeSpan.FromMilliseconds(175));
+        _pendingSearch = request;
+    }
+
+    internal void CancelSearch(bool restoreText = true)
+    {
+        if (_pendingSearch is null) return;
+        _pendingSearch.Dispose();
+        _pendingSearch = null;
+        if (restoreText) ProcedureSearch.Text = _refreshedSearch;
     }
 
     private void OnEntryChanged(object? sender, SelectionChangedEventArgs e)
     {
         if (_updating) return;
+        CancelSearch();
         var selected = SelectedItem;
         if (Attempt(() => { CommitFields(); Present(selected); })) return;
         _updating = true;
@@ -259,6 +286,7 @@ public partial class ProcedureEditorView : UserControl
 
     private void OnPreview(object? sender, RoutedEventArgs e) => Attempt(() =>
     {
+        CancelSearch();
         CommitFields();
         _completedChoices.Clear();
         RenderPrompt();
