@@ -67,6 +67,18 @@ The output contains `payload/`, the installed `station/`, and `evidence/` if the
 
 The verified launcher removes inherited `HARDWARETEST_*` overrides and supplies the verified plug-in paths. [Addressed device recovery](registered-device-recovery.md#commission-the-route) therefore stays disabled on this launch path. Keep the verified launcher in place for these installations.
 
+### Pair a bench check with a DUT program
+
+The generated starter includes [station-pair.json](../starters/test-set/station-pair.json), a compiled mock bench check and a separate gated Authoring project. Use the matching SDK and platform deployment tool. If installation and administrator provisioning are separate operations, run them in stages.
+
+```text
+../hardwaretest-kit/deploy/HardwareTest.Deploy assemble ../my-test-set/station-pair.json ../pair-payload --release-lock ../hardwaretest-kit/hardwaretest-release.json
+../hardwaretest-kit/deploy/HardwareTest.Deploy install ../pair-payload ../pair-station
+../hardwaretest-kit/deploy/HardwareTest.Deploy verify ../pair-station
+```
+
+The approved build host must cover the release, Authoring inputs and package pins. Provision the matching [machine policy](machine-policy-v1.md) on the installed station before smoke or launch. The combined `station` command requests all v2 smoke tests automatically. For an external product retain its source pin, build receipt and `productPlugin` identity at station scope. Each program can have a different ID and input fields. [Run the paired example and qualify a profile](../starters/test-set/README.md#install-the-two-program-simulation)
+
 ### Start an advanced product test set
 
 From an approved HardwareTest checkout, run `node tools/ci/advanced-test-set.ts SignalBoard` to create `examples/SignalBoard`. The generated guide walks through the Plugin, Runner and Program builds, signed-limit editing in Authoring, the measured/golden comparison and the nested Typst report. Use the same checkout-relative layout for locked builds and pass the generated Plugin project to `station --build-project`. Keep the full Advanced Procedure as the scale reference. [Advanced Procedure](../examples/AdvancedProcedure/README.md#start-a-product-test-set)

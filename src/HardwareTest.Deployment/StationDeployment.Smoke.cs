@@ -1,0 +1,131 @@
+using System.ComponentModel;
+using System.Text.Json;
+using HardwareTest.Core.Settings;
+
+namespace HardwareTest.Deployment;
+
+public sealed partial class StationDeployment
+{
+    public static Task<StationSmokeReceipt> SmokeAsync(string installation, string evidenceDirectory, CancellationToken cancellationToken = default)
+        => SmokeProgramsAsync(installation, evidenceDirectory, null, cancellationToken);
+
+    public static async Task<StationSmokeReceipt> SmokeProgramsAsync(string installation, string evidenceDirectory,
+        IReadOnlyList<string>? programs, CancellationToken cancellationToken = default)
+    {
+        installation = Path.GetFullPath(installation);
+        evidenceDirectory = Path.GetFullPath(evidenceDirectory);
+        RequireSeparateOutput(installation, evidenceDirectory);
+        var receipt = await VerifyAsync(installation, cancellationToken).ConfigureAwait(false);
+        var selected = SelectPrograms(receipt.Programs, programs);
+        if (receipt.SchemaVersion == 1)
+            return await SmokeOneAsync(installation, evidenceDirectory, receipt, receipt.Programs[0], cancellationToken).ConfigureAwait(false);
+
+        return await SmokeBatchAsync(receipt.Programs, selected, evidenceDirectory,
+            (entry, folder) => SmokeOneAsync(installation, folder, receipt, entry, cancellationToken), cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static HashSet<string> SelectPrograms(StationProgramReceipt[] entries, IReadOnlyList<string>? requested)
+    {
+        var available = entries.Select(entry => entry.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (requested is null) return available;
+        var selected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var id in requested)
+        {
+            if (!available.Contains(id) || !selected.Add(id))
+                throw new InvalidDataException($"Unknown or duplicate smoke program '{id}'. Check the installed receipt.");
+        }
+
+        if (selected.Count == 0) throw new InvalidDataException("Specify at least one installed program or test the complete station.");
+        return selected;
+    }
+
+    internal static async Task<StationSmokeReceipt> SmokeBatchAsync(StationProgramReceipt[] entries, HashSet<string> selected,
+        string directory, Func<StationProgramReceipt, string, Task<StationSmokeReceipt>> run, CancellationToken token)
+    {
+        DeploymentFiles.RequireRegular(directory);
+        if (Path.Exists(directory)) throw new IOException("Choose a new smoke evidence directory.");
+        _ = Directory.CreateDirectory(directory);
+        using var lease = File.Open(Path.Combine(directory, ".smoke"), FileMode.CreateNew, FileAccess.Write);
+        var outcomes = new List<StationSmokeOutcome>();
+        var reports = new List<string>();
+        var samples = 0;
+        var rows = 0;
+        foreach (var entry in entries)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!selected.Contains(entry.Id))
+            {
+                outcomes.Add(new(entry.Id, "Omitted", null, null));
+                continue;
+            }
+            try
+            {
+                var folder = DeploymentFiles.Under(directory, entry.Id);
+                var child = await run(entry, folder).ConfigureAwait(false);
+                if (child.Result != "Passed" || string.IsNullOrWhiteSpace(child.RunId) || child.Reports is null
+                    || child.Samples < 0 || child.EvaluatedRows < 0)
+                {
+                    throw new InvalidDataException("The program did not return a passing smoke receipt.");
+                }
+
+                var paths = child.Reports.Select(file => DeploymentFiles.Under(folder, file.Replace(Path.DirectorySeparatorChar, '/'))).ToArray();
+                if (!paths.All(File.Exists)) throw new InvalidDataException("A smoke report is missing.");
+                reports.AddRange(paths.Select(file => DeploymentFiles.Relative(directory, file)));
+                samples = checked(samples + child.Samples);
+                rows = checked(rows + child.EvaluatedRows);
+                outcomes.Add(new(entry.Id, "Passed", child.RunId, null));
+            }
+            catch (Exception error) when (!token.IsCancellationRequested
+                && error is IOException or InvalidDataException or JsonException or UnauthorizedAccessException or OperationCanceledException or Win32Exception)
+            {
+                outcomes.Add(new(entry.Id, "Failed", null, error is OperationCanceledException ? "Smoke timed out." : error.Message));
+            }
+        }
+
+        token.ThrowIfCancellationRequested();
+        var failed = outcomes.Where(item => item.Result == "Failed").Select(item => item.Id).ToArray();
+        var batch = new StationSmokeReceipt(Guid.NewGuid().ToString("N"), failed.Length == 0 ? "Passed" : "Failed",
+            samples, rows, [.. reports])
+        { Programs = [.. outcomes] };
+        var manifest = Path.Combine(directory, SmokeReceiptName);
+        DeploymentFiles.Write(manifest, batch, StationDeploymentJson.Default.StationSmokeReceipt);
+        if (failed.Length > 0)
+            throw new InvalidDataException($"Station smoke failed for {string.Join(", ", failed)}. Review {manifest}.");
+        return batch;
+    }
+
+    private static async Task<StationSmokeReceipt> SmokeOneAsync(string installation, string evidenceDirectory,
+        StationReceipt receipt, StationProgramReceipt entry, CancellationToken cancellationToken)
+    {
+        var smoke = entry.Smoke ?? throw new InvalidDataException("The station recipe has no smoke test.");
+        var app = Path.Combine(installation, "app");
+        var data = Path.Combine(installation, "data");
+        if (!Directory.Exists(data)) throw new DirectoryNotFoundException("Install the station payload before smoke testing.");
+        if (smoke.UseApprovedNativeGpibSimulation)
+        {
+            foreach (var name in new[] { "settings.json", NativeGpibSimulationContract.StagedFileName })
+            {
+                var expected = receipt.Files.SingleOrDefault(file => file.Path == "seed/" + name)
+                    ?? throw new InvalidDataException($"The station receipt does not contain the approved smoke input '{name}'.");
+                var installed = DeploymentFiles.Under(data, name);
+                if (await DeploymentFiles.HashAsync(installed, cancellationToken).ConfigureAwait(false) != expected.Sha256)
+                    throw new InvalidDataException($"Installed smoke input '{name}' differs from its approved seed.");
+            }
+        }
+        var evidence = Path.GetDirectoryName(evidenceDirectory) ?? throw new IOException("Choose a new evidence directory below a parent directory.");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(smoke.TimeoutSeconds + 15));
+        var request = new StationSmokeRequest(DeploymentFiles.Under(installation, entry.Plan), evidenceDirectory,
+            [.. receipt.PluginDirectories.Select(path => DeploymentFiles.Under(data, path))], smoke);
+        DeploymentFiles.RequireRegular(evidenceDirectory);
+        _ = Directory.CreateDirectory(evidence);
+        var requestPath = Path.Combine(evidence, $".smoke-{Guid.NewGuid():N}.json");
+        try
+        {
+            DeploymentFiles.Write(requestPath, request, StationDeploymentJson.Default.StationSmokeRequest);
+            _ = await DeploymentProcess.RunAsync(Executable(app, "HardwareTest"), ["--deployment-smoke", requestPath], evidence, timeout.Token).ConfigureAwait(false);
+            return DeploymentFiles.Read(Path.Combine(evidenceDirectory, SmokeReceiptName), StationDeploymentJson.Default.StationSmokeReceipt);
+        }
+        finally { File.Delete(requestPath); }
+    }
+}

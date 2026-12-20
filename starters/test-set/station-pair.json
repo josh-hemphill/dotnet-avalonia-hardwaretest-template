@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 2,
+  "releaseLock": "hardwaretest-release.json",
+  "archiveDirectory": "release",
+  "programs": [
+    {
+      "id": "bench-check",
+      "programDirectory": "bench",
+      "smoke": {
+        "dutSerial": "",
+        "sessionFields": { "fixtureId": "DEMO-FIXTURE-01" },
+        "reports": ["status"]
+      }
+    },
+    {
+      "id": "starter-voltage",
+      "workspace": "paired-workspace",
+      "smoke": {
+        "dutSerial": "DEMO-DUT-01",
+        "confirmPrompts": true,
+        "responses": [
+          { "stepId": "841b4681-e5b2-4200-90cf-c0684de0aedd", "values": { "fixtureId": "DEMO-FIXTURE-01" } }
+        ],
+        "reports": ["status"]
+      }
+    }
+  ]
+}

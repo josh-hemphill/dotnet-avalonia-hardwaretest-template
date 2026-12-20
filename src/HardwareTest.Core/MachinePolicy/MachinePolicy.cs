@@ -241,13 +241,19 @@ public static class PhysicalAdmissionPolicy
     {
         if (!SamePath(effective.PolicyPath, packages.Path) || effective.PolicySha256 != packages.Sha256
             || effective.Mode != "production")
+        {
             throw new InvalidDataException("Station policy changed, is unavailable, or is not approved for production.");
+        }
+
         var envelope = JsonSerializer.Deserialize(packages.Bytes, MachinePolicyJsonContext.Default.StationMachinePolicyV1);
         var physical = envelope?.PhysicalAdmission?.Deserialize(PhysicalPolicyJsonContext.Default.MachinePolicyDocument)
             ?? throw new InvalidDataException("Station policy has no physical admission section.");
         if (physical.Generation != effective.Generation || physical.StationId != effective.StationId
             || physical.StationMode != effective.Mode || !SamePath(physical.InstallationDirectory, applicationDirectory))
+        {
             throw new InvalidDataException("Physical approval and station policy must agree on generation, mode, station and installation.");
+        }
+
         if (physical.StationReceiptSha256 is { } receipt)
             _ = packages.RequireReceipt(receipt);
         else if (physical.OfflineLockSha256 is { } bundle)
@@ -304,11 +310,15 @@ public static class PhysicalAdmissionPolicy
         var receiptHash = policy.StationReceiptSha256;
         var stationReceipt = receiptHash is not null && IsHash(receiptHash);
         if (stationReceipt)
+        {
             independentApproval = ReadTrustedArtifact(Path.Combine(Path.GetDirectoryName(installation)!, "station-receipt.json"),
                 receiptHash!, requirePrivilegedOwnership);
+        }
         else
+        {
             independentApproval = ReadTrustedArtifact(Path.Combine(installation, "offline-bench-lock.json"),
                 policy.OfflineLockSha256!, requirePrivilegedOwnership);
+        }
 
         if (policy.Signers is not { Count: > 0 and <= 32 }
             || policy.Signers.Any(signer => signer.Revoked || string.IsNullOrWhiteSpace(signer.Id)
@@ -335,7 +345,10 @@ public static class PhysicalAdmissionPolicy
         {
             if (program.Revoked || string.IsNullOrWhiteSpace(program.ProgramId)
                 || !IsHash(program.PlanSha256) || !IsHash(program.SidecarSha256))
+            {
                 throw new InvalidDataException("Machine policy contains an incomplete or revoked program approval.");
+            }
+
             var plan = ResolveUnder(installation, program.PlanPath);
             if (!string.Equals(Path.GetFileName(plan), program.ProgramId + ".TapPlan", StringComparison.Ordinal))
                 throw new InvalidDataException("Machine policy program ID and installation-relative plan path disagree.");
@@ -357,7 +370,10 @@ public static class PhysicalAdmissionPolicy
         var actual = Convert.ToHexString(SHA256.HashData(bytes));
         if (!CryptographicOperations.FixedTimeEquals(System.Text.Encoding.ASCII.GetBytes(actual),
                 System.Text.Encoding.ASCII.GetBytes(sha256.ToUpperInvariant())))
+        {
             throw new InvalidDataException($"Machine-policy artifact changed: {Path.GetFileName(path)}.");
+        }
+
         return bytes;
     }
 
@@ -373,24 +389,58 @@ public static class PhysicalAdmissionPolicy
             throw new InvalidDataException("The independently pinned approval has no file inventory.");
         if (stationReceipt)
         {
-            if (policy.Programs.Count != 1)
-                throw new InvalidDataException("A station receipt policy must approve its one uniquely inventoried deployed program.");
-            var approval = UniqueProperty(root, "program");
-            var program = policy.Programs[0];
+            bool Has(string name)
+            {
+                return root.EnumerateObject().Any(field =>
+                    field.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+            }
+
+            if (Has("programs"))
+            {
+                var version = UniqueProperty(root, "schemaVersion");
+                var entries = UniqueProperty(root, "programs");
+                if (version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out var number) || number != 2
+                    || Has("program") || Has("plan") || Has("smoke") || entries.ValueKind != JsonValueKind.Array
+                    || entries.GetArrayLength() != policy.Programs.Count)
+                {
+                    throw new InvalidDataException("A v2 station policy must approve the complete deployed program inventory.");
+                }
+
+                var remaining = policy.Programs.ToDictionary(item => item.ProgramId, StringComparer.Ordinal);
+                foreach (var entry in entries.EnumerateArray())
+                {
+                    if (!remaining.Remove(UniqueString(entry, "id"), out var program))
+                        throw new InvalidDataException("The station receipt names a duplicate or unapproved program.");
+                    RequireStationProgram(entry, program);
+                }
+                return;
+            }
+
+            if (policy.Programs.Count != 1 || (Has("schemaVersion") && UniqueProperty(root, "schemaVersion").GetRawText() != "1"))
+                throw new InvalidDataException("A v1 station policy must approve its one uniquely inventoried deployed program.");
+            RequireStationProgram(root, policy.Programs[0]);
+            return;
+        }
+
+        void RequireStationProgram(JsonElement entry, MachineProgramApproval program)
+        {
+            var approval = UniqueProperty(entry, "program");
             var plan = "app/" + NormalizeRelative(program.PlanPath);
             var sidecar = NormalizeRelative(Path.ChangeExtension(plan, ".program.json"));
             var handoff = plan[..(plan.LastIndexOf('/') + 1)] + "bench-program.json";
             if (!plan.StartsWith("app/Programs/", StringComparison.Ordinal)
-                || UniqueString(root, "plan") != plan || UniqueString(approval, "programId") != program.ProgramId
+                || UniqueString(entry, "plan") != plan || UniqueString(approval, "programId") != program.ProgramId
                 || UniqueString(approval, "planPath") != plan || UniqueString(approval, "sidecarPath") != sidecar
                 || UniqueString(approval, "handoffPath") != handoff
                 || !FixedHash(program.PlanSha256, UniqueString(approval, "planSha256"))
                 || !FixedHash(program.SidecarSha256, UniqueString(approval, "sidecarSha256")))
+            {
                 throw new InvalidDataException("Machine policy program approval disagrees with the independently pinned station receipt.");
+            }
+
             RequirePin(plan, program.PlanSha256);
             RequirePin(sidecar, program.SidecarSha256);
             RequirePin(handoff, UniqueString(approval, "handoffSha256"));
-            return;
         }
 
         foreach (var program in policy.Programs)
@@ -406,7 +456,9 @@ public static class PhysicalAdmissionPolicy
                 .Take(2).ToArray();
             if (matches.Length != 1 || (stationReceipt && UniqueString(matches[0], "path") != normalized)
                 || !FixedHash(hash, UniqueString(matches[0], "sha256")))
+            {
                 throw new InvalidDataException($"Machine policy artifact '{normalized}' is not uniquely pinned by the independent inventory.");
+            }
         }
     }
 
@@ -481,7 +533,7 @@ public static class PhysicalAdmissionPolicy
             var owner = security.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
             var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
             var administrators = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
-            if (owner != system && owner != administrators || !security.AreAccessRulesProtected)
+            if ((owner != system && owner != administrators) || !security.AreAccessRulesProtected)
                 throw new InvalidDataException($"Machine-policy path is not Administrator/SYSTEM-owned with a protected ACL: {path}");
             var dangerous = FileSystemRights.Write | FileSystemRights.Modify | FileSystemRights.Delete
                 | FileSystemRights.DeleteSubdirectoriesAndFiles | FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership;
@@ -490,7 +542,9 @@ public static class PhysicalAdmissionPolicy
                 var sid = (SecurityIdentifier)rule.IdentityReference;
                 if (rule.AccessControlType == AccessControlType.Allow && (rule.FileSystemRights & dangerous) != 0
                     && sid != system && sid != administrators)
+                {
                     throw new InvalidDataException($"Machine-policy path grants write, rename, or delete access outside Administrators/SYSTEM: {path}");
+                }
             }
             return;
         }

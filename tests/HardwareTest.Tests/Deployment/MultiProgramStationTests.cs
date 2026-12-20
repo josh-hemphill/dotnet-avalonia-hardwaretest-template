@@ -1,0 +1,377 @@
+using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text.Json;
+using HardwareTest.Deployment;
+using HardwareTest.MachinePolicy;
+using HardwareTest.Tests.Fixtures;
+using HardwareTest.Tests.OpenTap;
+using Xunit;
+
+namespace HardwareTest.Tests.Deployment;
+
+public sealed class MultiProgramStationTests
+{
+    private const string Recipe = """
+        {
+          "schemaVersion": 2,
+          "releaseLock": "release.json",
+          "productPlugin": { "directory": "Bench", "assembly": "Bench.Tests" },
+          "nativeGpibEndpoints": [ { "address": "GPIB0::3::INSTR" } ],
+          "programs": [
+            { "id": "health", "programDirectory": "check", "smoke": { "dutSerial": "" } },
+            { "id": "dut", "workspace": "build", "smoke": { "dutSerial": "DUT-1" } }
+          ]
+        }
+        """;
+
+    [Fact]
+    public void Programs_keep_input_order_and_share_one_station_inventory()
+    {
+        using var temp = new TempDataDirectory();
+        var file = Path.Combine(temp.Path, "station.json");
+        File.WriteAllText(file, Recipe);
+        var (version, programs) = StationDeployment.ReadPrograms(file);
+        Assert.Equal(2, version);
+        Assert.Equal(["health", "dut"], programs.Select(p => p.ProgramId));
+        Assert.Equal("check", programs[0].ProgramDirectory);
+        Assert.Equal("build", programs[1].Workspace);
+        Assert.Equal(string.Empty, programs[0].Smoke!.DutSerial);
+        Assert.Equal("DUT-1", programs[1].Smoke!.DutSerial);
+        Assert.Same(programs[0].ProductPlugin, programs[1].ProductPlugin);
+        Assert.Same(programs[0].NativeGpibEndpoints, programs[1].NativeGpibEndpoints);
+        _ = Assert.Single(programs[0].NativeGpibEndpoints!);
+    }
+
+    [Theory]
+    [InlineData("dut", "HEALTH")]
+    [InlineData("dut", "../other")]
+    [InlineData("dut", "com1")]
+    [InlineData("dut", "nul")]
+    [InlineData("dut", "")]
+    [InlineData("dut", "with space")]
+    [InlineData("dut", "check. ")]
+    public void Invalid_programs_are_rejected_before_release_access(string before, string after)
+    {
+        using var temp = new TempDataDirectory();
+        var file = Path.Combine(temp.Path, "station.json");
+        File.WriteAllText(file, Recipe.Replace($"\"{before}\"", $"\"{after}\"", StringComparison.Ordinal));
+        _ = Assert.Throws<InvalidDataException>(() => StationDeployment.ReadPrograms(file));
+    }
+
+    [Theory]
+    [InlineData("\"programId\":null,")]
+    [InlineData("\"workspace\":null,")]
+    [InlineData("\"smoke\":{},")]
+    [InlineData("\"unknown\":true,")]
+    [InlineData("\"programs\":[],")]
+    [InlineData("\"schemaVersion\":1,")]
+    public void Mixed_or_ambiguous_recipe_is_rejected(string insertion)
+    {
+        using var temp = new TempDataDirectory();
+        var file = Path.Combine(temp.Path, "station.json");
+        File.WriteAllText(file, Recipe.Insert(1, insertion));
+        _ = Assert.Throws<JsonException>(() => StationDeployment.ReadPrograms(file));
+    }
+
+    [Theory]
+    [InlineData("programId")]
+    [InlineData("plan")]
+    [InlineData("program")]
+    [InlineData("smoke")]
+    [InlineData("extra")]
+    public void Reject_legacy_or_unknown_fields_in_v2_receipts(string key)
+    {
+        var v2 = new StationReceiptV2(2, StationDeployment.CurrentRid, "test", new string('0', 64), Programs, [], []);
+        var json = JsonSerializer.Serialize(v2, StationReceiptJson.Default.StationReceiptV2);
+        _ = Assert.Throws<JsonException>(() => JsonSerializer.Deserialize(json.Insert(1, $"\"{key}\":null,"),
+            StationDeploymentJson.Default.StationReceipt));
+    }
+
+    [Theory]
+    [InlineData("same-bytes")]
+    [InlineData("conflict")]
+    [InlineData("case-alias")]
+    [InlineData("different-package")]
+    public async Task Shared_workspace_outputs_are_checked_before_installation(string scenario)
+    {
+        using var temp = new TempDataDirectory();
+        var app = Directory.CreateDirectory(Path.Combine(temp.Path, "app")).FullName;
+        var shared = Path.Combine(app, "common.txt");
+        File.WriteAllText(shared, "shared");
+        var archives = new List<string>();
+        foreach (var name in new[] { "first", "second" })
+        {
+            var path = Path.Combine(temp.Path, name + ".TapPackage");
+            archives.Add(path);
+            using var archive = ZipFile.Open(path, ZipArchiveMode.Create);
+            using (var writer = new StreamWriter(archive.CreateEntry($"Packages/{name}/package.xml").Open()))
+                writer.Write($"<Package Name=\"{name}\" Version=\"1.0.0\"/>");
+            using (var writer = new StreamWriter(archive.CreateEntry(scenario == "case-alias" ? "Common.txt" : "common.txt").Open()))
+                writer.Write(scenario == "conflict" ? "changed" : "shared");
+            using (var writer = new StreamWriter(archive.CreateEntry("helper/data.json").Open()))
+                writer.Write(name == "second" && scenario == "different-package" ? "changed" : "same");
+        }
+        Task Check()
+        {
+            return StationDeployment.CheckPackedFilesAsync(app, [.. archives], default);
+        }
+
+        if (scenario == "same-bytes") await Check();
+        else _ = await Assert.ThrowsAsync<InvalidDataException>(Check);
+        Assert.Equal("shared", File.ReadAllText(shared));
+        _ = Assert.Single(DeploymentFiles.Tree(app));
+    }
+
+    [Theory]
+    [InlineData("good")]
+    [InlineData("wrong-path")]
+    [InlineData("stale-sidecar")]
+    [InlineData("missing-handoff")]
+    [InlineData("extra-plan")]
+    [InlineData("changed-bytes")]
+    [InlineData("wrong-approval")]
+    [InlineData("duplicate")]
+    [InlineData("omitted-program")]
+    [InlineData("omitted-pair")]
+    [InlineData("extra-sidecar")]
+    [InlineData("missing-capability")]
+    [InlineData("nested-handoff")]
+    [InlineData("swapped-sidecars")]
+    public async Task Verify_every_program_before_promotion(string scenario)
+    {
+        using var temp = new TempDataDirectory();
+        var root = Path.Combine(temp.Path, "stage");
+        var app = Path.Combine(root, "app");
+        var entries = new List<StationProgramReceipt>();
+        foreach (var id in new[] { "health", "dut" })
+        {
+            var directory = Directory.CreateDirectory(Path.Combine(app, "Programs", id)).FullName;
+            File.WriteAllText(Path.Combine(directory, id + ".TapPlan"), id);
+            File.WriteAllText(Path.Combine(directory, id + ".program.json"), id == "dut" ? "{\"referenceRules\":[{}]}" : "{}");
+            var plan = await StationDeployment.PrepareProgramAsync(app, id, default);
+            entries.Add(StationDeployment.PinProgram(id, new StationSmoke(), DeploymentFiles.Relative(root, plan), Inventory(root)));
+        }
+
+        var dut = Path.Combine(app, "Programs", "dut");
+        switch (scenario)
+        {
+            case "omitted-program": entries.RemoveAt(1); break;
+            case "omitted-pair":
+                entries.RemoveAt(1);
+                File.Delete(Path.Combine(dut, "bench-program.json"));
+                break;
+            case "extra-sidecar": File.WriteAllText(Path.Combine(dut, "other.program.json"), "{}"); break;
+            case "missing-capability":
+                var handoff = Path.Combine(dut, "bench-program.json");
+                var document = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(handoff))!.AsObject();
+                Assert.True(document.Remove("requiredOperatorCapability"));
+                File.WriteAllText(handoff, document.ToJsonString());
+                break;
+            case "nested-handoff":
+                var extra = Directory.CreateDirectory(Path.Combine(dut, "extras")).FullName;
+                File.Copy(Path.Combine(dut, "bench-program.json"), Path.Combine(extra, "bench-program.json"));
+                break;
+            case "swapped-sidecars":
+                var health = Path.Combine(app, "Programs", "health", "health.program.json");
+                var settings = Path.Combine(dut, "dut.program.json");
+                var original = File.ReadAllBytes(health);
+                File.Copy(settings, health, overwrite: true);
+                File.WriteAllBytes(settings, original);
+                break;
+            case "wrong-path": entries[1] = entries[1] with { Plan = entries[0].Plan }; break;
+            case "stale-sidecar": File.WriteAllText(Path.Combine(dut, "dut.program.json"), "{}"); break;
+            case "missing-handoff": File.Delete(Path.Combine(dut, "bench-program.json")); break;
+            case "extra-plan": File.WriteAllText(Path.Combine(dut, "rogue.TapPlan"), "extra"); break;
+            case "wrong-approval": entries[1] = entries[1] with { Program = entries[0].Program }; break;
+            case "duplicate": entries[1] = entries[0] with { Id = "HEALTH" }; break;
+        }
+        var files = Inventory(root);
+        // Keep the independent inventory consistent to exercise handoff validation itself.
+        if (scenario is "stale-sidecar" or "swapped-sidecars" or "missing-capability")
+            entries = [.. entries.Select(item => StationDeployment.PinProgram(item.Id, item.Smoke, item.Plan, files))];
+        var receipt = new StationReceiptV2(2, StationDeployment.CurrentRid, "test", new string('0', 64), [.. entries], [], files);
+        DeploymentFiles.Write(Path.Combine(root, StationDeployment.ReceiptName), receipt, StationReceiptJson.Default.StationReceiptV2);
+        if (scenario == "changed-bytes") File.AppendAllText(Path.Combine(dut, "dut.TapPlan"), "modified");
+        var destination = Path.Combine(temp.Path, "station");
+        if (scenario != "good")
+        {
+            _ = await Assert.ThrowsAsync<InvalidDataException>(() => StationDeployment.InstallAsync(root, destination));
+            Assert.False(Directory.Exists(destination));
+            return;
+        }
+        var installation = await StationDeployment.InstallAsync(root, destination);
+        Assert.Equal(["health", "dut"], installation.Programs.Select(p => p.Id));
+        var verified = await StationDeployment.VerifyAsync(destination);
+        Assert.Equal(entries.Select(p => p.Plan), verified.Programs.Select(p => p.Plan));
+        var actual = JsonSerializer.Serialize(verified, StationDeploymentJson.Default.StationReceipt);
+        Assert.Equal(File.ReadAllText(Path.Combine(destination, StationDeployment.ReceiptName)), actual);
+        var reopened = JsonSerializer.Deserialize(actual, StationDeploymentJson.Default.StationReceipt)!;
+        Assert.Equal(entries.Select(p => p.Plan), reopened.Programs.Select(p => p.Plan));
+    }
+
+    [Theory]
+    [InlineData("all")]
+    [InlineData("omission")]
+    [InlineData("different-hash")]
+    [InlineData("mixed")]
+    public async Task Policy_matches_each_installed_program_independently_of_order(string variant)
+    {
+        using var temp = new TempDataDirectory();
+        var root = temp.Path;
+        var app = Path.Combine(root, "app");
+        var entries = await CreatePairAsync(root);
+        var file = Path.Combine(root, StationDeployment.ReceiptName);
+        if (variant == "mixed")
+        {
+            var mixed = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(file))!.AsObject();
+            mixed["plan"] = entries[0].Plan;
+            File.WriteAllText(file, mixed.ToJsonString());
+        }
+        using var fixture = PhysicalAdmissionFixture.Create(app, Path.Combine(root, entries[0].Plan),
+            Path.Combine(root, entries[0].Program.SidecarPath));
+        var context = PhysicalPolicyJsonContext.Default.MachinePolicyDocument;
+        var policy = JsonSerializer.Deserialize(File.ReadAllBytes(fixture.PolicyPath), context)!;
+        var approvals = entries.Select(item => new MachineProgramApproval
+        {
+            ProgramId = item.Id,
+            PlanPath = item.Plan["app/".Length..],
+            PlanSha256 = item.Program.PlanSha256,
+            SidecarSha256 = item.Program.SidecarSha256,
+        }).Reverse().ToList();
+        if (variant == "omission") approvals.RemoveAt(0);
+        if (variant == "different-hash") approvals[0] = approvals[0] with { PlanSha256 = new string('0', 64) };
+        policy = policy with
+        {
+            OfflineLockSha256 = null,
+            StationReceiptSha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(file))),
+            Programs = approvals,
+        };
+        File.WriteAllBytes(fixture.PolicyPath, JsonSerializer.SerializeToUtf8Bytes(policy, context));
+        if (variant == "all")
+            Assert.Equal(2, PhysicalAdmissionPolicy.LoadForTests(fixture.PolicyPath, app).Policy.Programs.Count);
+        else
+            _ = Assert.Throws<InvalidDataException>(() => PhysicalAdmissionPolicy.LoadForTests(fixture.PolicyPath, app));
+    }
+
+    internal static async Task<StationProgramReceipt[]> CreatePairAsync(string root)
+    {
+        var app = Path.Combine(root, "app");
+        var entries = new List<StationProgramReceipt>();
+        foreach (var id in new[] { "health", "dut" })
+        {
+            var directory = Directory.CreateDirectory(Path.Combine(app, "Programs", id)).FullName;
+            File.WriteAllText(Path.Combine(directory, id + ".TapPlan"), id);
+            File.WriteAllText(Path.Combine(directory, id + ".program.json"), "{}");
+            var plan = await StationDeployment.PrepareProgramAsync(app, id, default);
+            entries.Add(StationDeployment.PinProgram(id, new StationSmoke(), DeploymentFiles.Relative(root, plan), Inventory(root)));
+        }
+        var receipt = new StationReceiptV2(2, StationDeployment.CurrentRid, "test", new string('0', 64), [.. entries], [], Inventory(root));
+        var file = Path.Combine(root, StationDeployment.ReceiptName);
+        DeploymentFiles.Write(file, receipt, StationReceiptJson.Default.StationReceiptV2);
+        return receipt.Programs;
+    }
+
+    private static StationFile[] Inventory(string root)
+        => [.. DeploymentFiles.Tree(Path.Combine(root, "app")).Select(path => new StationFile(DeploymentFiles.Relative(root, path),
+            Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path))),
+            OperatingSystem.IsWindows() ? null : (int)File.GetUnixFileMode(path) & 0x1FF)).OrderBy(f => f.Path, StringComparer.Ordinal)];
+
+    private static StationProgramReceipt[] Programs =>
+    [
+        new("health", "app/Programs/health/health.TapPlan", new StationSmoke { DutSerial = string.Empty },
+            new("health", "app/Programs/health/health.TapPlan", "", "", "", "", "")),
+        new("dut", "app/Programs/dut/dut.TapPlan", new StationSmoke { DutSerial = "DUT-1" },
+            new("dut", "app/Programs/dut/dut.TapPlan", "", "", "", "", "")),
+    ];
+
+    [Theory]
+    [InlineData("app/Programs/dut/Assets/image.png", "app/Programs/dut/assets/other.png")]
+    [InlineData("seed/plugins/Foo/a", "seed/plugins/foo/b")]
+    [InlineData("seed/data", "seed/DATA/a.txt")]
+    [InlineData("app/Programs/dut/meter", "app/Programs/dut/METER")]
+    public void Reject_directory_aliases_in_either_order(string first, string second)
+    {
+        _ = Assert.Throws<InvalidDataException>(() => StationDeployment.CheckProgramInventory([], [first, second]));
+        _ = Assert.Throws<InvalidDataException>(() => StationDeployment.CheckProgramInventory([], [second, first]));
+    }
+
+    [Fact]
+    public void Version_one_keeps_its_exact_wire_shape()
+    {
+        const string legacy = """
+            {
+              "schemaVersion": 1,
+              "rid": "win-x64",
+              "release": "local",
+              "releaseSha256": "abc",
+              "plan": "app/Programs/check/check.TapPlan",
+              "pluginDirectories": [],
+              "smoke": null,
+              "program": {
+                "programId": "check",
+                "planPath": "app/Programs/check/check.TapPlan",
+                "planSha256": "abc",
+                "sidecarPath": "app/Programs/check/check.program.json",
+                "sidecarSha256": "def",
+                "handoffPath": "app/Programs/check/bench-program.json",
+                "handoffSha256": "ghi"
+              },
+              "files": []
+            }
+            """;
+        var receipt = JsonSerializer.Deserialize(legacy, StationDeploymentJson.Default.StationReceipt)!;
+        Assert.Equal("check", Assert.Single(receipt.Programs).Id);
+        Assert.Equal(legacy.ReplaceLineEndings(), JsonSerializer.Serialize(receipt, StationDeploymentJson.Default.StationReceipt));
+        Assert.Null(receipt.Smoke);
+    }
+
+    [Fact]
+    public void Explicit_smoke_selection_must_resolve_completely_without_repetition()
+    {
+        _ = Assert.Throws<InvalidDataException>(() => StationDeployment.SelectPrograms(Programs, []));
+        _ = Assert.Throws<InvalidDataException>(() => StationDeployment.SelectPrograms(Programs, ["health", "other"]));
+        _ = Assert.Throws<InvalidDataException>(() => StationDeployment.SelectPrograms(Programs, ["HEALTH", "health"]));
+    }
+
+    [Theory]
+    [InlineData("all")]
+    [InlineData("subset")]
+    [InlineData("failure")]
+    [InlineData("timeout")]
+    public async Task Smoke_uses_isolated_directories_and_records_failures_or_omissions(string mode)
+    {
+        using var temp = new TempDataDirectory();
+        var root = Path.Combine(temp.Path, "evidence");
+        var selected = StationDeployment.SelectPrograms(Programs, mode == "subset" ? ["DUT"] : null);
+        var visited = new List<string>();
+        Task<StationSmokeReceipt> Run(StationProgramReceipt entry, string folder)
+        {
+            Assert.Equal(Path.Combine(root, entry.Id), folder);
+            Assert.False(Directory.Exists(folder));
+            visited.Add(entry.Id);
+            if (entry.Id == "dut" && mode == "failure") throw new IOException("DUT failed");
+            if (entry.Id == "health" && mode == "timeout") throw new OperationCanceledException();
+            _ = Directory.CreateDirectory(folder);
+            File.WriteAllText(Path.Combine(folder, "status.pdf"), "report");
+            return Task.FromResult(new StationSmokeReceipt(entry.Id + "-run", "Passed", 3, 2, ["status.pdf"]));
+        }
+        Task<StationSmokeReceipt> Execute()
+        {
+            return StationDeployment.SmokeBatchAsync(Programs, selected, root, Run, default);
+        }
+
+        var failed = mode is "failure" or "timeout";
+        if (failed) _ = await Assert.ThrowsAsync<InvalidDataException>(Execute);
+        else _ = await Execute();
+        Assert.Equal(mode == "subset" ? ["dut"] : new[] { "health", "dut" }, visited);
+        var result = DeploymentFiles.Read(Path.Combine(root, "smoke-receipt.json"), StationDeploymentJson.Default.StationSmokeReceipt);
+        Assert.Equal(failed ? "Failed" : "Passed", result.Result);
+        Assert.Equal(["health", "dut"], result.Programs!.Select(item => item.Id));
+        Assert.Equal(mode switch { "timeout" => "Failed", "subset" => "Omitted", _ => "Passed" }, result.Programs![0].Result);
+        Assert.Equal(mode == "failure" ? "Failed" : "Passed", result.Programs[1].Result);
+        Assert.Equal(mode == "all" ? 6 : 3, result.Samples);
+        Assert.Equal(mode == "all" ? 4 : 2, result.EvaluatedRows);
+        Assert.All(result.Reports, report => Assert.True(File.Exists(DeploymentFiles.Under(root, report))));
+        _ = await Assert.ThrowsAsync<IOException>(Execute);
+    }
+}

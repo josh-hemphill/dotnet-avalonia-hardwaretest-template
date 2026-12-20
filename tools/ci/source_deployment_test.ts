@@ -3,6 +3,7 @@ import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { productPluginFiles } from "./source-deployment.ts";
 import { exportLocalSource, localGitValue } from "./lib/local-source.ts";
 import { repoRoot } from "./lib/paths.ts";
 import { runCapture } from "./lib/run.ts";
@@ -28,6 +29,24 @@ test("source starter generates a recipe and workspace without a release download
     await fs.access(
       join(destination, recipe.workspace, `${recipe.programId}.TapPlan`),
     );
+    const pair = JSON.parse(await fs.readFile(join(destination, "station-pair.json"), "utf8"));
+    assert.equal(pair.schemaVersion, 2);
+    const [bench, dut] = pair.programs;
+    const settings = async (id: string, folder: string) => {
+      await fs.access(join(destination, folder, id + ".TapPlan"));
+      return JSON.parse(await fs.readFile(join(destination, folder, id + ".program.json"), "utf8"));
+    };
+    const health = await settings(bench.id, bench.programDirectory);
+    const gated = await settings(dut.id, dut.workspace);
+    assert.equal(health.programKind, "stationHealth");
+    assert.equal(bench.smoke.dutSerial, "");
+    assert.equal(health.sessionFields[0].id, "fixtureId");
+    assert.notEqual(bench.smoke.sessionFields.fixtureId, dut.smoke.dutSerial);
+    assert.equal(gated.requireSerial, true);
+    assert.equal(gated.requireStationHealth, true);
+    assert.equal(gated.stationHealthProfileId, health.stationHealthProfileId);
+    assert.equal(gated.stationHealthGate, "block");
+    assert.equal((await settings(recipe.programId, recipe.workspace)).requireStationHealth, undefined);
     await assert.rejects(fs.access(join(destination, ".github")), {
       code: "ENOENT",
     });
@@ -156,6 +175,36 @@ test("local source export ignores checkout edits and local export attributes", a
     assert.equal(await fs.readFile(join(exported, "build.props"), "utf8"), "committed build settings");
     assert.equal(await fs.readFile(join(checkout, "build.props"), "utf8"), "working build settings");
     assert.equal(await fs.readFile(info, "utf8"), "build.props export-ignore\n");
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("multi-program recipes pin the shared product independently of program IDs", async () => {
+  const root = await fs.mkdtemp(join(tmpdir(), "station-programs-"));
+  try {
+    const recipe = join(root, "station.json");
+    const pin = { schemaVersion: 1, product: "Bench", commit: "1".repeat(40) } as const;
+    const assembly = "HardwareTest.Examples.ProductBench";
+    const plugin = { directory: "Bench", assembly };
+    const files = [{ source: "plugin.dll", destination: "Bench/" + assembly + ".dll" }];
+    const shared = { schemaVersion: 2, programs: [{ id: "health" }, { id: "dut" }], productPlugin: plugin, pluginFiles: files };
+    const verify = async (value: unknown) => {
+      await fs.writeFile(recipe, JSON.stringify(value));
+      return productPluginFiles(recipe, pin, "linux-x64");
+    };
+    await fs.writeFile(join(root, "plugin.dll"), "test file");
+    const legacy = await verify({ schemaVersion: 1, programId: "bench", pluginFiles: files });
+    assert.deepEqual(await verify(shared), legacy);
+    await assert.rejects(verify({ schemaVersion: 1, programId: "dut", pluginFiles: files }));
+    await assert.rejects(verify({ ...shared, programId: "bench" }));
+    await assert.rejects(verify({ ...shared, programs: [] }));
+    await assert.rejects(verify({ ...shared, productPlugin: undefined }));
+    await assert.rejects(verify({ ...shared, productPlugin: { ...plugin, assembly: "Other" } }));
+    await assert.rejects(verify({ ...shared, productPlugin: { ...plugin, directory: "Other" } }));
+    await assert.rejects(verify({ ...shared, pluginFiles: [...files, ...files] }));
+    await fs.writeFile(join(root, "plugin.dll"), "replaced file");
+    assert.notEqual((await verify(shared))[0].sha256, legacy[0].sha256);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

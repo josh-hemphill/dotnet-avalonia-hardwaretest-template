@@ -320,7 +320,9 @@ async function starter(destination: string): Promise<void> {
 type ProductPin = { schemaVersion: 1 | 2; product: string; commit: string; namespace?: string };
 type ProductAction = "build" | "test" | "refresh-locks";
 type ProductRecipe = {
-    programId: string;
+    schemaVersion: 1 | 2;
+    programId?: string;
+    programs?: { id: string }[];
     productPlugin?: { directory: string; assembly: string };
     pluginFiles: { source: string; destination: string; rid?: string }[];
 };
@@ -351,9 +353,15 @@ async function readProductPin(product: string): Promise<ProductPin> {
 
 const productReceipt = (root: string, rid: string) => join(root, "artifacts", `hardwaretest-product-${rid}.json`);
 
-async function productPluginFiles(recipePath: string, pin: ProductPin, rid: string) {
+export async function productPluginFiles(recipePath: string, pin: ProductPin, rid: string) {
     const recipe = await readJson<ProductRecipe>(recipePath);
-    if (recipe.programId !== pin.product.toLowerCase() || !Array.isArray(recipe.pluginFiles)) {
+    // v1 names the program after the product. v2 identifies the shared
+    // product by its pinned Plugin and hashes, independent of program IDs.
+    const multi = recipe.schemaVersion === 2;
+    const matches = multi
+        ? !("programId" in recipe) && Array.isArray(recipe.programs) && recipe.programs.length > 0
+        : recipe.schemaVersion === 1 && !("programs" in recipe) && recipe.programId === pin.product.toLowerCase();
+    if (!matches || !Array.isArray(recipe.pluginFiles)) {
         throw new Error("Product station recipe must describe the pinned product and its Plugin files.");
     }
     const files = recipe.pluginFiles.filter(file => !file.rid || file.rid === rid)
@@ -361,7 +369,7 @@ async function productPluginFiles(recipePath: string, pin: ProductPin, rid: stri
     if (files.length === 0) throw new Error(`Product station recipe has no Plugin files for ${rid}.`);
     const folder = await fs.realpath(dirname(recipePath));
     const assembly = advancedProductAssemblies(pin.product, pin.namespace).plugin;
-    if ((pin.schemaVersion === 2 || recipe.productPlugin) &&
+    if ((multi || pin.schemaVersion === 2 || recipe.productPlugin) &&
         (recipe.productPlugin?.directory !== pin.product || recipe.productPlugin.assembly !== assembly)) {
         throw new Error("Product station recipe does not declare its pinned Plugin directory and assembly.");
     }
@@ -604,7 +612,7 @@ export async function station(
         await run([deploy, "install", payload, installed]);
         await run([deploy, "verify", installed]);
         const stationRecipe = JSON.parse(await fs.readFile(recipe, "utf8"));
-        if (stationRecipe.smoke) {
+        if (stationRecipe.schemaVersion === 2 || stationRecipe.smoke) {
             await run([
                 deploy,
                 "smoke",

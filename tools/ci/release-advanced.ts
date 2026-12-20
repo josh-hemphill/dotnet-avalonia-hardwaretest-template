@@ -165,13 +165,31 @@ export async function verifyAdvancedTestSet({
         const edited = join(work, "edited-output");
         const editedStation = join(edited, "station");
         const editedEvidence = join(edited, "evidence");
+        // Verify source deployment with a shared product Plugin and two
+        // independent program IDs. The second procedure intentionally fails.
+        const { programId, programDirectory, programAssets, smoke: editedSmoke, ...shared } = recipe;
+        const starter = join(root, "starters", "test-set");
+        const pair = JSON.parse(await fs.readFile(join(starter, "station-pair.json"), "utf8"));
+        await fs.writeFile(recipeFile, JSON.stringify({
+            ...shared, schemaVersion: 2,
+            programs: [
+                { ...pair.programs[0], programDirectory: join(starter, "bench") },
+                { id: programId, programDirectory, programAssets, smoke: editedSmoke },
+            ],
+        }));
         const failed = await runCapture(productStation(edited), { cwd: work });
         if (failed.code !== 1) throw new Error(`Expected the edited point-failure smoke to fail: ${failed.stdout} ${failed.stderr}`);
+        const batch = JSON.parse(await fs.readFile(join(editedEvidence, "smoke-receipt.json"), "utf8"));
+        if (batch.result !== "Failed" || batch.programs.length !== 2
+            || batch.programs[0].id !== "bench-check" || batch.programs[0].result !== "Passed"
+            || batch.programs[1].id !== id || batch.programs[1].result !== "Failed") {
+            throw new Error("The edited product did not retain the successful first program and the failed second program.");
+        }
         const editedRun: { runId: string; result: string } = JSON.parse(
-            await fs.readFile(join(editedEvidence, "smoke-receipt.json"), "utf8"),
+            await fs.readFile(join(editedEvidence, id, "smoke-receipt.json"), "utf8"),
         );
         if (editedRun.result !== "Failed") throw new Error("The edited station did not execute the expected failed measurement.");
-        await command(["dotnet", runner, "verify-product", await verifiedStation(editedStation), join(editedEvidence, "runs", editedRun.runId), "--edited"]);
+        await command(["dotnet", runner, "verify-product", await verifiedStation(editedStation), join(editedEvidence, id, "runs", editedRun.runId), "--edited"]);
         const editedReceipt = await fs.readFile(join(editedStation, "station-receipt.json"));
         console.info(`Edited ${rid} station receipt SHA-256 ${createHash("sha256").update(editedReceipt).digest("hex")}, run ${editedRun.runId}.`);
         await fs.rm(join(edited, "payload"), { recursive: true });

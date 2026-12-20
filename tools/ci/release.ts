@@ -408,6 +408,19 @@ export async function stageSample(
             os: "Windows,Linux",
         },
     });
+
+    // Keep the original single-program workspace unchanged.
+    const paired = join(dirname(workspace), "paired-workspace");
+    await fs.cp(workspace, paired, { recursive: true, force: false, errorOnExist: true });
+    await writeJson(join(paired, "starter-voltage.program.json"), {
+        ...sidecar,
+        displayName: "Gated voltage test (simulation)",
+        programKind: "dut",
+        requireStationHealth: true,
+        stationHealthProfileId: "starter-demo",
+        stationHealthGate: "block",
+        stationHealthMaxAgeHours: 4,
+    });
 }
 
 async function stageNotices(
@@ -480,12 +493,14 @@ export function tarExecutable(rid: ReleaseRid): string {
 }
 
 async function verifyWorkspaceDeployment(
+    root: string,
     deploy: string,
     author: string,
     scratch: string,
     workspace: string,
     rid: ReleaseRid,
     releaseLock: string,
+    pluginFiles: DeploymentRecipe["pluginFiles"],
 ): Promise<void> {
     const manifestPath = join(workspace, "authoring.json");
     const manifest = await json<{ excludedProgramIds?: string[] }>(
@@ -525,6 +540,51 @@ async function verifyWorkspaceDeployment(
             "starter-voltage.TapPlan",
         ),
     );
+
+    // Exercise both sources together on each native release runner. The
+    // paired workspace has the same package requirements as the v1 starter.
+    const pairRecipe = join(scratch, "station-pair.json");
+    const starter = join(root, "starters", "test-set");
+    const pair = await json<{ programs: { id: string }[] }>(join(starter, "station-pair.json"));
+    await writeJson(pairRecipe, {
+        ...pair, releaseLock, archiveDirectory: scratch, pluginFiles,
+        nativeGpibEndpoints: Array.from({ length: 8 }, (_, index) => ({ address: `GPIB247::${index + 1}::INSTR` })),
+        programs: [
+            { ...pair.programs[0], programDirectory: join(starter, "bench") },
+            { ...pair.programs[1], workspacePackageLocks: { [rid]: join(packages, "opentap-packages.lock.json") } },
+        ],
+    });
+    const payload = join(scratch, "paired-payload");
+    const installed = join(scratch, "paired-station");
+    await run([deploy, "assemble", pairRecipe, payload], { cwd: scratch });
+    await run([deploy, "install", payload, installed], { cwd: scratch });
+    await run([deploy, "verify", installed], { cwd: scratch });
+    const approved = await smokeStation(root, scratch, installed);
+    const settings = await json<{ nativeGpibEndpoints: unknown[] }>(join(approved, "data", "settings.json"));
+    if (settings.nativeGpibEndpoints.length !== 8) throw new Error("Missing shared native GPIB routes.");
+    for (const subset of [false, true]) {
+        const evidence = join(scratch, subset ? "paired-subset" : "paired-evidence");
+        await run([deploy, "smoke", approved, evidence, ...(subset ? ["starter-voltage"] : [])], { cwd: scratch });
+        const batch = await json<{ result: string; programs: { id: string; result: string }[] }>(join(evidence, "smoke-receipt.json"));
+        if (batch.result !== "Passed" || !isDeepStrictEqual(batch.programs.map(item => [item.id, item.result]),
+            [["bench-check", subset ? "Omitted" : "Passed"], ["starter-voltage", "Passed"]])) {
+            throw new Error("The installed multi-program smoke did not record both decisions in recipe order.");
+        }
+        for (const item of batch.programs.filter(item => item.result === "Passed")) {
+            const child = await json<{ runId: string }>(join(evidence, item.id, "smoke-receipt.json"));
+            const record = await json<{ planId: string; dutSerial?: string; sessionFields: Record<string, unknown> }>(
+                join(evidence, item.id, "runs", child.runId, "run.json"));
+            if (record.planId !== item.id || (item.id === "bench-check"
+                ? !!record.dutSerial || record.sessionFields.fixtureId !== "DEMO-FIXTURE-01"
+                : record.dutSerial !== "DEMO-DUT-01")) {
+                throw new Error("Station smoke confused the selected program, fixture field or DUT serial.");
+            }
+        }
+    }
+    const data = await fs.readdir(join(approved, "data"), { recursive: true });
+    if (data.some(path => path.endsWith(".qualification"))) throw new Error("Smoke created a station qualification.");
+    await fs.rm(installed, { recursive: true });
+    await fs.rm(payload, { recursive: true });
 
     await writeJson(manifestPath, manifest);
     const rejected = join(scratch, "rejected-starter-payload");
@@ -761,12 +821,14 @@ async function verifyExtracted(
         }],
     });
     await verifyWorkspaceDeployment(
+        root,
         deploy,
         author,
         scratch,
         workspace,
         rid,
         recipe.releaseLock,
+        recipe.pluginFiles,
     );
     const recipeFile = join(scratch, "station-deployment.json");
     await writeJson(recipeFile, recipe);
