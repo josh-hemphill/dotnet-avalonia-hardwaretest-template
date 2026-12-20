@@ -41,7 +41,7 @@ public partial class ReportPreviewViewModel : ReactiveObject, IDisposable
     private PendingAction? _pending;
     private OperatorCredential? _capturedCredential;
     private enum ActionKind { Sign, Save, Print, Open }
-    private sealed record PendingAction(TestRunRecord Run, string Kind, ActionKind Action, long Version);
+    private sealed record PendingAction(TestRunRecord Run, string Kind, ActionKind Action, long Version, ReviewedWorkingReport Review);
     private sealed record LoadedSelection(long Version, CancellationToken Token);
     private sealed record SigningOperation(PendingAction Pending, CancellationToken Token, string? Pin, OperatorCredential? Credential);
 
@@ -182,13 +182,29 @@ public partial class ReportPreviewViewModel : ReactiveObject, IDisposable
             }
             if (selectedRun is null || artifact is null)
                 throw new InvalidDataException("The selected PDF ownership lookup did not complete.");
-            using var evidence = RunEvidenceFiles.Capture(_runStore.GetRunDirectory(selectedRun.RunId), path,
-                RunEvidenceFiles.LocationFor(artifact), Path.GetFileName(path));
-            var previewPath = evidence.Path;
-
             try
             {
-                if (!await ReplacePreviewAsync(path, previewPath, summary, selection).ConfigureAwait(false))
+                var directory = _runStore.GetRunDirectory(selectedRun.RunId);
+                RunEvidenceSnapshot? working = null;
+                OwnedEvidenceSnapshot evidence;
+                // Serialize working-copy capture with regeneration, but never hold the
+                // report lock while rendering, waiting for the UI or prompting for a badge.
+                using (var lease = _attestation is not null && ReportArtifactRoles.IsWorking(artifact.Role)
+                    ? await ReportRevisions.LockAsync(directory, selection.Token).ConfigureAwait(false) : null)
+                {
+                    if (lease is not null)
+                    {
+                        working = await _runStore.LoadEvidenceSnapshotAsync(selectedRun.RunId, selection.Token).ConfigureAwait(false);
+                        if (working is null || !ReportAttestationService.PathEquals(path,
+                                ReportAttestationService.ResolveWorkingPdfPath(working.Run, artifact.Kind)))
+                        {
+                            throw new InvalidDataException("The working report changed. Reopen it to review.");
+                        }
+                    }
+                    evidence = RunEvidenceFiles.Capture(directory, path, RunEvidenceFiles.LocationFor(artifact), Path.GetFileName(path));
+                }
+                using var owned = evidence;
+                if (!await ReplacePreviewAsync(path, owned.Path, summary, selection, working, artifact.Kind).ConfigureAwait(false))
                     return null;
             }
             catch (Exception ex)

@@ -1280,6 +1280,15 @@ public sealed partial class ReportActionTests : IDisposable
         public bool HasValidAttestationForPdf(TestRunRecord run, string kind, string path) => inner.HasValidAttestationForPdf(run, kind, path);
         public ReportActionAuthorization? AuthorizeAction(TestRunRecord run, string kind, string? path, ReportActionKind action)
             => inner.AuthorizeAction(run, kind, path, action);
+        public async Task<ReportAttestationResult> AttestReviewedAsync(
+            TestRunRecord run, string kind, ReviewedWorkingReport review, ReportActionKind? action,
+            OperatorCredential? credential, string? pin, bool skipSigning, CancellationToken cancellationToken)
+        {
+            var result = await inner.AttestReviewedAsync(run, kind, review, action, credential, pin, skipSigning, cancellationToken);
+            ReturnedRevisionId = result.Attestation!.RevisionId;
+            Assert.True((await inner.AttestAsync(run, kind, credential, pin, skipSigning, cancellationToken)).Succeeded);
+            return result;
+        }
         public async Task<ReportAttestationResult> AttestAsync(TestRunRecord run, string kind,
             OperatorCredential? credential = null, string? pin = null, bool skipSigning = false,
             CancellationToken cancellationToken = default)
@@ -1311,6 +1320,16 @@ public sealed partial class ReportActionTests : IDisposable
         public bool HasValidAttestationForPdf(TestRunRecord run, string kind, string path) => inner.HasValidAttestationForPdf(run, kind, path);
         public ReportActionAuthorization? AuthorizeAction(TestRunRecord run, string kind, string? path, ReportActionKind action)
             => inner.AuthorizeAction(run, kind, path, action);
+        public async Task<ReportAttestationResult> AttestReviewedAsync(
+            TestRunRecord run, string kind, ReviewedWorkingReport review, ReportActionKind? action,
+            OperatorCredential? credential, string? pin, bool skipSigning, CancellationToken cancellationToken)
+        {
+            Calls++;
+            var result = await inner.AttestReviewedAsync(run, kind, review, action, credential, pin, skipSigning, cancellationToken);
+            LastAuthorization = result.Authorization;
+            AfterSigning?.Invoke(result);
+            return result;
+        }
         public async Task<ReportAttestationResult> AttestAsync(TestRunRecord run, string kind,
             OperatorCredential? credential = null, string? pin = null, bool skipSigning = false, CancellationToken cancellationToken = default)
         {
@@ -1397,6 +1416,10 @@ public sealed partial class ReportActionTests : IDisposable
         public bool NeedsAttestation(TestRunRecord run, string reportKind) => true;
         public bool HasValidAttestation(TestRunRecord run, string reportKind) => false;
         public ReportActionAuthorization? AuthorizeAction(TestRunRecord run, string reportKind, string? path, ReportActionKind action) => null;
+        public Task<ReportAttestationResult> AttestReviewedAsync(
+            TestRunRecord run, string kind, ReviewedWorkingReport review, ReportActionKind? action,
+            OperatorCredential? credential, string? pin, bool skipSigning, CancellationToken cancellationToken)
+            => AttestAsync(run, kind, credential, pin, skipSigning, cancellationToken);
         public async Task<ReportAttestationResult> AttestAsync(TestRunRecord run, string reportKind, OperatorCredential? credential = null,
             string? pin = null, bool skipSigning = false, CancellationToken cancellationToken = default)
         {

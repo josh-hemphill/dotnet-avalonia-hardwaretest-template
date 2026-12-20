@@ -1,6 +1,8 @@
 using System.Reactive.Disposables;
 using System.Security.Cryptography;
 using Avalonia.Media.Imaging;
+using HardwareTest.Core.Credentials;
+using HardwareTest.Core.Runs;
 using HardwareTest.Reporting.Pdf;
 using HardwareTest.UiThreading;
 
@@ -13,11 +15,13 @@ public partial class ReportPreviewViewModel
     private bool _previewDisposed;
 
     private async Task<bool> ReplacePreviewAsync(
-        string path, string capturedPath, string summary, LoadedSelection selection)
+        string path, string capturedPath, string summary, LoadedSelection selection,
+        RunEvidenceSnapshot? working, string kind)
     {
         var snapshot = await Task.Run(
             () => OwnedReportSnapshot.Create(capturedPath, selection.Token), selection.Token).ConfigureAwait(false);
-        var preview = new PreviewState(path, summary, snapshot);
+        var preview = new PreviewState(path, summary, snapshot,
+            working is null ? null : snapshot.Review(working, kind, path));
         return await RenderPageAsync(preview, 1, selection, expectedCount: null).ConfigureAwait(false);
     }
 
@@ -195,9 +199,12 @@ public partial class ReportPreviewViewModel
         }
     }
 
-    private sealed class PreviewState(string selectedPath, string summary, OwnedReportSnapshot snapshot) : IDisposable
+    private sealed class PreviewState(string selectedPath, string summary, OwnedReportSnapshot snapshot,
+        ReviewedWorkingReport? review) : IDisposable
     {
         private readonly RefCountDisposable _owner = new(snapshot);
+        public ReviewedWorkingReport? Review { get; private set; } = review;
+        public void InvalidateReview() => Review = null;
         public string SelectedPath { get; } = selectedPath;
         public string Summary { get; } = summary;
         public OwnedReportSnapshot Snapshot { get; } = snapshot;
@@ -221,6 +228,9 @@ public partial class ReportPreviewViewModel
         }
 
         public string Path { get; }
+
+        public ReviewedWorkingReport Review(RunEvidenceSnapshot evidence, string kind, string path)
+            => new(evidence, kind, path, sha256, length);
 
         public static OwnedReportSnapshot Create(string sourcePath, CancellationToken cancellationToken)
         {
