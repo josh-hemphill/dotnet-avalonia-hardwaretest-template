@@ -157,6 +157,7 @@ public static class RunEvidenceFiles
     internal sealed class DocumentCache<T>(JsonTypeInfo<T> metadata) where T : class
     {
         private readonly ConcurrentDictionary<string, (OpenedFileIdentity Identity, T? Value)> _entries = new();
+        internal Action<string>? BeforeReadForTesting { get; set; }
 
         // Retention can remove a suite and both its documents. Amortize
         // cleanup over a full scan, keeping the primary and possible backup.
@@ -171,6 +172,7 @@ public static class RunEvidenceFiles
 
         internal async ValueTask<T?> ReadAsync(string directory, string path, CancellationToken token)
         {
+            BeforeReadForTesting?.Invoke(path);
             using var source = OpenOwnedRead(directory, path, RunEvidenceLocation.RunRoot);
             var before = OpenedFileIdentity.Read(source.SafeFileHandle);
             if (_entries.TryGetValue(path, out var entry) && entry.Identity == before) return entry.Value;

@@ -157,6 +157,15 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
         await SuiteMembership.RequireAvailableAsync(_runStore, _runsDirectory, candidate.PlanRuns, candidate.SuiteRunId,
             committed is null || candidate.PlanRuns.Count != committed.PlanRuns.Count, cancellationToken, existingMembers).ConfigureAwait(false);
         var aggregate = await _runStore.LoadAsync(candidate.SuiteRunId, cancellationToken).ConfigureAwait(false);
+        if (render is not null)
+        {
+            // Check the destination under the aggregate reservation, before
+            // registering any new child. Older readable reports can be read-only.
+            var aggregatePath = Path.Combine(aggregateDirectory, "run.json");
+            DocumentSchemaGate.RequireWritable(SchemaDocumentTypes.TestRunRecord,
+                aggregate?.SchemaVersion ?? SchemaVersions.TestRunRecord, SchemaVersions.TestRunRecord,
+                aggregatePath, aggregate?.AppVersion);
+        }
         if (aggregate is not null)
             RunSimulationEvidence.RequireMode(aggregate, candidate.PlanRuns.Any(run => run.Simulation is not null));
         var diagnostic = candidate.PlanRuns.Any(run => run.IsDiagnosticSelection);

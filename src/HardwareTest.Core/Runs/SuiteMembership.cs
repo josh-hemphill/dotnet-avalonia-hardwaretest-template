@@ -15,7 +15,18 @@ internal sealed record SuiteMembership(List<SuiteMemberId>? PlanRuns)
     // an empty map. Implicit reports have no suite-run.json to identify them.
     internal static bool IsAggregate(TestRunRecord run) => run.SuiteHealthVariances is not null;
 
-    internal static bool HasDocument(string path) => File.Exists(path) || File.Exists(path + ".bak");
+    internal static bool HasDocument(string path) => Exists(path) || Exists(path + ".bak");
+
+    // File.Exists and Directory.Exists also return false on access and I/O errors.
+    // Only a confirmed missing name is safe to treat as an empty reservation.
+    private static bool Exists(string path)
+    {
+        try { _ = File.GetAttributes(path); return true; }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
+        }
+    }
 
     internal static void RequireMatchingSchema(int version, int embeddedVersion)
     {
@@ -41,7 +52,7 @@ internal sealed record SuiteMembership(List<SuiteMemberId>? PlanRuns)
 
         var suites = Path.Combine(root, "suites");
         var cache = (store as FileRunStore)?.Memberships ?? new(MembershipContext.Default.SuiteMembership);
-        if (!Directory.Exists(suites))
+        if (!Exists(suites))
         {
             cache.Trim(0);
             return;
@@ -85,13 +96,17 @@ internal sealed record SuiteMembership(List<SuiteMemberId>? PlanRuns)
 
             async ValueTask<SuiteMembership?> TryReadAsync(string document)
             {
-                if (!File.Exists(document)) return null;
-                observed++;
-                try { return await cache.ReadAsync(directory, document, token).ConfigureAwait(false); }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+                try
                 {
-                    // A damaged unrelated record must not block the whole store.
-                    return null;
+                    if (!Exists(document)) return null;
+                    observed++;
+                    return await cache.ReadAsync(directory, document, token).ConfigureAwait(false);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+                {
+                    // DocumentCache already handles malformed JSON. An interrupted
+                    // read can hide the only copy of a retained member.
+                    throw new IOException("Cannot confirm saved suite membership. Restore access to the suite files and retry.", error);
                 }
             }
         }
