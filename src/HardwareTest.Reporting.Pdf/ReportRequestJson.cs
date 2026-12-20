@@ -46,6 +46,10 @@ internal static class ReportRequestJson
             // retaining a power-of-two pool rental for a large escaped token.
             if (!reader.ValueIsEscaped || reader.HasValueSequence || reader.ValueSpan.Length <= SegmentLength)
                 return reader.GetString();
+            // CopyString can replace malformed byte sequences, expanding them
+            // beyond the decoded length or silently changing a report label.
+            if (!System.Text.Unicode.Utf8.IsValid(reader.ValueSpan))
+                throw new JsonException("Invalid UTF-8 in report worker text.");
             var buffer = GC.AllocateUninitializedArray<byte>(UnescapedCapacity(reader.ValueSpan));
             var length = reader.CopyString(buffer);
             return StrictUtf8.GetString(buffer, 0, length);

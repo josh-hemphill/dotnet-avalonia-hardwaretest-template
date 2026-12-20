@@ -74,7 +74,9 @@ First migrate every imported helper that uses `runJson`, including dynamic looku
 
 ### Update the report worker
 
-Deploy the application and `HardwareTest.Report.Worker` from the same build. The worker now uses less temporary memory to read long escaped strings. The JSON format and legacy `sys.inputs.runJson` contract stay the same. Both copies count toward the 64 MiB combined input limit. JSON escaping can push the serialized request over its separate 96 MiB limit. A request within both limits can still exhaust the worker's memory or time budget.
+Deploy the application and `HardwareTest.Report.Worker` from the same build. Follow the [worker provisioning steps](report-worker-isolation.md) on each station.
+
+The updated worker compiled a test report that read a 17,100,006-byte UTF-8 file through a single escaped JSON string. The previous worker reported an out-of-memory error on the same input. This test covered file delivery only. Rendering the data as a table or plot can require additional memory. The JSON format and legacy `sys.inputs.runJson` contract stay the same. Both copies count toward the 64 MiB combined input limit. JSON escaping can push the serialized request over its separate 96 MiB limit. A request within both limits can still exhaust the worker's memory or time budget.
 
 Before rollout, preview a copy of your largest run with the station's actual templates and libraries. Check the first and last readings and any non-ASCII labels. Repeat with a legacy template that reads `sys.inputs.runJson` if you use one. To roll back, restore the previous application and worker together and repeat the checks. Large requests may again run out of memory. Keep the original run and saved assets unchanged.
 

@@ -1,5 +1,7 @@
+using System.Text;
 using System.Text.Json;
 using HardwareTest.Reporting.Pdf;
+using HardwareTest.Tests.Fixtures;
 using Xunit;
 
 namespace HardwareTest.Tests.Reporting;
@@ -20,6 +22,10 @@ public sealed class ReportRequestWriterTests
         using var output = new MemoryStream();
         ReportRequestJson.Write(output, request);
         Assert.Equal(JsonSerializer.SerializeToUtf8Bytes(request, ReportWorkerJsonContext.Default.ReportWorkerRequest), output.ToArray());
+        var restored = ReportRequestJson.Read(output.ToArray());
+        Assert.Equal(operation, restored.Operation);
+        Assert.Equal(request.Template, restored.Template);
+        Assert.Equal(request.TextFiles, restored.TextFiles);
     }
 
     [Theory]
@@ -62,7 +68,7 @@ public sealed class ReportRequestWriterTests
             Inputs = { ["Trace µ"] = input },
         };
         using var output = new MemoryStream();
-        output.Write(System.Text.Encoding.UTF8.Preamble);
+        output.Write(Encoding.UTF8.Preamble);
         ReportRequestJson.Write(output, request);
         var restored = ReportRequestJson.Read(output.ToArray());
         Assert.Equal(input, restored.Template);
@@ -84,6 +90,83 @@ public sealed class ReportRequestWriterTests
             """, new Dictionary<string, byte[]>());
         var pdf = ReportWorkerClient.Compile(assets, textFiles: new Dictionary<string, string> { ["run.json"] = json });
         Assert.True(pdf.AsSpan().StartsWith("%PDF-"u8));
+    }
+
+    [Fact]
+    public void Public_renderer_imports_virtual_source_and_reads_legacy_and_file_inputs_together()
+    {
+        const string json = """{"name":"Mètre Ω"}""";
+        var assets = new TypstReportAssets("""
+            #import "helper.typ": label
+            #assert(label == json("run.json").name)
+            #assert(sys.inputs.runJson == read("run.json"))
+            #label
+            """, new Dictionary<string, byte[]>());
+        using var renderer = new TypstPdfRenderer();
+
+        var pdf = renderer.Compile(assets,
+            new Dictionary<string, string> { ["runJson"] = json },
+            new Dictionary<string, string> { ["helper.typ"] = """#let label = "Mètre Ω" """, ["run.json"] = json });
+
+        Assert.True(pdf.AsSpan().StartsWith("%PDF-"u8));
+    }
+
+    [Fact]
+    public void Invalid_character_data_is_rejected_in_long_escaped_text()
+    {
+        var prefix = "{\"operation\":\"compile\",\"template\":\"" + new string('x', 17_000) + "\\n";
+        var incompletePair = Encoding.UTF8.GetBytes(prefix + "\\uD800\"}");
+        var error = Assert.Throws<JsonException>(() => ReportRequestJson.Read(incompletePair));
+        Assert.IsType<InvalidOperationException>(error.InnerException);
+
+        // A short Unicode escape leaves room for a replacement character.
+        // Reject invalid input both with and without that extra capacity.
+        foreach (var padding in new[] { "", "\\u0041" })
+        {
+            var invalidUtf8 = Encoding.UTF8.GetBytes(prefix + padding + "x\"}");
+            invalidUtf8[^3] = 0xff;
+            var failure = Assert.Throws<JsonException>(() => ReportRequestJson.Read(invalidUtf8));
+            Assert.Contains("Invalid UTF-8", failure.Message, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void Empty_incomplete_and_null_request_documents_are_rejected()
+    {
+        Assert.Throws<JsonException>(() => ReportRequestJson.Read([]));
+        Assert.Throws<JsonException>(() => ReportRequestJson.Read("{"u8));
+        Assert.Throws<InvalidDataException>(() => ReportRequestJson.Read("null"u8));
+    }
+
+    [Theory]
+    [InlineData(0L)]
+    [InlineData(ReportWorkerLimits.MaxRequestBytes + 1)]
+    public void Worker_refuses_out_of_bounds_request_files_before_dispatch(long bytes)
+    {
+        using var temp = new TempDataDirectory();
+        var input = Directory.CreateDirectory(Path.Combine(temp.Path, ReportWorkerClient.InputDirectoryName));
+        using (var file = File.Create(Path.Combine(input.FullName, ReportWorkerClient.RequestFileName)))
+            file.SetLength(bytes);
+
+        var failure = Assert.Throws<InvalidDataException>(() => ReportWorkerServer.Run(temp.Path));
+        Assert.Contains("serialized input limit", failure.Message, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(Path.Combine(temp.Path, ReportWorkerClient.OutputDirectoryName)));
+    }
+
+    [Fact]
+    public void Worker_inspects_previews_and_renders_the_same_letter_page_for_print()
+    {
+        using var temp = new TempDataDirectory();
+        var path = Path.Combine(temp.Path, "page.pdf");
+        File.WriteAllBytes(path, PdfTestFixture.CreateMinimalPdf("Report worker input"));
+
+        Assert.Equal((612d, 792d), Assert.Single(ReportWorkerClient.InspectPdf(path)));
+        var preview = Assert.Single(ReportWorkerClient.RenderPreview(path));
+        var print = ReportWorkerClient.RenderPrintPage(path, 0);
+        Assert.NotEmpty(preview.PngBytes);
+        Assert.NotEmpty(print.PngBytes);
+        Assert.True(preview.Height > preview.Width);
+        Assert.True(print.Height > print.Width);
     }
 
     private sealed class MeasuringStream : MemoryStream
