@@ -153,6 +153,16 @@ public sealed class TestRunRecord
     public List<RunReportArtifact> Reports { get; set; } = [];
     public List<string> PlotImagePaths { get; set; } = [];
 
+    // Serialize immediately while the caller owns the record. The shallow view
+    // shares the samples and report history and must never escape to a worker.
+    internal string SerializeForTemplate(string kind)
+    {
+        var view = (TestRunRecord)MemberwiseClone();
+        view.Attestations = Attestations.FindAll(stamp =>
+            !string.Equals(stamp.ReportKind, kind, StringComparison.OrdinalIgnoreCase));
+        return JsonSerializer.Serialize(view, AppJsonContext.Default.TestRunRecord);
+    }
+
     /// Runtime: a readable noncurrent schema — preserve its original bytes.
     [JsonIgnore]
     public bool IsSchemaReadOnly { get; set; }

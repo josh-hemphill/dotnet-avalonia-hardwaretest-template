@@ -51,6 +51,27 @@ reports/
 
 The program mapping takes precedence over the station mapping. The existing built-in status and certification templates apply when those kinds have no explicit mapping. An unmapped custom kind blocks Run with a configuration error. Explicit template assets are copied into the run's `report-assets/` directory at startup and recorded by SHA-256 in `run.json`. Keep that directory with the saved run to regenerate its custom PDFs after a program or station update. The bundled [Typst plot library](typst-report-chart-generation.md) is available to custom templates.
 
+## Read run data in large reports
+
+The report worker provides a virtual `run.json` for each template. It includes the full `reports` history and attestations for other report kinds. Prior attestations for the kind being compiled are omitted. Use `sys.inputs.attestationDetail` for the current party and print `sys.inputs.proofInstructions` for the current proof.
+
+When you compile a template preview, the report service captures the run data before it queues the work. An ordinary save of identical run data refreshes the backup and leaves the preview valid. If a save, backup recovery or retention cleanup changes the saved run while the preview is queued or rendering, the application discards the preview. Reload the run and request a new preview. If retention removed the run, the preview cannot restore it.
+
+Opening an existing PDF in Operator displays a snapshot of that PDF. After regenerating the report, open the new copy to see its pages.
+
+The bundled status and certification templates receive one copy of the run data. A custom template, saved template snapshot or station library override also receives the same JSON in `sys.inputs.runJson` for compatibility. To send only the virtual file for a new custom template, put this exact comment on the first line of its entry point.
+
+```typst
+// HardwareTest: run.json-only v1
+#let run = json("run.json")
+#run.planName
+#sys.inputs.proofInstructions
+```
+
+Test your largest run with the actual template and libraries installed at the station. In a 12 MB test, sending two copies sometimes exhausted the worker's memory even when the bundled template rendered successfully. A station library override alone can cause this with the bundled entry point. The size that fits depends on the template and the data. Opt in on a new entry point for future large runs. Changing the live template does not update saved snapshots.
+
+First migrate every imported helper that uses `runJson`, including dynamic lookups through `sys.inputs.at(...)`. A helper under `lib/` can read `json("/run.json")` from the virtual root. An older application treats the first line as a comment and supplies both inputs. Remove the comment to restore both inputs for future runs. Leave the copies in saved `report-assets/` directories unchanged.
+
 ## Move saved report evidence safely
 
 Keep a run directory together with its `run.json`, working PDFs, `issued/` history, attestation sidecars, snapshots, and `opentap-results/` files. New run and suite records store those evidence locations relative to each member's run directory. The application binds them to the independently selected run directory when loading, then reads report evidence through a verified file handle and a private snapshot. Filesystem links, hard-linked files, non-regular files, paths outside the role-specific directory, and ambiguous revision metadata are refused.

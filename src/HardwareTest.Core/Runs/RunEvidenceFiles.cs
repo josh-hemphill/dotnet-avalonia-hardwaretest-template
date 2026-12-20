@@ -88,6 +88,86 @@ public static class RunEvidenceFiles
         }
     }
 
+    // A preview freezes caller data before the asynchronous store read. Capture
+    // the published file (or its absence) at the same boundary. A concurrent
+    // atomic save must not become the baseline for an already frozen request.
+    internal sealed class PreviewSource
+    {
+        private readonly IRunStore _store;
+        private readonly string _runId;
+        private readonly string _directory;
+        private readonly string _path;
+        private readonly OpenedFileIdentity? _initial;
+
+        internal PreviewSource(IRunStore store, string runId)
+        {
+            _store = store;
+            _runId = runId;
+            _directory = FileRunStore.DestinationPath(store, runId);
+            _path = Path.Combine(_directory, "run.json");
+            _initial = ReadRevision();
+        }
+
+        private OpenedFileIdentity? ReadRevision()
+        {
+            if (!File.Exists(_path)) return null;
+            if (!TryOpenOwnedRead(_directory, _path, RunEvidenceLocation.RunRoot, out var source)) return null;
+            using (source)
+                return OpenedFileIdentity.Read(source.SafeFileHandle);
+        }
+
+        internal void RequireUnchanged()
+        {
+            if (_initial != ReadRevision()) throw Changed();
+        }
+
+        internal async Task ConfirmAsync(byte[]? expected, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            RequireUnchanged();
+            try
+            {
+                if (_store is FileRunStore && expected is not null)
+                {
+                    ConfirmBytes(expected, token);
+                }
+                else
+                {
+                    var current = await _store.LoadEvidenceSnapshotAsync(_runId, token).ConfigureAwait(false);
+                    if (current is null ? expected is not null : expected is null || !current.Json.AsSpan().SequenceEqual(expected))
+                        throw Changed();
+                }
+            }
+            catch (IOException error) when (error is FileNotFoundException or DirectoryNotFoundException)
+            {
+                throw Changed();
+            }
+            RequireUnchanged();
+        }
+
+        // The store already provided the exact bytes it parsed. Recheck them in
+        // place without retaining a second large document for the preview.
+        private void ConfirmBytes(ReadOnlySpan<byte> expected, CancellationToken token)
+        {
+            using var source = OpenOwnedRead(_directory, _path, RunEvidenceLocation.RunRoot);
+            var before = OpenedFileIdentity.Read(source.SafeFileHandle);
+            if (before != _initial || before.Length != expected.Length) throw Changed();
+            Span<byte> buffer = stackalloc byte[8192];
+            while (!expected.IsEmpty)
+            {
+                token.ThrowIfCancellationRequested();
+                var read = source.Stream.Read(buffer);
+                if (read == 0 || read > expected.Length || !buffer[..read].SequenceEqual(expected[..read]))
+                    throw Changed();
+                expected = expected[read..];
+            }
+            RequireStable(before, source.SafeFileHandle);
+        }
+
+        private static InvalidOperationException Changed()
+            => new("The saved run changed during report compilation. Reload the run and retry.");
+    }
+
     public static void Validate(TestRunRecord run, string runDirectory)
         => Transform(run, runDirectory, bind: false);
 

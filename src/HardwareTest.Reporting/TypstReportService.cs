@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text.Json;
 using HardwareTest.Core.Credentials;
 using HardwareTest.Core.IO;
 using HardwareTest.Core.Runs;
@@ -103,7 +102,8 @@ public sealed class TypstReportService(
         {
             var title = KindTitle(kind);
             var pdfBytes = await Task.Run(
-                    () => CompileTemplateCore(ReportRevisions.Clone(run), kind, history, title, cancellationToken, compileIdentity, plotPolicy),
+                    () => CompileTemplateCore(
+                        PrepareTemplate(run, kind, history, title, cancellationToken, compileIdentity, plotPolicy), cancellationToken),
                     cancellationToken)
                 .ConfigureAwait(false);
             compiled.Add((kind, title, pdfBytes, plotPolicy));
@@ -225,7 +225,7 @@ public sealed class TypstReportService(
     public Task<byte[]> CompileTemplateAsync(TestRunRecord run, CancellationToken cancellationToken = default)
         => CompileReportAsync(run, ReportKinds.Status, cancellationToken);
 
-    public Task<byte[]> CompileReportAsync(
+    public async Task<byte[]> CompileReportAsync(
         TestRunRecord run,
         string kind,
         CancellationToken cancellationToken = default,
@@ -233,17 +233,40 @@ public sealed class TypstReportService(
     {
         var normalized = NormalizeKinds([kind]);
         var resolved = normalized[0];
-        var snapshot = ReportRevisions.Clone(run);
-        return Task.Run(async () =>
+        cancellationToken.ThrowIfCancellationRequested();
+        // Capture the source before preparing the caller's mutable data for the queue.
+        var source = string.IsNullOrWhiteSpace(run.RunId) ? null : new RunEvidenceFiles.PreviewSource(_runStore, run.RunId);
+        var scope = new TestRunRecord
         {
-            if (!string.IsNullOrWhiteSpace(snapshot.RunId))
-            {
-                await FileSuiteRunStore.RequireCompatibleAggregateAsync(snapshot, _runStore, cancellationToken).ConfigureAwait(false);
-                var stored = await _runStore.LoadAsync(snapshot.RunId, cancellationToken).ConfigureAwait(false);
-                RequireMatchingScope(snapshot, stored);
-            }
-            return CompileTemplateCore(snapshot, resolved, history: null, KindTitle(resolved), cancellationToken, compileIdentity);
-        }, cancellationToken);
+            RunId = run.RunId,
+            ExecutionScope = run.ExecutionScope,
+            Selection = run.Selection,
+            Simulation = run.Simulation,
+            SchemaVersion = run.SchemaVersion,
+            SuiteHealthVariances = run.SuiteHealthVariances is null ? null : [],
+        };
+        var request = PrepareTemplate(run, resolved, history: null, KindTitle(resolved), cancellationToken, compileIdentity);
+        return await Task.Run(async () =>
+        {
+            if (source is null) return CompileTemplateCore(request, cancellationToken);
+            var revision = await ReadPreviewRevisionAsync(scope, cancellationToken).ConfigureAwait(false);
+            source.RequireUnchanged();
+            var pdf = CompileTemplateCore(request, cancellationToken);
+            await source.ConfirmAsync(revision, cancellationToken).ConfigureAwait(false);
+            return pdf;
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<byte[]?> ReadPreviewRevisionAsync(TestRunRecord scope, CancellationToken cancellationToken)
+    {
+        await FileSuiteRunStore.RequireCompatibleAggregateAsync(scope, _runStore, cancellationToken).ConfigureAwait(false);
+        var baseline = await _runStore.LoadEvidenceSnapshotAsync(scope.RunId, cancellationToken).ConfigureAwait(false);
+        var stored = baseline?.Run;
+        // Stores without a file-backed revision can still have a saved diagnostic scope.
+        if (stored is null && _runStore is not FileRunStore)
+            stored = await _runStore.LoadAsync(scope.RunId, cancellationToken).ConfigureAwait(false);
+        RequireMatchingScope(scope, stored);
+        return baseline?.Json;
     }
 
     /// Replaces working artifacts for regenerated kinds; issued copies stay frozen.
@@ -306,7 +329,10 @@ public sealed class TypstReportService(
 
     private static string KindTitle(string kind) => ReportKinds.Title(kind);
 
-    private byte[] CompileTemplateCore(
+    private sealed record TemplateRequest(string RunId, string Kind, bool BundledOnly, ReportTemplateIdentity? Template,
+        bool Variance, Dictionary<string, string> Inputs, string RunJson);
+
+    private TemplateRequest PrepareTemplate(
         TestRunRecord run,
         string kind,
         DutHistoryReport? history,
@@ -316,6 +342,7 @@ public sealed class TypstReportService(
         ReportPlotPolicy? plotPolicy = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        RunEvidenceFiles.RequireCompleteEvidence(run);
         RunExecutionScopes.RequireConsistentEvidence(run);
         StationHealthEvidence.Validate(run);
         _ = CommissioningKey.Resolve(run);
@@ -325,17 +352,6 @@ public sealed class TypstReportService(
         if (run.IsDiagnosticSelection && (kind != ReportKinds.Status || compileIdentity is not null))
             throw new InvalidDataException("Diagnostic selections support unsigned status reports only.");
 
-        var assets = run.IsDiagnosticSelection || run.Simulation is not null
-            ? TypstReportAssets.Load("test-report.typ", dataDirectory: null, cancellationToken)
-            : run.ReportTemplates.TryGetValue(kind, out var template)
-            ? ReportTemplateSnapshot.Read(FileRunStore.DestinationPath(_runStore, run.RunId), kind, template, cancellationToken)
-            : kind is ReportKinds.Status or ReportKinds.Certification
-                ? TypstReportAssets.Load(ResolveTemplateName(kind), _settings.DataDirectory, cancellationToken)
-                : throw new InvalidDataException($"Report kind '{kind}' has no saved Typst template.");
-        // The caller supplied a private snapshot for this one template.
-        _ = run.Attestations.RemoveAll(a =>
-            string.Equals(a.ReportKind, kind, StringComparison.OrdinalIgnoreCase));
-        var resultJson = JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord);
         var working = run.Reports.LastOrDefault(report => ReportArtifactRoles.IsWorking(report.Role)
             && string.Equals(report.Kind, kind, StringComparison.OrdinalIgnoreCase));
         plotPolicy ??= working?.PlotPolicy ?? (working is null
@@ -345,43 +361,6 @@ public sealed class TypstReportService(
         var includeHistory = string.Equals(kind, ReportKinds.Status, StringComparison.OrdinalIgnoreCase)
                              && history is not null
                              && !string.IsNullOrWhiteSpace(history.OperatorSummary);
-        return CompileOnce(assets, run, resultJson, includePlots, plotPolicy, includeHistory, history, title, kind, compileIdentity, cancellationToken);
-    }
-
-    // Change only the known old proof claims in the in-memory copy. The identity
-    // block is conditional, so unsigned instructions must sit outside that block.
-    private static string AdaptLegacyProof(string template)
-    {
-        const string oldProof = "Cryptographic proof, when used, is the detached attestation sidecar hashed to this PDF.";
-        if (!template.Contains(oldProof, StringComparison.Ordinal)) return template;
-        const string oldHeading = "#text(fill: green)[*CERTIFIED PASS — full suite*]";
-        const string heading = """
-            #if sys.inputs.proofFormat == "PAdES-B-B" [
-              #text(fill: green)[*CERTIFIED PASS — full suite*]
-            ] else [
-              #text(fill: green)[*FULL SUITE PASSED*]
-            ]
-            """;
-        return "#sys.inputs.proofInstructions\n\n" + template
-            .Replace(oldProof, string.Empty, StringComparison.Ordinal)
-            .Replace("== Certified by", "== Badge attestation", StringComparison.Ordinal)
-            .Replace("The person who certifies this report may differ from the session operator.", string.Empty, StringComparison.Ordinal)
-            .Replace(oldHeading, heading, StringComparison.Ordinal);
-    }
-
-    private byte[] CompileOnce(
-        TypstReportAssets assets,
-        TestRunRecord run,
-        string resultJson,
-        bool includePlots,
-        ReportPlotPolicy plotPolicy,
-        bool includeHistory,
-        DutHistoryReport? history,
-        string title,
-        string kind,
-        ReportAttestation? compileIdentity,
-        CancellationToken cancellationToken)
-    {
         var historySummary = includeHistory ? history!.OperatorSummary : string.Empty;
         var historySeverity = includeHistory ? history!.OverallSeverity.ToString() : string.Empty;
         var historyMetrics = includeHistory ? FormatHistoryMetrics(history!) : string.Empty;
@@ -392,34 +371,11 @@ public sealed class TypstReportService(
             : null;
         ReportAttestationStamp.FormatInputs(attestation, out var attestationKind, out var attestationDetail, out var attestationAt);
 
-        assets = assets with { Template = AdaptLegacyProof(assets.Template) };
-
         var variance = run.StationHealth is { VariancePending: true } || run.SuiteHealthVariances is { Count: > 0 };
         var health = run.SuiteHealthVariances is { Count: > 0 } approvals
             ? string.Join("\n\n", approvals.Select(pair => $"Child run {pair.Key}\n{pair.Value.Describe()}"))
             : run.StationHealth?.Describe() ?? string.Empty;
-        if (variance)
-        {
-            // Prepend independent, printable evidence even for a saved or product-specific template.
-            // All operator content goes through sys.inputs and cannot become Typst source.
-            const string reviewPage = """
-                #page[
-                  = Engineering variance review pending
-                  #block(stroke: 1pt, inset: 10pt, width: 100%)[
-                    *EXPIRED STATION HEALTH* #linebreak()
-                    The operator approved use of a previous result for this run only.
-                    Engineering acceptance is pending regardless of the measurement verdict.
-                  ]
-                  *Run* #sys.inputs.runId #linebreak()
-                  *Program* #sys.inputs.planName #linebreak()
-                  *Measurement result* #sys.inputs.measurementResult
-                  #v(1em)
-                  #for row in sys.inputs.stationHealth.split("\n") [#row #linebreak()]
-                ]
-                """;
-            assets = assets with { Template = reviewPage + "\n" + assets.Template };
-        }
-        return _compiler.Value.Compile(assets, new Dictionary<string, string>
+        var inputs = new Dictionary<string, string>
         {
             ["title"] = title,
             ["runId"] = run.RunId,
@@ -448,7 +404,6 @@ public sealed class TypstReportService(
             ["measurementOutcomes"] = string.Join("\n", run.Steps
                 .Where(step => !string.IsNullOrWhiteSpace(step.OutcomeDetail))
                 .Select(step => $"{step.StepPath}: {step.OutcomeDetail}")),
-            ["runJson"] = resultJson,
             ["includePlots"] = includePlots ? "true" : "false",
             ["plotSectionEnabled"] = plotPolicy.EmbedPlots ? "true" : "false",
             ["typedPlotCap"] = ReportPlotPolicy.ClampTypedCap(plotPolicy.TypedCap).ToString(CultureInfo.InvariantCulture),
@@ -467,7 +422,82 @@ public sealed class TypstReportService(
             ["attestationAt"] = attestationAt,
             ["proofFormat"] = attestation?.SignatureFormat ?? (attestation is null ? "unsigned" : "presence"),
             ["proofInstructions"] = ReportAttestationStamp.ProofInstructions(attestation),
-        }, new Dictionary<string, string> { ["run.json"] = resultJson }, cancellationToken);
+        };
+        var bundledOnly = run.IsDiagnosticSelection || run.Simulation is not null;
+        ReportTemplateIdentity? template = null;
+        if (!bundledOnly && run.ReportTemplates.TryGetValue(kind, out template) && template is null)
+            throw new InvalidDataException($"Report kind '{kind}' has no saved Typst template.");
+        return new TemplateRequest(run.RunId, kind, bundledOnly, template, variance, inputs, run.SerializeForTemplate(kind));
+    }
+
+    private byte[] CompileTemplateCore(TemplateRequest request, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var kind = request.Kind;
+        var assets = request.BundledOnly
+            ? TypstReportAssets.Load("test-report.typ", dataDirectory: null, cancellationToken)
+            : request.Template is { } template
+            ? ReportTemplateSnapshot.Read(FileRunStore.DestinationPath(_runStore, request.RunId), kind, template, cancellationToken)
+            : kind is ReportKinds.Status or ReportKinds.Certification
+                ? TypstReportAssets.Load(ResolveTemplateName(kind), _settings.DataDirectory, cancellationToken)
+                : throw new InvalidDataException($"Report kind '{kind}' has no saved Typst template.");
+
+        // A station library can use runJson indirectly, even with a bundled entry
+        // point. Check the original entry before inserting proof or variance text.
+        if (!assets.IsBundled && !UsesRunFileOnly(assets.Template))
+            request.Inputs["runJson"] = request.RunJson;
+        assets = assets with { Template = AdaptLegacyProof(assets.Template) };
+        if (request.Variance)
+        {
+            // Prepend independent, printable evidence even for a saved or product-specific template.
+            // All operator content goes through sys.inputs and cannot become Typst source.
+            const string reviewPage = """
+                #page[
+                  = Engineering variance review pending
+                  #block(stroke: 1pt, inset: 10pt, width: 100%)[
+                    *EXPIRED STATION HEALTH* #linebreak()
+                    The operator approved use of a previous result for this run only.
+                    Engineering acceptance is pending regardless of the measurement verdict.
+                  ]
+                  *Run* #sys.inputs.runId #linebreak()
+                  *Program* #sys.inputs.planName #linebreak()
+                  *Measurement result* #sys.inputs.measurementResult
+                  #v(1em)
+                  #for row in sys.inputs.stationHealth.split("\n") [#row #linebreak()]
+                ]
+                """;
+            assets = assets with { Template = reviewPage + "\n" + assets.Template };
+        }
+        return _compiler.Value.Compile(assets, request.Inputs,
+            new Dictionary<string, string> { ["run.json"] = request.RunJson }, cancellationToken);
+    }
+
+    private static bool UsesRunFileOnly(string template)
+    {
+        const string header = "// HardwareTest: run.json-only v1";
+        return template.StartsWith(header, StringComparison.Ordinal)
+            && (template.Length == header.Length || template[header.Length] is '\r' or '\n');
+    }
+
+    // Change only the known old proof claims in the in-memory copy. The identity
+    // block is conditional, so unsigned instructions must sit outside that block.
+    private static string AdaptLegacyProof(string template)
+    {
+        const string oldProof = "Cryptographic proof, when used, is the detached attestation sidecar hashed to this PDF.";
+        if (!template.Contains(oldProof, StringComparison.Ordinal)) return template;
+        const string oldHeading = "#text(fill: green)[*CERTIFIED PASS — full suite*]";
+        const string heading = """
+            #if sys.inputs.proofFormat == "PAdES-B-B" [
+              #text(fill: green)[*CERTIFIED PASS — full suite*]
+            ] else [
+              #text(fill: green)[*FULL SUITE PASSED*]
+            ]
+            """;
+        return "#sys.inputs.proofInstructions\n\n" + template
+            .Replace(oldProof, string.Empty, StringComparison.Ordinal)
+            .Replace("== Certified by", "== Badge attestation", StringComparison.Ordinal)
+            .Replace("The person who certifies this report may differ from the session operator.", string.Empty, StringComparison.Ordinal)
+            .Replace(oldHeading, heading, StringComparison.Ordinal);
     }
 
     private static string FormatHistoryMetrics(DutHistoryReport history)
