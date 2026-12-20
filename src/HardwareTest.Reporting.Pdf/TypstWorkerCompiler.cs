@@ -15,7 +15,7 @@ internal static class TypstWorkerCompiler
         {
             var builder = config.WithSource(assets.Template);
             foreach (var (path, content) in request.TextFiles)
-                builder = builder.WithFile(path, content, Encoding.UTF8);
+                builder = builder.WithFile(path, Encoding.UTF8.GetBytes(content));
             foreach (var (name, value) in request.Inputs)
                 builder = builder.WithInput(name, value);
             return assets.RegisterLibraries(builder, CancellationToken.None);

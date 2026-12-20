@@ -18,7 +18,7 @@ public sealed class ReportRequestWriterTests
             request.TextFiles["run.json"] = "{}";
         }
         using var output = new MemoryStream();
-        ReportRequestWriter.Write(output, request);
+        ReportRequestJson.Write(output, request);
         Assert.Equal(JsonSerializer.SerializeToUtf8Bytes(request, ReportWorkerJsonContext.Default.ReportWorkerRequest), output.ToArray());
     }
 
@@ -42,13 +42,48 @@ public sealed class ReportRequestWriterTests
         var expected = JsonSerializer.SerializeToUtf8Bytes(request, ReportWorkerJsonContext.Default.ReportWorkerRequest);
         using var output = new MeasuringStream();
 
-        ReportRequestWriter.Write(output, request);
+        ReportRequestJson.Write(output, request);
 
         Assert.Equal(expected, output.ToArray());
         Assert.InRange(output.LargestWrite, 1, 128 * 1024);
-        var read = JsonSerializer.Deserialize(output.ToArray(), ReportWorkerJsonContext.Default.ReportWorkerRequest)!;
+        var read = ReportRequestJson.Read(output.ToArray());
         Assert.Equal(text, read.TextFiles["run.json"]);
         Assert.Equal(legacy ? text : null, read.Inputs.GetValueOrDefault("runJson"));
+    }
+
+    [Fact]
+    public void Worker_reads_long_escaped_text_with_mixed_width_characters_and_literal_escape_markers()
+    {
+        var input = string.Concat(Enumerable.Repeat("µ中🎛\\u0000\n\t\"Ω", 5_000));
+        var request = new ReportWorkerRequest
+        {
+            Operation = ReportWorkerOperations.Compile,
+            Template = input,
+            Inputs = { ["Trace µ"] = input },
+        };
+        using var output = new MemoryStream();
+        output.Write(System.Text.Encoding.UTF8.Preamble);
+        ReportRequestJson.Write(output, request);
+        var restored = ReportRequestJson.Read(output.ToArray());
+        Assert.Equal(input, restored.Template);
+        Assert.Equal(input, restored.Inputs["Trace µ"]);
+    }
+
+    [Fact]
+    public void Large_escaped_run_survives_worker_decode_and_virtual_file_registration()
+    {
+        // One escaped token large enough to require a 64 MiB stream buffer.
+        // Read the file as text to isolate transport from table and plot layout.
+        const string row = """{"name":"Meter","value":0.125,"unit":"V","enabled":true},""";
+        var json = "[" + string.Concat(Enumerable.Repeat(row, 300_000)) + "\"Ω\"]";
+        var assets = new TypstReportAssets("""
+            #let source = read("run.json")
+            #assert(source.starts-with("[{\"name\":\"Meter\""))
+            #assert(source.ends-with(",\"Ω\"]"))
+            File received
+            """, new Dictionary<string, byte[]>());
+        var pdf = ReportWorkerClient.Compile(assets, textFiles: new Dictionary<string, string> { ["run.json"] = json });
+        Assert.True(pdf.AsSpan().StartsWith("%PDF-"u8));
     }
 
     private sealed class MeasuringStream : MemoryStream

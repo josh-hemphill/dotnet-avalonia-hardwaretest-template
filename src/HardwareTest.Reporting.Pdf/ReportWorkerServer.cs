@@ -16,11 +16,7 @@ internal static class ReportWorkerServer
         var inputDirectory = Path.Combine(directory, ReportWorkerClient.InputDirectoryName);
         var outputDirectory = Path.Combine(directory, ReportWorkerClient.OutputDirectoryName);
         var requestPath = Path.Combine(inputDirectory, ReportWorkerClient.RequestFileName);
-        using var requestFile = new FileStream(requestPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (requestFile.Length is < 1 or > ReportWorkerLimits.MaxRequestBytes)
-            throw new InvalidDataException("Report worker request exceeds the serialized input limit.");
-        var request = JsonSerializer.Deserialize(requestFile, ReportWorkerJsonContext.Default.ReportWorkerRequest)
-            ?? throw new InvalidDataException("Report worker request is empty.");
+        var request = ReadRequest(requestPath);
 
         var response = request.Operation switch
         {
@@ -31,6 +27,22 @@ internal static class ReportWorkerServer
             _ => throw new InvalidDataException("Unknown report worker operation."),
         };
         WriteResponse(outputDirectory, response);
+    }
+
+    private static ReportWorkerRequest ReadRequest(string path)
+    {
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var length = file.Length;
+        if (length is < 1 or > ReportWorkerLimits.MaxRequestBytes)
+            throw new InvalidDataException("Report worker request exceeds the serialized input limit.");
+
+        // An escaped run.json can be almost the entire request. The streaming
+        // reader grows a pooled buffer to fit that token while also decoding it.
+        // Keep this buffer local so native compilation need not retain it.
+        var bytes = GC.AllocateUninitializedArray<byte>((int)length);
+        file.ReadExactly(bytes);
+        if (file.ReadByte() != -1) throw new InvalidDataException("Report worker request changed while being read.");
+        return ReportRequestJson.Read(bytes);
     }
 
     public static void WriteFailure(string directory, Exception error)
@@ -149,22 +161,22 @@ internal static class ReportWorkerServer
         var (count, sizes) = InspectPdf(input, ReportWorkerLimits.MaxDocumentPages, "print");
         if (pageIndex < 0 || pageIndex >= count)
             throw new InvalidDataException("Requested print page is outside the PDF.");
-        var expected = ReportWorkerLimits.ValidatePrintGeometry(
+        var (expectedWidth, expectedHeight, _) = ReportWorkerLimits.ValidatePrintGeometry(
             sizes[pageIndex].WidthPoints, sizes[pageIndex].HeightPoints);
 
         input.Position = 0;
         using var bitmap = Conversion.ToImage(input, new Index(pageIndex), leaveOpen: true,
             options: new RenderOptions(
                 Dpi: ReportWorkerLimits.PrintDpi,
-                Width: expected.Width, Height: expected.Height,
+                Width: expectedWidth, Height: expectedHeight,
                 WithAspectRatio: false,
                 BackgroundColor: SKColors.White));
         ReportWorkerLimits.ValidateRenderedPrintPage(bitmap.Width, bitmap.Height);
-        if (bitmap.Width != expected.Width || bitmap.Height != expected.Height)
+        if (bitmap.Width != expectedWidth || bitmap.Height != expectedHeight)
             throw new InvalidDataException("The print renderer returned unexpected page dimensions.");
         using var image = SKImage.FromBitmap(bitmap);
         using var encoded = image.Encode(SKEncodedImageFormat.Png, 100);
-        if (encoded.Size is < 1 || encoded.Size > ReportWorkerLimits.MaxEncodedPrintBytes)
+        if (encoded.Size is < 1 or > ReportWorkerLimits.MaxEncodedPrintBytes)
             throw new InvalidDataException("Rendered print page exceeds the encoded output limit.");
         var fileName = ReportWorkerClient.PrintPageFileName;
         WriteEncodedPage(Path.Combine(outputDirectory, fileName), encoded, "print page");
