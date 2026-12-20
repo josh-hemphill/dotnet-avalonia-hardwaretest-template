@@ -19,7 +19,7 @@ using Xunit;
 
 namespace HardwareTest.ViewModels.Tests;
 
-public sealed class ReportActionTests : IDisposable
+public sealed partial class ReportActionTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "report-actions-" + Guid.NewGuid().ToString("N"));
 
@@ -81,8 +81,8 @@ public sealed class ReportActionTests : IDisposable
         var vm = new ReportPreviewViewModel(store, new FakeReportService())
         {
             UiScheduler = action => action(),
-            EncodedPreviewRenderer = (path, _) =>
-                [new ReportPreviewPage(PngEnvelope(1, 1), decodeCalls == 1 ? 2 : 1, 1)],
+            EncodedPreviewRenderer = (_, _, _) =>
+                (1, new ReportPreviewPage(PngEnvelope(1, 1), decodeCalls == 1 ? 2 : 1, 1)),
             PreviewBitmapDecoder = page =>
             {
                 decodeCalls++;
@@ -111,9 +111,9 @@ public sealed class ReportActionTests : IDisposable
         var vm = new ReportPreviewViewModel(store, new FakeReportService())
         {
             UiScheduler = action => action(),
-            EncodedPreviewRenderer = (path, _) => decodeCalls == 1
-                ? [new ReportPreviewPage([1, 2, 3], 1, 1)]
-                : [new ReportPreviewPage(PngEnvelope(1, 1), 1, 1)],
+            EncodedPreviewRenderer = (_, _, _) => decodeCalls == 1
+                ? (1, new ReportPreviewPage([1, 2, 3], 1, 1))
+                : (1, new ReportPreviewPage(PngEnvelope(1, 1), 1, 1)),
             PreviewBitmapDecoder = page =>
             {
                 decodeCalls++;
@@ -141,9 +141,9 @@ public sealed class ReportActionTests : IDisposable
         var vm = new ReportPreviewViewModel(store, new FakeReportService())
         {
             UiScheduler = action => action(),
-            EncodedPreviewRenderer = (path, _) => decodeCalls == 1
-                ? [new ReportPreviewPage(PngEnvelope(5000, 4000), 5000, 4000)]
-                : [new ReportPreviewPage(PngEnvelope(1, 1), 1, 1)],
+            EncodedPreviewRenderer = (_, _, _) => decodeCalls == 1
+                ? (1, new ReportPreviewPage(PngEnvelope(5000, 4000), 5000, 4000))
+                : (1, new ReportPreviewPage(PngEnvelope(1, 1), 1, 1)),
             PreviewBitmapDecoder = page =>
             {
                 decodeCalls++;
@@ -171,10 +171,7 @@ public sealed class ReportActionTests : IDisposable
         var vm = new ReportPreviewViewModel(store, new FakeReportService())
         {
             UiScheduler = action => action(),
-            EncodedPreviewRenderer = (path, _) => decodeCalls == 1
-                ? Enumerable.Range(0, 10)
-                    .Select(_ => new ReportPreviewPage(PngEnvelope(1800, 1800), 1800, 1800)).ToArray()
-                : [new ReportPreviewPage(PngEnvelope(1, 1), 1, 1)],
+            EncodedPreviewRenderer = (_, _, _) => (10, new ReportPreviewPage(PngEnvelope(1, 1), 1, 1)),
             PreviewBitmapDecoder = page =>
             {
                 decodeCalls++;
@@ -184,6 +181,8 @@ public sealed class ReportActionTests : IDisposable
         };
         await vm.LoadFromPathAsync(first.Reports[0].PdfPath);
 
+        var remainingPixels = ReportWorkerLimits.MaxPreviewPixels - 1;
+        using var otherPreviews = ReportDecodedImageBudget.ReservePreview(remainingPixels, remainingPixels * 4);
         await vm.LoadFromPathAsync(second.Reports[0].PdfPath);
 
         Assert.Equal(1, decodeCalls);
@@ -247,7 +246,7 @@ public sealed class ReportActionTests : IDisposable
     }
 
     [Fact]
-    public async Task Ten_page_replacement_releases_old_set_before_decoding_new_set()
+    public async Task Ten_page_replacement_holds_only_displayed_and_candidate_images()
     {
         var store = new FileRunStore(_root);
         var first = await SeedAsync(store, "ten-page-a");
@@ -257,8 +256,7 @@ public sealed class ReportActionTests : IDisposable
         var vm = new ReportPreviewViewModel(store, new FakeReportService())
         {
             UiScheduler = action => action(),
-            EncodedPreviewRenderer = (_, _) => Enumerable.Range(0, 10)
-                .Select(_ => new ReportPreviewPage(PngEnvelope(1224, 1584), 1224, 1584)).ToArray(),
+            EncodedPreviewRenderer = (_, _, _) => (10, new ReportPreviewPage(PngEnvelope(1224, 1584), 1224, 1584)),
             PreviewBitmapDecoder = page =>
             {
                 peak = Math.Max(peak, ReportDecodedImageBudget.Current.Pixels - initialPixels);
@@ -272,16 +270,17 @@ public sealed class ReportActionTests : IDisposable
         await vm.LoadFromPathAsync(second.Reports[0].PdfPath);
 
         Assert.Equal(second.Reports[0].PdfPath, vm.PdfPath);
-        Assert.Equal(10, vm.Pages.Count);
-        Assert.InRange(peak, 10L * 1224 * 1584, ReportWorkerLimits.MaxPreviewPixels);
+        _ = Assert.Single(vm.Pages);
+        Assert.Equal(10, vm.PageCount);
+        Assert.Equal(2L * 1224 * 1584, peak);
         var heldPixels = ReportDecodedImageBudget.Current.Pixels;
-        Assert.Equal(initialPixels + 19_388_160L, heldPixels);
+        Assert.Equal(initialPixels + 1_938_816L, heldPixels);
         Assert.True(heldPixels <= initialPixels + ReportWorkerLimits.MaxPreviewPixels);
         vm.Dispose();
     }
 
     [Fact]
-    public async Task Decoder_failure_after_over_budget_swap_restores_previous_report()
+    public async Task Decoder_failure_releases_candidate_and_retains_previous_report()
     {
         var store = new FileRunStore(_root);
         var first = await SeedAsync(store, "restore-a");
@@ -290,8 +289,7 @@ public sealed class ReportActionTests : IDisposable
         var vm = new ReportPreviewViewModel(store, new FakeReportService())
         {
             UiScheduler = action => action(),
-            EncodedPreviewRenderer = (_, _) => Enumerable.Range(0, 10)
-                .Select(_ => new ReportPreviewPage(PngEnvelope(1224, 1584), 1224, 1584)).ToArray(),
+            EncodedPreviewRenderer = (_, _, _) => (10, new ReportPreviewPage(PngEnvelope(1224, 1584), 1224, 1584)),
             PreviewBitmapDecoder = page =>
             {
                 if (failNextDecode)
@@ -311,7 +309,8 @@ public sealed class ReportActionTests : IDisposable
         await vm.LoadFromPathAsync(second.Reports[0].PdfPath);
 
         Assert.Equal(first.Reports[0].PdfPath, vm.PdfPath);
-        Assert.Equal(10, vm.Pages.Count);
+        _ = Assert.Single(vm.Pages);
+        Assert.Equal(10, vm.PageCount);
         Assert.Contains("Preview failed", vm.Status, StringComparison.Ordinal);
         Assert.Equal(active, ReportDecodedImageBudget.Current);
         vm.Dispose();
@@ -1281,6 +1280,15 @@ public sealed class ReportActionTests : IDisposable
         public bool HasValidAttestationForPdf(TestRunRecord run, string kind, string path) => inner.HasValidAttestationForPdf(run, kind, path);
         public ReportActionAuthorization? AuthorizeAction(TestRunRecord run, string kind, string? path, ReportActionKind action)
             => inner.AuthorizeAction(run, kind, path, action);
+        public async Task<ReportAttestationResult> AttestReviewedAsync(
+            TestRunRecord run, string kind, ReviewedWorkingReport review, ReportActionKind? action,
+            OperatorCredential? credential, string? pin, bool skipSigning, CancellationToken cancellationToken)
+        {
+            var result = await inner.AttestReviewedAsync(run, kind, review, action, credential, pin, skipSigning, cancellationToken);
+            ReturnedRevisionId = result.Attestation!.RevisionId;
+            Assert.True((await inner.AttestAsync(run, kind, credential, pin, skipSigning, cancellationToken)).Succeeded);
+            return result;
+        }
         public async Task<ReportAttestationResult> AttestAsync(TestRunRecord run, string kind,
             OperatorCredential? credential = null, string? pin = null, bool skipSigning = false,
             CancellationToken cancellationToken = default)
@@ -1312,6 +1320,16 @@ public sealed class ReportActionTests : IDisposable
         public bool HasValidAttestationForPdf(TestRunRecord run, string kind, string path) => inner.HasValidAttestationForPdf(run, kind, path);
         public ReportActionAuthorization? AuthorizeAction(TestRunRecord run, string kind, string? path, ReportActionKind action)
             => inner.AuthorizeAction(run, kind, path, action);
+        public async Task<ReportAttestationResult> AttestReviewedAsync(
+            TestRunRecord run, string kind, ReviewedWorkingReport review, ReportActionKind? action,
+            OperatorCredential? credential, string? pin, bool skipSigning, CancellationToken cancellationToken)
+        {
+            Calls++;
+            var result = await inner.AttestReviewedAsync(run, kind, review, action, credential, pin, skipSigning, cancellationToken);
+            LastAuthorization = result.Authorization;
+            AfterSigning?.Invoke(result);
+            return result;
+        }
         public async Task<ReportAttestationResult> AttestAsync(TestRunRecord run, string kind,
             OperatorCredential? credential = null, string? pin = null, bool skipSigning = false, CancellationToken cancellationToken = default)
         {
@@ -1398,6 +1416,10 @@ public sealed class ReportActionTests : IDisposable
         public bool NeedsAttestation(TestRunRecord run, string reportKind) => true;
         public bool HasValidAttestation(TestRunRecord run, string reportKind) => false;
         public ReportActionAuthorization? AuthorizeAction(TestRunRecord run, string reportKind, string? path, ReportActionKind action) => null;
+        public Task<ReportAttestationResult> AttestReviewedAsync(
+            TestRunRecord run, string kind, ReviewedWorkingReport review, ReportActionKind? action,
+            OperatorCredential? credential, string? pin, bool skipSigning, CancellationToken cancellationToken)
+            => AttestAsync(run, kind, credential, pin, skipSigning, cancellationToken);
         public async Task<ReportAttestationResult> AttestAsync(TestRunRecord run, string reportKind, OperatorCredential? credential = null,
             string? pin = null, bool skipSigning = false, CancellationToken cancellationToken = default)
         {

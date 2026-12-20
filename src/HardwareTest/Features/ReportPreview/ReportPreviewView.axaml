@@ -3,7 +3,7 @@
              xmlns:vm="using:HardwareTest.Features.ReportPreview"
              x:Class="HardwareTest.Features.ReportPreview.ReportPreviewView"
              x:DataType="vm:ReportPreviewViewModel">
-  <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="12">
+  <Grid RowDefinitions="Auto,Auto,Auto,*,Auto" RowSpacing="12">
     <WrapPanel>
       <Button Content="Back to Results" AutomationProperties.Name="Back to Results" Command="{Binding NavigateToResultsCommand}"
               Classes="operator" Margin="0,0,8,8" />
@@ -36,8 +36,8 @@
           <TextBox IsVisible="{Binding ShowSigningPin}" Text="{Binding SigningPin}" PasswordChar="*"
                    PlaceholderText="Badge PIN" AutomationProperties.Name="Report signing badge PIN" MaxWidth="220" HorizontalAlignment="Left" />
           <WrapPanel>
-            <Button Content="{Binding SignButtonLabel}" Command="{Binding SignAndContinueCommand}" Classes="operator" Margin="0,0,8,8" />
-            <Button Content="Use presence attestation" Command="{Binding UsePresenceCommand}"
+            <Button Content="{Binding SignButtonLabel}" Command="{Binding SignAndContinueCommand}" IsEnabled="{Binding !IsBusy}" Classes="operator" Margin="0,0,8,8" />
+            <Button Content="Use presence attestation" Command="{Binding UsePresenceCommand}" IsEnabled="{Binding !IsBusy}"
                     IsVisible="{Binding AllowPresenceFallback}" Classes="operator" Margin="0,0,8,8" />
             <Button Content="Cancel" Command="{Binding CancelSigningCommand}" Classes="operator" Margin="0,0,8,8" />
           </WrapPanel>
@@ -45,7 +45,32 @@
       </Border>
     </StackPanel>
 
-    <Border Grid.Row="2"
+    <Grid Grid.Row="2" ColumnDefinitions="Auto,Auto,*" ColumnSpacing="12" IsVisible="{Binding HasPages}">
+      <TextBlock Text="{Binding PageLocation}" VerticalAlignment="Center" FontWeight="SemiBold"
+                 AutomationProperties.Name="Displayed PDF page" AutomationProperties.LiveSetting="Polite" />
+      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8"
+                  IsVisible="{Binding HasMultiplePages}" IsEnabled="{Binding !IsBusy}">
+        <Button Content="Previous" Classes="operator" AutomationProperties.Name="Previous PDF page"
+                Command="{Binding PreviousPageCommand}" IsEnabled="{Binding HasPreviousPage}" />
+        <Button Content="Next" Classes="operator" AutomationProperties.Name="Next PDF page"
+                Command="{Binding NextPageCommand}" IsEnabled="{Binding HasNextPage}" />
+        <TextBox Width="72" MaxLength="10" Text="{Binding PageInput, Mode=TwoWay}"
+                 AutomationProperties.Name="PDF page number" VerticalContentAlignment="Center">
+          <TextBox.KeyBindings>
+            <KeyBinding Gesture="Enter" Command="{Binding GoToPageCommand}" />
+          </TextBox.KeyBindings>
+        </TextBox>
+        <Button Content="Go" Classes="operator" AutomationProperties.Name="Go to PDF page"
+                Command="{Binding GoToPageCommand}" />
+        <Button Content="Retry" Classes="operator" AutomationProperties.Name="Retry PDF page"
+                Command="{Binding RetryPageCommand}" IsVisible="{Binding CanRetryPage}" />
+      </StackPanel>
+      <TextBlock Grid.Column="2" Text="{Binding PageMessage}" TextWrapping="Wrap" MaxLines="2"
+                 TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding PageMessage}" VerticalAlignment="Center"
+                 AutomationProperties.LiveSetting="Polite" AutomationProperties.Name="PDF page status" />
+    </Grid>
+
+    <Border Grid.Row="3"
             Padding="16"
             CornerRadius="6"
             Background="{DynamicResource SystemControlBackgroundChromeMediumLowBrush}"
@@ -63,20 +88,20 @@
       </StackPanel>
     </Border>
 
-    <ScrollViewer Grid.Row="2" HorizontalScrollBarVisibility="Disabled"
+    <ScrollViewer x:Name="PageScroll" Grid.Row="3" HorizontalScrollBarVisibility="Disabled"
                   IsVisible="{Binding !ShowEmptyState}">
       <ItemsControl ItemsSource="{Binding Pages}">
         <ItemsControl.ItemTemplate>
           <DataTemplate>
             <Border Margin="0,0,0,12" BorderBrush="#33000000" BorderThickness="1">
-              <Image Source="{Binding}" Stretch="Uniform" MaxWidth="900" />
+              <Image Source="{Binding}" Loaded="OnPageLoaded" Stretch="Uniform" MaxWidth="900" />
             </Border>
           </DataTemplate>
         </ItemsControl.ItemTemplate>
       </ItemsControl>
     </ScrollViewer>
 
-    <Grid Grid.Row="3" ColumnDefinitions="*,Auto" ColumnSpacing="12">
+    <Grid Grid.Row="4" ColumnDefinitions="*,Auto" ColumnSpacing="12">
       <TextBlock Text="{Binding Status}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                  ToolTip.Tip="{Binding Status}" AutomationProperties.LiveSetting="Polite" AutomationProperties.Name="Report action status"/>
       <Button Grid.Column="1" Content="Details" Click="OnShowDetails" Classes="operator"
