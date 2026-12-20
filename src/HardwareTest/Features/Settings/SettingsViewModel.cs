@@ -179,9 +179,15 @@ public partial class SettingsViewModel : ReactiveObject
         {
             // Inheritance choices are drafts until Save all settings, like the numeric limit.
             if (args.PropertyName is nameof(UseProgramEmbedding) or nameof(UseProgramPlotCap)
-                or nameof(UseProgramLogFrequency) or nameof(UseProgramAcceptancePriority)) return;
+                or nameof(UseProgramLogFrequency) or nameof(UseProgramAcceptancePriority))
+            {
+                return;
+            }
+
             if (args.PropertyName == nameof(EmbedPlotsInReport) && !EmbedPlotsInReportReadOnly)
+            {
                 UseProgramEmbedding = false;
+            }
 
             // Checklist selection, approval and PIN entry are transient, never station edits.
             if (args.PropertyName is nameof(ShowRestoration) or nameof(PhysicallyRestored) or nameof(RestorationBusy)
