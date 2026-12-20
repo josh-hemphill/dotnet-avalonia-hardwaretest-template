@@ -8,7 +8,7 @@ public sealed partial class ProcedureEditorSession
     public string? RecordedResults(ProcedureEditorItem item, RunDataset? recording)
     {
         if (recording is null) return null;
-        var selected = item.IsStep || item.IsTable ? null : FindData(item.Id);
+        var selected = item.IsStep || item.IsTable ? null : Index.ById(item.Id);
         var caseId = item.IsStep ? FindStep(item.Id).Element("CaseId")?.Value
             : selected is { Table: "cases" } ? selected.Item.Name : selected?.Parent is { Table: "cases" } owner ? owner.Item.Name : null;
         if (caseId is null) return null;

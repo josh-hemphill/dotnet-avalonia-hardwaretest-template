@@ -118,6 +118,8 @@ public sealed partial class InlineProcedureEditorTests
         Assert.Equal(session.Steps(), saved.Steps());
         Assert.Equal(session.Items(true, ""), saved.Items(true, ""));
         Assert.Contains("[0, 1.5] Fail", saved.RecordedResults(last, recording), StringComparison.Ordinal);
+        _ = saved.RemoveData(last);
+        Assert.Null(saved.RecordedResults(last, recording));
 
         void CheckAgainstFreshLoad(ProcedureEditorSession current, int expectedBuilds)
         {

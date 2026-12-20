@@ -123,6 +123,47 @@ public sealed partial class InlineProcedureEditorTests
         finally { window.Close(); }
     }
 
+    [AvaloniaTheory]
+    [InlineData("Suite 34")]
+    [InlineData("No such suite")]
+    public void Search_cancels_pending_filter_when_collapsing_the_selected_branch(string query)
+    {
+        using var fixture = new AuthoringUiFixture();
+        InstallLargeProcedure(fixture.WorkspaceRoot);
+        fixture.ViewModel.Open(fixture.WorkspaceRoot);
+        var ticks = new SearchQueue();
+        var editor = new ProcedureEditorView(_ => { }, () => { }) { ScheduleSearch = ticks.Schedule };
+        editor.LoadSession(fixture.ViewModel.OpenProcedureEditor(), null, true);
+        var window = new Window { Content = editor };
+        window.Show();
+        try
+        {
+            var items = editor.FindControl<ListBox>("ProcedureEntries")!;
+            var search = editor.FindControl<TextBox>("ProcedureSearch")!;
+            var root = Assert.IsType<ProcedureTreeRow>(items.SelectedItem);
+            Assert.True(root.Expanded);
+            search.Text = query;
+            AuthoringUiFixture.Click(fixture.Control<Button>("Collapse Procedure", editor));
+
+            AssertCollapsedRoot();
+            var collapsedRows = items.ItemsSource;
+            ticks.Dispatch(cancelled: 1, active: 0);
+            Assert.Same(collapsedRows, items.ItemsSource);
+            AssertCollapsedRoot();
+
+            void AssertCollapsedRoot()
+            {
+                var selected = Assert.IsType<ProcedureTreeRow>(items.SelectedItem);
+                Assert.Equal(root.Item, selected.Item);
+                Assert.True(selected.CanExpand);
+                Assert.False(selected.Expanded);
+                Assert.Single(items.Items);
+                Assert.True(string.IsNullOrEmpty(search.Text));
+            }
+        }
+        finally { window.Close(); }
+    }
+
     private sealed class SearchQueue
     {
         private readonly List<Tick> _queued = [];

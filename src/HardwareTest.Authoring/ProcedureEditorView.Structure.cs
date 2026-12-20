@@ -275,6 +275,7 @@ public partial class ProcedureEditorView
 
     private void ToggleBranch(ProcedureTreeRow row) => Attempt(() =>
     {
+        CancelSearch();
         CommitFields();
         var selection = _item;
         if (!_collapsedBranches.Remove(row.Item.Id))
