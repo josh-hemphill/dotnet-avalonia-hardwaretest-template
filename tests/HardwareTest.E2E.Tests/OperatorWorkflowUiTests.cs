@@ -225,7 +225,7 @@ public sealed class OperatorWorkflowUiTests
         Dispatcher.UIThread.RunJobs();
     }
 
-    internal static void Inside(Control control, Window window)
+    internal static void Inside(Control control, TopLevel window)
     {
         Assert.True(control.IsEffectivelyVisible);
         var location = control.TranslatePoint(default, window);

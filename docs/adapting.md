@@ -327,7 +327,7 @@ For **Run Selected**, leave the debug slot unselected to use the saved resource 
 
 ### Run part of a program for diagnosis
 
-In Engineer/Debug mode, open **Steps**, choose a test or group and select **Add to diagnostics**. To run five of 35 suites, add those five groups. Review their full paths in the list, choose a path and use **Remove** to drop it, or use **Clear list** to start over. **Run diagnostics** executes the listed subtrees in program order. Adding a parent replaces any of its listed children. A repeated path runs once. Authored loop behavior still applies.
+In Engineer/Debug mode, open **Steps**, choose a test or group and open **Diagnostics**. Select **Add to diagnostics**. Dismiss the panel to choose another row. To run five of 35 suites, add those five groups. Review their full paths in the list, choose a path and use **Remove** to drop it, or use **Clear list** to start over. **Run diagnostics** executes the listed subtrees in program order. Adding a parent replaces any of its listed children. A repeated path runs once. Authored loop behavior still applies.
 
 The list survives a refresh of the same program with matching files, step IDs and paths. Switching programs or leaving Engineer/Debug mode clears it. The list does not change enabled states or the targets of **Run** and **Run Selected**. Diagnostics use the current station profile and enabled states. The temporary overlay for the focused step applies only through the existing single-step controls.
 

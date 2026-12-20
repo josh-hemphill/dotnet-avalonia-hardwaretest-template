@@ -59,6 +59,8 @@ public partial class RunStepsWorkspaceView : UserControl
         Dispatcher.UIThread.Post(Scroll, DispatcherPriority.Loaded);
     }
 
+    private void OnRunDiagnostics(object? sender, RoutedEventArgs e) => DiagnosticsButton.Flyout?.Hide();
+
     private void OnOpenGroup(object? sender, RoutedEventArgs e)
     {
         if (sender is Button { DataContext: StepListItemViewModel { CanOpenGroup: true, Step: { } group } }) OpenGroup(group);

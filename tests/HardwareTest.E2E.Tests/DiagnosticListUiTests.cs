@@ -34,19 +34,32 @@ public sealed class DiagnosticListUiTests
         Settle();
         var panel = Assert.Single(window.GetVisualDescendants().OfType<RunStepsWorkspaceView>(), view => view.IsEffectivelyVisible);
         var list = Assert.Single(panel.GetVisualDescendants().OfType<ListBox>(), box => box.Name == "StepList");
-        var combo = Assert.Single(panel.GetVisualDescendants().OfType<ComboBox>(), box => box.PlaceholderText == "Diagnostic steps");
+        var trigger = panel.FindControl<Button>("DiagnosticsButton")!;
+        OperatorWorkflowUiTests.Inside(trigger, window);
+        OperatorWorkflowUiTests.Inside(list, window);
+        Assert.True(list.Bounds.Height >= 44, $"Only {list.Bounds.Height} logical pixels remain for choosing a step.");
+        var row = vm.StepTree.StepListItems.First(item => item.Step is { IsReadOnlyEvidence: false });
+        vm.StepTree.SelectedStepListItem = row;
+        Settle();
+        OperatorWorkflowUiTests.Click(trigger);
+        Settle();
+        var flyout = Assert.IsType<Flyout>(trigger.Flyout);
+        var menu = Assert.IsType<ScrollViewer>(flyout.Content);
+        var popup = Assert.IsAssignableFrom<TopLevel>(TopLevel.GetTopLevel(menu));
+        var combo = Assert.Single(menu.GetVisualDescendants().OfType<ComboBox>(), box => box.PlaceholderText == "Diagnostic steps");
         var add = ButtonFor("Add to diagnostics");
         var remove = ButtonFor("Remove");
         var clear = ButtonFor("Clear list");
         var start = ButtonFor("Run diagnostics (0)");
         Assert.False(start.IsEffectivelyEnabled);
-        foreach (var element in new Control[] { add, combo, remove, clear, start, list })
-            OperatorWorkflowUiTests.Inside(element, window);
-        Assert.True(list.Bounds.Height >= 44, $"Only {list.Bounds.Height} logical pixels remain for choosing a step.");
-        var row = vm.StepTree.StepListItems.First(item => item.Step is { IsReadOnlyEvidence: false });
-        vm.StepTree.SelectedStepListItem = row;
-        Settle();
+        foreach (var element in new Control[] { add, combo, remove, clear, start })
+            OperatorWorkflowUiTests.Inside(element, popup);
         Select(add);
+        flyout.Hide();
+        Settle();
+        OperatorWorkflowUiTests.Inside(list, window);
+        OperatorWorkflowUiTests.Click(trigger);
+        Settle();
         Assert.Equal(row.Step!.Path, Assert.Single(vm.DiagnosticPaths));
         Assert.Equal(row.Step.Path, combo.SelectedItem);
         Assert.Equal("Run diagnostics (1)", start.Content);
@@ -60,17 +73,19 @@ public sealed class DiagnosticListUiTests
         Assert.False(start.IsEffectivelyEnabled);
         vm.IsEngineerDebugMode = false;
         Settle();
+        Assert.False(trigger.IsEffectivelyVisible);
         Assert.False(add.IsEffectivelyVisible);
+        flyout.Hide();
 
         Button ButtonFor(string label)
         {
-            return Assert.Single(panel.GetVisualDescendants().OfType<Button>(), b => Equals(b.Content, label));
+            return Assert.Single(menu.GetVisualDescendants().OfType<Button>(), b => Equals(b.Content, label));
         }
 
         void Select(Button button)
         {
             Assert.True(button.IsEffectivelyEnabled);
-            button.Command!.Execute(null);
+            OperatorWorkflowUiTests.Click(button);
             Settle();
         }
         void Settle()
