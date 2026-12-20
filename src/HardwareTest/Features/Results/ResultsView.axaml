@@ -206,9 +206,10 @@
                        PlaceholderText="Search evaluated results"
                        AutomationProperties.Name="Search evaluated results"
                        Text="{Binding EvaluatedSearch}" />
-              <CheckBox Content="Failed results only" HorizontalAlignment="Left" IsChecked="{Binding ShowFailedMetricsOnly}" />
-              <TextBlock Text="{Binding EvaluatedSummary}" FontSize="11" TextWrapping="Wrap" />
-              <ItemsControl ItemsSource="{Binding EvaluatedRows}">
+              <CheckBox x:Name="FailedMetricsOnly" Content="Failed results only" HorizontalAlignment="Left" IsChecked="{Binding ShowFailedMetricsOnly}" />
+              <TextBlock Text="{Binding EvaluatedSummary}" TextWrapping="Wrap" />
+              <vm:ResultsPagerView DataContext="{Binding EvaluatedPager}" />
+              <ItemsControl x:Name="EvaluatedRowItems" ItemsSource="{Binding EvaluatedRows}">
                 <ItemsControl.ItemTemplate>
                   <DataTemplate x:DataType="vm:ResultsViewModel+EvaluatedResultRow">
                     <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="6" Margin="0,2,0,6"
@@ -233,7 +234,9 @@
             </StackPanel>
             <StackPanel Spacing="4" Margin="0,8,0,0" IsVisible="{Binding HasMeasurementTiles}">
               <TextBlock Text="Metrics" FontWeight="SemiBold" />
-              <ItemsControl ItemsSource="{Binding MeasurementTiles}">
+              <TextBlock Text="{Binding GaugeSummary}" TextWrapping="Wrap" />
+              <vm:ResultsPagerView DataContext="{Binding GaugePager}" />
+              <ItemsControl x:Name="GaugeItems" ItemsSource="{Binding MeasurementTiles}">
                 <ItemsControl.ItemTemplate>
                   <DataTemplate x:DataType="pres:PresentationTileViewModel">
                     <StackPanel Margin="0,0,0,8" IsVisible="{Binding !IsStrip}">

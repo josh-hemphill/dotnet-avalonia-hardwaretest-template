@@ -28,7 +28,8 @@ public partial class ReportPreviewViewModel : ReactiveObject, IDisposable
     private bool _selectionLoading;
     private bool _actionInProgress;
     internal Func<string, List<Bitmap>>? PreviewRenderer { get; set; }
-    internal Func<string, CancellationToken, IReadOnlyList<ReportPreviewPage>>? EncodedPreviewRenderer { get; set; }
+    internal Func<string, int, CancellationToken, (int PageCount, ReportPreviewPage Page)> EncodedPreviewRenderer
+    { get; set; } = ReportWorkerClient.RenderPreviewPage;
     internal Func<ReportPreviewPage, Bitmap>? PreviewBitmapDecoder { get; set; }
     private readonly SemaphoreSlim _actionGate = new(1, 1);
     private readonly SemaphoreSlim _previewSwapGate = new(1, 1);
@@ -67,6 +68,11 @@ public partial class ReportPreviewViewModel : ReactiveObject, IDisposable
         Pages = [];
         Status = "Select a run PDF to preview.";
 
+        PreviousPageCommand = ReactiveCommand.CreateFromTask(() => NavigateToPageAsync(CurrentPage - 1));
+        NextPageCommand = ReactiveCommand.CreateFromTask(() => NavigateToPageAsync(CurrentPage + 1));
+        GoToPageCommand = ReactiveCommand.CreateFromTask(() =>
+            NavigateToPageAsync(int.TryParse(PageInput, out var number) ? number : 0));
+        RetryPageCommand = ReactiveCommand.CreateFromTask(() => NavigateToPageAsync(_failedPage));
         LoadLatestCommand = ReactiveCommand.CreateFromTask(LoadLatestAsync);
         PrintCommand = ReactiveCommand.CreateFromTask(() => RequestActionAsync(ActionKind.Print));
         SignCommand = ReactiveCommand.CreateFromTask(() => RequestActionAsync(ActionKind.Sign));
@@ -216,7 +222,7 @@ public partial class ReportPreviewViewModel : ReactiveObject, IDisposable
 
     private async Task LoadLatestAsync()
     {
-        var version = ResetSelection(null, loading: true)!.Value;
+        if (ResetSelection(null, loading: true) is not { } version) return;
         try
         {
             var runs = await _runStore.ListAsync().ConfigureAwait(false);
@@ -313,7 +319,7 @@ public partial class ReportPreviewViewModel : ReactiveObject, IDisposable
         CancellationTokenSource? printCancellation;
         lock (_selectionLock)
         {
-            if (expectedVersion is not null && expectedVersion != _selectionVersion) return null;
+            if (_previewDisposed || (expectedVersion is not null && expectedVersion != _selectionVersion)) return null;
             version = ++_selectionVersion;
             _selectionLoading = loading;
             printCancellation = _printCancellation;
@@ -331,6 +337,7 @@ public partial class ReportPreviewViewModel : ReactiveObject, IDisposable
         UiDispatch.Post(() =>
         {
             if (version != _selectionVersion) return;
+            ResetPageRequest();
             IsLoadingReport = loading && _selectionLoading;
             IsBusy = IsLoadingReport || _actionInProgress;
             ShowSigningPrompt = false;

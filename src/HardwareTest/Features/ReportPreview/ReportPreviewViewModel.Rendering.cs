@@ -1,277 +1,170 @@
+using System.Reactive.Disposables;
 using System.Security.Cryptography;
 using Avalonia.Media.Imaging;
 using HardwareTest.Reporting.Pdf;
 using HardwareTest.UiThreading;
-using ReactiveUI;
 
 namespace HardwareTest.Features.ReportPreview;
 
 public partial class ReportPreviewViewModel
 {
     private PreviewState? _activePreview;
+    private DisplayedPage? _displayedPage;
+    private bool _previewDisposed;
 
     private async Task<bool> ReplacePreviewAsync(
         string path, string capturedPath, string summary, LoadedSelection selection)
     {
-        await _previewSwapGate.WaitAsync(selection.Token).ConfigureAwait(false);
-        try
-        {
-            selection.Token.ThrowIfCancellationRequested();
-            if (selection.Version != _selectionVersion) return false;
-            using var snapshotOwner = new SnapshotOwner(
-                OwnedReportSnapshot.Create(capturedPath, selection.Token));
-
-            if (PreviewRenderer is not null)
-            {
-                var testBitmaps = await Task.Run(() => PreviewRenderer(snapshotOwner.Snapshot.Path), selection.Token).ConfigureAwait(false);
-                var direct = ReserveDecoded(
-                    path, summary, snapshotOwner.Take(), testBitmaps, []);
-                return await CommitPreviewAsync(direct, selection).ConfigureAwait(false);
-            }
-
-            var rendered = await Task.Run(
-                () => EncodedPreviewRenderer?.Invoke(snapshotOwner.Snapshot.Path, selection.Token)
-                    ?? ReportWorkerClient.RenderPreview(snapshotOwner.Snapshot.Path, selection.Token),
-                selection.Token).ConfigureAwait(false);
-            var encoded = rendered.Select(page =>
-                new ReportPreviewPage(page.PngBytes.ToArray(), page.Width, page.Height)).ToArray();
-            var metadata = ValidateEncodedPages(encoded);
-            PreviewState? suspended = null;
-            try
-            {
-                if (!ReportDecodedImageBudget.CanReservePreview(metadata.Pixels, metadata.DecodedBytes))
-                {
-                    await RunOnUiAsync(() =>
-                    {
-                        lock (_selectionLock)
-                        {
-                            selection.Token.ThrowIfCancellationRequested();
-                            if (_activePreview is not { EncodedPages.Count: > 0 } previous) return;
-                            suspended = previous;
-                            _activePreview = null;
-                            Pages.Clear();
-                            foreach (var bitmap in previous.Bitmaps) bitmap.Dispose();
-                            previous.Bitmaps.Clear();
-                            previous.Reservation?.Dispose();
-                        }
-                    }).ConfigureAwait(false);
-                }
-                selection.Token.ThrowIfCancellationRequested();
-                var candidate = DecodePages(path, summary, snapshotOwner.Take(), encoded, metadata);
-                var committed = await CommitPreviewAsync(candidate, selection).ConfigureAwait(false);
-                if (committed && suspended is not null)
-                {
-                    suspended.Snapshot.Dispose();
-                    suspended = null;
-                }
-                return committed;
-            }
-            finally
-            {
-                if (suspended is not null)
-                    await RestorePreviewAsync(suspended).ConfigureAwait(false);
-            }
-        }
-        finally
-        {
-            _ = _previewSwapGate.Release();
-        }
+        var snapshot = await Task.Run(
+            () => OwnedReportSnapshot.Create(capturedPath, selection.Token), selection.Token).ConfigureAwait(false);
+        var preview = new PreviewState(path, summary, snapshot);
+        return await RenderPageAsync(preview, 1, selection, expectedCount: null).ConfigureAwait(false);
     }
 
-    private bool _previewDisposed;
+    private bool IsCurrentSelection(LoadedSelection selection)
+        => !_previewDisposed && selection.Version == _selectionVersion && !selection.Token.IsCancellationRequested;
 
-    private Task RestorePreviewAsync(PreviewState previous)
-        => RunOnUiAsync(() =>
-        {
-            lock (_selectionLock)
-            {
-                if (_previewDisposed || _activePreview is not null)
-                {
-                    previous.Snapshot.Dispose();
-                    return;
-                }
-                try
-                {
-                    _activePreview = DecodePages(previous.SelectedPath, previous.Summary, previous.Snapshot,
-                        previous.EncodedPages, new PreviewMetadata(previous.Pixels, previous.DecodedBytes));
-                    Pages.Clear();
-                    foreach (var bitmap in _activePreview.Bitmaps) Pages.Add(bitmap);
-                    PdfPath = previous.SelectedPath;
-                    ReportSummary = previous.Summary;
-                }
-                catch
-                {
-                    if (_activePreview is not null) ReleasePreview(_activePreview, true);
-                    _activePreview = null;
-                    Pages.Clear();
-                    PdfPath = string.Empty;
-                    ReportSummary = string.Empty;
-                    Status = "Preview restoration failed. Reopen the report.";
-                }
-                this.RaisePropertyChanged(nameof(ShowEmptyState));
-            }
-        });
-
-    private async Task<bool> CommitPreviewAsync(PreviewState candidate, LoadedSelection selection)
+    private async Task<bool> RenderPageAsync(PreviewState preview, int number, LoadedSelection selection, int? expectedCount)
     {
+        var newDocument = expectedCount is null;
+        var entered = false;
         var committed = false;
+        DisplayedPage? candidate = null;
         try
         {
+            await _previewSwapGate.WaitAsync(selection.Token).ConfigureAwait(false);
+            entered = true;
+            // Close can release the visible image immediately. Keep the same private file alive
+            // until even a renderer that finishes after cancellation has closed its input.
+            using var lease = preview.UseSnapshot();
+            selection.Token.ThrowIfCancellationRequested();
+            candidate = await Task.Run(() => RenderPage(
+                preview.Snapshot.Path, number, expectedCount, selection.Token), selection.Token).ConfigureAwait(false);
             await RunOnUiAsync(() =>
             {
-                PreviewState? previous;
                 lock (_selectionLock)
                 {
-                    if (_previewDisposed || selection.Version != _selectionVersion || selection.Token.IsCancellationRequested)
+                    if (!IsCurrentSelection(selection) || (!newDocument && !ReferenceEquals(_activePreview, preview)))
                         return;
-                    previous = _activePreview;
+                    var previous = _activePreview;
+                    var previousPage = _displayedPage;
                     try
                     {
                         Pages.Clear();
-                        foreach (var bitmap in candidate.Bitmaps) Pages.Add(bitmap);
-                        PdfPath = candidate.SelectedPath;
-                        ReportSummary = candidate.Summary;
-                        Status = $"Previewing {candidate.SelectedPath} ({candidate.Bitmaps.Count} page(s) shown).";
-                        this.RaisePropertyChanged(nameof(ShowEmptyState));
+                        if (candidate.Bitmap is not null) Pages.Add(candidate.Bitmap);
                     }
                     catch
                     {
                         Pages.Clear();
-                        if (previous is not null)
-                            foreach (var bitmap in previous.Bitmaps) Pages.Add(bitmap);
+                        if (previousPage?.Bitmap is not null) Pages.Add(previousPage.Bitmap);
                         throw;
                     }
-                    _activePreview = candidate;
+                    _activePreview = preview;
+                    _displayedPage = candidate;
                     committed = true;
+                    try
+                    {
+                        if (newDocument)
+                        {
+                            PdfPath = preview.SelectedPath;
+                            ReportSummary = preview.Summary;
+                            Status = $"Previewing {preview.SelectedPath}.";
+                        }
+                        NotifyPageChanged();
+                    }
+                    finally
+                    {
+                        previousPage?.Dispose();
+                        if (newDocument) previous?.Dispose();
+                    }
                 }
-                if (previous is not null && !ReferenceEquals(previous, candidate))
-                    ReleasePreview(previous, clearCollection: false);
             }).ConfigureAwait(false);
             return committed;
         }
         finally
         {
-            if (!committed) ReleasePreview(candidate, clearCollection: false);
+            // Release a discarded candidate before admitting another decode.
+            try
+            {
+                if (!committed) candidate?.Dispose();
+            }
+            finally
+            {
+                if (entered) _ = _previewSwapGate.Release();
+                if (!committed && newDocument) preview.Dispose();
+            }
         }
     }
 
-    private static PreviewMetadata ValidateEncodedPages(IReadOnlyList<ReportPreviewPage> pages)
+    private DisplayedPage RenderPage(string snapshotPath, int number, int? expectedCount, CancellationToken token)
     {
-        if (pages.Count is < 1 or > ReportWorkerLimits.MaxPreviewPages)
-            throw new InvalidDataException("Report preview returned an invalid page count.");
-        long pixels = 0;
-        long decodedBytes = 0;
-        long encodedBytes = 0;
-        foreach (var page in pages)
+        if (PreviewRenderer is not null)
         {
-            var validated = ReportPngValidator.Validate(
-                page.PngBytes, page.Width, page.Height, ReportWorkerLimits.MaxEncodedPreviewBytes);
-            if (validated.Pixels > ReportWorkerLimits.MaxPagePixels)
-                throw new InvalidDataException("Report preview page exceeds the decoded pixel limit.");
-            pixels = checked(pixels + validated.Pixels);
-            decodedBytes = checked(decodedBytes + validated.DecodedBytes);
-            encodedBytes = checked(encodedBytes + page.PngBytes.LongLength);
+            // Existing action tests use a synthetic single-page document without a decoder.
+            var bitmaps = PreviewRenderer(snapshotPath);
+            if (bitmaps.Count == 0) return new DisplayedPage(1, 1, null, null);
+            try
+            {
+                var bitmap = bitmaps.Single();
+                var size = bitmap.PixelSize;
+                var reservation = ReportDecodedImageBudget.ReservePreview(
+                    (long)size.Width * size.Height, ReportWorkerLimits.DecodedBytes(size.Width, size.Height));
+                return new DisplayedPage(1, 1, bitmap, reservation);
+            }
+            catch
+            {
+                foreach (var bitmap in bitmaps) bitmap.Dispose();
+                throw;
+            }
         }
-        if (pixels > ReportWorkerLimits.MaxPreviewPixels
-            || decodedBytes > ReportWorkerLimits.MaxPreviewPixels * 4
-            || encodedBytes > ReportWorkerLimits.MaxEncodedPreviewBytes)
-        {
-            throw new InvalidDataException("Report preview exceeds its cumulative image limit.");
-        }
-        return new PreviewMetadata(pixels, decodedBytes);
-    }
 
-    private PreviewState DecodePages(
-        string path,
-        string summary,
-        OwnedReportSnapshot snapshot,
-        IReadOnlyList<ReportPreviewPage> encoded,
-        PreviewMetadata metadata)
-    {
-        IDisposable? reservation = null;
-        var bitmaps = new List<Bitmap>(encoded.Count);
+        var (count, rendered) = EncodedPreviewRenderer(snapshotPath, number - 1, token);
+        token.ThrowIfCancellationRequested();
+        if (count < number || count > ReportWorkerLimits.MaxDocumentPages
+            || (expectedCount.HasValue && count != expectedCount))
+        {
+            throw new InvalidDataException("Report preview returned an inconsistent page count.");
+        }
+
+        var page = rendered with { PngBytes = [.. rendered.PngBytes] };
+        var (pixels, decodedBytes) = ReportPngValidator.Validate(
+            page.PngBytes, page.Width, page.Height, ReportWorkerLimits.MaxEncodedPreviewBytes);
+        if (pixels > ReportWorkerLimits.MaxPagePixels)
+            throw new InvalidDataException("Report preview page exceeds the decoded pixel limit.");
+
+        var budget = ReportDecodedImageBudget.ReservePreview(pixels, decodedBytes);
+        Bitmap? decoded = null;
         try
         {
-            reservation = ReportDecodedImageBudget.ReservePreview(metadata.Pixels, metadata.DecodedBytes);
-            foreach (var page in encoded)
+            if (PreviewBitmapDecoder is not null)
             {
-                Bitmap bitmap;
-                if (PreviewBitmapDecoder is not null)
-                {
-                    bitmap = PreviewBitmapDecoder(page);
-                }
-                else
-                {
-                    using var stream = new MemoryStream(page.PngBytes, writable: false);
-                    bitmap = new Bitmap(stream);
-                }
-                if (bitmap.PixelSize.Width != page.Width || bitmap.PixelSize.Height != page.Height)
-                {
-                    bitmap.Dispose();
-                    throw new InvalidDataException("Report worker preview dimensions did not match the encoded page.");
-                }
-                bitmaps.Add(bitmap);
+                decoded = PreviewBitmapDecoder(page);
             }
-            return new PreviewState(
-                path, summary, snapshot, bitmaps, encoded, reservation, metadata.Pixels, metadata.DecodedBytes);
+            else
+            {
+                using var stream = new MemoryStream(page.PngBytes, writable: false);
+                decoded = new Bitmap(stream);
+            }
+            if (decoded.PixelSize.Width != page.Width || decoded.PixelSize.Height != page.Height)
+                throw new InvalidDataException("Report worker preview dimensions did not match the encoded page.");
+            token.ThrowIfCancellationRequested();
+            return new DisplayedPage(number, count, decoded, budget);
         }
         catch
         {
-            foreach (var bitmap in bitmaps) bitmap.Dispose();
-            reservation?.Dispose();
-            snapshot.Dispose();
+            decoded?.Dispose();
+            budget.Dispose();
             throw;
         }
-    }
-
-    private static PreviewState ReserveDecoded(
-        string path,
-        string summary,
-        OwnedReportSnapshot snapshot,
-        List<Bitmap> bitmaps,
-        IReadOnlyList<ReportPreviewPage> encoded)
-    {
-        if (bitmaps.Count == 0)
-            return new PreviewState(path, summary, snapshot, bitmaps, encoded, null, 0, 0);
-        long pixels = 0;
-        long bytes = 0;
-        try
-        {
-            foreach (var bitmap in bitmaps)
-            {
-                var pagePixels = checked((long)bitmap.PixelSize.Width * bitmap.PixelSize.Height);
-                pixels = checked(pixels + pagePixels);
-                bytes = checked(bytes + ReportWorkerLimits.DecodedBytes(
-                    bitmap.PixelSize.Width, bitmap.PixelSize.Height));
-            }
-            if (pixels > ReportWorkerLimits.MaxPreviewPixels)
-                throw new InvalidDataException("Report preview exceeds its cumulative image limit.");
-            return new PreviewState(path, summary, snapshot, bitmaps, encoded,
-                ReportDecodedImageBudget.ReservePreview(pixels, bytes), pixels, bytes);
-        }
-        catch
-        {
-            foreach (var bitmap in bitmaps) bitmap.Dispose();
-            snapshot.Dispose();
-            throw;
-        }
-    }
-
-    private void ReleasePreview(PreviewState preview, bool clearCollection)
-    {
-        if (preview.Released) return;
-        preview.Released = true;
-        if (clearCollection) Pages.Clear();
-        foreach (var bitmap in preview.Bitmaps) bitmap.Dispose();
-        preview.Reservation?.Dispose();
-        preview.Snapshot.Dispose();
     }
 
     public void Dispose()
     {
         lock (_selectionLock)
         {
+            if (_previewDisposed) return;
             _previewDisposed = true;
+            _selectionVersion++;
             _selectionCancellation.Cancel();
             Interlocked.Exchange(ref _viewerEvidence, null)?.Dispose();
             _signingCancellation?.Cancel();
@@ -279,53 +172,37 @@ public partial class ReportPreviewViewModel
         }
         UiDispatch.Post(() =>
         {
-            if (_activePreview is not null)
+            lock (_selectionLock)
             {
-                ReleasePreview(_activePreview, clearCollection: true);
+                Pages.Clear();
+                _displayedPage?.Dispose();
+                _displayedPage = null;
+                _activePreview?.Dispose();
                 _activePreview = null;
+                IsLoadingReport = false;
+                IsBusy = false;
+                NotifyPageChanged();
             }
         }, UiScheduler);
     }
 
-    private sealed record PreviewMetadata(long Pixels, long DecodedBytes);
-
-    private sealed class PreviewState(
-        string selectedPath,
-        string summary,
-        OwnedReportSnapshot snapshot,
-        List<Bitmap> bitmaps,
-        IReadOnlyList<ReportPreviewPage> encodedPages,
-        IDisposable? reservation,
-        long pixels,
-        long decodedBytes)
+    private sealed record DisplayedPage(int Number, int Count, Bitmap? Bitmap, IDisposable? Reservation) : IDisposable
     {
+        public void Dispose()
+        {
+            Bitmap?.Dispose();
+            Reservation?.Dispose();
+        }
+    }
+
+    private sealed class PreviewState(string selectedPath, string summary, OwnedReportSnapshot snapshot) : IDisposable
+    {
+        private readonly RefCountDisposable _owner = new(snapshot);
         public string SelectedPath { get; } = selectedPath;
         public string Summary { get; } = summary;
         public OwnedReportSnapshot Snapshot { get; } = snapshot;
-        public List<Bitmap> Bitmaps { get; } = bitmaps;
-        public IReadOnlyList<ReportPreviewPage> EncodedPages { get; } = encodedPages;
-        public IDisposable? Reservation { get; } = reservation;
-        public long Pixels { get; } = pixels;
-        public long DecodedBytes { get; } = decodedBytes;
-        public bool Released { get; set; }
-    }
-
-    private sealed class SnapshotOwner(OwnedReportSnapshot snapshot) : IDisposable
-    {
-        public OwnedReportSnapshot Snapshot { get; private set; } = snapshot;
-        private bool transferred;
-
-        public OwnedReportSnapshot Take()
-        {
-            if (transferred) throw new InvalidOperationException("The report snapshot is already owned by a preview.");
-            transferred = true;
-            return Snapshot;
-        }
-
-        public void Dispose()
-        {
-            if (!transferred) Snapshot.Dispose();
-        }
+        public IDisposable UseSnapshot() => _owner.GetDisposable();
+        public void Dispose() => _owner.Dispose();
     }
 
     private sealed class OwnedReportSnapshot : IDisposable

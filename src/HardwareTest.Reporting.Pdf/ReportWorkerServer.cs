@@ -25,7 +25,7 @@ internal static class ReportWorkerServer
         var response = request.Operation switch
         {
             ReportWorkerOperations.Compile => Compile(inputDirectory, outputDirectory, request),
-            ReportWorkerOperations.Preview => RenderPreview(inputDirectory, outputDirectory),
+            ReportWorkerOperations.Preview => RenderPreview(inputDirectory, outputDirectory, request.PageIndex),
             ReportWorkerOperations.InspectPdf => InspectPdf(inputDirectory),
             ReportWorkerOperations.PrintPage => RenderPrintPage(inputDirectory, outputDirectory, request.PageIndex),
             _ => throw new InvalidDataException("Unknown report worker operation."),
@@ -72,7 +72,7 @@ internal static class ReportWorkerServer
             _ = ReportWorkerLimits.ValidatePageGeometry(width, height);
     }
 
-    private static ReportWorkerResponse RenderPreview(string inputDirectory, string outputDirectory)
+    private static ReportWorkerResponse RenderPreview(string inputDirectory, string outputDirectory, int pageIndex)
     {
         if (!CanRender) throw new PlatformNotSupportedException();
         var path = Path.Combine(inputDirectory, ReportWorkerClient.InputPdfFileName);
@@ -80,14 +80,17 @@ internal static class ReportWorkerServer
         if (input.Length is < 1 or > ReportWorkerLimits.MaxInputPdfBytes)
             throw new InvalidDataException("PDF exceeds the 64 MiB preview input limit.");
         var (count, sizes) = InspectPdf(input, ReportWorkerLimits.MaxDocumentPages, "preview");
-        var shown = Math.Min(count, ReportWorkerLimits.MaxPreviewPages);
-        _ = ReportWorkerLimits.ValidatePreviewGeometry(
-            sizes.Take(shown));
+        if (pageIndex < -1 || pageIndex >= count)
+            throw new InvalidDataException("Requested preview page is outside the PDF.");
+        // -1 preserves the public batch preview API. The operator requests one page at a time.
+        var first = Math.Max(0, pageIndex);
+        var shown = pageIndex < 0 ? Math.Min(count, ReportWorkerLimits.MaxPreviewPages) : 1;
+        _ = ReportWorkerLimits.ValidatePreviewGeometry(sizes.Skip(first).Take(shown));
 
-        var response = new ReportWorkerResponse { Success = true };
+        var response = new ReportWorkerResponse { Success = true, PageCount = count };
         long aggregatePixels = 0;
         long aggregateBytes = 0;
-        for (var index = 0; index < shown; index++)
+        for (var index = first; index < first + shown; index++)
         {
             input.Position = 0;
             using var bitmap = Conversion.ToImage(input, new Index(index), leaveOpen: true,
@@ -149,22 +152,22 @@ internal static class ReportWorkerServer
         var (count, sizes) = InspectPdf(input, ReportWorkerLimits.MaxDocumentPages, "print");
         if (pageIndex < 0 || pageIndex >= count)
             throw new InvalidDataException("Requested print page is outside the PDF.");
-        var expected = ReportWorkerLimits.ValidatePrintGeometry(
+        var (expectedWidth, expectedHeight, _) = ReportWorkerLimits.ValidatePrintGeometry(
             sizes[pageIndex].WidthPoints, sizes[pageIndex].HeightPoints);
 
         input.Position = 0;
         using var bitmap = Conversion.ToImage(input, new Index(pageIndex), leaveOpen: true,
             options: new RenderOptions(
                 Dpi: ReportWorkerLimits.PrintDpi,
-                Width: expected.Width, Height: expected.Height,
+                Width: expectedWidth, Height: expectedHeight,
                 WithAspectRatio: false,
                 BackgroundColor: SKColors.White));
         ReportWorkerLimits.ValidateRenderedPrintPage(bitmap.Width, bitmap.Height);
-        if (bitmap.Width != expected.Width || bitmap.Height != expected.Height)
+        if (bitmap.Width != expectedWidth || bitmap.Height != expectedHeight)
             throw new InvalidDataException("The print renderer returned unexpected page dimensions.");
         using var image = SKImage.FromBitmap(bitmap);
         using var encoded = image.Encode(SKEncodedImageFormat.Png, 100);
-        if (encoded.Size is < 1 || encoded.Size > ReportWorkerLimits.MaxEncodedPrintBytes)
+        if (encoded.Size is < 1 or > ReportWorkerLimits.MaxEncodedPrintBytes)
             throw new InvalidDataException("Rendered print page exceeds the encoded output limit.");
         var fileName = ReportWorkerClient.PrintPageFileName;
         WriteEncodedPage(Path.Combine(outputDirectory, fileName), encoded, "print page");
