@@ -537,13 +537,16 @@ public sealed class RunBoardChildViewModelTests
     [InlineData(true)]
     public void Switching_between_station_health_and_dut_starts_a_fresh_session(bool healthFirst)
     {
-        static ProgramItemViewModel Program(string id, bool health) => new()
+        static ProgramItemViewModel Program(string id, bool health)
         {
-            Id = id,
-            DisplayName = id,
-            Path = id,
-            ProgramKind = health ? ProgramKinds.StationHealth : ProgramKinds.Dut,
-        };
+            return new()
+            {
+                Id = id,
+                DisplayName = id,
+                Path = id,
+                ProgramKind = health ? ProgramKinds.StationHealth : ProgramKinds.Dut,
+            };
+        }
 
         var session = new OperatorSession();
         ProgramItemViewModel? selected = Program("initial", healthFirst);
