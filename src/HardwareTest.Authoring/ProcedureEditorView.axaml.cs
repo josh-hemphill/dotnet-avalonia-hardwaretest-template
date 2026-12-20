@@ -218,6 +218,7 @@ public partial class ProcedureEditorView : UserControl
 
     private void OnReview(object? sender, RoutedEventArgs e) => Attempt(() =>
     {
+        CancelSearch();
         CommitFields();
         var pending = _session.ReviewChanges();
         var external = _session.ReviewExternalChanges();
@@ -235,6 +236,7 @@ public partial class ProcedureEditorView : UserControl
             ShowStatus("Add the row or cancel its form before applying the draft.");
             return;
         }
+        CancelSearch();
         if (!_session.HasChanges)
         {
             ShowStatus("No pending procedure edits.");
@@ -248,6 +250,7 @@ public partial class ProcedureEditorView : UserControl
 
     private void OnDiscard(object? sender, RoutedEventArgs e) => Attempt(() =>
     {
+        CancelSearch();
         if (HasLocalEdits && !Equals(DiscardProcedure.Content, "Confirm discard"))
         {
             DiscardProcedure.Content = "Confirm discard";

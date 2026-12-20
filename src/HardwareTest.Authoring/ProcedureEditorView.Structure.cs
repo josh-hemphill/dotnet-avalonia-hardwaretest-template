@@ -217,7 +217,8 @@ public partial class ProcedureEditorView
     private bool ResumePendingRow()
     {
         if (!HasRowFormEdits || _rowFormAnchor is not { } anchor) return false;
-        if (!StructureForm.IsVisible) RevealItem(1, anchor);
+        if (StructureForm.IsVisible) CancelSearch();
+        else RevealItem(1, anchor);
         DetailsScroll.Offset = default;
         FocusFormField();
         return true;

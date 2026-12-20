@@ -277,6 +277,61 @@ public sealed partial class InlineProcedureEditorTests
     }
 
     [AvaloniaTheory]
+    [InlineData("DiscardProcedure", "")]
+    [InlineData("DiscardProcedure", "Renamed")]
+    [InlineData("ReviewDraft", "Renamed")]
+    [InlineData("ApplyProcedure", "Mover")]
+    public void Draft_actions_keep_their_message_and_selection_after_a_cancelled_search(string action, string edit)
+    {
+        using var fixture = new AuthoringUiFixture();
+        InstallStructureFixture(fixture.WorkspaceRoot, "50");
+        fixture.ViewModel.Open(fixture.WorkspaceRoot);
+        var session = fixture.ViewModel.OpenProcedureEditor();
+        var ticks = new SearchQueue();
+        var discarded = false;
+        var editor = new ProcedureEditorView(_ => Assert.Fail("No draft to apply."), () => discarded = true)
+        {
+            ScheduleSearch = ticks.Schedule
+        };
+        editor.LoadSession(session, null, true);
+        var window = new Window { Content = editor };
+        window.Show();
+        try
+        {
+            var items = editor.FindControl<ListBox>("ProcedureEntries")!;
+            var search = editor.FindControl<TextBox>("ProcedureSearch")!;
+            var status = editor.FindControl<TextBlock>("ProcedureStatus")!;
+            var button = editor.FindControl<Button>(action)!;
+            search.Text = "Mover";
+            ticks.Dispatch(cancelled: 0, active: 1);
+            var rows = items.ItemsSource;
+            var selected = Assert.IsType<ProcedureTreeRow>(items.SelectedItem);
+            var name = fixture.Control<TextBox>("Display name", editor);
+            name.Text = edit;
+            search.Text = "No matches";
+            AuthoringUiFixture.Click(button);
+            var message = status.Text;
+            Assert.False(string.IsNullOrEmpty(message));
+            Assert.False(discarded);
+            Assert.Equal("Mover", search.Text);
+            ticks.Dispatch(cancelled: 1, active: 0);
+            Assert.Equal(message, status.Text);
+            Assert.Same(rows, items.ItemsSource);
+            Assert.Same(selected, items.SelectedItem);
+            Assert.Equal(edit, name.Text);
+            Assert.Equal(action == "ReviewDraft", session.HasChanges);
+
+            if (action == "DiscardProcedure")
+            {
+                Assert.Equal("Confirm discard", button.Content);
+                AuthoringUiFixture.Click(button);
+                Assert.True(discarded);
+            }
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaTheory]
     [InlineData("ResumeRow")]
     [InlineData("AddItem")]
     [InlineData("MoveTo")]
@@ -332,6 +387,70 @@ public sealed partial class InlineProcedureEditorTests
             modes.SelectedIndex = 0;
             Assert.Equal("corrected", search.Text);
             Assert.Equal("Mover corrected", Assert.IsType<ProcedureTreeRow>(items.SelectedItem).Item.Name);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaTheory]
+    [InlineData("AddItem", "ApplyProcedure")]
+    [InlineData("AddItem", "AddItem")]
+    [InlineData("AddItem", "RemoveItem")]
+    [InlineData("AddItem", "MoveEarlier")]
+    [InlineData("AddItem", "MoveLater")]
+    [InlineData("DuplicateRow", "ApplyProcedure")]
+    [InlineData("DuplicateRow", "AddItem")]
+    [InlineData("DuplicateRow", "RemoveItem")]
+    [InlineData("DuplicateRow", "MoveEarlier")]
+    [InlineData("DuplicateRow", "MoveLater")]
+    public void Resuming_a_visible_row_cancels_search_and_keeps_focus_until_confirmation(string begin, string action)
+    {
+        using var fixture = new AuthoringUiFixture();
+        InstallLargeProcedure(fixture.WorkspaceRoot);
+        fixture.ViewModel.Open(fixture.WorkspaceRoot);
+        var session = fixture.ViewModel.OpenProcedureEditor();
+        var ticks = new SearchQueue();
+        ProgramDraft? applied = null;
+        var editor = new ProcedureEditorView(draft => applied = draft, () => { }) { ScheduleSearch = ticks.Schedule };
+        editor.LoadSession(session, null, true);
+        var window = new Window { Content = editor };
+        window.Show();
+        try
+        {
+            var items = editor.FindControl<ListBox>("ProcedureEntries")!;
+            var search = editor.FindControl<TextBox>("ProcedureSearch")!;
+            editor.FindControl<TabStrip>("ProcedureMode")!.SelectedIndex = 1;
+            search.Text = "case-17";
+            ticks.Dispatch(cancelled: 0, active: 1);
+            var rows = items.ItemsSource;
+            var selected = Assert.IsType<ProcedureTreeRow>(items.SelectedItem);
+            Assert.Equal("case-17", selected.Item.Name);
+            AuthoringUiFixture.Click(editor.FindControl<Button>(begin)!);
+            var fields = editor.FindControl<StackPanel>("StructureFields")!;
+            var id = fixture.Control<TextBox>(begin == "AddItem" ? "Case ID" : "New row ID", fields);
+            id.Text = "case-new";
+            if (begin == "AddItem") fixture.Control<TextBox>("Routes", fields).Text = "rail/A";
+
+            Assert.True(search.Focus());
+            search.Text = "No matches";
+            AuthoringUiFixture.Click(editor.FindControl<Button>(action)!);
+            Assert.True(id.IsFocused);
+            ticks.Dispatch(cancelled: 1, active: 0);
+            Assert.True(id.IsEffectivelyVisible);
+            Assert.True(id.IsFocused);
+            Assert.Equal("case-new", id.Text);
+            Assert.Equal("case-17", search.Text);
+            Assert.Same(rows, items.ItemsSource);
+            Assert.Same(selected, items.SelectedItem);
+            Assert.False(session.HasChanges);
+            Assert.Null(applied);
+
+            AuthoringUiFixture.Click(editor.FindControl<Button>("ConfirmStructure")!);
+            Assert.Equal("case-new", Assert.IsType<ProcedureTreeRow>(items.SelectedItem).Item.Name);
+            Assert.True(session.HasChanges);
+            Assert.Null(applied);
+            AuthoringUiFixture.Click(editor.FindControl<Button>("ApplyProcedure")!);
+            Assert.NotNull(applied);
+            Assert.Contains("case-new", applied.ImportedData["tables/routes.json"], StringComparison.Ordinal);
         }
         finally { window.Close(); }
     }
