@@ -28,6 +28,8 @@ The command first validates the plan against the seed using mock factories. A pa
 
 The optional check runs in an isolated process with a 15-second timeout. It checks enabled IVI VISA.NET registrations and asks the resource manager for GPIB interface names only. The application opens no VISA session and sends no instrument query, clear or reset. A provider may initialize its driver during enumeration. Missing interface names describe what VISA exposes. They cannot prove a controller is absent. A successful check leaves the instruments, identity, wiring, command support and safety procedures unverified.
 
+If a check fails or times out, Operator requests termination and waits up to two seconds for confirmation. If exit is still unconfirmed, **keep the station idle**. Operator blocks new runs, mode changes and other exclusive bench actions until it confirms exit. Leave Operator open and wait for the exit notice. The command line returns 2 when exit is unconfirmed and cannot enforce an Operator lock. Keep Operator closed in that case. Before restarting Operator, retrying or using a vendor utility, have station support confirm that the inventory helper has exited and the provider is ready. Restarting the application alone cannot establish this.
+
 ## Qualification and rollback
 
 Before rollout, validate an approved clean x64 image with missing components, an image with the controller driver or board mapping unavailable, and a provisioned station. Compare the reported interfaces with the vendor utility. Confirm that mock and scripted settings yield **Unverified** without invoking the vendor runtime.

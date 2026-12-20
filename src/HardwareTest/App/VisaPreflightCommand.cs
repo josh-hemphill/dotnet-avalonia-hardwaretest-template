@@ -69,8 +69,12 @@ internal static class VisaPreflightCommand
     }
 
     internal static VisaRuntimeResult RunIsolated(string[] controllers)
+        => StartInventory(controllers).Result;
+
+    internal static VisaInventoryAttempt StartInventory(string[] controllers)
     {
-        if (VisaRuntimeInventory.CheckPlatform() is { } unavailable) return unavailable;
+        if (VisaRuntimeInventory.CheckPlatform() is { } unavailable) return new(unavailable);
+        InventoryProcess helper;
         try
         {
             var start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "HardwareTest.exe"))
@@ -81,32 +85,80 @@ internal static class VisaPreflightCommand
                 RedirectStandardOutput = true,
                 ArgumentList = { Worker, string.Join(',', controllers) },
             };
-            using var child = Process.Start(start) ?? throw new IOException();
+            helper = new InventoryProcess(Process.Start(start) ?? throw new IOException());
+        }
+        catch (Exception) { return new(Failed()); }
+        return CheckHelper(helper);
+    }
+
+    private static VisaRuntimeResult Failed() => VisaRuntimeResult.Unverified(
+        "The isolated inventory check failed. Verify station policy and repair the x64 IVI VISA installation.");
+
+    internal static VisaInventoryAttempt CheckHelper(IVisaInventoryHelper helper)
+    {
+        var timedOut = false;
+        VisaRuntimeResult? result = null;
+        try
+        {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            result = helper.ReadAfterExit(deadline.Token);
+        }
+        catch (OperationCanceledException) { timedOut = true; }
+        catch (Exception) { /* A read failure does not establish that the helper exited. */ }
+
+        if (result is not null || StopAndConfirmExit(helper))
+        {
+            helper.Dispose();
+            return new(result ?? (timedOut
+                ? VisaRuntimeResult.Unverified("The check timed out after 15 seconds. Check the provider and controller driver in the vendor utility.")
+                : Failed()));
+        }
+
+        return new(VisaRuntimeResult.Unverified(
+            "Inventory helper exit is unconfirmed. Keep the station idle. Do not restart Operator or retry until the helper exits. Contact station support if it persists."),
+            ObserveExitAsync(helper));
+    }
+
+    private static bool StopAndConfirmExit(IVisaInventoryHelper helper)
+    {
+        try
+        {
+            if (helper.WaitForExit(0)) return true;
+            helper.Kill();
+            return helper.WaitForExit(2000);
+        }
+        catch (Exception) { return false; }
+    }
+
+    private static async Task ObserveExitAsync(IVisaInventoryHelper helper)
+    {
+        while (true)
+        {
+            await Task.Delay(250).ConfigureAwait(false);
             try
             {
-                var output = child.StandardOutput.ReadToEndAsync(deadline.Token);
-                child.WaitForExitAsync(deadline.Token).GetAwaiter().GetResult();
-                var text = output.GetAwaiter().GetResult();
-                if (child.ExitCode == 0 && JsonSerializer.Deserialize(text, VisaInventoryJson.Default.VisaRuntimeResult)
-                    is { Message.Length: > 0 } result && Enum.IsDefined(result.Status))
-                {
-                    return result;
-                }
+                if (helper.WaitForExit(0)) break;
             }
-            catch (OperationCanceledException)
-            {
-                if (!child.HasExited)
-                {
-                    child.Kill(entireProcessTree: true);
-                    if (!child.WaitForExit(2000))
-                        return VisaRuntimeResult.Unverified("Inventory helper is still active. Close Operator and check the vendor runtime before retrying.");
-                }
-                return VisaRuntimeResult.Unverified("The check timed out after 15 seconds. Check the provider and controller driver in the vendor utility.");
-            }
+            catch (Exception) { /* Keep the original handle and continue waiting for confirmation. */ }
         }
-        catch (Exception) { /* A failed helper cannot establish provider or controller absence. */ }
-        return VisaRuntimeResult.Unverified("The isolated inventory check failed. Verify station policy and repair the x64 IVI VISA installation.");
+        helper.Dispose();
+    }
+
+    private sealed class InventoryProcess(Process child) : IVisaInventoryHelper
+    {
+        public VisaRuntimeResult ReadAfterExit(CancellationToken token)
+        {
+            var output = child.StandardOutput.ReadToEndAsync(token);
+            child.WaitForExitAsync(token).GetAwaiter().GetResult();
+            var text = output.GetAwaiter().GetResult();
+            return child.ExitCode == 0 && JsonSerializer.Deserialize(text, VisaInventoryJson.Default.VisaRuntimeResult)
+                is { Message.Length: > 0 } result && Enum.IsDefined(result.Status)
+                    ? result : Failed();
+        }
+
+        public bool WaitForExit(int milliseconds) => child.WaitForExit(milliseconds);
+        public void Kill() => child.Kill(entireProcessTree: true);
+        public void Dispose() => child.Dispose();
     }
 
     internal static int ExitCode(VisaRuntimeResult result) => result.Status switch
@@ -116,6 +168,15 @@ internal static class VisaPreflightCommand
         _ => 1,
     };
 }
+
+internal interface IVisaInventoryHelper : IDisposable
+{
+    VisaRuntimeResult ReadAfterExit(CancellationToken token);
+    bool WaitForExit(int milliseconds);
+    void Kill();
+}
+
+internal sealed record VisaInventoryAttempt(VisaRuntimeResult Result, Task? PendingExit = null);
 
 [JsonSerializable(typeof(VisaRuntimeResult))]
 internal partial class VisaInventoryJson : JsonSerializerContext;

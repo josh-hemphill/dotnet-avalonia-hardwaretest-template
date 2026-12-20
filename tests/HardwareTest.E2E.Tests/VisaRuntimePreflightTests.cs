@@ -116,7 +116,7 @@ public sealed class VisaRuntimePreflightTests : IDisposable
             {
                 Assert.Equal(BenchOperation.VisaPreflight, bench.Current);
                 calls++;
-                return VisaRuntimeInventory.Inspect(expected, () => false, _ => []);
+                return new(VisaRuntimeInventory.Inspect(expected, () => false, _ => []));
             },
         };
         shown.Main.NavigateToPageId("Instruments");
@@ -156,6 +156,112 @@ public sealed class VisaRuntimePreflightTests : IDisposable
         Assert.Equal(0, guard.Calls);
         Assert.Null(bench.Current);
         Assert.Empty(vm.DiscoveredVisa);
+    }
+
+    [AvaloniaTheory]
+    [InlineData("kill-failed")]
+    [InlineData("exit-delayed")]
+    [InlineData("wait-failed")]
+    public async Task Inventory_retains_the_bench_until_helper_exit(string failure)
+    {
+        var app = E2EHarness.RequireApp();
+        var store = new SettingsStore(_root.FullName);
+        store.AppSettings.UseMockVisa = false;
+        store.AppSettings.NativeGpibEndpoints = Station().NativeGpibEndpoints;
+        var bench = new BenchOperationCoordinator();
+        var guard = new NoIo();
+        using var helper = new InventoryHelper(failure);
+        var vm = new InstrumentsViewModel(store, guard, app.Services.GetRequiredService<IOpenTapHostCatalog>(), guard,
+            visaModeController: guard, bench: bench)
+        {
+            CheckRuntime = _ => VisaPreflightCommand.CheckHelper(helper),
+        };
+
+        var check = vm.CheckVisaRuntimeCommand.ExecuteAsync();
+        try
+        {
+            await E2EHarness.WaitUntilAsync(() => vm.Status.Contains("exit is unconfirmed", StringComparison.Ordinal));
+            await E2EHarness.WaitUntilAsync(() => helper.Rechecked);
+            Assert.True(vm.IsBusy);
+            Assert.False(helper.Disposed);
+            Assert.False(check.IsCompleted);
+            Assert.Equal(1, helper.Kills);
+            Assert.Equal(BenchOperation.VisaPreflight, bench.Current);
+            Assert.False(bench.TryEnter(BenchOperation.Run, out _, out _));
+            Assert.False(bench.TryEnter(BenchOperation.ModeSwap, out _, out _));
+        }
+        finally
+        {
+            helper.Exited = true;
+            await check.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        Assert.True(helper.Disposed);
+        Assert.False(vm.IsBusy);
+        Assert.Contains("has exited", vm.Status, StringComparison.Ordinal);
+        Assert.Equal(0, guard.Calls);
+        foreach (var operation in new[] { BenchOperation.Run, BenchOperation.ModeSwap })
+        {
+            Assert.True(bench.TryEnter(operation, out var lease, out _));
+            lease!.Dispose();
+        }
+    }
+
+    [Fact]
+    public void Confirmed_termination_does_not_delay_retry()
+    {
+        using var helper = new InventoryHelper("timeout");
+        var attempt = VisaPreflightCommand.CheckHelper(helper);
+        Assert.Equal(VisaRuntimeStatus.Unverified, attempt.Result.Status);
+        Assert.Contains("timed out", attempt.Result.Message, StringComparison.Ordinal);
+        Assert.Null(attempt.PendingExit);
+        Assert.True(helper.Disposed);
+        Assert.Equal(1, helper.Kills);
+        Assert.Equal(2000, helper.LastWait);
+    }
+
+    [Fact]
+    public void Confirmed_normal_exit_preserves_the_result()
+    {
+        using var helper = new InventoryHelper("success");
+        var attempt = VisaPreflightCommand.CheckHelper(helper);
+        Assert.Equal(VisaRuntimeStatus.Available, attempt.Result.Status);
+        Assert.Null(attempt.PendingExit);
+        Assert.True(helper.Disposed);
+        Assert.Equal(0, helper.Kills);
+    }
+
+    private sealed class InventoryHelper(string failure) : IVisaInventoryHelper
+    {
+        internal volatile bool Exited;
+        internal volatile bool Rechecked;
+        internal bool Disposed { get; private set; }
+        internal int Kills { get; private set; }
+        internal int LastWait { get; private set; }
+
+        public VisaRuntimeResult ReadAfterExit(CancellationToken token) => failure switch
+        {
+            "success" => new(VisaRuntimeStatus.Available, "Controller available"),
+            "wait-failed" => throw new IOException(),
+            _ => throw new OperationCanceledException(token),
+        };
+
+        public bool WaitForExit(int milliseconds)
+        {
+            LastWait = milliseconds;
+            if (Kills != 0 && milliseconds == 0) Rechecked = true;
+            if (failure == "wait-failed" && Kills != 0 && !Exited) throw new IOException();
+            return Exited;
+        }
+
+        public void Kill()
+        {
+            Kills++;
+            if (failure == "kill-failed") throw new InvalidOperationException();
+            if (failure == "timeout") Exited = true;
+        }
+
+        public void Dispose() => Disposed = true;
     }
 
     [Fact]
