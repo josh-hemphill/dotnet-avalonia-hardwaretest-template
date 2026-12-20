@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.ComponentModel;
 using System.Xml.Serialization;
 using HardwareTest.Core.Hardware;
@@ -132,6 +133,7 @@ public sealed partial class RegisteredInstrument : Instrument
     private SyncDeviceClient? _client;
     private DeviceBinding? _openedBinding;
     private DeviceBinding? _composedBinding;
+    private FrozenDictionary<string, BindingSettingSource>? _slotTimeoutSources;
     private Guid? _compositionOwner;
     private DeviceBinding? _compositionRawBinding;
     private bool _compositionReleased;
@@ -225,7 +227,8 @@ public sealed partial class RegisteredInstrument : Instrument
         }
         finally { lock (_sync) { _opening = false; _shutdown?.ObserveDrain(); } }
     }
-    internal Action ComposeExistingRunOwner(DeviceBinding effective, Guid owner)
+    internal Action ComposeExistingRunOwner(DeviceBinding effective, Guid owner,
+        FrozenDictionary<string, BindingSettingSource> slotTimeoutSources)
     {
         lock (_sync)
         {
@@ -234,6 +237,7 @@ public sealed partial class RegisteredInstrument : Instrument
             if (owner == Guid.Empty) throw new ArgumentException("Run composition requires an owner.", nameof(owner));
             _compositionOwner = owner; _compositionRawBinding = Binding; _compositionReleased = false;
             var previous = _composedBinding; _composedBinding = effective;
+            _slotTimeoutSources = slotTimeoutSources;
             return () =>
             {
                 lock (_sync)
@@ -241,6 +245,7 @@ public sealed partial class RegisteredInstrument : Instrument
                     if (_compositionOwner != owner) throw new InvalidOperationException("Run composition ownership does not match.");
                     if (_opening || _closing || _client is not null || _handle is not null || IsConnected)
                         throw new InvalidOperationException("Cannot restore a run binding before actual resource release.");
+                    _slotTimeoutSources = null;
                     _shutdown = null; _composedBinding = previous; _compositionOwner = null; _compositionRawBinding = null; _compositionReleased = false;
                 }
             };
@@ -294,6 +299,9 @@ public sealed partial class RegisteredInstrument : Instrument
     }
     private OpenTapDevicePresentation Presentation(DeviceBinding binding, DeviceExecutionPolicy policy, string? authoredLogicalSlot = null)
     {
+        if (authoredLogicalSlot is not null && _slotTimeoutSources?.TryGetValue(authoredLogicalSlot, out var source) == true
+            && source != binding.IoTimeoutSource)
+            binding = binding with { IoTimeoutSource = source };
         var presentation = DescribeBinding(binding, policy, Name, authoredLogicalSlot);
         if (presentation.HostClaims.TryGetValue(CommissioningKey.DigestClaim, out var digest))
             RegisteredDevices.RegisterCommissioning?.Invoke(new(binding.Address, binding.DriverId, digest), binding.Commissioning);

@@ -254,7 +254,14 @@ public sealed partial class PlanInitializationWindow : Window
         Control target = message.Contains("display name", StringComparison.OrdinalIgnoreCase) ? _name
             : message.Contains("family", StringComparison.OrdinalIgnoreCase) ? _family
             : message.Contains("ID", StringComparison.OrdinalIgnoreCase) || message.Contains("already exists", StringComparison.OrdinalIgnoreCase) ? _id
+            : message.StartsWith("I/O timeout", StringComparison.Ordinal) ? _timeout
             : message.Contains("destination", StringComparison.OrdinalIgnoreCase) || message.Contains("filename", StringComparison.OrdinalIgnoreCase) ? _destination : _error;
+        if (target == _timeout && !_timeout.IsEffectivelyVisible)
+        {
+            // A timeout entered before going Back must remain reachable on the next review.
+            _stage = _guided ? 1 : 2;
+            ShowStage();
+        }
         if (!target.IsEffectivelyVisible || !target.IsEffectivelyEnabled) target = _error;
         target.Focusable = true;
         if (target is TextBox field) AutomationProperties.SetHelpText(field, message);

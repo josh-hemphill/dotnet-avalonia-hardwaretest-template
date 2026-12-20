@@ -1,8 +1,11 @@
 using System.Globalization;
 using System.Reflection;
+using System.Text.Json;
 using HardwareTest.Core.Hardware;
+using HardwareTest.Core.Settings;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Plugins.Instruments;
+using HardwareTest.Tests.Fixtures;
 using InstrumentComponents.Drivers;
 using InstrumentComponents.Drivers.Catalog;
 using InstrumentComponents.Runtime;
@@ -144,6 +147,79 @@ public sealed class NativeGpibTransportTests
             finally { device.Close(); }
             Assert.True(visa.Disposed);
             Assert.Equal(plan, device.IoTimeoutMilliseconds);
+        }
+        finally { _ = InstrumentComponentsScpiIo.TryRegisterProvider(broker); }
+    }
+
+    [Theory]
+    [InlineData(null, 5000, false)]
+    [InlineData(null, 5000, true)]
+    [InlineData(30_000, 30_000, false)]
+    [InlineData(30_000, 30_000, true)]
+    [InlineData(null, 30_000, false)]
+    [InlineData(null, 30_000, true)]
+    public async Task Shared_owner_compares_effective_io_timeout_and_preserves_each_slot_source(int? station, int explicitValue, bool reversed)
+    {
+        var route = new NativeGpibEndpoint(Address, IoTimeoutMilliseconds: station);
+        var context = new StationDeviceContext("program", [route], new Dictionary<string, string> { ["A"] = Address, ["B"] = Address });
+        var inherited = new RegisteredInstrument { Name = "A", DriverId = "keysight.34461a" };
+        var authored = new RegisteredInstrument { Name = "B", DriverId = inherited.DriverId, IoTimeoutMilliseconds = explicitValue };
+        var a = new DeviceOperationStep { Name = "A reading", Instrument = inherited, PublicationPolicy = InstrumentComponents.OpenTap.CatalogPublicationPolicy.TypedV1 };
+        var b = new DeviceOperationStep { Name = "B reading", Instrument = authored, PublicationPolicy = InstrumentComponents.OpenTap.CatalogPublicationPolicy.TypedV1 };
+        var plan = new global::OpenTap.TestPlan();
+        plan.ChildTestSteps.Add(reversed ? b : a);
+        plan.ChildTestSteps.Add(reversed ? a : b);
+        RegisteredDevices.SharePlanResources(plan);
+        var opens = 0;
+        var visa = MakeVisa();
+        visa.Reply = "1.25"u8.ToArray();
+        var native = new NativeGpibTransport([route], (_, _, milliseconds) =>
+        {
+            opens++;
+            Assert.Equal(explicitValue, milliseconds);
+            return visa.Session;
+        });
+        var broker = UnusedBroker();
+        Assert.True(InstrumentComponentsScpiIo.TryRegisterTransport(broker, native));
+        try
+        {
+            if ((station ?? 5000) != explicitValue)
+            {
+                _ = Assert.Throws<InvalidOperationException>(() => PlanDeviceOverlay.ValidateVisaBindings(plan, context));
+                _ = Assert.Throws<InvalidOperationException>(() => PlanDeviceOverlay.Apply(plan, context));
+                Assert.Equal(0, opens);
+            }
+            else
+            {
+                PlanDeviceOverlay.ValidateVisaBindings(plan, context);
+                using var overlay = PlanDeviceOverlay.Apply(plan, context);
+                var owner = Assert.Single(overlay.RegisteredOwners);
+                Assert.Same(owner, a.Instrument);
+                Assert.Same(owner, b.Instrument);
+                Assert.Equal(0, opens);
+                using var root = new TempDataDirectory();
+                using var run = new OpenTapRunContext(new AppSettings { UseMockVisa = true, DataDirectory = root.Path }, Serilog.Log.Logger);
+                var summary = await run.ExecuteAsync(plan, "Shared meter", null, null, null, default, "test",
+                    (_, _, _, _, _) => { }, (_, name) => name, null, null, null,
+                    authoredSlots: overlay.AuthoredSlots, compositionOwner: overlay.Owner);
+                Assert.Equal(1, opens);
+                Assert.Equal(2, summary.Samples.Count);
+                foreach (var step in new[] { a, b })
+                {
+                    var slot = overlay.AuthoredSlots[step.Id];
+                    var sample = Assert.Single(summary.Samples, value => value.AuthoredLogicalSlot == slot);
+                    Assert.Equal(reversed ? "B" : "A", sample.ActualOwnerSlot);
+                    using var claims = JsonDocument.Parse(sample.InstrumentResult!.Parameters["HostDeclaredCommissioning"]);
+                    Assert.Equal(explicitValue.ToString(CultureInfo.InvariantCulture), claims.RootElement.GetProperty("IoTimeoutMilliseconds").GetString());
+                    var expected = step == a ? (station.HasValue ? "Station" : "Unspecified") : (station.HasValue ? "PlanAndStation" : "Plan");
+                    Assert.Equal(expected, claims.RootElement.GetProperty("IoTimeoutSource").GetString());
+                }
+                Assert.True(visa.Disposed);
+            }
+            Assert.Same(inherited, a.Instrument);
+            Assert.Same(authored, b.Instrument);
+            Assert.Null(inherited.IoTimeoutMilliseconds);
+            Assert.Equal(explicitValue, authored.IoTimeoutMilliseconds);
         }
         finally { _ = InstrumentComponentsScpiIo.TryRegisterProvider(broker); }
     }

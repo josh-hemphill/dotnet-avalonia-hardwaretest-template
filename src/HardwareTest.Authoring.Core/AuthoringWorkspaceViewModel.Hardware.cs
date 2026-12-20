@@ -140,7 +140,7 @@ public sealed partial class AuthoringWorkspaceViewModel
         => int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out timeout)
             && timeout is >= IviVisaSessionFactory.MinIoTimeoutMilliseconds and <= IviVisaSessionFactory.MaxIoTimeoutMilliseconds;
 
-    private static string NormalizeIoTimeout(string value)
+    public static string NormalizeIoTimeout(string value)
         => TryParseIoTimeout(value, out var timeout)
             ? timeout.ToString(CultureInfo.InvariantCulture)
             : throw new AuthoringWorkspaceException("I/O timeout must be between 100 and 120000 milliseconds.");

@@ -109,18 +109,32 @@ internal sealed class PlanDeviceOverlay : IDisposable
         }
 
         var replacements = new List<(object Target, PropertyInfo Property, Instrument Original, Instrument Replacement)>();
-        var existingOwners = new List<(RegisteredInstrument Owner, DeviceBinding Binding)>();
+        var existingOwners = new List<(RegisteredInstrument Owner, DeviceBinding Binding,
+            FrozenDictionary<string, BindingSettingSource> TimeoutSources)>();
         foreach (var group in references.GroupBy(item => item.Binding!.Address, StringComparer.Ordinal))
         {
             var first = group.First(); var policy = ((RegisteredInstrument)first.Resource).ExecutionPolicy;
-            if (group.Any(item => item.Binding != first.Binding || ((RegisteredInstrument)item.Resource).ExecutionPolicy != policy))
-                throw new InvalidOperationException($"Effective endpoint '{group.Key}' has incompatible per-slot device declarations.");
+            // Timeout provenance belongs to a logical slot. Sharing still requires the
+            // same effective transfer budget and every other binding and policy field.
+            var sources = new Dictionary<string, BindingSettingSource>(StringComparer.OrdinalIgnoreCase);
+            foreach (var item in group)
+            {
+                var binding = item.Binding!;
+                if (binding with { IoTimeoutSource = first.Binding!.IoTimeoutSource } != first.Binding
+                    || ((RegisteredInstrument)item.Resource).ExecutionPolicy != policy
+                    || (sources.TryGetValue(item.Slot, out var previous) && previous != binding.IoTimeoutSource))
+                    throw new InvalidOperationException($"Effective endpoint '{group.Key}' has incompatible per-slot device declarations.");
+                sources[item.Slot] = binding.IoTimeoutSource;
+            }
             if (legacyVisa.ContainsKey(group.Key)) throw new InvalidOperationException("An endpoint cannot mix registered and legacy owners.");
             var fixedResources = group.Where(item => !item.Property.CanWrite).Select(item => item.Resource).Distinct<Instrument>(ReferenceEqualityComparer.Instance).ToArray();
             if (fixedResources.Length > 1) throw new InvalidOperationException("Two distinct read-only instrument references cannot share one physical owner. Expose a rebindable slot.");
             if (inspectOnly) continue;
             var owner = fixedResources.Length == 1 ? (RegisteredInstrument)fixedResources[0] : ((RegisteredInstrument)first.Resource).CreateRunOwner(first.Binding!);
-            existingOwners.Add((owner, first.Binding!));
+            var ownerBinding = fixedResources.Length == 1
+                ? group.First(item => ReferenceEquals(item.Resource, owner)).Binding!
+                : first.Binding!;
+            existingOwners.Add((owner, ownerBinding, sources.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase)));
             foreach (var item in group.Where(item => item.Property.CanWrite)) replacements.Add((item.Step, item.Property, item.Resource, owner));
         }
         var overlay = new PlanDeviceOverlay(logical.ToFrozenDictionary())
@@ -135,7 +149,7 @@ internal sealed class PlanDeviceOverlay : IDisposable
                 overlay._restore.Add(resource.ApplyStationSerialEndpoint(endpoint, stationDataDirectory
                     ?? throw new InvalidOperationException("A serial station binding requires a station data directory.")).Dispose);
             }
-            foreach (var item in existingOwners) overlay._restore.Add(item.Owner.ComposeExistingRunOwner(item.Binding, overlay.Owner));
+            foreach (var item in existingOwners) overlay._restore.Add(item.Owner.ComposeExistingRunOwner(item.Binding, overlay.Owner, item.TimeoutSources));
             foreach (var (Target, Property, Original, Replacement) in replacements)
             {
                 overlay._restore.Add(() => Property.SetValue(Target, Original));

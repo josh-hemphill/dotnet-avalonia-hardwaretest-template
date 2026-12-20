@@ -35,7 +35,7 @@ In Authoring, leave the registered instrument's **I/O timeout** blank to inherit
 
 Other legacy VISA instruments have no shared way to apply an endpoint timeout. Preflight and Run reject an explicit station value for those slots, even 5000 ms. Leave the endpoint timeout blank or use a registered or published instrument that supports it.
 
-Typed results record the effective `IoTimeoutMilliseconds` and `IoTimeoutSource` in `HostDeclaredCommissioning`. Sources are `Plan`, `Station`, `PlanAndStation` and `Unspecified` (the 5000 ms fallback). This setting leaves sweep, workflow, cleanup, interface-clear and worker stop deadlines unchanged.
+Typed results record the effective `IoTimeoutMilliseconds` and `IoTimeoutSource` in `HostDeclaredCommissioning`. Sources are `Plan`, `Station`, `PlanAndStation` and `Unspecified` (the 5000 ms fallback). Distinct registered slots can share a device when their effective timeouts and other device settings agree. Each typed result retains the source for its own logical slot, even when another slot owns the connection. This setting leaves sweep, workflow, cleanup, interface-clear and worker stop deadlines unchanged.
 
 Use a matched Authoring, deployment, Operator and Worker build. Deployment checks the pinned release for station timeout support before staging a configured value, including one inherited from saved settings. Operator and Worker require matching protocol versions before loading a plan. Older settings readers can silently ignore a configured timeout, so keep each release’s settings in a separate directory.
 

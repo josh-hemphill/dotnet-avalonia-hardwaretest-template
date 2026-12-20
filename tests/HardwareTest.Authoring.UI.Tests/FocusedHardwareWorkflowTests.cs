@@ -67,6 +67,34 @@ public sealed class FocusedHardwareWorkflowTests
         Assert.True(draft.ContentEquals(AuthoringDocumentSnapshot.Capture(vm.SelectedProgram!)));
     }
 
+    [AvaloniaFact]
+    public async Task Binding_timeout_hint_follows_the_adapter_being_edited()
+    {
+        using var fixture = new AuthoringUiFixture(rememberWorkspace: true);
+        _ = fixture.Show();
+        fixture.OpenRememberedWorkspace();
+        await fixture.WaitForReadinessAsync();
+        CurrentHardwareUiFixture.Prepare(fixture);
+        await fixture.WaitForReadinessAsync();
+        var vm = fixture.ViewModel;
+        _ = vm.InitializePlan(new("timeout-hint")
+        {
+            Instruments = [new("Supply", CurrentHardwareUiFixture.TypeId, "TCPIP::192.0.2.1::INSTR")]
+        });
+        await fixture.WaitForReadinessAsync();
+        fixture.NavigateTask(1);
+        AuthoringUiFixture.Click(fixture.Control<Button>("Load selected binding"));
+        var timeout = fixture.Control<TextBox>("Hardware adapter timeout");
+        Assert.True(timeout.IsEffectivelyEnabled);
+        Assert.Equal("Adapter default (5000 ms)", timeout.PlaceholderText);
+
+        var type = fixture.Control<ComboBox>("Hardware adapter type");
+        type.SelectedItem = vm.InstrumentTypeChoices.Single(adapter => adapter.TypeId == HardwareTest.OpenTap.Plugins.Instruments.DeviceDriverCatalog.RegisteredTypeId);
+        AuthoringUiFixture.Drain();
+        Assert.Contains("Inherit station", timeout.PlaceholderText);
+        Assert.Equal(CurrentHardwareUiFixture.TypeId, vm.SelectedInstrument!.TypeId);
+    }
+
     [AvaloniaTheory]
     [InlineData("99", "100")]
     [InlineData("120001", "120000")]
