@@ -117,7 +117,7 @@ public sealed class ReportRequestWriterTests
         var prefix = "{\"operation\":\"compile\",\"template\":\"" + new string('x', 17_000) + "\\n";
         var incompletePair = Encoding.UTF8.GetBytes(prefix + "\\uD800\"}");
         var error = Assert.Throws<JsonException>(() => ReportRequestJson.Read(incompletePair));
-        Assert.IsType<InvalidOperationException>(error.InnerException);
+        _ = Assert.IsType<InvalidOperationException>(error.InnerException);
 
         // A short Unicode escape leaves room for a replacement character.
         // Reject invalid input both with and without that extra capacity.
@@ -133,9 +133,9 @@ public sealed class ReportRequestWriterTests
     [Fact]
     public void Empty_incomplete_and_null_request_documents_are_rejected()
     {
-        Assert.Throws<JsonException>(() => ReportRequestJson.Read([]));
-        Assert.Throws<JsonException>(() => ReportRequestJson.Read("{"u8));
-        Assert.Throws<InvalidDataException>(() => ReportRequestJson.Read("null"u8));
+        _ = Assert.Throws<JsonException>(() => ReportRequestJson.Read([]));
+        _ = Assert.Throws<JsonException>(() => ReportRequestJson.Read("{"u8));
+        _ = Assert.Throws<InvalidDataException>(() => ReportRequestJson.Read("null"u8));
     }
 
     [Theory]
