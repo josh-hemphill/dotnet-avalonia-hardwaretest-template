@@ -233,8 +233,9 @@ public sealed class TypstReportService(
     {
         var normalized = NormalizeKinds([kind]);
         var resolved = normalized[0];
-        // Consume the caller's mutable graph before yielding. Only template strings,
-        // the immutable template identity and the requested scope cross the queue.
+        cancellationToken.ThrowIfCancellationRequested();
+        // Capture the source before preparing the caller's mutable data for the queue.
+        var source = string.IsNullOrWhiteSpace(run.RunId) ? null : new RunEvidenceFiles.PreviewSource(_runStore, run.RunId);
         var scope = new TestRunRecord
         {
             RunId = run.RunId,
@@ -247,10 +248,11 @@ public sealed class TypstReportService(
         var request = PrepareTemplate(run, resolved, history: null, KindTitle(resolved), cancellationToken, compileIdentity);
         return await Task.Run(async () =>
         {
-            if (string.IsNullOrWhiteSpace(scope.RunId)) return CompileTemplateCore(request, cancellationToken);
+            if (source is null) return CompileTemplateCore(request, cancellationToken);
             var revision = await ReadPreviewRevisionAsync(scope, cancellationToken).ConfigureAwait(false);
+            source.RequireUnchanged();
             var pdf = CompileTemplateCore(request, cancellationToken);
-            await RequireUnchangedRevisionAsync(scope.RunId, revision, cancellationToken).ConfigureAwait(false);
+            await source.ConfirmAsync(revision, cancellationToken).ConfigureAwait(false);
             return pdf;
         }, cancellationToken).ConfigureAwait(false);
     }
@@ -265,22 +267,6 @@ public sealed class TypstReportService(
             stored = await _runStore.LoadAsync(scope.RunId, cancellationToken).ConfigureAwait(false);
         RequireMatchingScope(scope, stored);
         return baseline?.Json;
-    }
-
-    private async Task RequireUnchangedRevisionAsync(string runId, byte[]? expected, CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        if (_runStore is FileRunStore files && expected is not null)
-        {
-            var directory = files.GetRunDirectory(runId);
-            if (RunEvidenceFiles.MatchesDocument(directory, Path.Combine(directory, "run.json"), expected)) return;
-        }
-        else
-        {
-            var current = await _runStore.LoadEvidenceSnapshotAsync(runId, cancellationToken).ConfigureAwait(false);
-            if (current is null ? expected is null : expected is not null && current.Json.AsSpan().SequenceEqual(expected)) return;
-        }
-        throw new InvalidOperationException("The saved run changed during report compilation. Reload the run and retry.");
     }
 
     /// Replaces working artifacts for regenerated kinds; issued copies stay frozen.

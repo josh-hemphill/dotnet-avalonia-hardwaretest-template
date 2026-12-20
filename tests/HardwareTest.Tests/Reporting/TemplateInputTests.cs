@@ -208,14 +208,115 @@ public sealed class TemplateInputTests
         Assert.Empty(run.Reports);
     }
 
-    private sealed class DuringPreview(FileRunStore store, Func<Task> afterRead) : IRunStore
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_save_before_the_queued_store_read_rejects_the_captured_preview(bool saved)
+    {
+        using var temp = new TempDataDirectory();
+        var files = new FileRunStore(temp.RunsDirectory);
+        var run = new TestRunRecord { RunId = "revision", PlanName = "First" };
+        if (saved) await files.SaveAsync(run);
+        var store = new DuringPreview(files, () => files.SaveAsync(new TestRunRecord
+        {
+            RunId = run.RunId,
+            PlanName = "Other",
+            Result = RunResult.Failed,
+        }), beforeRead: true);
+        using var reports = new TypstReportService(store, new AppSettings { DataDirectory = temp.Path });
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => reports.CompileTemplateAsync(run));
+        Assert.Contains("saved run changed", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("Other", (await files.LoadAsync(run.RunId))!.PlanName);
+        Assert.Empty(run.Reports);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Retention_during_render_rejects_the_preview_without_recreating_evidence(bool wholeDirectory)
+    {
+        using var temp = new TempDataDirectory();
+        var files = new FileRunStore(temp.RunsDirectory);
+        var run = new TestRunRecord { RunId = "retired", PlanName = "First" };
+        await files.SaveAsync(run);
+        var source = new RunEvidenceFiles.PreviewSource(files, run.RunId);
+        var snapshot = Assert.IsType<RunEvidenceSnapshot>(await files.LoadEvidenceSnapshotAsync(run.RunId));
+        await source.ConfirmAsync(snapshot.Json, CancellationToken.None);
+        var directory = files.GetRunDirectory(run.RunId);
+
+        var path = Path.Combine(directory, "run.json");
+        if (wholeDirectory) Directory.Delete(directory, recursive: true);
+        else File.Delete(path);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => source.ConfirmAsync(snapshot.Json, CancellationToken.None));
+
+        Assert.Contains("saved run changed", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(!wholeDirectory, Directory.Exists(directory));
+        Assert.False(File.Exists(path));
+    }
+
+    [Fact]
+    public async Task A_same_length_replacement_during_render_rejects_the_preview()
+    {
+        using var temp = new TempDataDirectory();
+        var files = new FileRunStore(temp.RunsDirectory);
+        var run = new TestRunRecord { RunId = "revision", PlanName = "First" };
+        await files.SaveAsync(run);
+        var source = new RunEvidenceFiles.PreviewSource(files, run.RunId);
+        var snapshot = Assert.IsType<RunEvidenceSnapshot>(await files.LoadEvidenceSnapshotAsync(run.RunId));
+        var path = Path.Combine(files.GetRunDirectory(run.RunId), "run.json");
+        var modified = File.GetLastWriteTimeUtc(path);
+        run.PlanName = "Other";
+        await files.SaveAsync(run);
+        File.SetLastWriteTimeUtc(path, modified);
+        Assert.Equal(snapshot.Json.LongLength, new FileInfo(path).Length);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => source.ConfirmAsync(snapshot.Json, CancellationToken.None));
+        Assert.Contains("saved run changed", error.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Restoring_a_backup_requires_a_fresh_preview()
+    {
+        using var temp = new TempDataDirectory();
+        var files = new FileRunStore(temp.RunsDirectory);
+        var run = new TestRunRecord { RunId = "restored", PlanName = "Original" };
+        await files.SaveAsync(run);
+        var path = Path.Combine(files.GetRunDirectory(run.RunId), "run.json");
+        File.Move(path, path + ".bak");
+        using var reports = new TypstReportService(files, new AppSettings { DataDirectory = temp.Path });
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => reports.CompileTemplateAsync(run));
+        Assert.Contains("saved run changed", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.True(File.Exists(path));
+        var restored = Assert.IsType<TestRunRecord>(await files.LoadAsync(run.RunId));
+        Assert.NotEmpty(await reports.CompileTemplateAsync(restored));
+    }
+
+    [Fact]
+    public async Task Previewing_unsaved_input_does_not_create_a_run_directory()
+    {
+        using var temp = new TempDataDirectory();
+        var files = new FileRunStore(temp.RunsDirectory);
+        var run = new TestRunRecord { RunId = "transient", PlanName = "Draft" };
+        using var reports = new TypstReportService(files, new AppSettings { DataDirectory = temp.Path });
+
+        Assert.NotEmpty(await reports.CompileTemplateAsync(run));
+        Assert.False(Directory.Exists(Path.Combine(temp.RunsDirectory, run.RunId)));
+    }
+
+    private sealed class DuringPreview(FileRunStore store, Func<Task> change, bool beforeRead = false) : IRunStore
     {
         private bool _changed;
         public async Task<RunEvidenceSnapshot?> LoadEvidenceSnapshotAsync(string id, CancellationToken token = default)
         {
-            var snapshot = await store.LoadEvidenceSnapshotAsync(id, token);
-            if (!_changed) await afterRead();
+            var first = !_changed;
             _changed = true;
+            if (first && beforeRead) await change();
+            var snapshot = await store.LoadEvidenceSnapshotAsync(id, token);
+            if (first && !beforeRead) await change();
             return snapshot;
         }
 

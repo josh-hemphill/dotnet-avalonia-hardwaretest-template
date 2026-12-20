@@ -88,6 +88,67 @@ public static class RunEvidenceFiles
         }
     }
 
+    // A preview freezes caller data before the asynchronous store read. Capture
+    // the published file (or its absence) at the same boundary. A concurrent
+    // atomic save must not become the baseline for an already frozen request.
+    internal sealed class PreviewSource
+    {
+        private readonly IRunStore _store;
+        private readonly string _runId;
+        private readonly string _directory;
+        private readonly string _path;
+        private readonly OpenedFileIdentity? _initial;
+
+        internal PreviewSource(IRunStore store, string runId)
+        {
+            _store = store;
+            _runId = runId;
+            _directory = FileRunStore.DestinationPath(store, runId);
+            _path = Path.Combine(_directory, "run.json");
+            _initial = ReadRevision();
+        }
+
+        private OpenedFileIdentity? ReadRevision()
+        {
+            if (!File.Exists(_path)) return null;
+            if (!TryOpenOwnedRead(_directory, _path, RunEvidenceLocation.RunRoot, out var source)) return null;
+            using (source)
+                return OpenedFileIdentity.Read(source.SafeFileHandle);
+        }
+
+        internal void RequireUnchanged()
+        {
+            if (_initial != ReadRevision()) throw Changed();
+        }
+
+        internal async Task ConfirmAsync(byte[]? expected, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            RequireUnchanged();
+            try
+            {
+                if (_store is FileRunStore && expected is not null)
+                {
+                    if (!MatchesDocument(_directory, _path, expected)) throw Changed();
+                }
+                else
+                {
+                    var current = await _store.LoadEvidenceSnapshotAsync(_runId, token).ConfigureAwait(false);
+                    if (current is null ? expected is not null : expected is null || !current.Json.AsSpan().SequenceEqual(expected))
+                        throw Changed();
+                }
+            }
+            catch (IOException error) when (error is FileNotFoundException or DirectoryNotFoundException)
+            {
+                throw Changed();
+            }
+            RequireUnchanged();
+        }
+
+        private static InvalidOperationException Changed()
+            => new("The saved run changed during report compilation. Reload the run and retry.");
+    }
+
     public static void Validate(TestRunRecord run, string runDirectory)
         => Transform(run, runDirectory, bind: false);
 

@@ -55,6 +55,8 @@ The program mapping takes precedence over the station mapping. The existing buil
 
 The report worker provides a virtual `run.json` for each template. It includes the full `reports` history and attestations for other report kinds. Prior attestations for the kind being compiled are omitted. Use `sys.inputs.attestationDetail` for the current party and print `sys.inputs.proofInstructions` for the current proof.
 
+A preview uses the run data captured when you request it. If a save, backup recovery or retention cleanup changes the saved run while the preview is queued or rendering, the application discards the preview. Reload the run and request a new preview. If retention removed the run, the preview cannot restore it.
+
 The bundled status and certification templates receive one copy of the run data. A custom template, saved template snapshot or station library override also receives the same JSON in `sys.inputs.runJson` for compatibility. To send only the virtual file for a new custom template, put this exact comment on the first line of its entry point.
 
 ```typst
