@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Xml.Linq;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Plugins.Basic;
+using HardwareTest.OpenTap.Plugins.Mixins;
 using OpenTap;
 #if EXTERNAL_PRODUCT
 using HardwareTest.Deployment;
@@ -76,7 +77,7 @@ internal static class ProcedureWorkspace
         {
             new { package = "OpenTAP", version = Version(typeof(TestPlan)) },
             new { package = "HardwareTest Basic", version = Version(typeof(MockDmmInstrument)) },
-            new { package = "HardwareTest Mixins", version = Version(typeof(global::HardwareTest.OpenTap.Plugins.Mixins.PresentationMixinBuilder)) },
+            new { package = "HardwareTest Mixins", version = Version(typeof(PresentationMixinBuilder)) },
             new { package = PublishedInstrumentComponents.PackageName, version = PublishedInstrumentComponents.BundledVersion },
             new { package = packName, version }
         };
@@ -206,11 +207,9 @@ internal static class ProcedureWorkspace
 #if EXTERNAL_PRODUCT
         var root = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(programDirectory)))!;
         var recipePath = Path.Combine(root, "station-deployment.json");
-        using var recipeStream = File.OpenRead(recipePath);
-        var recipe = JsonSerializer.Deserialize(recipeStream, StationDeploymentJson.Default.StationRecipe)
-            ?? throw new InvalidDataException("The product station recipe is empty.");
-        if (recipe.ProgramId != ProcedurePlan.PlanId)
-            throw new InvalidDataException("Use the station recipe that belongs to this product.");
+        var recipe = StationDeployment.ReadPrograms(recipePath).Programs
+            .SingleOrDefault(entry => entry.ProgramId == ProcedurePlan.PlanId)
+            ?? throw new InvalidDataException($"The station recipe must include program '{ProcedurePlan.PlanId}'.");
 
         var plugin = new StationProductPlugin("AdvancedProcedure", typeof(FixtureProcedureStep).Assembly.GetName().Name!);
         if (recipe.ProductPlugin != plugin)

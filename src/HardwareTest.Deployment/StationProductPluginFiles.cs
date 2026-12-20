@@ -61,7 +61,7 @@ public static class StationProductPluginFiles
         return [.. payload];
     }
 
-    private static bool PortableSegment(string name)
+    internal static bool PortableSegment(string name)
         => name.Length > 0 && name == name.Trim() && !name.EndsWith('.')
             && name.All(character => char.IsAsciiLetterOrDigit(character) || character is '.' or '-' or '_' or ' ')
             && name.Split('.')[0].ToUpperInvariant() is not ("CON" or "PRN" or "AUX" or "NUL" or
