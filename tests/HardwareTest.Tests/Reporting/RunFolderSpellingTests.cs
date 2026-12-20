@@ -12,7 +12,10 @@ public sealed class RunFolderSpellingTests
 
     private static SuiteRunRecord Batch() => new()
     {
-        SuiteRunId = "batch", SuiteName = "Inspection", PlanRuns = [Attempt("member")], Result = RunResult.Passed,
+        SuiteRunId = "batch",
+        SuiteName = "Inspection",
+        PlanRuns = [Attempt("member")],
+        Result = RunResult.Passed,
     };
 
     [Theory]
@@ -69,7 +72,10 @@ public sealed class RunFolderSpellingTests
         var exact = Path.Combine(Path.GetDirectoryName(folder)!, target == "suite" ? "batch" : target);
         var run = Attempt(target);
         var batch = Batch();
-        Task Save() => target == "single" ? runs.SaveAsync(run) : suites.SaveAsync(batch);
+        Task Save()
+        {
+            return target == "single" ? runs.SaveAsync(run) : suites.SaveAsync(batch);
+        }
 
         if (Directory.Exists(exact))
         {

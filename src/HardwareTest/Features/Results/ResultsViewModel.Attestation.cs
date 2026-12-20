@@ -52,7 +52,11 @@ public partial class ResultsViewModel
         if (run.IsDiagnosticSelection)
         {
             if (pendingAction == PendingPrint && reportKind == ReportKinds.Status
-                && ReportAttestationService.PathEquals(ReportAttestationService.ResolveWorkingPdfPath(run, reportKind), _pendingPrintPath)) return true;
+                && ReportAttestationService.PathEquals(ReportAttestationService.ResolveWorkingPdfPath(run, reportKind), _pendingPrintPath))
+            {
+                return true;
+            }
+
             Status = "Diagnostic selections support unsigned status PDFs only.";
             return false;
         }
@@ -274,7 +278,9 @@ public partial class ResultsViewModel
             if (expectedVersion != _pendingAttestationVersion || revisionId is null
                 || !string.Equals(authorization.RunId, run.RunId, StringComparison.Ordinal)
                 || !string.Equals(authorization.RevisionId, revisionId, StringComparison.Ordinal))
+            {
                 return;
+            }
 
             if (string.Equals(pending, PendingExport, StringComparison.Ordinal))
             {

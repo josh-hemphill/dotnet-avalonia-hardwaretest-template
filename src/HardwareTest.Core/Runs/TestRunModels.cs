@@ -36,7 +36,9 @@ public static class RunExecutionScopes
             throw new InvalidDataException("Diagnostic selections require run schema 6 or later.");
         if (run.Attestations is not { Count: 0 } || run.Reports is null || run.Reports.Any(report =>
                 report is null || report.Kind != ReportKinds.Status || !ReportArtifactRoles.IsWorking(report.Role)))
+        {
             throw new InvalidDataException("Diagnostic selections support unsigned working status reports only.");
+        }
     }
 
     public static string Describe(string? scope, string? selectedStepPath)

@@ -25,12 +25,17 @@ public sealed class MixedSuiteModeTests
         var physical = new TestRunRecord { RunId = "one", PlanName = "One", Result = RunResult.Passed };
         var scripted = new TestRunRecord
         {
-            RunId = "two", PlanName = "Two", Result = RunResult.Passed,
+            RunId = "two",
+            PlanName = "Two",
+            Result = RunResult.Passed,
             Simulation = new("native-gpib", "digest", "fixture"),
         };
         var request = new SuiteRunRecord
         {
-            SuiteRunId = "batch", SuiteName = "Alignment", Result = RunResult.Passed, PlanRuns = [physical],
+            SuiteRunId = "batch",
+            SuiteName = "Alignment",
+            Result = RunResult.Passed,
+            PlanRuns = [physical],
         };
         if (retained)
         {

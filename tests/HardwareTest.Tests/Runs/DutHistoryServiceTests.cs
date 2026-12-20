@@ -14,18 +14,22 @@ public sealed class DutHistoryServiceTests
         using var temp = new TempDataDirectory();
         var store = new FileRunStore(temp.RunsDirectory);
         var start = DateTimeOffset.UtcNow.AddHours(-1);
-        TestRunRecord Record(string id, int index, string executionScope, double value) => new()
+        TestRunRecord Record(string id, int index, string executionScope, double value)
         {
-            RunId = id,
-            PlanId = "sample",
-            PlanName = "Sample Hardware Suite",
-            DutSerial = "SN-HIST",
-            ExecutionScope = executionScope,
-            StartedAt = start.AddMinutes(index),
-            CompletedAt = start.AddMinutes(index + 1),
-            Result = RunResult.Passed,
-            Samples = [new StoredSample { Channel = "VDC", MetricKey = "VDC", HistoryEnabled = true, Value = value, Timestamp = start.AddMinutes(index) }],
-        };
+            return new()
+            {
+                RunId = id,
+                PlanId = "sample",
+                PlanName = "Sample Hardware Suite",
+                DutSerial = "SN-HIST",
+                ExecutionScope = executionScope,
+                StartedAt = start.AddMinutes(index),
+                CompletedAt = start.AddMinutes(index + 1),
+                Result = RunResult.Passed,
+                Samples = [new StoredSample { Channel = "VDC", MetricKey = "VDC", HistoryEnabled = true, Value = value, Timestamp = start.AddMinutes(index) }],
+            };
+        }
+
         await store.SaveAsync(Record("eligible", 1, scope, 10));
         await store.SaveAsync(Record("different", 2, otherScope, 100));
         var current = Record("current", 3, scope, 10);

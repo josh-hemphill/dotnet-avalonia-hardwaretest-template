@@ -11,13 +11,17 @@ public sealed class DiagnosticSuitePublicationTests
 {
     private static TestRunRecord Diagnostic() => new()
     {
-        RunId = "diagnostic", PlanName = "Diagnostic", Result = RunResult.Passed,
+        RunId = "diagnostic",
+        PlanName = "Diagnostic",
+        Result = RunResult.Passed,
         ExecutionScope = RunExecutionScopes.DiagnosticSelection,
     };
 
     private static SuiteRunRecord Suite() => new()
     {
-        SuiteRunId = "inspection", SuiteName = "Inspection", Result = RunResult.Passed,
+        SuiteRunId = "inspection",
+        SuiteName = "Inspection",
+        Result = RunResult.Passed,
         PlanRuns = [new TestRunRecord { RunId = "ordinary?", PlanName = "Ordinary", Result = RunResult.Passed }],
     };
 
@@ -43,7 +47,7 @@ public sealed class DiagnosticSuitePublicationTests
             var outcome = await issuer.AttestAsync(aggregate, ReportKinds.Certification, skipSigning: true);
             Assert.Fail($"Unexpected aggregate published. Presence approved: {outcome.Succeeded}.");
         }
-        Assert.IsType<InvalidOperationException>(error);
+        _ = Assert.IsType<InvalidOperationException>(error);
         Assert.Null(stale.ReportPdfPath);
         Assert.Empty(Directory.GetFiles(runs.GetRunDirectory(stale.SuiteRunId), "*.pdf"));
         Assert.Null((await suites.LoadAsync(stale.SuiteRunId))!.ReportPdfPath);
@@ -69,7 +73,7 @@ public sealed class DiagnosticSuitePublicationTests
         Assert.Equal(saved!.Json, (await runs.LoadEvidenceSnapshotAsync(suite.SuiteRunId))!.Json);
         Assert.Null(await runs.LoadAsync("diagnostic"));
         var previous = (await suites.LoadAsync(suite.SuiteRunId))!;
-        Assert.Single(previous.PlanRuns);
+        _ = Assert.Single(previous.PlanRuns);
         Assert.Equal(path, previous.ReportPdfPath);
     }
 
@@ -178,7 +182,7 @@ public sealed class DiagnosticSuitePublicationTests
         using var implicitStore = new TypstReportService(runs, new AppSettings { DataDirectory = temp.Path });
         _ = await Assert.ThrowsAsync<InvalidOperationException>(() => implicitStore.GenerateSuitePdfAsync(suite));
         Assert.Null(await runs.LoadAsync(suite.SuiteRunId));
-        Assert.Single((await suites.LoadAsync(suite.SuiteRunId))!.PlanRuns);
+        _ = Assert.Single((await suites.LoadAsync(suite.SuiteRunId))!.PlanRuns);
         using var explicitStore = new TypstReportService(runs, new AppSettings { DataDirectory = temp.Path }, suites);
         var path = await explicitStore.GenerateSuitePdfAsync(suite);
         var stored = (await suites.LoadAsync(suite.SuiteRunId))!;
@@ -206,7 +210,7 @@ public sealed class DiagnosticSuitePublicationTests
         Assert.Equal(before, (await runs.LoadEvidenceSnapshotAsync(suite.SuiteRunId))!.Json);
         Assert.Equal(child, (await runs.LoadEvidenceSnapshotAsync("ordinary?"))!.Json);
         Assert.Equal(original, await File.ReadAllBytesAsync(path));
-        Assert.Single(Directory.GetFiles(runs.GetRunDirectory(suite.SuiteRunId), "*.pdf"));
+        _ = Assert.Single(Directory.GetFiles(runs.GetRunDirectory(suite.SuiteRunId), "*.pdf"));
     }
 
     [Fact]
@@ -242,7 +246,7 @@ public sealed class DiagnosticSuitePublicationTests
             Assert.False(aggregate.IsDiagnosticSelection);
             Assert.True(File.Exists(persisted.ReportPdfPath));
         }
-        Assert.Single(results, error => error is null);
-        Assert.IsType<InvalidOperationException>(Assert.Single(results, error => error is not null));
+        _ = Assert.Single(results, error => error is null);
+        _ = Assert.IsType<InvalidOperationException>(Assert.Single(results, error => error is not null));
     }
 }

@@ -12,12 +12,18 @@ public sealed class LegacySuiteClaimTests
 {
     private static TestRunRecord Run(string id) => new()
     {
-        SchemaVersion = 5, RunId = id, PlanName = id, Result = RunResult.Passed,
+        SchemaVersion = 5,
+        RunId = id,
+        PlanName = id,
+        Result = RunResult.Passed,
     };
 
     private static SuiteRunRecord Batch(string id, TestRunRecord child) => new()
     {
-        SuiteRunId = id, SuiteName = id, Result = RunResult.Passed, PlanRuns = [child],
+        SuiteRunId = id,
+        SuiteName = id,
+        Result = RunResult.Passed,
+        PlanRuns = [child],
     };
 
     [Theory]
@@ -51,8 +57,12 @@ public sealed class LegacySuiteClaimTests
         var loaded = Assert.IsType<SuiteRunRecord>(await suites.LoadAsync("first"));
         using var reports = new TypstReportService(runs, new AppSettings { DataDirectory = temp.Path },
             explicitLink == true ? suites : null);
-        Dictionary<string, byte[]> Files() => Directory.EnumerateFiles(temp.RunsDirectory, "*", SearchOption.AllDirectories)
+        Dictionary<string, byte[]> Files()
+        {
+            return Directory.EnumerateFiles(temp.RunsDirectory, "*", SearchOption.AllDirectories)
             .ToDictionary(path => path, File.ReadAllBytes);
+        }
+
         var before = Files();
         _ = await Assert.ThrowsAsync<InvalidDataException>(() =>
             explicitLink is null ? suites.SaveAsync(loaded) : reports.GenerateSuitePdfAsync(loaded));

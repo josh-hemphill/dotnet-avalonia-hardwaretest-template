@@ -12,13 +12,18 @@ public sealed class SuiteDestinationTests
 {
     private static TestRunRecord Run(string id, bool diagnostic = false) => new()
     {
-        RunId = id, PlanName = id, Result = RunResult.Passed,
+        RunId = id,
+        PlanName = id,
+        Result = RunResult.Passed,
         ExecutionScope = diagnostic ? RunExecutionScopes.DiagnosticSelection : null,
     };
 
     private static SuiteRunRecord Batch(string id, TestRunRecord child) => new()
     {
-        SuiteRunId = id, SuiteName = id, Result = RunResult.Passed, PlanRuns = [child],
+        SuiteRunId = id,
+        SuiteName = id,
+        Result = RunResult.Passed,
+        PlanRuns = [child],
     };
 
     [Theory]

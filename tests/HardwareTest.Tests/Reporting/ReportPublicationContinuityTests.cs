@@ -11,13 +11,18 @@ public sealed class ReportPublicationContinuityTests
 {
     private static TestRunRecord Attempt(string id, bool diagnostic = false) => new()
     {
-        RunId = id, PlanName = "Alignment", Result = RunResult.Passed,
+        RunId = id,
+        PlanName = "Alignment",
+        Result = RunResult.Passed,
         ExecutionScope = diagnostic ? RunExecutionScopes.DiagnosticSelection : RunExecutionScopes.FullSuite,
     };
 
     private static SuiteRunRecord Batch(string id, params TestRunRecord[] children) => new()
     {
-        SuiteRunId = id, SuiteName = "Inspection", Result = RunResult.Passed, PlanRuns = [.. children],
+        SuiteRunId = id,
+        SuiteName = "Inspection",
+        Result = RunResult.Passed,
+        PlanRuns = [.. children],
     };
 
     [Fact]

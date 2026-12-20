@@ -61,7 +61,9 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
         // the first aggregate, while holding the suite and all member gates.
         if (saved is null || (saved.PlanRuns.Any(member => member.IsDiagnosticSelection) != run.IsDiagnosticSelection
             && !(publication == Publication.Aggregate && run.IsDiagnosticSelection)))
+        {
             throw new InvalidOperationException("The requested scope differs from the saved suite. Reload the suite before reporting.");
+        }
     }
 
     public Task SaveAsync(SuiteRunRecord suiteRun, CancellationToken cancellationToken = default)
@@ -72,7 +74,10 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
     {
         if (!Path.GetFullPath(FileRunStore.DestinationPath(_runStore, suite.SuiteRunId)).Equals(
             Path.GetFullPath(FileRunStore.DestinationPath(destination, suite.SuiteRunId)), StringComparison.Ordinal))
+        {
             throw new InvalidOperationException("Use the same runs directory for the report service and the suite store.");
+        }
+
         return (await SaveCoreAsync(suite, render, persistSuite, destination as FileRunStore, token).ConfigureAwait(false))!;
     }
 
@@ -188,12 +193,18 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
         if ((aggregate is not null && aggregate.IsDiagnosticSelection != diagnostic)
             || (diagnostic && committed is not null && (!persistSuite || !string.IsNullOrEmpty(committed.ReportPdfPath))
                 && !committed.PlanRuns.Any(run => run.IsDiagnosticSelection)))
+        {
             throw new InvalidOperationException("This change would reclassify an existing suite report. Start a new suite instead.");
+        }
+
         if (committed is null && aggregate is not null && !SuiteMembership.IsAggregate(aggregate))
             throw new InvalidDataException("A standalone run already uses this suite ID. Choose a unique ID.");
         if (diagnostic && render is null && !string.IsNullOrWhiteSpace(candidate.ReportPdfPath)
             && (aggregate is null || !aggregate.Reports.Any(report => report.PdfPath == candidate.ReportPdfPath)))
+        {
             throw new InvalidOperationException("The suite report is not part of the saved diagnostic evidence.");
+        }
+
         DocumentSchemaGate.RequireWritable(SchemaDocumentTypes.SuiteRunRecord, candidate.SchemaVersion, SchemaVersions.SuiteRunRecord, path);
         await CurrentDocumentFile.ValidateWriteDestinationAsync(path, AppJsonContext.Default.SuiteRunRecord,
             SchemaDocumentTypes.SuiteRunRecord, SchemaVersions.SuiteRunRecord, cancellationToken).ConfigureAwait(false);
@@ -248,15 +259,20 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
             _ = CommissioningKey.Resolve(child);
         }
 
-        Task SaveMemberAsync(TestRunRecord child) => files is null
-            ? _runStore.SaveAsync(child, cancellationToken)
-            : files.SaveSuiteMemberAsync(child, cancellationToken);
+        Task SaveMemberAsync(TestRunRecord child)
+        {
+            return files is null
+                ? _runStore.SaveAsync(child, cancellationToken)
+                : files.SaveSuiteMemberAsync(child, cancellationToken);
+        }
 
         // Establish new identities before the first PDF. Existing members are
         // locked and can retain their committed verdict if rendering fails.
         foreach (var child in candidate.PlanRuns)
+        {
             if (render is null || !existingMembers.ContainsKey(child.RunId))
                 await SaveMemberAsync(child).ConfigureAwait(false);
+        }
 
         if (render is not null)
         {
@@ -269,8 +285,10 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
             // Once the report is committed, finish publishing the suite link.
             cancellationToken = CancellationToken.None;
             foreach (var child in candidate.PlanRuns)
+            {
                 if (existingMembers.ContainsKey(child.RunId))
                     await SaveMemberAsync(child).ConfigureAwait(false);
+            }
         }
 
         var persisted = JsonSerializer.Deserialize(JsonSerializer.Serialize(candidate, AppJsonContext.Default.SuiteRunRecord),
@@ -286,9 +304,14 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
         if (suiteRun.SuiteRunId != candidate.SuiteRunId) return candidate.ReportPdfPath;
         if (render is not null) suiteRun.ReportPdfPath = candidate.ReportPdfPath;
         foreach (var member in suiteRun.PlanRuns)
+        {
             if (candidate.PlanRuns.FirstOrDefault(r => r.RunId == member.RunId) is { } saved
                 && saved.IsDiagnosticSelection == member.IsDiagnosticSelection)
+            {
                 ReportRevisions.PublishHistory(member, saved);
+            }
+        }
+
         return candidate.ReportPdfPath;
     }
 
@@ -309,7 +332,10 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
         if (suite is null) return null;
         if (bytes is null
             || !RunEvidenceFiles.MatchesDocument(directory, path, bytes))
+        {
             throw new InvalidDataException("Saved suite changed while its ownership record was being read.");
+        }
+
         RequireSuiteIdentity(suite, suiteRunId);
         var memberDirectories = RequireMemberMapping(suite.PlanRuns, create: true);
         suite.StoredSchemaVersion = status.StoredVersion;
@@ -347,7 +373,9 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
             if (create || _runStore is not FileRunStore) RunEvidenceFiles.RequireOrdinaryDirectory(directory);
             if (!directories.Add(Path.GetFullPath(directory))
                 || !PathContainment.IsUnderRoot(_runsDirectory, directory))
+            {
                 throw new InvalidDataException("Saved suite members do not map unambiguously beneath the trusted run store.");
+            }
         }
         return result;
     }
@@ -356,7 +384,9 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
     {
         if (string.IsNullOrWhiteSpace(suite.SuiteRunId)
             || !string.Equals(suite.SuiteRunId, expectedId, StringComparison.Ordinal))
+        {
             throw new InvalidDataException("Saved suite identity does not match its independently selected directory.");
+        }
     }
 
     private static void RequireSuiteDocument(string path)

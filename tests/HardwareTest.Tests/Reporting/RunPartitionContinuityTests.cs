@@ -30,9 +30,14 @@ public sealed class RunPartitionContinuityTests
         {
             var cases = new TheoryData<bool, string, string>();
             foreach (var scripted in new[] { false, true })
+            {
                 foreach (var source in new[] { "standalone", "retained", "backup" })
+                {
                     foreach (var operation in new[] { "save", "preview", "report", "suite", "publish" })
                         cases.Add(scripted, source, operation);
+                }
+            }
+
             return cases;
         }
     }
@@ -46,7 +51,10 @@ public sealed class RunPartitionContinuityTests
         var files = new FileRunStore(root);
         var suites = new FileSuiteRunStore(files, root);
         var member = Member("attempt", scripted);
-        if (source == "standalone") await files.SaveAsync(member);
+        if (source == "standalone")
+        {
+            await files.SaveAsync(member);
+        }
         else
         {
             await suites.SaveAsync(Batch("original", member));

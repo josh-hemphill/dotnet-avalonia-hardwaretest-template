@@ -133,7 +133,10 @@ public static class ReportRevisions
         // marker. A direct save must preserve the role in both directions.
         if (SuiteMembership.IsAggregate(committed) != SuiteMembership.IsAggregate(run)
             && !(publishingAggregate && SuiteMembership.IsAggregate(run)))
+        {
             throw new InvalidOperationException("Reload the original run or suite aggregate before editing it.");
+        }
+
         if (run.IsDiagnosticSelection != committed.IsDiagnosticSelection)
             throw new InvalidOperationException("The saved diagnostic scope cannot be changed. Reload the original run.");
 
@@ -164,7 +167,11 @@ public static class ReportRevisions
     public static void PublishHistory(TestRunRecord destination, TestRunRecord source)
     {
         if (destination.RunId != source.RunId || destination.IsDiagnosticSelection != source.IsDiagnosticSelection
-            || (destination.Simulation is null) != (source.Simulation is null)) return;
+            || (destination.Simulation is null) != (source.Simulation is null))
+        {
+            return;
+        }
+
         destination.Reports = source.Reports;
         destination.Attestations = source.Attestations;
         destination.OperatorName = source.OperatorName;

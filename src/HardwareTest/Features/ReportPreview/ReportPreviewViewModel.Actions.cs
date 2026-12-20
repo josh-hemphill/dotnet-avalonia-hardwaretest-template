@@ -180,9 +180,7 @@ public partial class ReportPreviewViewModel
                 }
             }
             var actionArtifact = run.Reports.SingleOrDefault(report =>
-                ReportAttestationService.PathEquals(report.PdfPath, path));
-            if (actionArtifact is null)
-                throw new InvalidDataException("The selected PDF is not an unambiguous report artifact.");
+                ReportAttestationService.PathEquals(report.PdfPath, path)) ?? throw new InvalidDataException("The selected PDF is not an unambiguous report artifact.");
             OwnedEvidenceSnapshot? evidence = RunEvidenceFiles.Capture(_runStore.GetRunDirectory(run.RunId), path,
                 RunEvidenceFiles.LocationFor(actionArtifact), Path.GetFileName(path));
             try
@@ -336,7 +334,10 @@ public partial class ReportPreviewViewModel
                 throw new InvalidOperationException("Sign-only report issuance returned unexpected action authority.");
             if (pending.Action != ActionKind.Sign
                 && (authorization is null || authorization.Action != ToReportAction(pending.Action)))
+            {
                 throw new InvalidOperationException("Report issuance did not authorize the requested action.");
+            }
+
             var revisionTransition = Guid.NewGuid();
             if (authorization is not null && !authorization.TryBindTransition(revisionTransition))
                 throw new InvalidOperationException("This revision transition is no longer available.");
@@ -358,7 +359,10 @@ public partial class ReportPreviewViewModel
                         revision.RevisionId!,
                         revision.Kind,
                         revision.PdfPath))
+                {
                     throw new InvalidOperationException("Report authorization no longer matches the loaded revision.");
+                }
+
                 using var evidence = RunEvidenceFiles.Capture(_runStore.GetRunDirectory(pending.Run.RunId),
                     revision.PdfPath, RunEvidenceFiles.LocationFor(revision), Path.GetFileName(revision.PdfPath));
                 RequireDisplayedEvidence(revision.PdfPath, evidence.Path, selection.Token);

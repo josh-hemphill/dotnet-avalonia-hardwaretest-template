@@ -256,7 +256,9 @@ public partial class ResultsViewModel
             directory.Refresh();
             if (!directory.Exists || (directory.Attributes & FileAttributes.ReparsePoint) != 0
                 || directory.LinkTarget is not null)
+            {
                 throw new InvalidDataException("OpenTAP result evidence must use ordinary directories.");
+            }
         }
     }
 

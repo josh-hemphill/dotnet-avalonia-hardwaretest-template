@@ -160,7 +160,7 @@ public sealed class RunComparisonService(IRunStore runStore) : IRunComparisonSer
             .Where(s =>
                 !string.Equals(s.RunId, current.RunId, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(s.DutSerial, current.DutSerial, StringComparison.OrdinalIgnoreCase)
-                && (s.ExecutionScope == RunExecutionScopes.DiagnosticSelection) == current.IsDiagnosticSelection
+                && s.IsDiagnosticSelection == current.IsDiagnosticSelection
                 && PlanMatches(s, current)
                 && s.StartedAt < current.StartedAt)
             .OrderByDescending(s => s.StartedAt)

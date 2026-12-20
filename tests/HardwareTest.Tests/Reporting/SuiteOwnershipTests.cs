@@ -499,6 +499,6 @@ public sealed class SuiteOwnershipTests
         Assert.Equal(RunResult.Failed, (await runs.LoadAsync(batch))!.Result);
         var saved = (await suites.LoadAsync("batch"))!;
         Assert.Equal(persistSuite ? RunResult.Failed : RunResult.Passed, saved.PlanRuns[0].Result);
-        Assert.Equal(persistSuite ? RunResult.Failed : (RunResult?)null, (await runs.LoadAsync("probe"))?.Result);
+        Assert.Equal(persistSuite ? RunResult.Failed : null, (await runs.LoadAsync("probe"))?.Result);
     }
 }

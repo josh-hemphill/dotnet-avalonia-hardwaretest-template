@@ -11,14 +11,20 @@ public sealed class SuiteReservationTests
 {
     private static TestRunRecord Member(string id, bool diagnostic) => new()
     {
-        RunId = id, PlanName = "Channel test", StartedAt = DateTimeOffset.UtcNow.AddHours(-1),
-        Result = RunResult.Passed, ExecutionScope = diagnostic ? RunExecutionScopes.DiagnosticSelection : null,
+        RunId = id,
+        PlanName = "Channel test",
+        StartedAt = DateTimeOffset.UtcNow.AddHours(-1),
+        Result = RunResult.Passed,
+        ExecutionScope = diagnostic ? RunExecutionScopes.DiagnosticSelection : null,
     };
 
     private static SuiteRunRecord Suite(string id, params TestRunRecord[] members) => new()
     {
-        SuiteRunId = id, SuiteName = "Batch", StartedAt = DateTimeOffset.UtcNow.AddHours(-2),
-        Result = RunResult.Passed, PlanRuns = [.. members],
+        SuiteRunId = id,
+        SuiteName = "Batch",
+        StartedAt = DateTimeOffset.UtcNow.AddHours(-2),
+        Result = RunResult.Passed,
+        PlanRuns = [.. members],
     };
 
     [Theory]

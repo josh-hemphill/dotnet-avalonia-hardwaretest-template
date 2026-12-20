@@ -18,7 +18,10 @@ public sealed class RetainedFolderTests
 
     private static SuiteRunRecord Suite(string id, TestRunRecord member) => new()
     {
-        SuiteRunId = id, SuiteName = "Inspection", PlanRuns = [member], Result = RunResult.Passed,
+        SuiteRunId = id,
+        SuiteName = "Inspection",
+        PlanRuns = [member],
+        Result = RunResult.Passed,
     };
 
     [Theory]

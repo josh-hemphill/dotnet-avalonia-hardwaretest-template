@@ -50,7 +50,7 @@ internal sealed record SuiteMembership(List<SuiteMemberId>? PlanRuns)
         foreach (var directory in Directory.EnumerateDirectories(root))
         {
             token.ThrowIfCancellationRequested();
-            missing?.Remove(Path.GetFileName(directory));
+            _ = missing?.Remove(Path.GetFileName(directory));
             CheckAlias(directory, "run.json");
         }
         if (missing is not null && missing.Any(name => Exists(Path.Combine(root, name)))) throw FolderMismatch();
@@ -121,8 +121,11 @@ internal sealed record SuiteMembership(List<SuiteMemberId>? PlanRuns)
         if (suiteFolder is not null && Exists(Path.Combine(suites, suiteFolder))) throw FolderMismatch();
         if (checkMembers) cache.Trim(observed);
 
-        static InvalidDataException FolderMismatch() => new(
-            "A destination folder is missing or its spelling differs from the requested ID. Check the folder names and retry with a fresh ID.");
+        static InvalidDataException FolderMismatch()
+        {
+            return new(
+                "A destination folder is missing or its spelling differs from the requested ID. Check the folder names and retry with a fresh ID.");
+        }
 
         static string Key(string name)
         {

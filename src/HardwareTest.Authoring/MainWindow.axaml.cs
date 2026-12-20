@@ -24,7 +24,10 @@ public partial class MainWindow : Window
         // Detached work can finish after this window closes. Keep callbacks on the
         // original dispatcher even if another application is starting on a different thread.
         var dispatcher = Dispatcher;
-        void Post(Action action) => dispatcher.Post(action);
+        void Post(Action action)
+        {
+            dispatcher.Post(action);
+        }
 
         _viewModel.ConfigurePreviewProcessing(Post, () => !_ownerClosed);
         _viewModel.ConfigureEnvironmentInspection(Post, () => !_ownerClosed);

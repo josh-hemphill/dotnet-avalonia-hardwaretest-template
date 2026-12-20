@@ -32,6 +32,7 @@ public sealed class TestRunSummary
     public required string PlanName { get; init; }
     public string PlanId { get; init; } = string.Empty;
     public string? ExecutionScope { get; init; }
+    internal bool IsDiagnosticSelection => ExecutionScope == RunExecutionScopes.DiagnosticSelection;
     public string? SelectedStepPath { get; init; }
     public string ExecutionScopeText => (Simulation is null ? "" : "Simulation · ") + RunExecutionScopes.Describe(ExecutionScope, SelectedStepPath);
     public RunSimulationEvidence? Simulation { get; init; }
@@ -156,8 +157,10 @@ public sealed class FileRunStore : IRunStore
             if (stored is null ? expected is not null : expected is null || !stored.Json.AsSpan().SequenceEqual(expected.Json))
                 throw new InvalidOperationException("The saved run changed while report evidence was being prepared. Reload the run and retry.");
             if (stored is not null)
+            {
                 ReportRevisions.MergeHistory(candidate, stored.Run, publication.WorkingKinds,
                     publishingAggregate: publication.Source == FileSuiteRunStore.Publication.Aggregate);
+            }
         }
         RunEvidenceFiles.BindToRunDirectory(candidate, dir);
         var persisted = RunEvidenceFiles.CloneForPersistence(candidate, dir);
@@ -293,7 +296,9 @@ public sealed class FileRunStore : IRunStore
     {
         if (expected is null
             || !RunEvidenceFiles.MatchesDocument(directory, path, expected))
+        {
             throw new InvalidDataException("Saved run changed while its ownership record was being read.");
+        }
     }
 
     private static void RequireOwnedRunId(TestRunRecord run, string expectedRunId, string directory)

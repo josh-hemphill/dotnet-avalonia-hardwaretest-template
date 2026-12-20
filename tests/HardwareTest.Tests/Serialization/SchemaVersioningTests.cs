@@ -90,7 +90,7 @@ public sealed class SchemaVersioningTests
         var data = await File.ReadAllBytesAsync(path);
         var oldReader = DocumentSchemaGate.ReadHeader(data, SchemaDocumentTypes.TestRunRecord, 5);
         Assert.Equal(DocumentSchemaKind.FutureReadOnly, oldReader.Kind);
-        Assert.Throws<SchemaReadOnlyException>(() => DocumentSchemaGate.RequireCurrentHeader(data, SchemaDocumentTypes.TestRunRecord, 5));
+        _ = Assert.Throws<SchemaReadOnlyException>(() => DocumentSchemaGate.RequireCurrentHeader(data, SchemaDocumentTypes.TestRunRecord, 5));
         run.SchemaVersion = 5;
         _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.SaveAsync(run));
         Assert.Equal(data, await File.ReadAllBytesAsync(path));
