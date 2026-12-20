@@ -24,6 +24,8 @@ public partial class ProcedureEditorView : UserControl
     private string _refreshedSearch = "";
     private bool _updating = true;
     private IDisposable? _pendingSearch;
+    internal Func<Action, TimeSpan, IDisposable> ScheduleSearch { get; init; }
+        = static (callback, delay) => DispatcherTimer.RunOnce(callback, delay);
     private readonly Dictionary<string, Func<string>> _newFields = new(StringComparer.Ordinal);
     private Dictionary<string, string>? _rowFormDefaults;
     private string? _rowFormAnchor;
@@ -104,6 +106,8 @@ public partial class ProcedureEditorView : UserControl
 
     private void SwitchMode(int mode, string? target = null)
     {
+        // Keep the typed query with its view, but never run its timer in the other view.
+        CancelSearch(restoreText: false);
         _searches[_mode] = ProcedureSearch.Text;
         _mode = mode;
         _updating = true;
@@ -126,7 +130,7 @@ public partial class ProcedureEditorView : UserControl
         // A cancelled tick may already be queued. Only the latest request can commit
         // the currently displayed fields and replace the selection.
         IDisposable? request = null;
-        request = DispatcherTimer.RunOnce(() =>
+        request = ScheduleSearch(() =>
         {
             if (!ReferenceEquals(request, _pendingSearch)) return;
             _pendingSearch = null;

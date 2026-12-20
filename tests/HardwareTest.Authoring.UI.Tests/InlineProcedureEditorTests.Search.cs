@@ -8,13 +8,14 @@ namespace HardwareTest.Authoring.UI.Tests;
 public sealed partial class InlineProcedureEditorTests
 {
     [AvaloniaFact]
-    public async Task Search_coalesces_typing_and_keeps_the_last_edit_including_invalid_input()
+    public void Search_coalesces_typing_and_keeps_the_last_edit_including_invalid_input()
     {
         using var fixture = new AuthoringUiFixture();
         InstallLargeProcedure(fixture.WorkspaceRoot);
         fixture.ViewModel.Open(fixture.WorkspaceRoot);
         var session = fixture.ViewModel.OpenProcedureEditor();
-        var editor = new ProcedureEditorView(_ => { }, () => { });
+        var ticks = new SearchQueue();
+        var editor = new ProcedureEditorView(_ => { }, () => { }) { ScheduleSearch = ticks.Schedule };
         editor.LoadSession(session, null, true);
         var window = new Window { Content = editor };
         window.Show();
@@ -37,7 +38,7 @@ public sealed partial class InlineProcedureEditorTests
                 AuthoringUiFixture.Drain();
             }
             Assert.Equal(0, refreshes);
-            await WaitForSearchAsync(() => refreshes > 0);
+            ticks.Dispatch(cancelled: 9, active: 1);
             Assert.Equal(1, refreshes);
             Assert.Equal("limit-799", Assert.IsType<ProcedureTreeRow>(items.SelectedItem).Item.Name);
             Assert.Equal(1, session.IndexBuildCount);
@@ -46,7 +47,8 @@ public sealed partial class InlineProcedureEditorTests
             search.Text = "Configuration";
             high.Text = "bad number";
             var status = editor.FindControl<TextBlock>("ProcedureStatus")!;
-            await WaitForSearchAsync(() => status.Text?.Contains("finite number", StringComparison.Ordinal) == true);
+            ticks.Dispatch(cancelled: 0, active: 1);
+            Assert.Contains("finite number", status.Text, StringComparison.Ordinal);
             Assert.Equal("bad number", fixture.Control<TextBox>("High", editor).Text);
             Assert.Equal(query, search.Text);
             Assert.False(session.HasChanges);
@@ -54,7 +56,7 @@ public sealed partial class InlineProcedureEditorTests
 
             search.Text = "Configuration";
             high.Text = "1.82";
-            await WaitForSearchAsync(() => refreshes > 1);
+            ticks.Dispatch(cancelled: 0, active: 1);
             Assert.Equal("Configuration", Assert.IsType<ProcedureTreeRow>(items.SelectedItem).Item.Name);
             Assert.Equal(2, session.IndexBuildCount);
             Assert.Contains("1.82", session.Complete().ImportedData["tables/routes.json"], StringComparison.Ordinal);
@@ -63,12 +65,13 @@ public sealed partial class InlineProcedureEditorTests
     }
 
     [AvaloniaFact]
-    public async Task Search_keeps_unfinished_rows_and_cancels_on_navigation_reload_and_detach()
+    public void Search_keeps_unfinished_rows_and_cancels_on_navigation_reload_and_detach()
     {
         using var fixture = new AuthoringUiFixture();
         InstallStructureFixture(fixture.WorkspaceRoot, "50");
         fixture.ViewModel.Open(fixture.WorkspaceRoot);
-        var editor = new ProcedureEditorView(_ => { }, () => { });
+        var ticks = new SearchQueue();
+        var editor = new ProcedureEditorView(_ => { }, () => { }) { ScheduleSearch = ticks.Schedule };
         editor.LoadSession(fixture.ViewModel.OpenProcedureEditor(), null, true);
         var window = new Window { Content = editor };
         window.Show();
@@ -84,10 +87,12 @@ public sealed partial class InlineProcedureEditorTests
             fixture.Control<TextBox>("Entry ID", editor).Text = "unfinished";
             search.Text = "case-a";
             var resume = editor.FindControl<Button>("ResumeRow")!;
-            await WaitForSearchAsync(() => resume.IsVisible);
+            ticks.Dispatch(cancelled: 0, active: 1);
+            Assert.True(resume.IsVisible);
             Assert.True(editor.HasLocalEdits);
             search.Text = "old query";
             AuthoringUiFixture.Click(resume);
+            ticks.Dispatch(cancelled: 1, active: 0);
             Assert.Equal("unfinished", fixture.Control<TextBox>("Entry ID", editor).Text);
             Assert.True(string.IsNullOrEmpty(search.Text));
             AuthoringUiFixture.Click(editor.FindControl<Button>("CancelStructure")!);
@@ -95,23 +100,56 @@ public sealed partial class InlineProcedureEditorTests
             search.Text = "old query";
             modes.SelectedIndex = 0;
             var procedureRows = items.ItemsSource;
-            await Task.Delay(300);
+            ticks.Dispatch(cancelled: 1, active: 0);
             Assert.Same(procedureRows, items.ItemsSource);
             Assert.NotEmpty(items.Items);
+            modes.SelectedIndex = 1;
+            Assert.Equal("old query", search.Text);
+            Assert.Empty(items.Items);
+            modes.SelectedIndex = 0;
             search.Text = "obsolete";
             editor.LoadSession(fixture.ViewModel.OpenProcedureEditor(), null, true);
             var reloaded = items.ItemsSource;
             Assert.True(string.IsNullOrEmpty(search.Text));
-            await Task.Delay(300);
+            ticks.Dispatch(cancelled: 1, active: 0);
             Assert.Same(reloaded, items.ItemsSource);
 
             search.Text = "detached";
             window.Content = null;
-            await Task.Delay(300);
+            ticks.Dispatch(cancelled: 1, active: 0);
             Assert.Same(reloaded, items.ItemsSource);
             Assert.True(string.IsNullOrEmpty(search.Text));
         }
         finally { window.Close(); }
+    }
+
+    private sealed class SearchQueue
+    {
+        private readonly List<Tick> _queued = [];
+
+        public IDisposable Schedule(Action action, TimeSpan delay)
+        {
+            Assert.Equal(TimeSpan.FromMilliseconds(175), delay);
+            var tick = new Tick(action);
+            _queued.Add(tick);
+            return tick;
+        }
+
+        public void Dispatch(int cancelled, int active)
+        {
+            Assert.Equal(cancelled, _queued.Count(tick => tick.Cancelled));
+            Assert.Equal(active, _queued.Count(tick => !tick.Cancelled));
+            // Even a cancelled timer can already have posted its callback.
+            foreach (var tick in _queued.ToArray()) tick.Run();
+            _queued.Clear();
+        }
+
+        private sealed class Tick(Action action) : IDisposable
+        {
+            public bool Cancelled { get; private set; }
+            public void Dispose() => Cancelled = true;
+            public void Run() => action();
+        }
     }
 
     private static async Task WaitForSearchAsync(Func<bool> done)

@@ -48,6 +48,7 @@ public sealed partial class ProcedureEditorSession
             }
             foreach (var file in _files)
             {
+                ValidateTableKeys(file);
                 if (!AuthoringProgramAssets.ForPlan(manifest, draft.PlanId).Contains(file.Path, StringComparer.Ordinal))
                     throw new AuthoringWorkspaceException($"Declare '{file.Path}' in programAssets for '{draft.PlanId}' and reopen the workspace.");
                 var contents = draft.ImportedData.GetValueOrDefault(file.Path)

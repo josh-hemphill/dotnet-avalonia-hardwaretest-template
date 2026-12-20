@@ -1,6 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Text.Json.Nodes;
 using System.Xml.Linq;
+using HardwareTest.OpenTap.Plugins.Basic;
 
 namespace HardwareTest.Authoring;
 
@@ -11,6 +12,29 @@ public sealed partial class ProcedureEditorSession
     [AllowNull]
     private DocumentIndex Index { get => field ??= new DocumentIndex(this); set; }
     internal int IndexBuildCount { get; private set; }
+
+    // Validate the schema while the constructor can still fall back to inspection.
+    // Empty tables may acquire rows later, so check their children too.
+    private static void ValidateTableKeys(ProcedureDataEditor file)
+    {
+        var pending = new Stack<IReadOnlyList<ProcedureTableEditor>>();
+        var visited = new HashSet<IReadOnlyList<ProcedureTableEditor>>(ReferenceEqualityComparer.Instance);
+        pending.Push(file.Tables);
+        while (pending.TryPop(out var siblings))
+        {
+            if (!visited.Add(siblings)) continue;
+            var keys = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var table in siblings)
+            {
+                if (!keys.Add(table.Key))
+                {
+                    throw new AuthoringWorkspaceException(
+                        $"Duplicate table key '{table.Key}' in the editor profile for '{file.Path}'. Correct the plugin and reopen the workspace.");
+                }
+                if (table.Children is { Count: > 0 } children) pending.Push(children);
+            }
+        }
+    }
 
     private void DataChanged(string path)
     {
