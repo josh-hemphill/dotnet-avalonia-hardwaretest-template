@@ -301,7 +301,9 @@ public sealed partial class RegisteredInstrument : Instrument
     {
         if (authoredLogicalSlot is not null && _slotTimeoutSources?.TryGetValue(authoredLogicalSlot, out var source) == true
             && source != binding.IoTimeoutSource)
+        {
             binding = binding with { IoTimeoutSource = source };
+        }
         var presentation = DescribeBinding(binding, policy, Name, authoredLogicalSlot);
         if (presentation.HostClaims.TryGetValue(CommissioningKey.DigestClaim, out var digest))
             RegisteredDevices.RegisterCommissioning?.Invoke(new(binding.Address, binding.DriverId, digest), binding.Commissioning);

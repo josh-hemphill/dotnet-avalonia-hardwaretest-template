@@ -123,7 +123,9 @@ internal sealed class PlanDeviceOverlay : IDisposable
                 if (binding with { IoTimeoutSource = first.Binding!.IoTimeoutSource } != first.Binding
                     || ((RegisteredInstrument)item.Resource).ExecutionPolicy != policy
                     || (sources.TryGetValue(item.Slot, out var previous) && previous != binding.IoTimeoutSource))
+                {
                     throw new InvalidOperationException($"Effective endpoint '{group.Key}' has incompatible per-slot device declarations.");
+                }
                 sources[item.Slot] = binding.IoTimeoutSource;
             }
             if (legacyVisa.ContainsKey(group.Key)) throw new InvalidOperationException("An endpoint cannot mix registered and legacy owners.");
