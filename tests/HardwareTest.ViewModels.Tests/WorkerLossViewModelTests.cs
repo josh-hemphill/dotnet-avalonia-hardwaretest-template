@@ -37,6 +37,7 @@ public sealed class WorkerLossViewModelTests
         var first = Assert.IsType<TestRunRecord>(await store.LoadAsync(vm.LastRunId!));
         Assert.NotEmpty(first.Steps);
         var before = reports.GenerateCount;
+        settings.RequireDutConfirmEveryRun = mode is "delivery" or "failed-delivery" or "inconclusive";
         var backendResult = mode switch
         {
             "partial" or "diagnostic" or "startup" => RunResult.Cancelled,
@@ -153,6 +154,15 @@ public sealed class WorkerLossViewModelTests
         {
             Assert.Equal("LOSS", saved.DutSerial);
             tap.RunResponse = null;
+            if (settings.RequireDutConfirmEveryRun)
+            {
+                var runs = tap.RunCount;
+                Assert.Equal(OperatorSessionState.Stale, vm.SessionPanel.Session.State);
+                Assert.True(vm.SessionPanel.SessionBlocked);
+                await vm.Run.RunCommand.ExecuteAsync();
+                Assert.Equal(runs, tap.RunCount);
+                Assert.Equal(saved.RunId, vm.LastRunId);
+            }
             vm.SessionPanel.DutSerialInput = "NEXT";
             vm.SessionPanel.OperatorInput = "Next technician";
             await vm.SessionPanel.ConfirmSessionCommand.ExecuteAsync();

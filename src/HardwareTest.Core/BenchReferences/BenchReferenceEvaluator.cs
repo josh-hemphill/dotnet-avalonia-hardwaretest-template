@@ -223,6 +223,40 @@ public static class BenchReferenceEvaluator
         return evaluations;
     }
 
+    // A failed delivery can retain a terminal verdict and comparisons, but only for
+    // the frozen inputs and observations from that invocation. Never reopen the catalog.
+    internal static bool MatchesDeliveredEvidence(TestRunRecord run, RunResult original)
+    {
+        var rules = run.ReferenceRules;
+        var uses = run.ReferenceUses;
+        var saved = run.ReferenceEvaluations;
+        if (rules.Count == 0) return uses.Count == 0 && saved.Count == 0;
+        if (run.ReferenceBackendResult != original || ValidateRules(rules).Count != 0) return false;
+        if (run.ExecutionScope == RunExecutionScopes.ReferenceAcquisition)
+            return uses.Count == 0 && saved.Count == 0;
+        if (uses.Count != rules.Count || uses.Any(use => string.IsNullOrWhiteSpace(use.ReferenceId)
+            || !ValidValue(use.ReferenceValue) || !Matches(use.ReferenceValue, use.Rule))
+            || !rules.ToHashSet().SetEquals(uses.Select(use => use.Rule)))
+        {
+            return false;
+        }
+
+        if (original is not (RunResult.Passed or RunResult.Failed)) return saved.Count == 0;
+        if (saved.Count != rules.Count) return false;
+        try
+        {
+            var expected = Evaluate(run, uses);
+            // Human-readable wording can change independently of the comparison.
+            return expected.Count == saved.Count && expected.Zip(saved).All(pair =>
+                !string.IsNullOrWhiteSpace(pair.Second.Message)
+                && pair.First == pair.Second with { Message = pair.First.Message });
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
     /// Preserved samples outside this invocation's time/scope are display history, never acceptance inputs.
     public static IReadOnlyList<StoredSample> CurrentSamples(TestRunRecord run)
     {

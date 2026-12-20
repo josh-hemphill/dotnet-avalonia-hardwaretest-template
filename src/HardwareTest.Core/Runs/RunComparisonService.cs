@@ -40,12 +40,18 @@ public interface IRunComparisonService
 /// Local on-disk comparison; missing metrics are listed as unavailable (does not throw).
 public sealed class RunComparisonService(IRunStore runStore) : IRunComparisonService
 {
+    private const string WorkerFailureMessage = "Partial worker diagnostics are unavailable for measurement comparison.";
     private readonly IRunStore _runStore = runStore;
 
     public async Task<RunComparisonReport> CompareToPreviousAsync(
         TestRunRecord current,
         CancellationToken cancellationToken = default)
     {
+        if (current.HasWorkerLoss)
+        {
+            return Empty(current.RunId, WorkerFailureMessage);
+        }
+
         if (string.IsNullOrWhiteSpace(current.DutSerial))
         {
             return Empty(current.RunId, "Compare with previous needs a DUT serial.");
@@ -56,13 +62,22 @@ public sealed class RunComparisonService(IRunStore runStore) : IRunComparisonSer
             return Empty(current.RunId, "Compare with previous needs a plan id or name.");
         }
 
-        var previousId = await FindPreviousRunIdAsync(current, cancellationToken).ConfigureAwait(false);
-        if (previousId is null)
+        var summaries = await _runStore.ListAsync(cancellationToken).ConfigureAwait(false);
+        foreach (var candidate in PreviousCandidates(summaries, current))
         {
-            return Empty(current.RunId, "No previous run for this DUT and plan.");
+            cancellationToken.ThrowIfCancellationRequested();
+            var previous = await _runStore.LoadAsync(candidate.RunId, cancellationToken).ConfigureAwait(false);
+            // A listed attempt can finish with a worker failure before loading.
+            if (previous is { HasWorkerLoss: true })
+            {
+                continue;
+            }
+
+            var storedCurrent = await _runStore.LoadAsync(current.RunId, cancellationToken).ConfigureAwait(false);
+            return Compare(current.RunId, storedCurrent, previous);
         }
 
-        return await CompareAsync(current.RunId, previousId, cancellationToken).ConfigureAwait(false);
+        return Empty(current.RunId, "No previous run for this DUT and plan.");
     }
 
     public async Task<RunComparisonReport> CompareAsync(
@@ -72,6 +87,11 @@ public sealed class RunComparisonService(IRunStore runStore) : IRunComparisonSer
     {
         var current = await _runStore.LoadAsync(currentRunId, cancellationToken).ConfigureAwait(false);
         var previous = await _runStore.LoadAsync(previousRunId, cancellationToken).ConfigureAwait(false);
+        return Compare(currentRunId, current, previous);
+    }
+
+    private static RunComparisonReport Compare(string currentRunId, TestRunRecord? current, TestRunRecord? previous)
+    {
         if (current is null)
         {
             return Empty(currentRunId, "Current run not found.");
@@ -83,7 +103,7 @@ public sealed class RunComparisonService(IRunStore runStore) : IRunComparisonSer
         }
 
         if (current.HasWorkerLoss || previous.HasWorkerLoss)
-            return Empty(currentRunId, "Partial worker diagnostics are unavailable for measurement comparison.");
+            return Empty(currentRunId, WorkerFailureMessage);
         if (current.IsDiagnosticSelection != previous.IsDiagnosticSelection)
             return Empty(currentRunId, "Diagnostic selections can only be compared with other diagnostic selections.");
 
@@ -155,20 +175,15 @@ public sealed class RunComparisonService(IRunStore runStore) : IRunComparisonSer
         };
     }
 
-    private async Task<string?> FindPreviousRunIdAsync(TestRunRecord current, CancellationToken cancellationToken)
-    {
-        var summaries = await _runStore.ListAsync(cancellationToken).ConfigureAwait(false);
-        return summaries
+    private static IEnumerable<TestRunSummary> PreviousCandidates(IReadOnlyList<TestRunSummary> summaries, TestRunRecord current)
+        => summaries
             .Where(s =>
                 !s.HasWorkerLoss && !string.Equals(s.RunId, current.RunId, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(s.DutSerial, current.DutSerial, StringComparison.OrdinalIgnoreCase)
                 && s.IsDiagnosticSelection == current.IsDiagnosticSelection
                 && PlanMatches(s, current)
                 && s.StartedAt < current.StartedAt)
-            .OrderByDescending(s => s.StartedAt)
-            .Select(s => s.RunId)
-            .FirstOrDefault();
-    }
+            .OrderByDescending(s => s.StartedAt);
 
     private static bool PlanMatches(TestRunSummary summary, TestRunRecord current)
         => string.Equals(summary.PlanName, current.PlanName, StringComparison.OrdinalIgnoreCase)

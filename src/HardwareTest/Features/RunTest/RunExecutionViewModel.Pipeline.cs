@@ -212,7 +212,8 @@ public sealed partial class RunExecutionViewModel
             && summary.Result is RunResult.Cancelled or RunResult.Error);
         if (!interrupted) RecordAttempts(summary, admission.Evidence);
 
-        var terminal = summary.Result is RunResult.Passed or RunResult.Failed
+        // A completed worker reply consumes the confirmed DUT even when its verdict was inconclusive.
+        var terminal = summary.CompletedAt != default || summary.Result is RunResult.Passed or RunResult.Failed
             or RunResult.Error or RunResult.Cancelled;
         await _host.RunOnUiAsync(() =>
         {

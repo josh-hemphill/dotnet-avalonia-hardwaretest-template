@@ -5,6 +5,7 @@ using HardwareTest.Core.Runs;
 using HardwareTest.Core.Serialization;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Host.Worker;
+using HardwareTest.OpenTap.Plugins.Basic;
 using Xunit;
 
 namespace HardwareTest.Authoring.Tests;
@@ -223,7 +224,7 @@ public sealed class RunDatasetTests
         Assert.Equal(before, File.ReadAllBytes(path));
     }
 
-    private static TestRunRecord WorkerFailure(bool deliveryFailed)
+    internal static TestRunRecord WorkerFailure(bool deliveryFailed)
     {
         var selection = OpenTapRunAdmission.Capture(Guid.NewGuid(), null, [], false, null, true).Evidence;
         var run = new TestRunRecord
@@ -294,6 +295,58 @@ public sealed class RunDatasetTests
             Assert.False(RunDatasetCatalog.CanPreviewSamples(run));
             var error = Assert.Throws<AuthoringWorkspaceException>(() => FormulaDatasetEval.EvaluateProgram(FormulaDraft("sample"), run));
             Assert.Contains("worker failure", error.Message, StringComparison.OrdinalIgnoreCase);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Loaded_worker_failure_cannot_supply_procedure_row_results(bool deliveryFailed)
+    {
+        var root = NewTempDir();
+        try
+        {
+            var planPath = Path.Combine(root, "sample.TapPlan");
+            var plan = new global::OpenTap.TestPlan();
+            var procedure = new RecordedRowProcedure();
+            procedure.ChildTestSteps.Add(new RecordedRowProcedure());
+            plan.ChildTestSteps.Add(procedure);
+            plan.Save(planPath);
+            _ = Directory.CreateDirectory(Path.Combine(root, "tables"));
+            File.WriteAllText(Path.Combine(root, "tables", "cases.json"), """
+                {"cases":[{"id":"rail","criteria":[{"id":"voltage","unit":"V","low":1,"high":3}]}]}
+                """);
+            var manifest = new AuthoringManifest { ProgramAssets = { ["sample"] = ["tables/cases.json"] } };
+            var editor = new ProcedureEditorSession(new PlanCompiler().Load(planPath), planPath, manifest);
+            Assert.True(editor.CanEdit, editor.InspectionReason);
+            var row = Assert.Single(editor.Items(true, "voltage"));
+            var path = Path.Combine(root, "run.json");
+            var ordinary = new TestRunRecord
+            {
+                RunId = "complete",
+                PlanId = "sample",
+                Result = RunResult.Passed,
+                StartedAt = DateTimeOffset.UnixEpoch,
+                CompletedAt = DateTimeOffset.UnixEpoch.AddSeconds(1),
+                Samples =
+                [
+                    new() { MetricKey = "rail.voltage", Unit = "V", Value = 4, RowVerdict = "Pass" },
+                    new() { MetricKey = "rail.capture.raw", SampleIndex = 0, IsCapture = true },
+                    new() { MetricKey = "rail.capture.raw", SampleIndex = 1, IsCapture = true }
+                ]
+            };
+            File.WriteAllText(path, JsonSerializer.Serialize(ordinary, AppJsonContext.Default.TestRunRecord));
+            Assert.Contains("Recorded Pass · draft band [1, 3] Fail · 2 capture points", editor.RecordedResults(row, RunDatasetCatalog.Load(path)));
+
+            var failure = WorkerFailure(deliveryFailed);
+            if (deliveryFailed) failure.Samples = ordinary.Samples;
+            File.WriteAllText(path, JsonSerializer.Serialize(failure, AppJsonContext.Default.TestRunRecord));
+            var loaded = RunDatasetCatalog.Load(path);
+            Assert.Null(editor.RecordedResults(row, loaded));
+            // A missing summary has no scored rows. Even a stale selection must short-circuit before step lookup.
+            var removedStep = editor.Steps()[0] with { Id = Guid.NewGuid().ToString() };
+            Assert.Null(editor.RecordedResults(removedStep, loaded));
         }
         finally { Directory.Delete(root, recursive: true); }
     }
@@ -430,4 +483,15 @@ public sealed class RunDatasetTests
         throw new InvalidOperationException(
             $"Could not locate dirs.proj above '{AppContext.BaseDirectory}'.");
     }
+}
+
+[global::OpenTap.AllowAnyChild]
+public sealed class RecordedRowProcedure : global::OpenTap.TestStep, IProcedureAuthoring
+{
+    ProcedureEditorProfile IProcedureAuthoring.EditorProfile => new(1, [],
+        [new("tables/cases.json", "Cases", [new("cases", "Case", ["id"], [],
+            [new("criteria", "Criterion", ["id"], [])])], [])]);
+
+    public void ValidateAuthoring() { }
+    public override void Run() { }
 }

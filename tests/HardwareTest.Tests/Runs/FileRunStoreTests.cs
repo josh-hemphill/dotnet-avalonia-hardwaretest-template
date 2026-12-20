@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using HardwareTest.Core.BenchReferences;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Serialization;
 using HardwareTest.Tests.Fixtures;
@@ -92,6 +93,115 @@ public sealed class FileRunStoreTests
         var reopened = new FileRunStore(temp.RunsDirectory);
         _ = await Assert.ThrowsAsync<InvalidDataException>(() => reopened.LoadAsync(failed.RunId));
         Assert.Equal("healthy", Assert.Single(await reopened.ListAsync()).RunId);
+    }
+
+    [Theory]
+    [InlineData("omitted")]
+    [InlineData("empty")]
+    [InlineData("verdict-only")]
+    [InlineData("rule")]
+    [InlineData("reference")]
+    [InlineData("measurement")]
+    [InlineData("wrong-metric")]
+    [InlineData("no-observation")]
+    [InlineData("duplicate")]
+    public async Task Delivered_comparisons_require_the_matching_observation_and_frozen_reference(string change)
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        await store.SaveAsync(new TestRunRecord { RunId = "healthy", Result = RunResult.Passed });
+        var failed = ReferenceDelivery(RunResult.Passed);
+        await store.SaveAsync(failed);
+        var original = Assert.IsType<TestRunRecord>(await store.LoadAsync(failed.RunId));
+        Assert.True(Assert.Single(original.ReferenceEvaluations).Passed);
+        Assert.Equal(2, (await store.ListAsync()).Count);
+
+        var path = Path.Combine(store.GetRunDirectory(failed.RunId), "run.json");
+        var document = JsonNode.Parse(await File.ReadAllBytesAsync(path))!.AsObject();
+        var comparisons = document["referenceEvaluations"]!.AsArray();
+        var row = comparisons[0]!.AsObject();
+        switch (change)
+        {
+            case "omitted": Assert.True(document.Remove("referenceEvaluations")); break;
+            case "empty": comparisons.Clear(); break;
+            case "verdict-only": comparisons[0] = new JsonObject { ["passed"] = true }; break;
+            case "rule": row["ruleId"] = "other"; break;
+            case "reference": row["referenceId"] = "unrelated"; break;
+            case "measurement": Assert.True(row.Remove("measuredValue")); break;
+            case "wrong-metric": row["metricKey"] = "VAC"; break;
+            case "no-observation": document["samples"]!.AsArray().Clear(); break;
+            case "duplicate": comparisons.Add(row.DeepClone()); break;
+            default: throw new ArgumentOutOfRangeException(nameof(change));
+        }
+        await File.WriteAllTextAsync(path, document.ToJsonString());
+        var reopened = new FileRunStore(temp.RunsDirectory);
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => reopened.LoadAsync(failed.RunId));
+        Assert.Equal("healthy", Assert.Single(await reopened.ListAsync()).RunId);
+    }
+
+    [Theory]
+    [InlineData(RunResult.Unknown, false)]
+    [InlineData(RunResult.Passed, true)]
+    [InlineData(RunResult.Failed, false)]
+    public async Task Failed_delivery_preserves_the_applicable_reference_evidence(RunResult original, bool acquisition)
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var run = ReferenceDelivery(original, acquisition);
+        await store.SaveAsync(run);
+        var restored = Assert.IsType<TestRunRecord>(await store.LoadAsync(run.RunId));
+        Assert.Equal(original, restored.WorkerDeliveryResult);
+        Assert.Equal(run.ReferenceEvaluations, restored.ReferenceEvaluations);
+        if (acquisition || original == RunResult.Unknown) Assert.Empty(restored.ReferenceEvaluations);
+        else Assert.False(Assert.Single(restored.ReferenceEvaluations).Passed);
+    }
+
+    private static TestRunRecord ReferenceDelivery(RunResult original, bool acquisition = false)
+    {
+        var at = DateTimeOffset.UtcNow;
+        var rule = new BenchReferenceRule
+        {
+            RuleId = "supply",
+            MetricKey = "VDC",
+            ProducerStepId = Guid.NewGuid(),
+            Unit = "V",
+            ReferenceKey = "golden",
+            Tolerance = 0.25,
+        };
+        var use = new BenchReferenceUse
+        {
+            Rule = rule,
+            ReferenceId = "bench-1",
+            ReferenceValue = new()
+            {
+                ReferenceKey = rule.ReferenceKey,
+                ProducerStepId = rule.ProducerStepId,
+                MetricKey = rule.MetricKey,
+                Unit = rule.Unit,
+                SampleCount = 1,
+                Value = 5,
+            },
+        };
+        var scope = acquisition ? RunExecutionScopes.ReferenceAcquisition : RunExecutionScopes.FullSuite;
+        var run = new TestRunRecord
+        {
+            RunId = "delivery",
+            StartedAt = at,
+            CompletedAt = at.AddSeconds(1),
+            ExecutionScope = scope,
+            Selection = new("", "", new string('a', 64), "", scope, null, null, true),
+            ReferenceRules = [rule],
+            ReferenceUses = acquisition ? [] : [use],
+            ReferenceBackendResult = original,
+            WorkerDeliveryResult = original,
+            Result = original == RunResult.Passed ? RunResult.Error : original,
+            ErrorMessage = "Worker delivery failed.",
+            Samples = [new() { ProducerStepId = rule.ProducerStepId, MetricKey = rule.MetricKey, Unit = rule.Unit,
+                Timestamp = at, Value = original == RunResult.Failed ? 8 : 5 }],
+        };
+        if (!acquisition && original is RunResult.Passed or RunResult.Failed)
+            run.ReferenceEvaluations = [.. BenchReferenceEvaluator.Evaluate(run, run.ReferenceUses)];
+        return run;
     }
 
     [Fact]

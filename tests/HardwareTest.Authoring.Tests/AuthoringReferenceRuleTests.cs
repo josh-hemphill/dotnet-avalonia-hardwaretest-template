@@ -162,12 +162,7 @@ public sealed class AuthoringReferenceRuleTests : IDisposable
             CompletedAt = DateTimeOffset.UtcNow.AddSeconds(1),
             ExecutionScope = RunExecutionScopes.FullSuite,
             Samples = [new() { ProducerStepId = node.NodeId, MetricKey = node.Metric.ChannelKey, Unit = node.Metric.YUnit, Value = 2, Timestamp = DateTimeOffset.UtcNow }],
-            ReferenceUses = [new()
-            {
-                Rule = rule, ReferenceId = "reference-immutable", ReferenceName = "Golden board", ReferenceRevision = 1,
-                ReferenceSha256 = "exact-source-hash", SourceRunId = "golden-source-run", SourceDutSerial = "GOLDEN-001",
-                ReferenceValue = new() { ReferenceKey = rule.ReferenceKey, MetricKey = rule.MetricKey, ProducerStepId = node.NodeId, Unit = rule.Unit, Value = 1, SampleCount = 1 }
-            }]
+            ReferenceUses = [FrozenReference(rule)]
         };
         var before = JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord);
         Assert.Contains("Proposed preview: Fail", AuthoringReferenceReview.Describe(draft, run));
@@ -190,6 +185,48 @@ public sealed class AuthoringReferenceRuleTests : IDisposable
         Assert.DoesNotContain("Proposed preview: Pass", review);
         Assert.Equal(before, JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord));
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Loaded_worker_failure_cannot_supply_a_proposed_reference_verdict(bool deliveryFailed)
+    {
+        var root = AuthoringBuildSnapshotTests.Workspace();
+        var draft = new PlanCompiler().Load(Path.Combine(root, "sample.TapPlan"));
+        var rule = Rule(AuthoringReferenceRules.Metrics(draft.Measure).First());
+        draft.Sidecar.ReferenceRules = [rule];
+        var run = RunDatasetTests.WorkerFailure(deliveryFailed);
+        run.ReferenceRules = [rule];
+        run.ReferenceUses = [FrozenReference(rule)];
+        if (deliveryFailed)
+        {
+            run.ReferenceBackendResult = run.WorkerDeliveryResult;
+            run.Samples = [new() { ProducerStepId = rule.ProducerStepId, MetricKey = rule.MetricKey, Unit = rule.Unit, Value = 1, Timestamp = run.StartedAt }];
+            run.ReferenceEvaluations = [.. BenchReferenceEvaluator.Evaluate(run, run.ReferenceUses)];
+            Assert.True(Assert.Single(run.ReferenceEvaluations).Passed);
+        }
+        var path = Path.Combine(root, "run.json");
+        File.WriteAllText(path, JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord));
+
+        var review = AuthoringReferenceReview.Describe(draft, RunDatasetCatalog.Load(path).Run);
+
+        Assert.DoesNotContain("Proposed preview:", review);
+        Assert.DoesNotContain("Proposed rule:", review);
+        Assert.Contains("worker failure", review, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("unavailable", review, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static BenchReferenceUse FrozenReference(BenchReferenceRule rule) => new()
+    {
+        Rule = rule,
+        ReferenceId = "reference-immutable",
+        ReferenceName = "Golden board",
+        ReferenceRevision = 1,
+        ReferenceSha256 = "exact-source-hash",
+        SourceRunId = "golden-source-run",
+        SourceDutSerial = "GOLDEN-001",
+        ReferenceValue = new() { ReferenceKey = rule.ReferenceKey, MetricKey = rule.MetricKey, ProducerStepId = rule.ProducerStepId, Unit = rule.Unit, Value = 1, SampleCount = 1 }
+    };
 
     private static AuthoringWorkspaceViewModel Open(string root)
     {

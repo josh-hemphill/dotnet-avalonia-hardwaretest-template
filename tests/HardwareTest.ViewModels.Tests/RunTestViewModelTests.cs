@@ -3000,6 +3000,42 @@ public sealed class RunTestViewModelTests
     }
 
     [Fact]
+    public async Task Completed_inconclusive_run_consumes_the_confirmed_dut()
+    {
+        var settings = new AppSettings { RequireDutConfirmEveryRun = true, UseMockVisa = true };
+        using var store = new FakeRunStore();
+        var tap = new FakeOpenTapSession();
+        var vm = CreateVm(tap, store: store, settings: settings);
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm, "SN-INCONCLUSIVE");
+        tap.RunResponse = id =>
+        {
+            var pending = store.LoadAsync(id).GetAwaiter().GetResult()!;
+            return new OpenTapRunSummary
+            {
+                RunId = id,
+                PlanName = pending.PlanName,
+                Selection = pending.Selection,
+                Result = RunResult.Unknown,
+                Verdict = "Inconclusive",
+                StartedAt = pending.StartedAt,
+                CompletedAt = pending.StartedAt.AddSeconds(1),
+            };
+        };
+
+        await vm.Run.RunCommand.ExecuteAsync();
+        var saved = Assert.IsType<TestRunRecord>(await store.LoadAsync(vm.LastRunId!));
+        Assert.Equal(RunResult.Unknown, saved.Result);
+        Assert.False(saved.HasWorkerLoss);
+        Assert.Equal(OperatorSessionState.Stale, vm.SessionPanel.Session.State);
+        await vm.Run.RunCommand.ExecuteAsync();
+        Assert.Equal(1, tap.RunCount);
+        await vm.SessionPanel.ConfirmSameDutCommand.ExecuteAsync();
+        await vm.Run.RunCommand.ExecuteAsync();
+        Assert.Equal(2, tap.RunCount);
+    }
+
+    [Fact]
     public async Task Run_selected_records_attempt_counts()
     {
         var openTap = new FakeOpenTapSession();

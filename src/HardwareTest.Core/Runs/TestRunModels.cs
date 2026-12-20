@@ -72,6 +72,7 @@ public static class RunExecutionScopes
             || !Enum.IsDefined(original) || string.IsNullOrWhiteSpace(run.ErrorMessage)
             || run.Attestations is not { Count: 0 } || run.Reports is not { Count: 0 } || run.StepAttempts is not { Count: 0 }
             || (run.ReferenceBackendResult.HasValue && run.ReferenceBackendResult != original)
+            || !BenchReferenceEvaluator.MatchesDeliveredEvidence(run, original)
             || run.Result != (original != RunResult.Passed ? original
                 : run.ReferenceEvaluations.Any(item => !item.Passed) ? RunResult.Failed : RunResult.Error)))
         {
