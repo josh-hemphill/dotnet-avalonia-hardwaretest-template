@@ -42,10 +42,10 @@ public sealed partial class StationDeployment
     }
 
     private static async Task PackWorkspaceAsync(StationRecipe recipe, string input, string app, string stage,
-        string rid, string releaseSha256, CancellationToken token)
+        string rid, string releaseSha256, string buildImage, CancellationToken token)
     {
         var workspace = Resolve(input, recipe.Workspace!);
-        var author = Executable(Path.Combine(app, "authoring"), "HardwareTest.Authoring");
+        var author = Executable(Path.Combine(buildImage, "authoring"), "HardwareTest.Authoring");
         var scratch = Directory.CreateTempSubdirectory("hardwaretest-station-pack-");
         try
         {
@@ -55,7 +55,7 @@ public sealed partial class StationDeployment
             var localPackages = await StageWorkspacePackagesAsync(recipe, input, scratch.FullName, rid, token).ConfigureAwait(false);
             var packageArguments = localPackages.SelectMany(path => new[] { "--local-package", path });
             var buildHost = ResolveBuildHost();
-            var runtime = Path.Combine(app, "tap.dll");
+            var runtime = Path.Combine(buildImage, "tap.dll");
             var policy = HardwareTest.MachinePolicy.MachinePolicyStore.LoadRequired(token);
             RequireStage();
             var stageArguments = new[] { "--deployment-release-sha256", releaseSha256,
@@ -72,26 +72,56 @@ public sealed partial class StationDeployment
             var packages = packed.Files.Where(file => file.EndsWith(".TapPackage", StringComparison.OrdinalIgnoreCase))
                 .Select(file => DeploymentFiles.Under(dist, file)).ToArray();
             if (packages.Length == 0) throw new InvalidDataException("The saved workspace did not produce a program TapPackage.");
+            var prior = buildImage == app ? null : await InventoryAsync(stage, token).ConfigureAwait(false);
             // The Authoring home contains the exact package metadata used for validation.
             // Keep the Operator's released bytes wherever the payload overlaps.
             await CopyPreparedPackagesAsync(home, app, localPackages, token).ConfigureAwait(false);
+            var target = app;
+            Dictionary<string, string>? packedFiles = null;
+            if (prior is not null)
+            {
+                packedFiles = await CheckPackedFilesAsync(app, packages, token).ConfigureAwait(false);
+                target = Path.Combine(scratch.FullName, "installed");
+                await CopyPreparedPackagesAsync(home, target, localPackages, token).ConfigureAwait(false);
+            }
             var repository = Directory.CreateDirectory(Path.Combine(scratch.FullName, "local-repository")).FullName;
             // Use the build host's .NET installation, as Authoring does for package creation.
             // The Windows tap.exe apphost can bind to the Operator's colocated self-contained runtime.
-            _ = await DeploymentProcess.RunAsync(buildHost, [Path.Combine(app, "tap.dll"), "package", "install", "--non-interactive",
-                "--unpack-only", "--no-cache", "--repository", repository, "--target", app, .. packages], scratch.FullName, token).ConfigureAwait(false);
-            await StagePackedProgramAsync(app, recipe.ProgramId, (packed.PackageName, packed.Version), packages, token).ConfigureAwait(false);
+            _ = await DeploymentProcess.RunAsync(buildHost, [Path.Combine(buildImage, "tap.dll"), "package", "install", "--non-interactive",
+                "--unpack-only", "--no-cache", "--repository", repository, "--target", target, .. packages], scratch.FullName, token).ConfigureAwait(false);
+            if (packedFiles is not null)
+                await PublishPackedFilesAsync(target, app, packedFiles, token).ConfigureAwait(false);
+            await StagePackedProgramAsync(app, recipe.ProgramId, (packed.PackageName, packed.Version), packages, token,
+                singlePair: prior is not null).ConfigureAwait(false);
             foreach (var item in packed.Files.Where(file => file.StartsWith("shell-apps/", StringComparison.Ordinal)
                          && !file.EndsWith(" (bake-time)", StringComparison.Ordinal)))
             {
-                DeploymentFiles.CopyTree(DeploymentFiles.Under(dist, item), DeploymentFiles.Under(Path.Combine(stage, "seed"), item), token);
+                StageShellApp(dist, Path.Combine(stage, "seed"), item, token);
             }
 
+            if (prior is not null) await CheckSharedFilesAsync(stage, prior, token).ConfigureAwait(false);
+
             void RequireStage()
-                => _ = HardwareTest.MachinePolicy.MachinePolicyAuthoring.Require(releaseSha256, rid,
-                    buildHost, author, runtime, home, token, policy);
+            {
+                _ = HardwareTest.MachinePolicy.MachinePolicyAuthoring.Require(releaseSha256, rid,
+                                buildHost, author, runtime, home, token, policy);
+            }
         }
         finally { scratch.Delete(recursive: true); }
+    }
+
+    // Each baked app belongs to one workspace. Never merge two publication directories.
+    internal static void StageShellApp(string dist, string seed, string item, CancellationToken token)
+    {
+        var target = DeploymentFiles.Under(seed, item);
+        var directory = Path.GetDirectoryName(target)!;
+        if (Directory.Exists(directory) && Directory.EnumerateFileSystemEntries(directory)
+            .Any(path => string.Equals(Path.GetFileName(path), Path.GetFileName(target), StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new InvalidDataException($"Duplicate shell app '{item}'. Assign a unique shell app ID to each station workspace.");
+        }
+
+        DeploymentFiles.CopyTree(DeploymentFiles.Under(dist, item), target, token);
     }
 
     private static string ResolveBuildHost()
@@ -131,7 +161,7 @@ public sealed partial class StationDeployment
         return [.. stagedPackages];
     }
 
-    private static async Task CopyPreparedPackagesAsync(string home, string app, string[] localPackages, CancellationToken token)
+    internal static async Task CopyPreparedPackagesAsync(string home, string app, string[] localPackages, CancellationToken token)
     {
         var packageFiles = DeploymentFiles.Tree(Path.Combine(home, "Packages")).Select(file => DeploymentFiles.Relative(home, file));
         // The offline importer verifies every file in an approved archive. Copy its additional

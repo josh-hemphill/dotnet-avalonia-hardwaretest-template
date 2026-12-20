@@ -1,0 +1,12 @@
+{
+  "displayName": "Bench check (simulation)",
+  "programKind": "stationHealth",
+  "stationHealthProfileId": "starter-demo",
+  "requireOperator": true,
+  "requireSerial": false,
+  "sessionFields": [
+    { "id": "fixtureId", "label": "Fixture ID", "kind": "string" }
+  ],
+  "reportKinds": ["status"],
+  "defaultReportKind": "status"
+}

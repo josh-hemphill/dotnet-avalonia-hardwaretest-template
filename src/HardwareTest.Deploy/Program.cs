@@ -26,10 +26,14 @@ internal static class DeploymentCli
                 case ["verify", var installation]:
                     var verified = await StationDeployment.VerifyAsync(installation, token);
                     output.WriteLine($"Verified {verified.Files.Length} files from {verified.Release}");
+                    if (verified.SchemaVersion == 2)
+                        foreach (var item in verified.Programs) output.WriteLine($"  {item.Id} · {item.Plan}");
                     return 0;
-                case ["smoke", var installation, var evidence]:
-                    var smoke = await StationDeployment.SmokeAsync(installation, evidence, token);
-                    output.WriteLine($"{smoke.Result} · {smoke.RunId} · {smoke.Samples} samples · {smoke.EvaluatedRows} evaluated rows");
+                case ["smoke", var installation, var evidence, .. var ids]:
+                    var smoke = await StationDeployment.SmokeProgramsAsync(installation, evidence, ids.Length == 0 ? null : ids, token);
+                    output.WriteLine($"{smoke.Result} · {smoke.BatchId ?? smoke.RunId} · {smoke.Samples} samples · {smoke.EvaluatedRows} evaluated rows");
+                    if (smoke.Programs is { } outcomes)
+                        foreach (var item in outcomes) output.WriteLine($"  {item.Id} · {item.Result}");
                     return 0;
                 case ["artifact", var recipe, var name, var payload, var destination]:
                     var artifact = await new StationDeployment(recipe).BuildArtifactAsync(name, payload, destination, token);
@@ -49,7 +53,7 @@ internal static class DeploymentCli
                           assemble <recipe.json> <new-payload> [--release-lock <local-kit-lock>]
                           install <payload> <new-station>
                           verify <payload-or-installed-station>
-                          smoke <installed-station> <new-evidence-directory>
+                          smoke <installed-station> <new-evidence-directory> [program-id ...]
                           artifact <recipe.json> <name> <payload> <new-artifact-directory>
                           verify-artifact <recipe.json> <name> <payload> <artifact-directory> <approved-sha256>
                           launch <installed-station>
@@ -76,6 +80,6 @@ internal static class DeploymentCli
         var staged = releaseLock is null
             ? await deployment.AssembleAsync(payload, token)
             : await deployment.AssembleFromLocalReleaseAsync(payload, releaseLock, token);
-        output.WriteLine($"Staged {staged.Plan} from {staged.Release} in {Path.GetFullPath(payload)}");
+        output.WriteLine($"Staged {string.Join(", ", staged.Programs.Select(program => program.Plan))} from {staged.Release} in {Path.GetFullPath(payload)}");
     }
 }
