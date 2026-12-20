@@ -99,7 +99,6 @@ public partial class ProcedureEditorView : UserControl
         if (_updating || !ReferenceEquals(e.Source, ProcedureMode) || ProcedureMode.SelectedIndex is not (0 or 1)) return;
         var next = ProcedureMode.SelectedIndex;
         if (Attempt(() => { CommitFields(); SwitchMode(next); })) return;
-        CancelSearch();
         _updating = true;
         ProcedureMode.SelectedIndex = _mode;
         _updating = false;
@@ -331,7 +330,13 @@ public partial class ProcedureEditorView : UserControl
     {
         try { action(); return true; }
         catch (Exception error) when (error is InvalidDataException or AuthoringWorkspaceException or IOException or InvalidOperationException or System.Text.Json.JsonException)
-        { ProcedureStatus.Text = error.Message; return false; }
+        {
+            // The editor stays open for correction. A queued search must not commit
+            // the corrected fields or replace the selection without a new action.
+            CancelSearch();
+            ProcedureStatus.Text = error.Message;
+            return false;
+        }
     }
 
     private sealed record StepChoice(ProcedureStepEditor Schema) { public override string ToString() => Schema.Label; }

@@ -206,6 +206,137 @@ public sealed partial class InlineProcedureEditorTests
     }
 
     [AvaloniaTheory]
+    [InlineData("RelatedItems")]
+    [InlineData("DuplicateRow")]
+    [InlineData("ReviewDraft")]
+    public void Rejected_data_action_cancels_search_before_a_correction(string action)
+    {
+        using var fixture = new AuthoringUiFixture();
+        InstallLargeProcedure(fixture.WorkspaceRoot);
+        fixture.ViewModel.Open(fixture.WorkspaceRoot);
+        var session = fixture.ViewModel.OpenProcedureEditor();
+        var ticks = new SearchQueue();
+        var editor = new ProcedureEditorView(_ => { }, () => { }) { ScheduleSearch = ticks.Schedule };
+        editor.LoadSession(session, null, true);
+        var window = new Window { Content = editor };
+        window.Show();
+        try
+        {
+            var modes = editor.FindControl<TabStrip>("ProcedureMode")!;
+            var items = editor.FindControl<ListBox>("ProcedureEntries")!;
+            var search = editor.FindControl<TextBox>("ProcedureSearch")!;
+            modes.SelectedIndex = 1;
+            search.Text = "limit-799";
+            ticks.Dispatch(cancelled: 0, active: 1);
+            var rows = items.ItemsSource;
+            var selected = Assert.IsType<ProcedureTreeRow>(items.SelectedItem);
+            var button = action == "RelatedItems"
+                ? editor.FindControl<StackPanel>(action)!.Children.OfType<Button>().Single(b => Equals(b.Content, "Suite · Suite 34"))
+                : editor.FindControl<Button>(action)!;
+            var high = fixture.Control<TextBox>("High", editor);
+            high.Text = "invalid";
+            search.Text = "No matches";
+            AuthoringUiFixture.Click(button);
+
+            Assert.Equal(1, modes.SelectedIndex);
+            Assert.Contains("finite number", editor.FindControl<TextBlock>("ProcedureStatus")!.Text, StringComparison.Ordinal);
+            Assert.Equal("invalid", high.Text);
+            Assert.Equal("limit-799", search.Text);
+            high.Text = "1.82";
+            ticks.Dispatch(cancelled: 1, active: 0);
+            Assert.Same(rows, items.ItemsSource);
+            Assert.Same(selected, items.SelectedItem);
+            Assert.False(session.HasChanges);
+
+            if (action == "ReviewDraft")
+            {
+                AuthoringUiFixture.Click(button);
+                Assert.True(session.HasChanges);
+                Assert.Same(selected, items.SelectedItem);
+                return;
+            }
+
+            search.Text = "799";
+            AuthoringUiFixture.Click(button);
+            ticks.Dispatch(cancelled: 1, active: 0);
+            Assert.True(session.HasChanges);
+            if (action == "RelatedItems")
+            {
+                Assert.Equal(0, modes.SelectedIndex);
+                Assert.Equal("Suite 34", Assert.IsType<ProcedureTreeRow>(items.SelectedItem).Item.Name);
+                modes.SelectedIndex = 1;
+                Assert.Equal("799", search.Text);
+                Assert.Equal("1.82", fixture.Control<TextBox>("High", editor).Text);
+            }
+            else
+            {
+                Assert.True(editor.FindControl<StackPanel>("StructureForm")!.IsVisible);
+            }
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaTheory]
+    [InlineData("ResumeRow")]
+    [InlineData("AddItem")]
+    [InlineData("MoveTo")]
+    [InlineData("RemoveItem")]
+    [InlineData("ApplyProcedure")]
+    public void Rejected_resume_cancels_search_and_keeps_the_unfinished_row(string action)
+    {
+        using var fixture = new AuthoringUiFixture();
+        InstallStructureFixture(fixture.WorkspaceRoot, "50");
+        fixture.ViewModel.Open(fixture.WorkspaceRoot);
+        var session = fixture.ViewModel.OpenProcedureEditor();
+        var ticks = new SearchQueue();
+        var editor = new ProcedureEditorView(_ => { }, () => { }) { ScheduleSearch = ticks.Schedule };
+        editor.LoadSession(session, null, true);
+        var window = new Window { Content = editor };
+        window.Show();
+        try
+        {
+            var modes = editor.FindControl<TabStrip>("ProcedureMode")!;
+            var items = editor.FindControl<ListBox>("ProcedureEntries")!;
+            var search = editor.FindControl<TextBox>("ProcedureSearch")!;
+            modes.SelectedIndex = 1;
+            items.SelectedItem = items.Items.Cast<ProcedureTreeRow>().Single(row => row.Item.Name == "Empty table");
+            AuthoringUiFixture.Click(editor.FindControl<Button>("AddItem")!);
+            fixture.Control<TextBox>("Entry ID", editor).Text = "unfinished";
+            modes.SelectedIndex = 0;
+            search.Text = "Mover";
+            ticks.Dispatch(cancelled: 0, active: 1);
+            var rows = items.ItemsSource;
+            var selected = Assert.IsType<ProcedureTreeRow>(items.SelectedItem);
+            var name = fixture.Control<TextBox>("Display name", editor);
+            var button = editor.FindControl<Button>(action)!;
+            name.Text = "";
+            search.Text = "No matches";
+            AuthoringUiFixture.Click(button);
+
+            Assert.Equal(0, modes.SelectedIndex);
+            Assert.Contains("Enter Display name", editor.FindControl<TextBlock>("ProcedureStatus")!.Text, StringComparison.Ordinal);
+            Assert.Equal("", name.Text);
+            Assert.Equal("Mover", search.Text);
+            name.Text = "Mover corrected";
+            ticks.Dispatch(cancelled: 1, active: 0);
+            Assert.Same(rows, items.ItemsSource);
+            Assert.Same(selected, items.SelectedItem);
+            Assert.False(session.HasChanges);
+
+            search.Text = "corrected";
+            AuthoringUiFixture.Click(button);
+            ticks.Dispatch(cancelled: 1, active: 0);
+            Assert.True(session.HasChanges);
+            Assert.Equal(1, modes.SelectedIndex);
+            Assert.Equal("unfinished", fixture.Control<TextBox>("Entry ID", editor).Text);
+            modes.SelectedIndex = 0;
+            Assert.Equal("corrected", search.Text);
+            Assert.Equal("Mover corrected", Assert.IsType<ProcedureTreeRow>(items.SelectedItem).Item.Name);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaTheory]
     [InlineData("Mover")]
     [InlineData("Temporary")]
     public void Moving_without_an_applied_filter_keeps_the_whole_list_visible(string query)
