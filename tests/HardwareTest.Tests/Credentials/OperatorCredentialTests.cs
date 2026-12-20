@@ -397,9 +397,9 @@ public sealed class ReportAttestationServiceTests
     {
         using var temp = new TempDataDirectory();
         var store = new FileRunStore(temp.RunsDirectory);
-        var run = await SeedCertificationRunAsync(store);
-        run.Simulation = new RunSimulationEvidence("scripted", new string('A', 64));
-        await store.SaveAsync(run);
+        var simulation = new RunSimulationEvidence("scripted", new string('A', 64));
+        var run = await SeedCertificationRunAsync(store, simulation: simulation);
+        Assert.Equal(simulation, (await store.LoadAsync(run.RunId))!.Simulation);
         var service = new FixtureReportAttestationService(
             new MockOperatorCredentialBroker(), store, new AppSettings { RequireAttestationBeforeExport = true });
 
@@ -1545,7 +1545,8 @@ public sealed class ReportAttestationServiceTests
 
     private static async Task<TestRunRecord> SeedCertificationRunAsync(
         FileRunStore store,
-        bool includeStatus = false)
+        bool includeStatus = false,
+        RunSimulationEvidence? simulation = null)
     {
         var run = new TestRunRecord
         {
@@ -1554,6 +1555,7 @@ public sealed class ReportAttestationServiceTests
             PlanName = "Cert",
             StartedAt = DateTimeOffset.UtcNow,
             Result = RunResult.Passed,
+            Simulation = simulation,
         };
         await store.SaveAsync(run);
         var dir = store.GetRunDirectory(run.RunId);
