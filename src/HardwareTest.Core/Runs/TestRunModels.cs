@@ -21,6 +21,15 @@ public enum RunResult
     Error = 4,
 }
 
+/// The selected root, effective mask and explicit changes from the authored plan.
+/// Each change is a '+' or '-' followed by the stable step ID in plan order.
+public sealed record RunSelectionEvidence(string PlanSha256, string SidecarSha256, string EffectiveMaskSha256,
+    string ChangedStepIds, string ExecutionScope, string? StepPath, string? StepId, bool IncludeCleanup)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DiagnosticRoots? Roots { get; init; }
+}
+
 /// Execution provenance remains separate from the verdict and rolled-up attempt history.
 public static class RunExecutionScopes
 {
@@ -31,6 +40,28 @@ public static class RunExecutionScopes
 
     public static void RequireConsistentEvidence(TestRunRecord run)
     {
+        static bool IsDigest(string? value)
+        {
+            return value is { Length: 64 } && value.All(char.IsAsciiHexDigit);
+        }
+
+        if (run.Selection is { } mask && (run.SchemaVersion <= SchemaVersions.PreDiagnosticTestRunRecord
+            || mask.ExecutionScope is not (FullSuite or SelectedStep or DiagnosticSelection or ReferenceAcquisition)
+            || mask.ExecutionScope != run.ExecutionScope || mask.StepPath != run.SelectedStepPath
+            || (mask.StepPath is null) != (mask.StepId is null)
+            || (mask.StepPath is not null && (string.IsNullOrWhiteSpace(mask.StepPath) || string.IsNullOrWhiteSpace(mask.StepId)))
+            || (mask.ExecutionScope == FullSuite && mask.StepId is not null)
+            || (mask.ExecutionScope == SelectedStep && mask.StepId is null)
+            || mask.PlanSha256 != (run.PlanSha256 ?? "") || mask.SidecarSha256 != (run.ProgramSidecarSha256 ?? "")
+            || (mask.PlanSha256 != "" && !IsDigest(mask.PlanSha256))
+            || (mask.SidecarSha256 != "" && (mask.PlanSha256 == "" || !IsDigest(mask.SidecarSha256)))
+            || !IsDigest(mask.EffectiveMaskSha256) || mask.ChangedStepIds is null
+            || (mask.Roots is not null && (mask.StepPath is not null || !mask.IncludeCleanup))
+            || (mask.ChangedStepIds.Length != 0 || mask.Roots is not null) != run.IsDiagnosticSelection))
+        {
+            throw new InvalidDataException("The run selection evidence does not match the execution scope.");
+        }
+
         if (!run.IsDiagnosticSelection) return;
         if (run.SchemaVersion <= SchemaVersions.PreDiagnosticTestRunRecord)
             throw new InvalidDataException("Diagnostic selections require run schema 6 or later.");
@@ -72,6 +103,7 @@ public sealed class TestRunRecord
     public string? ProgramSidecarSha256 { get; set; }
     /// Explicit execution scope; missing on older records and never inferred from their verdict.
     public string? ExecutionScope { get; set; }
+    public RunSelectionEvidence? Selection { get; set; }
     [JsonIgnore]
     public bool IsDiagnosticSelection => ExecutionScope == RunExecutionScopes.DiagnosticSelection;
     public string? SelectedStepPath { get; set; }

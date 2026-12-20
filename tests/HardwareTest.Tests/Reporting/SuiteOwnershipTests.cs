@@ -36,6 +36,37 @@ public sealed class SuiteOwnershipTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Retained_suite_members_keep_the_exact_verified_mask(bool backup)
+    {
+        using var temp = new TempDataDirectory();
+        var runs = new FileRunStore(temp.RunsDirectory);
+        var suites = new FileSuiteRunStore(runs, temp.RunsDirectory);
+        var child = Run("probe", true);
+        child.Selection = new RunSelectionEvidence("", "", new string('a', 64), "-meter",
+            RunExecutionScopes.DiagnosticSelection, null, null, true);
+        await suites.SaveAsync(Suite("batch", child));
+        if (backup)
+        {
+            var path = Path.Combine(suites.GetSuiteRunDirectory("batch"), "suite-run.json");
+            File.Move(path, path + ".bak");
+        }
+        Directory.Delete(runs.GetRunDirectory("probe"), true);
+        var reopened = new FileRunStore(temp.RunsDirectory);
+        var before = Snapshot(temp.RunsDirectory);
+        var different = Run("probe", true);
+        different.Selection = child.Selection with { EffectiveMaskSha256 = new string('b', 64) };
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => reopened.SaveAsync(different));
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => reopened.SaveAsync(Run("probe", true)));
+        AssertUnchanged(temp.RunsDirectory, before);
+        await reopened.SaveAsync(child);
+        using var reports = new TypstReportService(reopened, new AppSettings { DataDirectory = temp.Path });
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => reports.GeneratePdfAsync(different));
+        Assert.Equal(child.Selection, (await reopened.LoadAsync("probe"))!.Selection);
+    }
+
+    [Theory]
     [InlineData(true, false, null)]
     [InlineData(false, true, null)]
     [InlineData(true, false, true)]

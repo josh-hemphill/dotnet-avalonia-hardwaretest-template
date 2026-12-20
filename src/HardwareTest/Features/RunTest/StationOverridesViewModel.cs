@@ -118,6 +118,9 @@ public partial class StationOverridesViewModel : ReactiveObject
         ShowThresholdSetting = kind == DebugMeasurementSettings.MeanThreshold;
     }
 
+    internal string RequestedChanges(string? stepId, bool? enabled)
+        => OpenTapRunAdmission.RequestedChanges(_plan.StepTree, stepId, enabled);
+
     public ObservableCollection<string> DebugSlotNames { get; } = [];
     private bool OnlyStationSerialSlots => _station.InstrumentSlots.Count > 0
         && _station.InstrumentSlots.All(slot => !string.IsNullOrEmpty(slot.StationSerialSlot));
@@ -128,6 +131,14 @@ public partial class StationOverridesViewModel : ReactiveObject
         : _getSelectedProgram()?.ReferenceRules.Count > 0
         ? "Reference tests use saved authored settings. Edit and recompile to change acquisition settings."
         : _station.InstrumentSlots.Any(slot => !string.IsNullOrEmpty(slot.StationSerialSlot)) ? StationSerialHint : string.Empty;
+
+    // Different programs may reuse a logical name for unrelated devices.
+    // Preparing an existing selection does not change the program.
+    internal void ClearTemporaryBinding()
+    {
+        DebugSlotName = null;
+        DebugResource = string.Empty;
+    }
 
     public void RefreshStationSlotSummary()
     {
@@ -190,7 +201,11 @@ public partial class StationOverridesViewModel : ReactiveObject
         }
 
         if (Volatile.Read(ref _parameterRefreshVersion) != version || !ReferenceEquals(step, _getSelectedStep())
-            || !ReferenceEquals(program, _getSelectedProgram())) return;
+            || !ReferenceEquals(program, _getSelectedProgram()))
+        {
+            return;
+        }
+
         if (ResolveLiveStep(step) is null || parameters.Any(parameter =>
                 parameter.StepId != step.Id || parameter.StepPath != step.Path || !HasOwner(parameter.MemberKey, step)))
         {
@@ -220,7 +235,11 @@ public partial class StationOverridesViewModel : ReactiveObject
         lock (_parameterPublication)
         {
             if (version != _parameterRefreshVersion || !ReferenceEquals(step, _getSelectedStep())
-                || !ReferenceEquals(program, _getSelectedProgram()) || ResolveLiveStep(step) is null) return;
+                || !ReferenceEquals(program, _getSelectedProgram()) || ResolveLiveStep(step) is null)
+            {
+                return;
+            }
+
             _parameterOwner = step;
             _parameterProgram = program;
             _unsetNumbers = unset;
@@ -383,17 +402,25 @@ public partial class StationOverridesViewModel : ReactiveObject
                 if (measurement.StepId != step.Id || measurement.StepPath != step.Path
                     || !_station.TryGetParameter(measurement.MemberKey, out var actual)
                     || (actual != measurement.Value && !_station.TrySetParameter(measurement.MemberKey, measurement.Value)))
+                {
                     return RefuseEdit($"Could not preserve {measurement.DisplayName} after applying the station settings.");
+                }
             }
         }
         ClampDebugKnobs();
         if (current.MeasurementSettings == DebugMeasurementSettings.Acquisition
             && (DebugSampleCount.HasValue || DebugIntervalMs.HasValue)
             && !_station.TrySetAcquireSettings(step.Path, DebugSampleCount, DebugIntervalMs))
+        {
             return RefuseEdit("The worker did not confirm the acquisition settings.");
+        }
+
         if (current.MeasurementSettings == DebugMeasurementSettings.MeanThreshold
             && DebugThreshold is { } threshold && !_station.TrySetMeanGteThreshold(step.Path, threshold))
+        {
             return RefuseEdit("The worker did not confirm the mean threshold.");
+        }
+
         step.Enabled = DebugStepEnabled;
         if (ReferenceEquals(step, _getSelectedStep()))
             _setConditionSummary(ConditionSummary(step));
@@ -454,19 +481,19 @@ public partial class StationOverridesViewModel : ReactiveObject
             // An unset optional limit is not an override. An emptied existing
             // limit still goes through the normal validation and refusal path.
             .Where(edit => edit.Value.Length != 0 || !_unsetNumbers.Contains(edit.Id)).ToArray();
-        foreach (var edit in edits)
+        foreach (var (Id, Label, Value) in edits)
         {
-            if (!_station.TrySetParameter(edit.Id, edit.Value))
+            if (!_station.TrySetParameter(Id, Value))
             {
-                var hint = edit.Id.EndsWith("/SampleCount", StringComparison.Ordinal) ? " Enter at least one sample." : string.Empty;
-                _ = RefuseEdit($"Could not set {edit.Label}.{hint}");
+                var hint = Id.EndsWith("/SampleCount", StringComparison.Ordinal) ? " Enter at least one sample." : string.Empty;
+                _ = RefuseEdit($"Could not set {Label}.{hint}");
                 return;
             }
         }
-        foreach (var edit in edits)
+        foreach (var (Id, Label, Value) in edits)
         {
-            _ = _unsetNumbers.Remove(edit.Id);
-            UpsertParameterOverride(program.Id, edit.Id, edit.Value);
+            _ = _unsetNumbers.Remove(Id);
+            UpsertParameterOverride(program.Id, Id, Value);
         }
 
         if (_settingsStore is not null)
@@ -475,7 +502,11 @@ public partial class StationOverridesViewModel : ReactiveObject
         }
 
         if (version != Volatile.Read(ref _parameterRefreshVersion) || !ReferenceEquals(program, _getSelectedProgram())
-            || !ReferenceEquals(step, _getSelectedStep()) || !_isProgramReady()) return;
+            || !ReferenceEquals(step, _getSelectedStep()) || !_isProgramReady())
+        {
+            return;
+        }
+
         _setConditionSummary(ConditionSummary(step));
 
         _setStatus(edits.Length == 0

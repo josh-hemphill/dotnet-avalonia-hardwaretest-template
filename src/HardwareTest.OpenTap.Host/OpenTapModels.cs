@@ -156,6 +156,8 @@ public sealed record MeasurementEventMark(
 
 public sealed record OpenTapRunSummary
 {
+    public RunSelectionEvidence? Selection { get; init; }
+    [JsonIgnore] public string? ExecutionScope => Selection?.ExecutionScope;
     public required string RunId { get; init; }
     public required string PlanName { get; init; }
     public required RunResult Result { get; init; }
@@ -182,6 +184,8 @@ public sealed record OpenTapRunSummary
 /// must be distinguishable from a step that has no measurement controls.
 public enum DebugMeasurementSettings { Unknown, None, Acquisition, MeanThreshold }
 
+public enum DiagnosticGuard { None, IfEnabled, Required }
+
 public sealed class OpenTapStepNode
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
@@ -191,6 +195,9 @@ public sealed class OpenTapStepNode
     public required string Id { get; init; }
     public required string Name { get; init; }
     public required string Path { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public DiagnosticGuard Guard { get; init; }
+    public bool AuthoredEnabled { get; init; } = true;
     public bool Enabled { get; set; } = true;
     public string Verdict { get; set; } = "NotSet";
     public string StatusText { get; set; } = "Pending";

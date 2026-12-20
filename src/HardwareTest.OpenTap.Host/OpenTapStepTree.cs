@@ -140,7 +140,7 @@ internal static class OpenTapStepTree
                     continue;
                 // Bound memory even if a parameter continually renames a root.
                 if (path.Length > 1024 || _retired.Count >= 1024) _fullPathsOnly = true;
-                else _retired.Add(path);
+                else _ = _retired.Add(path);
             }
         }
 
@@ -164,6 +164,8 @@ internal static class OpenTapStepTree
                     nodes[i] = node = new OpenTapStepNode
                     {
                         Id = node.Id,
+                        AuthoredEnabled = node.AuthoredEnabled,
+                        Guard = node.Guard,
                         Name = step.Name,
                         Path = StepPath(parentPath, step.Name),
                         IsStage = node.IsStage,
@@ -186,9 +188,9 @@ internal static class OpenTapStepTree
     private static string StepPath(string parentPath, string name)
         => string.IsNullOrEmpty(parentPath) ? name : $"{parentPath}/{name}";
 
-    public static List<OpenTapStepNode> Build(TestPlan plan)
+    public static List<OpenTapStepNode> Build(TestPlan plan, IReadOnlyDictionary<ITestStep, bool>? authored = null, RootPathHistory? history = null, bool physical = false)
     {
-        static OpenTapStepNode Map(ITestStep step, string parentPath)
+        OpenTapStepNode Map(ITestStep step, string parentPath)
         {
             var path = StepPath(parentPath, step.Name);
             var node = new OpenTapStepNode
@@ -196,6 +198,12 @@ internal static class OpenTapStepTree
                 Id = step.Id.ToString(),
                 Name = step.Name,
                 Path = path,
+                // Preserve single-selection shutdown and reference support.
+                // A physical run must never activate disabled shutdown equipment.
+                Guard = step is RequireOperatorReferenceAcceptanceStep || (!physical && OpenTapStepKinds.IsSafeShutdown(step))
+                    ? DiagnosticGuard.Required : OpenTapStepKinds.IsRunGuard(step) ? DiagnosticGuard.IfEnabled : DiagnosticGuard.None,
+                AuthoredEnabled = authored?[step] ?? step.Enabled,
+                RequiresFullPath = history?.RequiresFullPath(step.Name) ?? false,
                 Enabled = step.Enabled,
                 IsStage = step is TestGroupStep || step.ChildTestSteps.Count > 0,
                 MeasurementSettings = step switch

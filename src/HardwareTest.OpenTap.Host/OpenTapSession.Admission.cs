@@ -1,9 +1,10 @@
-using OpenTap;
 using System.Security.Cryptography;
 using System.Text;
+using HardwareTest.Core.Runs;
 using HardwareTest.MachinePolicy;
 using HardwareTest.OpenTap.Host.Worker;
 using HardwareTest.OpenTap.Plugins.Basic;
+using OpenTap;
 
 namespace HardwareTest.OpenTap.Host;
 
@@ -20,12 +21,16 @@ public sealed partial class OpenTapSession
             if (_controlPermit is not null || _pendingPhysicalChallenge is not { } pending ||
                 permit.Challenge?.Nonce != pending.Nonce || permit.Challenge.SessionGeneration != _physicalSessionGeneration ||
                 pending.ExpiresAtUnixMilliseconds <= _clock.UtcNow.ToUnixTimeMilliseconds())
+            {
                 throw new InvalidOperationException("A current single-use readiness challenge is required.");
+            }
+
             _controlPermit = permit;
         }
     }
 
-    internal WorkerPrepareRunResult PrepareRunChallenge(string runId, string? selectionPath, bool includeCleanup)
+    internal WorkerPrepareRunResult PrepareRunChallenge(string runId, string? selectionPath, bool includeCleanup,
+        IReadOnlyList<string>? stepPaths = null)
     {
         if (!PlanExecutionAdmission.RequiresPhysicalAdmission(_settings))
             return new() { Required = false };
@@ -37,9 +42,14 @@ public sealed partial class OpenTapSession
             var plan = _plan ?? throw new InvalidOperationException("Load a plan before preparing physical enable.");
             var admission = _executionAdmission ?? throw new InvalidOperationException("Reload the plan before preparing physical enable.");
             var policy = _machinePolicy();
-            var intent = RunIntent(selectionPath, includeCleanup);
+            OpenTapDiagnosticSelection? diagnostic = null;
+            var diagnosticDigest = stepPaths is null ? null
+                : DescribeRun(selectionPath, includeCleanup, stepPaths, out diagnostic).Evidence.EffectiveMaskSha256;
+            var intent = RunIntent(selectionPath, includeCleanup, diagnosticDigest);
+            var selectionDigest = diagnostic is null ? EffectiveSelectionDigest(plan, selectionPath, includeCleanup)
+                : PlanExecutionAdmission.SelectionDigest(plan, step => diagnostic.EnabledIds.Contains(step.Id.ToString()));
             var current = admission.ValidateBeforeExecution(plan, _settings, _dutIdentity, policy,
-                _planGeneration, _stationGeneration, EffectiveSelectionDigest(plan, selectionPath, includeCleanup));
+                _planGeneration, _stationGeneration, selectionDigest);
             var now = _clock.UtcNow;
             var challenge = new WorkerRunChallenge
             {
@@ -59,8 +69,7 @@ public sealed partial class OpenTapSession
         }
     }
 
-    private void ConsumeRunPermit(FinalPlanAdmission admission, string runId, string? selectionPath,
-        bool includeCleanup, WorkerRunPermit? permit)
+    private void ConsumeRunPermit(FinalPlanAdmission admission, string runId, RunSelectionEvidence selection, WorkerRunPermit? permit)
     {
         if (!PlanExecutionAdmission.RequiresPhysicalAdmission(_settings))
         {
@@ -75,12 +84,16 @@ public sealed partial class OpenTapSession
             throw new InvalidOperationException("Physical execution requires signed current safe-state feedback.");
         var supplied = permit.Challenge;
         var now = _clock.UtcNow.ToUnixTimeMilliseconds();
-        var intent = RunIntent(selectionPath, includeCleanup);
+        var intent = RunIntent(selection.StepPath, selection.IncludeCleanup,
+            selection.Roots is null ? null : selection.EffectiveMaskSha256);
         if (now < pending.IssuedAtUnixMilliseconds || now > pending.ExpiresAtUnixMilliseconds
             || pending.ExpiresAtUnixMilliseconds - pending.IssuedAtUnixMilliseconds > 15_000
             || runId != pending.RunId || intent != pending.Intent
             || !pending.CanonicalBytes().AsSpan().SequenceEqual(supplied.CanonicalBytes()))
+        {
             throw new InvalidOperationException("Physical readiness permit is expired, replaced, or bound to another run selection.");
+        }
+
         var expectedBinding = PhysicalBindingDigest(admission, intent);
         if (!FixedAscii(expectedBinding, pending.BindingDigest))
             throw new InvalidOperationException("Physical readiness permit does not match current plan, station, DUT, identity, or policy state.");
@@ -120,8 +133,9 @@ public sealed partial class OpenTapSession
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
     }
 
-    private static string RunIntent(string? selectionPath, bool includeCleanup)
-        => selectionPath is null ? "full" : $"selected:{selectionPath}:{(includeCleanup ? 1 : 0)}";
+    private static string RunIntent(string? selectionPath, bool includeCleanup, string? diagnosticDigest)
+        => diagnosticDigest is not null ? $"diagnostic:{diagnosticDigest}"
+            : selectionPath is null ? "full" : $"selected:{selectionPath}:{(includeCleanup ? 1 : 0)}";
 
     private string EffectiveSelectionDigest(TestPlan plan, string? selectionPath, bool includeCleanup)
     {
@@ -136,8 +150,8 @@ public sealed partial class OpenTapSession
             : [];
         var guards = steps.OfType<RequireOperatorReferenceAcceptanceStep>().ToArray();
         return PlanExecutionAdmission.SelectionDigest(plan, step =>
-            effective[step] && (OpenTapStepTree.IsInSubtree(step, selected)
-                || OpenTapStepTree.IsAncestorOf(step, selected))
+            (effective[step] && (OpenTapStepTree.IsInSubtree(step, selected)
+                || OpenTapStepTree.IsAncestorOf(step, selected)))
             || cleanup.Any(candidate => ReferenceEquals(step, candidate) || OpenTapStepTree.IsAncestorOf(step, candidate))
             || guards.Any(guard => ReferenceEquals(step, guard) || OpenTapStepTree.IsAncestorOf(step, guard)));
     }
@@ -148,8 +162,8 @@ public sealed partial class OpenTapSession
 
     private void InvalidateRunChallenge()
     {
-        Interlocked.Exchange(ref _pendingPhysicalChallenge, null);
-        Interlocked.Exchange(ref _controlPermit, null);
+        _ = Interlocked.Exchange(ref _pendingPhysicalChallenge, null);
+        _ = Interlocked.Exchange(ref _controlPermit, null);
     }
 
     internal void InvalidatePreparedRun() => InvalidateRunChallenge();

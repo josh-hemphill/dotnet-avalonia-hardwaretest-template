@@ -28,7 +28,7 @@ public sealed class WorkerStopWatchdogTests
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var run = client.RunAsync(new Progress<OpenTapProgress>(message =>
         {
-            if (message.Event?.Name == "hang-entered") entered.TrySetResult();
+            if (message.Event?.Name == "hang-entered") _ = entered.TrySetResult();
         }));
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
         client.Abort(safetyStop);
@@ -101,11 +101,15 @@ public sealed class WorkerStopWatchdogTests
         var entered = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
         var run = client.RunAsync(new Progress<OpenTapProgress>(message =>
         {
-            if (message.Event?.Name == "hang-entered") entered.TrySetResult(Stopwatch.GetTimestamp());
+            if (message.Event?.Name == "hang-entered") _ = entered.TrySetResult(Stopwatch.GetTimestamp());
         }));
         var earlier = await entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
         const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
-        object Field(string name) => typeof(OpenTapWorkerClient).GetField(name, flags)!.GetValue(client)!;
+        object Field(string name)
+        {
+            return typeof(OpenTapWorkerClient).GetField(name, flags)!.GetValue(client)!;
+        }
+
         var process = (OpenTapWorkerProcess)Field("_process");
         var id = (long)typeof(OpenTapWorkerProcess).GetField("_nextId", flags)!.GetValue(process)!;
         var notice = new WorkerStopNotice(id, (string)Field("_runAttempt"), earlier, timeout.Ticks);
@@ -128,10 +132,10 @@ public sealed class WorkerStopWatchdogTests
         using var process = await HangingWorker(temp.Path);
         var generation = process.Generation;
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var run = process.RequestGeneration(generation, WorkerProtocol.Run, new WorkerRunRequest(),
+        var run = process.RequestGeneration(generation, WorkerProtocol.Run, await WorkerAdmissionFixture.RequestAsync(process),
             WorkerJsonContext.Default.WorkerRunRequest, CancellationToken.None, message =>
             {
-                if (IsHang(message)) entered.TrySetResult();
+                if (IsHang(message)) _ = entered.TrySetResult();
             }, "1", TimeSpan.FromSeconds(1));
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
         const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
@@ -156,7 +160,7 @@ public sealed class WorkerStopWatchdogTests
         var armed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var release = new ManualResetEventSlim();
         var calls = 0;
-        var run = process.RequestGeneration(generation, WorkerProtocol.Run, new WorkerRunRequest(),
+        var run = process.RequestGeneration(generation, WorkerProtocol.Run, await WorkerAdmissionFixture.RequestAsync(process),
             WorkerJsonContext.Default.WorkerRunRequest, CancellationToken.None, message =>
             {
                 if (IsHang(message) && entered.TrySetResult(message.Id))
@@ -209,7 +213,7 @@ public sealed class WorkerStopWatchdogTests
         using var process = await HangingWorker(temp.Path);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var requested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var run = process.RequestGeneration(process.Generation, WorkerProtocol.Run, new WorkerRunRequest(),
+        var run = process.RequestGeneration(process.Generation, WorkerProtocol.Run, await WorkerAdmissionFixture.RequestAsync(process),
             WorkerJsonContext.Default.WorkerRunRequest, CancellationToken.None, message =>
             {
                 if (!IsHang(message)) return;
@@ -237,7 +241,7 @@ public sealed class WorkerStopWatchdogTests
         using var process = await HangingWorker(temp.Path);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var generation = process.Generation;
-        var run = process.RequestGeneration(generation, WorkerProtocol.Run, new WorkerRunRequest(),
+        var run = process.RequestGeneration(generation, WorkerProtocol.Run, await WorkerAdmissionFixture.RequestAsync(process),
             WorkerJsonContext.Default.WorkerRunRequest, CancellationToken.None, message =>
             {
                 if (IsHang(message)) _ = entered.TrySetResult();
@@ -265,7 +269,7 @@ public sealed class WorkerStopWatchdogTests
         var expired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         // Simulate five seconds of transit. Only one of the six seconds of
         // outer time should remain, and no cleanup budget.
-        var earlier = Stopwatch.GetTimestamp() - 5 * Stopwatch.Frequency;
+        var earlier = Stopwatch.GetTimestamp() - (5 * Stopwatch.Frequency);
         var watchdog = new WorkerStopWatchdog(2, "1", TimeSpan.FromSeconds(1), (notice, _) =>
             Task.FromResult<WorkerStopReceipt?>(source == "receipt" ? new(notice, earlier) : null),
             () => expired.TrySetResult());
@@ -282,7 +286,7 @@ public sealed class WorkerStopWatchdogTests
     {
         var admitted = Stopwatch.GetTimestamp();
         var expired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var stale = admitted - 10 * Stopwatch.Frequency;
+        var stale = admitted - (10 * Stopwatch.Frequency);
         var watchdog = new WorkerStopWatchdog(2, "1", TimeSpan.FromSeconds(1),
             (notice, _) => Task.FromResult<WorkerStopReceipt?>(new(notice, stale)), () => expired.TrySetResult(), admitted);
         watchdog.Start(stale);
@@ -339,10 +343,10 @@ public sealed class WorkerStopWatchdogTests
     public async Task Internal_abort_joins_the_earlier_parent_clock_and_completion_revokes_the_budget(int timeout, int maximum)
     {
         var calls = 0;
-        var watchdog = new WorkerStopWatchdog(3, "42", TimeSpan.FromMilliseconds(timeout), (request, _) =>
+        var watchdog = new WorkerStopWatchdog(3, "42", TimeSpan.FromMilliseconds(timeout), (request, token) =>
         {
-            Interlocked.Increment(ref calls);
-            return Task.FromResult<WorkerStopReceipt?>(new(request, request.StartedAt - Stopwatch.Frequency / 10));
+            _ = Interlocked.Increment(ref calls);
+            return Task.FromResult<WorkerStopReceipt?>(new(request, request.StartedAt - (Stopwatch.Frequency / 10)));
         }, null);
         using var state = new OpenTapRunControlState { StopWatchdog = watchdog };
         state.BeginRun(CancellationToken.None);
@@ -371,19 +375,19 @@ public sealed class WorkerStopWatchdogTests
         var pending = new TaskCompletionSource<WorkerStopReceipt?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var watchdog = new WorkerStopWatchdog(2, "2", TimeSpan.FromSeconds(1), (_, _) =>
         {
-            sent.TrySetResult();
+            _ = sent.TrySetResult();
             return pending.Task;
-        }, expire: null, admittedAt: now - 10 * Stopwatch.Frequency);
+        }, expire: null, admittedAt: now - (10 * Stopwatch.Frequency));
         if (racing)
         {
             watchdog.Start();
             await sent.Task.WaitAsync(TimeSpan.FromSeconds(3));
         }
-        watchdog.Start(now - 7 * Stopwatch.Frequency);
+        watchdog.Start(now - (7 * Stopwatch.Frequency));
         Assert.False(await watchdog.Confirmation.WaitAsync(TimeSpan.FromSeconds(3)));
         Assert.Equal(TimeSpan.Zero, watchdog.Remaining);
         watchdog.Complete();
-        pending.TrySetResult(null);
+        _ = pending.TrySetResult(null);
         Assert.Equal(TimeSpan.Zero, watchdog.Remaining);
     }
 
@@ -394,7 +398,7 @@ public sealed class WorkerStopWatchdogTests
         var calls = 0;
         var watchdog = new WorkerStopWatchdog(2, "2", TimeSpan.FromSeconds(1), (_, _) =>
         {
-            Interlocked.Increment(ref calls);
+            _ = Interlocked.Increment(ref calls);
             return Task.FromResult<WorkerStopReceipt?>(null);
         }, () => Interlocked.Increment(ref calls), launch: thread =>
         {

@@ -4,7 +4,7 @@
              xmlns:shell="using:HardwareTest.Features.Shell"
              x:Class="HardwareTest.Features.RunTest.RunStepsWorkspaceView"
              x:DataType="vm:RunTestViewModel">
-  <Grid RowDefinitions="Auto,Auto,Auto,*" RowSpacing="4">
+  <Grid RowDefinitions="Auto,Auto,Auto,Auto,*" RowSpacing="4">
     <StackPanel>
     <ListBox ItemsSource="{Binding StepTree.Stages}"
              SelectedItem="{Binding StepTree.SelectedStage}"
@@ -147,8 +147,24 @@
       </Button>
     </WrapPanel>
 
+    <WrapPanel Grid.Row="3" IsVisible="{Binding IsEngineerDebugMode}" IsEnabled="{Binding CanEditDiagnostics}">
+      <Button Content="Add to diagnostics" Command="{Binding AddDiagnosticCommand}" Margin="0,0,6,4"
+              ToolTip.Tip="Add the selected test or group. Overlapping steps run once in plan order." />
+      <ComboBox ItemsSource="{Binding DiagnosticPaths}" SelectedItem="{Binding SelectedDiagnosticPath}"
+                Width="200" MaxDropDownHeight="250" Margin="0,0,6,4"
+                PlaceholderText="Diagnostic steps" ToolTip.Tip="{Binding SelectedDiagnosticPath}"
+                AutomationProperties.Name="Diagnostic steps in run order" />
+      <Button Content="Remove" Command="{Binding RemoveDiagnosticCommand}" Margin="0,0,6,4"
+              AutomationProperties.Name="Remove chosen diagnostic step" />
+      <Button Content="Clear list" Command="{Binding ClearDiagnosticsCommand}" Margin="0,0,6,4"/>
+      <Button Content="{Binding DiagnosticRunLabel}" Command="{Binding Run.RunDiagnosticsCommand}"
+              IsEnabled="{Binding CanStartDiagnostics}" Classes="operator" Margin="0,0,6,4"
+              ToolTip.Tip="{Binding DiagnosticRunTip}"/>
+      <TextBlock Text="Diagnostics cannot certify or qualify." VerticalAlignment="Center" TextWrapping="Wrap"/>
+    </WrapPanel>
+
     <ListBox x:Name="StepList"
-             Grid.Row="3"
+             Grid.Row="4"
              Classes="operator-list"
              ItemsSource="{Binding StepTree.StepListItems}"
              SelectedItem="{Binding StepTree.SelectedStepListItem}"

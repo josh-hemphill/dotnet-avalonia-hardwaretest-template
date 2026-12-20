@@ -72,16 +72,18 @@ public sealed class WorkerOutcomeTests
         var session = new OpenTapSession(settings);
         await session.LoadPlanShapeAsync(PlanShapeFixtures.FlatLeavesName);
         var selected = method == WorkerProtocol.RunSelection;
+        var admission = await session.PrepareRunAsync(selected ? session.StepTree[0].Path : null, true, CancellationToken.None);
         var request = new WorkerEnvelope
         {
             Method = method,
             Payload = selected
                 ? WorkerProtocol.SerializePayload(new WorkerRunSelectionRequest
                 {
+                    Admission = admission,
                     StepPath = session.StepTree[0].Path,
                     RunId = "retained-run"
                 }, WorkerJsonContext.Default.WorkerRunSelectionRequest)
-                : WorkerProtocol.SerializePayload(new WorkerRunRequest { RunId = "retained-run" }, WorkerJsonContext.Default.WorkerRunRequest)
+                : WorkerProtocol.SerializePayload(new WorkerRunRequest { RunId = "retained-run", Admission = admission }, WorkerJsonContext.Default.WorkerRunRequest)
         };
 
         var (response, error) = await Dispatch(request, mode, settings, session: session);
@@ -100,7 +102,7 @@ public sealed class WorkerOutcomeTests
         }
         else
         {
-            if (mode == SnapshotMode.CaptureFailure) Assert.IsType<IOException>(error);
+            if (mode == SnapshotMode.CaptureFailure) _ = Assert.IsType<IOException>(error);
             else Assert.True(error is InvalidOperationException or JsonException, error?.ToString());
             Assert.Empty(result.Snapshot.StepTree);
             var failure = Assert.Throws<OpenTapWorkerRunException>(() => OpenTapWorkerClient.ThrowIfFailed(response));
