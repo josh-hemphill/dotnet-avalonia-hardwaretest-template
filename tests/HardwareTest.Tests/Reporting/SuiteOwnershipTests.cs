@@ -36,14 +36,17 @@ public sealed class SuiteOwnershipTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Retained_suite_members_keep_the_exact_verified_mask(bool backup)
+    [InlineData(6, false)]
+    [InlineData(6, true)]
+    [InlineData(SchemaVersions.TestRunRecord, false)]
+    [InlineData(SchemaVersions.TestRunRecord, true)]
+    public async Task Retained_suite_members_keep_the_exact_verified_mask(int version, bool backup)
     {
         using var temp = new TempDataDirectory();
         var runs = new FileRunStore(temp.RunsDirectory);
         var suites = new FileSuiteRunStore(runs, temp.RunsDirectory);
         var child = Run("probe", true);
+        child.SchemaVersion = version;
         child.Selection = new RunSelectionEvidence("", "", new string('a', 64), "-meter",
             RunExecutionScopes.DiagnosticSelection, null, null, true);
         await suites.SaveAsync(Suite("batch", child));
@@ -56,14 +59,20 @@ public sealed class SuiteOwnershipTests
         var reopened = new FileRunStore(temp.RunsDirectory);
         var before = Snapshot(temp.RunsDirectory);
         var different = Run("probe", true);
+        different.SchemaVersion = version;
         different.Selection = child.Selection with { EffectiveMaskSha256 = new string('b', 64) };
         _ = await Assert.ThrowsAsync<InvalidOperationException>(() => reopened.SaveAsync(different));
         _ = await Assert.ThrowsAsync<InvalidOperationException>(() => reopened.SaveAsync(Run("probe", true)));
         AssertUnchanged(temp.RunsDirectory, before);
-        await reopened.SaveAsync(child);
         using var reports = new TypstReportService(reopened, new AppSettings { DataDirectory = temp.Path });
+        // The embedded member reserves both the schema and mask even before restoration.
+        Assert.NotEmpty(await reports.CompileTemplateAsync(child));
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => reports.CompileTemplateAsync(different));
+        await reopened.SaveAsync(child);
         _ = await Assert.ThrowsAsync<InvalidOperationException>(() => reports.GeneratePdfAsync(different));
-        Assert.Equal(child.Selection, (await reopened.LoadAsync("probe"))!.Selection);
+        var saved = Assert.IsType<TestRunRecord>(await reopened.LoadAsync("probe"));
+        Assert.Equal(version, saved.SchemaVersion);
+        Assert.Equal(child.Selection, saved.Selection);
     }
 
     [Theory]
@@ -363,8 +372,8 @@ public sealed class SuiteOwnershipTests
     [InlineData(5, false)]
     [InlineData(4, null)]
     [InlineData(4, true)]
-    [InlineData(7, null)]
-    [InlineData(7, false)]
+    [InlineData(SchemaVersions.TestRunRecord + 1, null)]
+    [InlineData(SchemaVersions.TestRunRecord + 1, false)]
     [InlineData(3, null)]
     [InlineData(3, true)]
     public async Task An_invalid_member_version_cannot_inherit_a_committed_header(int version, bool? supplyStore)

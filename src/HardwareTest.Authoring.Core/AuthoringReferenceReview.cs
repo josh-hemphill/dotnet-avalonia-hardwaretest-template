@@ -9,6 +9,8 @@ public static class AuthoringReferenceReview
 {
     public static string Describe(ProgramDraft? proposed, TestRunRecord recording)
     {
+        if (recording.HasWorkerLoss)
+            return "Reference preview is unavailable because this run had a worker failure.";
         if (recording.IsSchemaReadOnly)
             return "This recording has an unsupported schema. Reference preview is unavailable; its source bytes are preserved.";
         if (recording.ReferenceUses.Count == 0)

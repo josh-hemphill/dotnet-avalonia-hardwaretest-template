@@ -80,8 +80,22 @@ public sealed class AlphaDevicePersonaUiTests
             Select(window, model, 0);
             AuthoringUiFixture.Drain();
             Assert.Equal(id, fixture.ViewModel.NewDeviceDriver!.Id);
+            var timeout = fixture.Control<TextBox>("New device I/O timeout milliseconds");
+            Assert.True(string.IsNullOrEmpty(timeout.Text));
             fixture.Type(fixture.Control<TextBox>("New slot VISA"), "MOCK::" + slot);
             var add = fixture.Control<Button>("Add instrument slot");
+            if (id == "keithley.2602b")
+            {
+                fixture.Type(timeout, "120001");
+                add.BringIntoView();
+                AuthoringUiFixture.Drain();
+                Assert.True(add.Focus());
+                AuthoringUiFixture.Click(add);
+                AuthoringUiFixture.Drain();
+                Assert.True(timeout.IsFocused);
+                Assert.DoesNotContain(fixture.ViewModel.Instruments, instrument => instrument.SlotName == slot);
+                fixture.Type(timeout, "+5000");
+            }
             add.BringIntoView();
             AuthoringUiFixture.Drain();
             Assert.True(add.Focus());
@@ -115,6 +129,7 @@ public sealed class AlphaDevicePersonaUiTests
         fixture.ViewModel.SelectedInstrumentSlot = "2602B";
         AuthoringUiFixture.Click(fixture.Control<Button>("Load selected binding"));
         Assert.Equal("keithley.2602b", fixture.ViewModel.EditDeviceDriver!.Id);
+        Assert.Equal("5000", fixture.Control<TextBox>("Hardware adapter timeout").Text);
         Assert.Contains("Matches the applied binding", fixture.Control<TextBlock>("Binding draft state").Text);
         var editedModel = fixture.Control<ComboBox>("Edit device model");
         var appliedModelIndex = editedModel.SelectedIndex;
@@ -132,13 +147,16 @@ public sealed class AlphaDevicePersonaUiTests
         Assert.Contains("Matches the applied binding", fixture.Control<TextBlock>("Binding draft state").Text);
         fixture.Type(fixture.Control<TextBox>("Confirmed device channels"), "1,2");
         fixture.Type(fixture.Control<TextBox>("Confirmed device outputs"), "psu:1,psu:2");
+        fixture.Type(fixture.Control<TextBox>("Hardware adapter timeout"), "");
         Capture(window, $"authoring-hardware-edit-{width}");
         AuthoringUiFixture.Click(fixture.Control<Button>("Review binding change"));
         var review = Assert.Single(window.OwnedWindows);
         Capture(review, $"authoring-binding-review-{width}");
         AuthoringUiFixture.Click(fixture.Control<Button>("Apply reviewed binding", review));
         Assert.Equal("psu:1,psu:2", fixture.ViewModel.SelectedInstrument!.Settings["Outputs"]);
+        Assert.False(fixture.ViewModel.SelectedInstrument.Settings.ContainsKey("IoTimeoutMilliseconds"));
         fixture.ViewModel.Undo();
+        Assert.Equal("5000", fixture.ViewModel.SelectedInstrument!.Settings["IoTimeoutMilliseconds"]);
         Assert.False(fixture.ViewModel.SelectedInstrument!.Settings.ContainsKey("Outputs"));
         fixture.ViewModel.Redo();
         Assert.Equal("1,2", fixture.ViewModel.SelectedInstrument!.Settings["Channels"]);

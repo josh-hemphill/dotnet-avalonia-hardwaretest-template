@@ -25,6 +25,7 @@ public sealed class OpenTapWorkerRunException(OpenTapRunSummary summary, Excepti
 public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChanged, IDisposable
 {
     private readonly AppSettings _settings;
+    private readonly IRunStore? _runStore;
     private readonly ILogger _logger;
     private readonly ISafetyController _safety;
     private readonly IBenchOperationCoordinator? _bench;
@@ -104,8 +105,10 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
         TimeSpan? killTimeout = null,
         string? executablePath = null,
         IClock? clock = null,
-        TimeSpan? initializationTimeout = null)
+        TimeSpan? initializationTimeout = null,
+        IRunStore? runStore = null)
     {
+        _runStore = runStore;
         _settings = settings;
         _shutdownToken = _shutdown.Token;
         _logger = logger ?? Log.ForContext<OpenTapWorkerClient>();
@@ -619,12 +622,25 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
             _ = _startupGate.Release();
             _ = _idleRequestGate.Release();
         }
+        OpenTapRunSummary? outcome = null;
+        Exception? failure = null;
         try
         {
             if (previousGeneration != Interlocked.Read(ref _currentGeneration)) RaiseSnapshotProperties();
-            return await RunAdmittedAsync(method, payload, typeInfo, progress, cancellationToken, runId, startup).ConfigureAwait(false);
+            outcome = await RunAdmittedAsync(method, payload, typeInfo, progress, cancellationToken, runId, startup).ConfigureAwait(false);
+            return outcome;
         }
-        finally { await ReleaseRunAdmissionAsync().ConfigureAwait(false); }
+        catch (Exception error)
+        {
+            outcome = (error as OpenTapWorkerRunException)?.Summary;
+            failure = error;
+            throw;
+        }
+        finally
+        {
+            try { await ReleaseRunAdmissionAsync().ConfigureAwait(false); }
+            catch (Exception error) { throw RetirementFailure(error, outcome, failure); }
+        }
     }
 
     private async Task ReleaseRunAdmissionAsync()
@@ -709,7 +725,11 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
             WorkerRunSelectionRequest selected => selected.Admission?.Evidence,
             _ => null,
         };
+        var profile = _settings.NativeGpibSimulation;
+        using var recovery = new WorkerProgressRecovery(runId, _runGeneration, _runVersion, () => OpenRecoverySpool(runId, profile is not null));
+        OpenTapRunSummary? outcome = null;
         var dispatched = false;
+        var receivedEnvelope = false;
         IPhysicalRunLease? physicalLease = null;
         CancellationTokenRegistration withdrawal = default;
         var terminalSafetyConfirmed = false;
@@ -784,7 +804,7 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
                                     var generation = _runGeneration;
                                     _terminalProgress = false;
                                     requestTask = _process.RequestGeneration(generation, method, payload, typeInfo, CancellationToken.None,
-                                        onEvent: ev => HandleRunEvent(ev, progress), runAttempt: _runAttempt,
+                                        onEvent: ev => HandleRunEvent(ev, progress, recovery), runAttempt: _runAttempt,
                                         watchdog: _killTimeout, onStop: started => ArmKillTimer(version, generation, started));
                                     dispatched = true;
                                     _killEligible = true;
@@ -821,17 +841,27 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
             using (cancellationToken.Register(() => Abort(safetyStop: false)))
             {
                 var envelope = await requestTask.ConfigureAwait(false);
-                ThrowIfFailed(envelope);
+                receivedEnvelope = true;
+                if (!envelope.Ok && envelope.Payload is null) ThrowIfFailed(envelope);
                 var result = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerRunResult)
                              ?? throw new InvalidOperationException("Worker run response was empty.");
-                if (evidence is null || result.Summary.Selection != evidence)
+                // A failure response can carry a legitimate terminal summary. Apply
+                // the same identity checks before exposing it through an exception.
+                if (envelope.Method != method || result.Summary.RunId != runId
+                    // OpenTAP maps Inconclusive and NotSet to Unknown. They are
+                    // completed observations, even though neither qualifies a run.
+                    || !Enum.IsDefined(result.Summary.Result)
+                    || evidence is null || result.Summary.Selection != evidence)
+                {
                     throw new InvalidOperationException("Worker returned a missing or mismatched execution scope.");
-                if (result.Snapshot is not null)
+                }
+
+                if (envelope.Ok && result.Snapshot is not null)
                 {
                     ApplySnapshot(result.Snapshot, expectedGeneration: _runGeneration);
                 }
 
-                if (_settings.NativeGpibSimulation is { } profile && (result.Summary.Simulation is not
+                if (profile is not null && (result.Summary.Simulation is not
                     { Mode: "native-gpib", Scenario.Length: > 0 } simulation
                     || !string.Equals(simulation.Digest, profile.Sha256, StringComparison.OrdinalIgnoreCase)))
                 {
@@ -839,7 +869,18 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
                 }
 
                 var summary = result.Summary;
-                if (physicalLease is not null)
+                if (!envelope.Ok && physicalLease is not null)
+                {
+                    // Keep the original verdict on the exception for comparison and
+                    // audit. The failed RPC never confirms safety or returns success.
+                    // The finally block withdraws the lease and latches physical reuse.
+                    summary = summary with
+                    {
+                        DeliveryFailed = true,
+                        ErrorMessage = $"{summary.ErrorMessage} Physical Worker delivery failed. Terminal safety is unconfirmed.".Trim(),
+                    };
+                }
+                else if (physicalLease is not null)
                 {
                     using var terminalDeadline = CancellationTokenSource.CreateLinkedTokenSource(_shutdownToken);
                     terminalDeadline.CancelAfter(_killTimeout);
@@ -867,19 +908,40 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
                         };
                     }
                 }
-                return summary;
+                outcome = summary;
+                if (!envelope.Ok)
+                    throw new OpenTapWorkerRunException(summary, new InvalidOperationException(envelope.Error ?? "Worker run delivery failed."));
+                return outcome;
             }
         }
-        catch (Exception ex) when (dispatched && (!_process.IsAlive || ex is OpenTapWorkerProcessException))
+        catch (Exception ex) when (dispatched && (!_process.IsAlive || ConnectionFailed(ex)))
         {
-            await HandleWorkerDeathAsync(ex, runId).ConfigureAwait(false);
-            var lost = CancelledSummary(runId, planName, startedAt);
-            return physicalLease is null ? lost : lost with
+            runFailure = ex;
+            try { await HandleWorkerDeathAsync(ex, runId).ConfigureAwait(false); }
+            catch (Exception retirement) { runFailure = RetirementFailure(retirement, null, ex); }
+            if (outcome is null)
             {
-                Result = RunResult.Error,
-                Verdict = "Error",
-                ErrorMessage = "Physical Worker state was lost before independent terminal shutdown feedback; reuse is latched unavailable.",
-            };
+                // A rejected response remains an error even if the worker also
+                // exited. Do not disguise it as an interrupted request.
+                if (receivedEnvelope)
+                {
+                    if (!ReferenceEquals(runFailure, ex)) throw runFailure;
+                    throw;
+                }
+                var reason = physicalLease is null ? "OpenTAP worker was terminated."
+                    : "Physical Worker state was lost before independent terminal shutdown feedback; reuse is latched unavailable.";
+                outcome = CancelledSummary(runId, planName, startedAt, reason + " " + ex.Message) with
+                {
+                    Selection = evidence,
+                    Simulation = profile is null ? null : new RunSimulationEvidence("native-gpib", profile.Sha256),
+                    WorkerLoss = recovery.Recover(),
+                    Result = physicalLease is null ? RunResult.Cancelled : RunResult.Error,
+                    Verdict = physicalLease is null ? "Aborted" : "Error",
+                };
+            }
+            if (!ReferenceEquals(runFailure, ex)) throw new OpenTapWorkerRunException(outcome, runFailure);
+            if (ex is OpenTapWorkerRunException) throw;
+            return outcome;
         }
         catch (Exception error) { runFailure = error; throw; }
         finally
@@ -928,7 +990,7 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
                 ClearInteractionState();
             }
             if (retirementFailure is not null)
-                throw runFailure is null ? retirementFailure : new AggregateException("Run and Worker retirement both failed.", runFailure, retirementFailure);
+                throw RetirementFailure(retirementFailure, outcome, runFailure);
         }
     }
 
@@ -1048,7 +1110,7 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
         catch (Exception error) { _logger.Warning(error, "Failed or delayed station acquisition remained unavailable."); }
     }
 
-    private void HandleRunEvent(WorkerEnvelope envelope, IProgress<OpenTapProgress>? progress)
+    private void HandleRunEvent(WorkerEnvelope envelope, IProgress<OpenTapProgress>? progress, WorkerProgressRecovery recovery)
     {
         if (!string.Equals(envelope.Method, WorkerProtocol.Progress, StringComparison.OrdinalIgnoreCase))
         {
@@ -1061,6 +1123,7 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
             return;
         }
 
+        recovery.Receive(reported);
         if (reported.IsCompleted)
         {
             lock (_killLock) _terminalProgress = true;
@@ -1596,9 +1659,12 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
     private async Task HandleWorkerDeathAsync(Exception ex, string runId)
     {
         TryInvalidatePhysicalRecovery("Worker communication was lost before matched terminal station feedback.");
-        await RetireLostConnectionAsync(_runGeneration).ConfigureAwait(false);
-        WriteWorkerDossier(_runGeneration, _process.ExitCode, _process.StderrTail, ex, runId);
-        ApplyDeadSnapshot(_runGeneration); // Run dispatch has released the startup gate before notifications.
+        try { await RetireLostConnectionAsync(_runGeneration).ConfigureAwait(false); }
+        finally
+        {
+            WriteWorkerDossier(_runGeneration, _process.ExitCode, _process.StderrTail, ex, runId);
+            ApplyDeadSnapshot(_runGeneration); // Run dispatch has released the startup gate before notifications.
+        }
     }
 
     private async Task RetireLostConnectionAsync(long generation)

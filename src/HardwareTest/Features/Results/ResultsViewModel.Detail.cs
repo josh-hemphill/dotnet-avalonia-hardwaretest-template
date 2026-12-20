@@ -233,7 +233,7 @@ public partial class ResultsViewModel
             }
 
             await PublishDetailAsync(version, runId, () => ApplyOpenedRun(opened)).ConfigureAwait(false);
-            if (opened is null || !OwnsDetail(version, runId)) return;
+            if (opened is null || opened.HasWorkerLoss || !OwnsDetail(version, runId)) return;
             if (_comparison is not null)
             {
                 var comparison = await _comparison.CompareToPreviousAsync(opened).ConfigureAwait(false);
@@ -281,6 +281,7 @@ public partial class ResultsViewModel
         // A store may return the same object when a closed detail is reopened.
         if (opened is not null && ReferenceEquals(OpenedRun, opened)) ResetEvaluatedRows();
         OpenedRun = opened;
+        ShowRecoveryPage();
         SampleDetails.Clear();
         ClearPresentationTiles();
         ConfigureWaveformOverlay(opened);
@@ -317,7 +318,6 @@ public partial class ResultsViewModel
                 HardwareTest.Core.Serialization.SchemaVersions.TestRunRecord, OpenedRun.AppVersion).FormatOperatorWarning();
             HasSchemaWarning = true;
         }
-
 
         ShowFailedStepsOnly = OpenedRun.Result == RunResult.Failed;
         RebuildStepDetails();
@@ -369,7 +369,9 @@ public partial class ResultsViewModel
         LoadReportItems(OpenedRun);
         LoadAttestation(OpenedRun);
 
-        Status = $"Opened run {ShortId.Display(OpenedRun.RunId)} ({OpenedRun.Result}) · {OpenedRun.Steps.Count} steps · {OpenedRun.Samples.Count} samples";
+        Status = OpenedRun.WorkerDeliveryResult is { } original
+            ? $"Worker delivery failed. Original result {original}. Retained {OpenedRun.Samples.Count} samples for review only."
+            : OpenedRun.WorkerLoss?.Description ?? $"Opened run {ShortId.Display(OpenedRun.RunId)} ({OpenedRun.Result}) · {OpenedRun.Steps.Count} steps · {OpenedRun.Samples.Count} samples";
 
         // Detail pane only — default PDF is opened via double-click / OpenDefaultReportCommand.
     }
@@ -549,12 +551,12 @@ public partial class ResultsViewModel
             try
             {
                 var run = await _runStore.LoadAsync(runId).ConfigureAwait(false);
-                if (run is null)
+                if (run is null || run.HasWorkerLoss)
                 {
-                    await PublishDetailActionAsync(version, runId, () => Status = "Run not found.").ConfigureAwait(false);
+                    var reason = run is null ? "Run not found." : "Partial worker diagnostics cannot generate reports.";
+                    await PublishDetailActionAsync(version, runId, () => Status = reason).ConfigureAwait(false);
                     return;
                 }
-
                 var history = _dutHistory is null ? null : await _dutHistory.AnalyzeAsync(run).ConfigureAwait(false);
                 IReadOnlyList<string> kinds = run.Reports
                     .Where(r => ReportArtifactRoles.IsWorking(r.Role))

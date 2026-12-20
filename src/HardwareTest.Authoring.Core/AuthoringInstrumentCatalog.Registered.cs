@@ -101,24 +101,23 @@ public static partial class AuthoringInstrumentCatalog
         instrument.Settings.GetValueOrDefault("DriverId") ?? string.Empty, instrument.VisaAddress,
         instrument.Settings.GetValueOrDefault("Channels") ?? string.Empty, instrument.Settings.GetValueOrDefault("Outputs") ?? string.Empty,
         instrument.Settings.GetValueOrDefault("Commissioning") ?? string.Empty,
-        TimeoutMilliseconds: instrument.Settings.TryGetValue("IoTimeoutMilliseconds", out var io) ? int.Parse(io, CultureInfo.InvariantCulture) : 5000,
+        TimeoutMilliseconds: NullableInt(instrument.Settings, "IoTimeoutMilliseconds"),
         SweepTimeoutMilliseconds: NullableInt(instrument.Settings, "SweepTimeoutMilliseconds"),
         UngatedZeroSpanNormalModeConfirmed: NullableBool(instrument.Settings, "UngatedZeroSpanNormalModeConfirmed"));
 
     private static Instrument ConstructRegistered(InstrumentRef slot)
     {
         var raw = DeviceBindingFor(slot);
-        DeviceBindingSettings.Validate(raw);
+        try { DeviceBindingSettings.Validate(raw); }
+        catch (ArgumentException error) { throw new FormatException(error.Message, error); }
         var id = raw.DriverId;
         if (!string.IsNullOrWhiteSpace(id)) _ = DeviceDriverCatalog.Find(id);
-        var timeout = raw.TimeoutMilliseconds;
-        if (timeout is < 100 or > 120000) throw new FormatException("I/O timeout must be between 100 and 120000 milliseconds.");
         return new RegisteredInstrument
         {
             Name = slot.SlotName,
             DriverId = id,
             VisaAddress = slot.VisaAddress,
-            IoTimeoutMilliseconds = timeout,
+            IoTimeoutMilliseconds = raw.TimeoutMilliseconds,
             SweepTimeoutMilliseconds = raw.SweepTimeoutMilliseconds,
             UngatedZeroSpanNormalModeConfirmed = raw.UngatedZeroSpanNormalModeConfirmed,
             Channels = slot.Settings.GetValueOrDefault("Channels") ?? string.Empty,
@@ -142,12 +141,12 @@ public static partial class AuthoringInstrumentCatalog
         var settings = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["DriverId"] = instrument.DriverId,
-            ["IoTimeoutMilliseconds"] = instrument.IoTimeoutMilliseconds.ToString(CultureInfo.InvariantCulture),
             ["Channels"] = instrument.Channels,
             ["Outputs"] = instrument.Outputs,
             ["Commissioning"] = instrument.Commissioning,
             ["ExecutionPolicy"] = instrument.ExecutionPolicy.ToString(),
         };
+        if (instrument.IoTimeoutMilliseconds is { } io) settings["IoTimeoutMilliseconds"] = io.ToString(CultureInfo.InvariantCulture);
         if (instrument.SweepTimeoutMilliseconds is { } sweep) settings["SweepTimeoutMilliseconds"] = sweep.ToString(CultureInfo.InvariantCulture);
         if (instrument.UngatedZeroSpanNormalModeConfirmed is { } ungated) settings["UngatedZeroSpanNormalModeConfirmed"] = ungated.ToString();
         return new(instrument.Name, DeviceDriverCatalog.RegisteredTypeId, instrument.VisaAddress) { Settings = settings };

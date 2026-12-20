@@ -67,7 +67,7 @@ Provision Operator with the approved supervisor certificate fingerprints as comm
 
 ## Diagnose an unresponsive Worker after a stop
 
-Deploy Operator and Worker together and restart Operator after updating them. Startup requires version 4 of the private Worker protocol (verified execution scope) and confirmation of the isolated stop watchdog. If either check fails, verify that the deployed Worker executable and Operator came from the same build. For rollback, drain active runs and restore the previous pair together. No plan or station file migration is needed.
+Deploy Operator and Worker together and restart Operator after updating them. Startup requires version 7 of the private Worker protocol (verified execution scope and station I/O timeouts) and confirmation of the isolated stop watchdog. If either check fails, verify that the deployed Worker executable and Operator came from the same build. For rollback, drain active runs and restore the previous pair and its [matching station configuration](station-transport-and-acceptance.md#set-a-transfer-timeout) together.
 
 See [electrical shutdown recovery](electrical-shutdown-recovery.md) for the inspection checklist and the limits of the worker shutdown simulation.
 
@@ -86,3 +86,5 @@ On RPC connection loss, Operator commits one host safety attempt for the exact W
 If an active Worker cannot confirm the parent timer within 250 ms, it has no confirmed shutdown budget. The isolated executable independently enforces a final exit deadline at the stop timeout plus the probe and safety grace, even after a lost reply or parent failure. Operator sends the original timer start with Stop and Safety Stop so time spent delivering the request counts against that deadline. In-process hosts never terminate their process this way.
 
 **Treat hardware state as unknown after a forced exit.** No new shutdown commands or interface clears are issued by this handshake. Keep the independent interlock in service, verify power, relay and serial state at the bench, and resolve any pending restoration notices and serial fences before resuming. A cancelled run or a restarted Worker cannot establish safe output state.
+
+After a forced exit, open the saved attempt in **Results → Measurements** and check for **Partial diagnostics**. Use **Status** for the error and retain the crash dossier separately. The [recovery guide](adapting.md#recover-progress-after-worker-loss) explains missing batches, disk warnings, schema compatibility and the limits of replay. Use a fresh run for qualification.

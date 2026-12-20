@@ -137,6 +137,13 @@ public static class ReportRevisions
             throw new InvalidOperationException("Reload the original run or suite aggregate before editing it.");
         }
 
+        if (committed.HasWorkerLoss || (run.HasWorkerLoss && (!committed.IsInProgress
+            || committed.SchemaVersion < SchemaVersions.WorkerLossTestRunRecord || committed.Reports.Count != 0
+            || committed.Attestations.Count != 0)))
+        {
+            throw new InvalidOperationException("Partial worker diagnostics are immutable and can only finish their original attempt.");
+        }
+
         if (run.Selection != committed.Selection)
             throw new InvalidOperationException("The saved step selection cannot be changed.");
         if (run.IsDiagnosticSelection != committed.IsDiagnosticSelection)

@@ -70,7 +70,7 @@ All diagnostics and signing operations reread one policy snapshot. Diagnostics i
 4. Remove obsolete signing keys from `settings.json`, service environments, desktop launchers, and command lines. They are ignored, but removal avoids misleading operations records.
 5. Launch through the deployment command, inspect **Check signing setup**, then perform the site’s isolated card/signature acceptance procedure.
 
-Rollback is paired: restore the matching installed release, evidence, and policy generation, then activate the old policy last. Never roll back only the module, installation, evidence, or policy. If a pair is unavailable, provision a maintenance policy with signing Disabled and keep the station out of production.
+For rollback, drain the Worker, secure the equipment and preserve new runs, signatures, fences and pending duties. Restore the matching prior release, receipt or offline lock, programs, settings and module together. Issue fresh evidence and a **new, higher** policy generation for those restored files. Activate the new policy last. An older application must remain out of service while it cannot interpret outstanding state. For example, after an interrupted two-program run, resolve the pending duties with the compatible release before switching to a single-program installation. Recover and requalify the station before returning it to production. If the complete set is unavailable, provision a maintenance policy with signing Disabled and keep the station out of production.
 
 ## Isolated stations and loose diagnostics
 

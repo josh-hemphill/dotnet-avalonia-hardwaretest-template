@@ -72,11 +72,29 @@ Test your largest run with the actual template and libraries installed at the st
 
 First migrate every imported helper that uses `runJson`, including dynamic lookups through `sys.inputs.at(...)`. A helper under `lib/` can read `json("/run.json")` from the virtual root. An older application treats the first line as a comment and supplies both inputs. Remove the comment to restore both inputs for future runs. Leave the copies in saved `report-assets/` directories unchanged.
 
+### Update the report worker
+
+Deploy the application and `HardwareTest.Report.Worker` from the same build. Follow the [worker provisioning steps](report-worker-isolation.md) on each station.
+
+The updated worker compiled a test report that read a 17,100,006-byte UTF-8 file through a single escaped JSON string. The previous worker reported an out-of-memory error on the same input. This test covered file delivery only. Rendering the data as a table or plot can require additional memory. The JSON format and legacy `sys.inputs.runJson` contract stay the same. Both copies count toward the 64 MiB combined input limit. JSON escaping can push the serialized request over its separate 96 MiB limit. A request within both limits can still exhaust the worker's memory or time budget.
+
+Before rollout, preview a copy of your largest run with the station's actual templates and libraries. Check the first and last readings and any non-ASCII labels. Repeat with a legacy template that reads `sys.inputs.runJson` if you use one. To roll back, restore the previous application and worker together and repeat the checks. Large requests may again run out of memory. Keep the original run and saved assets unchanged.
+
 ## Move saved report evidence safely
 
 Keep a run directory together with its `run.json`, working PDFs, `issued/` history, attestation sidecars, snapshots, and `opentap-results/` files. New run and suite records store those evidence locations relative to each member's run directory. The application binds them to the independently selected run directory when loading, then reads report evidence through a verified file handle and a private snapshot. Filesystem links, hard-linked files, non-regular files, paths outside the role-specific directory, and ambiguous revision metadata are refused.
 
 Older records with absolute evidence paths can be migrated without changing signed sidecars or snapshots: open them in their original contained run tree and save the record once, then move the complete runs tree. The save rewrites only location fields in `run.json` and embedded suite members as relative paths. An absolute path already outside the owning run directory is treated as tampered evidence and cannot be migrated by the application.
+
+## Refresh saved run history
+
+The first Results list reads and validates each complete run. A station's `FileRunStore` keeps up to 512 immutable summaries in memory, scoped to its runs directory and execution mode. Each entry allows up to 16,384 characters of summary text and bound report paths. Larger entries and runs beyond the limit still appear in the list and go through the full reader again.
+
+Every refresh streams the entire primary `run.json` through SHA-256 before reusing a summary. The absolute path, schema and validator versions, and digest must match. The store checks the opened file against its current name and repeats the file checks for working PDFs, issued PDFs and snapshots. This avoids rebuilding sample objects on a hit. Large histories still require reading all the JSON, so storage speed matters.
+
+A changed run, regenerated report or attestation goes through the full reader on the next list. Missing or malformed primaries follow normal backup recovery. A replacement during verification retries against the new document. A completed scan drops missing and unreadable entries. Detail, qualification, signing and retention continue to read the underlying records independently.
+
+Restart the application to clear the summaries. To roll back this optimization, redeploy the previous application build. There is no cache file, data migration or change to saved evidence format.
 
 ## Verify the example
 

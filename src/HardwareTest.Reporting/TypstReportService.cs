@@ -167,6 +167,8 @@ public sealed class TypstReportService(
 
     private static void RequireMatchingScope(TestRunRecord run, TestRunRecord? stored)
     {
+        if (run.HasWorkerLoss || stored?.HasWorkerLoss == true)
+            throw new InvalidOperationException("Partial worker diagnostics cannot be reported.");
         if (stored is null) return;
         RunSimulationEvidence.RequireMode(run, stored.Simulation is not null);
         if (stored.Selection != run.Selection)
@@ -349,6 +351,7 @@ public sealed class TypstReportService(
         if (run.Simulation is not null && kind != ReportKinds.Status)
             throw new InvalidDataException("Simulation runs support diagnostic reports only.");
 
+        if (run.HasWorkerLoss) throw new InvalidOperationException("Partial worker diagnostics cannot be reported.");
         if (run.IsDiagnosticSelection && (kind != ReportKinds.Status || compileIdentity is not null))
             throw new InvalidDataException("Diagnostic selections support unsigned status reports only.");
 

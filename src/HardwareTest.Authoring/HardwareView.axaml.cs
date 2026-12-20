@@ -116,9 +116,7 @@ public partial class HardwareView : UserControl
             {
                 target = BindingAddressBox;
             }
-            else if (!string.IsNullOrWhiteSpace(vm.HardwareEditTimeout)
-                && vm.HardwareEditType.ConfigurationFields.Contains("IoTimeoutMilliseconds")
-                && (!int.TryParse(vm.HardwareEditTimeout, out var timeout) || timeout <= 0))
+            else if (vm.HasInvalidHardwareEditTimeout())
             {
                 target = BindingTimeoutBox;
             }
@@ -148,7 +146,16 @@ public partial class HardwareView : UserControl
         if (TopLevel.GetTopLevel(this) is MainWindow owner)
             owner.FindControl<TabControl>("WorkspaceTabs")!.SelectedIndex = 0;
     }
-    private void OnAddInstrumentSlot(object? sender, RoutedEventArgs e) => TryRun(() => Vm?.AddInstrumentSlot());
+    private void OnAddInstrumentSlot(object? sender, RoutedEventArgs e)
+    {
+        TryRun(() => Vm?.AddInstrumentSlot());
+        if (Vm is { Error: not null } vm && vm.HasInvalidNewDeviceTimeout())
+        {
+            NewDeviceTimeoutBox.BringIntoView();
+            _ = NewDeviceTimeoutBox.Focus();
+        }
+    }
+
     private void OnOpenDefinitions(object? sender, RoutedEventArgs e)
         => (TopLevel.GetTopLevel(this) as MainWindow)?.OpenDefinitions("HardwareTemplateSection");
     private async void OnRemoveInstrumentSlot(object? sender, RoutedEventArgs e)

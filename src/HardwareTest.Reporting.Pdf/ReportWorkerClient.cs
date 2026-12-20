@@ -189,7 +189,7 @@ public static class ReportWorkerClient
                 var requestPath = Path.Combine(inputDirectory, RequestFileName);
                 using (var output = new FileStream(requestPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
-                    ReportRequestWriter.Write(output, request);
+                    ReportRequestJson.Write(output, request);
                 }
                 if (new FileInfo(requestPath).Length > ReportWorkerLimits.MaxRequestBytes)
                     throw new InvalidDataException("Report worker request exceeds the serialized input limit.");

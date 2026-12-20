@@ -156,6 +156,9 @@ public sealed record MeasurementEventMark(
 
 public sealed record OpenTapRunSummary
 {
+    // Host-only. A Worker cannot supply a locally recovered projection.
+    [JsonIgnore] public WorkerLossDiagnostics? WorkerLoss { get; init; }
+    [JsonIgnore] public bool DeliveryFailed { get; init; }
     public RunSelectionEvidence? Selection { get; init; }
     [JsonIgnore] public string? ExecutionScope => Selection?.ExecutionScope;
     public required string RunId { get; init; }

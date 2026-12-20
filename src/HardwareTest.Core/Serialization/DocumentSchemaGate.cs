@@ -51,12 +51,11 @@ public static class DocumentSchemaGate
             CurrentVersion = currentVersion,
             Kind = storedVersion == currentVersion ? DocumentSchemaKind.Current
                 : storedVersion > currentVersion ? DocumentSchemaKind.FutureReadOnly
-                // Retain v5 evidence with its original version. Only v6 can
-                // store a diagnostic selection. A v5 reader sees v6 as read-only.
-                : documentType == SchemaDocumentTypes.TestRunRecord && storedVersion == 5 && currentVersion == 6
+                // Preserve v5/v6 on write. Only v7+ can carry worker-loss diagnostics.
+                : documentType == SchemaDocumentTypes.TestRunRecord && storedVersion is 5 or 6 && currentVersion is 6 or 7
                     ? DocumentSchemaKind.Current
                 // v4 lacks reference-dependent acceptance provenance.
-                : documentType == SchemaDocumentTypes.TestRunRecord && storedVersion == 4 && currentVersion is 5 or 6
+                : documentType == SchemaDocumentTypes.TestRunRecord && storedVersion == 4 && currentVersion is 5 or 6 or 7
                     ? DocumentSchemaKind.PreviousReadOnly : DocumentSchemaKind.Unsupported,
             WriterAppVersion = writerAppVersion,
         };
@@ -89,7 +88,43 @@ public static class DocumentSchemaGate
             ? appVersion.GetString() : null;
         var status = Evaluate(documentType, version, currentVersion, writer);
         if (status.Kind == DocumentSchemaKind.Unsupported) throw new UnsupportedDocumentSchemaException(status, path);
+        if (documentType == SchemaDocumentTypes.TestRunRecord && version >= SchemaVersions.WorkerLossTestRunRecord
+            && !status.IsReadOnly && root.TryGetProperty("workerDeliveryResult", out var delivery)
+            && delivery.ValueKind != JsonValueKind.Null)
+        {
+            RequireDeliveredInputs(root);
+        }
         return status;
+    }
+
+    // Check presence before missing inputs become zero or false. InvalidDataException
+    // keeps inconsistent evidence intact during backup recovery.
+    private static void RequireDeliveredInputs(JsonElement run)
+    {
+        static bool Missing(JsonElement row, string field)
+        {
+            return row.ValueKind == JsonValueKind.Object && !row.TryGetProperty(field, out _);
+        }
+
+        if (run.TryGetProperty("referenceUses", out var uses) && uses.ValueKind == JsonValueKind.Array
+            && uses.EnumerateArray().Any(use => use.ValueKind == JsonValueKind.Object
+                && (!use.TryGetProperty("referenceValue", out var value) || Missing(value, "value"))))
+        {
+            throw new InvalidDataException("A frozen reference reading is missing after worker delivery failed.");
+        }
+
+        // A run can deliver measurements without evaluating any reference.
+        if (run.TryGetProperty("samples", out var samples) && samples.ValueKind == JsonValueKind.Array
+            && samples.EnumerateArray().Any(sample => Missing(sample, "value")))
+        {
+            throw new InvalidDataException("A measurement value is missing after worker delivery failed.");
+        }
+
+        if (run.TryGetProperty("referenceEvaluations", out var rows) && rows.ValueKind == JsonValueKind.Array
+            && rows.EnumerateArray().Any(row => Missing(row, "referenceValue") || Missing(row, "passed")))
+        {
+            throw new InvalidDataException("A reference comparison is incomplete after worker delivery failed.");
+        }
     }
 
     public static void RequireWritable(string documentType, int storedVersion, int currentVersion, string? path = null, string? writerAppVersion = null)

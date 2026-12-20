@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
@@ -49,7 +50,7 @@ public sealed class OwnedEvidenceSnapshot : IDisposable
 /// </summary>
 public static class RunEvidenceFiles
 {
-    private const int DocumentValidationAttempts = 4;
+    internal const int DocumentValidationAttempts = 4;
     private const uint WindowsDirectory = 0x10;
     private const uint WindowsReparsePoint = 0x400;
     private const uint WindowsFileReadAttributes = 0x80;
@@ -219,6 +220,56 @@ public static class RunEvidenceFiles
             }
         }
     }
+
+    // On a miss, compare every byte with the reader's input while hashing the owned file.
+    // On a hit, stream just the digest. A renamed handle can still have one link, so also
+    // confirm the name while the original handle is pinned.
+    internal static async ValueTask<string?> TryHashRunDocumentAsync(string directory, string path,
+        byte[]? expected, CancellationToken token)
+    {
+        try
+        {
+            using var source = OpenOwnedRead(directory, path, RunEvidenceLocation.RunRoot);
+            var before = OpenedFileIdentity.Read(source.SafeFileHandle);
+            // A filesystem without a usable file ID must pass the full byte comparison.
+            if (expected is null && before.FileId == 0) return null;
+            if (expected is not null && expected.LongLength != before.Length) return null;
+            AfterOpenForTesting?.Invoke(path);
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            var buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
+            try
+            {
+                var offset = 0L;
+                while (true)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var count = await source.Stream.ReadAsync(buffer.AsMemory(), token).ConfigureAwait(false);
+                    if (count == 0) break;
+                    if (count > before.Length - offset) return null;
+                    if (expected is not null && !buffer.AsSpan(0, count).SequenceEqual(expected.AsSpan((int)offset, count)))
+                        return null;
+                    hash.AppendData(buffer, 0, count);
+                    offset += count;
+                }
+                if (offset != before.Length) return null;
+            }
+            finally { ArrayPool<byte>.Shared.Return(buffer); }
+
+            RequireStable(before, source.SafeFileHandle);
+            using var current = OpenOwnedRead(directory, path, RunEvidenceLocation.RunRoot);
+            if (OpenedFileIdentity.Read(current.SafeFileHandle) != before) return null;
+            token.ThrowIfCancellationRequested();
+            return Convert.ToHexString(hash.GetHashAndReset());
+        }
+        catch (Exception error) when (error is FileNotFoundException or InvalidDataException)
+        {
+            // Replacement or ambiguous identity. The caller must repeat the full read.
+            return null;
+        }
+    }
+
+    internal static void RecheckReportPath(string directory, string path, RunEvidenceLocation location)
+        => _ = TransformRequired(directory, path, location, bind: false);
 
     public static byte[] ReadAllBytes(TestRunRecord run, string sourcePath, RunEvidenceLocation location)
         => ReadAllBytes(RequireBoundDirectory(run), sourcePath, location);

@@ -295,7 +295,7 @@ public sealed class SchemaVersioningTests
         Assert.Equal(DocumentSchemaKind.Current, status.Kind);
         foreach (var json in new[] { "{}", "{\"schemaVersion\":0}", "{\"schemaVersion\":-1}", $"{{\"schemaVersion\":{current - 1}}}", $"{{\"SchemaVersion\":{current}}}" })
         {
-            if (kind == SchemaDocumentTypes.TestRunRecord && current == 6 && json == "{\"schemaVersion\":5}")
+            if (kind == SchemaDocumentTypes.TestRunRecord && current == 7 && json == "{\"schemaVersion\":6}")
             {
                 var existing = DocumentSchemaGate.ReadHeader(Encoding.UTF8.GetBytes(json), kind, current);
                 Assert.Equal(DocumentSchemaKind.Current, existing.Kind);

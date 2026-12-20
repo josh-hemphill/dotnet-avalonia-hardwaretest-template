@@ -277,6 +277,16 @@ public partial class ReportPreviewViewModel : ReactiveObject, IDisposable
             }
             if (version != _selectionVersion) return;
 
+            if (run.HasWorkerLoss)
+            {
+                await RunOnUiAsync(() =>
+                {
+                    if (version == _selectionVersion)
+                        Status = "The latest report is unavailable after a Worker failure. Open Results to review diagnostics.";
+                }).ConfigureAwait(false);
+                return;
+            }
+
             var path = ReportAttestationService.ResolveDefaultWorkingPdfPath(run, run.DefaultReportKind ?? ProgramCatalog.ResolveDefaultReportKind(run.PlanId));
             if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
             {

@@ -7,7 +7,7 @@ public sealed partial class ProcedureEditorSession
 {
     public string? RecordedResults(ProcedureEditorItem item, RunDataset? recording)
     {
-        if (recording is null) return null;
+        if (recording is null || recording.Run.HasWorkerLoss) return null;
         var rows = DataEntries().Where(row => !row.Item.IsTable).ToArray();
         var selected = rows.FirstOrDefault(candidate => candidate.Item.Id == item.Id);
         var caseId = item.IsStep ? FindStep(item.Id).Element("CaseId")?.Value

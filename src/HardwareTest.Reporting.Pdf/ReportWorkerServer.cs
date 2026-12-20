@@ -16,11 +16,7 @@ internal static class ReportWorkerServer
         var inputDirectory = Path.Combine(directory, ReportWorkerClient.InputDirectoryName);
         var outputDirectory = Path.Combine(directory, ReportWorkerClient.OutputDirectoryName);
         var requestPath = Path.Combine(inputDirectory, ReportWorkerClient.RequestFileName);
-        using var requestFile = new FileStream(requestPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (requestFile.Length is < 1 or > ReportWorkerLimits.MaxRequestBytes)
-            throw new InvalidDataException("Report worker request exceeds the serialized input limit.");
-        var request = JsonSerializer.Deserialize(requestFile, ReportWorkerJsonContext.Default.ReportWorkerRequest)
-            ?? throw new InvalidDataException("Report worker request is empty.");
+        var request = ReadRequest(requestPath);
 
         var response = request.Operation switch
         {
@@ -31,6 +27,22 @@ internal static class ReportWorkerServer
             _ => throw new InvalidDataException("Unknown report worker operation."),
         };
         WriteResponse(outputDirectory, response);
+    }
+
+    private static ReportWorkerRequest ReadRequest(string path)
+    {
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var length = file.Length;
+        if (length is < 1 or > ReportWorkerLimits.MaxRequestBytes)
+            throw new InvalidDataException("Report worker request exceeds the serialized input limit.");
+
+        // An escaped run.json can be almost the entire request. The streaming
+        // reader grows a pooled buffer to fit that token while also decoding it.
+        // Keep this buffer local so native compilation need not retain it.
+        var bytes = GC.AllocateUninitializedArray<byte>((int)length);
+        file.ReadExactly(bytes);
+        if (file.ReadByte() != -1) throw new InvalidDataException("Report worker request changed while being read.");
+        return ReportRequestJson.Read(bytes);
     }
 
     public static void WriteFailure(string directory, Exception error)
