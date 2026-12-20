@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Xml.Linq;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Plugins.Basic;
+using HardwareTest.OpenTap.Plugins.Mixins;
 using OpenTap;
 #if EXTERNAL_PRODUCT
 using HardwareTest.Deployment;
@@ -76,7 +77,7 @@ internal static class ProcedureWorkspace
         {
             new { package = "OpenTAP", version = Version(typeof(TestPlan)) },
             new { package = "HardwareTest Basic", version = Version(typeof(MockDmmInstrument)) },
-            new { package = "HardwareTest Mixins", version = Version(typeof(global::HardwareTest.OpenTap.Plugins.Mixins.PresentationMixinBuilder)) },
+            new { package = "HardwareTest Mixins", version = Version(typeof(PresentationMixinBuilder)) },
             new { package = PublishedInstrumentComponents.PackageName, version = PublishedInstrumentComponents.BundledVersion },
             new { package = packName, version }
         };

@@ -129,8 +129,10 @@ public sealed partial class StationDeployment(string recipePath)
         payload = Path.GetFullPath(payload);
         StationReceipt receipt;
         using (var stream = ReadStationDocument(Path.Combine(payload, ReceiptName)))
+        {
             receipt = JsonSerializer.Deserialize(stream, StationDeploymentJson.Default.StationReceipt)
                 ?? throw new InvalidDataException("Missing station receipt.");
+        }
         if (receipt.Rid != CurrentRid)
             throw new InvalidDataException($"Station receipt targets '{receipt.Rid}'. Use a payload built for '{CurrentRid}'.");
         var actual = await InventoryAsync(payload, cancellationToken).ConfigureAwait(false);

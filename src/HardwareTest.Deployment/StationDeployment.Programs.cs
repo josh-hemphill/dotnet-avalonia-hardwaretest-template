@@ -28,7 +28,9 @@ public sealed partial class StationDeployment
     {
         if (!root.TryGetProperty("programs", out var entries) || entries.ValueKind != JsonValueKind.Array
             || entries.GetArrayLength() is < 1 or > MaximumPrograms)
+        {
             throw new InvalidDataException($"A version 2 station needs 1 to {MaximumPrograms} programs.");
+        }
     }
 
     /// <summary>Read a v1 or v2 station recipe as ordered, single-program inputs with shared station settings.</summary>

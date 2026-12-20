@@ -11,6 +11,8 @@ namespace HardwareTest.Tests.Deployment;
 
 public sealed class MultiProgramStationTests
 {
+    private const int DocumentLimitBytes = 4 * 1024 * 1024;
+
     private const string Recipe = """
         {
           "schemaVersion": 2,
@@ -48,7 +50,7 @@ public sealed class MultiProgramStationTests
         using var temp = new TempDataDirectory();
         var file = Path.Combine(temp.Path, "station.json");
         var recipe = Recipe.Replace("DUT-1", "DUT-Ω", StringComparison.Ordinal);
-        var padding = 4 * 1024 * 1024 - System.Text.Encoding.UTF8.GetByteCount(recipe);
+        var padding = DocumentLimitBytes - System.Text.Encoding.UTF8.GetByteCount(recipe);
         File.WriteAllText(file, recipe + new string(' ', padding));
         Assert.Equal(2, StationDeployment.ReadPrograms(file).Programs.Length);
         File.AppendAllText(file, " ");
@@ -68,7 +70,11 @@ public sealed class MultiProgramStationTests
             File.WriteAllText(file, $$"""{"schemaVersion":2,"releaseLock":"release.json","programs":[{{entries}}]}""");
             var receipt = new StationReceiptV2(2, StationDeployment.CurrentRid, "test", new string('0', 64), programs, [], []);
             var json = JsonSerializer.Serialize(receipt, StationReceiptJson.Default.StationReceiptV2);
-            StationReceipt Read() => JsonSerializer.Deserialize(json, StationDeploymentJson.Default.StationReceipt)!;
+            StationReceipt Read()
+            {
+                return JsonSerializer.Deserialize(json, StationDeploymentJson.Default.StationReceipt)!;
+            }
+
             if (count == 4096)
             {
                 Assert.Equal(count, StationDeployment.ReadPrograms(file).Programs.Length);
@@ -89,7 +95,7 @@ public sealed class MultiProgramStationTests
         var root = Path.Combine(temp.Path, "stage");
         _ = await CreatePairAsync(root);
         var file = Path.Combine(root, StationDeployment.ReceiptName);
-        File.AppendAllText(file, new string(' ', 4 * 1024 * 1024 - (int)new FileInfo(file).Length));
+        File.AppendAllText(file, new string(' ', DocumentLimitBytes - (int)new FileInfo(file).Length));
         var installed = await StationDeployment.InstallAsync(root, Path.Combine(temp.Path, "good"));
         Assert.Equal(2, installed.Programs.Length);
         File.AppendAllText(file, " ");
