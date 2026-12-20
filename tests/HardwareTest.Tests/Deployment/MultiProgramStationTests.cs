@@ -42,6 +42,63 @@ public sealed class MultiProgramStationTests
         _ = Assert.Single(programs[0].NativeGpibEndpoints!);
     }
 
+    [Fact]
+    public void Recipe_checks_utf8_bytes_before_opening_any_program()
+    {
+        using var temp = new TempDataDirectory();
+        var file = Path.Combine(temp.Path, "station.json");
+        var recipe = Recipe.Replace("DUT-1", "DUT-Ω", StringComparison.Ordinal);
+        var padding = 4 * 1024 * 1024 - System.Text.Encoding.UTF8.GetByteCount(recipe);
+        File.WriteAllText(file, recipe + new string(' ', padding));
+        Assert.Equal(2, StationDeployment.ReadPrograms(file).Programs.Length);
+        File.AppendAllText(file, " ");
+        _ = Assert.Throws<InvalidDataException>(() => StationDeployment.ReadPrograms(file));
+    }
+
+    [Fact]
+    public void Recipe_and_receipt_enforce_the_same_program_count()
+    {
+        using var temp = new TempDataDirectory();
+        var file = Path.Combine(temp.Path, "station.json");
+        var template = Programs[0];
+        foreach (var count in new[] { 4096, 4097 })
+        {
+            var programs = Enumerable.Range(0, count).Select(i => template with { Id = $"p{i}" }).ToArray();
+            var entries = string.Join(',', programs.Select(p => $$$"""{"id":"{{{p.Id}}}","programDirectory":"check","smoke":{}}"""));
+            File.WriteAllText(file, $$"""{"schemaVersion":2,"releaseLock":"release.json","programs":[{{entries}}]}""");
+            var receipt = new StationReceiptV2(2, StationDeployment.CurrentRid, "test", new string('0', 64), programs, [], []);
+            var json = JsonSerializer.Serialize(receipt, StationReceiptJson.Default.StationReceiptV2);
+            StationReceipt Read() => JsonSerializer.Deserialize(json, StationDeploymentJson.Default.StationReceipt)!;
+            if (count == 4096)
+            {
+                Assert.Equal(count, StationDeployment.ReadPrograms(file).Programs.Length);
+                Assert.Equal(count, Read().Programs.Length);
+            }
+            else
+            {
+                _ = Assert.Throws<InvalidDataException>(() => StationDeployment.ReadPrograms(file));
+                _ = Assert.Throws<InvalidDataException>(Read);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Install_rejects_a_receipt_one_byte_above_the_runtime_limit_without_promotion()
+    {
+        using var temp = new TempDataDirectory();
+        var root = Path.Combine(temp.Path, "stage");
+        _ = await CreatePairAsync(root);
+        var file = Path.Combine(root, StationDeployment.ReceiptName);
+        File.AppendAllText(file, new string(' ', 4 * 1024 * 1024 - (int)new FileInfo(file).Length));
+        var installed = await StationDeployment.InstallAsync(root, Path.Combine(temp.Path, "good"));
+        Assert.Equal(2, installed.Programs.Length);
+        File.AppendAllText(file, " ");
+        var destination = Path.Combine(temp.Path, "too-large");
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => StationDeployment.VerifyAsync(root));
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => StationDeployment.InstallAsync(root, destination));
+        Assert.False(Directory.Exists(destination));
+    }
+
     [Theory]
     [InlineData("dut", "HEALTH")]
     [InlineData("dut", "../other")]
@@ -213,6 +270,7 @@ public sealed class MultiProgramStationTests
     [InlineData("all")]
     [InlineData("omission")]
     [InlineData("different-hash")]
+    [InlineData("duplicate-id")]
     [InlineData("mixed")]
     public async Task Policy_matches_each_installed_program_independently_of_order(string variant)
     {
@@ -239,6 +297,7 @@ public sealed class MultiProgramStationTests
             SidecarSha256 = item.Program.SidecarSha256,
         }).Reverse().ToList();
         if (variant == "omission") approvals.RemoveAt(0);
+        if (variant == "duplicate-id") approvals[0] = approvals[1];
         if (variant == "different-hash") approvals[0] = approvals[0] with { PlanSha256 = new string('0', 64) };
         policy = policy with
         {
@@ -364,14 +423,88 @@ public sealed class MultiProgramStationTests
         if (failed) _ = await Assert.ThrowsAsync<InvalidDataException>(Execute);
         else _ = await Execute();
         Assert.Equal(mode == "subset" ? ["dut"] : new[] { "health", "dut" }, visited);
-        var result = DeploymentFiles.Read(Path.Combine(root, "smoke-receipt.json"), StationDeploymentJson.Default.StationSmokeReceipt);
-        Assert.Equal(failed ? "Failed" : "Passed", result.Result);
+        var path = Path.Combine(root, "smoke-receipt.json");
+        var result = DeploymentFiles.Read(path, StationDeploymentJson.Default.StationSmokeReceipt);
+        Assert.Equal(2, result.SchemaVersion);
+        Assert.True(Guid.TryParseExact(result.BatchId, "N", out _));
+        Assert.Empty(result.RunId);
+        Assert.Equal(mode != "subset", result.Complete);
+        Assert.Equal(failed ? "Failed" : mode == "subset" ? "Partial" : "Passed", result.Result);
+        var json = File.ReadAllText(path);
+        using var wire = JsonDocument.Parse(json);
+        Assert.False(wire.RootElement.TryGetProperty("runId", out _));
+        Assert.Equal(json, JsonSerializer.Serialize(result, StationDeploymentJson.Default.StationSmokeReceipt));
+        _ = Assert.Throws<JsonException>(() => JsonSerializer.Deserialize(json, StationReceiptJson.Default.StationSmokeReceiptV1));
         Assert.Equal(["health", "dut"], result.Programs!.Select(item => item.Id));
         Assert.Equal(mode switch { "timeout" => "Failed", "subset" => "Omitted", _ => "Passed" }, result.Programs![0].Result);
         Assert.Equal(mode == "failure" ? "Failed" : "Passed", result.Programs[1].Result);
+        Assert.Equal(mode is "subset" or "timeout" ? null : "health-run", result.Programs[0].RunId);
+        Assert.Equal(mode == "failure" ? null : "dut-run", result.Programs[1].RunId);
+        if (mode == "timeout") Assert.Equal("Smoke timed out.", result.Programs[0].Error);
+        if (mode == "subset")
+        {
+            Assert.False(Directory.Exists(Path.Combine(root, "health")));
+            _ = Assert.Throws<JsonException>(() => JsonSerializer.Deserialize(json.Replace("Partial", "Passed", StringComparison.Ordinal),
+                StationDeploymentJson.Default.StationSmokeReceipt));
+        }
         Assert.Equal(mode == "all" ? 6 : 3, result.Samples);
         Assert.Equal(mode == "all" ? 4 : 2, result.EvaluatedRows);
         Assert.All(result.Reports, report => Assert.True(File.Exists(DeploymentFiles.Under(root, report))));
         _ = await Assert.ThrowsAsync<IOException>(Execute);
+    }
+
+    [Fact]
+    public void Single_smoke_receipts_keep_the_original_wire_shape()
+    {
+        const string legacy = """
+            {
+              "runId": "dut-run",
+              "result": "Passed",
+              "samples": 3,
+              "evaluatedRows": 2,
+              "reports": []
+            }
+            """;
+        var receipt = JsonSerializer.Deserialize(legacy, StationDeploymentJson.Default.StationSmokeReceipt)!;
+        Assert.Equal(1, receipt.SchemaVersion);
+        Assert.Null(receipt.BatchId);
+        Assert.Null(receipt.Programs);
+        Assert.Equal("dut-run", receipt.RunId);
+        Assert.Equal(legacy.ReplaceLineEndings(), JsonSerializer.Serialize(receipt, StationDeploymentJson.Default.StationSmokeReceipt));
+    }
+
+    [Theory]
+    [InlineData("return", "dut-run")]
+    [InlineData("nonzero", "dut-run")]
+    [InlineData("invalid", null)]
+    [InlineData("truncated", null)]
+    public async Task Failed_subset_retains_an_available_child_run_and_bounds_the_error(string mode, string? expectedId)
+    {
+        using var temp = new TempDataDirectory();
+        var root = Path.Combine(temp.Path, "evidence");
+        var selected = StationDeployment.SelectPrograms(Programs, ["dut"]);
+        Task<StationSmokeReceipt> Run(StationProgramReceipt entry, string folder)
+        {
+            var child = new StationSmokeReceipt(mode == "invalid" ? "../other" : entry.Id + "-run", "Failed", 4, 3, []);
+            if (mode == "return") return Task.FromResult(child);
+            _ = Directory.CreateDirectory(folder);
+            var path = Path.Combine(folder, "smoke-receipt.json");
+            if (mode == "truncated") File.WriteAllText(path, "{");
+            else DeploymentFiles.Write(path, child, StationDeploymentJson.Default.StationSmokeReceipt);
+            throw new IOException("HardwareTest exited with 1." + new string('x', 4096));
+        }
+
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => StationDeployment.SmokeBatchAsync(Programs, selected, root, Run, default));
+        var batch = DeploymentFiles.Read(Path.Combine(root, "smoke-receipt.json"), StationDeploymentJson.Default.StationSmokeReceipt);
+        Assert.False(batch.Complete);
+        Assert.Equal("Failed", batch.Result);
+        Assert.Equal(0, batch.Samples);
+        Assert.Equal(0, batch.EvaluatedRows);
+        Assert.Equal("Omitted", batch.Programs![0].Result);
+        var failed = batch.Programs[1];
+        Assert.Equal("Failed", failed.Result);
+        Assert.Equal(expectedId, failed.RunId);
+        Assert.InRange(failed.Error!.Length, 1, 1024);
+        if (mode != "return") Assert.StartsWith("HardwareTest exited with 1.", failed.Error, StringComparison.Ordinal);
     }
 }

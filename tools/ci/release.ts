@@ -565,16 +565,21 @@ async function verifyWorkspaceDeployment(
     for (const subset of [false, true]) {
         const evidence = join(scratch, subset ? "paired-subset" : "paired-evidence");
         await run([deploy, "smoke", approved, evidence, ...(subset ? ["starter-voltage"] : [])], { cwd: scratch });
-        const batch = await json<{ result: string; programs: { id: string; result: string }[] }>(join(evidence, "smoke-receipt.json"));
-        if (batch.result !== "Passed" || !isDeepStrictEqual(batch.programs.map(item => [item.id, item.result]),
-            [["bench-check", subset ? "Omitted" : "Passed"], ["starter-voltage", "Passed"]])) {
+        const batch = await json<{
+            schemaVersion: number; batchId: string; complete: boolean; result: string;
+            programs: { id: string; result: string; runId: string | null }[];
+        }>(join(evidence, "smoke-receipt.json"));
+        if (batch.schemaVersion !== 2 || !batch.batchId || "runId" in batch || batch.complete !== !subset
+            || batch.result !== (subset ? "Partial" : "Passed")
+            || !isDeepStrictEqual(batch.programs.map(item => [item.id, item.result]),
+                [["bench-check", subset ? "Omitted" : "Passed"], ["starter-voltage", "Passed"]])) {
             throw new Error("The installed multi-program smoke did not record both decisions in recipe order.");
         }
         for (const item of batch.programs.filter(item => item.result === "Passed")) {
             const child = await json<{ runId: string }>(join(evidence, item.id, "smoke-receipt.json"));
             const record = await json<{ planId: string; dutSerial?: string; sessionFields: Record<string, unknown> }>(
                 join(evidence, item.id, "runs", child.runId, "run.json"));
-            if (record.planId !== item.id || (item.id === "bench-check"
+            if (item.runId !== child.runId || record.planId !== item.id || (item.id === "bench-check"
                 ? !!record.dutSerial || record.sessionFields.fixtureId !== "DEMO-FIXTURE-01"
                 : record.dutSerial !== "DEMO-DUT-01")) {
                 throw new Error("Station smoke confused the selected program, fixture field or DUT serial.");

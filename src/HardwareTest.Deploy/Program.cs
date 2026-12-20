@@ -31,7 +31,7 @@ internal static class DeploymentCli
                     return 0;
                 case ["smoke", var installation, var evidence, .. var ids]:
                     var smoke = await StationDeployment.SmokeProgramsAsync(installation, evidence, ids.Length == 0 ? null : ids, token);
-                    output.WriteLine($"{smoke.Result} · {smoke.RunId} · {smoke.Samples} samples · {smoke.EvaluatedRows} evaluated rows");
+                    output.WriteLine($"{smoke.Result} · {smoke.BatchId ?? smoke.RunId} · {smoke.Samples} samples · {smoke.EvaluatedRows} evaluated rows");
                     if (smoke.Programs is { } outcomes)
                         foreach (var item in outcomes) output.WriteLine($"  {item.Id} · {item.Result}");
                     return 0;

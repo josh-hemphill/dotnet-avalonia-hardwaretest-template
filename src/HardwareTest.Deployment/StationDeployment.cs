@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using HardwareTest.Core.Settings;
 
 namespace HardwareTest.Deployment;
@@ -94,7 +95,10 @@ public sealed partial class StationDeployment(string recipePath)
             var receipt = new StationReceipt(version, rid, release.AppVersion, asset.Sha256.ToLowerInvariant(),
                 first.Plan, plugins, first.Smoke, first.Program, files);
             if (version == 2) receipt = receipt with { Programs = entries };
-            DeploymentFiles.Write(Path.Combine(stage, ReceiptName), receipt, StationDeploymentJson.Default.StationReceipt);
+            var receiptPath = Path.Combine(stage, ReceiptName);
+            DeploymentFiles.Write(receiptPath, receipt, StationDeploymentJson.Default.StationReceipt);
+            if (new FileInfo(receiptPath).Length > MaximumDocumentBytes)
+                throw new InvalidDataException("The assembled station receipt exceeds 4 MiB. Reduce the station inventory or smoke inputs.");
             return version == 1 ? receipt : await VerifyAsync(stage, cancellationToken).ConfigureAwait(false);
         }, cancellationToken);
     }
@@ -123,8 +127,12 @@ public sealed partial class StationDeployment(string recipePath)
     public static async Task<StationReceipt> VerifyAsync(string payload, CancellationToken cancellationToken = default)
     {
         payload = Path.GetFullPath(payload);
-        var receipt = DeploymentFiles.Read(Path.Combine(payload, ReceiptName), StationDeploymentJson.Default.StationReceipt);
-        if (receipt.Rid != CurrentRid) throw new InvalidDataException("Station receipt schema or platform differs from this host.");
+        StationReceipt receipt;
+        using (var stream = ReadStationDocument(Path.Combine(payload, ReceiptName)))
+            receipt = JsonSerializer.Deserialize(stream, StationDeploymentJson.Default.StationReceipt)
+                ?? throw new InvalidDataException("Missing station receipt.");
+        if (receipt.Rid != CurrentRid)
+            throw new InvalidDataException($"Station receipt targets '{receipt.Rid}'. Use a payload built for '{CurrentRid}'.");
         var actual = await InventoryAsync(payload, cancellationToken).ConfigureAwait(false);
         if (!actual.SequenceEqual(receipt.Files)) throw new InvalidDataException("Staged application or seed files differ from the station receipt.");
         await VerifyProgramsAsync(payload, receipt, cancellationToken).ConfigureAwait(false);

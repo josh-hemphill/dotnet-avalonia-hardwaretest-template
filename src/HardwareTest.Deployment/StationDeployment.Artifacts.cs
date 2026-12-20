@@ -125,10 +125,10 @@ public sealed partial class StationDeployment
         var receiptPath = Path.Combine(installation, ReceiptName);
         DeploymentFiles.RequireRegular(receiptPath);
         var receiptInfo = new FileInfo(receiptPath);
-        if (!receiptInfo.Exists || receiptInfo.Length < 0 || receiptInfo.Length > 4 * 1024 * 1024)
+        if (!receiptInfo.Exists || receiptInfo.Length < 0 || receiptInfo.Length > MaximumDocumentBytes)
             throw new InvalidDataException("Station receipt is missing or exceeds the supported size.");
         var receiptBytes = await File.ReadAllBytesAsync(receiptPath, cancellationToken).ConfigureAwait(false);
-        if (receiptBytes.Length > 4 * 1024 * 1024) throw new InvalidDataException("Station receipt exceeds the supported size.");
+        if (receiptBytes.Length > MaximumDocumentBytes) throw new InvalidDataException("Station receipt exceeds the supported size.");
         var receiptDigest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(receiptBytes));
         var releaseApproval = policy.RequireReceipt(receiptDigest);
         var receipt = await VerifyAsync(installation, cancellationToken).ConfigureAwait(false);

@@ -29,6 +29,8 @@ Use `schemaVersion` 1 for the original single-program recipe or 2 for an ordered
 
 ### Several programs in one installation
 
+Keep the UTF-8 recipe and the generated station receipt within 4 MiB each, including whitespace. A v2 inventory takes 1 to 4096 programs. Leave room for plan paths, digests, file listings and smoke settings in the receipt. The installer and runtime enforce the receipt limit independently. If assembly exceeds it, trim the inputs or split the inventory, then assemble again into a new directory.
+
 The [paired starter](../../starters/test-set/station-pair.json) uses a compiled check and a saved Authoring workspace. The two selections share a release, native architecture, plugin files, serial and GPIB mappings, station settings, report assets and artifact adapters. Program order determines smoke order. Operator still lets the technician choose the program.
 
 ```json
@@ -62,6 +64,10 @@ Each entry needs a distinct ID, one source and its own `smoke` object. Use ASCII
 Assembly checks every staged plan and its settings, handoff, dependencies and catalog resolution before publishing. A conflicting shared file stops the whole build. The v2 receipt records the ordered `programs` with each plan path, smoke expectations and approved plan, sidecar and handoff digests. Use `receipt.Programs` for either schema. The legacy C# properties describe the first program. V1 retains its single-program JSON layout. For physical deployments the existing machine policy must match the complete receipt and every approved program pair.
 
 `SmokeAsync` runs all entries. To select a subset, call `SmokeProgramsAsync(installation, evidenceDirectory, ["starter-voltage"], cancellationToken)` or supply IDs after the evidence directory in the CLI. Unknown and repeated IDs fail before a run. The v2 `smoke-receipt.json` records each outcome in recipe order, including omissions. Each selected program gets its own evidence folder under its ID. Any failed program fails the batch. V1 keeps its original flat evidence layout.
+
+The batch receipt has `schemaVersion` 2 and a `batchId`. A successful subset returns `Partial` with a zero command exit code. Require `complete` and `result` equal to `Passed` to confirm a successful full batch. A program failure gives the batch a `Failed` result even if every program ran. Use the individual program's `runId`, when available, to locate its saved run. The totals cover passing programs.
+
+For a product Runner, use `StationDeployment.ReadPrograms(recipePath).Programs` and select the expected `ProgramId` before calling `StationProductPluginFiles.Capture`. The reader normalizes both recipe versions. Each returned input carries the shared plugin inventory. The generated Runner requires its own product program in the list, in any position.
 
 ### Program sources and station settings
 

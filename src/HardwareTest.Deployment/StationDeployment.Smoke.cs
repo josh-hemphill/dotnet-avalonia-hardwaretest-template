@@ -58,11 +58,13 @@ public sealed partial class StationDeployment
                 outcomes.Add(new(entry.Id, "Omitted", null, null));
                 continue;
             }
+            var folder = DeploymentFiles.Under(directory, entry.Id);
+            string? runId = null;
             try
             {
-                var folder = DeploymentFiles.Under(directory, entry.Id);
                 var child = await run(entry, folder).ConfigureAwait(false);
-                if (child.Result != "Passed" || string.IsNullOrWhiteSpace(child.RunId) || child.Reports is null
+                runId = ChildRunId(child);
+                if (child.Result != "Passed" || runId is null || child.Reports is null
                     || child.Samples < 0 || child.EvaluatedRows < 0)
                 {
                     throw new InvalidDataException("The program did not return a passing smoke receipt.");
@@ -73,25 +75,45 @@ public sealed partial class StationDeployment
                 reports.AddRange(paths.Select(file => DeploymentFiles.Relative(directory, file)));
                 samples = checked(samples + child.Samples);
                 rows = checked(rows + child.EvaluatedRows);
-                outcomes.Add(new(entry.Id, "Passed", child.RunId, null));
+                outcomes.Add(new(entry.Id, "Passed", runId, null));
             }
             catch (Exception error) when (!token.IsCancellationRequested
                 && error is IOException or InvalidDataException or JsonException or UnauthorizedAccessException or OperationCanceledException or Win32Exception)
             {
-                outcomes.Add(new(entry.Id, "Failed", null, error is OperationCanceledException ? "Smoke timed out." : error.Message));
+                var message = error is OperationCanceledException ? "Smoke timed out." : error.Message;
+                if (message.Length > 1024) message = message[..1023] + "…";
+                outcomes.Add(new(entry.Id, "Failed", runId ?? SavedRunId(folder), message));
             }
         }
 
         token.ThrowIfCancellationRequested();
         var failed = outcomes.Where(item => item.Result == "Failed").Select(item => item.Id).ToArray();
-        var batch = new StationSmokeReceipt(Guid.NewGuid().ToString("N"), failed.Length == 0 ? "Passed" : "Failed",
-            samples, rows, [.. reports])
-        { Programs = [.. outcomes] };
+        var batch = StationSmokeReceipt.Batch(Guid.NewGuid().ToString("N"), [.. outcomes], samples, rows, [.. reports]);
         var manifest = Path.Combine(directory, SmokeReceiptName);
         DeploymentFiles.Write(manifest, batch, StationDeploymentJson.Default.StationSmokeReceipt);
         if (failed.Length > 0)
             throw new InvalidDataException($"Station smoke failed for {string.Join(", ", failed)}. Review {manifest}.");
         return batch;
+    }
+
+    private static string? ChildRunId(StationSmokeReceipt child)
+    {
+        return child.Programs is null && child.RunId is { Length: > 0 and <= 128 }
+            && StationProductPluginFiles.PortableSegment(child.RunId) ? child.RunId : null;
+    }
+
+    // The Operator can save a failed measurement and its receipt before exiting nonzero.
+    private static string? SavedRunId(string folder)
+    {
+        try
+        {
+            var receipt = DeploymentFiles.Read(Path.Combine(folder, SmokeReceiptName), StationDeploymentJson.Default.StationSmokeReceipt);
+            return ChildRunId(receipt);
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or JsonException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
     private static async Task<StationSmokeReceipt> SmokeOneAsync(string installation, string evidenceDirectory,

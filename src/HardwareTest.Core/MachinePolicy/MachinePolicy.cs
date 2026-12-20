@@ -406,7 +406,12 @@ public static class PhysicalAdmissionPolicy
                     throw new InvalidDataException("A v2 station policy must approve the complete deployed program inventory.");
                 }
 
-                var remaining = policy.Programs.ToDictionary(item => item.ProgramId, StringComparer.Ordinal);
+                var remaining = new Dictionary<string, MachineProgramApproval>(StringComparer.Ordinal);
+                foreach (var approval in policy.Programs)
+                {
+                    if (!remaining.TryAdd(approval.ProgramId, approval))
+                        throw new InvalidDataException("Each program in the station policy must have a unique program ID.");
+                }
                 foreach (var entry in entries.EnumerateArray())
                 {
                     if (!remaining.Remove(UniqueString(entry, "id"), out var program))

@@ -339,6 +339,31 @@ async function readJson<T>(file: string): Promise<T> {
     return JSON.parse(await fs.readFile(file, "utf8"));
 }
 
+async function readStationRecipe(file: string) {
+    const maximumBytes = 4 * 1024 * 1024;
+    const input = await fs.open(file, "r");
+    try {
+        const { size } = await input.stat();
+        if (size > maximumBytes) throw new Error("Station recipe exceeds 4 MiB.");
+        const bytes = Buffer.alloc(size + 1);
+        let offset = 0;
+        while (offset < bytes.length) {
+            const { bytesRead } = await input.read(bytes, offset, bytes.length - offset);
+            if (!bytesRead) break;
+            offset += bytesRead;
+        }
+        if (offset !== size) throw new Error("Station recipe changed while reading.");
+        const recipe = JSON.parse(bytes.toString("utf8", 0, size).replace(/^\uFEFF/, ""));
+        if (recipe.schemaVersion === 2 && (!Array.isArray(recipe.programs) ||
+            recipe.programs.length < 1 || recipe.programs.length > 4096)) {
+            throw new Error("A version 2 station needs 1 to 4096 programs.");
+        }
+        return recipe as ProductRecipe & { smoke?: unknown };
+    } finally {
+        await input.close();
+    }
+}
+
 async function readProductPin(product: string): Promise<ProductPin> {
     const pin = await readJson<ProductPin>(join(product, productPinFile));
     const identity = pin?.schemaVersion === 1 ? pin.namespace === undefined
@@ -354,7 +379,7 @@ async function readProductPin(product: string): Promise<ProductPin> {
 const productReceipt = (root: string, rid: string) => join(root, "artifacts", `hardwaretest-product-${rid}.json`);
 
 export async function productPluginFiles(recipePath: string, pin: ProductPin, rid: string) {
-    const recipe = await readJson<ProductRecipe>(recipePath);
+    const recipe = await readStationRecipe(recipePath);
     // v1 names the program after the product. v2 identifies the shared
     // product by its pinned Plugin and hashes, independent of program IDs.
     const multi = recipe.schemaVersion === 2;
@@ -611,7 +636,7 @@ export async function station(
         }
         await run([deploy, "install", payload, installed]);
         await run([deploy, "verify", installed]);
-        const stationRecipe = JSON.parse(await fs.readFile(recipe, "utf8"));
+        const stationRecipe = await readStationRecipe(recipe);
         if (stationRecipe.schemaVersion === 2 || stationRecipe.smoke) {
             await run([
                 deploy,

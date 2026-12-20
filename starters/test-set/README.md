@@ -51,7 +51,9 @@ HardwareTest.Deploy smoke ../pair-station ../pair-evidence
 HardwareTest.Deploy smoke ../pair-station ../dut-evidence starter-voltage
 ```
 
-Read `smoke-receipt.json` in each evidence directory. The first run should show two passes. The second records `bench-check` as omitted. Each program writes its own reports below its ID. A failed program makes the command fail. Smoke uses mock transports and creates no station qualification.
+Read the batch `smoke-receipt.json` in each evidence directory. Check `schemaVersion` is 2 and use `batchId` to identify the batch. In the first example, two successful runs produce `complete: true` and `result: "Passed"`. In the second, `bench-check` is `Omitted`. A successful subset exits zero with `complete: false` and `result: "Partial"`. Any selected failure produces `Failed` and a nonzero exit. `complete` only tells you whether every program was selected.
+
+Read `programs` in recipe order. Each selected program writes evidence under its ID. Its `runId`, when available, identifies the individual run. A timeout or early failure can leave it empty. The batch records a short error for each failure and totals only passing programs. Single-program v1 receipts and individual child receipts keep the original flat format. Smoke uses mock transports and creates no station qualification.
 
 ### Qualify a profile in Operator
 

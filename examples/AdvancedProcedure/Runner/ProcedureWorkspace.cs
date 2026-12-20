@@ -206,11 +206,9 @@ internal static class ProcedureWorkspace
 #if EXTERNAL_PRODUCT
         var root = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(programDirectory)))!;
         var recipePath = Path.Combine(root, "station-deployment.json");
-        using var recipeStream = File.OpenRead(recipePath);
-        var recipe = JsonSerializer.Deserialize(recipeStream, StationDeploymentJson.Default.StationRecipe)
-            ?? throw new InvalidDataException("The product station recipe is empty.");
-        if (recipe.ProgramId != ProcedurePlan.PlanId)
-            throw new InvalidDataException("Use the station recipe that belongs to this product.");
+        var recipe = StationDeployment.ReadPrograms(recipePath).Programs
+            .SingleOrDefault(entry => entry.ProgramId == ProcedurePlan.PlanId)
+            ?? throw new InvalidDataException($"The station recipe must include program '{ProcedurePlan.PlanId}'.");
 
         var plugin = new StationProductPlugin("AdvancedProcedure", typeof(FixtureProcedureStep).Assembly.GetName().Name!);
         if (recipe.ProductPlugin != plugin)

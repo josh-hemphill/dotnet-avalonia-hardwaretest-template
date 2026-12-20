@@ -143,6 +143,46 @@ export async function verifyAdvancedTestSet({
         await command(["dotnet", runner, "verify-product", await verifiedStation(station), join(evidence, "runs", smoke.runId)]);
         console.info(`Baseline ${rid} station receipt SHA-256 ${createHash("sha256").update(receiptBytes).digest("hex")}, run ${smoke.runId}.`);
 
+        // Migrate before editing. The Runner must find its product after the bench check.
+        const { programId, programDirectory, programAssets, smoke: editedSmoke, ...shared } = recipe;
+        const starter = join(root, "starters", "test-set");
+        const pair = JSON.parse(await fs.readFile(join(starter, "station-pair.json"), "utf8"));
+        const migrated = {
+            ...shared, schemaVersion: 2,
+            programs: [
+                { ...pair.programs[0], programDirectory: join(starter, "bench") },
+                { id: programId, programDirectory, programAssets, smoke: editedSmoke },
+            ],
+        };
+        const rejectWorkspace = async (invalid: unknown, diagnostic: string) => {
+            await fs.writeFile(recipeFile, JSON.stringify(invalid));
+            const target = join(work, "rejected-workspace");
+            const rejected = await runCapture(["dotnet", runner, "authoring-workspace", program, target], { cwd: work });
+            if (rejected.code !== 1 || !rejected.stderr.includes(diagnostic) || (await fs.readdir(work)).includes(basename(target))) {
+                throw new Error(`Expected Runner refusal before writing a workspace (${diagnostic}): ${rejected.stderr}`);
+            }
+        };
+        await rejectWorkspace({ ...migrated, programs: [migrated.programs[0]] }, `must include program '${id}'`);
+        await rejectWorkspace({ ...migrated, productPlugin: { ...shared.productPlugin, assembly: "Other.Plugin" } },
+            "must declare the generated product plugin identity");
+
+        await fs.writeFile(recipeFile, JSON.stringify(migrated));
+        const migratedWorkspace = join(work, "migrated-workspace");
+        const stage = join(work, "runner-stage");
+        await command(["dotnet", runner, "authoring-workspace", program, migratedWorkspace]);
+        await command(["dotnet", runner, "stage", program, join(stage, "app"), join(stage, "data")]);
+        for (const directory of [join(migratedWorkspace, "plans"), join(stage, "app", "Programs")]) {
+            if (!(await fs.readFile(join(directory, basename(plan)))).equals(seeded)) {
+                throw new Error("The migrated Runner did not retain the generated product plan.");
+            }
+        }
+        for (const file of shared.pluginFiles) {
+            if (file.rid && file.rid !== rid) continue;
+            const staged = await fs.readFile(join(stage, "data", "plugins", file.destination));
+            if (!staged.equals(await fs.readFile(join(source, file.source)))) {
+                throw new Error(`The migrated Runner changed plugin file ${file.destination}.`);
+            }
+        }
         await command(["dotnet", runner, "prepare-point-failure", program, editedWorkspace, home]);
         await command([author, "--validate", editedWorkspace, "--strict", "--opentap-home", home]);
         await command([author, "--pack", editedWorkspace, "--offline", "--out", dist, "--opentap-home", home]);
@@ -165,18 +205,7 @@ export async function verifyAdvancedTestSet({
         const edited = join(work, "edited-output");
         const editedStation = join(edited, "station");
         const editedEvidence = join(edited, "evidence");
-        // Verify source deployment with a shared product Plugin and two
-        // independent program IDs. The second procedure intentionally fails.
-        const { programId, programDirectory, programAssets, smoke: editedSmoke, ...shared } = recipe;
-        const starter = join(root, "starters", "test-set");
-        const pair = JSON.parse(await fs.readFile(join(starter, "station-pair.json"), "utf8"));
-        await fs.writeFile(recipeFile, JSON.stringify({
-            ...shared, schemaVersion: 2,
-            programs: [
-                { ...pair.programs[0], programDirectory: join(starter, "bench") },
-                { id: programId, programDirectory, programAssets, smoke: editedSmoke },
-            ],
-        }));
+        // The bench check passes before the edited product intentionally fails.
         const failed = await runCapture(productStation(edited), { cwd: work });
         if (failed.code !== 1) throw new Error(`Expected the edited point-failure smoke to fail: ${failed.stdout} ${failed.stderr}`);
         const batch = JSON.parse(await fs.readFile(join(editedEvidence, "smoke-receipt.json"), "utf8"));

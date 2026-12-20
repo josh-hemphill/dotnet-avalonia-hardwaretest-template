@@ -24,6 +24,7 @@ internal sealed class StationReceiptConverter : JsonConverter<StationReceipt>
                 legacy.PluginDirectories, legacy.Smoke, legacy.Program, legacy.Files);
         }
 
+        StationDeployment.CheckProgramCount(root);
         var contents = root.Deserialize(StationReceiptJson.Default.StationReceiptV2)!;
         if (contents.Programs is not { Length: > 0 } || contents.PluginDirectories is null || contents.Files is null)
             throw new InvalidDataException("Missing program or file inventory.");

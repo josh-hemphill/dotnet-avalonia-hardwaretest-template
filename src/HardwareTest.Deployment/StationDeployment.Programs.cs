@@ -6,12 +6,37 @@ namespace HardwareTest.Deployment;
 
 public sealed partial class StationDeployment
 {
-    // The two input contracts are intentionally disjoint. In particular, an
-    // explicit null on a legacy field must not turn a mixed recipe into v2.
-    internal static (int Version, StationRecipe[] Programs) ReadPrograms(string path)
+    // Match the installed runtime's receipt budget and the program inventory limit.
+    internal const int MaximumDocumentBytes = 4 * 1024 * 1024;
+    internal const int MaximumPrograms = 4096;
+
+    private static MemoryStream ReadStationDocument(string path)
     {
         DeploymentFiles.RequireRegular(path);
         using var input = File.OpenRead(path);
+        var length = input.Length;
+        if (length > MaximumDocumentBytes)
+            throw new InvalidDataException($"Station document exceeds 4 MiB: {path}");
+        var bytes = new byte[(int)length];
+        input.ReadExactly(bytes);
+        if (input.ReadByte() != -1)
+            throw new InvalidDataException($"Station document changed while reading: {path}");
+        return new MemoryStream(bytes, writable: false);
+    }
+
+    internal static void CheckProgramCount(JsonElement root)
+    {
+        if (!root.TryGetProperty("programs", out var entries) || entries.ValueKind != JsonValueKind.Array
+            || entries.GetArrayLength() is < 1 or > MaximumPrograms)
+            throw new InvalidDataException($"A version 2 station needs 1 to {MaximumPrograms} programs.");
+    }
+
+    /// <summary>Read a v1 or v2 station recipe as ordered, single-program inputs with shared station settings.</summary>
+    // The two input contracts are intentionally disjoint. In particular, an
+    // explicit null on a legacy field must not turn a mixed recipe into v2.
+    public static (int Version, StationRecipe[] Programs) ReadPrograms(string path)
+    {
+        using var input = ReadStationDocument(path);
         using var document = JsonDocument.Parse(input, new JsonDocumentOptions { AllowDuplicateProperties = false });
         var root = document.RootElement;
         if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("schemaVersion", out var value)
@@ -27,6 +52,7 @@ public sealed partial class StationDeployment
             return (1, [single]);
         }
 
+        CheckProgramCount(root);
         var shared = root.Deserialize(StationDeploymentJson.Default.StationRecipeV2)!;
         if (shared.Programs is not { Length: > 0 } || shared.PluginFiles is null
             || shared.PluginFiles.Any(file => file is null) || shared.ReportAssets is null || shared.Artifacts is null)

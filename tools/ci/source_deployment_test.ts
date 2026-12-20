@@ -196,6 +196,14 @@ test("multi-program recipes pin the shared product independently of program IDs"
     await fs.writeFile(join(root, "plugin.dll"), "test file");
     const legacy = await verify({ schemaVersion: 1, programId: "bench", pluginFiles: files });
     assert.deepEqual(await verify(shared), legacy);
+    const programs = Array.from({ length: 4096 }, (_, i) => ({ id: `station-${i}` }));
+    assert.deepEqual(await verify({ ...shared, programs }), legacy);
+    await assert.rejects(verify({ ...shared, programs: [...programs, { id: "extra" }] }), /4096/);
+    const document = JSON.stringify(shared).padEnd(4 * 1024 * 1024);
+    await fs.writeFile(recipe, document);
+    assert.deepEqual(await productPluginFiles(recipe, pin, "linux-x64"), legacy);
+    await fs.appendFile(recipe, " ");
+    await assert.rejects(productPluginFiles(recipe, pin, "linux-x64"), /4 MiB/);
     await assert.rejects(verify({ schemaVersion: 1, programId: "dut", pluginFiles: files }));
     await assert.rejects(verify({ ...shared, programId: "bench" }));
     await assert.rejects(verify({ ...shared, programs: [] }));

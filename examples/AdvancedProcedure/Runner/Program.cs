@@ -51,16 +51,31 @@ if (args is ["inspect", var planPath])
     return 0;
 }
 
-if (args is ["authoring-workspace", var sourceDirectory, var workspace])
+try
 {
-    ProcedureWorkspace.Create(sourceDirectory, workspace);
-    return 0;
-}
+    if (args is ["authoring-workspace", var sourceDirectory, var workspace])
+    {
+        ProcedureWorkspace.Create(sourceDirectory, workspace);
+        return 0;
+    }
 
-if (args is ["stage", var source, var app, var data])
+    if (args is ["stage", var source, var app, var data])
+    {
+        _ = ProcedureWorkspace.Stage(source, app, data);
+        return 0;
+    }
+
+    if (args is ["prepare-point-failure", var originalProgram, var editedWorkspace, var authoringHome])
+    {
+        ProcedureWorkspace.Create(originalProgram, editedWorkspace);
+        ProcedureVerification.VerifyAuthoringEdit(editedWorkspace, authoringHome);
+        return 0;
+    }
+}
+catch (Exception error) when (error is InvalidDataException or System.Text.Json.JsonException)
 {
-    _ = ProcedureWorkspace.Stage(source, app, data);
-    return 0;
+    Console.Error.WriteLine(error.Message);
+    return 1;
 }
 
 if (args is ["simulate", var simulationApp, var simulationData, .. var responses])
@@ -70,13 +85,6 @@ if (args is ["verify-product", var installedStation, var smokeRun, .. var option
     && (options is [] or ["--edited"]))
 {
     await ProcedureVerification.VerifyProductAsync(installedStation, smokeRun, edited: options.Length != 0);
-    return 0;
-}
-
-if (args is ["prepare-point-failure", var originalProgram, var editedWorkspace, var authoringHome])
-{
-    ProcedureWorkspace.Create(originalProgram, editedWorkspace);
-    ProcedureVerification.VerifyAuthoringEdit(editedWorkspace, authoringHome);
     return 0;
 }
 
