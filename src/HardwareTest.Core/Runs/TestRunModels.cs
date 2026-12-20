@@ -71,6 +71,7 @@ public static class RunExecutionScopes
             || run.WorkerLoss is not null || run.Selection is null || run.CompletedAt is null || run.IsInProgress
             || !Enum.IsDefined(original) || string.IsNullOrWhiteSpace(run.ErrorMessage)
             || run.Attestations is not { Count: 0 } || run.Reports is not { Count: 0 } || run.StepAttempts is not { Count: 0 }
+            || run.SuiteCommissioningScopes is not null || run.SuiteHealthVariances is not null
             || (run.ReferenceBackendResult.HasValue && run.ReferenceBackendResult != original)
             || !BenchReferenceEvaluator.MatchesDeliveredEvidence(run, original)
             || run.Result != (original != RunResult.Passed ? original

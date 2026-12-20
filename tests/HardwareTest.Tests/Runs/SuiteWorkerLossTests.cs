@@ -15,6 +15,62 @@ public sealed class SuiteWorkerLossTests
     [InlineData(false, true)]
     [InlineData(true, false)]
     [InlineData(true, true)]
+    public async Task Failed_delivery_rejects_even_empty_suite_evidence(bool healthVariances, bool reload)
+    {
+        using var temp = new TempDataDirectory();
+        var runs = new FileRunStore(temp.RunsDirectory);
+        var run = FailedDelivery();
+        if (healthVariances) run.SuiteHealthVariances = [];
+        else run.SuiteCommissioningScopes = [];
+        var path = Path.Combine(runs.GetRunDirectory(run.RunId), "run.json");
+        if (!reload)
+        {
+            _ = await Assert.ThrowsAsync<InvalidDataException>(() => runs.SaveAsync(run));
+            Assert.False(File.Exists(path));
+            return;
+        }
+
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(run, AppJsonContext.Default.TestRunRecord);
+        await File.WriteAllBytesAsync(path, bytes);
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => runs.LoadAsync(run.RunId));
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(path));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_suite_cannot_reuse_a_failed_delivery_id(bool storedAsAggregate)
+    {
+        using var temp = new TempDataDirectory();
+        var runs = new FileRunStore(temp.RunsDirectory);
+        var suites = new FileSuiteRunStore(runs, temp.RunsDirectory);
+        var run = FailedDelivery();
+        await runs.SaveAsync(run);
+        Assert.Equal(RunResult.Passed, (await runs.LoadAsync(run.RunId))!.WorkerDeliveryResult);
+        var path = Path.Combine(runs.GetRunDirectory(run.RunId), "run.json");
+        if (storedAsAggregate)
+        {
+            run.SuiteHealthVariances = [];
+            await File.WriteAllBytesAsync(path, JsonSerializer.SerializeToUtf8Bytes(run, AppJsonContext.Default.TestRunRecord));
+        }
+
+        var before = await File.ReadAllBytesAsync(path);
+        var suite = new SuiteRunRecord { SuiteRunId = run.RunId, PlanRuns = [Attempt("child")] };
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => suites.SaveAsync(suite));
+        Assert.Null(await runs.LoadAsync("child"));
+        Assert.Null(await suites.LoadAsync(run.RunId));
+        Assert.Equal(before, await File.ReadAllBytesAsync(path));
+
+        suite.SuiteRunId = "other";
+        await suites.SaveAsync(suite);
+        Assert.Equal("child", Assert.Single((await suites.LoadAsync("other"))!.PlanRuns).RunId);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
     public async Task Worker_loss_cannot_replace_a_retained_or_in_progress_member(bool inProgress, bool backupOnly)
     {
         using var temp = new TempDataDirectory();
@@ -112,6 +168,15 @@ public sealed class SuiteWorkerLossTests
         ExecutionScope = RunExecutionScopes.FullSuite,
         Selection = new("", "", new string('a', 64), "", RunExecutionScopes.FullSuite, null, null, true),
     };
+
+    private static TestRunRecord FailedDelivery()
+    {
+        var run = Attempt("solo");
+        run.WorkerDeliveryResult = run.Result;
+        run.Result = RunResult.Error;
+        run.ErrorMessage = "Worker delivery failed.";
+        return run;
+    }
 
     private static TestRunRecord LostAttempt(string id)
     {

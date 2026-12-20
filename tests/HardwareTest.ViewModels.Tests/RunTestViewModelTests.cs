@@ -3110,6 +3110,11 @@ public sealed class RunTestViewModelTests
             var ledger = Assert.Single(saved.StepAttempts, a => a.StepPath == path);
             Assert.Equal(2, ledger.AttemptCount);
             Assert.Equal("second", ledger.Attempts[1].Message);
+            Assert.Equal("second", Assert.Single(saved.Steps, step => step.StepPath == path).Message);
+            var untouched = first.Steps.First(step => step.StepPath != path);
+            var retained = Assert.Single(saved.Steps, step => step.StepPath == untouched.StepPath);
+            Assert.Equal(untouched.Message, retained.Message);
+            Assert.Equal(untouched.CompletedAt, retained.CompletedAt);
         }
         else
         {

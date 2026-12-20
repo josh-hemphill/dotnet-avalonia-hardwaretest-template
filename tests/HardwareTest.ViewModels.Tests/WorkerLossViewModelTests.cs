@@ -119,13 +119,16 @@ public sealed class WorkerLossViewModelTests
                     MissingTerminalSummary = true,
                     SawTerminalProgress = false,
                     ReceivedFrames = 2,
-                    ReceivedSamples = 0,
+                    ReceivedSamples = 1,
                     LimitReached = false,
                     SpoolFailed = true,
                     Truncated = true,
                     ProjectionFailed = false,
                     Frames = [new(1, "last observed", "step", "path", "id", null, "Running", null, 50,
-                        false, null, null, null, null, null, null,
+                        false, null, null, null, null, null,
+                        [new RecoveredSample("CH1", 0, 0.1, DateTimeOffset.UnixEpoch, null, null, "V",
+                            null, null, null, null, null, "path", null, null, null, true, 0, "trace",
+                            "time", 0.3, "ms", null, null, null, true, null, null, null, null)],
                         new RecoveredEvent("edge", 10.25, "CH1", 1.5, "path", null, null, null, null, null))],
                 },
             };
@@ -195,6 +198,7 @@ public sealed class WorkerLossViewModelTests
             await results.OpenRunByIdAsync(saved.RunId);
             Assert.Contains("last observed", results.RecoveryText);
             Assert.Contains("Event edge CH1 1.5 @ 10.25 ms", results.RecoveryText);
+            Assert.Contains("CH1 trace[0] @ 0.3 ms = 0.1 V", results.RecoveryText);
         }
         finally
         {

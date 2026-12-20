@@ -47,9 +47,9 @@ public partial class ResultsViewModel
 
     private static void AppendSample(StringBuilder text, RecoveredSample sample)
     {
-        var value = sample.InstrumentValueText ?? sample.Value.ToString("G17", CultureInfo.InvariantCulture);
+        var value = sample.InstrumentValueText ?? sample.Value.ToString("R", CultureInfo.InvariantCulture);
         var coordinate = sample.CaptureCoordinate is { } x
-            ? $" @ {x.ToString("G17", CultureInfo.InvariantCulture)} {sample.CaptureCoordinateUnit}" : "";
+            ? $" @ {x.ToString("R", CultureInfo.InvariantCulture)} {sample.CaptureCoordinateUnit}" : "";
         _ = text.AppendLine($"  {sample.Channel} {sample.CaptureId}[{sample.SampleIndex ?? sample.Index}]{coordinate} = {value} {sample.Unit}");
     }
 }
