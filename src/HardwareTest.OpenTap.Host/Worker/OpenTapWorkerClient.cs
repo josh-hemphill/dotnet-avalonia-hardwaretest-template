@@ -160,37 +160,29 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
         => _process.SetExecutableArguments(arguments);
 
     public Task LoadPlanAsync(string tapPlanPath, CancellationToken cancellationToken = default)
-        => MutateAsync(
-            WorkerProtocol.LoadPlan,
-            new WorkerPathRequest { Path = tapPlanPath },
-            WorkerJsonContext.Default.WorkerPathRequest,
-            cancellationToken);
+        => LoadAsync(WorkerProtocol.LoadPlan, cancellationToken, path: tapPlanPath);
 
     public Task LoadSampleProgramAsync(CancellationToken cancellationToken = default)
-        => MutateAsync(WorkerProtocol.LoadSample, cancellationToken);
+        => LoadAsync(WorkerProtocol.LoadSample, cancellationToken);
 
     public Task LoadBoardDemoProgramAsync(CancellationToken cancellationToken = default)
-        => MutateAsync(WorkerProtocol.LoadBoardDemo, cancellationToken);
+        => LoadAsync(WorkerProtocol.LoadBoardDemo, cancellationToken);
 
     public Task LoadSweepDemoProgramAsync(CancellationToken cancellationToken = default)
-        => MutateAsync(WorkerProtocol.LoadSweepDemo, cancellationToken);
+        => LoadAsync(WorkerProtocol.LoadSweepDemo, cancellationToken);
 
     public Task LoadTimingDemoProgramAsync(CancellationToken cancellationToken = default)
-        => MutateAsync(WorkerProtocol.LoadTimingDemo, cancellationToken);
+        => LoadAsync(WorkerProtocol.LoadTimingDemo, cancellationToken);
 
     public Task LoadEnvelopeSweepDemoProgramAsync(CancellationToken cancellationToken = default)
-        => MutateAsync(WorkerProtocol.LoadEnvelopeSweepDemo, cancellationToken);
+        => LoadAsync(WorkerProtocol.LoadEnvelopeSweepDemo, cancellationToken);
 
     public Task LoadStationHealthDemoProgramAsync(CancellationToken cancellationToken = default)
-        => MutateAsync(WorkerProtocol.LoadStationHealthDemo, cancellationToken);
+        => LoadAsync(WorkerProtocol.LoadStationHealthDemo, cancellationToken);
 
     /// Test-only fixture load (not on <see cref="IOpenTapSession"/>).
     public Task LoadPlanShapeAsync(string fixtureFileName, CancellationToken cancellationToken = default)
-        => MutateAsync(
-            WorkerProtocol.LoadPlanShape,
-            new WorkerFixtureRequest { FixtureFileName = fixtureFileName },
-            WorkerJsonContext.Default.WorkerFixtureRequest,
-            cancellationToken);
+        => LoadAsync(WorkerProtocol.LoadPlanShape, cancellationToken, fixture: fixtureFileName);
 
     public Task ApplyStationAndDutAsync(StationProfile station, DutIdentity dut, CancellationToken cancellationToken = default)
         => MutateAsync(
@@ -515,12 +507,18 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
         DisposeProcessAfterKillAsync(killCompletion, retirementCompletion).GetAwaiter().GetResult();
     }
 
-    private async Task MutateAsync(string method, CancellationToken cancellationToken)
-    {
-        var envelope = await RequestIdleAsync((generation, stop) => _process.RequestGeneration(generation, method, stop),
-            ReadSnapshot, cancellationToken).ConfigureAwait(false);
-        ThrowIfFailed(envelope);
-    }
+    private Task LoadAsync(string method, CancellationToken cancellationToken, string? path = null, string? fixture = null)
+        => MutateAsync(method, new WorkerPlanLoadRequest
+        {
+            Path = path,
+            FixtureFileName = fixture,
+            PlanSlotOverrides = [.. _settings.PlanSlotOverrides.Select(item => new PlanSlotOverride
+            {
+                PlanId = item.PlanId,
+                SlotName = item.SlotName,
+                Resource = item.Resource,
+            })],
+        }, WorkerJsonContext.Default.WorkerPlanLoadRequest, cancellationToken);
 
     private async Task MutateAsync<T>(string method, T payload,
         System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> typeInfo, CancellationToken cancellationToken)

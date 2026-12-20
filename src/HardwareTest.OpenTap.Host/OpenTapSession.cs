@@ -336,7 +336,8 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             var dut = OpenTapStepTree.FindDut(plan);
             var tree = OpenTapStepTree.Build(plan, physical: PlanExecutionAdmission.RequiresPhysicalAdmission(_settings));
             var authored = AuthoredSteps(plan);
-            var slots = InstrumentSlotCollector.FromPlan(plan, null, null, _serialEndpoints, _catalog.Simulation is not null).ToList();
+            var addresses = StationDeviceContext.SavedSlotAddresses(admission.ProgramId, _settings.PlanSlotOverrides);
+            var slots = DescribeStationSlots(plan, admission.ProgramId, addresses);
             _referenceAcceptancePrepared = false; ReferenceAcquisition = false;
             _rootPaths = new();
             _planGeneration = checked(_planGeneration + 1);
@@ -346,7 +347,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             _plan = plan; _executionAdmission = admission; _bindingRestoreFailure = null;
             _authored = authored;
             PlanLoadId = Guid.NewGuid();
-            _stationSlotAddresses = FrozenDictionary<string, string>.Empty;
+            _stationSlotAddresses = addresses;
             _simulationScenario = simulationScenario;
             _spectrumEnvelopes = spectrumEnvelopes ?? []; _instruments = instruments; _dut = dut;
             LoadedPlanPath = path; LoadedPlanName = displayName;
@@ -403,11 +404,13 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
     }
 
     private List<OpenTapInstrumentSlot> DescribeStationSlots_NoLock(IReadOnlyDictionary<string, string> addresses)
+        => _plan is null ? [] : DescribeStationSlots(_plan, _executionAdmission!.ProgramId, addresses);
+
+    private List<OpenTapInstrumentSlot> DescribeStationSlots(TestPlan plan, string planId, IReadOnlyDictionary<string, string> addresses)
     {
-        var planId = Path.GetFileNameWithoutExtension(LoadedPlanPath) ?? "plan";
         var context = _catalog.NativeGpib?.CreateContext(planId, addresses)
-            ?? new StationDeviceContext(planId, [], addresses, HostBusOwnership.SnapshotApprovedAliases());
-        return _plan is null ? [] : [.. InstrumentSlotCollector.FromPlan(_plan, context, planId, _serialEndpoints, _catalog.Simulation is not null)];
+            ?? StationDeviceContext.ForStation(planId, [], addresses);
+        return [.. InstrumentSlotCollector.FromPlan(plan, context, planId, _serialEndpoints, _catalog.Simulation is not null)];
     }
 
     private async Task<OpenTapRunSummary> RunSelectionUnderGateAsync(

@@ -27,6 +27,14 @@ A directly managed station can set the following fields alongside the existing s
 
 Use a canonical `GPIB<n>::<primary>::INSTR` or `GPIB<n>::<primary>::<secondary>::INSTR` address. Bind the plan instrument or station slot to the same address. Choose an existing Instrument Components driver and supply its required inventory or commissioning settings. For library OpenTAP instruments, the station entry can also declare `driverId`, `channels`, `outputs` and `commissioning` to supply the driver's station-specific configuration.
 
+### Check saved slot assignments
+
+**Instruments → Refresh slots** and the initial **Run** view resolve saved overrides by program ID and slot name, then apply host-approved aliases and the exact commissioned route. Two slots using the same model keep separate bindings. If enabled registered slots share an address but have different effective I/O timeouts, both show a warning. Match the timeouts or assign separate devices before running the full program. The override field retains the saved spelling. The displayed address, inventory warnings and identity support reflect the resulting connection. Clearing an override restores the authored address and recalculates readiness. After rebinding, verify the new device before saving. Manage named serial connections in Station Settings.
+
+For a published Instrument Components device, editing a slot checks the device’s bounded I/O timeout against the selected endpoint. Resolve any conflict before running. Clearing the override checks the authored address again.
+
+This inspection opens no equipment. Ordinary mock VISA ignores physical route defaults. An approved scripted native simulation uses its configured routes and mock serial mappings. A ready slot describes the installation settings only. Run still checks the selected steps and station policy. Changes to the station connection invalidate pending identity replies. Refresh the slots before trying again. Generic VISA identity queries are unavailable on native boards. Verify the model and asset label manually using the device procedure.
+
 ### Set a transfer timeout
 
 For a slow scope acquisition or counter reading, enter the per-transfer **I/O timeout** under the endpoint in Operator or set `ioTimeoutMilliseconds` in the recipe or settings. Use 100 through 120000 whole milliseconds. The example allows 30 seconds on GPIB0 address 7. The plan can supply the driver even when the station declares only the address and timeout. Save and restart Operator after editing a route.

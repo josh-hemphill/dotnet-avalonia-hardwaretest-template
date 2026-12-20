@@ -27,6 +27,7 @@ public partial class InstrumentsViewModel : ReactiveObject
     private readonly object _slotsGate = new();
     private readonly HashSet<SlotOverrideItemViewModel> _observedSlots = [];
     private bool _suppressSelectionSync;
+    private StationSlotInventory? _inventory;
 
     public const string AllPlanFilter = "All programs";
 
@@ -129,6 +130,11 @@ public partial class InstrumentsViewModel : ReactiveObject
 
     private void OnSlotBindingChanged(object? sender, PropertyChangedEventArgs args)
     {
+        if (args.PropertyName == nameof(SlotOverrideItemViewModel.OverrideResource) && sender is SlotOverrideItemViewModel edited)
+        {
+            SlotOverrideItemViewModel.UpdateSharedTimeoutWarnings(SlotOverrides.Where(item =>
+                string.Equals(item.PlanId, edited.PlanId, StringComparison.OrdinalIgnoreCase)));
+        }
         if (args.PropertyName is nameof(SlotOverrideItemViewModel.OverrideResource)
             or nameof(SlotOverrideItemViewModel.LastIdnSummary))
         {
@@ -288,15 +294,13 @@ public partial class InstrumentsViewModel : ReactiveObject
             string? firstFailure = null;
             try
             {
-                var scripted = useMockVisa && _settingsStore.AppSettings.NativeGpibSimulation is not null;
-                var serial = StationSerialEndpoint.Canonicalize(_settingsStore.AppSettings.SerialEndpoints, allowMock: scripted)
-                    .ToDictionary(endpoint => endpoint.Slot, StringComparer.OrdinalIgnoreCase);
+                _inventory = null;
+                _inventory = new StationSlotInventory(_settingsStore.AppSettings, useMockVisa);
                 foreach (var entry in ProgramCatalog.Enumerate())
                 {
                     try
                     {
-                        var plan = InstrumentSlotCollector.CreatePlan(entry);
-                        AddSlotsFromPlan(entry.Id, entry.DisplayName, InstrumentSlotCollector.FromPlan(plan, null, null, serial, scripted), saved, useMockVisa);
+                        AddSlotsFromPlan(entry.Id, entry.DisplayName, _inventory.Describe(entry, saved), useMockVisa);
                     }
                     catch (Exception ex)
                     {
@@ -334,32 +338,26 @@ public partial class InstrumentsViewModel : ReactiveObject
     private void AddSlotsFromPlan(
         string planId,
         string displayName,
-        IReadOnlyList<OpenTapInstrumentSlot> slots,
-        List<PlanSlotOverride> saved,
+        IReadOnlyList<EditableInstrumentSlot> slots,
         bool useMockVisa)
     {
         // Serialized steps can hold separate instances of the same logical binding.
         // Show identical metadata once; retain entries whose binding values differ.
-        foreach (var slot in slots.DistinctBy(slot => (slot.Name, slot.TypeName, slot.ResourceName, slot.RoleHint)))
+        foreach (var entry in slots.DistinctBy(item => (item.Effective.Name, item.Effective.TypeName, item.PlanDefaultResource, item.Effective.RoleHint)))
         {
-            var existing = saved.FirstOrDefault(o =>
-                string.Equals(o.PlanId, planId, StringComparison.OrdinalIgnoreCase)
-                && string.Equals(o.SlotName, slot.Name, StringComparison.OrdinalIgnoreCase));
+            var slot = entry.Effective;
             var identity = string.IsNullOrEmpty(slot.StationSerialSlot) ? _idnStore?.Find(planId, slot.Name) : null;
-            var resource = string.IsNullOrWhiteSpace(existing?.Resource) ? slot.ResourceName : existing.Resource.Trim();
             var item = new SlotOverrideItemViewModel(
                 planId,
                 displayName,
                 slot,
-                existing?.Resource,
+                entry.OverrideResource,
                 useMockVisa,
-                identity is not null && string.Equals(identity.Resource, resource, StringComparison.OrdinalIgnoreCase)
-                    ? identity.IdnSummary : null);
-            item.PropertyChanged += (_, args) =>
-            {
-                if (args.PropertyName is nameof(SlotOverrideItemViewModel.OverrideResource) or nameof(SlotOverrideItemViewModel.HasLastIdn))
-                    RefreshCommission();
-            };
+                identity is not null && string.Equals(identity.Resource, slot.ResourceName, StringComparison.Ordinal)
+                    && string.IsNullOrEmpty(slot.ConfigurationIssue) && string.IsNullOrEmpty(slot.ConfigurationWarning)
+                    ? identity.IdnSummary : null,
+                entry.PlanDefaultResource,
+                entry.Preview);
             SlotOverrides.Add(item);
         }
     }
@@ -441,7 +439,14 @@ public partial class InstrumentsViewModel : ReactiveObject
                 + ". Verify the model and asset label manually.";
             return;
         }
-        if (boundSlots.Any(slot => slot.SupportsIdentityQuery == false))
+        var inventory = _inventory;
+        bool CurrentConnection()
+        {
+            return ReferenceEquals(_inventory, inventory)
+                && inventory?.StillAllowsManagedQuery(address, _settingsStore.AppSettings,
+                    _visaModeController?.EffectiveUseMockVisa ?? _settingsStore.AppSettings.UseMockVisa) == true;
+        }
+        if (boundSlots.Any(slot => slot.SupportsIdentityQuery == false) || !CurrentConnection())
         {
             Status = "Identity query is unavailable for this device on the station connection. Verify the model and asset label manually.";
             return;
@@ -469,6 +474,11 @@ public partial class InstrumentsViewModel : ReactiveObject
                 var (_, _, _, _, summary) = VisaResourceParser.FormatIdn(raw);
                 await RunOnUiAsync(() =>
                 {
+                    if (!CurrentConnection())
+                    {
+                        Status = "The station connection changed. Refresh slots and query again.";
+                        return;
+                    }
                     if (queriedVisa is not null)
                     {
                         queriedVisa.IdnRaw = raw;
@@ -534,7 +544,12 @@ public partial class InstrumentsViewModel : ReactiveObject
         {
             await RunOnUiAsync(() =>
             {
-                _settingsStore.AppSettings.PlanSlotOverrides = [.. SlotOverrides
+                // A failed plan load (for example duplicate saved names) cannot authorize
+                // discarding that plan's declarations while saving an unrelated edit.
+                var untouched = previousOverrides.Where(item => !SlotOverrides.Any(slot =>
+                    StringComparer.OrdinalIgnoreCase.Equals(slot.PlanId, item.PlanId)
+                    && StringComparer.OrdinalIgnoreCase.Equals(slot.SlotName, item.SlotName)));
+                _settingsStore.AppSettings.PlanSlotOverrides = [.. untouched, .. SlotOverrides
                     .Where(s => !string.IsNullOrWhiteSpace(s.OverrideResource))
                     .Select(s => new PlanSlotOverride
                     {

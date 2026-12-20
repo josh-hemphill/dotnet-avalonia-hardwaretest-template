@@ -35,7 +35,16 @@ public sealed class OpenTapInstrumentSlot
     public required string RoleHint { get; init; }
     public string ResourceName { get; set; } = string.Empty;
     public string ConfigurationIssue { get; init; } = string.Empty;
-    public string ConfigurationWarning { get; init; } = string.Empty;
+    // Passive comparison inputs are local. The Worker sends the resulting warning.
+    internal int? RegisteredIoTimeoutMilliseconds { get; init; }
+    internal bool SharedTimeoutConflict { get; set; }
+    public string ConfigurationWarning
+    {
+        get => SharedTimeoutConflict
+            ? $"Registered slots sharing {ResourceName} have different I/O timeouts. Match the timeouts or assign separate devices."
+            : field;
+        init;
+    } = string.Empty;
     public bool? SupportsIdentityQuery { get; init; }
     public string? StationSerialSlot { get; init; }
 }

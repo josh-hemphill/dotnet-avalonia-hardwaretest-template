@@ -8,7 +8,7 @@ using InstrumentComponents.Scpi;
 namespace HardwareTest.OpenTap.Host;
 
 /// <summary>Immutable declarations for one plan at one station. Construction and inspection
-/// never initialize a provider, consult mutable global aliases, or open hardware.</summary>
+/// never initialize a provider or open hardware. Resolution uses only the owned alias snapshot.</summary>
 public sealed class StationDeviceContext
 {
     public string PlanId { get; }
@@ -40,17 +40,50 @@ public sealed class StationDeviceContext
             }
         }
     }
+
+    /// Explicit saved addresses only. Role hints are descriptive and cannot select hardware.
+    public static IReadOnlyDictionary<string, string> SavedSlotAddresses(string planId, IEnumerable<PlanSlotOverride> overrides)
+    {
+        var slots = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in overrides)
+        {
+            if (!StringComparer.OrdinalIgnoreCase.Equals(item.PlanId, planId) || string.IsNullOrWhiteSpace(item.Resource)
+                || string.IsNullOrWhiteSpace(item.SlotName))
+            {
+                continue;
+            }
+            if (!slots.TryAdd(item.SlotName, item.Resource))
+            {
+                throw new ArgumentException($"Repeated station slot '{item.SlotName}' for program '{planId}'.");
+            }
+        }
+        return CopyNames(slots, StringComparer.OrdinalIgnoreCase);
+    }
+
+    internal static StationDeviceContext ForStation(string planId, IEnumerable<NativeGpibEndpoint> routes,
+        IReadOnlyDictionary<string, string> addresses)
+        => new(planId, routes, addresses, HostBusOwnership.SnapshotApprovedAliases());
+
+    internal StationDeviceContext ForPlan(string planId, IReadOnlyDictionary<string, string> addresses)
+        => new(planId, _native.Values, addresses, _aliases);
+
+    internal StationDeviceContext WithAddress(string name, string? address)
+    {
+        var slots = new Dictionary<string, string>(_slots, StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(address)) _ = slots.Remove(name);
+        else slots[name] = address.Trim();
+        return ForPlan(PlanId, slots);
+    }
+
     internal static StationDeviceContext ForDeployment(string planId, AppSettings settings)
     {
         var routes = settings.NativeGpibEndpoints;
-        var slots = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var item in settings.PlanSlotOverrides)
+        if (settings.PlanSlotOverrides.Any(item => StringComparer.OrdinalIgnoreCase.Equals(item.PlanId, planId)
+            && !string.IsNullOrWhiteSpace(item.Resource) && string.IsNullOrWhiteSpace(item.SlotName)))
         {
-            if (!StringComparer.OrdinalIgnoreCase.Equals(item.PlanId, planId) || string.IsNullOrWhiteSpace(item.Resource)) continue;
-            if (!slots.TryAdd(item.SlotName, item.Resource))
-                throw new ArgumentException($"Repeated station slot '{item.SlotName}' for program '{planId}'.");
+            throw new ArgumentException($"A station override for program '{planId}' needs an explicit slot name.");
         }
-        var context = new StationDeviceContext(planId, routes, slots);
+        var context = ForStation(planId, routes, SavedSlotAddresses(planId, settings.PlanSlotOverrides));
         foreach (var route in routes)
         {
             try

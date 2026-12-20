@@ -110,7 +110,7 @@ public partial class InstrumentsViewModel
         // when the query started, and only while that exact binding still exists.
         if (_idnStore is null || slot is null || string.IsNullOrWhiteSpace(summary)
             || !SlotOverrides.Contains(slot)
-            || !string.Equals(slot.EffectiveResource, resource, StringComparison.OrdinalIgnoreCase))
+            || !string.Equals(slot.EffectiveResource, resource, StringComparison.Ordinal))
         {
             return false;
         }
@@ -171,12 +171,19 @@ public partial class InstrumentsViewModel
             ShowCommissionStrip = true;
             return;
         }
+        bool AllowsQuery(SlotOverrideItemViewModel slot)
+        {
+            return slot.SupportsIdentityQuery != false
+                && _inventory?.AllowsManagedQuery(slot.EffectiveResource) == true;
+        }
+        const string manual = "Identity query is unavailable over the station connection for some devices. Verify their model and asset labels using the device procedure.";
         if (BindingsReadOnly)
         {
             CommissionStepIndex = report.CanRun ? 3 : 1;
             CommissionTitle = report.CanRun ? "Deployment bindings" : "Deployment bindings need attention";
             CommissionHint = report.CanRun
-                ? "Inspect the configured slots or query their identities. Go to Run when ready."
+                ? VisibleSlots.Any(slot => !AllowsQuery(slot)) ? manual
+                    : "Inspect the configured slots or query their identities. Go to Run when ready."
                 : report.OperatorSummary + " " + BindingOwnershipHint;
             ShowCommissionStrip = true;
             return;
@@ -202,7 +209,7 @@ public partial class InstrumentsViewModel
             return;
         }
 
-        var needsIdn = VisibleSlots.FirstOrDefault(s => s.SupportsIdentityQuery != false && !s.HasLastIdn);
+        var needsIdn = VisibleSlots.FirstOrDefault(s => !s.HasLastIdn && AllowsQuery(s));
         if (needsIdn is not null)
         {
             CommissionStepIndex = 2;
@@ -215,8 +222,8 @@ public partial class InstrumentsViewModel
         CommissionStepIndex = 3;
         CommissionTitle = report.CanRun ? "4 · Save & ready" : "4 · Save overrides";
         CommissionHint = report.CanRun
-            ? VisibleSlots.Any(slot => slot.SupportsIdentityQuery == false)
-                ? "Identity query is unavailable over the station connection for some devices. Verify their model and asset labels using the device procedure, then save overrides."
+            ? VisibleSlots.Any(slot => !AllowsQuery(slot))
+                ? manual + " Then save overrides."
                 : "Slots are ready. Save overrides if you changed any, then Go to Run."
             : report.OperatorSummary;
         ShowCommissionStrip = true;
