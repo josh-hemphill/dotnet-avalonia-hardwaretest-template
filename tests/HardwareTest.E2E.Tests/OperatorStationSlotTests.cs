@@ -197,11 +197,14 @@ public sealed class OperatorStationSlotTests
             plan.ChildTestSteps.Add(new SafeShutdownStep());
             plan.Save(path);
             var report = PlanContractValidator.ValidateFile(path, new() { Settings = settings, ValidateNativeInventory = true });
-            if (compatible || disableSecond) Assert.False(report.HasErrors, string.Join(" / ", report.Findings.Select(f => f.Message)));
+            if (compatible || disableSecond)
+            {
+                Assert.False(report.HasErrors, string.Join(" / ", report.Findings.Select(f => f.Message)));
+            }
             else
             {
                 Assert.Contains(report.Findings, item => item.Code == "DEVICE_STATION_BINDING"
-                && (station is not null || item.Message.Contains("incompatible per-slot device declarations", StringComparison.Ordinal)));
+                    && (station is not null || item.Message.Contains("incompatible per-slot device declarations", StringComparison.Ordinal)));
             }
 
             var factory = new RefusingVisa();
