@@ -157,6 +157,7 @@ public sealed class WorkerSnapshot
             TypeName = slot.TypeName,
             RoleHint = slot.RoleHint,
             ResourceName = slot.ResourceName,
+            ProjectedOverride = slot.ProjectedOverride,
             ConfigurationIssue = slot.ConfigurationIssue,
             StationIssueStepIds = slot.StationIssueStepIds?.ToArray(),
             ConfigurationWarning = slot.ConfigurationWarning,

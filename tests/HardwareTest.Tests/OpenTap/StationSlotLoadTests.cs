@@ -32,7 +32,9 @@ public sealed class StationSlotLoadTests
             return Assert.Single(client.InstrumentSlots).ResourceName;
         }
         Assert.Equal("MOCK::saved", Address());
+        Assert.Equal("MOCK::saved", Assert.Single(client.InstrumentSlots).ProjectedOverride);
         Assert.True(client.TryBindSlotResource("DMM", "MOCK::temporary"));
+        Assert.Equal("MOCK::temporary", Assert.Single(client.InstrumentSlots).ProjectedOverride);
         settings.PlanSlotOverrides[0].Resource = "MOCK::changed";
         var step = OpenTapStepTree.FindNode(client.StepTree, SampleProgramFactory.AcquireStepId.ToString())!;
         Assert.True(client.TrySetAcquireSettings(step.Path, 11, null));
@@ -47,9 +49,11 @@ public sealed class StationSlotLoadTests
         Assert.Equal("MOCK::other", Address());
         await client.LoadSampleProgramAsync();
         Assert.Equal("MOCK::changed", Address());
+        Assert.Equal("MOCK::changed", Assert.Single(client.InstrumentSlots).ProjectedOverride);
         settings.PlanSlotOverrides.Clear();
         await client.LoadSampleProgramAsync();
         Assert.Equal("MOCK::INSTR0", Address());
+        Assert.Null(Assert.Single(client.InstrumentSlots).ProjectedOverride);
     }
 
     [Fact]

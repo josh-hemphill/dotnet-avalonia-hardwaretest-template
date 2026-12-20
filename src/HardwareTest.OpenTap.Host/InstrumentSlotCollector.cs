@@ -146,6 +146,7 @@ public static class InstrumentSlotCollector
             TypeName = driver is null ? resource.GetType().Name : (model?.Summary ?? driver) + " · " + PublishedInstrumentComponents.BundledVersion,
             RoleHint = model?.Families ?? GuessRole(name),
             ResourceName = address,
+            ProjectedOverride = context?.IndependentAddressOverride(name),
             ConfigurationIssue = issue,
             StationIssueStepIds = consumers is not null && issue.Length != 0 && context is not null
                 && resource is not IStationSerialResource

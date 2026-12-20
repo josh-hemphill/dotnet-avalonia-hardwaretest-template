@@ -26,6 +26,24 @@
     </StackPanel>
     <ScrollViewer x:Name="CommissionViewport" HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="Instrument setup viewport">
       <StackPanel Spacing="16" Margin="0,0,6,0">
+        <Border Padding="12" CornerRadius="6" Background="{DynamicResource SystemControlBackgroundChromeMediumLowBrush}" IsVisible="{Binding HasInvalidOverrides}">
+          <StackPanel Spacing="8">
+            <TextBlock Text="Invalid station overrides" FontWeight="SemiBold" TextWrapping="Wrap" AutomationProperties.HeadingLevel="2"/>
+            <TextBlock Text="Slot names and addresses must be present, trimmed and no longer than 1024 characters. A program can have at most 1024 assigned slots." TextWrapping="Wrap"/>
+            <TextBlock Text="Remove one affected entry at a time. Check the remaining assignments and plan defaults before running." IsVisible="{Binding !BindingsReadOnly}" TextWrapping="Wrap"/>
+            <ListBox ItemsSource="{Binding InvalidOverrides}" SelectedItem="{Binding SelectedInvalid, Mode=TwoWay}" IsEnabled="{Binding !IsBusy}" MaxHeight="200"
+                     AutomationProperties.Name="Invalid station overrides">
+              <ListBox.ItemTemplate>
+                <DataTemplate x:DataType="vm:SavedSlotEntry"><TextBlock Text="{Binding Description}" TextWrapping="Wrap"/></DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+            <StackPanel IsEnabled="{Binding CanEditBindings}" IsVisible="{Binding !BindingsReadOnly}">
+              <Button Content="Remove selected entry and save" Command="{Binding RemoveInvalidCommand}" IsEnabled="{Binding SelectedInvalid, Converter={x:Static ObjectConverters.IsNotNull}}"
+                      Classes="operator" HorizontalAlignment="Left" AutomationProperties.Name="Remove selected entry and save"/>
+            </StackPanel>
+          </StackPanel>
+        </Border>
+
         <Border Padding="12" CornerRadius="6" Background="{DynamicResource SystemControlBackgroundChromeMediumLowBrush}" IsVisible="{Binding HasDuplicateOverrides}">
           <StackPanel Spacing="8">
             <TextBlock Text="Repeated station overrides" FontWeight="SemiBold" TextWrapping="Wrap" AutomationProperties.HeadingLevel="2"/>

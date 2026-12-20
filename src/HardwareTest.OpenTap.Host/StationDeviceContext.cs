@@ -11,6 +11,10 @@ namespace HardwareTest.OpenTap.Host;
 /// never initialize a provider or open hardware. Resolution uses only the owned alias snapshot.</summary>
 public sealed class StationDeviceContext
 {
+    public const int MaximumEntries = 1024;
+    public static bool ValidStationNameOrAddress(string? value)
+        => !string.IsNullOrWhiteSpace(value) && value.Length <= 1024 && value == value.Trim();
+
     public string PlanId { get; }
     private readonly FrozenDictionary<string, NativeGpibEndpoint> _native;
     private readonly FrozenDictionary<string, string> _slots;
@@ -149,10 +153,9 @@ public sealed class StationDeviceContext
     private static FrozenDictionary<string, string> CopyNames(IReadOnlyDictionary<string, string>? values, StringComparer comparer)
     {
         if (values is null) return FrozenDictionary<string, string>.Empty;
-        if (values.Count > 1024 || values.Any(pair => string.IsNullOrWhiteSpace(pair.Key) || pair.Key.Length > 1024 || pair.Key != pair.Key.Trim()
-            || string.IsNullOrWhiteSpace(pair.Value) || pair.Value.Length > 1024 || pair.Value != pair.Value.Trim()))
+        if (values.Count > MaximumEntries || values.Any(pair => !ValidStationNameOrAddress(pair.Key) || !ValidStationNameOrAddress(pair.Value)))
         {
-            throw new ArgumentException("Station names and addresses must be bounded nonblank declarations.");
+            throw new ArgumentException("Station names and addresses must be nonblank, trimmed and at most 1024 characters. Use at most 1024 entries.");
         }
 
         return values.ToDictionary(pair => pair.Key, pair => pair.Value, comparer).ToFrozenDictionary(comparer);

@@ -24,7 +24,20 @@ public sealed class OperatorSavedBindingTests
     private const string Alternate = "GPIB235::5::INSTR";
     private const string Conflict = "GPIB235::6::INSTR";
 
+    private const string AlternateAlias = "station-reference-meter-235";
+    private const string DemoAlias = "station-demo-meter-235";
+    private const string Demo = "MOCK::REFERENCE-METER-235";
+
+    [System.Runtime.CompilerServices.ModuleInitializer]
+    internal static void RegisterReferenceAlias()
+    {
+        HostBusOwnership.RegisterAlias(AlternateAlias, Alternate);
+        HostBusOwnership.RegisterAlias(DemoAlias, Demo);
+    }
+
     [AvaloniaTheory]
+    [InlineData(Alternate, DemoAlias, Authored)]
+    [InlineData(Conflict, AlternateAlias, Authored)]
     [InlineData(Conflict, Alternate, Authored)]
     [InlineData(Conflict, null, Authored)]
     [InlineData(Alternate, null, Authored)]
@@ -102,13 +115,20 @@ public sealed class OperatorSavedBindingTests
 
             if (replacement is null) await instruments.ClearOverrideCommand.ExecuteAsync();
             else row.OverrideResource = replacement;
-            var expected = replacement ?? authored;
+            var expected = replacement switch
+            {
+                AlternateAlias => Alternate,
+                DemoAlias => Demo,
+                _ => replacement ?? authored,
+            };
             Assert.Equal(expected, row.EffectiveResource);
             Assert.Equal(initial, Assert.Single(host.InstrumentSlots).ResourceName);
             await Save();
 
             // Assert the idle projection before any Run preparation can apply a station profile.
             Assert.Same(program, board.ProgramSelection.SelectedProgram);
+            if (replacement is not null)
+                Assert.Equal(replacement, board.StationOverrides.BuildStationProfile().SlotToResource["Meter"]);
             var current = Assert.Single(host.InstrumentSlots);
             Assert.Equal(expected, current.ResourceName);
             Assert.Empty(current.ConfigurationIssue);
@@ -117,6 +137,14 @@ public sealed class OperatorSavedBindingTests
             Assert.Equal(0, visa.Opens);
             await ConfirmAndRun();
             Assert.Equal(0, visa.Opens);
+            if (replacement == DemoAlias)
+            {
+                AssertBlocked();
+                Assert.Equal(StationSlotReadinessKind.DemoOnly, row.Readiness.Kind);
+                Assert.Contains("mock VISA is off", instruments.ReadinessSummary, StringComparison.OrdinalIgnoreCase);
+                Assert.Equal(instruments.ReadinessSummary, board.Status);
+                return;
+            }
             if (expected.Length == 0)
             {
                 AssertBlocked();

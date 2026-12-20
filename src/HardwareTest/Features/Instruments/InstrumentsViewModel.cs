@@ -66,8 +66,9 @@ public partial class InstrumentsViewModel : ReactiveObject
         ApplySelectedResourceCommand = ReactiveCommand.Create(ApplySelectedResource);
         ClearOverrideCommand = ReactiveCommand.Create(ClearOverride);
         QuerySelectedIdnCommand = ReactiveCommand.CreateFromTask(QuerySelectedIdnAsync);
-        SaveCommand = ReactiveCommand.CreateFromTask(() => SaveAsync(resolveDuplicate: false));
-        ResolveDuplicateCommand = ReactiveCommand.CreateFromTask(() => SaveAsync(resolveDuplicate: true));
+        SaveCommand = ReactiveCommand.CreateFromTask(() => SaveAsync(SaveAction.Edit));
+        ResolveDuplicateCommand = ReactiveCommand.CreateFromTask(() => SaveAsync(SaveAction.KeepDuplicate));
+        RemoveInvalidCommand = ReactiveCommand.CreateFromTask(() => SaveAsync(SaveAction.RemoveInvalid));
         NavigateToRunCommand = ReactiveCommand.Create(
             () => NavigateToRunRequested?.Invoke(this, EventArgs.Empty));
 
@@ -157,6 +158,7 @@ public partial class InstrumentsViewModel : ReactiveObject
     public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> QuerySelectedIdnCommand { get; }
     public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> SaveCommand { get; }
     public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> ResolveDuplicateCommand { get; }
+    public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> RemoveInvalidCommand { get; }
     public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> NavigateToRunCommand { get; }
 
     [Reactive] private DiscoveredResourceItem? _selectedVisa;
@@ -459,7 +461,7 @@ public partial class InstrumentsViewModel : ReactiveObject
             })];
     }
 
-    private async Task SaveAsync(bool resolveDuplicate)
+    private async Task SaveAsync(SaveAction action)
     {
         List<PlanSlotOverride>? previousOverrides = null;
         await RunOnUiAsync(() =>
@@ -471,7 +473,7 @@ public partial class InstrumentsViewModel : ReactiveObject
                 Status = "Saved overrides changed. Refresh slots and review the current entries before saving.";
                 return;
             }
-            var changes = resolveDuplicate ? ResolveDuplicate(saved) : EditedOverrides(saved);
+            var changes = PrepareSave(saved, action);
             if (changes is null) return;
 
             _operatorSession?.TouchActivity();
@@ -493,10 +495,10 @@ public partial class InstrumentsViewModel : ReactiveObject
             persisted = true;
             await RunOnUiAsync(() =>
             {
-                if (resolveDuplicate)
+                if (action != SaveAction.Edit)
                 {
                     _ = RefreshSlotsAsync();
-                    Status = "Saved the selected entry. " + Status;
+                    Status = (action == SaveAction.RemoveInvalid ? "Removed the selected entry. " : "Saved the selected entry. ") + Status;
                     return;
                 }
                 ReviewSavedEntries(_settingsStore.AppSettings.PlanSlotOverrides);
@@ -515,8 +517,8 @@ public partial class InstrumentsViewModel : ReactiveObject
                     return;
                 }
                 _settingsStore.AppSettings.PlanSlotOverrides = previousOverrides;
-                Status = resolveDuplicate
-                    ? $"Could not save the selected entry. {ex.Message} Fix the storage problem and retry Keep selected entry and save."
+                Status = action != SaveAction.Edit
+                    ? $"Could not update the selected entry. {ex.Message} Fix the storage problem and retry."
                     : $"Could not save overrides: {ex.Message}. Your edits are retained; fix the storage problem and retry Save.";
             }).ConfigureAwait(false);
         }

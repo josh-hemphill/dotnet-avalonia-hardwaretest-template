@@ -88,6 +88,168 @@ public sealed class InstrumentsStationBindingsTests
         finally { File.Delete(path); }
     }
 
+    [Theory]
+    [InlineData("GPIB1::07::INSTR", "GPIB1::7::INSTR", true)]
+    [InlineData("GPIB1::07::INSTR", "GPIB1::7::INSTR", false)]
+    [InlineData(UsbAlias, UsbTarget, true)]
+    [InlineData(UsbAlias, UsbTarget, false)]
+    public async Task Invalid_timeout_blocks_canonical_discovery_even_when_the_slot_keeps_its_raw_address(
+        string address, string target, bool selectSlot)
+    {
+        var id = "invalid-timeout-" + Guid.NewGuid().ToString("N");
+        var path = WriteMeterPlan(id, "keysight.34461a");
+        try
+        {
+            File.WriteAllText(path, File.ReadAllText(path).Replace("</DriverId>",
+                "</DriverId><IoTimeoutMilliseconds>99</IoTimeoutMilliseconds>", StringComparison.Ordinal));
+            var store = new FakeSettingsStore();
+            store.AppSettings.UseMockVisa = false;
+            store.AppSettings.PlanSlotOverrides = [new() { PlanId = id, SlotName = "Meter", Resource = address }];
+            var sessions = new RefusingVisa();
+            var vm = new InstrumentsViewModel(store, new FakeVisaDiscovery(), new FakeOpenTapSession(), sessions);
+            vm.FocusProgram(id, "Meter");
+            var meter = Assert.IsType<SlotOverrideItemViewModel>(vm.SelectedSlot);
+            Assert.Equal(address, meter.OverrideResource);
+            Assert.Contains("timeout", meter.ConfigurationIssue, StringComparison.OrdinalIgnoreCase);
+            if (!selectSlot) vm.SelectedSlot = null;
+            vm.SelectedVisa = new() { Resource = target, Description = "Meter", SupportsMessageQuery = true };
+
+            await vm.QuerySelectedIdnCommand.ExecuteAsync();
+
+            Assert.Equal(0, sessions.Opens);
+            Assert.Contains(id + "/Meter", vm.Status, StringComparison.Ordinal);
+            Assert.False(meter.HasLastIdn);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task Discovery_checks_a_matching_pending_slot_even_when_the_program_filter_hides_it()
+    {
+        var id = "filtered-" + Guid.NewGuid().ToString("N");
+        var path = WriteMeterPlan(id);
+        try
+        {
+            var store = new FakeSettingsStore();
+            store.AppSettings.UseMockVisa = false;
+            store.AppSettings.PlanSlotOverrides = [new() { PlanId = id, SlotName = "Meter", Resource = UsbAlias }];
+            var sessions = new RefusingVisa();
+            var vm = new InstrumentsViewModel(store, new FakeVisaDiscovery(), new FakeOpenTapSession(), sessions);
+            vm.FocusProgram("sample", "DMM");
+            Assert.DoesNotContain(vm.VisibleSlots, row => row.PlanId == id);
+            var pending = Assert.Single(vm.SlotOverrides, row => row.PlanId == id);
+            Assert.Equal(StationSlotReadinessKind.PendingStationConfiguration, pending.Readiness.Kind);
+            vm.SelectedSlot = null;
+            vm.SelectedVisa = new() { Resource = UsbTarget, Description = "Meter", SupportsMessageQuery = true };
+
+            await vm.QuerySelectedIdnCommand.ExecuteAsync();
+
+            Assert.Equal(0, sessions.Opens);
+            Assert.Contains(id + "/Meter", vm.Status, StringComparison.Ordinal);
+            Assert.False(pending.HasLastIdn);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task Overlong_edit_preserves_saved_settings_and_can_be_corrected_without_a_refresh()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var store = new SettingsStore(folder.FullName);
+            await store.LoadAsync();
+            var vm = new InstrumentsViewModel(store, new FakeVisaDiscovery(), new FakeOpenTapSession(), new RefusingVisa());
+            vm.FocusProgram("sample", "DMM");
+            var meter = Assert.IsType<SlotOverrideItemViewModel>(vm.SelectedSlot);
+            var accepted = "MOCK::" + new string('a', 1018);
+            meter.OverrideResource = accepted;
+            await vm.SaveCommand.ExecuteAsync();
+            Assert.Equal(accepted, Assert.Single(store.AppSettings.PlanSlotOverrides).Resource);
+            var disk = File.ReadAllBytes(store.SettingsPath);
+
+            meter.OverrideResource += "x";
+            await vm.SaveCommand.ExecuteAsync();
+
+            Assert.Equal(disk, File.ReadAllBytes(store.SettingsPath));
+            Assert.Equal(accepted, Assert.Single(store.AppSettings.PlanSlotOverrides).Resource);
+            Assert.Contains("1024", vm.Status, StringComparison.Ordinal);
+            Assert.Equal(1025, meter.OverrideResource.Length);
+            meter.OverrideResource = "MOCK::corrected";
+            await vm.SaveCommand.ExecuteAsync();
+            await vm.RefreshSlotsCommand.ExecuteAsync();
+            Assert.Equal("MOCK::corrected", vm.SelectedSlot!.OverrideResource);
+        }
+        finally { folder.Delete(true); }
+    }
+
+    [Theory]
+    [InlineData("DMM", true)]
+    [InlineData(" DMM", false)]
+    [InlineData("", false)]
+    public async Task Invalid_saved_entry_can_be_removed_after_restart_without_discarding_other_programs(string slot, bool oversized)
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var store = new SettingsStore(folder.FullName);
+            await store.LoadAsync();
+            store.AppSettings.PlanSlotOverrides =
+            [
+                new() { PlanId = "sample", SlotName = slot, RoleHint = "dmm", Resource = oversized ? new string('x', 1025) : "MOCK::invalid" },
+                new() { PlanId = "other", SlotName = "DMM", Resource = "MOCK::unrelated" },
+            ];
+            await store.SaveAppSettingsAsync();
+            var reopened = new SettingsStore(folder.FullName);
+            await reopened.LoadAsync();
+            var vm = new InstrumentsViewModel(reopened, new FakeVisaDiscovery(), new FakeOpenTapSession(), new RefusingVisa());
+            var invalid = Assert.Single(vm.InvalidOverrides);
+            Assert.Equal(slot, invalid.SlotName);
+            if (slot.Length > 0) Assert.DoesNotContain(vm.SlotOverrides, row => row.PlanId == "sample");
+            var before = File.ReadAllBytes(reopened.SettingsPath);
+            await vm.RemoveInvalidCommand.ExecuteAsync();
+            Assert.Equal(before, File.ReadAllBytes(reopened.SettingsPath));
+
+            vm.SelectedInvalid = invalid;
+            await vm.RemoveInvalidCommand.ExecuteAsync();
+
+            Assert.False(vm.HasInvalidOverrides);
+            Assert.Null(vm.SelectedInvalid);
+            Assert.Contains(vm.SlotOverrides, row => row.PlanId == "sample" && row.SlotName == "DMM" && !row.IsOverridden);
+            await reopened.LoadAsync();
+            Assert.Equal("MOCK::unrelated", Assert.Single(reopened.AppSettings.PlanSlotOverrides).Resource);
+        }
+        finally { folder.Delete(true); }
+    }
+
+    [Fact]
+    public async Task Invalid_entry_removal_rechecks_drafts_snapshot_and_write_outcome()
+    {
+        var store = new FakeSettingsStore();
+        store.AppSettings.PlanSlotOverrides = [new() { PlanId = "broken", SlotName = "bad ", Resource = "MOCK::one" }];
+        var vm = new InstrumentsViewModel(store, new FakeVisaDiscovery(), new FakeOpenTapSession(), new RefusingVisa());
+        vm.SelectedInvalid = Assert.Single(vm.InvalidOverrides);
+        vm.SlotOverrides[0].OverrideResource = "MOCK::draft";
+        await vm.RemoveInvalidCommand.ExecuteAsync();
+        Assert.Equal(0, store.SaveAppCount);
+        await vm.SaveCommand.ExecuteAsync();
+        Assert.Contains(store.AppSettings.PlanSlotOverrides, item => item.PlanId == "broken");
+        vm.SelectedInvalid = Assert.Single(vm.InvalidOverrides);
+        store.AppSettings.PlanSlotOverrides[0].Resource = "MOCK::changed";
+        await vm.RemoveInvalidCommand.ExecuteAsync();
+        Assert.Equal(1, store.SaveAppCount);
+        Assert.Contains("Refresh slots", vm.Status, StringComparison.Ordinal);
+        await vm.RefreshSlotsCommand.ExecuteAsync();
+        vm.SelectedInvalid = Assert.Single(vm.InvalidOverrides);
+        store.LastPersistenceError = "Disk full";
+        await vm.RemoveInvalidCommand.ExecuteAsync();
+        Assert.Contains("Disk full", vm.Status, StringComparison.Ordinal);
+        Assert.Equal("MOCK::changed", store.AppSettings.PlanSlotOverrides[0].Resource);
+        store.LastPersistenceError = null;
+        await vm.RemoveInvalidCommand.ExecuteAsync();
+        Assert.Equal("MOCK::draft", Assert.Single(store.AppSettings.PlanSlotOverrides).Resource);
+    }
+
     [Fact]
     public async Task Managed_alias_records_only_the_selected_supported_slot_at_its_effective_address()
     {
@@ -174,6 +336,39 @@ public sealed class InstrumentsStationBindingsTests
             Assert.Equal(StationSlotReadinessKind.Ready, vm.SelectedSlot!.Readiness.Kind);
             Assert.True(vm.SelectedSlot.SupportsIdentityQuery);
             await vm.QuerySelectedIdnCommand.ExecuteAsync();
+            Assert.Equal(0, sessions.Opens);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task Legacy_role_only_entry_requires_native_repair_without_overwriting_the_explicit_slot()
+    {
+        var id = "repair-" + Guid.NewGuid().ToString("N");
+        var path = WriteMeterPlan(id);
+        try
+        {
+            var store = new FakeSettingsStore();
+            store.AppSettings.UseMockVisa = false;
+            store.AppSettings.NativeGpibEndpoints = [new(Canonical, DriverId: "keysight.34461a")];
+            store.AppSettings.PlanSlotOverrides = [new() { PlanId = id, SlotName = "Meter", Resource = Alias }];
+            var sessions = new RefusingVisa();
+            var vm = new InstrumentsViewModel(store, new FakeVisaDiscovery(), new FakeOpenTapSession(), sessions);
+            vm.FocusProgram(id, "Meter");
+
+            // A role alone does not identify a slot. Preserve the explicit assignment
+            // in interactive mode and require repair before native deployment.
+            store.AppSettings.PlanSlotOverrides.Add(new() { PlanId = id, RoleHint = "dmm", Resource = "GPIB234::8::INSTR" });
+            await vm.RefreshSlotsCommand.ExecuteAsync();
+            Assert.Equal(Canonical, vm.SelectedSlot!.EffectiveResource);
+            var refusal = PlanContractValidator.ValidateFile(path, new() { Settings = store.AppSettings, ValidateNativeInventory = true });
+            Assert.Contains(refusal.Findings, finding => finding.Code == "NATIVE_INVENTORY");
+            vm.SelectedInvalid = Assert.Single(vm.InvalidOverrides);
+            await vm.RemoveInvalidCommand.ExecuteAsync();
+            Assert.Equal(Alias, Assert.Single(store.AppSettings.PlanSlotOverrides).Resource);
+            var installed = PlanContractValidator.ValidateFile(path, new() { Settings = store.AppSettings, ValidateNativeInventory = true });
+            Assert.DoesNotContain(installed.Findings, finding => finding.Code is "DEVICE_CONFIGURATION" or "DEVICE_STATION_UNRESOLVED"
+                or "NATIVE_INVENTORY" or "PLAN_LOAD_FAILED" or "DEVICE_STATION_BINDING");
             Assert.Equal(0, sessions.Opens);
         }
         finally { File.Delete(path); }

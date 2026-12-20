@@ -135,9 +135,13 @@ public partial class InstrumentsViewModel
         queriedSlot = SelectedSlot is { } selected && selected.EffectiveResource == target ? selected : null;
         if (queriedSlot is not null) return [queriedSlot];
 
-        // A failed binding preview can retain the original spelling.
-        return VisibleSlots.Where(slot => string.Equals(slot.EffectiveResource, address, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(slot.EffectiveResource, target, StringComparison.OrdinalIgnoreCase)).ToArray();
+        // Binding validation may fail before the saved alias or GPIB spelling
+        // is resolved. Match that address separately without opening it.
+        // The program filter changes the display, not the discovered resource.
+        return SlotOverrides.Where(slot => string.Equals(slot.EffectiveResource, address, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(slot.EffectiveResource, target, StringComparison.OrdinalIgnoreCase)
+            || (target is not null && slot.ConfigurationIssue.Length > 0
+                && _inventory?.ResolveManagedQueryAddress(slot.EffectiveResource) == target)).ToArray();
     }
 
     private void RefreshCommission()
