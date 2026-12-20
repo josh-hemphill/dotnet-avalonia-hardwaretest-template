@@ -21,14 +21,7 @@ public partial class ProcedureEditorView
         }
         else if (field.Definition.Kind == ProcedureFieldKind.Instrument || (field.Definition.ReferenceTable is not null && field.Definition.Kind == ProcedureFieldKind.Text))
         {
-            var options = field.Choices.Append(field.Value).Distinct(StringComparer.Ordinal).Select(value => new FieldChoice(value, field.Definition.Kind == ProcedureFieldKind.Instrument ? _session.ChoiceLabel(field, value) : value.Length == 0 ? "None" : value)).ToArray();
-            var select = new ComboBox
-            {
-                ItemsSource = options,
-                SelectedItem = options.FirstOrDefault(option => option.Value == field.Value),
-                IsEnabled = editable,
-                HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch
-            };
+            var select = CreatePicker(field, editable);
             AutomationProperties.SetName(select, field.Definition.Label);
             row.Children.Add(select);
             inputs[field.Definition.Key] = () => (select.SelectedItem as FieldChoice)?.Value ?? field.Value;
@@ -74,6 +67,22 @@ public partial class ProcedureEditorView
                 row.Children.Add(new TextBlock { Text = field.Choices.Count == 0 ? "Separate values with commas." : $"Enter IDs in input order. Available: {string.Join(", ", field.Choices)}", TextWrapping = Avalonia.Media.TextWrapping.Wrap });
             inputs[field.Definition.Key] = () => box.Text ?? "";
         }
+    }
+
+    private ComboBox CreatePicker(ProcedureEditorField field, bool editable, bool allowClear = false)
+    {
+        var values = field.Choices.Append(field.Value);
+        if (allowClear && field.Definition.Kind == ProcedureFieldKind.Text) values = values.Append("");
+        var options = values.Distinct(StringComparer.Ordinal).Select(value => new FieldChoice(value,
+            field.Definition.Kind == ProcedureFieldKind.Instrument ? _session.ChoiceLabel(field, value)
+                : value.Length == 0 ? "None" : value)).ToArray();
+        return new ComboBox
+        {
+            ItemsSource = options,
+            SelectedItem = options.First(option => option.Value == field.Value),
+            IsEnabled = editable,
+            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch
+        };
     }
 
     private sealed record FieldChoice(string Value, string Label) { public override string ToString() => Label; }

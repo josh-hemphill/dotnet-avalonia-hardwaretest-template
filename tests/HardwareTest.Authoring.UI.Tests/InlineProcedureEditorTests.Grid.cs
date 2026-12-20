@@ -1,0 +1,374 @@
+using System.Text.Json.Nodes;
+using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Headless;
+using Avalonia.Headless.XUnit;
+using Avalonia.Input;
+using Avalonia.Input.Platform;
+using Avalonia.VisualTree;
+using HardwareTest.OpenTap.Plugins.Basic;
+using Xunit;
+
+namespace HardwareTest.Authoring.UI.Tests;
+
+public sealed partial class InlineProcedureEditorTests
+{
+    [AvaloniaFact]
+    public async Task Grid_virtualizes_800_children_and_preserves_edits_through_navigation_history_and_save()
+    {
+        using var fixture = new AuthoringUiFixture(rememberWorkspace: true);
+        InstallLargeProcedure(fixture.WorkspaceRoot);
+        var file = Path.Combine(fixture.WorkspaceRoot, "tables", "routes.json");
+        var data = JsonNode.Parse(File.ReadAllText(file))!;
+        var cases = data["cases"]!.AsArray();
+        var criteria = new JsonArray();
+        foreach (var test in cases)
+        {
+            foreach (var node in test!["criteria"]!.AsArray()) criteria.Add(node!.DeepClone());
+            test["criteria"] = new JsonArray();
+        }
+        cases.Last()!["criteria"] = criteria;
+        File.WriteAllText(file, data.ToJsonString());
+
+        var window = fixture.Show(1120, 740);
+        fixture.OpenRememberedWorkspace();
+        var editor = Assert.IsType<ProcedureEditorView>(window.FindControl<ContentControl>("ProcedureEditorHost")!.Content);
+        var modes = editor.FindControl<TabStrip>("ProcedureMode")!;
+        var items = editor.FindControl<ListBox>("ProcedureEntries")!;
+        var rows = editor.FindControl<ListBox>("TableRows")!;
+        var status = editor.FindControl<TextBlock>("ProcedureStatus")!;
+        var apply = editor.FindControl<Button>("ApplyProcedure")!;
+        var search = editor.FindControl<TextBox>("ProcedureSearch")!;
+        var workspace = fixture.ViewModel;
+        var original = workspace.SelectedProgram;
+        try
+        {
+            ClickMode(window, modes, 1);
+            var table = items.Items.Cast<ProcedureTreeRow>().Last(row => row.Item.Name == "Criteria");
+            items.SelectedItem = table;
+            editor.FocusItems();
+            AuthoringUiFixture.Drain();
+            Assert.Contains("case-34", editor.FindControl<TextBlock>("ItemPath")!.Text);
+            Assert.Equal(800, rows.ItemCount);
+            Assert.InRange(rows.GetRealizedContainers().Count(), 1, 40);
+            Assert.Null(rows.ContainerFromIndex(799));
+            rows.ScrollIntoView(799);
+            AuthoringUiFixture.Drain();
+            Assert.NotNull(rows.ContainerFromIndex(799));
+            items.SelectedIndex = 0;
+            AuthoringUiFixture.Drain();
+            items.SelectedItem = table;
+            editor.FocusItems();
+            AuthoringUiFixture.Drain();
+            // Returning to the table must show the entry row before focus changes.
+            Assert.Null(rows.ContainerFromIndex(799));
+            Assert.Equal("limit-0", fixture.Control<SelectableTextBlock>("Criterion ID, row 1, limit-0, read-only ID", rows).Text);
+            editor.SwitchPane();
+            AuthoringUiFixture.Drain();
+            Assert.True(Cell(0, "Low").IsFocused);
+            window.KeyTextInput("1");
+            Assert.True(editor.HasLocalEdits);
+            Press(Key.Tab, PhysicalKey.Tab);
+            Assert.True(Cell(0, "High").IsFocused);
+            Press(Key.Enter, PhysicalKey.Enter);
+            Assert.True(Cell(1, "High").IsFocused);
+            Press(Key.Enter, PhysicalKey.Enter, RawInputModifiers.Shift);
+            Assert.True(Cell(0, "High").IsFocused);
+            var primary = OperatingSystem.IsMacOS() ? RawInputModifiers.Meta : RawInputModifiers.Control;
+            Press(Key.End, PhysicalKey.End, primary);
+            var high = Cell(799, "High");
+            Assert.True(high.IsFocused);
+            Assert.Equal("limit-799", fixture.Control<SelectableTextBlock>("Criterion ID, row 800, limit-799, read-only ID", rows).Text);
+            Assert.InRange(rows.GetRealizedContainers().Count(), 1, 40);
+            Assert.Null(rows.ContainerFromIndex(0));
+
+            await window.Clipboard!.SetTextAsync("1.5\n2.5");
+            high.Paste();
+            await WaitForSearchAsync(() => high.Text?.Contains("2.5", StringComparison.Ordinal) == true);
+            Press(Key.Home, PhysicalKey.Home, primary);
+            Assert.Equal("1", Cell(0, "Low").Text);
+            Assert.Null(rows.ContainerFromIndex(799));
+            AuthoringUiFixture.Click(apply);
+            Assert.Contains("one cell", status.Text);
+            Assert.Contains("limit-799", status.Text);
+            Assert.Same(original, workspace.SelectedProgram);
+            high = Cell(799, "High");
+            Assert.True(high.IsFocused);
+            Assert.Equal("1.5\n2.5", high.SelectedText.ReplaceLineEndings("\n"));
+            var viewport = Assert.Single(high.GetVisualDescendants().OfType<ScrollViewer>());
+            Assert.Contains("line breaks", status.Text);
+            Assert.True(viewport.Extent.Height >= 2 * viewport.Viewport.Height);
+            CheckLastRow();
+            await window.Clipboard!.SetTextAsync("NaN");
+            high.SelectAll();
+            high.Paste();
+            await WaitForSearchAsync(() => high.Text == "NaN");
+            search.Text = "case-34";
+            await WaitForSearchAsync(() => status.Text?.Contains("finite number", StringComparison.Ordinal) == true);
+            Assert.True(string.IsNullOrEmpty(search.Text));
+            Assert.Same(table, items.SelectedItem);
+            Assert.Equal("NaN", Cell(799, "High").Text);
+            modes.SelectedIndex = 0;
+            AuthoringUiFixture.Drain();
+            Assert.Equal(1, modes.SelectedIndex);
+
+            Cell(799, "High").Text = "1.5";
+            fixture.NavigateTask(8);
+            fixture.NavigateTask(0);
+            Assert.Same(editor, window.FindControl<ContentControl>("ProcedureEditorHost")!.Content);
+            Assert.True(editor.HasLocalEdits);
+            var review = editor.FindControl<Button>("ReviewDraft")!;
+            AuthoringUiFixture.Click(review);
+            Assert.Contains("limit-0", status.Text);
+            Assert.Contains("limit-799", status.Text);
+            Assert.Same(original, workspace.SelectedProgram);
+            Assert.Equal(data.ToJsonString(), File.ReadAllText(file));
+            CheckLastRow();
+            window.Height -= 60;
+            AuthoringUiFixture.Drain();
+            CheckLastRow();
+            Assert.Same(table, items.SelectedItem);
+            Assert.Contains("case-34", editor.FindControl<TextBlock>("ItemPath")!.Text);
+            var entry = Assert.IsType<ListBoxItem>(items.ContainerFromItem(table));
+            Assert.InRange(entry.TranslatePoint(default, items)!.Value.Y, 0, items.Bounds.Height - entry.Bounds.Height);
+            high = Cell(799, "High");
+            Assert.True(high.IsFocused);
+            high.SelectAll();
+            window.KeyTextInput("1.55");
+            AuthoringUiFixture.Drain();
+            Assert.Equal("1.55", high.Text);
+
+            // Browsing elsewhere in the tree must survive another resize.
+            items.ScrollIntoView(0);
+            AuthoringUiFixture.Drain();
+            var treeScroll = items.GetVisualDescendants().OfType<ScrollViewer>().First();
+            Assert.Equal(0, treeScroll.Offset.Y);
+            window.Height -= 20;
+            AuthoringUiFixture.Drain();
+            Assert.NotNull(items.ContainerFromIndex(0));
+            Assert.Equal(0, treeScroll.Offset.Y);
+            Assert.True(high.IsFocused);
+            high.SelectAll();
+            window.KeyTextInput("1.5");
+            AuthoringUiFixture.Drain();
+            Assert.Equal("1.5", high.Text);
+
+            // Keep the first rows in view when browsing away from the selection during review.
+            Assert.True(review.Focus());
+            rows.ScrollIntoView(0);
+            AuthoringUiFixture.Drain();
+            var rowScroll = rows.GetVisualDescendants().OfType<ScrollViewer>().First();
+            Assert.Equal(0, rowScroll.Offset.Y);
+            var height = rows.Bounds.Height;
+            window.Height -= 20;
+            AuthoringUiFixture.Drain();
+            Assert.True(rows.Bounds.Height < height);
+            Assert.True(review.IsFocused);
+            Assert.Equal(799, rows.SelectedIndex);
+            Assert.Equal(0, rowScroll.Offset.Y);
+            Assert.NotNull(rows.ContainerFromIndex(0));
+            AuthoringUiFixture.Click(apply);
+            Assert.False(editor.HasLocalEdits, status.Text);
+            CheckLimits(1, 1.5);
+            workspace.Undo();
+            AuthoringUiFixture.Drain();
+            CheckLimits(0, 3);
+            workspace.Redo();
+            AuthoringUiFixture.Drain();
+            CheckLimits(1, 1.5);
+            Assert.True(workspace.SaveAll().Succeeded);
+            criteria[0]!["low"] = 1;
+            criteria[799]!["high"] = 1.5;
+            Assert.True(JsonNode.DeepEquals(data, JsonNode.Parse(File.ReadAllText(file))));
+            workspace.Open(fixture.WorkspaceRoot);
+            CheckLimits(1, 1.5);
+        }
+        finally
+        {
+            if (editor.HasLocalEdits)
+            {
+                fixture.NavigateTask(0);
+                var discard = editor.FindControl<Button>("DiscardProcedure")!;
+                AuthoringUiFixture.Click(discard);
+                AuthoringUiFixture.Click(discard);
+            }
+        }
+
+        void CheckLastRow()
+        {
+            var row = Assert.IsType<ListBoxItem>(rows.ContainerFromIndex(799));
+            Assert.InRange(row.TranslatePoint(default, rows)!.Value.Y, 0, rows.Bounds.Height - row.Bounds.Height);
+            Assert.InRange(rows.GetRealizedContainers().Count(), 1, 40);
+        }
+
+        void CheckLimits(double low, double high)
+        {
+            var saved = JsonNode.Parse(workspace.SelectedProgram!.ImportedData["tables/routes.json"])!["cases"]![34]!["criteria"]!;
+            Assert.Equal(low, (double)saved[0]!["low"]!);
+            Assert.Equal(high, (double)saved[799]!["high"]!);
+        }
+
+        TextBox Cell(int index, string label)
+        {
+            return rows.ContainerFromIndex(index)!.GetVisualDescendants().OfType<TextBox>()
+                .Single(box => AutomationProperties.GetName(box)?.StartsWith($"{label}, row {index + 1}, limit-{index}", StringComparison.Ordinal) == true);
+        }
+
+        void Press(Key key, PhysicalKey physical, RawInputModifiers modifiers = RawInputModifiers.None)
+        {
+            window.KeyPress(key, modifiers, physical, null);
+            window.KeyRelease(key, modifiers, physical, null);
+            AuthoringUiFixture.Drain();
+        }
+    }
+
+    [AvaloniaFact]
+    public void Grid_respects_composite_identity_references_types_and_read_only_sessions()
+    {
+        using var fixture = new AuthoringUiFixture();
+        InstallFixture(fixture.WorkspaceRoot);
+        var plan = new global::OpenTap.TestPlan();
+        var root = new GridFixtureStep { Name = "Jobs fixture" };
+        root.ChildTestSteps.Add(new IndexedSuiteStep { Name = "Suite" });
+        plan.ChildTestSteps.Add(root);
+        plan.Save(Path.Combine(fixture.WorkspaceRoot, "inline-fixture.TapPlan"));
+        const string path = "tables/routes.json";
+        File.WriteAllText(Path.Combine(fixture.WorkspaceRoot, path), """
+            {
+              "routes":[{"id":"A"},{"id":"B"}],
+              "jobs":[
+                {"rack":"R","slot":1,"route":"A","enabled":true,"count":4,"levels":[1,2],"order":["A","B"],"other":"retained"},
+                {"rack":"R","slot":2,"route":"B","enabled":false,"count":1,"levels":[0],"order":["B"]}
+              ]
+            }
+            """);
+        var workspace = fixture.ViewModel;
+        workspace.Open(fixture.WorkspaceRoot);
+        var session = workspace.OpenProcedureEditor();
+        ProgramDraft? applied = null;
+        var editor = new ProcedureEditorView(draft => applied = draft, () => { });
+        editor.LoadSession(session, null, true);
+        var window = new Window { Content = editor, Width = 920, Height = 580 };
+        window.Show();
+        try
+        {
+            editor.FindControl<TabStrip>("ProcedureMode")!.SelectedIndex = 1;
+            var tree = editor.FindControl<ListBox>("ProcedureEntries")!;
+            var table = tree.Items.Cast<ProcedureTreeRow>().Single(row => row.Item.Name == "Jobs");
+            tree.SelectedItem = table;
+            AuthoringUiFixture.Drain();
+            var rows = editor.FindControl<ListBox>("TableRows")!;
+            var apply = editor.FindControl<Button>("ApplyProcedure")!;
+            var status = editor.FindControl<TextBlock>("ProcedureStatus")!;
+            var first = session.TableRows(table.Item)[0];
+            var second = session.TableRows(table.Item)[1];
+            var route = session.Items(true, "").Single(row => row.Name == "A");
+            Assert.Equal(2, rows.ItemCount);
+            Assert.Equal("R", fixture.Control<SelectableTextBlock>("rack, row 1, R / 1, read-only ID", rows).Text);
+            Assert.Equal("1", fixture.Control<SelectableTextBlock>("Slot, row 1, R / 1, read-only ID", rows).Text);
+            Assert.False(editor.HasLocalEdits);
+            _ = Assert.Throws<InvalidDataException>(() => session.SetTableFields(table.Item,
+                new Dictionary<(string, string), string> { [(first.Id, "slot")] = "2" }));
+            _ = Assert.Throws<InvalidDataException>(() => session.SetTableFields(table.Item,
+                new Dictionary<(string, string), string> { [(route.Id, "count")] = "22" }));
+            var pick = fixture.Control<ComboBox>("Route, row 1, R / 1", editor);
+            Assert.Equal(["A", "B"], pick.Items.Cast<object>().Select(option => option.ToString()));
+            pick.SelectedIndex = 1;
+            fixture.Control<CheckBox>("Enabled, row 1, R / 1", editor).IsChecked = false;
+            Box("Levels").Text = "2, 3.5";
+            window.Width = 1440;
+            AuthoringUiFixture.Drain();
+            var order = Box("Order");
+            Assert.True(order.Focus());
+            order.SelectAll();
+            var longList = string.Join(", ", Enumerable.Repeat("B, A", 12));
+            window.KeyTextInput(longList);
+            AuthoringUiFixture.Drain();
+            var viewport = Assert.Single(order.GetVisualDescendants().OfType<ScrollViewer>());
+            Assert.Equal(longList, order.Text);
+            Assert.True(viewport.Offset.X > 0);
+
+            var strip = editor.FindControl<ScrollViewer>("TableScroll")!;
+            window.Width = 920;
+            AuthoringUiFixture.Drain();
+            Assert.True(order.IsFocused);
+            Assert.InRange(Avalonia.VisualExtensions.TranslatePoint(order, default, strip)!.Value.X, 0, strip.Bounds.Width - order.Bounds.Width);
+
+            // Deliberately browsing the ID columns should survive a further shrink.
+            strip.Offset = default;
+            AuthoringUiFixture.Drain();
+            window.Width = 900;
+            AuthoringUiFixture.Drain();
+            Assert.True(order.IsFocused);
+            Assert.Equal(0, strip.Offset.X);
+
+            window.KeyPress(Key.Home, RawInputModifiers.None, PhysicalKey.Home, null);
+            window.KeyRelease(Key.Home, RawInputModifiers.None, PhysicalKey.Home, null);
+            AuthoringUiFixture.Drain();
+            Assert.Equal(0, order.CaretIndex);
+            Assert.Equal(0, viewport.Offset.X);
+
+            Box("Order").Text = "B, missing";
+            fixture.Control<TextBox>("Count, row 2, R / 2", editor).Text = "1.5";
+            Assert.True(editor.HasLocalEdits);
+            AuthoringUiFixture.Click(apply);
+            Assert.Contains("missing", status.Text);
+            Assert.True(Box("Order").IsFocused);
+            Assert.True(editor.FindControl<ScrollViewer>("TableScroll")!.Offset.X > 0);
+            Box("Order").Text = "B, A";
+            AuthoringUiFixture.Click(apply);
+            Assert.Contains("integer", status.Text);
+            Assert.Null(applied);
+            Assert.False(session.HasChanges);
+            Assert.Equal("A", session.Fields(first).Single(field => field.Definition.Key == "route").Value);
+            Assert.Equal("1", session.Fields(second).Single(field => field.Definition.Key == "count").Value);
+            Assert.Equal(1, session.IndexBuildCount);
+
+            fixture.Control<TextBox>("Count, row 2, R / 2", editor).Text = "5";
+            AuthoringUiFixture.Click(apply);
+            Assert.NotNull(applied);
+            var result = JsonNode.Parse(applied.ImportedData[path])!["jobs"]!;
+            Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""
+                {"rack":"R","slot":1,"route":"B","enabled":false,"count":4,"levels":[2,3.5],"order":["B","A"],"other":"retained"}
+                """), result[0]));
+            Assert.Equal(5, (int)result[1]!["count"]!);
+            Assert.Equal("B", session.Fields(first).Single(field => field.Definition.Key == "route").Value);
+            Assert.Equal(2, session.IndexBuildCount);
+
+            editor.LoadSession(workspace.OpenProcedureEditor(), null, false);
+            AuthoringUiFixture.Drain();
+            Assert.Equal(2, rows.ItemCount);
+            Assert.Equal("A", fixture.Control<SelectableTextBlock>("Route, row 1, R / 1", rows).Text);
+            Assert.Empty(rows.GetVisualDescendants().OfType<TextBox>());
+            Assert.Empty(rows.GetVisualDescendants().OfType<ComboBox>());
+            Assert.Empty(rows.GetVisualDescendants().OfType<CheckBox>());
+            Assert.False(apply.IsVisible);
+            Assert.False(editor.HasLocalEdits);
+
+            TextBox Box(string label)
+            {
+                return rows.ContainerFromIndex(0)!.GetVisualDescendants().OfType<TextBox>()
+                    .Single(box => AutomationProperties.GetName(box)?.StartsWith($"{label}, row 1, R / 1", StringComparison.Ordinal) == true);
+            }
+        }
+        finally { window.Close(); }
+    }
+}
+
+[global::OpenTap.AllowAnyChild]
+public sealed class GridFixtureStep : global::OpenTap.TestStep, IProcedureAuthoring
+{
+    ProcedureEditorProfile IProcedureAuthoring.EditorProfile => new(1, [new(typeof(GridFixtureStep).FullName!, "Fixture", [], [])],
+        [new("tables/routes.json", "Configuration", [
+            new("routes", "Routes", ["id"], []),
+            new("jobs", "Jobs", ["rack", "slot"], [
+                new("slot", "Slot", ProcedureFieldKind.Integer), new("route", "Route", ReferenceTable: "routes"),
+                new("enabled", "Enabled", ProcedureFieldKind.Boolean), new("count", "Count", ProcedureFieldKind.Integer),
+                new("levels", "Levels", ProcedureFieldKind.NumberList), new("order", "Order", ProcedureFieldKind.TextList, "routes")
+            ])], [])]);
+
+    public void ValidateAuthoring() { }
+    public override void Run() { }
+}

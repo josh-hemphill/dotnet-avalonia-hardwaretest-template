@@ -159,8 +159,7 @@ public sealed partial class ProcedureEditorSession
         else
         {
             var entry = FindData(item.Id);
-            foreach (var (definition, value) in changes) entry.Node[definition.Key] = value;
-            DataChanged(entry.Path);
+            WriteDataFields(entry.Path, changes.Select(change => (entry, change.Definition, change.Value)));
         }
     }
 
