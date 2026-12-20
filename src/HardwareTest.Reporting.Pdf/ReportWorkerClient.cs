@@ -55,15 +55,33 @@ public static class ReportWorkerClient
 
     public static IReadOnlyList<ReportPreviewPage> RenderPreview(
         string pdfPath,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) => RenderPreviewPages(pdfPath, -1, cancellationToken).Pages;
+
+    /// Renders only the requested page and reports the page count from the same PDF inspection.
+    public static (int PageCount, ReportPreviewPage Page) RenderPreviewPage(
+        string pdfPath, int zeroBasedPage, CancellationToken cancellationToken = default)
+    {
+        if (zeroBasedPage is < 0 or >= ReportWorkerLimits.MaxDocumentPages)
+            throw new ArgumentOutOfRangeException(nameof(zeroBasedPage));
+        var (pageCount, pages) = RenderPreviewPages(pdfPath, zeroBasedPage, cancellationToken);
+        return (pageCount, pages[0]);
+    }
+
+    private static (int PageCount, IReadOnlyList<ReportPreviewPage> Pages) RenderPreviewPages(
+        string pdfPath, int pageIndex, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pdfPath);
-        var request = new ReportWorkerRequest { Operation = ReportWorkerOperations.Preview };
+        var request = new ReportWorkerRequest { Operation = ReportWorkerOperations.Preview, PageIndex = pageIndex };
         return InWorkspace(request, (inputDirectory, token) => CopyInputPdf(pdfPath, inputDirectory, token), (outputDirectory, response) =>
         {
             RequireSuccess(response);
             if (response.Pages.Count is < 1 or > ReportWorkerLimits.MaxPreviewPages)
                 throw new InvalidDataException("Report worker returned an invalid preview page count.");
+            if (pageIndex >= 0 && (response.Pages.Count != 1 || response.PageCount <= pageIndex
+                || response.PageCount > ReportWorkerLimits.MaxDocumentPages))
+            {
+                throw new InvalidDataException("Report worker returned an invalid preview page selection.");
+            }
 
             long aggregatePixels = 0;
             long aggregateBytes = 0;
@@ -71,7 +89,7 @@ public static class ReportWorkerClient
             for (var index = 0; index < response.Pages.Count; index++)
             {
                 var page = response.Pages[index];
-                var expected = $"page-{index:D2}.png";
+                var expected = $"page-{(pageIndex >= 0 ? pageIndex : index):D2}.png";
                 if (!string.Equals(page.FileName, expected, StringComparison.Ordinal))
                     throw new InvalidDataException("Report worker returned an invalid preview filename.");
                 aggregatePixels = ReportWorkerLimits.ValidateRenderedPage(page.Width, page.Height, aggregatePixels);
@@ -87,7 +105,7 @@ public static class ReportWorkerClient
                     bytes, page.Width, page.Height, ReportWorkerLimits.MaxEncodedPreviewBytes);
                 pages.Add(new(bytes, page.Width, page.Height));
             }
-            return pages;
+            return (response.PageCount, pages);
         }, cancellationToken);
     }
 

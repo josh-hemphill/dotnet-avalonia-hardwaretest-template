@@ -37,6 +37,11 @@ public interface IReportAttestationService
         ReportActionKind action)
         => null;
 
+    /// Preview callers must carry the displayed revision through every prompt and retry.
+    Task<ReportAttestationResult> AttestReviewedAsync(
+        TestRunRecord run, string reportKind, ReviewedWorkingReport review, ReportActionKind? action,
+        OperatorCredential? credential, string? pin, bool skipSigning, CancellationToken cancellationToken);
+
     Task<ReportAttestationResult> AttestAsync(
         TestRunRecord run,
         string reportKind,
@@ -306,6 +311,15 @@ public class ReportAttestationService : IReportAttestationService
         => await AttestAndAuthorizeAsync(run, reportKind, action, credential, pin, skipSigning, cancellationToken)
             .ConfigureAwait(false);
 
+    public Task<ReportAttestationResult> AttestReviewedAsync(
+        TestRunRecord run, string reportKind, ReviewedWorkingReport review, ReportActionKind? action,
+        OperatorCredential? credential, string? pin, bool skipSigning, CancellationToken cancellationToken)
+        => AttestAndAuthorizeAsync(run, reportKind, action, credential, pin, skipSigning, cancellationToken,
+            review ?? throw new ArgumentNullException(nameof(review)));
+
+    private static ReportAttestationResult ReviewRequired()
+        => new() { ReviewRequired = true, Message = "The working report changed. Review it again from page 1." };
+
     private async Task<ReportAttestationResult> AttestAndAuthorizeAsync(
         TestRunRecord run,
         string reportKind,
@@ -313,7 +327,7 @@ public class ReportAttestationService : IReportAttestationService
         OperatorCredential? credential,
         string? pin,
         bool skipSigning,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, ReviewedWorkingReport? review = null)
     {
         var request = ReportRevisions.Clone(run);
         if (request.HasWorkerLoss) return Failure(null, "Partial worker diagnostics cannot be certified.");
@@ -322,13 +336,35 @@ public class ReportAttestationService : IReportAttestationService
         if (request.IsDiagnosticSelection)
             return Failure(null, "Diagnostic selections cannot be signed or attested by badge presence.");
         using var operation = await ReportRevisions.LockAsync(directory, cancellationToken).ConfigureAwait(false);
-        var (candidate, baseline) = await ReportRevisions.CaptureInputsAsync(request, _runStore, cancellationToken).ConfigureAwait(false);
+        TestRunRecord candidate;
+        RunEvidenceSnapshot? baseline;
+        try
+        {
+            (candidate, baseline) = await ReportRevisions.CaptureInputsAsync(request, _runStore, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (review is not null && ex is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            // A concurrent save can interrupt the initial read itself. Never carry
+            // the pending badge or PIN over to an unverified baseline.
+            return ReviewRequired();
+        }
+        if (review is not null && !review.Matches(baseline, reportKind, cancellationToken))
+            return ReviewRequired();
         if (candidate.HasWorkerLoss) return Failure(null, "Partial worker diagnostics cannot be certified.");
         if (candidate.IsDiagnosticSelection)
             return Failure(null, "Diagnostic selections cannot be signed or attested by badge presence.");
         if (candidate.IsInProgress) return Failure(credential, "Wait for the run to finish before certifying a report.");
-        var result = await AttestCoreAsync(candidate, reportKind, credential, pin, skipSigning, baseline, cancellationToken).ConfigureAwait(false);
-        if (!result.Succeeded) return result;
+        var result = await AttestCoreAsync(candidate, reportKind, credential, pin, skipSigning, baseline, review, cancellationToken).ConfigureAwait(false);
+        if (!result.Succeeded)
+        {
+            // Do not keep a PIN challenge or retry alive for a superseded revision.
+            if (review is not null && !result.ReviewRequired
+                && !await review.IsCurrentAsync(_runStore, candidate.RunId, reportKind, cancellationToken).ConfigureAwait(false))
+            {
+                return ReviewRequired();
+            }
+            return result;
+        }
         if (run.RunId != candidate.RunId || run.IsDiagnosticSelection != candidate.IsDiagnosticSelection)
             return Failure(result.Credential, "The original report was published. Reload the selected run before continuing.");
         ReportRevisions.PublishHistory(run, candidate);
@@ -364,7 +400,7 @@ public class ReportAttestationService : IReportAttestationService
 
     private async Task<ReportAttestationResult> AttestCoreAsync(
         TestRunRecord run, string reportKind, OperatorCredential? credential, string? pin,
-        bool skipSigning, RunEvidenceSnapshot? baseline, CancellationToken cancellationToken)
+        bool skipSigning, RunEvidenceSnapshot? baseline, ReviewedWorkingReport? review, CancellationToken cancellationToken)
     {
         ReportEvidenceWriteGuard.RequireReportWritable(run, _runStore.GetRunDirectory(run.RunId));
         if (run.Simulation is not null)
@@ -409,7 +445,7 @@ public class ReportAttestationService : IReportAttestationService
             if (skipSigning && broker.CanSign && !broker.IsMock)
                 return Failure(captured, "Presence cannot replace an available physical signing credential.");
             return await AttestPresenceAsync(run, targetKind, captured, broker, policy,
-                brokerSnapshot, allowPresence, baseline, cancellationToken)
+                brokerSnapshot, allowPresence, baseline, review, cancellationToken)
                 .ConfigureAwait(false);
         }
         if (!broker.IsMock && (!broker.CanSignPdf || broker is not IEmbeddedPdfSigningBroker))
@@ -446,6 +482,10 @@ public class ReportAttestationService : IReportAttestationService
             return Failure(captured, Error ?? "Certification PDF is missing. Generate reports first.");
         }
 
+        // Do not ask the prepared credential to sign if review went stale during
+        // badge capture, PIN entry or compilation.
+        if (review is not null && !await review.IsCurrentAsync(_runStore, run.RunId, targetKind, cancellationToken).ConfigureAwait(false))
+            return ReviewRequired();
         if (!signer.IsMock)
         {
             var embedded = (IEmbeddedPdfSigningBroker)signer;
@@ -474,7 +514,7 @@ public class ReportAttestationService : IReportAttestationService
             }
             return await PublishAsync(run, targetKind, sign.Credential!, sign.SignedPdf!, runHash,
                 AttestationKind.Signed, sign, embedded: true, policy, broker.IsMock,
-                brokerSnapshot, baseline, cancellationToken).ConfigureAwait(false);
+                brokerSnapshot, baseline, review, cancellationToken).ConfigureAwait(false);
         }
 
         var payload = Encoding.UTF8.GetBytes($"{HashBytes(Pdf)}:{runHash}");
@@ -495,13 +535,13 @@ public class ReportAttestationService : IReportAttestationService
         }
         return await PublishAsync(run, targetKind, mockSign.Credential ?? captured, Pdf, runHash,
             AttestationKind.Signed, mockSign, embedded: false, policy, broker.IsMock,
-            brokerSnapshot, baseline, cancellationToken).ConfigureAwait(false);
+            brokerSnapshot, baseline, review, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<ReportAttestationResult> AttestPresenceAsync(
         TestRunRecord run, string kind, OperatorCredential captured, IOperatorCredentialBroker broker,
         ReportPolicySnapshot policy, CredentialBrokerSnapshot brokerSnapshot,
-        bool allowPresence, RunEvidenceSnapshot? baseline,
+        bool allowPresence, RunEvidenceSnapshot? baseline, ReviewedWorkingReport? review,
         CancellationToken cancellationToken)
     {
         if (!allowPresence)
@@ -519,7 +559,7 @@ public class ReportAttestationService : IReportAttestationService
         var runHash = HashBytes(RunEvidenceFiles.SerializeForPersistence(run, _runStore.GetRunDirectory(run.RunId)));
         return await PublishAsync(run, kind, captured, Pdf, runHash,
             AttestationKind.Presence, null, embedded: false, policy, broker.IsMock,
-            brokerSnapshot, baseline, cancellationToken).ConfigureAwait(false);
+            brokerSnapshot, baseline, review, cancellationToken).ConfigureAwait(false);
     }
 
     private bool PhysicalResultMatches(CredentialSignResult sign, OperatorCredential captured, out string? error)
@@ -562,7 +602,7 @@ public class ReportAttestationService : IReportAttestationService
         TestRunRecord run, string kind, OperatorCredential party, byte[] pdf, string runHash,
         string attestationKind, CredentialSignResult? sign, bool embedded, ReportPolicySnapshot policy,
         bool mockSource, CredentialBrokerSnapshot brokerSnapshot,
-        RunEvidenceSnapshot? baseline, CancellationToken cancellationToken)
+        RunEvidenceSnapshot? baseline, ReviewedWorkingReport? review, CancellationToken cancellationToken)
     {
         var dir = _runStore.GetRunDirectory(run.RunId);
         ReportEvidenceWriteGuard.RequireReportWritable(run, dir);
@@ -572,6 +612,10 @@ public class ReportAttestationService : IReportAttestationService
             : AllowsPhysicalSession(policy, brokerSnapshot.Broker);
         if (!RuntimeStillMatches(policy, brokerSnapshot) || !sessionStillAllowed)
             return Failure(party, "Protected policy or credential mode changed before report publication.");
+        // Credential capture, compilation and the signer may all have awaited user input.
+        // Check again before handing off to the store's conditional publication.
+        if (review is not null && !await review.IsCurrentAsync(_runStore, run.RunId, kind, cancellationToken).ConfigureAwait(false))
+            return ReviewRequired();
         var document = new ReportAttestation
         {
             Kind = attestationKind,

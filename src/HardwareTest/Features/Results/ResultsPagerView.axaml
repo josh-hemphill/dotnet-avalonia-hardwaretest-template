@@ -1,0 +1,20 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:HardwareTest.Features.Results"
+             x:Class="HardwareTest.Features.Results.ResultsPagerView"
+             x:DataType="vm:ResultsPager">
+  <WrapPanel IsVisible="{Binding CanPage}">
+    <Button x:Name="FirstPage" Content="First" Classes="operator" Margin="0,0,4,4"
+            IsEnabled="{Binding HasPrevious}" Click="OnFirst"
+            AutomationProperties.Name="{Binding Subject, StringFormat='First page of {0}'}"/>
+    <Button x:Name="PreviousPage" Content="Previous" Classes="operator" Margin="0,0,4,4"
+            IsEnabled="{Binding HasPrevious}" Click="OnPrevious"
+            AutomationProperties.Name="{Binding Subject, StringFormat='Previous page of {0}'}"/>
+    <Button x:Name="NextPage" Content="Next" Classes="operator" Margin="0,0,4,4"
+            IsEnabled="{Binding HasNext}" Click="OnNext"
+            AutomationProperties.Name="{Binding Subject, StringFormat='Next page of {0}'}"/>
+    <Button x:Name="LastPage" Content="Last" Classes="operator" Margin="0,0,0,4"
+            IsEnabled="{Binding HasNext}" Click="OnLast"
+            AutomationProperties.Name="{Binding Subject, StringFormat='Last page of {0}'}"/>
+  </WrapPanel>
+</UserControl>
