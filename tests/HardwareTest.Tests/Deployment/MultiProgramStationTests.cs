@@ -537,6 +537,55 @@ public sealed class MultiProgramStationTests
         _ = Assert.Throws<JsonException>(() => JsonSerializer.Deserialize(json, StationDeploymentJson.Default.StationSmokeReceipt));
     }
 
+    [Theory]
+    [InlineData("Passed", null, null)]
+    [InlineData("Passed", "../other", null)]
+    [InlineData("Passed", "dut-run", "failure")]
+    [InlineData("Omitted", "dut-run", null)]
+    [InlineData("Omitted", null, "failure")]
+    [InlineData("Failed", "../other", "failure")]
+    public void Batch_outcomes_must_match_their_child_evidence(string result, string? runId, string? error)
+    {
+        var batch = StationSmokeReceipt.Batch(Guid.NewGuid().ToString("N"),
+            [new("health", "Passed", "health-run", null), new("dut", result, runId, error)], 2, 1, []);
+        var json = JsonSerializer.Serialize(batch, StationDeploymentJson.Default.StationSmokeReceipt);
+        _ = Assert.Throws<JsonException>(() => JsonSerializer.Deserialize(json, StationDeploymentJson.Default.StationSmokeReceipt));
+    }
+
+    [Theory]
+    [InlineData(int.MaxValue, 1, false)]
+    [InlineData(1, int.MaxValue, false)]
+    [InlineData(1, 1, true)]
+    [InlineData(int.MaxValue - 2, int.MaxValue - 4, false)]
+    public async Task Batch_totals_include_only_fully_accepted_programs(int samples, int rows, bool missingReport)
+    {
+        using var temp = new TempDataDirectory();
+        var root = Path.Combine(temp.Path, "evidence");
+        StationProgramReceipt[] entries = [.. Programs, Programs[0] with { Id = "last" }];
+        var selected = StationDeployment.SelectPrograms(entries, null);
+        Task<StationSmokeReceipt> Run(StationProgramReceipt entry, string folder)
+        {
+            _ = Directory.CreateDirectory(folder);
+            File.WriteAllText(Path.Combine(folder, "status.pdf"), "report");
+            var middle = entry.Id == "dut";
+            return Task.FromResult(new StationSmokeReceipt(entry.Id + "-run", "Passed",
+                middle ? samples : 1, middle ? rows : 2, [middle && missingReport ? null! : "status.pdf"]));
+        }
+
+        var execution = StationDeployment.SmokeBatchAsync(entries, selected, root, Run, default);
+        var valid = samples == int.MaxValue - 2;
+        if (valid) _ = await execution;
+        else _ = await Assert.ThrowsAsync<InvalidDataException>(() => execution);
+        var batch = DeploymentFiles.Read(Path.Combine(root, "smoke-receipt.json"), StationDeploymentJson.Default.StationSmokeReceipt);
+        Assert.Equal(valid ? "Passed" : "Failed", batch.Result);
+        Assert.True(batch.Complete);
+        Assert.Equal(valid ? int.MaxValue : 2, batch.Samples);
+        Assert.Equal(valid ? int.MaxValue : 4, batch.EvaluatedRows);
+        Assert.Equal(["Passed", batch.Result, "Passed"], batch.Programs!.Select(item => item.Result));
+        Assert.Equal("dut-run", batch.Programs![1].RunId);
+        Assert.Equal(entries.Where(item => valid || item.Id != "dut").Select(item => item.Id + "/status.pdf"), batch.Reports);
+    }
+
     [Fact]
     public void Single_smoke_receipts_keep_the_original_wire_shape()
     {

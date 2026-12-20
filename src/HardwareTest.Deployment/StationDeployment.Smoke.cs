@@ -64,11 +64,14 @@ public sealed partial class StationDeployment
             {
                 var child = await run(entry, folder).ConfigureAwait(false);
                 runId = ChildRunId(child);
-                if (child.Result != "Passed" || runId is null || child.Reports is null
+                if (child.Result != "Passed" || runId is null || child.Reports is null || child.Reports.Any(string.IsNullOrWhiteSpace)
                     || child.Samples < 0 || child.EvaluatedRows < 0)
                 {
                     throw new InvalidDataException("The program did not return a passing smoke receipt.");
                 }
+
+                if (child.Samples > int.MaxValue - samples || child.EvaluatedRows > int.MaxValue - rows)
+                    throw new InvalidDataException("This program would exceed the station smoke count limit.");
 
                 var paths = child.Reports.Select(file => DeploymentFiles.Under(folder, file.Replace(Path.DirectorySeparatorChar, '/'))).ToArray();
                 if (!paths.All(File.Exists)) throw new InvalidDataException("A smoke report is missing.");
@@ -97,10 +100,7 @@ public sealed partial class StationDeployment
     }
 
     private static string? ChildRunId(StationSmokeReceipt child)
-    {
-        return child.Programs is null && child.RunId is { Length: > 0 and <= 128 }
-            && StationProductPluginFiles.PortableSegment(child.RunId) ? child.RunId : null;
-    }
+        => child.Programs is null && StationSmokeOutcome.ValidRunId(child.RunId) ? child.RunId : null;
 
     private static StationSmokeReceipt ReadChildReceipt(string folder)
     {

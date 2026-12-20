@@ -169,9 +169,10 @@ internal sealed class StationSmokeReceiptConverter : JsonConverter<StationSmokeR
         var batch = root.Deserialize(StationReceiptJson.Default.StationSmokeReceiptV2)!;
         var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (batch.SchemaVersion != 2 || !Guid.TryParseExact(batch.BatchId, "N", out _) || batch.Reports is null
+            || batch.Reports.Any(string.IsNullOrWhiteSpace)
             || batch.Samples < 0 || batch.EvaluatedRows < 0
             || batch.Programs is not { Length: > 0 and <= StationDeployment.MaximumPrograms }
-            || batch.Programs.Any(item => item?.Result is not ("Passed" or "Failed" or "Omitted")
+            || batch.Programs.Any(item => item is null || !item.HasConsistentEvidence()
                 || !StationDeployment.ValidProgramId(item.Id) || !ids.Add(item.Id)))
         {
             throw new JsonException("Invalid smoke batch receipt.");
@@ -198,7 +199,19 @@ internal sealed class StationSmokeReceiptConverter : JsonConverter<StationSmokeR
     }
 }
 
-public sealed record StationSmokeOutcome(string Id, string Result, string? RunId, string? Error);
+public sealed record StationSmokeOutcome(string Id, string Result, string? RunId, string? Error)
+{
+    internal static bool ValidRunId(string? id) =>
+        id is { Length: > 0 and <= 128 } && StationProductPluginFiles.PortableSegment(id);
+
+    internal bool HasConsistentEvidence() => Result switch
+    {
+        "Passed" => ValidRunId(RunId) && Error is null,
+        "Failed" => RunId is null || ValidRunId(RunId),
+        "Omitted" => RunId is null && Error is null,
+        _ => false,
+    };
+}
 
 internal sealed record ReleasePin(string Tag, string Commit, string AppVersion, string Repository, ReleaseAsset[] Assets);
 internal sealed record ReleaseAsset(string Rid, string File, string Sha256);

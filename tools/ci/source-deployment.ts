@@ -387,7 +387,8 @@ export async function productPluginFiles(recipePath: string, pin: ProductPin, ri
     // product by its pinned Plugin and hashes, independent of program IDs.
     const multi = recipe.schemaVersion === 2;
     const matches = multi
-        ? !("programId" in recipe) && Array.isArray(recipe.programs) && recipe.programs.length > 0
+        ? !["programId", "programDirectory", "workspace", "authoringHome", "programAssets", "workspacePackages", "workspacePackageLocks", "smoke"]
+            .some(key => key in recipe) && Array.isArray(recipe.programs) && recipe.programs.length > 0
         : recipe.schemaVersion === 1 && !("programs" in recipe) && recipe.programId === pin.product.toLowerCase();
     if (!matches || !Array.isArray(recipe.pluginFiles)) {
         throw new Error("Product station recipe must describe the pinned product and its Plugin files.");

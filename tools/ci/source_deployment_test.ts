@@ -206,6 +206,9 @@ test("multi-program recipes pin the shared product independently of program IDs"
     await assert.rejects(productPluginFiles(recipe, pin, "linux-x64"), /4 MiB/);
     await assert.rejects(verify({ schemaVersion: 1, programId: "dut", pluginFiles: files }));
     await assert.rejects(verify({ ...shared, programId: "bench" }));
+    for (const key of ["programDirectory", "workspace", "authoringHome", "programAssets", "workspacePackages", "workspacePackageLocks", "smoke"]) {
+      await assert.rejects(verify({ ...shared, [key]: null }), /pinned product/);
+    }
     await assert.rejects(verify({ ...shared, programs: [] }));
     await assert.rejects(verify({ ...shared, productPlugin: undefined }));
     await assert.rejects(verify({ ...shared, productPlugin: { ...plugin, assembly: "Other" } }));

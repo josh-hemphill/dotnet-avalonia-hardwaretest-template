@@ -588,6 +588,10 @@ async function verifyWorkspaceDeployment(
     }
     const data = await fs.readdir(join(approved, "data"), { recursive: true });
     if (data.some(path => path.endsWith(".qualification"))) throw new Error("Smoke created a station qualification.");
+    if (data.includes("station-health")) {
+        const health = await fs.readdir(join(approved, "data", "station-health"), { recursive: true, withFileTypes: true });
+        if (health.some(entry => entry.isFile())) throw new Error("Smoke wrote station health records.");
+    }
     await fs.rm(installed, { recursive: true });
     await fs.rm(payload, { recursive: true });
 
