@@ -1,3 +1,4 @@
+using System.Globalization;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Settings;
 using HardwareTest.Features.ReportPreview;
@@ -124,7 +125,8 @@ public sealed class WorkerLossViewModelTests
                     Truncated = true,
                     ProjectionFailed = false,
                     Frames = [new(1, "last observed", "step", "path", "id", null, "Running", null, 50,
-                        false, null, null, null, null, null, null, null)],
+                        false, null, null, null, null, null, null,
+                        new RecoveredEvent("edge", 10.25, "CH1", 1.5, "path", null, null, null, null, null))],
                 },
             };
             if (mode == "startup") return summary;
@@ -186,8 +188,18 @@ public sealed class WorkerLossViewModelTests
         Assert.True(saved.WorkerLoss?.SpoolFailed);
         RunExecutionScopes.RequireConsistentEvidence(saved);
         var results = new Features.Results.ResultsViewModel(store, reports) { UiScheduler = action => action() };
-        await results.OpenRunByIdAsync(saved.RunId);
-        Assert.Contains("last observed", results.RecoveryText);
+        var culture = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("de-DE");
+            await results.OpenRunByIdAsync(saved.RunId);
+            Assert.Contains("last observed", results.RecoveryText);
+            Assert.Contains("Event edge CH1 1.5 @ 10.25 ms", results.RecoveryText);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = culture;
+        }
         await results.OpenRunByIdAsync(first.RunId);
         Assert.Empty(results.RecoveryText);
         if (mode == "partial") await CheckNextDutAsync();

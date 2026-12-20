@@ -36,7 +36,8 @@ public partial class ResultsViewModel
         {
             var frame = frames[i];
             _ = text.AppendLine($"#{frame.Sequence} {frame.StepPath ?? frame.StepName} {frame.StatusText} {frame.Verdict} {frame.Message}".TrimEnd());
-            if (frame.Event is { } e) _ = text.AppendLine($"  Event {e.Name} {e.Label} {e.Value} @ {e.ElapsedMs} ms");
+            if (frame.Event is { } e)
+                _ = text.AppendLine(FormattableString.Invariant($"  Event {e.Name} {e.Label} {e.Value} @ {e.ElapsedMs} ms"));
             if (frame.Sample is { } sample) AppendSample(text, sample);
             if (frame.CaptureSamples is { } batch)
                 foreach (var point in batch) AppendSample(text, point);

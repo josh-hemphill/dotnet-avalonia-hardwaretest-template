@@ -208,19 +208,21 @@ public sealed partial class RunExecutionViewModel
         RunResult? deliveryResult = summary.DeliveryFailed && summary.WorkerLoss is null ? backendResult : null;
         if (deliveryResult.HasValue && summary.Result == RunResult.Passed)
             summary = summary with { Result = RunResult.Error, Verdict = "Error" };
-        var interrupted = summary.DeliveryFailed || summary.WorkerLoss is not null || summary.Result == RunResult.Unknown || (summary.Steps.Count == 0
-            && summary.Result is RunResult.Cancelled or RunResult.Error);
-        if (!interrupted) RecordAttempts(summary, admission.Evidence);
 
         // A completed worker reply consumes the confirmed DUT even when its verdict was inconclusive.
         var terminal = summary.CompletedAt != default || summary.Result is RunResult.Passed or RunResult.Failed
             or RunResult.Error or RunResult.Cancelled;
+        var interrupted = summary.DeliveryFailed || summary.WorkerLoss is not null || !terminal
+            || (summary.Steps.Count == 0 && summary.Result is RunResult.Unknown or RunResult.Cancelled or RunResult.Error);
+        UpdateAttempts(admission.Evidence, interrupted ? [] : summary.Steps);
+
+        var unknownOrInterrupted = summary.Result == RunResult.Unknown || interrupted;
         await _host.RunOnUiAsync(() =>
         {
             PublishRunOutcome(selectionOnly, selectionPath, target?.Name, summary);
             if (_host is RunTestViewModel outcomeBoard)
                 outcomeBoard.SetReferenceOutcome(references, referenceEvaluations, backendResult);
-            if (references?.IsAcquisition == true && !interrupted)
+            if (references?.IsAcquisition == true && !unknownOrInterrupted)
             {
                 _host.Status = $"Reference acquisition: {backendResult}. Not a production pass. Save qualified values from Results.";
                 if (_host is RunTestViewModel acquisitionBoard) acquisitionBoard.SetRunCompletionBanner(RunBannerSeverity.Warning, _host.Status);
@@ -235,7 +237,7 @@ public sealed partial class RunExecutionViewModel
                 _host.Status = $"Diagnostic selection. Cannot certify or qualify this run. {_host.Status}";
                 if (_host is RunTestViewModel diagnosticBoard) diagnosticBoard.SetRunCompletionBanner(RunBannerSeverity.Warning, _host.Status);
             }
-            if (ProgramKinds.IsStationHealth(program.ProgramKind) && (interrupted || diagnostic || references?.IsAcquisition == true || selectionOnly))
+            if (ProgramKinds.IsStationHealth(program.ProgramKind) && (unknownOrInterrupted || diagnostic || references?.IsAcquisition == true || selectionOnly))
             {
                 _host.Status += " Health qualification was not updated; complete a full production run.";
                 var severity = summary.Result is RunResult.Failed or RunResult.Error ? RunBannerSeverity.Error : RunBannerSeverity.Warning;

@@ -204,14 +204,14 @@ public sealed partial class RunExecutionViewModel
         _diagnosticMask = null;
     }
 
-    private void RecordAttempts(OpenTapRunSummary summary, RunSelectionEvidence evidence)
+    private void UpdateAttempts(RunSelectionEvidence evidence, IReadOnlyList<StepResultRecord> steps)
     {
         // An earlier diagnostic measurement cannot supply a missing step in a
         // later suite, or inherit an ordinary attempt as diagnostic evidence.
         var mask = evidence.ExecutionScope == RunExecutionScopes.DiagnosticSelection ? evidence.EffectiveMaskSha256 : null;
         if (_diagnosticMask != mask) _diagnosticAttempts.Clear();
         _diagnosticMask = mask;
-        foreach (var step in summary.Steps)
+        foreach (var step in steps)
         {
             var path = string.IsNullOrWhiteSpace(step.StepPath) ? step.StepType : step.StepPath;
             if (string.IsNullOrWhiteSpace(path))

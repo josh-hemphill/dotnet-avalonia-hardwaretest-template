@@ -3039,18 +3039,118 @@ public sealed class RunTestViewModelTests
     public async Task Run_selected_records_attempt_counts()
     {
         var openTap = new FakeOpenTapSession();
-        var store = new FakeRunStore();
+        using var store = new FakeRunStore();
         var vm = CreateVm(openTap, store: store);
         await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
         await ConfirmReadyAsync(vm, "SN-ATT");
-        vm.StepTree.SelectedStep = Flatten(vm.StepTree.Hierarchy).First(s => s.Children.Count == 0);
-        Assert.NotNull(vm.StepTree.SelectedStep);
+        var leaf = Flatten(vm.StepTree.Hierarchy).First(s => s.Children.Count == 0);
+        vm.StepTree.SelectedStep = leaf;
         await vm.Run.RunSelectedCommand.ExecuteAsync();
-        await vm.Run.RunSelectedCommand.ExecuteAsync();
-        var saved = await store.LoadAsync(vm.LastRunId!);
-        Assert.NotNull(saved);
-        Assert.NotEmpty(saved!.StepAttempts);
-        Assert.Contains(saved.StepAttempts, a => a.AttemptCount >= 1);
+
+        openTap.CompletionResult = RunResult.Unknown;
+        await CheckAttemptAsync(2);
+        openTap.CompletionResult = RunResult.Passed;
+        await CheckAttemptAsync(3);
+
+        async Task CheckAttemptAsync(int number)
+        {
+            await vm.Run.RunSelectedCommand.ExecuteAsync();
+            var saved = Assert.IsType<TestRunRecord>(await store.LoadAsync(vm.LastRunId!));
+            Assert.Equal(openTap.CompletionResult, saved.Result);
+            Assert.Contains($"Attempt #{number} ", vm.Status);
+            var ledger = Assert.Single(saved.StepAttempts, attempt => attempt.StepPath == leaf.Path);
+            Assert.Equal(number, ledger.AttemptCount);
+            Assert.Equal(Enumerable.Range(1, number), ledger.Attempts.Select(step => step.AttemptNumber));
+            Assert.Equal(ledger.Display, vm.StepDetail.AttemptSummaryChip);
+            Assert.Equal(number, vm.StepDetail.AttemptHistoryLines.Count);
+        }
+    }
+
+    [Theory]
+    [InlineData(RunResult.Unknown, false, true, false, false)]
+    [InlineData(RunResult.Unknown, true, false, false, false)]
+    [InlineData(RunResult.Unknown, true, true, true, false)]
+    [InlineData(RunResult.Unknown, true, true, false, true)]
+    [InlineData(RunResult.Error, true, false, false, false)]
+    [InlineData(RunResult.Cancelled, true, false, false, false)]
+    public async Task Only_completed_inconclusive_steps_enter_the_session_ledger(RunResult result, bool completed, bool steps, bool lost, bool counted)
+    {
+        using var store = new FakeRunStore();
+        var tap = new FakeOpenTapSession();
+        var settings = new AppSettings { UseMockVisa = true };
+        var vm = CreateVm(tap, store: store, settings: settings);
+        vm.UiScheduler = action => action();
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm);
+        await vm.Run.RunCommand.ExecuteAsync();
+        var first = Assert.IsType<TestRunRecord>(await store.LoadAsync(vm.LastRunId!));
+        var path = first.Steps[0].StepPath;
+        Assert.Equal(1, vm.Run.FindAttempt(path)?.AttemptCount);
+        settings.RequireDutConfirmEveryRun = true;
+        tap.TerminalDeliveryFailure = lost ? new IOException("retirement failed") : null;
+        tap.RunResponse = id => new OpenTapRunSummary
+        {
+            RunId = id,
+            PlanName = first.PlanName,
+            StartedAt = first.StartedAt.AddMinutes(1),
+            CompletedAt = completed ? first.StartedAt.AddMinutes(2) : default,
+            Result = result,
+            Verdict = result == RunResult.Unknown ? "Inconclusive" : result.ToString(),
+            Steps = steps ? [new() { StepPath = path, StepType = "second", Passed = false, Message = "second" }] : [],
+        };
+        await vm.Run.RunCommand.ExecuteAsync();
+        var saved = Assert.IsType<TestRunRecord>(await store.LoadAsync(vm.LastRunId!));
+        Assert.NotEqual(first.RunId, saved.RunId);
+        Assert.Equal(result, saved.Result);
+        Assert.Equal(lost, saved.HasWorkerLoss);
+        Assert.Equal(completed, vm.SessionPanel.SessionBlocked);
+        Assert.Equal(counted ? 2 : 1, vm.Run.FindAttempt(path)?.AttemptCount);
+        if (counted)
+        {
+            var ledger = Assert.Single(saved.StepAttempts, a => a.StepPath == path);
+            Assert.Equal(2, ledger.AttemptCount);
+            Assert.Equal("second", ledger.Attempts[1].Message);
+        }
+        else
+        {
+            Assert.Empty(saved.StepAttempts);
+            Assert.Equal(steps ? 1 : 0, saved.Steps.Count);
+        }
+    }
+
+    [Fact]
+    public async Task Interrupted_diagnostic_run_does_not_inherit_attempts_from_another_mask()
+    {
+        var tap = new FakeOpenTapSession(preloadSample: false) { SampleTreeFactory = DiagnosticTree };
+        using var store = new FakeRunStore();
+        var vm = CreateVm(tap, settings: new AppSettings { IsEngineerDebugMode = true, UseMockVisa = true }, store: store);
+        vm.UiScheduler = action => action();
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm);
+        var suites = tap.Tree.Single().Children;
+        var path = suites[0].Children.Single().Path;
+        vm.ApplySelectionFromInspect(path);
+        Assert.True(tap.TrySetStepEnabled(suites[1].Path, false));
+        await vm.Run.RunCommand.ExecuteAsync();
+        var first = Assert.IsType<TestRunRecord>(await store.LoadAsync(vm.LastRunId!));
+        Assert.True(first.IsDiagnosticSelection);
+        Assert.NotEmpty(Flatten(vm.StepTree.Hierarchy).Single(step => step.Path == path).AttemptsText);
+
+        Assert.True(tap.TrySetStepEnabled(suites[2].Path, false));
+        tap.TerminalDeliveryFailure = new IOException("retirement failed");
+        await vm.Run.RunCommand.ExecuteAsync();
+        var interrupted = Assert.IsType<TestRunRecord>(await store.LoadAsync(vm.LastRunId!));
+        Assert.True(interrupted.IsDiagnosticSelection);
+        Assert.NotEqual(first.Selection!.EffectiveMaskSha256, interrupted.Selection!.EffectiveMaskSha256);
+        Assert.Equal(RunResult.Passed, interrupted.WorkerDeliveryResult);
+        Assert.Empty(interrupted.StepAttempts);
+        Assert.Empty(Flatten(vm.StepTree.Hierarchy).Single(step => step.Path == path).AttemptsText);
+        Assert.Null(vm.Run.FindAttempt(path));
+        Assert.Empty(vm.StepDetail.AttemptHistoryLines);
+
+        tap.TerminalDeliveryFailure = null;
+        await vm.Run.RunCommand.ExecuteAsync();
+        Assert.Equal(1, vm.Run.FindAttempt(path)?.AttemptCount);
     }
 
     [Fact]
