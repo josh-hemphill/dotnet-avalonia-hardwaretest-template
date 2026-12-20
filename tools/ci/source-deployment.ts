@@ -320,7 +320,9 @@ async function starter(destination: string): Promise<void> {
 type ProductPin = { schemaVersion: 1 | 2; product: string; commit: string; namespace?: string };
 type ProductAction = "build" | "test" | "refresh-locks";
 type ProductRecipe = {
-    programId: string;
+    schemaVersion: 1 | 2;
+    programId?: string;
+    programs?: { id: string }[];
     productPlugin?: { directory: string; assembly: string };
     pluginFiles: { source: string; destination: string; rid?: string }[];
 };
@@ -337,6 +339,34 @@ async function readJson<T>(file: string): Promise<T> {
     return JSON.parse(await fs.readFile(file, "utf8"));
 }
 
+async function readStationDocument<T>(file: string, kind: "recipe" | "receipt"): Promise<T> {
+    const maximumBytes = 4 * 1024 * 1024;
+    const input = await fs.open(file, "r");
+    try {
+        const { size } = await input.stat();
+        if (size > maximumBytes) throw new Error(`Station ${kind} exceeds 4 MiB.`);
+        const bytes = Buffer.alloc(size + 1);
+        let offset = 0;
+        while (offset < bytes.length) {
+            const { bytesRead } = await input.read(bytes, offset, bytes.length - offset);
+            if (!bytesRead) break;
+            offset += bytesRead;
+        }
+        if (offset !== size) throw new Error(`Station ${kind} changed while reading.`);
+        const document = JSON.parse(bytes.toString("utf8", 0, size).replace(/^\uFEFF/, ""));
+        if (document?.schemaVersion !== 1 && document?.schemaVersion !== 2) {
+            throw new Error(`Unsupported station ${kind} schema.`);
+        }
+        if (document.schemaVersion === 2 && (!Array.isArray(document.programs) ||
+            document.programs.length < 1 || document.programs.length > 4096)) {
+            throw new Error("A version 2 station needs 1 to 4096 programs.");
+        }
+        return document as T;
+    } finally {
+        await input.close();
+    }
+}
+
 async function readProductPin(product: string): Promise<ProductPin> {
     const pin = await readJson<ProductPin>(join(product, productPinFile));
     const identity = pin?.schemaVersion === 1 ? pin.namespace === undefined
@@ -351,9 +381,16 @@ async function readProductPin(product: string): Promise<ProductPin> {
 
 const productReceipt = (root: string, rid: string) => join(root, "artifacts", `hardwaretest-product-${rid}.json`);
 
-async function productPluginFiles(recipePath: string, pin: ProductPin, rid: string) {
-    const recipe = await readJson<ProductRecipe>(recipePath);
-    if (recipe.programId !== pin.product.toLowerCase() || !Array.isArray(recipe.pluginFiles)) {
+export async function productPluginFiles(recipePath: string, pin: ProductPin, rid: string) {
+    const recipe = await readStationDocument<ProductRecipe>(recipePath, "recipe");
+    // v1 names the program after the product. v2 identifies the shared
+    // product by its pinned Plugin and hashes, independent of program IDs.
+    const multi = recipe.schemaVersion === 2;
+    const matches = multi
+        ? !["programId", "programDirectory", "workspace", "authoringHome", "programAssets", "workspacePackages", "workspacePackageLocks", "smoke"]
+            .some(key => key in recipe) && Array.isArray(recipe.programs) && recipe.programs.length > 0
+        : recipe.schemaVersion === 1 && !("programs" in recipe) && recipe.programId === pin.product.toLowerCase();
+    if (!matches || !Array.isArray(recipe.pluginFiles)) {
         throw new Error("Product station recipe must describe the pinned product and its Plugin files.");
     }
     const files = recipe.pluginFiles.filter(file => !file.rid || file.rid === rid)
@@ -361,7 +398,7 @@ async function productPluginFiles(recipePath: string, pin: ProductPin, rid: stri
     if (files.length === 0) throw new Error(`Product station recipe has no Plugin files for ${rid}.`);
     const folder = await fs.realpath(dirname(recipePath));
     const assembly = advancedProductAssemblies(pin.product, pin.namespace).plugin;
-    if ((pin.schemaVersion === 2 || recipe.productPlugin) &&
+    if ((multi || pin.schemaVersion === 2 || recipe.productPlugin) &&
         (recipe.productPlugin?.directory !== pin.product || recipe.productPlugin.assembly !== assembly)) {
         throw new Error("Product station recipe does not declare its pinned Plugin directory and assembly.");
     }
@@ -579,7 +616,9 @@ export async function station(
             if (stagedRelease.commit !== built.commit || stagedRelease.rid !== rid) {
                 throw new Error("Staged native kit commit or RID differs from the approved product build.");
             }
-            const stagedReceipt = await readJson<{ files: { path: string; sha256: string }[] }>(join(staged, "station-receipt.json"));
+            const stagedReceipt = await readStationDocument<{ files: { path: string; sha256: string }[] }>(
+                join(staged, "station-receipt.json"), "receipt",
+            );
             const hashes = new Map(stagedReceipt.files.filter(file => file.path.startsWith("seed/plugins/"))
                 .map(file => [file.path, file.sha256]));
             if (hashes.size !== built.pluginFiles.length ||
@@ -603,8 +642,11 @@ export async function station(
         }
         await run([deploy, "install", payload, installed]);
         await run([deploy, "verify", installed]);
-        const stationRecipe = JSON.parse(await fs.readFile(recipe, "utf8"));
-        if (stationRecipe.smoke) {
+        // The source may have changed since assembly. Use the same installation we just verified.
+        const receipt = await readStationDocument<{ schemaVersion: 1 | 2; smoke?: unknown }>(
+            join(installed, "station-receipt.json"), "receipt",
+        );
+        if (receipt.schemaVersion === 2 || receipt.smoke) {
             await run([
                 deploy,
                 "smoke",

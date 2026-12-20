@@ -34,6 +34,39 @@ HardwareTest.Deploy launch ../station
 
 Use fresh output directories. `launch` opens Operator with that station's data and plugin paths. Qualify the production station separately. The simulated run writes its evidence in the separate directory you supplied.
 
+### Install the two-program simulation
+
+The [paired recipe](station-pair.json) combines the compiled `bench-check` simulation in `bench/` and the separate `starter-voltage` Authoring project in `paired-workspace/`. It leaves the original `workspace/` and single-program recipe unchanged. Prepare the approved build host and workspace package inputs before assembly. Use a fresh installation and a dedicated simulation data directory. Both smoke and launch of installed apps require the administrator's matching machine policy and release evidence.
+
+```text
+HardwareTest.Deploy assemble station-pair.json ../pair-payload
+HardwareTest.Deploy install ../pair-payload ../pair-station
+HardwareTest.Deploy verify ../pair-station
+```
+
+After the site provisions that installation, run the whole smoke suite or select a program by ID.
+
+```text
+HardwareTest.Deploy smoke ../pair-station ../pair-evidence
+HardwareTest.Deploy smoke ../pair-station ../dut-evidence starter-voltage
+```
+
+Read the batch `smoke-receipt.json` in each evidence directory. Check `schemaVersion` is 2 and use `batchId` to identify the batch. In the first example, two successful runs produce `complete: true` and `result: "Passed"`. In the second, `bench-check` is `Omitted`. A successful subset exits zero with `complete: false` and `result: "Partial"`. Any selected failure produces `Failed` and a nonzero exit. `complete` only tells you whether every program was selected.
+
+Read `programs` in recipe order. Each selected program writes evidence under its ID. Its `runId`, when available, identifies the individual run. A timeout or early failure can leave it empty. The batch records a short error for each failure and totals only passing programs. Single-program v1 receipts and individual child receipts keep the original flat format. Smoke uses mock transports and creates no station qualification.
+
+### Qualify a profile in Operator
+
+The example uses a four-hour blocking gate and the shared profile `starter-demo`. The profile associates a check with the programs that use its result. It does not identify a DUT or a fixture. Choose each program's inputs in its sidecar. The optional `fixtureId` is an example of a separate string in `sessionFields`. Remove it or define other fields to fit your procedure. Update the corresponding smoke inputs when changing those definitions.
+
+1. Keep Mock VISA enabled for the supplied plans. Run **Bench check (simulation)** in Operator with an identified simulated reference DUT. Interactive file-based programs require a DUT serial and operator name, even when the sidecar permits an empty serial in smoke. Use the separate fixture field for fixture identity. Never substitute a station or fixture ID for a DUT serial. The built-in **Station Health (Demo)** supports serial-free training under the `default` profile.
+2. After the full check passes, choose **Gated voltage test (simulation)**. Start a new session for the DUT and enter its own serial. Missing, failed, expired or mismatched health blocks the ordinary run. Repeat the check to refresh it. Training records stay separate from production.
+3. For a real installation, replace both demos with approved procedures and qualify the actual hardware under the intended profile before the first DUT. Keep the gate and age settings appropriate for that procedure. A program without a DUT cannot use the current external physical execution path.
+
+### Replace a single-program station
+
+Keep the old release, its receipt, site data and approval evidence together. Assemble and verify the new payload in a separate directory. Install it into a fresh location, provision the matching policy and run the initial checks there. Switch over only after the assigned programs appear and qualification succeeds. Retain previous history and unresolved recovery records under the site's migration procedure. Roll back the complete release and its evidence with a fresh policy generation. [Machine policy and rollback](https://github.com/josh-hemphill/dotnet-avalonia-hardwaretest-template/blob/latest/src/HardwareTest.Deployment/README.md#machine-policy-v1-migration-and-rollback)
+
 ### Package delivery artifacts
 
 The recipe also contains two explicit build and verification adapters. Use the matching host platform and install the adapter's prerequisites.

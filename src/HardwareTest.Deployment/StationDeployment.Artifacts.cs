@@ -19,7 +19,7 @@ public sealed partial class StationDeployment
         RequireSeparateOutput(payload, destination);
         return DeploymentFiles.PublishAsync(destination, async stage =>
         {
-            _ = await VerifyAsync(payload, cancellationToken).ConfigureAwait(false);
+            await VerifyArtifactPayloadAsync(payload, cancellationToken).ConfigureAwait(false);
             var receiptPath = Path.Combine(payload, ReceiptName);
             var receiptHash = await DeploymentFiles.HashAsync(receiptPath, cancellationToken).ConfigureAwait(false);
             var file = DeploymentFiles.Under(stage, artifact.File);
@@ -62,9 +62,20 @@ public sealed partial class StationDeployment
 
     private StationArtifact FindArtifact(string name)
     {
-        var recipe = DeploymentFiles.Read(_recipePath, StationDeploymentJson.Default.StationRecipe);
+        var recipe = ReadPrograms(_recipePath).Programs[0];
         return recipe.Artifacts.SingleOrDefault(item => item.Name == name)
             ?? throw new InvalidDataException($"The recipe has no artifact named '{name}'.");
+    }
+
+    private async Task VerifyArtifactPayloadAsync(string payload, CancellationToken token)
+    {
+        var receipt = await VerifyAsync(payload, token).ConfigureAwait(false);
+        var (version, programs) = ReadPrograms(_recipePath);
+        if (receipt.SchemaVersion != version || (version == 2 && !programs.Select(item => item.ProgramId)
+                .SequenceEqual(receipt.Programs.Select(item => item.Id), StringComparer.Ordinal)))
+        {
+            throw new InvalidDataException("The staged programs differ from the selected station recipe.");
+        }
     }
 
     private async Task<string> VerifyArtifactCoreAsync(StationArtifact artifact, StationArtifactReceipt receipt, string approvedSha256,
@@ -84,10 +95,10 @@ public sealed partial class StationDeployment
             }
         }
         await RequireDigestsAsync().ConfigureAwait(false);
-        _ = await VerifyAsync(payload, token).ConfigureAwait(false);
+        await VerifyArtifactPayloadAsync(payload, token).ConfigureAwait(false);
         var output = await RunAdapterAsync(artifact.Verify, payload, file, work, token).ConfigureAwait(false);
         await RequireDigestsAsync().ConfigureAwait(false);
-        _ = await VerifyAsync(payload, token).ConfigureAwait(false);
+        await VerifyArtifactPayloadAsync(payload, token).ConfigureAwait(false);
         return output;
     }
 
@@ -114,10 +125,10 @@ public sealed partial class StationDeployment
         var receiptPath = Path.Combine(installation, ReceiptName);
         DeploymentFiles.RequireRegular(receiptPath);
         var receiptInfo = new FileInfo(receiptPath);
-        if (!receiptInfo.Exists || receiptInfo.Length < 0 || receiptInfo.Length > 4 * 1024 * 1024)
+        if (!receiptInfo.Exists || receiptInfo.Length < 0 || receiptInfo.Length > MaximumDocumentBytes)
             throw new InvalidDataException("Station receipt is missing or exceeds the supported size.");
         var receiptBytes = await File.ReadAllBytesAsync(receiptPath, cancellationToken).ConfigureAwait(false);
-        if (receiptBytes.Length > 4 * 1024 * 1024) throw new InvalidDataException("Station receipt exceeds the supported size.");
+        if (receiptBytes.Length > MaximumDocumentBytes) throw new InvalidDataException("Station receipt exceeds the supported size.");
         var receiptDigest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(receiptBytes));
         var releaseApproval = policy.RequireReceipt(receiptDigest);
         var receipt = await VerifyAsync(installation, cancellationToken).ConfigureAwait(false);
@@ -137,7 +148,10 @@ public sealed partial class StationDeployment
         var signingPolicy = services.LoadPolicy(executable);
         if (!SamePath(signingPolicy.InstallationPath, installation) || signingPolicy.Mode is not ("production" or "isolated-nonproduction")
             || (signingPolicy.Mode == "isolated-nonproduction" && signingPolicy.SigningBackend != MachineSigningBackend.Disabled))
+        {
             throw new InvalidDataException("Machine policy does not approve this production station installation.");
+        }
+
         var plugins = string.Join(Path.PathSeparator, receipt.PluginDirectories.Select(path => DeploymentFiles.Under(data, path)));
         var environment = new Dictionary<string, string> { ["HARDWARETEST_OPEN_TAP_PLUGIN_DIRECTORIES"] = plugins };
         _ = await services.Run(executable, ["--data-directory", data], app, cancellationToken, environment).ConfigureAwait(false);
