@@ -82,6 +82,8 @@ public sealed class RunComparisonService(IRunStore runStore) : IRunComparisonSer
             return Empty(currentRunId, "Previous run not found.");
         }
 
+        if (current.HasWorkerLoss || previous.HasWorkerLoss)
+            return Empty(currentRunId, "Partial worker diagnostics are unavailable for measurement comparison.");
         if (current.IsDiagnosticSelection != previous.IsDiagnosticSelection)
             return Empty(currentRunId, "Diagnostic selections can only be compared with other diagnostic selections.");
 
@@ -158,7 +160,7 @@ public sealed class RunComparisonService(IRunStore runStore) : IRunComparisonSer
         var summaries = await _runStore.ListAsync(cancellationToken).ConfigureAwait(false);
         return summaries
             .Where(s =>
-                !string.Equals(s.RunId, current.RunId, StringComparison.OrdinalIgnoreCase)
+                !s.HasWorkerLoss && !string.Equals(s.RunId, current.RunId, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(s.DutSerial, current.DutSerial, StringComparison.OrdinalIgnoreCase)
                 && s.IsDiagnosticSelection == current.IsDiagnosticSelection
                 && PlanMatches(s, current)

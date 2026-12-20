@@ -1,5 +1,6 @@
 using HardwareTest.Core.Runs;
 using HardwareTest.OpenTap.Host;
+using HardwareTest.OpenTap.Host.Worker;
 
 namespace HardwareTest.Features.RunTest;
 
@@ -64,9 +65,31 @@ public sealed partial class RunExecutionViewModel
     private async Task<OpenTapRunSummary> ExecuteVerifiedAsync(OpenTapRunAdmission admission, string runId, CancellationToken token)
     {
         RequireDiagnosticMode(admission.Evidence);
-        var summary = await VerifiedSession.RunVerifiedAsync(admission, _progress, token, runId).ConfigureAwait(false);
-        if (summary.Selection != admission.Evidence)
+        OpenTapRunSummary summary;
+        try { summary = await VerifiedSession.RunVerifiedAsync(admission, _progress, token, runId).ConfigureAwait(false); }
+        catch (OpenTapWorkerRunException error) when (MatchesAttempt(error.Summary))
+        {
+            // The transport can fail after terminal delivery or during retirement.
+            summary = error.Summary with { DeliveryFailed = true, ErrorMessage = error.Message };
+        }
+        catch (OpenTapProgressDeliveryException error) when (MatchesAttempt(error.Summary))
+        {
+            summary = error.Summary with { DeliveryFailed = true, ErrorMessage = $"{error.Summary.ErrorMessage} {error.Message} {error.InnerException?.Message}".Trim() };
+        }
+        if (summary.Selection != admission.Evidence || (summary.WorkerLoss is not null && !MatchesAttempt(summary)))
             throw new InvalidOperationException("The Worker returned a missing or mismatched execution scope. Check the saved request.");
         return summary;
+
+        bool MatchesAttempt(OpenTapRunSummary candidate)
+        {
+            return candidate.RunId == runId && candidate.Selection == admission.Evidence
+                        && candidate.CompletedAt != default && Enum.IsDefined(candidate.Result)
+                        && (candidate.WorkerLoss is null || (candidate.WorkerLoss.RunId == runId
+                            && candidate.Result is RunResult.Cancelled or RunResult.Error))
+                        && (_settings.NativeGpibSimulation is not { } profile
+                            || (candidate.Simulation is { Mode: "native-gpib" } simulation
+                                && string.Equals(profile.Sha256, simulation.Digest, StringComparison.OrdinalIgnoreCase)
+                                && (candidate.WorkerLoss is not null || !string.IsNullOrWhiteSpace(simulation.Scenario))));
+        }
     }
 }

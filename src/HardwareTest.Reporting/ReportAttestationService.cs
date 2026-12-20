@@ -133,7 +133,7 @@ public class ReportAttestationService : IReportAttestationService
 
     public bool HasValidAttestation(TestRunRecord run, string reportKind, string? revisionId)
     {
-        if (run.IsDiagnosticSelection || run.Simulation is not null) return false;
+        if (run.HasWorkerLoss || run.IsDiagnosticSelection || run.Simulation is not null) return false;
 
         var lookupKind = string.Equals(reportKind, PackageKind, StringComparison.OrdinalIgnoreCase)
             ? ReportKinds.Certification
@@ -147,7 +147,7 @@ public class ReportAttestationService : IReportAttestationService
 
     public bool HasValidAttestationForPdf(TestRunRecord run, string reportKind, string pdfPath)
     {
-        if (run.IsDiagnosticSelection || run.Simulation is not null) return false;
+        if (run.HasWorkerLoss || run.IsDiagnosticSelection || run.Simulation is not null) return false;
 
         var kind = string.Equals(reportKind, PackageKind, StringComparison.OrdinalIgnoreCase)
             ? ReportKinds.Certification : reportKind;
@@ -316,12 +316,14 @@ public class ReportAttestationService : IReportAttestationService
         CancellationToken cancellationToken)
     {
         var request = ReportRevisions.Clone(run);
+        if (request.HasWorkerLoss) return Failure(null, "Partial worker diagnostics cannot be certified.");
         var directory = await FileRunStore.PrepareReportDirectoryAsync(_runStore, request, cancellationToken).ConfigureAwait(false);
         ReportEvidenceWriteGuard.RequireReportWritable(request, directory);
         if (request.IsDiagnosticSelection)
             return Failure(null, "Diagnostic selections cannot be signed or attested by badge presence.");
         using var operation = await ReportRevisions.LockAsync(directory, cancellationToken).ConfigureAwait(false);
         var (candidate, baseline) = await ReportRevisions.CaptureInputsAsync(request, _runStore, cancellationToken).ConfigureAwait(false);
+        if (candidate.HasWorkerLoss) return Failure(null, "Partial worker diagnostics cannot be certified.");
         if (candidate.IsDiagnosticSelection)
             return Failure(null, "Diagnostic selections cannot be signed or attested by badge presence.");
         if (candidate.IsInProgress) return Failure(credential, "Wait for the run to finish before certifying a report.");

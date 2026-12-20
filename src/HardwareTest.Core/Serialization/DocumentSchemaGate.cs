@@ -51,12 +51,11 @@ public static class DocumentSchemaGate
             CurrentVersion = currentVersion,
             Kind = storedVersion == currentVersion ? DocumentSchemaKind.Current
                 : storedVersion > currentVersion ? DocumentSchemaKind.FutureReadOnly
-                // Retain v5 evidence with its original version. Only v6 can
-                // store a diagnostic selection. A v5 reader sees v6 as read-only.
-                : documentType == SchemaDocumentTypes.TestRunRecord && storedVersion == 5 && currentVersion == 6
+                // Preserve v5/v6 on write. Only v7+ can carry worker-loss diagnostics.
+                : documentType == SchemaDocumentTypes.TestRunRecord && storedVersion is 5 or 6 && currentVersion is 6 or 7
                     ? DocumentSchemaKind.Current
                 // v4 lacks reference-dependent acceptance provenance.
-                : documentType == SchemaDocumentTypes.TestRunRecord && storedVersion == 4 && currentVersion is 5 or 6
+                : documentType == SchemaDocumentTypes.TestRunRecord && storedVersion == 4 && currentVersion is 5 or 6 or 7
                     ? DocumentSchemaKind.PreviousReadOnly : DocumentSchemaKind.Unsupported,
             WriterAppVersion = writerAppVersion,
         };

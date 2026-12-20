@@ -88,6 +88,8 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
     {
         RequireSuiteIdentity(suiteRun, suiteRun.SuiteRunId);
         ReportEvidenceWriteGuard.RequireDistinctRunDirectories(suiteRun);
+        if (suiteRun.PlanRuns.Any(child => child.HasWorkerLoss))
+            throw new InvalidOperationException("Partial worker diagnostics cannot be used in a suite.");
         if (suiteRun.IsSchemaReadOnly)
         {
             var futureChild = suiteRun.PlanRuns.FirstOrDefault(child => child.IsSchemaReadOnly);

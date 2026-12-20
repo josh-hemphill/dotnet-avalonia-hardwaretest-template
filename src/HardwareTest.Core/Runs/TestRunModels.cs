@@ -63,6 +63,7 @@ public static class RunExecutionScopes
             throw new InvalidDataException("The run selection evidence does not match the execution scope.");
         }
 
+        run.WorkerLoss?.Validate(run);
         if (!run.IsDiagnosticSelection) return;
         if (run.SchemaVersion <= SchemaVersions.PreDiagnosticTestRunRecord)
             throw new InvalidDataException("Diagnostic selections require run schema 6 or later.");
@@ -90,6 +91,8 @@ public static class RunExecutionScopes
 
 public sealed class TestRunRecord
 {
+    public WorkerLossDiagnostics? WorkerLoss { get; set; }
+    [JsonIgnore] public bool HasWorkerLoss => WorkerLoss is not null;
     public bool IsInProgress { get; set; }
 
     /// Persisted document schema version (see SchemaVersions.TestRunRecord).
@@ -109,8 +112,8 @@ public sealed class TestRunRecord
     public bool IsDiagnosticSelection => ExecutionScope == RunExecutionScopes.DiagnosticSelection;
     public string? SelectedStepPath { get; set; }
     [JsonIgnore]
-    public string ExecutionScopeText => Simulation is null ? RunExecutionScopes.Describe(ExecutionScope, SelectedStepPath)
-        : "Simulation · " + RunExecutionScopes.Describe(ExecutionScope, SelectedStepPath);
+    public string ExecutionScopeText => (HasWorkerLoss ? "Partial diagnostics · " : "")
+        + (Simulation is null ? "" : "Simulation · ") + RunExecutionScopes.Describe(ExecutionScope, SelectedStepPath);
     public BenchReferenceContext? ReferenceContext { get; set; }
     public List<BenchReferenceRule> ReferenceRules { get; set; } = [];
     public List<BenchReferenceUse> ReferenceUses { get; set; } = [];

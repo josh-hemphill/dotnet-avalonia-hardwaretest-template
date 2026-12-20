@@ -237,7 +237,10 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
                 if (startup.MachinePolicy is { } policy && (!string.Equals(snapshot.MachinePolicyDigest, policy.Digest, StringComparison.Ordinal)
                     || snapshot.MachinePolicyGeneration != policy.Policy.Generation
                     || !string.Equals(snapshot.MachineStationId, policy.Policy.StationId, StringComparison.Ordinal)))
+                {
                     throw new InvalidOperationException("Worker did not independently confirm the Operator machine policy.");
+                }
+
                 if (startup.SimulationDigest is { } digest)
                 {
                     if (snapshot.EffectiveUseMockVisa != true
@@ -490,15 +493,20 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
     {
         if (source != Generation || notice is not { StartedAt: > 0, Id: > 0 }
             || notice.StartedAt > Stopwatch.GetTimestamp() || string.IsNullOrEmpty(notice.RunAttempt)
-            || !_eventHandlers.TryGetValue(notice.Id, out var handler) || !handler.TryEnter()) return null;
+            || !_eventHandlers.TryGetValue(notice.Id, out var handler) || !handler.TryEnter())
+        {
+            return null;
+        }
+
         try { return handler.TryArm(source, notice); }
         finally { handler.Leave(); }
     }
 
-    private async Task<WorkerEnvelope> DispatchProgress(WorkerEnvelope envelope)
+    private async Task<WorkerEnvelope> DispatchProgress(long source, WorkerEnvelope envelope)
     {
         var acknowledgement = new WorkerEnvelope { Id = envelope.Id, Method = WorkerProtocol.Progress, Ok = true };
-        if (!_eventHandlers.TryGetValue(envelope.Id, out var handler) || !handler.TryEnter())
+        if (!_eventHandlers.TryGetValue(envelope.Id, out var handler) || !handler.Accepts(source, envelope.RunAttempt)
+            || !handler.TryEnter())
         {
             acknowledgement.Ok = false;
             acknowledgement.Error = "Worker progress request is inactive; no callback can accept this event.";
@@ -537,6 +545,9 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
                && watchdog?.Ticks == notice.TimeoutTicks
                && onStop?.Invoke(notice.StartedAt) is { } origin ? new(notice, origin) : null;
 
+        // Progress is keyed by the unique RPC request, never the public run label.
+        internal bool Accepts(long source, string? suppliedAttempt)
+            => generation == source && (suppliedAttempt is null || suppliedAttempt == attempt);
         internal bool TryEnter()
         {
             lock (_sync) { if (_closed) return false; _active++; return true; }
@@ -571,6 +582,6 @@ public sealed class OpenTapWorkerProcess(ILogger? logger = null, string? executa
 
         [JsonRpcMethod("progress")]
         public Task<WorkerEnvelope> Progress(WorkerEnvelope envelope)
-            => owner.DispatchProgress(envelope);
+            => owner.DispatchProgress(source, envelope);
     }
 }

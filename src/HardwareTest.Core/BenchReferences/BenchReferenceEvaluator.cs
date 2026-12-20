@@ -40,6 +40,7 @@ public static class BenchReferenceEvaluator
         DateTimeOffset? expiresAt = null)
     {
         ArgumentNullException.ThrowIfNull(source);
+        if (source.WorkerLoss is not null) throw new InvalidOperationException("Partial worker diagnostics cannot qualify a reference.");
         StationHealthEvidence.Validate(source);
         if (source.StationHealth is { VariancePending: true } || source.SuiteHealthVariances is { Count: > 0 })
             throw new InvalidOperationException("A run awaiting station-health variance review cannot qualify a reference.");
@@ -48,7 +49,7 @@ public static class BenchReferenceEvaluator
         var selected = rules.Select(CloneRule).ToArray();
         RequireValidRules(selected);
         if (selected.Length == 0) throw new InvalidOperationException("Select at least one declared reference metric to capture.");
-        if (source.IsSchemaReadOnly || source.SchemaVersion is not (SchemaVersions.PreDiagnosticTestRunRecord or SchemaVersions.TestRunRecord))
+        if (source.IsSchemaReadOnly || source.SchemaVersion is not (SchemaVersions.PreDiagnosticTestRunRecord or 6 or SchemaVersions.TestRunRecord))
             throw new InvalidOperationException("Unsupported or legacy source cannot qualify a bench reference.");
         if (source.Result != RunResult.Passed || source.CompletedAt is null || source.CompletedAt.Value < source.StartedAt)
             throw new InvalidOperationException("Only a successfully completed acquisition or full run can qualify a bench reference.");

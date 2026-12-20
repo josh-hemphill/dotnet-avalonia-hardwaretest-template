@@ -49,6 +49,7 @@ public partial class ResultsViewModel
         out ReportActionAuthorization? authorization)
     {
         authorization = null;
+        if (run.HasWorkerLoss) { Status = "Partial worker diagnostics cannot be certified."; return false; }
         if (run.IsDiagnosticSelection)
         {
             if (pendingAction == PendingPrint && reportKind == ReportKinds.Status

@@ -83,7 +83,7 @@ public sealed class DutHistoryService(IRunStore runStore, int priorLimit = DutHi
             }
 
             // Summaries expose PlanName; match current PlanId or PlanName.
-            if (summary.IsDiagnosticSelection != current.IsDiagnosticSelection
+            if (summary.HasWorkerLoss || summary.IsDiagnosticSelection != current.IsDiagnosticSelection
                 || (summary.Simulation is null) != (current.Simulation is null) || !PlanMatches(summary, current))
             {
                 continue;

@@ -203,7 +203,9 @@ public sealed partial class RunExecutionViewModel
         var referenceEvaluations = references is { IsAcquisition: false } && summary.Result is RunResult.Passed or RunResult.Failed
             ? BenchReferenceEvaluator.Evaluate(referenceRecord, references.Uses).ToList() : [];
         if (referenceEvaluations.Count > 0) summary = WithReferenceOutcome(summary, referenceEvaluations);
-        RecordAttempts(summary, admission.Evidence);
+        var interrupted = summary.WorkerLoss is not null || summary.Result == RunResult.Unknown || (summary.Steps.Count == 0
+            && summary.Result is RunResult.Cancelled or RunResult.Error);
+        if (!interrupted) RecordAttempts(summary, admission.Evidence);
 
         var terminal = summary.Result is RunResult.Passed or RunResult.Failed
             or RunResult.Error or RunResult.Cancelled;
@@ -212,7 +214,7 @@ public sealed partial class RunExecutionViewModel
             PublishRunOutcome(selectionOnly, selectionPath, target?.Name, summary);
             if (_host is RunTestViewModel outcomeBoard)
                 outcomeBoard.SetReferenceOutcome(references, referenceEvaluations, backendResult);
-            if (references?.IsAcquisition == true)
+            if (references?.IsAcquisition == true && !interrupted)
             {
                 _host.Status = $"Reference acquisition: {backendResult}. Not a production pass. Save qualified values from Results.";
                 if (_host is RunTestViewModel acquisitionBoard) acquisitionBoard.SetRunCompletionBanner(RunBannerSeverity.Warning, _host.Status);
@@ -285,13 +287,14 @@ public sealed partial class RunExecutionViewModel
             Events = summary.Events,
             Commissioning = summary.Commissioning,
             CommissioningUses = summary.CommissioningUses,
-            Steps = selectionOnly || diagnostic ? summary.Steps : BuildRolledUpSteps(summary),
-            StepAttempts = [.. _attemptLedger.Values.OrderBy(a => a.StepPath)],
+            WorkerLoss = summary.WorkerLoss,
+            Steps = interrupted || selectionOnly || diagnostic ? summary.Steps : BuildRolledUpSteps(summary),
+            StepAttempts = interrupted ? [] : [.. _attemptLedger.Values.OrderBy(a => a.StepPath)],
             AppVersion = _buildInfo.InformationalVersion,
             AppCommitSha = _buildInfo.CommitSha,
         };
         await _runStore.SaveAsync(record).ConfigureAwait(false);
-        if (qualification is not null && record.Simulation is null && training == Training
+        if (!record.HasWorkerLoss && qualification is not null && record.Simulation is null && training == Training
             && (training || program.LoadKind == ProgramLoadKind.FactoryStationHealthDemo || !record.Samples.Any(s => s.IsTrainingMeasurement)))
         {
             await qualification.CompleteAsync(_clock, program.Id, record.RunId, record.Result, record.Samples).ConfigureAwait(false);
@@ -304,6 +307,7 @@ public sealed partial class RunExecutionViewModel
                 savedBoard.OfferSavedRunResult(record.RunId);
             }
         }).ConfigureAwait(false);
+        if (record.HasWorkerLoss) return;
         var historyReport = await AnalyzeHistoryAsync(record, summary.Result).ConfigureAwait(false);
         await GenerateReportsAsync(record, program, summary.Result, historyReport).ConfigureAwait(false);
     }

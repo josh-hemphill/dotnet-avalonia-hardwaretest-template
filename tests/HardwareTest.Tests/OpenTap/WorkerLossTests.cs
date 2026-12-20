@@ -1,0 +1,439 @@
+using System.Reflection;
+using HardwareTest.Core.BenchReferences;
+using HardwareTest.Core.Crash;
+using HardwareTest.Core.Credentials;
+using HardwareTest.Core.Reporting;
+using HardwareTest.Core.Runs;
+using HardwareTest.Core.Serialization;
+using HardwareTest.Core.Settings;
+using HardwareTest.Core.StationHealth;
+using HardwareTest.OpenTap.Host;
+using HardwareTest.OpenTap.Host.Worker;
+using HardwareTest.Tests.Fixtures;
+using Xunit;
+
+namespace HardwareTest.Tests.OpenTap;
+
+[Collection("OpenTapSerial")]
+public sealed class WorkerLossTests
+{
+    private sealed class Sink(Action<OpenTapProgress> receive) : IProgress<OpenTapProgress>
+    {
+        public void Report(OpenTapProgress value) => receive(value);
+    }
+
+    private static OpenTapWorkerClient Client(TempDataDirectory temp, string scenario)
+    {
+        var path = Path.Combine(AppContext.BaseDirectory,
+            "HardwareTest.OpenTap.WorkerFixture" + (OperatingSystem.IsWindows() ? ".exe" : ""));
+        var client = new OpenTapWorkerClient(new AppSettings
+        {
+            DataDirectory = temp.Path,
+            UseMockVisa = true,
+            CrashEnabled = true,
+            RedactIdentifiersInDiagnostics = false,
+        }, executablePath: path, killTimeout: TimeSpan.FromMilliseconds(600),
+            crashWriter: new CrashDossierWriter(Path.Combine(temp.Path, "crashes"), redactIdentifiers: false));
+        client.SetExecutableArguments("--worker-loss", scenario);
+        return client;
+    }
+
+    [Theory]
+    [InlineData("crash", 780)]
+    [InlineData("hang", 780)]
+    [InlineData("mid-batch", 778)]
+    [InlineData("terminal", 780)]
+    [InlineData("retirement", 780)]
+    public async Task Lost_worker_preserves_only_ordered_receipts_and_reopens_without_complete_evidence(string scenario, int points)
+    {
+        using var temp = new TempDataDirectory();
+        using var client = Client(temp, scenario);
+        await client.LoadSampleProgramAsync();
+        var admission = await client.PrepareRunAsync(null, true, default);
+        var seen = 0;
+        var spooled = false;
+        var run = client.RunVerifiedAsync(admission, new Sink(item =>
+        {
+            seen++;
+            if (item.CaptureSamples is not { Length: > 0 } batch) return;
+            spooled |= Directory.Exists(Path.Combine(temp.RunsDirectory, scenario))
+                && Directory.EnumerateFiles(Path.Combine(temp.RunsDirectory, scenario), ".progress-*.tmp").Any();
+            var last = batch[^1].CaptureId == "trace-5" && batch[^1].SampleIndex == 129;
+            // A UI observer mutating the callback array must not alter earlier receipt.
+            batch[0] = batch[0] with { Value = 999 };
+            if (last && scenario == "hang") client.Abort();
+            if (last && scenario == "retirement")
+            {
+                typeof(OpenTapWorkerClient).GetField("_killTask", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .SetValue(client, Task.FromException(new IOException("fixture retirement failure")));
+            }
+        }), default, scenario).WaitAsync(TimeSpan.FromSeconds(45));
+
+        OpenTapRunSummary outcome;
+        if (scenario == "retirement")
+        {
+            var failure = await Assert.ThrowsAsync<OpenTapWorkerRunException>(() => run);
+            Assert.Contains("fixture retirement failure", failure.Message);
+            Assert.Contains("terminated", failure.Message);
+            outcome = failure.Summary;
+        }
+        else
+        {
+            outcome = await run;
+        }
+
+        Assert.True(spooled);
+        Assert.Equal(RunResult.Cancelled, outcome.Result);
+        Assert.Equal(admission.Evidence, outcome.Selection);
+        Assert.Empty(outcome.Samples);
+        Assert.Empty(outcome.Steps);
+        Assert.Empty(outcome.Events);
+        Assert.Contains(Directory.EnumerateFiles(temp.Path, "crash.json", SearchOption.AllDirectories),
+            path => File.ReadAllText(path).Contains(scenario, StringComparison.Ordinal));
+        var store = new FileRunStore(temp.RunsDirectory);
+        Assert.Empty(Directory.EnumerateFiles(store.GetRunDirectory(scenario), ".progress-*.tmp"));
+        await store.SaveAsync(new TestRunRecord
+        {
+            RunId = scenario,
+            Selection = outcome.Selection,
+            ExecutionScope = outcome.ExecutionScope,
+            StartedAt = outcome.StartedAt,
+            CompletedAt = outcome.CompletedAt,
+            Result = outcome.Result,
+            ErrorMessage = outcome.ErrorMessage,
+            WorkerLoss = outcome.WorkerLoss,
+        });
+        var reopened = new FileRunStore(temp.RunsDirectory);
+        var summary = Assert.Single(await reopened.ListAsync());
+        Assert.True(summary.HasWorkerLoss);
+        Assert.Equal(SchemaVersions.WorkerLossTestRunRecord, summary.SchemaVersion);
+        Assert.Same(summary, Assert.Single(await reopened.ListAsync()));
+        var record = Assert.IsType<TestRunRecord>(await reopened.LoadAsync(scenario));
+        Assert.Equal(admission.Evidence, record.Selection);
+        Assert.Equal(record.ExecutionScopeText, summary.ExecutionScopeText);
+        var loss = Assert.IsType<WorkerLossDiagnostics>(record.WorkerLoss);
+        Assert.True(loss.MissingTerminalSummary);
+        Assert.Equal(scenario == "terminal", loss.SawTerminalProgress);
+        Assert.False(loss.Truncated);
+        Assert.False(loss.SpoolFailed);
+        Assert.Equal(seen, loss.ReceivedFrames);
+        Assert.Equal(600 + points, loss.ReceivedSamples);
+        Assert.Equal(Enumerable.Range(1, seen).Select(i => (long)i), loss.Frames.Select(f => f.Sequence));
+        Assert.Equal("Running", loss.Frames[0].StatusText);
+        Assert.Null(Assert.Single(loss.Frames, f => f.Message.Contains("Overload", StringComparison.Ordinal)).Sample);
+        Assert.Equal("armed", Assert.Single(loss.Frames, f => f.Event is not null).Event!.Label);
+        Assert.Equal(Enumerable.Range(0, 600).Select(i => i + 0.25),
+            loss.Frames.Where(f => f.Sample is not null).Select(f => f.Sample!.Value));
+        var captures = loss.Frames.SelectMany(f => f.CaptureSamples ?? []).GroupBy(p => p.CaptureId).ToList();
+        Assert.Equal(6, captures.Count);
+        for (var i = 0; i < captures.Count; i++)
+        {
+            Assert.Equal($"trace-{i}", captures[i].Key);
+            Assert.Equal(i == 5 ? points - 650 : 130, captures[i].Count());
+            Assert.All(captures[i], (point, index) =>
+            {
+                Assert.Equal(index, point.SampleIndex);
+                Assert.Equal(-index, point.Value);
+                Assert.Equal(1000 + index, point.CaptureCoordinate);
+                Assert.Equal("Hz", point.CaptureCoordinateUnit);
+                Assert.True(point.TimestampIsHostReceipt);
+            });
+        }
+    }
+
+    [Theory]
+    [InlineData("dense-crash", 651, 1001)]
+    [InlineData("dense-hang", 651, 1001)]
+    [InlineData("dense-mid-batch", 644, 128)]
+    public async Task Dense_worker_loss_stays_separate_from_the_next_passing_dut(string scenario, int frames, int tail)
+    {
+        using var temp = new TempDataDirectory();
+        using var client = Client(temp, scenario);
+        await client.LoadSampleProgramAsync();
+        var admission = await client.PrepareRunAsync(null, true, default);
+        var interrupted = await client.RunVerifiedAsync(admission, new Sink(item =>
+        {
+            if (scenario == "dense-hang" && item.CaptureSamples is [.., { CaptureId: "trace-5", SampleIndex: 1000 }])
+                client.Abort();
+        }), default, "interrupted").WaitAsync(TimeSpan.FromSeconds(45));
+        Assert.Equal(RunResult.Cancelled, interrupted.Result);
+        var store = new FileRunStore(temp.RunsDirectory);
+        await store.SaveAsync(Record(interrupted, "SIM-A"));
+        var path = Path.Combine(store.GetRunDirectory("interrupted"), "run.json");
+        var original = File.ReadAllBytes(path);
+        var loss = Assert.IsType<WorkerLossDiagnostics>(interrupted.WorkerLoss);
+
+        // Reuse the same client, switching the retired test peer to the mock-only worker.
+        client.SetExecutableArguments("--mock-flat");
+        await client.LoadPlanShapeAsync(PlanShapeFixtures.FlatLeavesName);
+        var process = (OpenTapWorkerProcess)typeof(OpenTapWorkerClient)
+            .GetField("_process", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(client)!;
+        Assert.NotEqual(loss.Generation, process.Generation);
+        var next = await client.PrepareRunAsync(null, true, default);
+        Assert.NotEqual(admission.LoadId, next.LoadId);
+        List<OpenTapProgress> progress = [];
+        var completed = await client.RunVerifiedAsync(next, new Sink(progress.Add), default, "fresh")
+            .WaitAsync(TimeSpan.FromSeconds(45));
+        Assert.Equal(RunResult.Passed, completed.Result);
+        Assert.False(completed.DeliveryFailed);
+        Assert.Null(completed.WorkerLoss);
+        Assert.Equal(RunResult.Passed, Assert.Single(progress, p => p.IsCompleted).Result);
+        Assert.DoesNotContain(progress, p => p.StepPath == "Scope" || p.CaptureSamples is { Length: > 0 } || p.Event?.Label == "armed");
+        await store.SaveAsync(Record(completed, "SIM-B"));
+        Assert.Empty(Directory.EnumerateFiles(temp.RunsDirectory, ".progress-*.tmp", SearchOption.AllDirectories));
+
+        var reopened = new FileRunStore(temp.RunsDirectory);
+        var both = await reopened.ListAsync();
+        Assert.Equal(2, both.Count);
+        Assert.True(Assert.Single(both, r => r.RunId == "interrupted" && r.DutSerial == "SIM-A").HasWorkerLoss);
+        Assert.False(Assert.Single(both, r => r.RunId == "fresh" && r.DutSerial == "SIM-B").HasWorkerLoss);
+        var first = Assert.IsType<TestRunRecord>(await reopened.LoadAsync("interrupted"));
+        Assert.Equal(original, File.ReadAllBytes(path));
+        Assert.Equal(RunResult.Cancelled, first.Result);
+        var saved = Assert.IsType<WorkerLossDiagnostics>(first.WorkerLoss);
+        Assert.True(saved.MissingTerminalSummary);
+        Assert.False(saved.Truncated);
+        Assert.Equal(frames, saved.ReceivedFrames);
+        Assert.Equal(600 + (5 * 1001) + tail, saved.ReceivedSamples);
+        Assert.Equal(saved.ReceivedSamples, saved.RetainedSamples);
+        var traces = saved.Frames.SelectMany(f => f.CaptureSamples ?? []).GroupBy(p => p.CaptureId).ToList();
+        Assert.Equal(6, traces.Count);
+        Assert.All(traces, (trace, index) =>
+        {
+            Assert.Equal($"trace-{index}", trace.Key);
+            Assert.Equal(Enumerable.Range(0, index == 5 ? tail : 1001), trace.Select(p => p.SampleIndex!.Value));
+        });
+
+        var second = Assert.IsType<TestRunRecord>(await reopened.LoadAsync("fresh"));
+        Assert.Equal(RunResult.Passed, second.Result);
+        Assert.Null(second.WorkerLoss);
+        Assert.Equal(next.Evidence, second.Selection);
+        Assert.Equal(3, second.Steps.Count);
+        Assert.All(second.Steps, step => Assert.True(step.Passed));
+        Assert.Equal(Enumerable.Repeat("VDC", 4).Concat(Enumerable.Repeat("VDC2", 4)), second.Samples.Select(s => s.Channel));
+        Assert.All(second.Samples, sample => Assert.True(double.IsFinite(sample.Value) && sample.CaptureId == null));
+
+        static TestRunRecord Record(OpenTapRunSummary summary, string serial)
+        {
+            return new()
+            {
+                RunId = summary.RunId,
+                DutSerial = serial,
+                PlanName = summary.PlanName,
+                Selection = summary.Selection,
+                ExecutionScope = summary.ExecutionScope,
+                StartedAt = summary.StartedAt,
+                CompletedAt = summary.CompletedAt,
+                Result = summary.Result,
+                ErrorMessage = summary.ErrorMessage,
+                WorkerLoss = summary.WorkerLoss,
+                Samples = summary.Samples,
+                Steps = summary.Steps,
+                Events = summary.Events,
+            };
+        }
+    }
+
+    [Fact]
+    public async Task Delivery_error_keeps_valid_terminal_data_and_delayed_frames_cannot_contaminate_same_label()
+    {
+        using var temp = new TempDataDirectory();
+        using var client = Client(temp, "delivery");
+        await client.LoadSampleProgramAsync();
+        var failure = await Assert.ThrowsAsync<OpenTapWorkerRunException>(
+            () => client.RunAsync(runId: "same").WaitAsync(TimeSpan.FromSeconds(45)));
+        Assert.Equal("authoritative", Assert.Single(failure.Summary.Samples).Channel);
+        Assert.Null(failure.Summary.WorkerLoss);
+        var next = await client.RunAsync(runId: "same").WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.Equal("fresh", Assert.Single(next.WorkerLoss!.Frames).Message);
+        Assert.Equal(2, next.WorkerLoss.Attempt);
+        Assert.Empty(next.Samples);
+    }
+
+    [Fact]
+    public async Task Death_immediately_after_terminal_response_keeps_the_result_and_next_generation_is_clean()
+    {
+        using var temp = new TempDataDirectory();
+        using var client = new OpenTapWorkerClient(new AppSettings { DataDirectory = temp.Path, UseMockVisa = true, CrashEnabled = false });
+        await client.LoadPlanShapeAsync(PlanShapeFixtures.FlatLeavesName);
+        var process = (OpenTapWorkerProcess)typeof(OpenTapWorkerClient)
+            .GetField("_process", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(client)!;
+        var generation = process.Generation;
+        var killed = false;
+        var abort = false;
+        client.PropertyChanged += (_, change) =>
+        {
+            if (change.PropertyName != nameof(client.IsExecuting)) return;
+            if (!client.IsExecuting && !killed)
+            {
+                // The RPC delivered a complete summary and the client is unwinding its finally.
+                process.KillTree();
+                killed = true;
+            }
+            if (client.IsExecuting && abort) client.Abort();
+        };
+        var complete = await client.RunAsync(runId: "reused").WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(killed);
+        Assert.Null(complete.WorkerLoss);
+        Assert.Equal(8, complete.Samples.Count);
+        await client.LoadPlanShapeAsync(PlanShapeFixtures.FlatLeavesName);
+        Assert.NotEqual(generation, process.Generation);
+        abort = true;
+        var startup = await client.RunAsync(runId: "reused").WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.Equal(RunResult.Cancelled, startup.Result);
+        Assert.Null(startup.WorkerLoss);
+        Assert.Empty(startup.Samples);
+        abort = false;
+        var next = await client.RunAsync(runId: "reused").WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Null(next.WorkerLoss);
+        Assert.Equal(8, next.Samples.Count);
+    }
+
+    [Theory]
+    [InlineData("inconclusive")]
+    [InlineData("inconclusive-delivery")]
+    public async Task Inconclusive_terminal_outcome_preserves_evidence_without_qualification(string scenario)
+    {
+        using var temp = new TempDataDirectory();
+        using var client = Client(temp, scenario);
+        await client.LoadSampleProgramAsync();
+        var run = client.RunAsync(runId: "finished").WaitAsync(TimeSpan.FromSeconds(45));
+        var outcome = scenario == "inconclusive" ? await run
+            : (await Assert.ThrowsAsync<OpenTapWorkerRunException>(() => run)).Summary;
+        Assert.Equal(RunResult.Unknown, outcome.Result);
+        Assert.Equal("Inconclusive", outcome.Verdict);
+        Assert.Equal("inconclusive", Assert.Single(outcome.Samples).Channel);
+        Assert.Null(outcome.WorkerLoss);
+        Assert.True(StationHealthRecorder.HasHealthMetrics(outcome.Samples));
+        Assert.False(StationHealthRecorder.ShouldPersist(ProgramKinds.StationHealth, outcome.Result, outcome.Samples));
+    }
+
+    [Fact]
+    public async Task Foreign_failure_payload_is_never_accepted()
+    {
+        using var temp = new TempDataDirectory();
+        using var client = Client(temp, "mismatch");
+        await client.LoadSampleProgramAsync();
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => client.RunAsync(runId: "ours"));
+        Assert.Contains("mismatched", failure.Message);
+    }
+
+    [Fact]
+    public void Disk_full_retains_the_uncommitted_chunk_and_counts_later_loss()
+    {
+        using var log = new WorkerProgressRecovery("id", 1, 1, () => throw new IOException("disk full"));
+        var progress = new OpenTapProgress { Message = new string('x', 8192), Sample = new("V", 0, 1, DateTimeOffset.UnixEpoch) };
+        for (var i = 0; i < 80; i++) log.Receive(progress);
+        var loss = log.Recover();
+        Assert.True(loss.SpoolFailed);
+        Assert.True(loss.Truncated);
+        Assert.Equal(80, loss.ReceivedSamples);
+        Assert.InRange(loss.RetainedSamples, 1, 79);
+        Assert.Contains("disk space", loss.Description);
+    }
+
+    [Fact]
+    public void Oversize_frame_stops_retention_but_counts_delivered_progress_and_terminal_notice()
+    {
+        using var log = new WorkerProgressRecovery("id", 1, 1, () => throw new InvalidOperationException());
+        log.Receive(new() { Message = "prompt text", AwaitingOperator = true, KeyValue = "prompt value" });
+        log.Receive(new() { Message = new string('x', WorkerLossDiagnostics.MaxFrameBytes) });
+        log.Receive(new() { Message = "terminal", IsCompleted = true });
+        var loss = log.Recover();
+        Assert.True(loss.LimitReached);
+        Assert.True(loss.Truncated);
+        Assert.True(loss.SawTerminalProgress);
+        Assert.Equal(3, loss.ReceivedFrames);
+        Assert.Equal("Operator interaction", Assert.Single(loss.Frames).Message);
+        Assert.Null(loss.Frames[0].KeyValue);
+    }
+
+    [Fact]
+    public void Multi_chunk_spool_read_failure_preserves_the_verified_prefix()
+    {
+        using var disk = new MemoryStream();
+        using var log = new WorkerProgressRecovery("id", 1, 1, () => disk);
+        var frame = new OpenTapProgress { Message = new string('x', 8192) };
+        for (var i = 0; i < 96; i++) log.Receive(frame);
+        Assert.True(disk.Length > 2 * WorkerLossDiagnostics.MaxFrameBytes);
+        disk.SetLength(WorkerLossDiagnostics.MaxFrameBytes);
+        var loss = log.Recover();
+        Assert.True(loss.SpoolFailed);
+        Assert.True(loss.Truncated);
+        Assert.InRange(loss.Frames.Length, 1, 32);
+        Assert.Equal(loss.Frames.Length, loss.Frames[^1].Sequence);
+    }
+
+    [Fact]
+    public void Long_attempt_never_writes_past_the_byte_budget()
+    {
+        using var disk = new MemoryStream();
+        using var log = new WorkerProgressRecovery("id", 1, 1, () => disk);
+        var frame = new OpenTapProgress { Message = new string('x', 65536) };
+        for (var i = 0; i < 300; i++) log.Receive(frame);
+        Assert.InRange(disk.Length, 1, WorkerLossDiagnostics.MaxBytes);
+        var loss = log.Recover();
+        Assert.True(loss.LimitReached);
+        Assert.True(loss.Truncated);
+        Assert.False(loss.SpoolFailed);
+        Assert.Equal(300, loss.ReceivedFrames);
+        Assert.InRange(loss.Frames.Length, 1, 255);
+    }
+
+    [Fact]
+    public async Task Version_and_evidence_guards_reject_mixed_rewritten_reportable_or_promoted_loss()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        using var log = new WorkerProgressRecovery("partial", 1, 1, () => new MemoryStream());
+        log.Receive(new() { Message = "incomplete" });
+        var loss = log.Recover();
+        var selection = OpenTapRunAdmission.Capture(Guid.NewGuid(), null, [], false, null, true).Evidence;
+        var run = new TestRunRecord
+        {
+            RunId = loss.RunId,
+            Result = RunResult.Error,
+            CompletedAt = DateTimeOffset.UnixEpoch,
+            WorkerLoss = loss,
+            ExecutionScope = selection.ExecutionScope,
+            Selection = selection,
+        };
+        await store.SaveAsync(run);
+        var path = Path.Combine(store.GetRunDirectory(run.RunId), "run.json");
+        var bytes = await File.ReadAllBytesAsync(path);
+        _ = Assert.Throws<SchemaReadOnlyException>(() => DocumentSchemaGate.RequireCurrentHeader(bytes, SchemaDocumentTypes.TestRunRecord, 6));
+        foreach (var invalid in new[]
+        {
+            loss with { Version = 2 }, loss with { RunId = "other" }, loss with { MissingTerminalSummary = false },
+            loss with { Frames = [loss.Frames[0] with { Sequence = 2 }] }, loss with { ReceivedFrames = 10 },
+        })
+        {
+            run.WorkerLoss = invalid;
+            _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.SaveAsync(run));
+        }
+        run.WorkerLoss = loss;
+        run.SchemaVersion = 6;
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.SaveAsync(run));
+        run.SchemaVersion = SchemaVersions.TestRunRecord;
+        run.Samples.Add(new StoredSample { Channel = "faked" });
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.SaveAsync(run));
+        run.Samples.Clear();
+        var settings = new AppSettings { UseMockVisa = true };
+        using var reports = new TypstReportService(store, settings);
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => reports.GeneratePdfAsync(run));
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => reports.CompileTemplateAsync(run));
+        var service = new FixtureReportAttestationService(new MockOperatorCredentialBroker(), store, settings);
+        Assert.False((await service.AttestAsync(run, ReportKinds.Certification, skipSigning: true)).Succeeded);
+        run.Result = RunResult.Passed;
+        _ = Assert.Throws<InvalidOperationException>(() => BenchReferenceEvaluator.Capture("ref", run, [], DateTimeOffset.UnixEpoch));
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.SaveAsync(run));
+        run.WorkerLoss = null;
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => reports.CompileTemplateAsync(run));
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveAsync(run));
+        Assert.False((await service.AttestAsync(run, ReportKinds.Certification, skipSigning: true)).Succeeded);
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(path));
+        var legacy = new TestRunRecord { RunId = "v6", SchemaVersion = 6, ExecutionScope = selection.ExecutionScope, Selection = selection };
+        await store.SaveAsync(legacy);
+        Assert.Equal(6, (await store.LoadAsync("v6"))!.SchemaVersion);
+    }
+}

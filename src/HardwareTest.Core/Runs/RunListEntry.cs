@@ -40,6 +40,7 @@ internal sealed class RunListEntry
             PlanId = run.PlanId,
             ExecutionScope = run.ExecutionScope,
             Simulation = run.Simulation,
+            HasWorkerLoss = run.HasWorkerLoss,
             SelectedStepPath = run.SelectedStepPath,
             StartedAt = run.StartedAt,
             Result = run.Result,
