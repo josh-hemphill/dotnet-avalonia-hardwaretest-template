@@ -63,7 +63,7 @@ public sealed class PublishedDmmBrokerTests
             {
                 Assert.Contains(report.Findings, f => f.Severity == PlanContractSeverity.Error && f.Message.Contains("I/O timeout", StringComparison.Ordinal));
                 Assert.Contains("I/O timeout", slot.ConfigurationIssue, StringComparison.Ordinal);
-                Assert.Throws<ArgumentException>(() => PlanDeviceOverlay.Apply(plan, context));
+                _ = Assert.Throws<ArgumentException>(() => PlanDeviceOverlay.Apply(plan, context));
             }
             Assert.Equal("MOCK::INSTR0", InstrumentResourceAccess.GetResource(meter));
             Assert.False(meter.IsConnected);
