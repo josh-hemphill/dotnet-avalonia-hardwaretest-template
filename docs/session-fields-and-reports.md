@@ -51,6 +51,21 @@ reports/
 
 The program mapping takes precedence over the station mapping. The existing built-in status and certification templates apply when those kinds have no explicit mapping. An unmapped custom kind blocks Run with a configuration error. Explicit template assets are copied into the run's `report-assets/` directory at startup and recorded by SHA-256 in `run.json`. Keep that directory with the saved run to regenerate its custom PDFs after a program or station update. The bundled [Typst plot library](typst-report-chart-generation.md) is available to custom templates.
 
+## Read run data in large reports
+
+The report worker provides a virtual `run.json` for each template. It includes the full `reports` history and attestations for other report kinds. Prior attestations for the kind being compiled are omitted. Use `sys.inputs.attestationDetail` for the current party and print `sys.inputs.proofInstructions` for the current proof.
+
+The bundled status and certification templates receive one copy of the run data. A custom template, saved template snapshot or station library override also receives the same JSON in `sys.inputs.runJson` for compatibility. To send only the virtual file for a new custom template, put this exact comment on the first line of its entry point.
+
+```typst
+// HardwareTest: run.json-only v1
+#let run = json("run.json")
+#run.planName
+#sys.inputs.proofInstructions
+```
+
+Before opting in, migrate every imported helper that uses `runJson`, including dynamic lookups through `sys.inputs.at(...)`. A helper under `lib/` can read `json("/run.json")` from the virtual root. An older application treats the first line as a comment and supplies both inputs. Remove the comment to restore both inputs for future runs. Leave the copies in saved `report-assets/` directories unchanged.
+
 ## Move saved report evidence safely
 
 Keep a run directory together with its `run.json`, working PDFs, `issued/` history, attestation sidecars, snapshots, and `opentap-results/` files. New run and suite records store those evidence locations relative to each member's run directory. The application binds them to the independently selected run directory when loading, then reads report evidence through a verified file handle and a private snapshot. Filesystem links, hard-linked files, non-regular files, paths outside the role-specific directory, and ambiguous revision metadata are refused.

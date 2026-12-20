@@ -10,6 +10,9 @@ public sealed record TypstReportAssets(string Template, IReadOnlyDictionary<stri
     private const string LibraryPrefix = "lib/";
     private static readonly Lazy<IReadOnlyDictionary<string, byte[]>> Bundled = new(ReadBundled);
 
+    /// True only when the entry point and all its libraries came from embedded resources.
+    public bool IsBundled { get; private init; }
+
     public static TypstReportAssets Load(string templateName, string? dataDirectory, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -17,7 +20,7 @@ public sealed record TypstReportAssets(string Template, IReadOnlyDictionary<stri
             throw new InvalidOperationException($"Invalid report template name '{templateName}'.");
 
         var root = string.IsNullOrWhiteSpace(dataDirectory) ? null : Path.Combine(dataDirectory, "reports");
-        var template = LoadTemplate(templateName, root);
+        var template = LoadTemplate(templateName, root, out var bundled);
         var libraries = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
         foreach (var (path, bytes) in Bundled.Value)
         {
@@ -26,7 +29,15 @@ public sealed record TypstReportAssets(string Template, IReadOnlyDictionary<stri
             var name = path[LibraryPrefix.Length..];
             // Existing stations can override a bundled top-level helper beside the template.
             var legacy = root is not null && !name.Contains('/') ? Path.Combine(root, name) : null;
-            libraries.Add(path, File.Exists(legacy) ? File.ReadAllBytes(legacy) : [.. bytes]);
+            if (File.Exists(legacy))
+            {
+                bundled = false;
+                libraries.Add(path, File.ReadAllBytes(legacy));
+            }
+            else
+            {
+                libraries.Add(path, [.. bytes]);
+            }
         }
 
         if (root is not null)
@@ -39,16 +50,18 @@ public sealed record TypstReportAssets(string Template, IReadOnlyDictionary<stri
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     var path = Path.GetRelativePath(libraryRoot, file).Replace(Path.DirectorySeparatorChar, '/');
+                    bundled = false;
                     libraries[LibraryPrefix + path] = File.ReadAllBytes(file);
                 }
             }
         }
 
-        return new(template, libraries);
+        return new(template, libraries) { IsBundled = bundled };
     }
 
-    private static string LoadTemplate(string name, string? root)
+    private static string LoadTemplate(string name, string? root, out bool bundled)
     {
+        bundled = false;
         if (root is not null)
         {
             var template = Path.Combine(root, name);
@@ -57,6 +70,7 @@ public sealed record TypstReportAssets(string Template, IReadOnlyDictionary<stri
             if (File.Exists(legacy)) return File.ReadAllText(legacy, Encoding.UTF8);
         }
 
+        bundled = true;
         return DecodeSource(Bundled.Value.TryGetValue(name, out var bytes) || Bundled.Value.TryGetValue(LibraryPrefix + name, out bytes)
             ? bytes : throw new InvalidOperationException($"Embedded Typst resource '{name}' was not found."));
     }
