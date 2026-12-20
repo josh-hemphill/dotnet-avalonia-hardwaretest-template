@@ -143,7 +143,7 @@ public sealed partial class AuthoringWorkspaceViewModel
     private static string NormalizeIoTimeout(string value)
         => TryParseIoTimeout(value, out var timeout)
             ? timeout.ToString(CultureInfo.InvariantCulture)
-            : throw new AuthoringWorkspaceException("I/O timeout must be a whole number from 100 through 120000 milliseconds.");
+            : throw new AuthoringWorkspaceException("I/O timeout must be between 100 and 120000 milliseconds.");
 
     private InstrumentRef HardwareEditorBinding(string name)
     {
