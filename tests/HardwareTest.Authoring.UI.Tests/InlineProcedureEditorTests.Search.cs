@@ -206,9 +206,9 @@ public sealed partial class InlineProcedureEditorTests
     }
 
     [AvaloniaTheory]
-    [InlineData("Mover", true)]
-    [InlineData("Temporary", false)]
-    public void Moving_applies_pending_search_immediately_unless_it_would_hide_the_selection(string query, bool matches)
+    [InlineData("Mover")]
+    [InlineData("Temporary")]
+    public void Moving_without_an_applied_filter_keeps_the_whole_list_visible(string query)
     {
         using var fixture = new AuthoringUiFixture();
         InstallStructureFixture(fixture.WorkspaceRoot, "50");
@@ -230,11 +230,62 @@ public sealed partial class InlineProcedureEditorTests
 
             Assert.Equal(mover.Item.Id, session.FirstChild(mover.Item.ParentId!)?.Id);
             Assert.Equal(mover.Item.Id, Assert.IsType<ProcedureTreeRow>(items.SelectedItem).Item.Id);
-            Assert.Equal(matches ? query : "", search.Text ?? "");
-            Assert.Equal(matches ? 1 : session.Steps().Count, items.ItemCount);
+            Assert.True(string.IsNullOrEmpty(search.Text));
+            Assert.Equal(session.Steps().Count, items.ItemCount);
             var rows = items.ItemsSource;
             ticks.Dispatch(cancelled: 1, active: 0);
             Assert.Same(rows, items.ItemsSource);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaTheory]
+    [InlineData(0, -1)]
+    [InlineData(0, 1)]
+    [InlineData(1, -1)]
+    [InlineData(1, 1)]
+    public void Search_cancels_pending_filter_when_moving_a_step_or_data_row(int mode, int offset)
+    {
+        using var fixture = new AuthoringUiFixture();
+        InstallLargeProcedure(fixture.WorkspaceRoot);
+        fixture.ViewModel.Open(fixture.WorkspaceRoot);
+        var ticks = new SearchQueue();
+        var editor = new ProcedureEditorView(_ => { }, () => { }) { ScheduleSearch = ticks.Schedule };
+        editor.LoadSession(fixture.ViewModel.OpenProcedureEditor(), null, true);
+        var window = new Window { Content = editor, Width = 900, Height = 400 };
+        window.Show();
+        try
+        {
+            var items = editor.FindControl<ListBox>("ProcedureEntries")!;
+            var search = editor.FindControl<TextBox>("ProcedureSearch")!;
+            var details = editor.FindControl<ScrollViewer>("DetailsScroll")!;
+            editor.FindControl<TabStrip>("ProcedureMode")!.SelectedIndex = mode;
+            var filter = mode == 0 ? "Suite" : "limit-";
+            search.Text = filter;
+            ticks.Dispatch(cancelled: 0, active: 1);
+            const int index = 16;
+            items.SelectedIndex = index;
+            AuthoringUiFixture.Drain();
+            var selected = Assert.IsType<ProcedureTreeRow>(items.SelectedItem).Item;
+            var field = mode == 0 ? "Display name" : "High";
+            var edit = mode == 0 ? selected.Name + " edited" : "1.5";
+            fixture.Control<TextBox>(field, editor).Text = edit;
+            details.Offset = new Avalonia.Vector(0, 24);
+            AuthoringUiFixture.Drain();
+            var scroll = details.Offset;
+            Assert.True(scroll.Y > 0);
+
+            // A new query could narrow the list to the moved item or hide it entirely.
+            search.Text = offset < 0 ? selected.Name : "No matches";
+            AuthoringUiFixture.Click(editor.FindControl<Button>(offset < 0 ? "MoveEarlier" : "MoveLater")!);
+            var movedRows = items.ItemsSource;
+            ticks.Dispatch(cancelled: 1, active: 0);
+            Assert.Same(movedRows, items.ItemsSource);
+            Assert.Equal(filter, search.Text);
+            Assert.Equal(selected.Id, Assert.IsType<ProcedureTreeRow>(items.SelectedItem).Item.Id);
+            Assert.Equal(index + offset, items.SelectedIndex);
+            Assert.Equal(edit, fixture.Control<TextBox>(field, editor).Text);
+            Assert.Equal(scroll, details.Offset);
         }
         finally { window.Close(); }
     }

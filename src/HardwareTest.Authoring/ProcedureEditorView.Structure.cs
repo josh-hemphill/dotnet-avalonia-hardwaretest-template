@@ -29,6 +29,7 @@ public partial class ProcedureEditorView
 
     private void Move(int offset) => Attempt(() =>
     {
+        CancelSearch();
         CommitFields();
         if (ResumePendingRow()) return;
         if (_item is not { } item) return;
