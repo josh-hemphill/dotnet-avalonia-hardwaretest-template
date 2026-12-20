@@ -1,4 +1,3 @@
-using HardwareTest.OpenTap.Plugins.Basic;
 using System.Globalization;
 using System.Reflection;
 using System.Text;
@@ -8,6 +7,7 @@ using HardwareTest.Core.Settings;
 using HardwareTest.MachinePolicy;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Host.Worker;
+using HardwareTest.OpenTap.Plugins.Basic;
 using Ivi.Visa;
 using CoreSession = HardwareTest.Core.Hardware.IVisaSession;
 
@@ -89,7 +89,9 @@ await OpenTapWorkerServer.RunIsolatedAsync(Console.OpenStandardInput(), Console.
         using var worker = System.Diagnostics.Process.GetCurrentProcess();
         worker.Kill();
     },
-    settings => new ScriptedStation(settings).Composition);
+    settings => args is ["--lifecycle", var scenario]
+        ? new LifecycleStation(settings, scenario).Composition
+        : new ScriptedStation(settings).Composition);
 
 static MachinePolicySnapshot OfflineJourneyPolicy(string path)
 {

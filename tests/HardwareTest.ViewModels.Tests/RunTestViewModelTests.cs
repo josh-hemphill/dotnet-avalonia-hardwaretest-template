@@ -2757,6 +2757,29 @@ public sealed class RunTestViewModelTests
         Assert.Contains(vm.ProgramSelection.Programs, p => p.IsSample);
     }
 
+    [Theory]
+    [InlineData("electrical-v1-torn.duty", "electrical shutdown")]
+    [InlineData("incomplete.json", "physical restoration")]
+    public async Task Run_blocked_by_unreadable_restoration_records_names_the_failed_check(string marker, string check)
+    {
+        var directory = Directory.CreateTempSubdirectory("restoration-check-");
+        try
+        {
+            var openTap = new FakeOpenTapSession();
+            var settings = new AppSettings { UseMockVisa = true, DataDirectory = directory.FullName, CrashEnabled = false };
+            var vm = CreateVm(openTap, settings: settings);
+            await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+            await ConfirmReadyAsync(vm, "SN-100");
+            var folder = directory.CreateSubdirectory("physical-restoration");
+            await File.WriteAllTextAsync(Path.Combine(folder.FullName, marker), "{");
+            await vm.Run.RunCommand.ExecuteAsync();
+            Assert.Equal(0, openTap.RunCount);
+            Assert.StartsWith($"Cannot verify {check}.", vm.BannerMessage);
+            Assert.Equal(vm.BannerMessage, vm.Status);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     [Fact]
     public async Task Run_blocked_without_dut()
     {

@@ -52,7 +52,8 @@ public partial class SettingsViewModel : ReactiveObject
         IClock? clock = null,
         IEnumerable<IShellApplication>? shellApplications = null,
         SerialFenceRecovery? serialRecovery = null,
-        RestorationRecovery? restorationRecovery = null)
+        RestorationRecovery? restorationRecovery = null,
+        ElectricalRecovery? electricalRecovery = null)
     {
         _settingsStore = settingsStore;
         _hostCatalog = hostCatalog;
@@ -61,6 +62,8 @@ public partial class SettingsViewModel : ReactiveObject
         _safety = safety;
         _serialRecovery = serialRecovery;
         _restorationRecovery = restorationRecovery;
+        ElectricalShutdown = new(settingsStore, electricalRecovery);
+        ElectricalShutdown.ClearanceAttempted += RefreshStationHealthSummary;
         _buildInfo = buildInfo ?? BuildInfo.FromAssembly(typeof(SettingsViewModel).Assembly);
         var s = settingsStore.AppSettings;
         // Prefer the live factory mode so the checkbox never claims a mode the DI façade is not using.
@@ -532,4 +535,6 @@ public partial class SettingsViewModel : ReactiveObject
             UseShellExecute = true,
         });
     }
+
+    public ElectricalShutdownViewModel ElectricalShutdown { get; }
 }

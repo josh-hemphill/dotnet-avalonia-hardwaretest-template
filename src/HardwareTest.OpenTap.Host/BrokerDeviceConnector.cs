@@ -5,7 +5,7 @@ using InstrumentComponents.Scpi;
 namespace HardwareTest.OpenTap.Host;
 
 /// Adapts complete SCPI message bodies onto the process-owned broker; no vendor resource manager.
-internal sealed class BrokerDeviceConnector(IVisaBroker broker, TimeSpan timeout) : IScpiConnector
+internal sealed class BrokerDeviceConnector(IVisaBroker broker, TimeSpan timeout, ShutdownTransport? shutdown = null) : IScpiConnector
 {
     private readonly IVisaBroker _broker = HostBusOwnership.Guard(broker);
     private static readonly global::OpenTap.SessionLocal<CancellationToken> Cancellation = new(CancellationToken.None, autoDispose: false);
@@ -28,7 +28,7 @@ internal sealed class BrokerDeviceConnector(IVisaBroker broker, TimeSpan timeout
         {
             session.ConfigureTimeoutAsync(TimeoutMilliseconds, cancellation.Token).GetAwaiter().GetResult();
             cancellation.Token.ThrowIfCancellationRequested();
-            return new Message(session, context.Candidate.Endpoint.Address, TimeoutMilliseconds, RunCancellation);
+            return new Message(session, context.Candidate.Endpoint.Address, TimeoutMilliseconds, RunCancellation, shutdown);
         }
         catch (Exception error)
         {
@@ -52,7 +52,11 @@ internal sealed class BrokerDeviceConnector(IVisaBroker broker, TimeSpan timeout
         {
             var diagnostic = $"{resource} ({operation}): {reason}";
             if (operation is "query" or "bounded query" or "write"
-                && DeviceOperationJournal.ObserveTransfer(resource, error, diagnostic)) return;
+                && DeviceOperationJournal.ObserveTransfer(resource, error, diagnostic))
+            {
+                return;
+            }
+
             if (operation is "open" or "configure timeout" or "release after failed setup" or "close"
                 && global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.Journal is DeviceOperationJournal journal)
             {
@@ -64,12 +68,21 @@ internal sealed class BrokerDeviceConnector(IVisaBroker broker, TimeSpan timeout
         catch { /* A diagnostic sink must not replace the actual provider failure. */ }
     }
 
-    private sealed class Message(IVisaSession session, string resourceName, int timeoutMilliseconds, CancellationToken runCancellation) : IMessageIo
+    private sealed class Message(IVisaSession session, string resourceName, int timeoutMilliseconds, CancellationToken runCancellation, ShutdownTransport? shutdown) : IMessageIo
     {
         private int _disposed;
         private readonly object _closeSync = new();
         private Task? _close;
         public MessageCapabilities Capabilities => new(BoundedQueries: session is IBoundedVisaQuery { SupportsBoundedQuery: true });
+
+        private CancellationTokenSource BeginTransfer()
+        {
+            if (shutdown is not null && shutdown.OnOwnerThread)
+                return shutdown.BeginTransfer(session, timeoutMilliseconds);
+            var cancellation = CancellationTokenSource.CreateLinkedTokenSource(runCancellation);
+            cancellation.CancelAfter(timeoutMilliseconds);
+            return cancellation;
+        }
 
         public string QueryBounded(string message, int maxBytes)
         {
@@ -81,8 +94,7 @@ internal sealed class BrokerDeviceConnector(IVisaBroker broker, TimeSpan timeout
                 return body.Length <= maxBytes ? body : throw new DriverException(DriverErrorKind.Parse, "Response exceeds operation bound.");
             }
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-            using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(runCancellation);
-            cancellation.CancelAfter(timeoutMilliseconds);
+            using var cancellation = BeginTransfer();
             try { return bounded.QueryBoundedAsync(message, maxBytes, cancellation.Token).GetAwaiter().GetResult(); }
             catch (Exception error) { ReportFailure(resourceName, "bounded query", error, runCancellation, timeoutMilliseconds); throw; }
         }
@@ -90,24 +102,21 @@ internal sealed class BrokerDeviceConnector(IVisaBroker broker, TimeSpan timeout
         public ITransactionLease? BeginTransaction(bool recovery = false)
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-            using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(runCancellation);
-            cancellation.CancelAfter(timeoutMilliseconds);
+            using var cancellation = BeginTransfer();
             return (session as IVisaOperationScope)?.BeginOperation(cancellation.Token) is { } scope ? new Transaction(scope) : null;
         }
 
         public void Write(string message)
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-            using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(runCancellation);
-            cancellation.CancelAfter(timeoutMilliseconds);
+            using var cancellation = BeginTransfer();
             try { session.WriteAsync(message, cancellation.Token).GetAwaiter().GetResult(); }
             catch (Exception error) { ReportFailure(resourceName, "write", error, runCancellation, timeoutMilliseconds); throw; }
         }
         public string Query(string message)
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-            using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(runCancellation);
-            cancellation.CancelAfter(timeoutMilliseconds);
+            using var cancellation = BeginTransfer();
             try { return session.QueryAsync(message, cancellation.Token).GetAwaiter().GetResult(); }
             catch (Exception error) { ReportFailure(resourceName, "query", error, runCancellation, timeoutMilliseconds); throw; }
         }

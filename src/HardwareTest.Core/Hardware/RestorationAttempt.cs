@@ -21,7 +21,7 @@ public sealed record RestorationNotice(string Station, string RunId, Guid Attemp
 /// One exclusive station lease for the complete attempt, including selected runs.
 /// The OpenTAP host commits the receipt synchronously before exposing any actionable prompt.
 /// Only the lease is transient. Normal completion, cancellation and process loss all leave receipts intact.
-internal sealed class RestorationAttempt : IDisposable
+internal sealed partial class RestorationAttempt : IDisposable
 {
     private const int Capacity = 32;
     private const string Folder = "physical-restoration";
@@ -56,6 +56,8 @@ internal sealed class RestorationAttempt : IDisposable
         var attempt = new RestorationAttempt(directory);
         try
         {
+            if (InspectElectrical(directory) is not null)
+                throw new InvalidOperationException("Electrical shutdown unverified. Keep the station isolated. Open Settings → Electrical shutdown.");
             if (Inspect(directory).Count != 0)
                 throw new InvalidOperationException("Physical restoration pending. Open Settings → Physical restoration before starting another run.");
             return attempt;
@@ -110,6 +112,13 @@ internal sealed class RestorationAttempt : IDisposable
             var name = Path.GetFileName(path);
             if (name == Lease) continue;
             RequireRegular(path);
+            if (IsElectricalRecord(name))
+            {
+                // An active owner can also register an independent physical
+                // intervention. No physical receipt may clear this marker.
+                _ = ReadElectrical(directory, path);
+                continue;
+            }
             // A temporary file was never acknowledged. It cannot authorize an intervention.
             if (name.Length == 64 + ".json.pending-".Length + 32
                 && name.AsSpan(64).StartsWith(".json.pending-", StringComparison.Ordinal)
@@ -131,7 +140,7 @@ internal sealed class RestorationAttempt : IDisposable
         return notices;
     }
 
-    internal sealed class RecoveryLease(string directory) : IDisposable
+    internal sealed partial class RecoveryLease(string directory) : IDisposable
     {
         private readonly RestorationAttempt _exclusive = new(directory);
 

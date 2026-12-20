@@ -21,6 +21,31 @@
             </WrapPanel>
           </StackPanel>
         </Border>
+        <Border x:Name="ElectricalCard" IsVisible="{Binding ElectricalShutdown.Visible}"
+                BorderBrush="{DynamicResource OperatorErrorText}" BorderThickness="1" CornerRadius="4">
+          <StackPanel Margin="8" Spacing="8">
+            <TextBlock Text="Electrical shutdown" Classes="settings-h2" AutomationProperties.HeadingLevel="2"/>
+            <TextBlock Text="Keep the station isolated. Check every output independently before signing. Software cannot establish electrical safety."
+                       TextWrapping="Wrap" FontWeight="SemiBold"/>
+            <StackPanel Spacing="8" IsEnabled="{Binding !ElectricalShutdown.Busy}">
+              <Button Content="Refresh electrical checklist" Command="{Binding ElectricalShutdown.RefreshCommand}"/>
+              <SelectableTextBlock Text="{Binding ElectricalShutdown.Checklist}" TextWrapping="Wrap"
+                                   AutomationProperties.Name="Electrical shutdown actions and last results"/>
+              <StackPanel Spacing="8" IsVisible="{Binding ElectricalShutdown.CanSign}">
+                <CheckBox IsChecked="{Binding ElectricalShutdown.Inspected}">
+                  <TextBlock Text="I independently verified every listed output and action." TextWrapping="Wrap"/>
+                </CheckBox>
+                <TextBox Text="{Binding ElectricalShutdown.Reason}" MaxLength="500" PlaceholderText="Inspection result and reason"
+                         AutomationProperties.Name="Electrical inspection reason"/>
+                <TextBox Text="{Binding ElectricalShutdown.Pin}" PasswordChar="*" PlaceholderText="Badge PIN, if required"
+                         AutomationProperties.Name="Electrical supervisor badge PIN"/>
+                <Button Content="Sign electrical inspection" Command="{Binding ElectricalShutdown.SignCommand}"
+                        IsEnabled="{Binding ElectricalShutdown.Inspected}"/>
+              </StackPanel>
+            </StackPanel>
+            <TextBlock Text="{Binding ElectricalShutdown.Status}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Assertive"/>
+          </StackPanel>
+        </Border>
         <Border x:Name="RestorationCard" IsVisible="{Binding ShowRestoration}"
                 BorderBrush="{DynamicResource OperatorErrorText}" BorderThickness="1" CornerRadius="4">
           <StackPanel Margin="8" Spacing="8">

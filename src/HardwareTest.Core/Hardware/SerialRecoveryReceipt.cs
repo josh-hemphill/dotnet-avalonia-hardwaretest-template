@@ -25,22 +25,8 @@ internal static partial class SerialRecoveryReceipt
                 stream.Flush(flushToDisk: true);
             }
 
-            if (OperatingSystem.IsWindows())
-            {
-                // Publish a new name without replacing any earlier authorization.
-                const uint writeThrough = 8;
-                if (!MoveFileEx(pending, destination, writeThrough)) throw IoFailure("publish");
-            }
-            else if (OperatingSystem.IsLinux())
-            {
-                File.Move(pending, destination);
-                FlushLinuxDirectory(audit);
-                FlushLinuxDirectory(station);
-            }
-            else
-            {
-                throw new PlatformNotSupportedException("Durable station records support Windows and Linux.");
-            }
+            MoveNew(pending, destination);
+            if (OperatingSystem.IsLinux()) FlushLinuxDirectory(station);
         }
         finally
         {
@@ -48,6 +34,42 @@ internal static partial class SerialRecoveryReceipt
             catch (IOException) { /* The pending file is never a clearance authorization. */ }
             catch (UnauthorizedAccessException) { }
         }
+    }
+
+    internal static void MoveNew(string source, string destination)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            // Publish a new name without replacing any earlier authorization.
+            const uint writeThrough = 8;
+            var from = WindowsMovePath(Path.GetFullPath(source));
+            var to = WindowsMovePath(Path.GetFullPath(destination));
+            if (!MoveFileEx(from, to, writeThrough)) throw IoFailure("publish");
+        }
+        else if (OperatingSystem.IsLinux())
+        {
+            File.Move(source, destination);
+            FlushLinuxDirectory(Path.GetDirectoryName(destination)!);
+        }
+        else
+        {
+            throw new PlatformNotSupportedException("Durable station records support Windows and Linux.");
+        }
+    }
+
+    // File.Open handles long Windows paths, but our direct MoveFileExW call
+    // needs the extended form. The pending suffix alone can cross MAX_PATH.
+    internal static string WindowsMovePath(string fullPath)
+    {
+        if (fullPath.Length < 260 || fullPath.StartsWith(@"\\?\", StringComparison.Ordinal)
+            || fullPath.StartsWith(@"\\.\", StringComparison.Ordinal))
+        {
+            return fullPath;
+        }
+
+        return fullPath.StartsWith(@"\\", StringComparison.Ordinal)
+            ? @"\\?\UNC\" + fullPath[2..]
+            : @"\\?\" + fullPath;
     }
 
     internal static void FlushLinuxDirectory(string path)

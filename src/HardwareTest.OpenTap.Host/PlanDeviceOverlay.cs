@@ -11,6 +11,7 @@ namespace HardwareTest.OpenTap.Host;
 internal sealed class PlanDeviceOverlay : IDisposable
 {
     private readonly List<Action> _restore = [];
+    internal IReadOnlyList<RegisteredInstrument> RegisteredOwners { get; private init; } = [];
     internal Guid Owner { get; } = Guid.NewGuid();
     internal IReadOnlyDictionary<Guid, string> AuthoredSlots { get; }
     private PlanDeviceOverlay(IReadOnlyDictionary<Guid, string> slots) => AuthoredSlots = slots;
@@ -122,7 +123,10 @@ internal sealed class PlanDeviceOverlay : IDisposable
             existingOwners.Add((owner, first.Binding!));
             foreach (var item in group.Where(item => item.Property.CanWrite)) replacements.Add((item.Step, item.Property, item.Resource, owner));
         }
-        var overlay = new PlanDeviceOverlay(logical.ToFrozenDictionary());
+        var overlay = new PlanDeviceOverlay(logical.ToFrozenDictionary())
+        {
+            RegisteredOwners = existingOwners.Select(item => item.Owner).ToArray()
+        };
         if (inspectOnly) return overlay;
         try
         {

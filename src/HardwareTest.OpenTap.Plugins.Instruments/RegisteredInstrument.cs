@@ -176,7 +176,7 @@ public sealed partial class RegisteredInstrument : Instrument
         lock (_sync)
         {
             RequireCompositionOwner();
-            if (_compositionReleased) throw new InvalidOperationException("This run resource has already reached actual release.");
+            if (_compositionReleased || _shutdown is { Sealed: true }) throw new InvalidOperationException("This run resource has already reached actual release.");
             if (_opening || _closing) throw new InvalidOperationException("This resource is opening or closing.");
             if (_handle is not null || _client is not null)
             { EnsureUnchanged(); if (!IsConnected) throw new InvalidOperationException("The previous resource release is unresolved."); return; }
@@ -191,18 +191,28 @@ public sealed partial class RegisteredInstrument : Instrument
         try
         {
             var binding = composed ?? RegisteredDevices.ResolveBinding(raw);
-            var connector = RegisteredDevices.Connector ?? throw new InvalidOperationException("No HardwareTest device connector is registered.");
+            var connector = RegisteredDevices.Connector;
             _ = DeviceDriverCatalog.AvailableOperations(binding);
             _ = Presentation(binding, policy);
             var connection = new RegisteredConnection(Name, binding, journal);
-            var transport = connector(TimeSpan.FromMilliseconds(binding.TimeoutMilliseconds));
+            var transport = _shutdown?.Connector ?? connector?.Invoke(TimeSpan.FromMilliseconds(binding.TimeoutMilliseconds))
+                ?? throw new InvalidOperationException("No HardwareTest device connector is registered.");
             if (policy == DeviceExecutionPolicy.OwnedWorkflows) client = DeviceDriverCatalog.OpenClient(binding, transport);
             else handle = DeviceDriverCatalog.Open(binding, transport);
             lock (_sync) { _connection = connection; _handle = handle; _client = client; _openedBinding = binding; _rawOpenedBinding = raw; _openedPolicy = policy; }
             base.Open();
+            lock (_sync) _shutdown?.Register(connection);
         }
         catch (Exception primary)
         {
+            if (_shutdown is not null && handle is not null)
+            {
+                // A failure publishing the connection cannot release an
+                // acquired provider ahead of the other enrolled owners.
+                _shutdown.Seal();
+                journal?.ReportLifecycle($"{Name} [{raw.Address}] / open", primary, opening: true);
+                throw;
+            }
             var failures = new List<Exception> { primary };
             try { client?.JoinClose(); handle?.Close(); } catch (Exception cleanup) { failures.Add(cleanup); }
             try { ClearReleased(); } catch (Exception cleanup) { failures.Add(cleanup); }
@@ -212,7 +222,7 @@ public sealed partial class RegisteredInstrument : Instrument
             if (failures.Count > 1) throw new AggregateException("Device open failed; actual release also reported a failure.", failures);
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(primary).Throw(); throw;
         }
-        finally { lock (_sync) _opening = false; }
+        finally { lock (_sync) { _opening = false; _shutdown?.ObserveDrain(); } }
     }
     internal Action ComposeExistingRunOwner(DeviceBinding effective, Guid owner)
     {
@@ -230,7 +240,7 @@ public sealed partial class RegisteredInstrument : Instrument
                     if (_compositionOwner != owner) throw new InvalidOperationException("Run composition ownership does not match.");
                     if (_opening || _closing || _client is not null || _handle is not null || IsConnected)
                         throw new InvalidOperationException("Cannot restore a run binding before actual resource release.");
-                    _composedBinding = previous; _compositionOwner = null; _compositionRawBinding = null; _compositionReleased = false;
+                    _shutdown = null; _composedBinding = previous; _compositionOwner = null; _compositionRawBinding = null; _compositionReleased = false;
                 }
             };
         }
@@ -324,11 +334,14 @@ public sealed partial class RegisteredInstrument : Instrument
                 {
                     EnsureAvailable();
                     if (!ReferenceEquals(connection, _connection)) throw new InvalidOperationException("Device generation changed before dispatch.");
+                    _shutdown?.BeginNormal(request);
                     handle = _handle; client = _client; binding = _openedBinding!; policy = _openedPolicy;
                 }
                 var presentation = Presentation(binding, policy, authoredLogicalSlot);
-                return client is not null ? CatalogResultPublisher.Execute(client, request, presentation, token)
+                var result = client is not null ? CatalogResultPublisher.Execute(client, request, presentation, token)
                     : CatalogResultPublisher.Execute(handle!, request, presentation, token);
+                if (_shutdown is { } shutdown) lock (_sync) shutdown.CompleteNormal(result.Reply);
+                return result;
             }, execution => execution.Reply);
         }
         catch (Exception error)
@@ -413,13 +426,23 @@ public sealed partial class RegisteredInstrument : Instrument
             _procedurePins++; return new(this, _client, _openedBinding ?? throw new InvalidOperationException("Missing opened binding."), _connection);
         }
     }
-    public override void Close()
+    public override void Close() => CloseCore(null);
+
+    private void CloseCore(ShutdownLease? release)
     {
         DeviceHandle? handle; SyncDeviceClient? client;
         RegisteredConnection? connection;
         lock (_sync)
         {
             RequireCompositionOwner();
+            if (!ReferenceEquals(release, _shutdown))
+            {
+                if (release is not null) throw new InvalidOperationException("Wrong shutdown owner.");
+                // Engine closes can arrive concurrently or before other steps drain.
+                // Keep the real connection until all owners have a shutdown outcome.
+                _shutdown!.Seal();
+                return;
+            }
             if (_opening || _closing || _connection is { Recovering: true }) throw new InvalidOperationException("A resource open, close or recovery is still active.");
             if (_procedurePins != 0) throw new InvalidOperationException("A procedure still owns this host resource; stop and drain it before closing.");
             connection = _connection;

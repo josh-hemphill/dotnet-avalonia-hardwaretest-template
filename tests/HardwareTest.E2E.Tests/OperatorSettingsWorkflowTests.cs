@@ -9,6 +9,7 @@ using Avalonia.VisualTree;
 using HardwareTest.Core.Credentials;
 using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Settings;
+using HardwareTest.Core.StationHealth;
 using HardwareTest.Core.Time;
 using HardwareTest.Features.Home;
 using HardwareTest.Features.Settings;
@@ -335,6 +336,102 @@ public sealed class OperatorSettingsWorkflowTests
         Assert.Empty(settings.RestorationPin);
         Assert.False(settings.ShowRestoration);
         _ = Assert.Single(Directory.GetFiles(Path.Combine(directory, "physical-restoration-audit"), "*.receipt"));
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task Electrical_checklist_refreshes_readiness_in_place_and_never_saves_the_pin(bool training, bool partialFailure)
+    {
+        using var shown = E2EHarness.ShowMainWindow();
+        var services = E2EHarness.RequireApp().Services;
+        var directory = services.GetRequiredService<ISettingsStore>().AppSettings.DataDirectory;
+        // Select the displayed health store without changing the app's mock instruments.
+        var store = new SettingsStore(directory);
+        store.AppSettings.UseMockVisa = training;
+        var health = services.GetRequiredService<IStationHealthStore>();
+        var prior = new StationHealthRecord { MeasuredAt = DateTimeOffset.UtcNow, Verdict = StationHealthVerdicts.Pass };
+        await health.WriteAsync(prior);
+        if (training) await health.Training!.WriteAsync(prior);
+        var station = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        var stationId = Convert.ToHexStringLower(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
+            OperatingSystem.IsWindows() ? station.ToUpperInvariant() : station)));
+        var duty = new ElectricalDuty(stationId, Guid.NewGuid(), "run-17", new string('a', 64), DateTimeOffset.UtcNow,
+            [new("GPIB0::1::INSTR", "test.supply", "disable", "Check output independently.")]);
+        var data = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(duty, HardwareTest.Core.Serialization.AppJsonContext.Default.ElectricalDuty);
+        var folder = Directory.CreateDirectory(Path.Combine(directory, "physical-restoration"));
+        var path = Path.Combine(folder.FullName, "electrical-v1-" + Convert.ToHexStringLower(SHA256.HashData(data)) + ".duty");
+        await File.WriteAllBytesAsync(path, data);
+        if (training)
+        {
+            var audit = Directory.CreateDirectory(Path.Combine(directory, "electrical-shutdown-audit", duty.AttemptId.ToString("N")));
+            await File.WriteAllTextAsync(Path.Combine(audit.FullName, $"{new string('a', 64)}.observation.pending-{Guid.NewGuid():N}"), "{");
+        }
+        shown.Main.NavigateToPageId("Settings");
+        await E2EHarness.PumpUiAsync();
+        var view = Assert.Single(shown.Window.GetVisualDescendants().OfType<SettingsView>());
+        var card = Assert.Single(view.GetVisualDescendants().OfType<Border>(), control => control.Name == "ElectricalCard");
+        Assert.True(card.IsEffectivelyVisible);
+        var initial = Assert.IsType<SettingsViewModel>(view.DataContext).ElectricalShutdown;
+        Assert.False(initial.CanSign);
+        Assert.Contains("GPIB0::1::INSTR", initial.Checklist);
+        Assert.Contains(duty.AttemptId.ToString("D"), initial.Checklist);
+        Assert.Contains("No result recorded", initial.Checklist);
+        Assert.Equal(training, initial.Checklist.Contains("Result recording was interrupted", StringComparison.Ordinal));
+
+        using var key = RSA.Create(2048);
+        var request = new CertificateRequest("CN=Electrical test supervisor", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+        using var cert = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+        var controller = new ElectricalRecovery(new SupervisorBadge(cert, key),
+            services.GetRequiredService<IBenchOperationCoordinator>(), SystemClock.Instance,
+            [Convert.ToHexStringLower(SHA256.HashData(cert.RawData))]);
+        var vm = new SettingsViewModel(store, services.GetRequiredService<IOpenTapHostCatalog>(),
+            stationHealthStore: health, electricalRecovery: controller);
+        view.DataContext = vm;
+        var panel = vm.ElectricalShutdown;
+        panel.Refresh();
+        await E2EHarness.PumpUiAsync();
+        TextBlock ReadinessText(string name)
+        {
+            return Assert.Single(view.GetVisualDescendants().OfType<TextBlock>(),
+                item => Avalonia.Automation.AutomationProperties.GetName(item) == name);
+        }
+
+        var summary = ReadinessText("Station health summary");
+        var nextAction = ReadinessText("Station readiness next action");
+        Assert.Contains("Pass", summary.Text);
+        Assert.Contains("meets the selected test", nextAction.Text);
+        var sign = Assert.Single(card.GetVisualDescendants().OfType<Button>(), item => Equals(item.Content, "Sign electrical inspection"));
+        Assert.False(sign.IsEffectivelyEnabled);
+        Assert.Single(card.GetVisualDescendants().OfType<CheckBox>()).IsChecked = true;
+        var fields = card.GetVisualDescendants().OfType<TextBox>().ToArray();
+        string SettingsSnapshot()
+        {
+            return System.Text.Json.JsonSerializer.Serialize(store.AppSettings, HardwareTest.Core.Serialization.AppJsonContext.Default.AppSettings);
+        }
+
+        var beforeSigning = SettingsSnapshot();
+        Assert.Single(fields, item => item.PasswordChar == '*').Text = "4291";
+        Assert.Single(fields, item => item.MaxLength == 500).Text = "All outputs independently checked.";
+        await E2EHarness.PumpUiAsync();
+        Assert.True(sign.IsEffectivelyEnabled);
+        // Encoded profiles are retired after the default profile. Hold one busy to fail mid-clearance.
+        using var busy = partialFailure ? StationHealthRecorder.Begin(health, "other/line") : null;
+        sign.Command!.Execute(null);
+        await E2EHarness.WaitUntilAsync(() => !panel.Busy && !panel.CanSign);
+        Assert.Contains(partialFailure ? "clearance refused" : "inspection recorded", panel.Status);
+        Assert.Null(health.ReadForAdmission(prior.ProfileId));
+        Assert.Contains(training ? "Pass" : "No station-health result", summary.Text);
+        Assert.Contains(training ? "meets the selected test" : "Choose the station-health program", nextAction.Text);
+        Assert.Empty(panel.Pin);
+        Assert.False(panel.Inspected);
+        Assert.False(panel.CanSign);
+        Assert.Equal(partialFailure, File.Exists(path));
+        var receipt = Assert.Single(Directory.GetFiles(Path.Combine(directory, "electrical-shutdown-audit"), "*.receipt"));
+        Assert.Contains("All outputs independently checked.", File.ReadAllText(receipt));
+        Assert.Equal(beforeSigning, SettingsSnapshot());
     }
 
     private sealed class SupervisorBadge(X509Certificate2 certificate, RSA key) : IOperatorCredentialBroker
