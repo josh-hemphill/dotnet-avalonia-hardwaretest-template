@@ -59,6 +59,7 @@ public partial class InstrumentsViewModel : ReactiveObject
 
         visaModeController?.ModeApplied += OnVisaModeApplied;
 
+        CheckVisaRuntimeCommand = ReactiveCommand.CreateFromTask(CheckVisaRuntimeAsync);
         RefreshVisaDiscoverCommand = ReactiveCommand.CreateFromTask(RefreshVisaDiscoverAsync);
         RefreshOpenTapDiscoverCommand = ReactiveCommand.CreateFromTask(RefreshOpenTapDiscoverAsync);
         RefreshSlotsCommand = ReactiveCommand.CreateFromTask(RefreshSlotsAsync);

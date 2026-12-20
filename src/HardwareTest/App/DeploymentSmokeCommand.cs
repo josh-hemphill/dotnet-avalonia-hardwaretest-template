@@ -1,13 +1,14 @@
 using System.Text.Json;
+using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Logging;
 using HardwareTest.Core.Reporting;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Serialization;
 using HardwareTest.Core.Settings;
 using HardwareTest.Deployment;
+using HardwareTest.MachinePolicy;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Host.Worker;
-using HardwareTest.MachinePolicy;
 using HardwareTest.OpenTap.Plugins.Basic;
 
 namespace HardwareTest;
@@ -15,6 +16,10 @@ namespace HardwareTest;
 internal static class DeploymentSmokeCommand
 {
     public static bool TryRun(string[] args, string app, out int exitCode)
+        => TryRun(args, app, out exitCode, Console.Out, VisaPreflightCommand.RunIsolated);
+
+    internal static bool TryRun(string[] args, string app, out int exitCode, TextWriter output,
+        Func<string[], VisaRuntimeResult> preflight)
     {
         exitCode = 0;
         if (args.Length == 0 || args[0] is not ("--deployment-smoke" or "--deployment-validate" or "--deployment-validate-native")) return false;
@@ -28,6 +33,8 @@ internal static class DeploymentSmokeCommand
                 var seed = Path.Combine(Path.GetDirectoryName(app)!, "seed");
                 var staged = ReadSettings(Path.Combine(seed, "settings.json"));
                 var native = mode == "--deployment-validate-native";
+                var verify = native && plugins is [.., VisaPreflightCommand.Option];
+                if (verify) plugins = plugins[..^1];
                 var settings = new AppSettings
                 {
                     UseMockVisa = true,
@@ -37,7 +44,7 @@ internal static class DeploymentSmokeCommand
                     PlanSlotOverrides = native ? staged.PlanSlotOverrides : [],
                     NativeGpibSimulation = staged.UseMockVisa ? staged.NativeGpibSimulation : null,
                 };
-                exitCode = PlanContractCli.Run([ResolveInstalledProgram(app, plan).Path], Console.Out,
+                exitCode = PlanContractCli.Run([ResolveInstalledProgram(app, plan).Path], output,
                     new PlanContractOptions
                     {
                         Settings = settings,
@@ -48,6 +55,14 @@ internal static class DeploymentSmokeCommand
                         ValidateNativeInventory = native,
                         ValidateStationSerialBindings = true,
                     });
+                if (verify && exitCode == 0)
+                {
+                    // Inspection above always runs with mock factories. Check only installed station settings.
+                    var result = VisaRuntimeInventory.CheckMode(staged, staged.UseMockVisa)
+                        ?? VisaPreflightCommand.FromInstalledSettings(app, preflight);
+                    output.WriteLine($"VISA preflight [{result.Status}] {result.Message}");
+                    exitCode = VisaPreflightCommand.ExitCode(result);
+                }
                 return true;
             }
             if (args is not [_, var requestPath]) throw new ArgumentException("Expected a deployment smoke request path.");
