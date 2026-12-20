@@ -42,26 +42,15 @@ public sealed partial class StationDeployment(string recipePath)
             var buildDigest = recipe.Workspace is not null || HardwareTest.MachinePolicy.MachinePolicyStore.IsProvisioned()
                 ? asset.Sha256 : null;
             if (buildDigest is not null)
-            {
                 HardwareTest.MachinePolicy.MachinePolicyStore.LoadRequired(cancellationToken)
                     .RequireBuildStage(buildDigest, app, cancellationToken);
-            }
-
             await ValidateReleaseAsync(app, release, rid, buildDigest, cancellationToken).ConfigureAwait(false);
-            // Only the pinned release can advertise station capabilities. Check before unpacking workspace packages.
-            await StageSettingsAsync(recipe, input, stage, cancellationToken).ConfigureAwait(false);
-            if (recipe.Workspace is not null)
-            {
-                await PackWorkspaceAsync(recipe, input, app, stage, rid,
-                    asset.Sha256, cancellationToken).ConfigureAwait(false);
-            }
-            else
-            {
-                StageProgram(recipe, input, app);
-            }
-
+            if (recipe.Workspace is not null) await PackWorkspaceAsync(recipe, input, app, stage, rid,
+                asset.Sha256, cancellationToken).ConfigureAwait(false);
+            else StageProgram(recipe, input, app);
             var plugins = StagePlugins(recipe, input, stage, rid);
             var plan = await PrepareProgramAsync(app, recipe.ProgramId, cancellationToken).ConfigureAwait(false);
+            await StageSettingsAsync(recipe, input, stage, cancellationToken).ConfigureAwait(false);
             // Validate using a second pristine release, never the mutated package output as executable code.
             var validator = app;
             if (buildDigest is not null)
@@ -71,7 +60,7 @@ public sealed partial class StationDeployment(string recipePath)
                 HardwareTest.MachinePolicy.MachinePolicyStore.LoadRequired(cancellationToken)
                     .RequireBuildStage(buildDigest, validator, cancellationToken);
             }
-            await ValidatePlanAsync(validator, plan, plugins, ValidateStagedNativeGpibRoutes(stage), buildDigest, cancellationToken).ConfigureAwait(false);
+            await ValidatePlanAsync(validator, plan, plugins, HasStagedNativeGpibRoutes(stage), buildDigest, cancellationToken).ConfigureAwait(false);
             if (buildDigest is not null) Directory.Delete(validator, recursive: true);
             foreach (var relative in recipe.ReportAssets)
             {
@@ -83,11 +72,7 @@ public sealed partial class StationDeployment(string recipePath)
             var sidecarPath = DeploymentFiles.Relative(stage, Path.ChangeExtension(plan, ".program.json"));
             var handoffPath = DeploymentFiles.Relative(stage, Path.Combine(Path.GetDirectoryName(plan)!, HandoffName));
             var files = await InventoryAsync(stage, cancellationToken).ConfigureAwait(false);
-            StationFile Pinned(string path)
-            {
-                return files.Single(file => file.Path == path);
-            }
-
+            StationFile Pinned(string path) => files.Single(file => file.Path == path);
             var program = new StationProgramApproval(recipe.ProgramId,
                 planPath, Pinned(planPath).Sha256,
                 sidecarPath, Pinned(sidecarPath).Sha256,
@@ -127,7 +112,6 @@ public sealed partial class StationDeployment(string recipePath)
         if (receipt.SchemaVersion != 1 || receipt.Rid != CurrentRid) throw new InvalidDataException("Station receipt schema or platform differs from this host.");
         var actual = await InventoryAsync(payload, cancellationToken).ConfigureAwait(false);
         if (!actual.SequenceEqual(receipt.Files)) throw new InvalidDataException("Staged application or seed files differ from the station receipt.");
-        _ = ValidateStagedNativeGpibRoutes(payload);
         if (!receipt.Plan.StartsWith("app/Programs/", StringComparison.Ordinal) || !File.Exists(DeploymentFiles.Under(payload, receipt.Plan)))
             throw new InvalidDataException("Station receipt does not name a deployed program.");
         var program = receipt.Program ?? throw new InvalidDataException("Station receipt has no independently pinned program approval.");
@@ -255,8 +239,7 @@ public sealed partial class StationDeployment(string recipePath)
         if (packageInputs > 1)
             throw new InvalidDataException("Choose one of authoringHome, workspacePackages, or workspacePackageLocks for deployment.");
         if (recipe.NativeGpibEndpoints is { } endpoints && Core.Settings.NativeGpibAddress.ValidationError(
-            endpoints.Select(endpoint => (endpoint?.Address, endpoint?.MaxMessageBytes ?? 0,
-                endpoint?.SweepTimeoutMilliseconds, endpoint?.IoTimeoutMilliseconds))) is { } error)
+            endpoints.Select(endpoint => (endpoint?.Address, endpoint?.MaxMessageBytes ?? 0, endpoint?.SweepTimeoutMilliseconds))) is { } error)
         {
             throw new InvalidDataException(error);
         }

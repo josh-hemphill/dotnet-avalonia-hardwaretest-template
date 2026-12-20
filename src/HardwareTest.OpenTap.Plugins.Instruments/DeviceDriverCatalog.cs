@@ -29,11 +29,10 @@ public sealed record DeviceDriverInfo(string Id, string Manufacturer, string Mod
 }
 
 public sealed record DeviceBinding(string DriverId, string Address, string Channels = "", string Outputs = "",
-    string Commissioning = "", int? TimeoutMilliseconds = null, int? SweepTimeoutMilliseconds = null,
+    string Commissioning = "", int TimeoutMilliseconds = 5000, int? SweepTimeoutMilliseconds = null,
     bool? UngatedZeroSpanNormalModeConfirmed = null,
     BindingSettingSource SweepTimeoutSource = BindingSettingSource.Unspecified,
-    BindingSettingSource UngatedZeroSpanSource = BindingSettingSource.Unspecified,
-    BindingSettingSource IoTimeoutSource = BindingSettingSource.Unspecified);
+    BindingSettingSource UngatedZeroSpanSource = BindingSettingSource.Unspecified);
 
 /// Explicit public-package composition. Catalog inspection never opens a connector.
 public static partial class DeviceDriverCatalog
@@ -101,6 +100,7 @@ public static partial class DeviceDriverCatalog
         DeviceBindingSettings.Validate(binding);
         var info = Find(binding.DriverId);
         if (string.IsNullOrWhiteSpace(binding.Address)) throw new ArgumentException("Enter the device resource address.");
+        if (binding.TimeoutMilliseconds is < 100 or > 120000) throw new ArgumentException("I/O timeout must be between 100 and 120000 milliseconds.");
         if (SpecializedFactory(binding, connector) is { } specialized) return specialized;
         if (info.Commissioning.Length > 0 && !UsesLegacySourceProfile(binding))
         {

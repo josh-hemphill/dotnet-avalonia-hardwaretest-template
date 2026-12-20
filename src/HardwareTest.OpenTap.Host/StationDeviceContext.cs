@@ -24,7 +24,11 @@ public sealed class StationDeviceContext
         if (planId.Length > 1024) throw new ArgumentException("Plan identifier exceeds 1024 characters.", nameof(planId));
         PlanId = planId;
         var routes = nativeEndpoints.Take(257).ToArray();
-        if (NativeGpibEndpoint.ValidationError(routes) is { } error) throw new ArgumentException(error, nameof(nativeEndpoints));
+        if (routes.Length > 256 || routes.Any(route => route is null || !NativeGpibAddress.TryParse(route.Address, out _, out _, out _)
+            || route.MaxMessageBytes is < 1 or > 1000000))
+        {
+            throw new ArgumentException("Declare at most 256 bounded canonical native routes.");
+        }
 
         _native = routes.ToDictionary(route => route.Address, StringComparer.Ordinal).ToFrozenDictionary(StringComparer.Ordinal);
         _boards = routes.Select(route => { _ = NativeGpibAddress.TryParse(route.Address, out var board, out _, out _); return board; }).ToFrozenSet();
@@ -57,7 +61,7 @@ public sealed class StationDeviceContext
             {
                 var binding = RouteBinding(route);
                 DeviceBindingSettings.Validate(binding);
-                // A validated I/O timeout alone is a transport setting. The plan can supply the model.
+                // A transport-only route can serve raw VISA or inherit the plan's model.
                 if (binding.DriverId.Length == 0 && binding.Commissioning.Length == 0
                     && binding.Channels.Length == 0 && binding.Outputs.Length == 0
                     && binding.SweepTimeoutMilliseconds is null && binding.UngatedZeroSpanNormalModeConfirmed is null)
@@ -77,35 +81,9 @@ public sealed class StationDeviceContext
         return context;
     }
 
-    // Published DeviceInstrument.Open always sends a concrete, clamped
-    // budget, even if the plan omits its default. Other legacy VISA
-    // instruments have no common timeout contract.
-    internal string ResolveVisaAddress(string planId, string slot, global::OpenTap.Instrument instrument, string address)
-    {
-        int? timeout = null;
-        for (var type = instrument.GetType(); type is not null; type = type.BaseType)
-        {
-            if (type.FullName != "InstrumentComponents.OpenTap.DeviceInstrument"
-                || type.Assembly.GetName().Name != PublishedInstrumentComponents.PackageName)
-            {
-                continue;
-            }
-
-            if (type.GetProperty("IoTimeoutMilliseconds")?.GetValue(instrument) is not int requested)
-            {
-                throw new ArgumentException($"Slot '{slot}' does not expose its published I/O timeout.");
-            }
-            timeout = Math.Clamp(requested, IviVisaSessionFactory.MinIoTimeoutMilliseconds, IviVisaSessionFactory.MaxIoTimeoutMilliseconds);
-            break;
-        }
-
-        return Resolve(planId, slot, new("", address, TimeoutMilliseconds: timeout)).Address;
-    }
-
-    internal static DeviceBinding RouteBinding(NativeGpibEndpoint route)
+    private static DeviceBinding RouteBinding(NativeGpibEndpoint route)
         => new(route.DriverId, route.Address, route.Channels, route.Outputs, route.Commissioning,
-            TimeoutMilliseconds: route.IoTimeoutMilliseconds, SweepTimeoutMilliseconds: route.SweepTimeoutMilliseconds,
-            UngatedZeroSpanNormalModeConfirmed: route.UngatedZeroSpanNormalModeConfirmed);
+            SweepTimeoutMilliseconds: route.SweepTimeoutMilliseconds, UngatedZeroSpanNormalModeConfirmed: route.UngatedZeroSpanNormalModeConfirmed);
 
     private static FrozenDictionary<string, string> CopyNames(IReadOnlyDictionary<string, string>? values, StringComparer comparer)
     {

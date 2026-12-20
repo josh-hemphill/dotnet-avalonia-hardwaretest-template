@@ -9,8 +9,7 @@ namespace HardwareTest.OpenTap.Host.Worker;
 /// Worker method names and source-generated payload serialization.
 public static class WorkerProtocol
 {
-    // Both ends must preserve the optional station I/O timeout through Init and ApplySettings.
-    public const int SchemaVersion = 7;
+    public const int SchemaVersion = 4;
     internal const long MaxWatchdogTicks = (uint.MaxValue - 1L) * TimeSpan.TicksPerMillisecond;
 
     public const string Init = "init";

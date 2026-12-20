@@ -21,7 +21,6 @@
 
   <ItemGroup>
     <AvaloniaResource Include="Assets\**" />
-    <None Update="station-capabilities.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

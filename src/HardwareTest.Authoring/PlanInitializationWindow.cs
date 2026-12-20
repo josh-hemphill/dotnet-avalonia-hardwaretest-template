@@ -24,7 +24,7 @@ public sealed partial class PlanInitializationWindow : Window
     private readonly ComboBox _hardware = Choice("Hardware choice", []);
     private readonly TextBox _commissioning = Input("Device commissioning assertion");
     private readonly ComboBox _commissioningMode = Choice("Device commissioning mode", []);
-    private readonly TextBox _timeout = Input("Instrument I/O timeout ms");
+    private readonly TextBox _timeout = Input("Instrument I/O timeout ms", "5000");
     private readonly Button _environment = Action("Open Environment — retain inputs");
     private readonly TextBox _slot = Input("Instrument slot", "DMM");
     private readonly TextBox _address = Input("Instrument address");

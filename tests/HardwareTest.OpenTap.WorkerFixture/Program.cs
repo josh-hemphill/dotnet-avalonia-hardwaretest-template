@@ -186,13 +186,12 @@ internal sealed class ScriptedStation
     {
         if (_expectInterfaceClear && address == _address.Split("::")[0] + "::INTFC" && access == AccessModes.None)
         {
-            if (timeout != 1000) throw Fail("Interface open must keep its independent emergency timeout.");
             var controller = DispatchProxy.Create<IGpibInterfaceSession, MethodProxy>();
-            ((MethodProxy)(object)controller).Handle = Guard((method, args) =>
+            ((MethodProxy)(object)controller).Handle = Guard((method, _) =>
             {
                 switch (method.Name)
                 {
-                    case "set_TimeoutMilliseconds" when args is [1000]: return null;
+                    case "set_TimeoutMilliseconds": return null;
                     case "SendInterfaceClear":
                         if (File.Exists(Path.Combine(_directory, "hang-interface-clear.fixture")))
                         {

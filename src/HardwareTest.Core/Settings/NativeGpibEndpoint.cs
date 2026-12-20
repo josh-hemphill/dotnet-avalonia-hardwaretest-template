@@ -4,16 +4,14 @@ namespace HardwareTest.Core.Settings;
 public sealed record NativeGpibEndpoint(string Address, bool AppendLineFeed = false,
     bool RequireTrailingLineFeed = false, int MaxMessageBytes = 65_536,
     string DriverId = "", string Channels = "", string Outputs = "", string Commissioning = "",
-    int? SweepTimeoutMilliseconds = null, bool? UngatedZeroSpanNormalModeConfirmed = null, string? Preset = null,
-    int? IoTimeoutMilliseconds = null)
+    int? SweepTimeoutMilliseconds = null, bool? UngatedZeroSpanNormalModeConfirmed = null, string? Preset = null)
 {
     public bool EnableInterfaceClearOnSafetyStop { get; init; }
 
     public static string? ValidationError(IEnumerable<NativeGpibEndpoint> endpoints)
     {
         var routes = endpoints.Take(257).ToArray();
-        return NativeGpibAddress.ValidationError(routes.Select(endpoint =>
-            (endpoint?.Address, endpoint?.MaxMessageBytes ?? 0, endpoint?.SweepTimeoutMilliseconds, endpoint?.IoTimeoutMilliseconds)))
+        return NativeGpibAddress.ValidationError(routes.Select(endpoint => (endpoint?.Address, endpoint?.MaxMessageBytes ?? 0, endpoint?.SweepTimeoutMilliseconds)))
             ?? NativeGpibAddress.InterfaceClearPolicyError(routes.Select(endpoint => (endpoint.Address, endpoint.EnableInterfaceClearOnSafetyStop)));
     }
 

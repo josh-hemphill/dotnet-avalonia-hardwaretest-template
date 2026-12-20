@@ -152,8 +152,8 @@ public sealed partial class RegisteredInstrument : Instrument
     public string VisaAddress { get; set; } = string.Empty;
     [Display("Device model / driver", Group: "Connection", Order: 2)]
     public string DriverId { get; set; } = string.Empty;
-    [Display("I/O timeout (ms)", Group: "Connection", Order: 3, Description: "100–120000 ms per transfer. Leave blank to inherit the station value or use 5000 ms if both are blank.")]
-    public int? IoTimeoutMilliseconds { get; set; }
+    [Display("I/O timeout (ms)", Group: "Connection", Order: 3)]
+    public int IoTimeoutMilliseconds { get; set; } = 5000;
     [Display("Sweep timeout (ms)", Group: "Sweep qualification", Description: "Optional driver sweep/completion budget, separate from the per-transfer I/O bound. Null inherits the station declaration; conflicting explicit values refuse.")]
     public int? SweepTimeoutMilliseconds { get; set; }
     [Display("Ungated zero-span normal mode confirmed", Group: "Sweep qualification", Description: "Null inherits a station declaration; false is an explicit denial. This is host commissioning, not live physical proof.")]
@@ -195,8 +195,7 @@ public sealed partial class RegisteredInstrument : Instrument
             _ = DeviceDriverCatalog.AvailableOperations(binding);
             _ = Presentation(binding, policy);
             var connection = new RegisteredConnection(Name, binding, journal);
-            var timeout = binding.TimeoutMilliseconds ?? IviVisaSessionFactory.DefaultIoTimeoutMilliseconds;
-            var transport = _shutdown?.Connector ?? connector?.Invoke(TimeSpan.FromMilliseconds(timeout))
+            var transport = _shutdown?.Connector ?? connector?.Invoke(TimeSpan.FromMilliseconds(binding.TimeoutMilliseconds))
                 ?? throw new InvalidOperationException("No HardwareTest device connector is registered.");
             if (policy == DeviceExecutionPolicy.OwnedWorkflows) client = DeviceDriverCatalog.OpenClient(binding, transport);
             else handle = DeviceDriverCatalog.Open(binding, transport);
@@ -314,8 +313,6 @@ public sealed partial class RegisteredInstrument : Instrument
             ["Endpoint"] = binding.Address,
             ["DriverId"] = binding.DriverId,
             ["ExecutionPolicy"] = policy.ToString(),
-            ["IoTimeoutMilliseconds"] = (binding.TimeoutMilliseconds ?? IviVisaSessionFactory.DefaultIoTimeoutMilliseconds).ToString(System.Globalization.CultureInfo.InvariantCulture),
-            ["IoTimeoutSource"] = binding.IoTimeoutSource.ToString(),
             ["SweepTimeoutMilliseconds"] = binding.SweepTimeoutMilliseconds?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "DriverDefault",
             ["SweepTimeoutSource"] = binding.SweepTimeoutSource.ToString(),
             ["UngatedZeroSpanNormalModeConfirmed"] = (binding.UngatedZeroSpanNormalModeConfirmed ?? false).ToString(),

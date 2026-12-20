@@ -1,5 +1,4 @@
 using System.IO.Compression;
-using System.Xml.Linq;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Plugins.Instruments;
 using InstrumentComponents.Drivers;
@@ -318,59 +317,6 @@ public sealed class AlphaDeviceWorkflowTests : IDisposable
             Assert.DoesNotContain(Operation.Shutdown, handle.Operations);
         }
         connector.AssertComplete();
-    }
-
-    [Theory]
-    [InlineData(null)]
-    [InlineData("5000")]
-    [InlineData("30000")]
-    public void Authoring_preserves_io_timeout_presence_across_compile_import_and_resave(string? timeout)
-    {
-        var home = Home();
-        _ = AuthoringInstrumentCatalog.Discover(home);
-        var settings = new Dictionary<string, string> { ["DriverId"] = "keysight.34461a" };
-        if (timeout is not null) settings["IoTimeoutMilliseconds"] = timeout;
-        var slot = new InstrumentRef("Meter", DeviceDriverCatalog.RegisteredTypeId, "GPIB246::7::INSTR") { Settings = settings };
-        var initial = new AuthoringPlanInitializer().Construct(new("timeouts") { Home = home, Instruments = [slot], IncludeSafeShutdown = false });
-        var draft = AuthoringRecipeCatalog.Apply(initial.Draft, "device:DmmMeasureVoltageDc", slot.SlotName);
-        var station = new StationDeviceContext("timeouts", [new(slot.VisaAddress, IoTimeoutMilliseconds: 30_000)]);
-        var compiler = new PlanCompiler(selectedHome: home, stationContext: timeout == "5000" ? null : station);
-        var path = Path.Combine(_root, "timeouts.TapPlan");
-        for (var pass = 0; pass < 2; pass++)
-        {
-            compiler.Save(draft, path);
-            var xml = XDocument.Load(path);
-            var declarations = xml.Descendants("IoTimeoutMilliseconds").ToArray();
-            if (timeout is null)
-            {
-                Assert.All(declarations, element => Assert.Empty(element.Value));
-            }
-            else
-            {
-                Assert.NotEmpty(declarations);
-                Assert.All(declarations, element => Assert.Equal(timeout, element.Value));
-            }
-            if (pass == 0)
-            {
-                // Exercise the old non-nullable XML spelling and actual omission, independent of serializer type hints.
-                foreach (var element in declarations)
-                {
-                    if (timeout is null) element.Remove();
-                    else element.RemoveAttributes();
-                }
-                xml.Save(path);
-            }
-            draft = compiler.Load(path);
-            var restored = Assert.Single(draft.Instruments);
-            Assert.Equal(timeout, restored.Settings.GetValueOrDefault("IoTimeoutMilliseconds"));
-            void CheckStation()
-            {
-                AuthoringInstrumentCatalog.ValidateRegisteredCompatibility(restored, "Device.DmmMeasureVoltageDc",
-                    raw => station.Resolve("timeouts", slot.SlotName, raw));
-            }
-            if (timeout == "5000") Assert.Contains("I/O timeout", Assert.Throws<AuthoringWorkspaceException>(CheckStation).Message);
-            else CheckStation();
-        }
     }
 
     [Fact]

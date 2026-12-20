@@ -15,7 +15,6 @@ public sealed class NativeGpibEndpointDraft(NativeGpibEndpoint endpoint, Action<
     public string Channels { get; set; } = endpoint.Channels;
     public string Outputs { get; set; } = endpoint.Outputs;
     public string Commissioning { get; set; } = endpoint.Commissioning;
-    public string? IoTimeoutMilliseconds { get; set; } = endpoint.IoTimeoutMilliseconds?.ToString(CultureInfo.InvariantCulture);
     public string? SweepTimeoutMilliseconds { get; set; } = endpoint.SweepTimeoutMilliseconds?.ToString(CultureInfo.InvariantCulture);
     public bool? UngatedZeroSpanNormalModeConfirmed { get; set; } = endpoint.UngatedZeroSpanNormalModeConfirmed;
     public bool InterfaceClearCommissioned { get; } = endpoint.EnableInterfaceClearOnSafetyStop;
@@ -27,13 +26,10 @@ public sealed class NativeGpibEndpointDraft(NativeGpibEndpoint endpoint, Action<
         int.TryParse(MaxMessageBytes, NumberStyles.None, CultureInfo.InvariantCulture, out var bytes) ? bytes : 0,
         DriverId?.Trim() ?? string.Empty, Channels?.Trim() ?? string.Empty, Outputs?.Trim() ?? string.Empty,
         Commissioning?.Trim() ?? string.Empty,
-        OptionalTimeout(SweepTimeoutMilliseconds), UngatedZeroSpanNormalModeConfirmed, endpoint.Preset,
-        IoTimeoutMilliseconds: OptionalTimeout(IoTimeoutMilliseconds))
+        string.IsNullOrWhiteSpace(SweepTimeoutMilliseconds) ? null
+            : int.TryParse(SweepTimeoutMilliseconds, NumberStyles.None, CultureInfo.InvariantCulture, out var sweep) ? sweep : 0,
+        UngatedZeroSpanNormalModeConfirmed, endpoint.Preset)
     { EnableInterfaceClearOnSafetyStop = InterfaceClearCommissioned };
-
-    // Keep malformed input distinguishable from a blank field for endpoint validation.
-    private static int? OptionalTimeout(string? value) => string.IsNullOrWhiteSpace(value) ? null
-        : int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var timeout) ? timeout : 0;
 }
 
 public partial class SettingsViewModel

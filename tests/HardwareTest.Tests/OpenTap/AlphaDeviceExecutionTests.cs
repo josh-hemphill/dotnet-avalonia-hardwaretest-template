@@ -390,7 +390,8 @@ public sealed class AlphaDeviceExecutionTests
         var broker = new FaultBroker { Fault = fault };
         var session = new OpenTapSession(new() { UseMockVisa = true, DataDirectory = root.Path }, visaBroker: broker);
         var prefix = Guid.NewGuid().ToString("N");
-        var path = SaveFaultPlan(root.Path, prefix, fault == "timeout" ? 100 : null);
+        var path = SaveFaultPlan(root.Path, prefix);
+        if (fault == "timeout") File.WriteAllText(path, File.ReadAllText(path).Replace("<IoTimeoutMilliseconds>5000", "<IoTimeoutMilliseconds>100", StringComparison.Ordinal));
         await session.LoadPlanAsync(path);
         var running = session.RunAsync();
         if (fault.StartsWith("cancel", StringComparison.Ordinal))
@@ -436,9 +437,9 @@ public sealed class AlphaDeviceExecutionTests
         Assert.Equal(releasedBefore + 5, broker.SuccessfulCloses);
     }
 
-    private static string SaveFaultPlan(string root, string prefix, int? ioTimeout = null)
+    private static string SaveFaultPlan(string root, string prefix)
     {
-        var path = SavePlan(root, ioTimeout); File.WriteAllText(path, File.ReadAllText(path).Replace("MOCK::", "MOCK::" + prefix + "::", StringComparison.Ordinal)); return path;
+        var path = SavePlan(root); File.WriteAllText(path, File.ReadAllText(path).Replace("MOCK::", "MOCK::" + prefix + "::", StringComparison.Ordinal)); return path;
     }
 
     [Fact]

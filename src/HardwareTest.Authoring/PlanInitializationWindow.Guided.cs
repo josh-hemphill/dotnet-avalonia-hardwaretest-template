@@ -78,7 +78,7 @@ public sealed partial class PlanInitializationWindow
             _hardware.SelectedIndex = 0;
         }
 
-        _timeout.Text = state.TimeoutText ?? string.Empty;
+        _timeout.Text = state.TimeoutText ?? "5000";
         _commissioning.Text = state.CommissioningText ?? string.Empty;
         for (var index = 0; index < GuidedText.Length; index++) GuidedText[index].Text = state.Text[index];
         for (var index = 0; index < GuidedToggles.Length; index++) GuidedToggles[index].IsChecked = state.Toggles[index];

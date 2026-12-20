@@ -86,7 +86,7 @@ internal sealed class PlanDeviceOverlay : IDisposable
                 {
                     var raw = InstrumentResourceAccess.GetResource(resource);
                     var address = InstrumentResourceAccess.UsesVisaAddress(resource)
-                        ? context.ResolveVisaAddress(context.PlanId, slot, resource, raw) : context.ResolveIndependentAddress(slot, raw);
+                        ? context.Resolve(context.PlanId, slot, new("", raw)).Address : context.ResolveIndependentAddress(slot, raw);
                     if (legacy.TryGetValue(resource, out var previous) && previous != address) throw new InvalidOperationException($"Slot '{slot}' has conflicting overrides.");
                     if (address != raw && !InstrumentResourceAccess.HasWritableResourceProperty(resource))
                         throw new InvalidOperationException($"Slot '{slot}' has a read-only selected address and cannot be rebound safely.");

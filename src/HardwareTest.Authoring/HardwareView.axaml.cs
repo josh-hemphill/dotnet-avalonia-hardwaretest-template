@@ -116,7 +116,9 @@ public partial class HardwareView : UserControl
             {
                 target = BindingAddressBox;
             }
-            else if (vm.HasInvalidHardwareEditTimeout())
+            else if (!string.IsNullOrWhiteSpace(vm.HardwareEditTimeout)
+                && vm.HardwareEditType.ConfigurationFields.Contains("IoTimeoutMilliseconds")
+                && (!int.TryParse(vm.HardwareEditTimeout, out var timeout) || timeout <= 0))
             {
                 target = BindingTimeoutBox;
             }

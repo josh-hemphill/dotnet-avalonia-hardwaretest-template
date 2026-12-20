@@ -25,7 +25,6 @@ public sealed partial class AuthoringWorkspaceViewModel
             if (!SetField(ref field, value)) return;
             if (value is not null) NewInstrumentTypeId = DeviceDriverCatalog.RegisteredTypeId;
             NewDeviceCommissioning = string.Empty;
-            NewDeviceIoTimeoutMilliseconds = string.Empty;
             NewDeviceSweepTimeoutMilliseconds = null;
             NewDeviceUngatedZeroSpanNormalModeConfirmed = null;
             OnPropertyChanged(nameof(NewDeviceSweepBindingOptions));
@@ -99,7 +98,6 @@ public sealed partial class AuthoringWorkspaceViewModel
     }
     public string EditDeviceChannels { get; set => SetField(ref field, value ?? string.Empty); } = string.Empty;
     public DeviceSweepBindingOptions? NewDeviceSweepBindingOptions => NewDeviceDriver?.SweepBindingOptions;
-    public string NewDeviceIoTimeoutMilliseconds { get; set => SetField(ref field, value ?? string.Empty); } = string.Empty;
     public int? NewDeviceSweepTimeoutMilliseconds { get; set => SetField(ref field, value); }
     public bool? NewDeviceUngatedZeroSpanNormalModeConfirmed { get; set => SetField(ref field, value); }
     public int? EditDeviceSweepTimeoutMilliseconds { get; set => SetField(ref field, value); }
@@ -138,8 +136,6 @@ public sealed partial class AuthoringWorkspaceViewModel
             ["Commissioning"] = NewDeviceCommissioning.Trim(),
             ["ExecutionPolicy"] = nameof(DeviceExecutionPolicy.OwnedWorkflows)
         };
-        if (!string.IsNullOrWhiteSpace(NewDeviceIoTimeoutMilliseconds))
-            settings["IoTimeoutMilliseconds"] = NewDeviceIoTimeoutMilliseconds.Trim();
         if (NewDeviceSweepTimeoutMilliseconds is { } sweep)
             settings["SweepTimeoutMilliseconds"] = sweep.ToString(System.Globalization.CultureInfo.InvariantCulture);
         if (NewDeviceUngatedZeroSpanNormalModeConfirmed is { } ungated)

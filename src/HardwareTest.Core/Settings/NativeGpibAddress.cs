@@ -17,11 +17,11 @@ internal static class NativeGpibAddress
         return null;
     }
 
-    public static string? ValidationError(IEnumerable<(string? Address, int MaxMessageBytes, int? SweepTimeoutMilliseconds, int? IoTimeoutMilliseconds)> endpoints)
+    public static string? ValidationError(IEnumerable<(string? Address, int MaxMessageBytes, int? SweepTimeoutMilliseconds)> endpoints)
     {
         var addresses = new HashSet<string>(StringComparer.Ordinal);
         var row = 0;
-        foreach (var (address, maxMessageBytes, sweepTimeoutMilliseconds, ioTimeoutMilliseconds) in endpoints)
+        foreach (var (address, maxMessageBytes, sweepTimeoutMilliseconds) in endpoints)
         {
             if (++row > 256) return "At most 256 native GPIB endpoints may be commissioned.";
             if (!TryParse(address, out _, out _, out _))
@@ -30,8 +30,6 @@ internal static class NativeGpibAddress
                 return $"Native GPIB address '{address}' is configured more than once.";
             if (maxMessageBytes is < 1 or > 1_000_000)
                 return $"Native GPIB address '{address}' needs a message bound of 1–1,000,000 bytes.";
-            if (ioTimeoutMilliseconds is < 100 or > 120_000)
-                return $"Native GPIB address '{address}' needs an I/O timeout of 100–120,000 milliseconds when specified.";
             if (sweepTimeoutMilliseconds is <= 0 or > 600_000)
                 return $"Native GPIB address '{address}' needs a sweep timeout of 1–600,000 milliseconds when specified.";
         }

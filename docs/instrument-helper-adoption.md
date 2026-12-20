@@ -43,13 +43,8 @@ with their run/error reporting and must not turn a later abort into success.
 
 `SweepTimeoutMilliseconds` is optional and separate from the bounded transfer
 `IoTimeoutMilliseconds`. Sweep/completion budget accepts 1..600000 ms; transfer
-budget remains 100..120000 ms. The registered resource and the raw
-`DeviceBinding.TimeoutMilliseconds` now accept null. Rebuild consumers of these
-properties with the matching plugin. Leave a plan timeout unset to inherit
-`nativeGpibEndpoints[].ioTimeoutMilliseconds` and use the resolved binding for
-execution. A saved 5000 ms is explicit. The host uses 5000 ms by default only
-when both declarations are absent. Different explicit values for either budget
-block opening. See [transfer configuration and rollback](station-transport-and-acceptance.md#set-a-transfer-timeout).
+budget remains 100..120000 ms. Omission can inherit station data. Explicit plan
+and station conflicts refuse, including different explicit sweep budgets.
 
 `UngatedZeroSpanNormalModeConfirmed` on the registered resource is nullable:
 omitted/null inherits, false explicitly denies, true is a host declaration. The

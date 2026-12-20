@@ -56,8 +56,8 @@
             </ComboBox>
             <TextBlock x:Name="BindingAddressLabel" Grid.Row="1" Text="Address" VerticalAlignment="Center" TextWrapping="Wrap"/>
             <TextBox x:Name="BindingAddressBox" Grid.Row="1" Grid.Column="1" Text="{Binding HardwareEditAddress, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Hardware adapter address" AutomationProperties.LabeledBy="{Binding #BindingAddressLabel}"/>
-            <TextBlock x:Name="BindingTimeoutLabel" Grid.Row="2" Text="I/O timeout (ms)" VerticalAlignment="Center" TextWrapping="Wrap" ToolTip.Tip="{Binding HardwareEditType, Converter={x:Static vm:InstrumentTimeoutLabelConverter.Instance}}"/>
-            <TextBox x:Name="BindingTimeoutBox" Grid.Row="2" Grid.Column="1" Text="{Binding HardwareEditTimeout, UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding HardwareEditType, Converter={x:Static vm:InstrumentTimeoutSupportConverter.Instance}}" PlaceholderText="Inherit station or adapter default" AutomationProperties.Name="Hardware adapter timeout" AutomationProperties.LabeledBy="{Binding #BindingTimeoutLabel}" AutomationProperties.HelpText="{Binding HardwareEditType, Converter={x:Static vm:InstrumentTimeoutLabelConverter.Instance}}" ToolTip.Tip="{Binding HardwareEditType, Converter={x:Static vm:InstrumentTimeoutLabelConverter.Instance}}"/>
+            <TextBlock x:Name="BindingTimeoutLabel" Grid.Row="2" Text="Timeout (ms)" VerticalAlignment="Center" TextWrapping="Wrap" ToolTip.Tip="{Binding HardwareEditType, Converter={x:Static vm:InstrumentTimeoutLabelConverter.Instance}}"/>
+            <TextBox x:Name="BindingTimeoutBox" Grid.Row="2" Grid.Column="1" Text="{Binding HardwareEditTimeout, UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding HardwareEditType, Converter={x:Static vm:InstrumentTimeoutSupportConverter.Instance}}" PlaceholderText="Adapter default" AutomationProperties.Name="Hardware adapter timeout" AutomationProperties.LabeledBy="{Binding #BindingTimeoutLabel}" AutomationProperties.HelpText="{Binding HardwareEditType, Converter={x:Static vm:InstrumentTimeoutLabelConverter.Instance}}" ToolTip.Tip="{Binding HardwareEditType, Converter={x:Static vm:InstrumentTimeoutLabelConverter.Instance}}"/>
           </Grid>
               <StackPanel Spacing="8" IsVisible="{Binding IsEditingRegisteredDevice}">
                 <TextBlock Text="Vendor and model" FontWeight="SemiBold"/>
@@ -138,8 +138,6 @@
             <ComboBox.ItemTemplate><DataTemplate x:DataType="devices:DeviceDriverInfo"><TextBlock Text="{Binding Summary}" TextWrapping="Wrap" MaxWidth="460"/></DataTemplate></ComboBox.ItemTemplate>
           </ComboBox>
           <TextBlock Text="{Binding NewDeviceGuidance}" TextWrapping="Wrap" Classes="purpose"/>
-          <TextBlock Text="I/O timeout per transfer (100–120000 ms)"/>
-          <TextBox Text="{Binding NewDeviceIoTimeoutMilliseconds, UpdateSourceTrigger=PropertyChanged}" PlaceholderText="Inherit station or use 5000 ms" AutomationProperties.Name="New device I/O timeout milliseconds"/>
           <StackPanel Spacing="4" IsVisible="{Binding HasNewDeviceCommissioningOptions}">
             <TextBlock Text="Confirmed commissioning"/>
             <ComboBox ItemsSource="{Binding NewDeviceCommissioningOptions}" SelectedItem="{Binding NewDeviceCommissioningChoice, Mode=TwoWay}" PlaceholderText="Select a confirmed mode" AutomationProperties.Name="New device commissioning mode">

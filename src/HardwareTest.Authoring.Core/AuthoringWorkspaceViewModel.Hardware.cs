@@ -1,6 +1,4 @@
 using System.Collections.Frozen;
-using System.Globalization;
-using HardwareTest.Core.Hardware;
 
 namespace HardwareTest.Authoring;
 
@@ -127,15 +125,6 @@ public sealed partial class AuthoringWorkspaceViewModel
         RaiseHardwareEditorContext();
     }
 
-    public bool HasInvalidHardwareEditTimeout()
-        => !string.IsNullOrWhiteSpace(HardwareEditTimeout)
-            && HardwareEditType?.ConfigurationFields.Contains("IoTimeoutMilliseconds") == true
-            && (!TryParseHardwareEditTimeout(out var timeout)
-                || timeout is < IviVisaSessionFactory.MinIoTimeoutMilliseconds or > IviVisaSessionFactory.MaxIoTimeoutMilliseconds);
-
-    private bool TryParseHardwareEditTimeout(out int timeout)
-        => int.TryParse(HardwareEditTimeout, NumberStyles.Integer, CultureInfo.InvariantCulture, out timeout);
-
     private InstrumentRef HardwareEditorBinding(string name)
     {
         var adapter = HardwareEditType ?? throw new AuthoringWorkspaceException("Choose a registered adapter.");
@@ -145,9 +134,9 @@ public sealed partial class AuthoringWorkspaceViewModel
         {
             if (!adapter.ConfigurationFields.Contains("IoTimeoutMilliseconds"))
                 throw new AuthoringWorkspaceException("This adapter does not support I/O timeout configuration.");
-            if (!TryParseHardwareEditTimeout(out var timeout) || timeout <= 0)
+            if (!int.TryParse(HardwareEditTimeout, out var timeout) || timeout <= 0)
                 throw new AuthoringWorkspaceException("I/O timeout must be a positive integer in milliseconds.");
-            settings["IoTimeoutMilliseconds"] = timeout.ToString(CultureInfo.InvariantCulture);
+            settings["IoTimeoutMilliseconds"] = timeout.ToString(System.Globalization.CultureInfo.InvariantCulture);
         }
         if (IsEditingRegisteredDevice)
         {

@@ -1,9 +1,6 @@
-using System.Text.Json;
 using HardwareTest.Core.Settings;
 using HardwareTest.OpenTap.Host;
-using HardwareTest.OpenTap.Host.Worker;
 using HardwareTest.OpenTap.Plugins.Instruments;
-using HardwareTest.Tests.Fixtures;
 using OpenTap;
 using Xunit;
 
@@ -13,58 +10,6 @@ namespace HardwareTest.Tests.OpenTap;
 public sealed class StationDeviceContextTests
 {
     public StationDeviceContextTests() => _ = PublishedLibraryMetadataFixture.Assembly;
-    [Fact]
-    public void Deployment_timeout_only_route_inherits_the_plan_driver()
-    {
-        var settings = JsonSerializer.Deserialize("""
-            {"nativeGpibEndpoints":[{"address":"GPIB246::7::INSTR","ioTimeoutMilliseconds":30000}]}
-            """, WorkerJsonContext.Default.AppSettings)!;
-        var context = StationDeviceContext.ForDeployment("plan", settings);
-        var instrument = new RegisteredInstrument { DriverId = "keysight.34461a", VisaAddress = "GPIB246::7::INSTR" };
-        var effective = context.Resolve("plan", "meter", instrument.Binding);
-        Assert.Equal(instrument.DriverId, effective.DriverId);
-        Assert.Equal(30_000, effective.TimeoutMilliseconds);
-    }
-
-    [Theory]
-    [InlineData(99)]
-    [InlineData(120_001)]
-    public void Invalid_timeout_only_route_is_rejected_even_without_a_step(int milliseconds)
-    {
-        var settings = new AppSettings { NativeGpibEndpoints = [new("GPIB246::7::INSTR", IoTimeoutMilliseconds: milliseconds)] };
-        Assert.Contains("I/O timeout", Assert.Throws<ArgumentException>(() => StationDeviceContext.ForDeployment("plan", settings)).Message);
-        Assert.Contains("I/O timeout", Assert.Throws<InvalidDataException>(() => WorkerStartupConfiguration.Prepare(settings)).Message);
-        Assert.Contains("I/O timeout", Assert.Throws<InvalidDataException>(() => new NativeGpibTransport(settings.NativeGpibEndpoints)).Message);
-    }
-
-    [Theory]
-    [InlineData(null, 30_000, true)]
-    [InlineData(5000, 5000, true)]
-    [InlineData(5000, 30_000, false)]
-    [InlineData(null, 99, false)]
-    [InlineData(null, 120_001, false)]
-    public void Installed_validation_composes_timeout_only_routes_with_saved_xml(int? authored, int station, bool valid)
-    {
-        using var root = new TempDataDirectory();
-        var path = Path.Combine(root.Path, "meter.TapPlan");
-        var plan = new TestPlan();
-        plan.ChildTestSteps.Add(new DeviceOperationStep
-        {
-            Instrument = new RegisteredInstrument { Name = "Meter", DriverId = "keysight.34461a", IoTimeoutMilliseconds = authored },
-            Operation = "QueryIdentity",
-        });
-        plan.ChildTestSteps.Add(new HardwareTest.OpenTap.Plugins.Basic.SafeShutdownStep());
-        plan.Save(path);
-        var settings = new AppSettings
-        {
-            NativeGpibEndpoints = [new("GPIB246::7::INSTR", IoTimeoutMilliseconds: station)],
-            PlanSlotOverrides = [new() { PlanId = "meter", SlotName = "Meter", Resource = "GPIB246::7::INSTR" }],
-        };
-        var report = PlanContractValidator.ValidateFile(path, new() { Settings = settings, ValidateNativeInventory = true });
-        if (valid) Assert.False(report.HasErrors, string.Join(" / ", report.Findings.Select(f => f.Message)));
-        else Assert.Contains(report.Findings, f => f.Severity == PlanContractSeverity.Error && f.Message.Contains("I/O timeout", StringComparison.Ordinal));
-    }
-
     [Fact]
     public void Context_owns_declarations_resolves_slot_then_alias_and_preserves_nullable_provenance()
     {

@@ -1,6 +1,5 @@
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
 using System.Threading.Channels;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Settings;
@@ -25,34 +24,6 @@ public sealed class NativeGpibSimulationTests
     public NativeGpibSimulationTests() => _ = PublishedLibraryMetadataFixture.Assembly;
 
     private const string Address = "GPIB247::6::INSTR";
-
-    [Fact]
-    public async Task Production_worker_publishes_the_timeout_inherited_from_a_transport_only_route()
-    {
-        using var root = new TempDataDirectory();
-        var profile = WriteScript(root.Path, ":MEAS:VOLT:DC?", response: "1.25");
-        var settings = Settings(root.Path, profile);
-        settings.NativeGpibEndpoints = [new(Address, IoTimeoutMilliseconds: 30_000)];
-        var plan = new TestPlan();
-        plan.ChildTestSteps.Add(new DeviceOperationStep
-        {
-            Instrument = new RegisteredInstrument { Name = "DMM", DriverId = "keysight.34461a", VisaAddress = Address },
-            Operation = "DmmMeasureVoltageDc",
-            PublicationPolicy = InstrumentComponents.OpenTap.CatalogPublicationPolicy.TypedV1,
-        });
-        var path = Path.Combine(root.Path, "transfer.TapPlan");
-        plan.Save(path);
-        File.WriteAllText(Path.ChangeExtension(path, ".program.json"), """{"nativeGpibSimulationScenario":"native-idn"}""");
-        using var worker = new OpenTapWorkerClient(settings);
-        await worker.LoadPlanAsync(path);
-        var result = await worker.RunAsync().WaitAsync(TimeSpan.FromSeconds(30));
-        Assert.True(result.Result == RunResult.Passed, result.ErrorMessage);
-        var sample = Assert.Single(result.Samples);
-        Assert.Equal(1.25, sample.Value);
-        using var claims = JsonDocument.Parse(sample.InstrumentResult!.Parameters["HostDeclaredCommissioning"]);
-        Assert.Equal("30000", claims.RootElement.GetProperty("IoTimeoutMilliseconds").GetString());
-        Assert.Equal("Station", claims.RootElement.GetProperty("IoTimeoutSource").GetString());
-    }
 
     [Fact]
     public async Task Production_worker_replays_native_gpib_and_a_named_mock_serial_slot()
@@ -287,11 +258,11 @@ public sealed class NativeGpibSimulationTests
     }
 
     private static NativeGpibSimulationProfile WriteScript(string directory, string request, bool waitForSafetyStop = false,
-        bool requireExtraQuery = false, string response = "KEYSIGHT TECHNOLOGIES,34461A,MY0000,1.0")
+        bool requireExtraQuery = false)
     {
         var path = Path.Combine(directory, "native-transcript.json");
         var requestBytes = Convert.ToBase64String(Encoding.ASCII.GetBytes(request));
-        var responseBytes = Convert.ToBase64String(Encoding.ASCII.GetBytes(response));
+        var responseBytes = Convert.ToBase64String(Encoding.ASCII.GetBytes("KEYSIGHT TECHNOLOGIES,34461A,MY0000,1.0"));
         var extraQuery = requireExtraQuery ? $$"""{"kind":"query","request":"{{requestBytes}}","reply":"{{responseBytes}}"},""" : string.Empty;
         File.WriteAllText(path, $$"""
             {"version":1,"scenario":"native-idn","routes":[{"address":"{{Address}}","operations":[
