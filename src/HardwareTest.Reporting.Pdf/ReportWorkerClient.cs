@@ -363,7 +363,9 @@ public static class ReportWorkerClient
                 if (process.TotalProcessorTime > ReportWorkerLimits.MaxCpuTime)
                     throw new InvalidDataException("Report worker exceeded its CPU-time limit.");
             }
-            catch (InvalidOperationException) when (process.HasExited)
+            // A short-lived renderer can exit between HasExited and the OS statistics read.
+            // On Linux, Process.GetStat reports that race as a Win32Exception.
+            catch (Exception error) when (error is InvalidOperationException or Win32Exception && process.HasExited)
             {
                 break;
             }

@@ -94,6 +94,34 @@ public sealed class ReportWorkerContainmentTests : IDisposable
         Assert.True(process.HasExited);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_process_stat_error_is_ignored_only_after_confirmed_exit(bool exitDuringRead)
+    {
+        var process = new FakeProcess { ExitDuringCpuRead = exitDuringRead };
+        var output = Directory.CreateDirectory(Path.Combine(root, ReportWorkerClient.OutputDirectoryName));
+        await File.WriteAllTextAsync(Path.Combine(output.FullName, ReportWorkerClient.ResponseFileName),
+            """{"success":true,"pageCount":3}""");
+
+        var exchange = ExchangeAsync(process, TimeSpan.FromSeconds(5), CancellationToken.None);
+        if (exitDuringRead)
+        {
+            var result = await exchange;
+            Assert.True(result.Success);
+            Assert.Equal(3, result.PageCount);
+            Assert.Equal(0, process.KillCalls);
+        }
+        else
+        {
+            var error = await Assert.ThrowsAsync<System.ComponentModel.Win32Exception>(() => exchange);
+            Assert.Equal("Process statistics unavailable.", error.Message);
+            Assert.Equal(1, process.KillCalls);
+        }
+        Assert.Equal(1, process.WaitCalls);
+        Assert.True(process.HasExited);
+    }
+
     [Fact]
     public async Task Failed_readiness_is_reaped_without_start_signal()
     {
@@ -153,7 +181,16 @@ public sealed class ReportWorkerContainmentTests : IDisposable
         public bool HasExited { get; set; }
         public int ExitCode => 0;
         public long WorkingSet64 => 0;
-        public TimeSpan TotalProcessorTime => TimeSpan.Zero;
+        public bool? ExitDuringCpuRead { get; init; }
+        public TimeSpan TotalProcessorTime
+        {
+            get
+            {
+                if (ExitDuringCpuRead is not { } exit) return TimeSpan.Zero;
+                HasExited = exit;
+                throw new System.ComponentModel.Win32Exception("Process statistics unavailable.");
+            }
+        }
         public int KillCalls { get; private set; }
         public int WaitCalls { get; private set; }
 

@@ -154,8 +154,10 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
         // Retention can remove run.json while an existing verdict remains in
         // this suite or another saved suite. Defer those updates until render succeeds.
         var existingMembers = committed?.PlanRuns.ToDictionary(member => member.RunId, member => member.SchemaVersion) ?? [];
+        // A pre-upgrade suite ID may also be a member of another suite.
+        // Recheck that claim even when this suite's own membership is unchanged.
         await SuiteMembership.RequireAvailableAsync(_runStore, _runsDirectory, candidate.PlanRuns, candidate.SuiteRunId,
-            committed is null || candidate.PlanRuns.Count != committed.PlanRuns.Count, cancellationToken, existingMembers).ConfigureAwait(false);
+            checkMembers: true, cancellationToken, existingMembers).ConfigureAwait(false);
         var aggregate = await _runStore.LoadAsync(candidate.SuiteRunId, cancellationToken).ConfigureAwait(false);
         if (render is not null)
         {

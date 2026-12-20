@@ -136,8 +136,17 @@ public sealed class OperatorPersonaJourneyTests
             await OpenSavedResultAsync(window, main, incomingId);
             Capture(window, "persona-incoming-saved-result", dark, width, height, font);
             var results = window.GetVisualDescendants().OfType<ResultsView>().Single(view => view.IsEffectivelyVisible);
+            // History arrives after the first detail frame and can move the close button.
+            // At large fonts the list, including Search, is hidden until detail closes.
+            await E2EHarness.WaitUntilAsync(() => main.Results.HasHistory && main.Results.OpenedRun?.RunId == incomingId,
+                failureMessage: "The incoming result did not finish loading its DUT history.");
+            Settle(window);
             OperatorWorkflowUiTests.Click(results.FindControl<Button>("ResultsCloseButton")!);
-            Type(window, results.FindControl<TextBox>("ResultsSearchBox")!, departingId);
+            var search = results.FindControl<TextBox>("ResultsSearchBox")!;
+            await E2EHarness.WaitUntilAsync(() => !main.Results.ShowDetail && search.IsEffectivelyVisible
+                && search.IsEffectivelyEnabled && search.Bounds.Width > 0 && search.Bounds.Height > 0,
+                failureMessage: "Closing the incoming result did not restore the searchable results list.");
+            Type(window, search, departingId);
             await E2EHarness.WaitUntilAsync(() => main.Results.Runs.Count == 1
                 && main.Results.Runs[0].RunId == departingId);
             var list = results.FindControl<ListBox>("RunResultsList")!;
