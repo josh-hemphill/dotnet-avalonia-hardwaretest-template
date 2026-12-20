@@ -67,6 +67,46 @@ public sealed class FocusedHardwareWorkflowTests
         Assert.True(draft.ContentEquals(AuthoringDocumentSnapshot.Capture(vm.SelectedProgram!)));
     }
 
+    [AvaloniaTheory]
+    [InlineData("99", "100")]
+    [InlineData("120001", "120000")]
+    public async Task Out_of_range_binding_timeout_returns_focus_and_accepts_the_corrected_limit(string invalid, string corrected)
+    {
+        using var fixture = new AuthoringUiFixture(rememberWorkspace: true);
+        var window = fixture.Show();
+        fixture.OpenRememberedWorkspace();
+        await fixture.WaitForReadinessAsync();
+        CurrentHardwareUiFixture.Prepare(fixture);
+        await fixture.WaitForReadinessAsync();
+        var vm = fixture.ViewModel;
+        _ = vm.InitializePlan(new("binding-timeout")
+        {
+            Instruments = [new("Supply", CurrentHardwareUiFixture.TypeId, "TCPIP::192.0.2.1::INSTR")]
+        });
+        await fixture.WaitForReadinessAsync();
+        fixture.NavigateTask(1);
+        AuthoringUiFixture.Click(fixture.Control<Button>("Load selected binding"));
+        var before = AuthoringDocumentSnapshot.Capture(vm.SelectedProgram!);
+        var timeout = fixture.Control<TextBox>("Hardware adapter timeout");
+        var review = fixture.Control<Button>("Review binding change");
+        fixture.Type(timeout, invalid);
+        Assert.True(review.Focus());
+        AuthoringUiFixture.Click(review);
+        Assert.Empty(window.OwnedWindows);
+        Assert.Contains("between 100 and 120000 milliseconds", vm.Error);
+        Assert.Equal(invalid, timeout.Text);
+        Assert.True(before.ContentEquals(AuthoringDocumentSnapshot.Capture(vm.SelectedProgram!)));
+        Assert.True(timeout.IsFocused);
+        ResponsiveShellTests.Inside(timeout, window);
+
+        fixture.Type(timeout, corrected);
+        AuthoringUiFixture.Click(review);
+        var dialog = Assert.Single(window.OwnedWindows);
+        AuthoringUiFixture.Click(fixture.Control<Button>("Apply reviewed binding", dialog));
+        Assert.Equal(corrected, vm.SelectedInstrument!.Settings["IoTimeoutMilliseconds"]);
+        Assert.True(review.IsFocused);
+    }
+
     [AvaloniaFact]
     public async Task Invalid_binding_address_returns_focus_without_changing_the_applied_binding()
     {

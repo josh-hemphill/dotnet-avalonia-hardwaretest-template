@@ -98,9 +98,6 @@ internal sealed class NativeGpibTransport
     internal StationDeviceContext CreateContext(string planId, IReadOnlyDictionary<string, string> slotAddresses)
         => new(planId, _routes.Values.Select(route => route.Settings), slotAddresses, _approvedAliases);
     internal DeviceBinding ResolveBinding(DeviceBinding plan) => _bindingContext.Resolve("native-route", "direct-open", plan);
-    private static DeviceBinding StationBinding(NativeGpibEndpoint station)
-        => new(station.DriverId, station.Address, station.Channels ?? "", station.Outputs ?? "", station.Commissioning ?? "",
-            SweepTimeoutMilliseconds: station.SweepTimeoutMilliseconds, UngatedZeroSpanNormalModeConfirmed: station.UngatedZeroSpanNormalModeConfirmed);
 
     public MessageCapabilities? Capabilities(string address) => _routes.TryGetValue(HostBusOwnership.ResolveOpenAddress(address), out var route)
         ? new(route.Settings.MaxMessageBytes, EndOfMessage: true, RawMessages: true, StatusByte: true,
@@ -128,7 +125,9 @@ internal sealed class NativeGpibTransport
         if (!string.IsNullOrWhiteSpace(station.DriverId) && driverId != station.DriverId)
             throw new InvalidOperationException($"'{address}' is commissioned for driver '{station.DriverId}'.");
         var duration = BoundTimeout(timeout);
-        var binding = DeviceBindingSettings.Merge(new(driverId, station.Address, TimeoutMilliseconds: (int)duration.TotalMilliseconds), StationBinding(station));
+        // The published provider supplies a concrete budget, including when it is 5000 ms.
+        var binding = DeviceBindingSettings.Merge(new(driverId, station.Address, TimeoutMilliseconds: (int)duration.TotalMilliseconds),
+            StationDeviceContext.RouteBinding(station));
         var endpoint = new Endpoint(DeviceDriverCatalog.Find(driverId).EndpointScheme, station.Address);
         var provider = new OpenTapGpibDeviceProvider(
             connector => [DeviceDriverCatalog.CreateFactory(binding,

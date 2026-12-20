@@ -90,6 +90,90 @@ public sealed class NativeGpibTransportTests
         Assert.True(visa.Disposed);
     }
 
+    [Theory]
+    [InlineData(null, null, 5000, BindingSettingSource.Unspecified)]
+    [InlineData(5000, null, 5000, BindingSettingSource.Plan)]
+    [InlineData(30_000, null, 30_000, BindingSettingSource.Plan)]
+    [InlineData(null, 100, 100, BindingSettingSource.Station)]
+    [InlineData(null, 30_000, 30_000, BindingSettingSource.Station)]
+    [InlineData(null, 120_000, 120_000, BindingSettingSource.Station)]
+    [InlineData(5000, 5000, 5000, BindingSettingSource.PlanAndStation)]
+    [InlineData(30_000, 30_000, 30_000, BindingSettingSource.PlanAndStation)]
+    public void Registered_transfer_uses_composed_io_timeout_and_reports_its_source(
+        int? plan, int? station, int expected, BindingSettingSource source)
+    {
+        var visa = MakeVisa();
+        visa.Reply = "1.25"u8.ToArray();
+        var opened = 0;
+        var native = new NativeGpibTransport([new(Address, IoTimeoutMilliseconds: station)], (_, _, milliseconds) =>
+        {
+            opened++;
+            Assert.Equal(expected, milliseconds);
+            return visa.Session;
+        });
+        var device = new RegisteredInstrument
+        {
+            DriverId = "keysight.34461a",
+            VisaAddress = Address,
+            IoTimeoutMilliseconds = plan,
+            SweepTimeoutMilliseconds = 75_000,
+            ExecutionPolicy = DeviceExecutionPolicy.OwnedWorkflows,
+        };
+        var broker = UnusedBroker();
+        Assert.True(InstrumentComponentsScpiIo.TryRegisterTransport(broker, native));
+        try
+        {
+            Assert.Equal(source, device.EffectiveBinding.IoTimeoutSource);
+            Assert.Equal(0, opened);
+            device.Open();
+            try
+            {
+                var elapsed = System.Diagnostics.Stopwatch.StartNew();
+                var result = device.Execute(new DmmMeasureVoltageDcRequest(null));
+                Assert.Equal(1.25, result.Reply.IntoQuantity().Value);
+                var claims = result.Context.Presentation!.HostClaims;
+                Assert.Equal(expected.ToString(CultureInfo.InvariantCulture), claims["IoTimeoutMilliseconds"]);
+                Assert.Equal(source.ToString(), claims["IoTimeoutSource"]);
+                Assert.Equal("75000", claims["SweepTimeoutMilliseconds"]);
+                // The native connector deducts elapsed time from the transaction budget.
+                var remaining = Math.Max(1, expected - (int)Math.Ceiling(elapsed.Elapsed.TotalMilliseconds));
+                Assert.InRange(visa.WriteTimeout, remaining, expected);
+                Assert.InRange(visa.ReadTimeout, remaining, expected);
+                Assert.Equal(1, opened);
+            }
+            finally { device.Close(); }
+            Assert.True(visa.Disposed);
+            Assert.Equal(plan, device.IoTimeoutMilliseconds);
+        }
+        finally { _ = InstrumentComponentsScpiIo.TryRegisterProvider(broker); }
+    }
+
+    [Theory]
+    [InlineData(5000, 30_000)]
+    [InlineData(30_000, 5000)]
+    [InlineData(99, null)]
+    [InlineData(120_001, null)]
+    public void Invalid_or_conflicting_registered_timeouts_never_open(int plan, int? station)
+    {
+        var opens = 0;
+        var native = new NativeGpibTransport([new(Address, IoTimeoutMilliseconds: station)], (_, _, _) =>
+        {
+            opens++;
+            throw new InvalidOperationException();
+        });
+        var broker = UnusedBroker();
+        Assert.True(InstrumentComponentsScpiIo.TryRegisterTransport(broker, native));
+        try
+        {
+            var device = new RegisteredInstrument { DriverId = "keysight.34461a", VisaAddress = Address, IoTimeoutMilliseconds = plan };
+            var failure = Assert.Throws<ArgumentException>(device.Open);
+            Assert.Contains("I/O timeout", failure.Message);
+            if (station is not null) Assert.Contains("explicitly disagree", failure.Message);
+            Assert.Equal(0, opens);
+        }
+        finally { _ = InstrumentComponentsScpiIo.TryRegisterProvider(broker); }
+    }
+
     [Fact]
     public void Session_identity_must_match_and_aliases_and_board_addresses_are_rejected()
     {
@@ -107,7 +191,7 @@ public sealed class NativeGpibTransportTests
     {
         var visa = MakeVisa();
         var opened = 0;
-        var native = new NativeGpibTransport([new(Address, DriverId: HpDriver, Commissioning: Commissioning)], (_, _, _) =>
+        var native = new NativeGpibTransport([new(Address, DriverId: HpDriver, Commissioning: Commissioning, IoTimeoutMilliseconds: 1000)], (_, _, _) =>
         {
             opened++;
             return visa.Session;
@@ -132,6 +216,11 @@ public sealed class NativeGpibTransportTests
                 Assert.Empty(assembly.Location);
                 Assert.Equal(32, OwnedInstrumentLibrary.Fingerprint(assembly).Length);
             }
+            // OpenUpstreamDevice requires the published VISA adapter even for a conflicting timeout.
+            var conflict = Assert.Throws<ArgumentException>(() => native.OpenUpstreamDevice(Address, TimeSpan.FromMilliseconds(5000), new DriverSelection()));
+            Assert.Contains("I/O timeout", conflict.Message);
+            Assert.Equal(0, opened);
+
             var providerType = library.GetType(InstrumentComponentsScpiIo.OpenTapScpiIoTypeName, throwOnError: true)!;
             var property = providerType.GetProperty("Provider")!;
             var open = property.PropertyType.GetMethod("Open")!;
@@ -166,12 +255,14 @@ public sealed class NativeGpibTransportTests
         {
             if (method.Name == "Write")
             {
+                visa.WriteTimeout = visa.Timeout;
                 visa.Writes.Add((byte[])args[0]!);
                 return null;
             }
             Assert.Equal("Read", method.Name);
             args[1] = ReadStatus.EndReceived;
-            return new byte[] { 0x0a, 0xab };
+            visa.ReadTimeout = visa.Timeout;
+            return visa.Reply;
         };
         visa.Session = DispatchProxy.Create<IGpibSession, MethodProxy>();
         ((MethodProxy)(object)visa.Session).Handle = (method, args) =>
@@ -190,7 +281,7 @@ public sealed class NativeGpibTransportTests
                 case "get_SecondaryAddress": return Numeric(-1);
                 case "set_TerminationCharacterEnabled": visa.TerminationEnabled = (bool)args[0]!; break;
                 case "set_SendEndEnabled": visa.SendEndEnabled = (bool)args[0]!; break;
-                case "set_TimeoutMilliseconds": break;
+                case "set_TimeoutMilliseconds": visa.Timeout = (int)args[0]!; break;
                 case "get_RawIO": return raw;
                 case "ReadStatusByte": return (StatusByteFlags)0x84;
                 case "Clear": visa.Clears++; break;
@@ -214,6 +305,10 @@ public sealed class NativeGpibTransportTests
         public List<byte[]> Writes { get; } = [];
         public bool TerminationEnabled { get; set; } = true;
         public bool SendEndEnabled { get; set; }
+        public byte[] Reply { get; set; } = [0x0a, 0xab];
+        public int Timeout { get; set; }
+        public int WriteTimeout { get; set; }
+        public int ReadTimeout { get; set; }
         public int Clears { get; set; }
         public bool Disposed { get; set; }
     }

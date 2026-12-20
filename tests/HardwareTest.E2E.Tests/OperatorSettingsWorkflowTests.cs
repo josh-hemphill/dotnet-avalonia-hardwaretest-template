@@ -120,6 +120,8 @@ public sealed class OperatorSettingsWorkflowTests
         await E2EHarness.PumpUiAsync();
         Press("Stage HP 3585B preset");
         Assert.Equal("GPIB0::18::INSTR", Assert.Single(settings.NativeGpibEndpoints).Address);
+        await E2EHarness.PumpUiAsync();
+        Field(view, "Native GPIB I/O timeout").Text = "30000";
 
         await ExpandAsync(view, "Station serial ports");
         Press("Add serial mapping");
@@ -137,6 +139,11 @@ public sealed class OperatorSettingsWorkflowTests
         await E2EHarness.PumpUiAsync();
         Press("Save all settings");
         await E2EHarness.WaitUntilAsync(() => settings.Status.Contains("Restart Operator", StringComparison.Ordinal));
+
+        var store = E2EHarness.RequireApp().Services.GetRequiredService<ISettingsStore>();
+        var reopened = new SettingsStore(store.RootDirectory, store.SettingsPath);
+        await reopened.LoadAsync();
+        Assert.Equal(30_000, Assert.Single(reopened.AppSettings.NativeGpibEndpoints).IoTimeoutMilliseconds);
 
         void Press(string label)
         {

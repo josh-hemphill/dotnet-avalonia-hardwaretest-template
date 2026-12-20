@@ -17,6 +17,7 @@ A directly managed station can set the following fields alongside the existing s
     {
       "address": "GPIB0::7::INSTR",
       "maxMessageBytes": 65536,
+      "ioTimeoutMilliseconds": 30000,
       "appendLineFeed": false,
       "requireTrailingLineFeed": false
     }
@@ -25,6 +26,20 @@ A directly managed station can set the following fields alongside the existing s
 ```
 
 Use a canonical `GPIB<n>::<primary>::INSTR` or `GPIB<n>::<primary>::<secondary>::INSTR` address. Bind the plan instrument or station slot to the same address. Choose an existing Instrument Components driver and supply its required inventory or commissioning settings. For library OpenTAP instruments, the station entry can also declare `driverId`, `channels`, `outputs` and `commissioning` to supply the driver's station-specific configuration.
+
+### Set a transfer timeout
+
+For a slow scope acquisition or counter reading, enter the per-transfer **I/O timeout** under the endpoint in Operator or set `ioTimeoutMilliseconds` in the recipe or settings. Use 100 through 120000 whole milliseconds. The example allows 30 seconds on GPIB0 address 7. The plan can supply the driver even when the station declares only the address and timeout. Save and restart Operator after editing a route.
+
+In Authoring, leave the registered instrument's **I/O timeout** blank to inherit that endpoint's value. A blank station field, omitted JSON member or JSON `null` leaves the plan in control. With both omitted, the effective timeout is 5000 ms. Existing XML such as `<IoTimeoutMilliseconds>5000</IoTimeoutMilliseconds>` remains explicit. When both sides specify a value they must agree. Clear the plan field and recompile to make the plan portable, or match the station value. The published Instrument Components provider always supplies a concrete timeout, so its bounded value must agree with an explicit station setting.
+
+Typed results record the effective `IoTimeoutMilliseconds` and `IoTimeoutSource` in `HostDeclaredCommissioning`. Sources are `Plan`, `Station`, `PlanAndStation` and `Unspecified` (the 5000 ms fallback). This setting leaves sweep, workflow, cleanup, interface-clear and worker stop deadlines unchanged.
+
+Use a matched Authoring, deployment, Operator and Worker build. Deployment checks the pinned release for station timeout support before staging a configured value, including one inherited from saved settings. Operator and Worker require matching protocol versions before loading a plan. Older settings readers can silently ignore a configured timeout, so keep each release’s settings in a separate directory.
+
+Before upgrading, back up the station settings, program, plugins and recipe. To roll back, stop the run, secure equipment, drain the Worker and restore the matching previous release and configuration together. Preserve run evidence and any pending recovery duties. Revalidate the station and its timing before returning it to service.
+
+### Configure sweep and framing
 
 For an HP 3585B, choose **Scalar and markers** (`QualifiedNativeScalarConfirmed`) for its scalar and marker subset, or **Scalar, markers and spectrum traces** (`QualifiedNativeTraceNormalModeConfirmed`) once normal-mode trace acquisition has been qualified. Authoring's hardware editor exposes these choices. The host catalog lists their operation sets in `DeviceDriverCatalog.Find("keysight.hp3585b").CommissioningOptions`. The same values apply to the station's `commissioning` field. The catalog's `SweepBindingOptions` lists the sweep timeout range, the default and the operations enabled by ungated zero-span confirmation. The sweep budget is separate from the per-transfer I/O timeout. The optional `sweepTimeoutMilliseconds` and `ungatedZeroSpanNormalModeConfirmed` fields are available in the deployment recipe, Operator settings and Authoring instrument forms. A blank timeout inherits the station or driver default. A mixed confirmation state leaves the setting unspecified. An explicit false denies ungated zero-span acquisition, and conflicting station and plan declarations are rejected.
 
