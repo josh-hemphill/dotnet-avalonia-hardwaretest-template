@@ -48,6 +48,7 @@ public sealed partial class ProcedureEditorSession
             }
             foreach (var file in _files)
             {
+                ValidateTableKeys(file);
                 if (!AuthoringProgramAssets.ForPlan(manifest, draft.PlanId).Contains(file.Path, StringComparer.Ordinal))
                     throw new AuthoringWorkspaceException($"Declare '{file.Path}' in programAssets for '{draft.PlanId}' and reopen the workspace.");
                 var contents = draft.ImportedData.GetValueOrDefault(file.Path)
@@ -70,7 +71,7 @@ public sealed partial class ProcedureEditorSession
     public bool HasChanges => _changedPlan || _changedData.Count > 0;
     private IEnumerable<XElement> Roots => PlanCompiler.ImportedSteps(_xml.Root?.Element("Steps"));
 
-    public IReadOnlyList<ProcedureEditorItem> Steps() => Roots.SelectMany(root => DescribeSteps(root, 0, null)).ToArray();
+    public IReadOnlyList<ProcedureEditorItem> Steps() => Index.Steps;
 
     private IEnumerable<ProcedureEditorItem> DescribeSteps(XElement step, int depth, string? parentId)
     {
@@ -83,8 +84,12 @@ public sealed partial class ProcedureEditorSession
     }
 
     public IReadOnlyList<ProcedureEditorItem> Items(bool showData, string search)
-        => (showData ? DataEntries().Select(entry => entry.Item) : Steps())
-            .Where(item => string.IsNullOrWhiteSpace(search) || $"{item.Name} {item.Kind} {item.Detail}".Contains(search.Trim(), StringComparison.OrdinalIgnoreCase)).ToArray();
+    {
+        var items = showData ? Index.DataItems : Steps();
+        if (string.IsNullOrWhiteSpace(search)) return items;
+        var query = search.Trim();
+        return items.Where(item => $"{item.Name} {item.Kind} {item.Detail}".Contains(query, StringComparison.OrdinalIgnoreCase)).ToArray();
+    }
 
     public IReadOnlyList<ProcedureEditorField> Fields(ProcedureEditorItem item)
     {
@@ -95,7 +100,7 @@ public sealed partial class ProcedureEditorSession
             return new[] { new ProcedureField("Name", "Display name") }.Concat(schema.Fields)
                 .Select(field => ViewField(field, XmlFieldValue(step, field), false)).ToArray();
         }
-        var entry = DataEntries().Single(row => row.Item.Id == item.Id);
+        var entry = FindData(item.Id);
         return entry.Fields.Select(field => ViewField(field, Display(entry.Node[field.Key]), entry.Identity.Contains(field.Key))).ToArray();
     }
 
@@ -108,25 +113,24 @@ public sealed partial class ProcedureEditorSession
             var links = Related(item).Where(related => !related.IsStep).ToArray();
             return links.Length == 0 ? item.Kind : string.Join(Environment.NewLine, links.Select(link => $"{link.Kind} · {link.Name}: {link.Detail}"));
         }
-        return item.Detail;
+        return Index.ById(item.Id)?.Item.Detail ?? item.Detail;
     }
 
     public IReadOnlyList<ProcedureEditorItem> Related(ProcedureEditorItem item)
     {
-        var entries = DataEntries().ToArray();
         if (item.IsStep)
         {
             var sourceStep = FindStep(item.Id);
             var id = sourceStep.Element("CaseId")?.Value;
-            var test = entries.FirstOrDefault(entry => !entry.Item.IsTable && entry.Table == "cases" && entry.Item.Name == id);
-            if (test is not null) return RelatedData(test, entries).Append(test.Item).DistinctBy(row => row.Id).ToArray();
+            var test = id is null ? null : Index.Targets[("cases", id)].FirstOrDefault();
+            if (test is not null) return RelatedData(test).Append(test.Item).DistinctBy(row => row.Id).ToArray();
             var required = StepPrerequisites(sourceStep);
             return Steps().Where(step => required.Contains(step.Id) || StepPrerequisites(FindStep(step.Id)).Contains(item.Id)).ToArray();
         }
         if (item.IsTable) return [];
-        var source = entries.Single(entry => entry.Item.Id == item.Id);
-        var cases = AffectedCases(source, entries).ToHashSet(StringComparer.Ordinal);
-        return RelatedData(source, entries).Concat(Steps().Where(step => cases.Contains(FindStep(step.Id).Element("CaseId")?.Value ?? "")))
+        var source = FindData(item.Id);
+        var cases = AffectedCases(source).ToHashSet(StringComparer.Ordinal);
+        return RelatedData(source).Concat(Steps().Where(step => cases.Contains(FindStep(step.Id).Element("CaseId")?.Value ?? "")))
             .DistinctBy(row => row.Id).ToArray();
     }
 
@@ -138,7 +142,10 @@ public sealed partial class ProcedureEditorSession
         if (changes.Length == 0) return;
         if (item.IsStep)
         {
-            var step = FindStep(item.Id);
+            var original = FindStep(item.Id);
+            // Binding can still reject a profile after another field has been written.
+            // Stage these edits so a rejected binding cannot leave a stale index.
+            var step = changes.Any(change => change.Definition.Kind == ProcedureFieldKind.Instrument) ? new XElement(original) : original;
             foreach (var (definition, value) in changes)
             {
                 if (definition.Kind == ProcedureFieldKind.Instrument) BindInstrument(step, definition, Display(value));
@@ -146,13 +153,14 @@ public sealed partial class ProcedureEditorSession
                 if (definition.Key == "CaseId" && step.Element("HardwareTest.Presentation.ChannelKey") is { } channel)
                     channel.Value = Display(value);
             }
-            _changedPlan = true;
+            if (step != original) original.ReplaceWith(step);
+            PlanChanged();
         }
         else
         {
-            var entry = DataEntries().Single(row => row.Item.Id == item.Id);
+            var entry = FindData(item.Id);
             foreach (var (definition, value) in changes) entry.Node[definition.Key] = value;
-            _ = _changedData.Add(entry.Path);
+            DataChanged(entry.Path);
         }
     }
 
@@ -184,7 +192,7 @@ public sealed partial class ProcedureEditorSession
     private static string[] StepPrerequisites(XElement step)
         => (step.Element("PrerequisiteIds")?.Value ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
-    private XElement FindStep(string id) => _xml.Descendants("TestStep").Single(step => StepId(step) == id);
+    private XElement FindStep(string id) => Index.StepNodes[id].Single();
     private static string StepId(XElement step) => (string?)step.Attribute("Id") ?? string.Empty;
     private void EnsureEditable()
     {

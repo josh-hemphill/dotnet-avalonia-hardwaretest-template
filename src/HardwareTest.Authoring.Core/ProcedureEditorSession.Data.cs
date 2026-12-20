@@ -52,12 +52,12 @@ public sealed partial class ProcedureEditorSession
 
     private ProcedureEditorField ViewField(ProcedureField field, string value, bool readOnly)
     {
-        var choices = field.Kind == ProcedureFieldKind.Instrument ? [.. HardwareChoices(field).Select(option => option.Id.ToString("D"))]
+        IReadOnlyList<string> choices = field.Kind == ProcedureFieldKind.Instrument ? [.. HardwareChoices(field).Select(option => option.Id.ToString("D"))]
             : field.ReferenceTable switch
             {
                 null => Array.Empty<string>(),
-                "sections" => [.. Roots.SelectMany(root => PlanCompiler.ImportedSteps(root.Element("ChildTestSteps"))).Select(StepId)],
-                var reference => [.. DataEntries().Where(entry => !entry.Item.IsTable && entry.Table == reference).Select(entry => entry.Item.Name).Distinct()]
+                "sections" => Index.Sections,
+                var reference => Index.Choices.GetValueOrDefault(reference) ?? []
             };
         return new(field, value, readOnly, choices);
     }
@@ -66,27 +66,49 @@ public sealed partial class ProcedureEditorSession
         => field.Definition.Kind == ProcedureFieldKind.Instrument
             ? HardwareChoices(field.Definition).FirstOrDefault(item => item.Id.ToString("D") == token)?.Name ?? "Current inline settings"
             : field.Definition.ReferenceTable == "sections"
-            ? Steps().FirstOrDefault(step => step.Id == token)?.Name ?? token : token;
+            ? Index.StepItems[token].FirstOrDefault()?.Name ?? token : token;
 
-    private static bool Refers(DataEntry from, DataEntry to) => !to.Item.IsTable && from.Fields.Any(field => field.ReferenceTable == to.Table
-        && (from.Node[field.Key] is JsonArray values ? values.Any(value => Display(value) == to.Item.Name)
-            : Display(from.Node[field.Key]) == to.Item.Name));
-
-    private static IEnumerable<ProcedureEditorItem> RelatedData(DataEntry source, DataEntry[] entries)
+    private static IEnumerable<(string Table, string Name)> References(DataEntry row)
     {
-        var direct = entries.Where(entry => !entry.Item.IsTable && entry != source && (Refers(source, entry) || Refers(entry, source) || entry.Parent == source || entry == source.Parent));
-        foreach (var entry in direct) yield return entry.Item;
-        var routes = entries.Where(route => route.Table == "routes" && Refers(source, route));
-        foreach (var calibration in entries.Where(entry => entry.Table == "calibrations" && routes.Any(route => Refers(entry, route))))
+        foreach (var field in row.Fields)
+        {
+            if (field.ReferenceTable is not { } table) continue;
+            if (row.Node[field.Key] is JsonArray values)
+            {
+                foreach (var value in values) yield return (table, Display(value));
+            }
+            else
+            {
+                yield return (table, Display(row.Node[field.Key]));
+            }
+        }
+    }
+
+    private IEnumerable<DataEntry> Referrers(DataEntry row) => Index.Referrers[(row.Table, row.Item.Name)];
+
+    private IEnumerable<ProcedureEditorItem> RelatedData(DataEntry source)
+    {
+        var targets = References(source).SelectMany(key => Index.Targets[key]).ToArray();
+        var children = Index.Children[source.Item.Id].SelectMany(table => Index.Children[table.Id]).Select(item => FindData(item.Id));
+        var direct = targets.Concat(Referrers(source)).Concat(children);
+        if (source.Parent is { } parent) direct = direct.Append(parent);
+        foreach (var entry in direct.Where(row => row != source).DistinctBy(row => row.Item.Id).OrderBy(Index.Position))
+            yield return entry.Item;
+
+        var calibrations = targets.Where(row => row.Table == "routes").SelectMany(Referrers).Where(row => row.Table == "calibrations");
+        foreach (var calibration in calibrations.DistinctBy(row => row.Item.Id).OrderBy(Index.Position))
             yield return calibration.Item;
     }
 
-    private static IEnumerable<string> AffectedCases(DataEntry source, DataEntry[] entries)
+    private IEnumerable<string> AffectedCases(DataEntry source)
     {
-        var route = source.Table == "calibrations" ? Display(source.Node["route"]) : null;
-        return entries.Where(entry => !entry.Item.IsTable && entry.Table == "cases" && (entry == source || entry == source.Parent || Refers(entry, source)
-            || (route is not null && entry.Node["routes"] is JsonArray choices && choices.Any(choice => Display(choice) == route))))
-            .Select(entry => entry.Item.Name);
+        if (source.Table == "cases") yield return source.Item.Name;
+        if (source.Parent is { Table: "cases" } parent) yield return parent.Item.Name;
+        foreach (var row in Referrers(source).Where(row => row.Table == "cases")) yield return row.Item.Name;
+        if (source.Table != "calibrations") yield break;
+        var route = Display(source.Node["route"]);
+        foreach (var row in Index.ByTable["cases"])
+            if (row.Node["routes"] is JsonArray choices && choices.Any(choice => Display(choice) == route)) yield return row.Item.Name;
     }
 
     public IReadOnlyList<ProcedureEditorField> NewDataFields(ProcedureEditorItem table)
@@ -127,8 +149,8 @@ public sealed partial class ProcedureEditorSession
             entry.Node[schema.Key] = rows;
         }
         rows.Add(node);
-        _ = _changedData.Add(entry.Path);
-        return DataEntries().Single(row => ReferenceEquals(row.Node, node) && !row.Item.IsTable).Item.Id;
+        DataChanged(entry.Path);
+        return Index.ByNode[node].Item.Id;
     }
 
     private static bool DataIdentityEquals(ProcedureFieldKind kind, JsonNode? existing, JsonNode? added)
@@ -143,13 +165,13 @@ public sealed partial class ProcedureEditorSession
             _ => Display(existing) == Display(added)
         };
 
-    private DataEntry FindDataTable(ProcedureEditorItem item) => DataEntries().FirstOrDefault(entry => entry.Item.Id == item.Id && entry.Schema is not null)
-        ?? throw new InvalidDataException("Select a data table.");
+    private DataEntry FindDataTable(ProcedureEditorItem item) => Index.ById(item.Id) is { Schema: not null } entry
+        ? entry : throw new InvalidDataException("Select a data table.");
 
     public bool CanMoveData(ProcedureEditorItem item, int offset)
     {
         if (item.IsStep || item.IsTable || !CanEdit || offset is not (-1 or 1)) return false;
-        var row = DataEntries().FirstOrDefault(entry => entry.Item.Id == item.Id && entry.Parent is not null);
+        var row = Index.ById(item.Id);
         if (row?.Parent?.Node[row.Table] is not JsonArray rows) return false;
         var index = rows.IndexOf(row.Node) + offset;
         return index >= 0 && index < rows.Count && rows[index] is JsonObject;
@@ -159,12 +181,12 @@ public sealed partial class ProcedureEditorSession
     {
         EnsureEditable();
         if (!CanMoveData(item, offset)) throw new InvalidDataException("That row is already at the end of its table.");
-        var row = DataEntries().Single(entry => entry.Item.Id == item.Id);
+        var row = FindData(item.Id);
         var rows = row.Parent!.Node[row.Table]!.AsArray();
         var index = rows.IndexOf(row.Node);
         rows.RemoveAt(index);
         rows.Insert(index + offset, row.Node);
-        _ = _changedData.Add(row.Path);
+        DataChanged(row.Path);
     }
 
     private bool StepRefersTo(XElement step, DataEntry row)
@@ -178,13 +200,13 @@ public sealed partial class ProcedureEditorSession
     }
 
     public bool CanDuplicateData(ProcedureEditorItem item) => !item.IsStep && CanEdit
-        && DataEntries().Any(row => row.Item.Id == item.Id && row.Parent is not null && row.Identity.SequenceEqual(["id"]));
+        && Index.ById(item.Id) is { Parent: not null, Identity: ["id"] };
 
     public string DuplicateData(ProcedureEditorItem item, string id)
     {
         EnsureEditable();
         if (!CanDuplicateData(item) || string.IsNullOrWhiteSpace(id)) throw new InvalidDataException("Enter a new row ID.");
-        var row = DataEntries().Single(entry => entry.Item.Id == item.Id);
+        var row = FindData(item.Id);
         var rows = row.Parent!.Node[row.Table]!.AsArray();
         id = id.Trim();
         if (rows.OfType<JsonObject>().Any(candidate => Display(candidate["id"]) == id))
@@ -192,29 +214,28 @@ public sealed partial class ProcedureEditorSession
         var copy = row.Node.DeepClone().AsObject();
         copy["id"] = id;
         rows.Add(copy);
-        _ = _changedData.Add(row.Path);
-        return DataEntries().Single(entry => ReferenceEquals(entry.Node, copy) && !entry.Item.IsTable).Item.Id;
+        DataChanged(row.Path);
+        return Index.ByNode[copy].Item.Id;
     }
 
     public bool CanRemoveData(ProcedureEditorItem item) => !item.IsStep && CanEdit
-        && DataEntries().Any(row => row.Item.Id == item.Id && !row.Item.IsTable && row.Parent is not null);
+        && Index.ById(item.Id) is { Item.IsTable: false, Parent: not null };
 
     public string RemoveData(ProcedureEditorItem item)
     {
         EnsureEditable();
         if (!CanRemoveData(item)) throw new InvalidDataException("Select a data row to remove.");
-        var source = DataEntries().Single(row => row.Item.Id == item.Id);
-        var data = DataEntries().ToArray();
-        var removed = data.Where(row => row == source || row.Item.Id.StartsWith(source.Item.Id + "/", StringComparison.Ordinal)).ToArray();
-        var references = data.Where(row => !removed.Contains(row) && removed.Any(target => Refers(row, target)))
+        var source = FindData(item.Id);
+        var removed = Subtree(source).Where(row => !row.Item.IsTable).ToHashSet<DataEntry>(ReferenceEqualityComparer.Instance);
+        var references = removed.SelectMany(Referrers).Where(row => !removed.Contains(row)).OrderBy(Index.Position)
             .Select(row => row.Item.Name)
-            .Concat(_xml.Descendants("TestStep").Where(step => removed.Any(row => !row.Item.IsTable && StepRefersTo(step, row)))
+            .Concat(_xml.Descendants("TestStep").Where(step => removed.Any(row => StepRefersTo(step, row)))
                 .Select(step => step.Element("Name")?.Value ?? StepId(step)))
             .Distinct().ToArray();
         if (references.Length > 0)
             throw new InvalidDataException($"'{item.Name}' is used by {string.Join(", ", references)}. Update those references before removing the row.");
         _ = source.Parent!.Node[source.Table]!.AsArray().Remove(source.Node);
-        _ = _changedData.Add(source.Path);
+        DataChanged(source.Path);
         return source.Item.ParentId!;
     }
 
