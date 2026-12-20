@@ -85,6 +85,7 @@ public static class ReportRevisions
         // Reject aliases before a case-insensitive lookup can restore somebody else's sole backup.
         await FileSuiteRunStore.RequireCompatibleAggregateAsync(run, store, cancellationToken, publication).ConfigureAwait(false);
         var baseline = await store.LoadEvidenceSnapshotAsync(run.RunId, cancellationToken).ConfigureAwait(false);
+        if (baseline is not null) RunSimulationEvidence.RequireMode(run, baseline.Run.Simulation is not null);
         var candidate = Clone(baseline?.Run ?? run);
         if (candidate.IsDiagnosticSelection != run.IsDiagnosticSelection)
             await FileSuiteRunStore.RequireCompatibleAggregateAsync(candidate, store, cancellationToken, publication).ConfigureAwait(false);
@@ -125,6 +126,9 @@ public static class ReportRevisions
 
         if (!string.Equals(run.RunId, committed.RunId, StringComparison.Ordinal))
             throw new InvalidDataException("This run directory already belongs to a different run.");
+        // A store that reads both partitions can update either one, but a
+        // saved attempt must stay in the mode in which it was recorded.
+        RunSimulationEvidence.RequireMode(run, committed.Simulation is not null);
         // Coordinated publication may fill in a missing legacy aggregate
         // marker. A direct save must preserve the role in both directions.
         if (SuiteMembership.IsAggregate(committed) != SuiteMembership.IsAggregate(run)
@@ -159,7 +163,8 @@ public static class ReportRevisions
 
     public static void PublishHistory(TestRunRecord destination, TestRunRecord source)
     {
-        if (destination.RunId != source.RunId || destination.IsDiagnosticSelection != source.IsDiagnosticSelection) return;
+        if (destination.RunId != source.RunId || destination.IsDiagnosticSelection != source.IsDiagnosticSelection
+            || (destination.Simulation is null) != (source.Simulation is null)) return;
         destination.Reports = source.Reports;
         destination.Attestations = source.Attestations;
         destination.OperatorName = source.OperatorName;

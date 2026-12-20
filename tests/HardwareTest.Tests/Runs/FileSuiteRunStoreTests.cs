@@ -8,6 +8,21 @@ namespace HardwareTest.Tests.Runs;
 
 public sealed class FileSuiteRunStoreTests
 {
+    [Theory]
+    [InlineData(0, 999)]
+    [InlineData(998, 998)]
+    public async Task Read_only_member_reports_its_original_or_declared_version(int stored, int expected)
+    {
+        using var temp = new TempDataDirectory();
+        var suites = new FileSuiteRunStore(new FileRunStore(temp.RunsDirectory), temp.RunsDirectory);
+        var child = new TestRunRecord { RunId = "member", IsSchemaReadOnly = true, SchemaVersion = 999, StoredSchemaVersion = stored };
+        var suite = new SuiteRunRecord { SuiteRunId = "batch", PlanRuns = [child] };
+
+        var error = await Assert.ThrowsAsync<SchemaReadOnlyException>(() => suites.SaveAsync(suite));
+        Assert.Equal(expected, error.Status.StoredVersion);
+        Assert.Empty(Directory.EnumerateFiles(temp.RunsDirectory, "*", SearchOption.AllDirectories));
+    }
+
     [Fact]
     public async Task Current_suite_and_children_round_trip_including_suite_pdf()
     {

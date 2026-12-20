@@ -165,7 +165,9 @@ public sealed class TypstReportService(
 
     private static void RequireMatchingScope(TestRunRecord run, TestRunRecord? stored)
     {
-        if (stored is not null && stored.IsDiagnosticSelection != run.IsDiagnosticSelection)
+        if (stored is null) return;
+        RunSimulationEvidence.RequireMode(run, stored.Simulation is not null);
+        if (stored.IsDiagnosticSelection != run.IsDiagnosticSelection)
             throw new InvalidOperationException("The saved diagnostic scope differs. Reload the original evidence before reporting.");
     }
 

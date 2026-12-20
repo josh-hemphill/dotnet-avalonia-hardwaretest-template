@@ -98,7 +98,9 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
             if (child.IsSchemaReadOnly)
             {
                 throw new SchemaReadOnlyException(DocumentSchemaGate.Evaluate(
-                    SchemaDocumentTypes.TestRunRecord, child.StoredSchemaVersion, SchemaVersions.TestRunRecord, child.AppVersion));
+                    SchemaDocumentTypes.TestRunRecord,
+                    child.StoredSchemaVersion > 0 ? child.StoredSchemaVersion : child.SchemaVersion,
+                    SchemaVersions.TestRunRecord, child.AppVersion));
             }
 
             DocumentSchemaGate.RequireWritable(SchemaDocumentTypes.TestRunRecord, child.SchemaVersion,
@@ -155,6 +157,8 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
         await SuiteMembership.RequireAvailableAsync(_runStore, _runsDirectory, candidate.PlanRuns, candidate.SuiteRunId,
             committed is null || candidate.PlanRuns.Count != committed.PlanRuns.Count, cancellationToken, existingMembers).ConfigureAwait(false);
         var aggregate = await _runStore.LoadAsync(candidate.SuiteRunId, cancellationToken).ConfigureAwait(false);
+        if (aggregate is not null)
+            RunSimulationEvidence.RequireMode(aggregate, candidate.PlanRuns.Any(run => run.Simulation is not null));
         var diagnostic = candidate.PlanRuns.Any(run => run.IsDiagnosticSelection);
         if ((aggregate is not null && aggregate.IsDiagnosticSelection != diagnostic)
             || (diagnostic && committed is not null && (!persistSuite || !string.IsNullOrEmpty(committed.ReportPdfPath))
@@ -201,6 +205,7 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
                 SuiteMembership.RequireMatchingSchema((stored ?? child).SchemaVersion, version);
             if (stored is not null)
             {
+                if (reportFiles != files) reportFiles?.RequireExecutionMode(stored);
                 if (SuiteMembership.IsAggregate(stored))
                     throw new InvalidDataException("A member run ID belongs to an existing suite report. Choose a unique ID.");
                 ReportRevisions.MergeHistory(child, stored);

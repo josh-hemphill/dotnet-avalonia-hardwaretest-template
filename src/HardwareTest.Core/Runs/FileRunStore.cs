@@ -252,8 +252,7 @@ public sealed class FileRunStore : IRunStore
 
     internal void RequireExecutionMode(TestRunRecord run)
     {
-        if (_scriptedRuns is { } scripted && scripted != (run.Simulation is not null))
-            throw new InvalidDataException("This evidence belongs to a different execution mode. Open the station with the matching production or scripted profile.");
+        if (_scriptedRuns is { } scripted) RunSimulationEvidence.RequireMode(run, scripted);
     }
 
     private static void RequireRunDocumentFiles(string path)
