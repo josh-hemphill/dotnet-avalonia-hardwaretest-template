@@ -19,7 +19,7 @@ internal sealed record SuiteMembership(List<SuiteMemberId>? PlanRuns)
 
     // File.Exists and Directory.Exists also return false on access and I/O errors.
     // Only a confirmed missing name is safe to treat as an empty reservation.
-    private static bool Exists(string path)
+    internal static bool Exists(string path)
     {
         try { _ = File.GetAttributes(path); return true; }
         catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
@@ -41,19 +41,26 @@ internal sealed record SuiteMembership(List<SuiteMemberId>? PlanRuns)
         foreach (var run in runs) Add(run.RunId, run);
         if (aggregate is not null) Add(aggregate, null);
 
-        // Look up aliases even on case-sensitive hosts. Empty directories are
-        // created by ordinary lookups and do not reserve a name.
+        // The file store creates all target folders before this check. On a
+        // case-preserving volume an old empty folder can silently retain
+        // different casing and strand the first record as soon as it is saved.
+        var missing = store is FileRunStore
+            ? names.Values.Select(item => item.Directory).ToHashSet(StringComparer.Ordinal) : null;
         RunEvidenceFiles.RequireOrdinaryDirectory(root);
         foreach (var directory in Directory.EnumerateDirectories(root))
         {
             token.ThrowIfCancellationRequested();
+            missing?.Remove(Path.GetFileName(directory));
             CheckAlias(directory, "run.json");
         }
+        if (missing is { Count: > 0 }) throw FolderMismatch();
 
         var suites = Path.Combine(root, "suites");
+        var suiteFolder = aggregate is null ? null : PortableFileNames.Sanitize(aggregate);
         var cache = (store as FileRunStore)?.Memberships ?? new(MembershipContext.Default.SuiteMembership);
         if (!Exists(suites))
         {
+            if (suiteFolder is not null) throw FolderMismatch();
             cache.Trim(0);
             return;
         }
@@ -62,6 +69,7 @@ internal sealed record SuiteMembership(List<SuiteMemberId>? PlanRuns)
         foreach (var directory in Directory.EnumerateDirectories(suites))
         {
             token.ThrowIfCancellationRequested();
+            if (Path.GetFileName(directory) == suiteFolder) suiteFolder = null;
             CheckAlias(directory, "suite-run.json");
             if (!checkMembers) continue;
 
@@ -111,7 +119,11 @@ internal sealed record SuiteMembership(List<SuiteMemberId>? PlanRuns)
             }
         }
 
+        if (suiteFolder is not null) throw FolderMismatch();
         if (checkMembers) cache.Trim(observed);
+
+        static InvalidDataException FolderMismatch() => new(
+            "A destination folder is missing or its spelling differs from the requested ID. Check the folder names and retry with a fresh ID.");
 
         static string Key(string name)
         {

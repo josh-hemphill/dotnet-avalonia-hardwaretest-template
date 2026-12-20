@@ -65,6 +65,16 @@ public sealed class FileRunStore : IRunStore
 
     public string GetRunDirectory(string runId) => EnsureRunDirectory(RunDirectoryPath(runId));
 
+    private string? ExistingRunDirectory(string runId, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var directory = RunDirectoryPath(runId);
+        RunEvidenceFiles.RequireOrdinaryDirectory(_runsDirectory);
+        if (!SuiteMembership.Exists(directory)) return null;
+        RunEvidenceFiles.RequireOrdinaryDirectory(directory);
+        return directory;
+    }
+
     private string EnsureRunDirectory(string dir)
     {
         RunEvidenceFiles.RequireOrdinaryDirectory(_runsDirectory);
@@ -145,7 +155,8 @@ public sealed class FileRunStore : IRunStore
 
     public async Task<TestRunRecord?> LoadAsync(string runId, CancellationToken cancellationToken = default)
     {
-        var directory = GetRunDirectory(runId);
+        var directory = ExistingRunDirectory(runId, cancellationToken);
+        if (directory is null) return null;
         var path = Path.Combine(directory, "run.json");
         RequireRunDocumentFiles(path);
         var (run, status, bytes) = await CurrentDocumentFile.ReadWithBytesAsync(path, AppJsonContext.Default.TestRunRecord,
@@ -160,7 +171,8 @@ public sealed class FileRunStore : IRunStore
 
     public async Task<RunEvidenceSnapshot?> LoadEvidenceSnapshotAsync(string runId, CancellationToken cancellationToken = default)
     {
-        var directory = GetRunDirectory(runId);
+        var directory = ExistingRunDirectory(runId, cancellationToken);
+        if (directory is null) return null;
         var path = Path.Combine(directory, "run.json");
         RequireRunDocumentFiles(path);
         var (run, status, bytes) = await CurrentDocumentFile.ReadWithBytesAsync(path, AppJsonContext.Default.TestRunRecord,

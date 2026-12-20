@@ -24,10 +24,13 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
         RunEvidenceFiles.RequireOrdinaryDirectory(_runsDirectory);
     }
 
+    private string SuiteDirectoryPath(string suiteRunId)
+        => PathContainment.CombineUnderRoot(_runsDirectory, "suites", Sanitize(suiteRunId));
+
     public string GetSuiteRunDirectory(string suiteRunId)
     {
         RunEvidenceFiles.RequireOrdinaryDirectory(_runsDirectory);
-        var dir = PathContainment.CombineUnderRoot(_runsDirectory, "suites", Sanitize(suiteRunId));
+        var dir = SuiteDirectoryPath(suiteRunId);
         _ = Directory.CreateDirectory(dir);
         RunEvidenceFiles.RequireOrdinaryDirectory(Path.GetDirectoryName(dir)!);
         RunEvidenceFiles.RequireOrdinaryDirectory(dir);
@@ -138,6 +141,9 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
             }
         }
         ReportEvidenceWriteGuard.RequireDistinctRunDirectories(candidate);
+        var scripted = candidate.PlanRuns.Any(run => run.Simulation is not null);
+        if (scripted && candidate.PlanRuns.Any(run => run.Simulation is null))
+            throw new InvalidDataException("Save production and scripted runs in separate suites with distinct suite IDs.");
         var memberDirectories = RequireMemberMapping(candidate.PlanRuns);
         var aggregateDirectory = _runStore.GetRunDirectory(candidate.SuiteRunId);
         using var members = await ReportRevisions.LockAllAsync(memberDirectories.Values
@@ -169,7 +175,7 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
                 aggregatePath, aggregate?.AppVersion);
         }
         if (aggregate is not null)
-            RunSimulationEvidence.RequireMode(aggregate, candidate.PlanRuns.Any(run => run.Simulation is not null));
+            RunSimulationEvidence.RequireMode(aggregate, scripted);
         var diagnostic = candidate.PlanRuns.Any(run => run.IsDiagnosticSelection);
         if ((aggregate is not null && aggregate.IsDiagnosticSelection != diagnostic)
             || (diagnostic && committed is not null && (!persistSuite || !string.IsNullOrEmpty(committed.ReportPdfPath))
@@ -280,12 +286,19 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
 
     public async Task<SuiteRunRecord?> LoadAsync(string suiteRunId, CancellationToken cancellationToken = default)
     {
-        var path = Path.Combine(GetSuiteRunDirectory(suiteRunId), "suite-run.json");
+        cancellationToken.ThrowIfCancellationRequested();
+        var directory = SuiteDirectoryPath(suiteRunId);
+        var parent = Path.GetDirectoryName(directory)!;
+        RunEvidenceFiles.RequireOrdinaryDirectory(_runsDirectory);
+        if (!SuiteMembership.Exists(parent)) return null;
+        RunEvidenceFiles.RequireOrdinaryDirectory(parent);
+        if (!SuiteMembership.Exists(directory)) return null;
+        RunEvidenceFiles.RequireOrdinaryDirectory(directory);
+        var path = Path.Combine(directory, "suite-run.json");
         RequireSuiteDocument(path);
         var (suite, status, bytes) = await CurrentDocumentFile.ReadWithBytesAsync(path, AppJsonContext.Default.SuiteRunRecord,
             SchemaDocumentTypes.SuiteRunRecord, SchemaVersions.SuiteRunRecord, cancellationToken).ConfigureAwait(false);
         if (suite is null) return null;
-        var directory = Path.GetDirectoryName(path)!;
         if (bytes is null
             || !RunEvidenceFiles.MatchesDocument(directory, path, bytes))
             throw new InvalidDataException("Saved suite changed while its ownership record was being read.");
