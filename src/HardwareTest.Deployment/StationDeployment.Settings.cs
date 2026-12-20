@@ -10,15 +10,25 @@ public sealed partial class StationDeployment
     private const int StationSettingsSchemaVersion = 1;
     private static string StagedSettingsPath(string stage) => Path.Combine(stage, "seed", "settings.json");
 
-    private static bool HasStagedNativeGpibRoutes(string stage)
+    private static bool ValidateStagedNativeGpibRoutes(string stage)
     {
         var path = StagedSettingsPath(stage);
         if (!File.Exists(path)) return false;
         using var stream = File.OpenRead(path);
-        using var document = JsonDocument.Parse(stream);
-        return document.RootElement.ValueKind == JsonValueKind.Object
-            && document.RootElement.TryGetProperty("nativeGpibEndpoints", out var routes)
-            && routes.ValueKind == JsonValueKind.Array && routes.GetArrayLength() > 0;
+        return JsonNode.Parse(stream) is JsonObject settings && ValidateNativeGpibRoutes(stage, settings);
+    }
+
+    private static bool ValidateNativeGpibRoutes(string stage, JsonObject settings)
+    {
+        if (settings["nativeGpibEndpoints"] is not JsonArray { Count: > 0 } routes) return false;
+        if (routes.Any(route => route is JsonObject endpoint && endpoint["ioTimeoutMilliseconds"] is not null))
+        {
+            const string capability = "native-gpib-io-timeout-v1";
+            var path = Path.Combine(stage, "app", "station-capabilities.json");
+            if (!File.Exists(path) || !DeploymentFiles.Read(path, DeploymentInputJson.Default.StringArray).Contains(capability, StringComparer.Ordinal))
+                throw new InvalidDataException($"Station ioTimeoutMilliseconds requires a pinned release with {capability}. Upgrade the Operator and Worker together.");
+        }
+        return true;
     }
 
     internal static async Task StageSettingsAsync(StationRecipe recipe, string input, string stage, CancellationToken cancellationToken)
@@ -47,14 +57,15 @@ public sealed partial class StationDeployment
         var allowMock = recipe.NativeGpibSimulation is not null || (settings["nativeGpibSimulation"] is not null
             && settings["useMockVisa"] is JsonValue mockMode && mockMode.TryGetValue<bool>(out var mock) && mock);
         var canonical = serial is null ? null : ValidateSerialMappings(serial, allowMock);
+        if (recipe.NativeGpibEndpoints is { } endpoints)
+            settings["nativeGpibEndpoints"] = JsonSerializer.SerializeToNode(endpoints, StationDeploymentJson.Default.StationNativeGpibEndpointArray);
+        _ = ValidateNativeGpibRoutes(stage, settings);
         if (!overrides)
         {
             DeploymentFiles.Copy(source!, destination);
             return;
         }
 
-        if (recipe.NativeGpibEndpoints is { } endpoints)
-            settings["nativeGpibEndpoints"] = JsonSerializer.SerializeToNode(endpoints, StationDeploymentJson.Default.StationNativeGpibEndpointArray);
         if (recipe.SerialEndpoints is not null)
             settings["serialEndpoints"] = JsonSerializer.SerializeToNode(canonical, StationDeploymentJson.Default.StationSerialEndpointMappingArray);
 

@@ -11,6 +11,7 @@ using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Settings;
 using HardwareTest.Core.StationHealth;
 using HardwareTest.Core.Time;
+using HardwareTest.Features;
 using HardwareTest.Features.Home;
 using HardwareTest.Features.Settings;
 using HardwareTest.OpenTap.Host;
@@ -81,6 +82,7 @@ public sealed class OperatorSettingsWorkflowTests
         var settings = Assert.IsType<SettingsViewModel>(shown.Main.CurrentPage);
         var view = Assert.Single(shown.Window.GetVisualDescendants().OfType<SettingsView>());
         settings.IsEngineerDebugMode = true;
+        await WaitForEndpointEditingAsync(shown.Main);
         await ExpandAsync(view, "Engineer settings");
         await ExpandAsync(view, "Native GPIB endpoints");
         await settings.AddNativeGpibEndpointCommand.ExecuteAsync();
@@ -90,7 +92,11 @@ public sealed class OperatorSettingsWorkflowTests
         Field(view, "Native GPIB catalog driver ID").Text = "keysight.34980a";
         var inventory = CommissioningEditorChecks.Inventory();
         await CommissioningEditorChecks.PasteAndScrollAsync(Field(view, "Native GPIB commissioning"), inventory);
-        Assert.True(Field(view, "Native GPIB sweep timeout").Focus());
+        var sweep = Field(view, "Native GPIB sweep timeout");
+        sweep.BringIntoView();
+        await E2EHarness.PumpUiAsync();
+        Assert.True(sweep.Focus());
+        Assert.True(sweep.IsFocused);
         await settings.SaveCommand.ExecuteAsync();
         Assert.Contains("Restart Operator", settings.Status);
         var store = E2EHarness.RequireApp().Services.GetRequiredService<ISettingsStore>();
@@ -114,12 +120,14 @@ public sealed class OperatorSettingsWorkflowTests
         var engineerMode = Assert.Single(view.GetVisualDescendants().OfType<CheckBox>(),
             control => Equals(control.Content, "Engineer / debug mode"));
         engineerMode.IsChecked = true;
-        await E2EHarness.PumpUiAsync();
+        await WaitForEndpointEditingAsync(main);
         await ExpandAsync(view, "Native GPIB endpoints");
         Field(view, "Native preset VISA address").Text = "GPIB0::18::INSTR";
         await E2EHarness.PumpUiAsync();
         Press("Stage HP 3585B preset");
         Assert.Equal("GPIB0::18::INSTR", Assert.Single(settings.NativeGpibEndpoints).Address);
+        await E2EHarness.PumpUiAsync();
+        Field(view, "Native GPIB I/O timeout").Text = "30000";
 
         await ExpandAsync(view, "Station serial ports");
         Press("Add serial mapping");
@@ -138,6 +146,11 @@ public sealed class OperatorSettingsWorkflowTests
         Press("Save all settings");
         await E2EHarness.WaitUntilAsync(() => settings.Status.Contains("Restart Operator", StringComparison.Ordinal));
 
+        var store = E2EHarness.RequireApp().Services.GetRequiredService<ISettingsStore>();
+        var reopened = new SettingsStore(store.RootDirectory, store.SettingsPath);
+        await reopened.LoadAsync();
+        Assert.Equal(30_000, Assert.Single(reopened.AppSettings.NativeGpibEndpoints).IoTimeoutMilliseconds);
+
         void Press(string label)
         {
             var button = Assert.Single(view.GetVisualDescendants().OfType<Button>(), control => Equals(control.Content, label));
@@ -145,6 +158,12 @@ public sealed class OperatorSettingsWorkflowTests
             button.Command!.Execute(button.CommandParameter);
         }
     }
+
+    // Changing Engineer mode schedules a save that temporarily disables endpoint editing.
+    // Wait for the saved mode to reach the Run page and the endpoint controls to re-enable.
+    private static Task WaitForEndpointEditingAsync(MainWindowViewModel main)
+        => E2EHarness.WaitUntilAsync(() => main.RunTest.IsEngineerDebugMode
+            && main.CurrentPage is SettingsViewModel { CanEditNativeGpibEndpoints: true });
 
     private static async Task ExpandAsync(SettingsView view, string label)
     {

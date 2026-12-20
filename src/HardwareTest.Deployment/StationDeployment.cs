@@ -49,6 +49,8 @@ public sealed partial class StationDeployment(string recipePath)
             }
 
             await ValidateReleaseAsync(app, release, rid, buildDigest, cancellationToken).ConfigureAwait(false);
+            // Only the pinned release can advertise station capabilities. Check before unpacking workspace packages.
+            await StageSettingsAsync(recipe, input, stage, cancellationToken).ConfigureAwait(false);
             // OpenTAP may create runtime files during a pack or inspection. Never reuse
             // that image for the next protected build step, even within one station.
             async Task WithFreshImageAsync(Func<string, Task> action)
@@ -83,8 +85,7 @@ public sealed partial class StationDeployment(string recipePath)
             var plans = new List<string>();
             foreach (var entry in programs)
                 plans.Add(await PrepareProgramAsync(app, entry.ProgramId, cancellationToken).ConfigureAwait(false));
-            await StageSettingsAsync(recipe, input, stage, cancellationToken).ConfigureAwait(false);
-            var inspectNative = HasStagedNativeGpibRoutes(stage);
+            var inspectNative = ValidateStagedNativeGpibRoutes(stage);
             foreach (var plan in plans)
             {
                 Task InspectAsync(string image)
@@ -150,6 +151,7 @@ public sealed partial class StationDeployment(string recipePath)
             throw new InvalidDataException($"Station receipt targets '{receipt.Rid}'. Use a payload built for '{CurrentRid}'.");
         var actual = await InventoryAsync(payload, cancellationToken).ConfigureAwait(false);
         if (!actual.SequenceEqual(receipt.Files)) throw new InvalidDataException("Staged application or seed files differ from the station receipt.");
+        _ = ValidateStagedNativeGpibRoutes(payload);
         await VerifyProgramsAsync(payload, receipt, cancellationToken).ConfigureAwait(false);
         var data = Path.Combine(payload, "data");
         foreach (var plugin in receipt.PluginDirectories)
@@ -215,7 +217,8 @@ public sealed partial class StationDeployment(string recipePath)
         if (packageInputs > 1)
             throw new InvalidDataException("Choose one of authoringHome, workspacePackages, or workspacePackageLocks for deployment.");
         if (recipe.NativeGpibEndpoints is { } endpoints && Core.Settings.NativeGpibAddress.ValidationError(
-            endpoints.Select(endpoint => (endpoint?.Address, endpoint?.MaxMessageBytes ?? 0, endpoint?.SweepTimeoutMilliseconds))) is { } error)
+            endpoints.Select(endpoint => (endpoint?.Address, endpoint?.MaxMessageBytes ?? 0,
+                endpoint?.SweepTimeoutMilliseconds, endpoint?.IoTimeoutMilliseconds))) is { } error)
         {
             throw new InvalidDataException(error);
         }

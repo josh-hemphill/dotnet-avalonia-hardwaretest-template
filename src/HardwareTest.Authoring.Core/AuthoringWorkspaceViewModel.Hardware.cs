@@ -1,4 +1,6 @@
 using System.Collections.Frozen;
+using System.Globalization;
+using HardwareTest.Core.Hardware;
 
 namespace HardwareTest.Authoring;
 
@@ -125,6 +127,24 @@ public sealed partial class AuthoringWorkspaceViewModel
         RaiseHardwareEditorContext();
     }
 
+    public bool HasInvalidHardwareEditTimeout()
+        => !string.IsNullOrWhiteSpace(HardwareEditTimeout)
+            && HardwareEditType?.ConfigurationFields.Contains("IoTimeoutMilliseconds") == true
+            && !TryParseIoTimeout(HardwareEditTimeout, out _);
+
+    public bool HasInvalidNewDeviceTimeout()
+        => IsNewRegisteredDevice && !string.IsNullOrWhiteSpace(NewDeviceIoTimeoutMilliseconds)
+            && !TryParseIoTimeout(NewDeviceIoTimeoutMilliseconds, out _);
+
+    private static bool TryParseIoTimeout(string value, out int timeout)
+        => int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out timeout)
+            && timeout is >= IviVisaSessionFactory.MinIoTimeoutMilliseconds and <= IviVisaSessionFactory.MaxIoTimeoutMilliseconds;
+
+    public static string NormalizeIoTimeout(string value)
+        => TryParseIoTimeout(value, out var timeout)
+            ? timeout.ToString(CultureInfo.InvariantCulture)
+            : throw new AuthoringWorkspaceException("I/O timeout must be between 100 and 120000 milliseconds.");
+
     private InstrumentRef HardwareEditorBinding(string name)
     {
         var adapter = HardwareEditType ?? throw new AuthoringWorkspaceException("Choose a registered adapter.");
@@ -134,9 +154,7 @@ public sealed partial class AuthoringWorkspaceViewModel
         {
             if (!adapter.ConfigurationFields.Contains("IoTimeoutMilliseconds"))
                 throw new AuthoringWorkspaceException("This adapter does not support I/O timeout configuration.");
-            if (!int.TryParse(HardwareEditTimeout, out var timeout) || timeout <= 0)
-                throw new AuthoringWorkspaceException("I/O timeout must be a positive integer in milliseconds.");
-            settings["IoTimeoutMilliseconds"] = timeout.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            settings["IoTimeoutMilliseconds"] = NormalizeIoTimeout(HardwareEditTimeout);
         }
         if (IsEditingRegisteredDevice)
         {
