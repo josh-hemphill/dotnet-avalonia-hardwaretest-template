@@ -157,7 +157,7 @@ public sealed partial class InlineProcedureEditorTests
                 Assert.Equal(root.Item, selected.Item);
                 Assert.True(selected.CanExpand);
                 Assert.False(selected.Expanded);
-                Assert.Single(items.Items);
+                _ = Assert.Single(items.Items);
                 Assert.True(string.IsNullOrEmpty(search.Text));
             }
         }
