@@ -12,7 +12,9 @@ assert.equal(process.env.VISA_PREFLIGHT_RUNNER_KIND, "github-hosted");
 assert.equal(defaultRid(), "win-x64");
 
 const published = publishDir("win-x64");
-const root = await makeTempDir({ prefix: "ht visa-" });
+// A hosted runner's TEMP can contain an 8.3 user name. Give the app host
+// and the plan validator the same expanded path, including the space.
+const root = await fs.realpath(await makeTempDir({ prefix: "ht visa-" }));
 const app = join(root, "app");
 const plan = join(app, "Programs", "bench-check.TapPlan");
 const validate = ["--deployment-validate-native", plan];
