@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Text.Json;
 using HardwareTest.Core.IO;
 using HardwareTest.Core.Serialization;
@@ -48,6 +49,12 @@ public sealed class TestRunSummary
 
 public sealed class FileRunStore : IRunStore
 {
+    // A store is scoped to one absolute station root and execution mode. Each completed
+    // scan publishes a new bounded snapshot, dropping removed and unreadable records.
+    private const int SummaryCapacity = 512;
+    private const int SummaryValidatorVersion = 1;
+    private readonly record struct SummaryKey(string Path, bool? Scripted, int Schema, int Validator);
+    private volatile ImmutableDictionary<SummaryKey, RunListEntry> _summaries = [];
     private readonly string _runsDirectory;
     private readonly bool? _scriptedRuns;
     internal RunEvidenceFiles.DocumentCache<SuiteMembership> Memberships { get; } = new(MembershipContext.Default.SuiteMembership);
@@ -207,62 +214,66 @@ public sealed class FileRunStore : IRunStore
 
     public async Task<IReadOnlyList<TestRunSummary>> ListAsync(CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         _ = Directory.CreateDirectory(_runsDirectory);
+        var previous = _summaries;
+        var next = ImmutableDictionary.CreateBuilder<SummaryKey, RunListEntry>();
         var results = new List<TestRunSummary>();
         foreach (var dir in Directory.EnumerateDirectories(_runsDirectory))
         {
             cancellationToken.ThrowIfCancellationRequested();
             var path = Path.Combine(dir, "run.json");
-            TestRunRecord? run;
             try
             {
                 RunEvidenceFiles.RequireOrdinaryDirectory(dir);
                 RequireRunDocumentFiles(path);
                 if (!File.Exists(path) && !File.Exists(path + ".bak")) continue;
-                var (Document, Status, Bytes) = await CurrentDocumentFile.ReadWithBytesAsync(path, AppJsonContext.Default.TestRunRecord,
-                    SchemaDocumentTypes.TestRunRecord, SchemaVersions.TestRunRecord, cancellationToken).ConfigureAwait(false);
-                run = Document;
-                if (run is not null)
+
+                var key = new SummaryKey(path, _scriptedRuns, SchemaVersions.TestRunRecord, SummaryValidatorVersion);
+                if (previous.TryGetValue(key, out var cached)
+                    && await cached.MatchesAsync(dir, path, cancellationToken).ConfigureAwait(false))
                 {
-                    RequireExactDocumentBytes(dir, path, Bytes);
-                    RequireOwnedRunId(run, Path.GetFileName(dir), dir);
-                    RequireReadableEvidence(run, dir, bindEvidencePaths: true);
-                    ApplySchemaStatus(run, Status);
+                    results.Add(cached.Summary);
+                    if (next.Count < SummaryCapacity) next[key] = cached;
+                    continue;
                 }
+
+                var (summary, entry) = await ReadSummaryAsync(dir, path, cancellationToken).ConfigureAwait(false);
+                if (summary is not null) results.Add(summary);
+                if (entry is not null && next.Count < SummaryCapacity) next[key] = entry;
             }
             catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or UnsupportedDocumentSchemaException or SchemaReadOnlyException)
             {
                 Log.Warning(ex, "Skipping unreadable run record at {Path}", path);
-                continue;
             }
-
-            if (run is null)
-            {
-                continue;
-            }
-
-            results.Add(new TestRunSummary
-            {
-                RunId = run.RunId,
-                PlanName = run.PlanName,
-                PlanId = run.PlanId,
-                ExecutionScope = run.ExecutionScope,
-                Simulation = run.Simulation,
-                SelectedStepPath = run.SelectedStepPath,
-                StartedAt = run.StartedAt,
-                Result = run.Result,
-                DutSerial = run.DutSerial,
-                DutPartNumber = run.DutPartNumber,
-                SessionId = run.SessionId,
-                OperatorName = run.OperatorName,
-                IsSchemaReadOnly = run.IsSchemaReadOnly,
-                SchemaVersion = run.StoredSchemaVersion,
-            });
         }
 
-        return results
-            .OrderByDescending(r => r.StartedAt)
-            .ToArray();
+        var ordered = results.OrderByDescending(r => r.StartedAt).ToArray();
+        cancellationToken.ThrowIfCancellationRequested();
+        _summaries = next.ToImmutable();
+        return ordered;
+    }
+
+    private async Task<(TestRunSummary? Summary, RunListEntry? Entry)> ReadSummaryAsync(
+        string directory, string path, CancellationToken token)
+    {
+        for (var attempt = 0; attempt < RunEvidenceFiles.DocumentValidationAttempts; attempt++)
+        {
+            token.ThrowIfCancellationRequested();
+            if (attempt > 0) RequireRunDocumentFiles(path);
+            var (run, status, bytes) = await CurrentDocumentFile.ReadWithBytesAsync(path, AppJsonContext.Default.TestRunRecord,
+                SchemaDocumentTypes.TestRunRecord, SchemaVersions.TestRunRecord, token).ConfigureAwait(false);
+            if (run is null || bytes is null) return default;
+
+            var digest = await RunEvidenceFiles.TryHashRunDocumentAsync(directory, path, bytes, token).ConfigureAwait(false);
+            if (digest is null) continue; // Repeat decoding too, never pair two different revisions.
+            RequireOwnedRunId(run, Path.GetFileName(directory), directory);
+            RequireReadableEvidence(run, directory, bindEvidencePaths: true);
+            ApplySchemaStatus(run, status);
+            return RunListEntry.Project(run, digest);
+        }
+
+        throw new InvalidDataException("Saved run changed repeatedly while its summary was being read.");
     }
 
     private static void ApplySchemaStatus(TestRunRecord run, DocumentSchemaStatus status)
