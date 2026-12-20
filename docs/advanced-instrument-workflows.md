@@ -67,7 +67,7 @@ Provision Operator with the approved supervisor certificate fingerprints as comm
 
 ## Diagnose an unresponsive Worker after a stop
 
-Deploy Operator and Worker together and restart Operator after updating them. Startup requires version 4 of the private Worker protocol (verified execution scope) and confirmation of the isolated stop watchdog. If either check fails, verify that the deployed Worker executable and Operator came from the same build. For rollback, drain active runs and restore the previous pair together. No plan or station file migration is needed.
+Deploy Operator and Worker together and restart Operator after updating them. Startup requires version 7 of the private Worker protocol (verified execution scope and station I/O timeouts) and confirmation of the isolated stop watchdog. If either check fails, verify that the deployed Worker executable and Operator came from the same build. For rollback, drain active runs and restore the previous pair and its [matching station configuration](station-transport-and-acceptance.md#set-a-transfer-timeout) together.
 
 See [electrical shutdown recovery](electrical-shutdown-recovery.md) for the inspection checklist and the limits of the worker shutdown simulation.
 

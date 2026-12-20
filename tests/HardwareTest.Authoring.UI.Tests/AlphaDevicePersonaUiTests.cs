@@ -82,9 +82,20 @@ public sealed class AlphaDevicePersonaUiTests
             Assert.Equal(id, fixture.ViewModel.NewDeviceDriver!.Id);
             var timeout = fixture.Control<TextBox>("New device I/O timeout milliseconds");
             Assert.True(string.IsNullOrEmpty(timeout.Text));
-            if (id == "keithley.2602b") fixture.Type(timeout, "5000");
             fixture.Type(fixture.Control<TextBox>("New slot VISA"), "MOCK::" + slot);
             var add = fixture.Control<Button>("Add instrument slot");
+            if (id == "keithley.2602b")
+            {
+                fixture.Type(timeout, "120001");
+                add.BringIntoView();
+                AuthoringUiFixture.Drain();
+                Assert.True(add.Focus());
+                AuthoringUiFixture.Click(add);
+                AuthoringUiFixture.Drain();
+                Assert.True(timeout.IsFocused);
+                Assert.DoesNotContain(fixture.ViewModel.Instruments, instrument => instrument.SlotName == slot);
+                fixture.Type(timeout, "+5000");
+            }
             add.BringIntoView();
             AuthoringUiFixture.Drain();
             Assert.True(add.Focus());

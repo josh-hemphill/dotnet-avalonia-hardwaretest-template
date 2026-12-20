@@ -139,7 +139,7 @@ public sealed partial class AuthoringWorkspaceViewModel
             ["ExecutionPolicy"] = nameof(DeviceExecutionPolicy.OwnedWorkflows)
         };
         if (!string.IsNullOrWhiteSpace(NewDeviceIoTimeoutMilliseconds))
-            settings["IoTimeoutMilliseconds"] = NewDeviceIoTimeoutMilliseconds.Trim();
+            settings["IoTimeoutMilliseconds"] = NormalizeIoTimeout(NewDeviceIoTimeoutMilliseconds);
         if (NewDeviceSweepTimeoutMilliseconds is { } sweep)
             settings["SweepTimeoutMilliseconds"] = sweep.ToString(System.Globalization.CultureInfo.InvariantCulture);
         if (NewDeviceUngatedZeroSpanNormalModeConfirmed is { } ungated)

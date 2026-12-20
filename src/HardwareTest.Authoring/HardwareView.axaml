@@ -139,7 +139,7 @@
           </ComboBox>
           <TextBlock Text="{Binding NewDeviceGuidance}" TextWrapping="Wrap" Classes="purpose"/>
           <TextBlock Text="I/O timeout per transfer (100–120000 ms)"/>
-          <TextBox Text="{Binding NewDeviceIoTimeoutMilliseconds, UpdateSourceTrigger=PropertyChanged}" PlaceholderText="Inherit station or use 5000 ms" AutomationProperties.Name="New device I/O timeout milliseconds"/>
+          <TextBox x:Name="NewDeviceTimeoutBox" Text="{Binding NewDeviceIoTimeoutMilliseconds, UpdateSourceTrigger=PropertyChanged}" PlaceholderText="Inherit station or use 5000 ms" AutomationProperties.Name="New device I/O timeout milliseconds"/>
           <StackPanel Spacing="4" IsVisible="{Binding HasNewDeviceCommissioningOptions}">
             <TextBlock Text="Confirmed commissioning"/>
             <ComboBox ItemsSource="{Binding NewDeviceCommissioningOptions}" SelectedItem="{Binding NewDeviceCommissioningChoice, Mode=TwoWay}" PlaceholderText="Select a confirmed mode" AutomationProperties.Name="New device commissioning mode">

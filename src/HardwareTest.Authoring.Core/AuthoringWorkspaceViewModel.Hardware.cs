@@ -130,11 +130,20 @@ public sealed partial class AuthoringWorkspaceViewModel
     public bool HasInvalidHardwareEditTimeout()
         => !string.IsNullOrWhiteSpace(HardwareEditTimeout)
             && HardwareEditType?.ConfigurationFields.Contains("IoTimeoutMilliseconds") == true
-            && (!TryParseHardwareEditTimeout(out var timeout)
-                || timeout is < IviVisaSessionFactory.MinIoTimeoutMilliseconds or > IviVisaSessionFactory.MaxIoTimeoutMilliseconds);
+            && !TryParseIoTimeout(HardwareEditTimeout, out _);
 
-    private bool TryParseHardwareEditTimeout(out int timeout)
-        => int.TryParse(HardwareEditTimeout, NumberStyles.Integer, CultureInfo.InvariantCulture, out timeout);
+    public bool HasInvalidNewDeviceTimeout()
+        => IsNewRegisteredDevice && !string.IsNullOrWhiteSpace(NewDeviceIoTimeoutMilliseconds)
+            && !TryParseIoTimeout(NewDeviceIoTimeoutMilliseconds, out _);
+
+    private static bool TryParseIoTimeout(string value, out int timeout)
+        => int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out timeout)
+            && timeout is >= IviVisaSessionFactory.MinIoTimeoutMilliseconds and <= IviVisaSessionFactory.MaxIoTimeoutMilliseconds;
+
+    private static string NormalizeIoTimeout(string value)
+        => TryParseIoTimeout(value, out var timeout)
+            ? timeout.ToString(CultureInfo.InvariantCulture)
+            : throw new AuthoringWorkspaceException("I/O timeout must be a whole number from 100 through 120000 milliseconds.");
 
     private InstrumentRef HardwareEditorBinding(string name)
     {
@@ -145,9 +154,7 @@ public sealed partial class AuthoringWorkspaceViewModel
         {
             if (!adapter.ConfigurationFields.Contains("IoTimeoutMilliseconds"))
                 throw new AuthoringWorkspaceException("This adapter does not support I/O timeout configuration.");
-            if (!TryParseHardwareEditTimeout(out var timeout) || timeout <= 0)
-                throw new AuthoringWorkspaceException("I/O timeout must be a positive integer in milliseconds.");
-            settings["IoTimeoutMilliseconds"] = timeout.ToString(CultureInfo.InvariantCulture);
+            settings["IoTimeoutMilliseconds"] = NormalizeIoTimeout(HardwareEditTimeout);
         }
         if (IsEditingRegisteredDevice)
         {

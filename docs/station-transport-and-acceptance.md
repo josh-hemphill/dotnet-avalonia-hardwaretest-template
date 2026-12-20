@@ -33,6 +33,8 @@ For a slow scope acquisition or counter reading, enter the per-transfer **I/O ti
 
 In Authoring, leave the registered instrument's **I/O timeout** blank to inherit that endpoint's value. A blank station field, omitted JSON member or JSON `null` leaves the plan in control. With both omitted, the effective timeout is 5000 ms. Existing XML such as `<IoTimeoutMilliseconds>5000</IoTimeoutMilliseconds>` remains explicit. When both sides specify a value they must agree. Clear the plan field and recompile to make the plan portable, or match the station value. The published Instrument Components provider always supplies a concrete timeout, so its bounded value must agree with an explicit station setting.
 
+Other legacy VISA instruments have no shared way to apply an endpoint timeout. Preflight and Run reject an explicit station value for those slots, even 5000 ms. Leave the endpoint timeout blank or use a registered or published instrument that supports it.
+
 Typed results record the effective `IoTimeoutMilliseconds` and `IoTimeoutSource` in `HostDeclaredCommissioning`. Sources are `Plan`, `Station`, `PlanAndStation` and `Unspecified` (the 5000 ms fallback). This setting leaves sweep, workflow, cleanup, interface-clear and worker stop deadlines unchanged.
 
 Use a matched Authoring, deployment, Operator and Worker build. Deployment checks the pinned release for station timeout support before staging a configured value, including one inherited from saved settings. Operator and Worker require matching protocol versions before loading a plan. Older settings readers can silently ignore a configured timeout, so keep each release’s settings in a separate directory.

@@ -99,7 +99,13 @@ public sealed class StationDeviceContext
             break;
         }
 
-        return Resolve(planId, slot, new("", address, TimeoutMilliseconds: timeout)).Address;
+        var binding = Resolve(planId, slot, new("", address, TimeoutMilliseconds: timeout));
+        if (timeout is null && binding.IoTimeoutSource == BindingSettingSource.Station)
+        {
+            throw new ArgumentException($"Slot '{slot}' cannot apply the station I/O timeout on {binding.Address}. "
+                + "Clear ioTimeoutMilliseconds for this endpoint or use a registered or published instrument.");
+        }
+        return binding.Address;
     }
 
     internal static DeviceBinding RouteBinding(NativeGpibEndpoint route)
