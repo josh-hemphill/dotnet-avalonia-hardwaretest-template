@@ -239,7 +239,8 @@ public sealed partial class StationDeployment(string recipePath)
         if (packageInputs > 1)
             throw new InvalidDataException("Choose one of authoringHome, workspacePackages, or workspacePackageLocks for deployment.");
         if (recipe.NativeGpibEndpoints is { } endpoints && Core.Settings.NativeGpibAddress.ValidationError(
-            endpoints.Select(endpoint => (endpoint?.Address, endpoint?.MaxMessageBytes ?? 0, endpoint?.SweepTimeoutMilliseconds))) is { } error)
+            endpoints.Select(endpoint => (endpoint?.Address, endpoint?.MaxMessageBytes ?? 0,
+                endpoint?.SweepTimeoutMilliseconds, endpoint?.IoTimeoutMilliseconds))) is { } error)
         {
             throw new InvalidDataException(error);
         }

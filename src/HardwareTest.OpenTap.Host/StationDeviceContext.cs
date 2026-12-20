@@ -24,11 +24,7 @@ public sealed class StationDeviceContext
         if (planId.Length > 1024) throw new ArgumentException("Plan identifier exceeds 1024 characters.", nameof(planId));
         PlanId = planId;
         var routes = nativeEndpoints.Take(257).ToArray();
-        if (routes.Length > 256 || routes.Any(route => route is null || !NativeGpibAddress.TryParse(route.Address, out _, out _, out _)
-            || route.MaxMessageBytes is < 1 or > 1000000))
-        {
-            throw new ArgumentException("Declare at most 256 bounded canonical native routes.");
-        }
+        if (NativeGpibEndpoint.ValidationError(routes) is { } error) throw new ArgumentException(error, nameof(nativeEndpoints));
 
         _native = routes.ToDictionary(route => route.Address, StringComparer.Ordinal).ToFrozenDictionary(StringComparer.Ordinal);
         _boards = routes.Select(route => { _ = NativeGpibAddress.TryParse(route.Address, out var board, out _, out _); return board; }).ToFrozenSet();
@@ -61,7 +57,7 @@ public sealed class StationDeviceContext
             {
                 var binding = RouteBinding(route);
                 DeviceBindingSettings.Validate(binding);
-                // A transport-only route can serve raw VISA or inherit the plan's model.
+                // A validated I/O timeout alone is a transport setting. The plan can supply the model.
                 if (binding.DriverId.Length == 0 && binding.Commissioning.Length == 0
                     && binding.Channels.Length == 0 && binding.Outputs.Length == 0
                     && binding.SweepTimeoutMilliseconds is null && binding.UngatedZeroSpanNormalModeConfirmed is null)
@@ -81,9 +77,10 @@ public sealed class StationDeviceContext
         return context;
     }
 
-    private static DeviceBinding RouteBinding(NativeGpibEndpoint route)
+    internal static DeviceBinding RouteBinding(NativeGpibEndpoint route)
         => new(route.DriverId, route.Address, route.Channels, route.Outputs, route.Commissioning,
-            SweepTimeoutMilliseconds: route.SweepTimeoutMilliseconds, UngatedZeroSpanNormalModeConfirmed: route.UngatedZeroSpanNormalModeConfirmed);
+            TimeoutMilliseconds: route.IoTimeoutMilliseconds, SweepTimeoutMilliseconds: route.SweepTimeoutMilliseconds,
+            UngatedZeroSpanNormalModeConfirmed: route.UngatedZeroSpanNormalModeConfirmed);
 
     private static FrozenDictionary<string, string> CopyNames(IReadOnlyDictionary<string, string>? values, StringComparer comparer)
     {

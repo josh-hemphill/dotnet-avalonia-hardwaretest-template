@@ -2,8 +2,10 @@ using System.Reflection;
 using HardwareTest.Core.Engine;
 using HardwareTest.Core.Hardware;
 using HardwareTest.OpenTap.Host;
+using HardwareTest.OpenTap.Plugins.Instruments;
 using HardwareTest.Tests.Hardware;
 using InstrumentComponents.Drivers;
+using InstrumentComponents.Drivers.Catalog;
 using OpenTap;
 using Xunit;
 
@@ -12,6 +14,34 @@ namespace HardwareTest.Tests.OpenTap;
 [Collection("OpenTapSerial")]
 public sealed class PublishedDmmBrokerTests
 {
+    [Theory]
+    [InlineData(null, 5000)]
+    [InlineData(100, 100)]
+    [InlineData(30_000, 30_000)]
+    [InlineData(120_000, 120_000)]
+    public void Managed_registered_device_configures_the_broker_before_the_measurement(int? plan, int expected)
+    {
+        _ = PublishedLibraryFixture.Assembly;
+        var broker = new RecordingVisaBroker();
+        var device = new RegisteredInstrument { DriverId = "keysight.34461a", VisaAddress = "MOCK::meter", IoTimeoutMilliseconds = plan };
+        var previous = RegisteredDevices.Connector;
+        var resolver = RegisteredDevices.BindingResolver;
+        try
+        {
+            RegisteredDevices.BindingResolver = null;
+            RegisteredDevices.Connector = timeout => new BrokerDeviceConnector(broker, timeout);
+            device.Open();
+            try
+            {
+                Assert.Equal(1.25, device.Invoke(new DmmMeasureVoltageDcRequest(null)).IntoQuantity().Value);
+                Assert.Equal(expected, broker.LastSession!.QueryTimeout);
+            }
+            finally { device.Close(); }
+            Assert.True(broker.LastSession!.Disposed);
+        }
+        finally { RegisteredDevices.Connector = previous; RegisteredDevices.BindingResolver = resolver; }
+    }
+
     [Fact]
     public async Task Managed_Gpib_transaction_holds_the_broker_gate_against_a_second_session()
     {
@@ -264,6 +294,7 @@ file sealed class RecordingVisaSession(string resourceName) : IVisaSession
 {
     public string ResourceName { get; } = resourceName;
     public int IoTimeoutMilliseconds { get; set; } = IviVisaSessionFactory.DefaultIoTimeoutMilliseconds;
+    public int QueryTimeout { get; private set; }
     public List<string> Queries { get; } = [];
     public List<string> Writes { get; } = [];
     public bool Disposed { get; private set; }
@@ -278,6 +309,7 @@ file sealed class RecordingVisaSession(string resourceName) : IVisaSession
     public Task<string> QueryAsync(string command, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        QueryTimeout = IoTimeoutMilliseconds;
         Queries.Add(command);
         if (command.Trim().Equals("*IDN?", StringComparison.OrdinalIgnoreCase))
         {

@@ -18,13 +18,13 @@ internal static class AlphaDevicePlanFixture
         ("tektronix.fca3100", "CounterMeasureFrequency", "", ":MEASure:FREQuency?", "1000000", "Hz")
     ];
 
-    internal static string SavePlan(string directory)
+    internal static string SavePlan(string directory, int? ioTimeout = null)
     {
         var plan = new TestPlan();
         var group = new TestGroupStep { Name = "Mixed vendor measurements" };
         foreach (var (Driver, Operation, Arguments, _, _, _) in Cases)
         {
-            var instrument = new RegisteredInstrument { Name = Driver, DriverId = Driver, VisaAddress = "MOCK::" + Driver };
+            var instrument = new RegisteredInstrument { Name = Driver, DriverId = Driver, VisaAddress = "MOCK::" + Driver, IoTimeoutMilliseconds = ioTimeout };
             var step = new DeviceOperationStep { Name = Driver + " measurement", Instrument = instrument, Operation = Operation, Arguments = Arguments, Channel = Driver };
             _ = OpenTapMixinAttach.AttachPresentation(step, Driver, PresentationDisplayRoles.Scalar, "");
             group.ChildTestSteps.Add(step);

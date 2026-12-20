@@ -143,11 +143,14 @@ public sealed class WorkerConfigurationTests
         copy.NativeGpibEndpoints.Reverse(); Assert.Equal(prepared.Identity, WorkerStartupConfiguration.Prepare(copy).Identity);
         var changes = new[]{route with{AppendLineFeed=true},route with{RequireTrailingLineFeed=true},route with{MaxMessageBytes=100},
             route with{DriverId="keysight.53132a"},route with{Channels="2"},route with{Outputs="none"},route with{Commissioning="GpibScpiRevision2Confirmed"},
-            route with{SweepTimeoutMilliseconds=600000},route with{UngatedZeroSpanNormalModeConfirmed=false}};
+            route with{IoTimeoutMilliseconds=5000},route with{IoTimeoutMilliseconds=30000},route with{SweepTimeoutMilliseconds=600000},route with{UngatedZeroSpanNormalModeConfirmed=false}};
         foreach (var changed in changes)
         {
             var settings = prepared.CopySettings(); settings.NativeGpibEndpoints[0] = changed;
-            Assert.NotEqual(prepared.Identity, WorkerStartupConfiguration.Prepare(settings).Identity);
+            var updated = WorkerStartupConfiguration.Prepare(settings);
+            Assert.NotEqual(prepared.Identity, updated.Identity);
+            Assert.False(WorkerStartupConfiguration.SameRoutes(prepared.CopySettings(), updated.CopySettings()));
+            Assert.Equal(changed, updated.CopySettings().NativeGpibEndpoints[0]);
         }
         Assert.Equal("first", prepared.CopySettings().OpenTapPluginDirectories[0]);
     }
@@ -234,7 +237,8 @@ public sealed class WorkerConfigurationTests
         var settings = new AppSettings { DataDirectory = temp.Path, UseMockVisa = true, NativeGpibEndpoints = [new("GPIB249::4::INSTR")] };
         Assert.True((await host.Send(WorkerProtocol.Init, new WorkerInitRequest { Settings = settings }, WorkerJsonContext.Default.WorkerInitRequest)).Ok);
         foreach (var incoming in new[]{new AppSettings{DataDirectory=temp.Path,UseMockVisa=false,NativeGpibEndpoints=settings.NativeGpibEndpoints},
-            new AppSettings{DataDirectory=temp.Path,UseMockVisa=true},new AppSettings{DataDirectory=temp.Path,UseMockVisa=true,NativeGpibEndpoints=[settings.NativeGpibEndpoints[0] with{AppendLineFeed=true}]}})
+            new AppSettings{DataDirectory=temp.Path,UseMockVisa=true},new AppSettings{DataDirectory=temp.Path,UseMockVisa=true,NativeGpibEndpoints=[settings.NativeGpibEndpoints[0] with{AppendLineFeed=true}]},
+            new AppSettings{DataDirectory=temp.Path,UseMockVisa=true,NativeGpibEndpoints=[settings.NativeGpibEndpoints[0] with{IoTimeoutMilliseconds=5000}]}})
         {
             var envelope = await host.Send(WorkerProtocol.ApplySettings, incoming, WorkerJsonContext.Default.AppSettings); Assert.True(envelope.Ok, envelope.Error);
             var result = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerSettingsApplyResult)!;
