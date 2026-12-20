@@ -31,7 +31,9 @@ public sealed record StationProfile
         if (!string.IsNullOrWhiteSpace(slot.StationSerialSlot)
             || !SlotToResource.TryGetValue(slot.Name, out var assigned) || string.IsNullOrWhiteSpace(assigned)
             || string.Equals(assigned, slot.ProjectedOverride, StringComparison.Ordinal))
+        {
             return slot.ResourceName?.Trim() ?? string.Empty;
+        }
 
         return HostBusOwnership.CanonicalEndpoint(assigned.Trim());
     }
