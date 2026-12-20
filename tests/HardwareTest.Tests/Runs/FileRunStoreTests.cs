@@ -156,7 +156,75 @@ public sealed class FileRunStoreTests
         else Assert.False(Assert.Single(restored.ReferenceEvaluations).Passed);
     }
 
-    private static TestRunRecord ReferenceDelivery(RunResult original, bool acquisition = false)
+    [Theory]
+    [InlineData(RunResult.Unknown, "referenceUses", "value")]
+    [InlineData(RunResult.Failed, "referenceEvaluations", "referenceValue")]
+    [InlineData(RunResult.Failed, "referenceEvaluations", "passed")]
+    [InlineData(RunResult.Passed, "samples", "value")]
+    public async Task Failed_delivery_requires_explicit_reference_inputs(RunResult original, string collection, string field)
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        await store.SaveAsync(new TestRunRecord { RunId = "healthy", Result = RunResult.Passed });
+        var run = ReferenceDelivery(original, referenceValue: 0);
+        await store.SaveAsync(run);
+        var restored = Assert.IsType<TestRunRecord>(await store.LoadAsync(run.RunId));
+        Assert.Equal(0, Assert.Single(restored.ReferenceUses).ReferenceValue.Value);
+        Assert.Equal(run.ReferenceEvaluations, restored.ReferenceEvaluations);
+        Assert.Equal(2, (await store.ListAsync()).Count);
+
+        var path = Path.Combine(store.GetRunDirectory(run.RunId), "run.json");
+        File.Copy(path, path + ".bak");
+        var document = JsonNode.Parse(await File.ReadAllBytesAsync(path))!;
+        var row = document[collection]![0]!;
+        if (collection == "referenceUses") row = row["referenceValue"]!;
+        Assert.True(row.AsObject().Remove(field));
+        var damaged = document.ToJsonString();
+        await File.WriteAllTextAsync(path, damaged);
+
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.LoadAsync(run.RunId));
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.LoadEvidenceSnapshotAsync(run.RunId));
+        Assert.Equal("healthy", Assert.Single(await store.ListAsync()).RunId);
+        Assert.Equal(damaged, await File.ReadAllTextAsync(path));
+    }
+
+    [Fact]
+    public async Task Failed_delivery_allows_an_unavailable_measurement()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var run = ReferenceDelivery(RunResult.Failed, referenceValue: 0);
+        run.Samples.Clear();
+        run.ReferenceEvaluations = [.. BenchReferenceEvaluator.Evaluate(run, run.ReferenceUses)];
+        await store.SaveAsync(run);
+
+        var restored = Assert.IsType<TestRunRecord>(await store.LoadAsync(run.RunId));
+        var comparison = Assert.Single(restored.ReferenceEvaluations);
+        Assert.False(comparison.Passed);
+        Assert.Null(comparison.MeasuredValue);
+        Assert.Null(comparison.Deviation);
+    }
+
+    [Fact]
+    public async Task Incomplete_delivery_comparison_prevents_restoring_a_suite_backup()
+    {
+        using var temp = new TempDataDirectory();
+        var suites = new FileSuiteRunStore(new FileRunStore(temp.RunsDirectory), temp.RunsDirectory);
+        var suite = new SuiteRunRecord
+        {
+            SuiteRunId = "batch",
+            PlanRuns = [new() { RunId = "healthy" }, ReferenceDelivery(RunResult.Failed)],
+        };
+        var path = Path.Combine(suites.GetSuiteRunDirectory(suite.SuiteRunId), "suite-run.json");
+        var document = JsonSerializer.SerializeToNode(suite, AppJsonContext.Default.SuiteRunRecord)!;
+        Assert.True(document["planRuns"]![1]!["referenceEvaluations"]![0]!.AsObject().Remove("passed"));
+        await File.WriteAllTextAsync(path + ".bak", document.ToJsonString());
+
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => suites.LoadAsync(suite.SuiteRunId));
+        Assert.False(File.Exists(path));
+    }
+
+    private static TestRunRecord ReferenceDelivery(RunResult original, bool acquisition = false, double referenceValue = 5)
     {
         var at = DateTimeOffset.UtcNow;
         var rule = new BenchReferenceRule
@@ -179,7 +247,7 @@ public sealed class FileRunStoreTests
                 MetricKey = rule.MetricKey,
                 Unit = rule.Unit,
                 SampleCount = 1,
-                Value = 5,
+                Value = referenceValue,
             },
         };
         var scope = acquisition ? RunExecutionScopes.ReferenceAcquisition : RunExecutionScopes.FullSuite;
@@ -197,7 +265,7 @@ public sealed class FileRunStoreTests
             Result = original == RunResult.Passed ? RunResult.Error : original,
             ErrorMessage = "Worker delivery failed.",
             Samples = [new() { ProducerStepId = rule.ProducerStepId, MetricKey = rule.MetricKey, Unit = rule.Unit,
-                Timestamp = at, Value = original == RunResult.Failed ? 8 : 5 }],
+                Timestamp = at, Value = original == RunResult.Failed ? 8 : referenceValue }],
         };
         if (!acquisition && original is RunResult.Passed or RunResult.Failed)
             run.ReferenceEvaluations = [.. BenchReferenceEvaluator.Evaluate(run, run.ReferenceUses)];

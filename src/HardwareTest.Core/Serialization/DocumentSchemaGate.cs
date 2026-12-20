@@ -88,7 +88,44 @@ public static class DocumentSchemaGate
             ? appVersion.GetString() : null;
         var status = Evaluate(documentType, version, currentVersion, writer);
         if (status.Kind == DocumentSchemaKind.Unsupported) throw new UnsupportedDocumentSchemaException(status, path);
+        if (documentType == SchemaDocumentTypes.TestRunRecord && version == SchemaVersions.WorkerLossTestRunRecord
+            && !status.IsReadOnly && root.TryGetProperty("workerDeliveryResult", out var delivery)
+            && delivery.ValueKind != JsonValueKind.Null)
+        {
+            RequireDeliveredReferenceInputs(root);
+        }
         return status;
+    }
+
+    // Check presence before missing inputs become zero or false. InvalidDataException
+    // keeps inconsistent evidence intact during backup recovery.
+    private static void RequireDeliveredReferenceInputs(JsonElement run)
+    {
+        static bool Missing(JsonElement row, string field)
+        {
+            return row.ValueKind == JsonValueKind.Object && !row.TryGetProperty(field, out _);
+        }
+
+        if (run.TryGetProperty("referenceUses", out var uses) && uses.ValueKind == JsonValueKind.Array
+            && uses.EnumerateArray().Any(use => use.ValueKind == JsonValueKind.Object
+                && (!use.TryGetProperty("referenceValue", out var value) || Missing(value, "value"))))
+        {
+            throw new InvalidDataException("A frozen reference reading is missing after worker delivery failed.");
+        }
+
+        if (!run.TryGetProperty("referenceEvaluations", out var rows)
+            || rows.ValueKind != JsonValueKind.Array || rows.GetArrayLength() == 0)
+        {
+            return;
+        }
+
+        if (rows.EnumerateArray().Any(row => Missing(row, "referenceValue") || Missing(row, "passed")))
+            throw new InvalidDataException("A reference comparison is incomplete after worker delivery failed.");
+        if (run.TryGetProperty("samples", out var samples) && samples.ValueKind == JsonValueKind.Array
+            && samples.EnumerateArray().Any(sample => Missing(sample, "value")))
+        {
+            throw new InvalidDataException("A measurement value is missing after worker delivery failed.");
+        }
     }
 
     public static void RequireWritable(string documentType, int storedVersion, int currentVersion, string? path = null, string? writerAppVersion = null)

@@ -1,5 +1,6 @@
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Settings;
+using HardwareTest.Features.ReportPreview;
 using HardwareTest.Features.RunTest;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Host.Worker;
@@ -10,6 +11,47 @@ namespace HardwareTest.ViewModels.Tests;
 
 public sealed class WorkerLossViewModelTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LoadLatest_explains_worker_failure_without_requesting_a_report(bool partial)
+    {
+        using var store = new FakeRunStore();
+        store.Seed(new TestRunRecord
+        {
+            RunId = "worker-failure",
+            PlanId = "sample",
+            Result = RunResult.Error,
+            WorkerDeliveryResult = partial ? null : RunResult.Passed,
+            WorkerLoss = !partial ? null : new WorkerLossDiagnostics
+            {
+                Version = WorkerLossDiagnostics.CurrentVersion,
+                RunId = "worker-failure",
+                Generation = 1,
+                Attempt = 1,
+                MissingTerminalSummary = true,
+                SawTerminalProgress = false,
+                ReceivedFrames = 0,
+                ReceivedSamples = 0,
+                LimitReached = false,
+                SpoolFailed = false,
+                ProjectionFailed = false,
+                Truncated = false,
+                Frames = [],
+            },
+        });
+        var reports = new FakeReportService();
+        using var vm = new ReportPreviewViewModel(store, reports) { UiScheduler = action => action() };
+
+        await vm.LoadLatestCommand.ExecuteAsync();
+
+        Assert.Equal(0, reports.GenerateCount);
+        Assert.Contains("unavailable", vm.Status, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("worker", vm.Status, StringComparison.OrdinalIgnoreCase);
+        Assert.True(vm.ShowEmptyState);
+        Assert.False(vm.IsBusy);
+    }
+
     [Theory]
     [InlineData("partial")]
     [InlineData("diagnostic")]
