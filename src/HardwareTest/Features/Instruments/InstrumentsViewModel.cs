@@ -66,7 +66,8 @@ public partial class InstrumentsViewModel : ReactiveObject
         ApplySelectedResourceCommand = ReactiveCommand.Create(ApplySelectedResource);
         ClearOverrideCommand = ReactiveCommand.Create(ClearOverride);
         QuerySelectedIdnCommand = ReactiveCommand.CreateFromTask(QuerySelectedIdnAsync);
-        SaveCommand = ReactiveCommand.CreateFromTask(SaveAsync);
+        SaveCommand = ReactiveCommand.CreateFromTask(() => SaveAsync(resolveDuplicate: false));
+        ResolveDuplicateCommand = ReactiveCommand.CreateFromTask(() => SaveAsync(resolveDuplicate: true));
         NavigateToRunCommand = ReactiveCommand.Create(
             () => NavigateToRunRequested?.Invoke(this, EventArgs.Empty));
 
@@ -132,7 +133,7 @@ public partial class InstrumentsViewModel : ReactiveObject
     {
         if (args.PropertyName == nameof(SlotOverrideItemViewModel.OverrideResource) && sender is SlotOverrideItemViewModel edited)
         {
-            SlotOverrideItemViewModel.UpdateSharedTimeoutWarnings(SlotOverrides.Where(item =>
+            SlotOverrideItemViewModel.UpdateSharedDeviceWarnings(SlotOverrides.Where(item =>
                 string.Equals(item.PlanId, edited.PlanId, StringComparison.OrdinalIgnoreCase)));
         }
         if (args.PropertyName is nameof(SlotOverrideItemViewModel.OverrideResource)
@@ -155,6 +156,7 @@ public partial class InstrumentsViewModel : ReactiveObject
     public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> ClearOverrideCommand { get; }
     public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> QuerySelectedIdnCommand { get; }
     public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> SaveCommand { get; }
+    public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> ResolveDuplicateCommand { get; }
     public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> NavigateToRunCommand { get; }
 
     [Reactive] private DiscoveredResourceItem? _selectedVisa;
@@ -289,6 +291,7 @@ public partial class InstrumentsViewModel : ReactiveObject
             var selectedSlot = SelectedSlot?.SlotName;
             SlotOverrides.Clear();
             var saved = _settingsStore.AppSettings.PlanSlotOverrides;
+            ReviewSavedEntries(saved);
             var useMockVisa = _visaModeController?.EffectiveUseMockVisa ?? _settingsStore.AppSettings.UseMockVisa;
             var failures = 0;
             string? firstFailure = null;
@@ -353,7 +356,7 @@ public partial class InstrumentsViewModel : ReactiveObject
                 slot,
                 entry.OverrideResource,
                 useMockVisa,
-                identity is not null && string.Equals(identity.Resource, slot.ResourceName, StringComparison.Ordinal)
+                identity?.UseMockVisa == useMockVisa && string.Equals(identity.Resource, slot.ResourceName, StringComparison.Ordinal)
                     && string.IsNullOrEmpty(slot.ConfigurationIssue) && string.IsNullOrEmpty(slot.ConfigurationWarning)
                     ? identity.IdnSummary : null,
                 entry.PlanDefaultResource,
@@ -429,7 +432,9 @@ public partial class InstrumentsViewModel : ReactiveObject
         // An explicitly selected matching slot identifies the diagnostic target.
         // Discovery alone must account for every matching declaration, rather
         // than depend on the display ordering of shared-address slots.
-        var boundSlots = SlotsForIdentityQuery(address);
+        var inventory = _inventory;
+        var target = inventory?.ResolveManagedQueryAddress(address);
+        var boundSlots = SlotsForIdentityQuery(address, target, out var queriedSlot);
         if (boundSlots.Any(slot => !string.IsNullOrWhiteSpace(slot.ConfigurationIssue)
             || !string.IsNullOrWhiteSpace(slot.ConfigurationWarning)))
         {
@@ -439,14 +444,13 @@ public partial class InstrumentsViewModel : ReactiveObject
                 + ". Verify the model and asset label manually.";
             return;
         }
-        var inventory = _inventory;
         bool CurrentConnection()
         {
             return ReferenceEquals(_inventory, inventory)
                 && inventory?.StillAllowsManagedQuery(address, _settingsStore.AppSettings,
                     _visaModeController?.EffectiveUseMockVisa ?? _settingsStore.AppSettings.UseMockVisa) == true;
         }
-        if (boundSlots.Any(slot => slot.SupportsIdentityQuery == false) || !CurrentConnection())
+        if (target is null || boundSlots.Any(slot => slot.SupportsIdentityQuery == false) || !CurrentConnection())
         {
             Status = "Identity query is unavailable for this device on the station connection. Verify the model and asset label manually.";
             return;
@@ -459,9 +463,6 @@ public partial class InstrumentsViewModel : ReactiveObject
             return;
         }
 
-        var queriedSlot = SelectedSlot is { } selectedSlot
-            && string.Equals(selectedSlot.EffectiveResource, address, StringComparison.OrdinalIgnoreCase)
-                ? selectedSlot : null;
         try
         {
             Status = $"Querying *IDN? on {address}…";
@@ -469,7 +470,7 @@ public partial class InstrumentsViewModel : ReactiveObject
             try
             {
                 await RunOnUiAsync(() => IsBusy = true).ConfigureAwait(false);
-                await using var session = await _visaSessions.OpenAsync(address, cts.Token).ConfigureAwait(false);
+                await using var session = await _visaSessions.OpenAsync(target, cts.Token).ConfigureAwait(false);
                 var raw = await session.QueryAsync("*IDN?", cts.Token).ConfigureAwait(false);
                 var (_, _, _, _, summary) = VisaResourceParser.FormatIdn(raw);
                 await RunOnUiAsync(() =>
@@ -492,7 +493,7 @@ public partial class InstrumentsViewModel : ReactiveObject
                         queriedOpenTap.RaisePropertyChanged(nameof(OpenTapDiscoveredResourceItem.HasIdn));
                     }
 
-                    var recorded = PersistIdn(queriedSlot, address, raw, summary);
+                    var recorded = PersistIdn(queriedSlot, target, raw, summary);
                     Status = string.IsNullOrWhiteSpace(summary)
                         ? $"*IDN? returned empty for {address}."
                         : recorded
@@ -534,41 +535,66 @@ public partial class InstrumentsViewModel : ReactiveObject
         RefreshCommission();
     }
 
-    private async Task SaveAsync()
+    private List<PlanSlotOverride> EditedOverrides(List<PlanSlotOverride> saved)
     {
-        if (!TryEditBindings()) return;
-        _operatorSession?.TouchActivity();
-        await RunOnUiAsync(() => IsBusy = true).ConfigureAwait(false);
-        var previousOverrides = _settingsStore.AppSettings.PlanSlotOverrides;
+        // A failed plan load cannot authorize discarding declarations while saving an unrelated edit.
+        var untouched = saved.Where(item => !SlotOverrides.Any(slot =>
+            StringComparer.OrdinalIgnoreCase.Equals(slot.PlanId, item.PlanId)
+            && StringComparer.OrdinalIgnoreCase.Equals(slot.SlotName, item.SlotName)));
+        return [.. untouched, .. SlotOverrides
+            .Where(s => !string.IsNullOrWhiteSpace(s.OverrideResource))
+            .Select(s => new PlanSlotOverride
+            {
+                PlanId = s.PlanId,
+                SlotName = s.SlotName,
+                RoleHint = s.RoleHint,
+                Resource = s.OverrideResource.Trim(),
+            })];
+    }
+
+    private async Task SaveAsync(bool resolveDuplicate)
+    {
+        List<PlanSlotOverride>? previousOverrides = null;
+        await RunOnUiAsync(() =>
+        {
+            if (IsBusy || !TryEditBindings()) return;
+            var saved = _settingsStore.AppSettings.PlanSlotOverrides;
+            if (!_savedEntries.SequenceEqual(Snapshot(saved)))
+            {
+                Status = "Saved overrides changed. Refresh slots and review the current entries before saving.";
+                return;
+            }
+            var changes = resolveDuplicate ? ResolveDuplicate(saved) : EditedOverrides(saved);
+            if (changes is null) return;
+
+            _operatorSession?.TouchActivity();
+            previousOverrides = saved;
+            IsBusy = true;
+            _settingsStore.AppSettings.PlanSlotOverrides = changes;
+        }).ConfigureAwait(false);
+        if (previousOverrides is null) return;
+
+        var persisted = false;
         try
         {
-            await RunOnUiAsync(() =>
-            {
-                // A failed plan load (for example duplicate saved names) cannot authorize
-                // discarding that plan's declarations while saving an unrelated edit.
-                var untouched = previousOverrides.Where(item => !SlotOverrides.Any(slot =>
-                    StringComparer.OrdinalIgnoreCase.Equals(slot.PlanId, item.PlanId)
-                    && StringComparer.OrdinalIgnoreCase.Equals(slot.SlotName, item.SlotName)));
-                _settingsStore.AppSettings.PlanSlotOverrides = [.. untouched, .. SlotOverrides
-                    .Where(s => !string.IsNullOrWhiteSpace(s.OverrideResource))
-                    .Select(s => new PlanSlotOverride
-                    {
-                        PlanId = s.PlanId,
-                        SlotName = s.SlotName,
-                        RoleHint = s.RoleHint,
-                        Resource = s.OverrideResource.Trim(),
-                    })];
-            }).ConfigureAwait(false);
-
             await _settingsStore.SaveAppSettingsAsync().ConfigureAwait(false);
             if (!_settingsStore.IsSettingsWritable || !string.IsNullOrWhiteSpace(_settingsStore.LastPersistenceError))
             {
                 throw new IOException(_settingsStore.LastPersistenceError ?? _settingsStore.SettingsSchemaWarning
                     ?? "The station settings file is read-only.");
             }
+            persisted = true;
             await RunOnUiAsync(() =>
             {
-                Status = $"Saved {_settingsStore.AppSettings.PlanSlotOverrides.Count} slot override(s).";
+                if (resolveDuplicate)
+                {
+                    _ = RefreshSlotsAsync();
+                    Status = "Saved the selected entry. " + Status;
+                    return;
+                }
+                ReviewSavedEntries(_settingsStore.AppSettings.PlanSlotOverrides);
+                Status = $"Saved {_settingsStore.AppSettings.PlanSlotOverrides.Count} slot override(s)."
+                    + (HasDuplicateOverrides ? " Repeated entries remain unchanged." : string.Empty);
                 RefreshCommission();
             }).ConfigureAwait(false);
         }
@@ -576,8 +602,15 @@ public partial class InstrumentsViewModel : ReactiveObject
         {
             await RunOnUiAsync(() =>
             {
+                if (persisted)
+                {
+                    Status = $"Saved overrides. Refresh slots to reload them. {ex.Message}";
+                    return;
+                }
                 _settingsStore.AppSettings.PlanSlotOverrides = previousOverrides;
-                Status = $"Could not save overrides: {ex.Message}. Your edits are retained; fix the storage problem and retry Save.";
+                Status = resolveDuplicate
+                    ? $"Could not save the selected entry. {ex.Message} Fix the storage problem and retry Keep selected entry and save."
+                    : $"Could not save overrides: {ex.Message}. Your edits are retained; fix the storage problem and retry Save.";
             }).ConfigureAwait(false);
         }
         finally

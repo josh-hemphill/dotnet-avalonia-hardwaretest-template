@@ -55,11 +55,11 @@ public sealed class StationSlotInventory
                 addresses.GetValueOrDefault(slot.Name), address =>
                 {
                     var preview = Describe(context.WithAddress(slot.Name, address));
-                    preview.SharedTimeoutConflict = InstrumentSlotCollector.HasTimeoutConflict(preview, saved.Where(other => other != slot));
+                    preview.SharedDeviceWarning = InstrumentSlotCollector.SharedDeviceWarning(preview, saved.Where(other => other != slot));
                     return preview;
                 });
         }).ToArray();
-        InstrumentSlotCollector.UpdateSharedTimeoutWarnings(saved);
+        InstrumentSlotCollector.UpdateSharedDeviceWarnings(saved);
         return entries;
     }
 
@@ -67,27 +67,31 @@ public sealed class StationSlotInventory
     // route snapshot before opening and before publishing an identity reply.
     public bool StillAllowsManagedQuery(string address, AppSettings settings, bool useMockVisa)
     {
-        if (useMockVisa != _useMockVisa || !AllowsManagedQuery(address)) return false;
+        if (useMockVisa != _useMockVisa || ResolveManagedQueryAddress(address) is not { } target) return false;
         try
         {
             var current = new StationSlotInventory(settings, useMockVisa);
             return current._scripted == _scripted && current._routes.SequenceEqual(_routes)
-                && current.AllowsManagedQuery(address);
+                && current.ResolveManagedQueryAddress(address) == target;
         }
         catch (Exception error) when (error is ArgumentException or InvalidDataException) { return false; }
     }
 
-    // A generic VISA diagnostic cannot own a native board, including through an alias.
-    public bool AllowsManagedQuery(string address)
+    public bool AllowsManagedQuery(string address) => ResolveManagedQueryAddress(address) is not null;
+
+    // Resolve the original spelling through the same snapshot as the slots, even
+    // on managed-only stations. Native ownership is checked before normalization.
+    public string? ResolveManagedQueryAddress(string address)
     {
-        if (_routes.Length == 0) return !_scripted;
+        if (_routes.Length == 0 && _scripted) return null;
         try
         {
             var resolved = _discovery.Resolve(_discovery.PlanId, "discovery", new("", address));
             return _discovery.Capabilities(resolved.Address) is null
-                && (!_scripted || resolved.Address.StartsWith("MOCK::", StringComparison.OrdinalIgnoreCase));
+                && (!_scripted || resolved.Address.StartsWith("MOCK::", StringComparison.OrdinalIgnoreCase))
+                ? resolved.Address : null;
         }
-        catch (ArgumentException) { return false; }
+        catch (ArgumentException) { return null; }
     }
 }
 

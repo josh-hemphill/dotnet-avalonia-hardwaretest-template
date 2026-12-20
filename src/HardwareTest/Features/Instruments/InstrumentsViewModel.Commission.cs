@@ -120,6 +120,7 @@ public partial class InstrumentsViewModel
             PlanId = slot.PlanId,
             SlotName = slot.SlotName,
             Resource = resource,
+            UseMockVisa = slot.UseMockVisa,
             IdnRaw = raw,
             IdnSummary = summary,
             QueriedAt = DateTimeOffset.UtcNow,
@@ -128,10 +129,16 @@ public partial class InstrumentsViewModel
         return true;
     }
 
-    private IReadOnlyList<SlotOverrideItemViewModel> SlotsForIdentityQuery(string resource)
-        => SelectedSlot is { } selected && string.Equals(selected.EffectiveResource, resource, StringComparison.OrdinalIgnoreCase)
-            ? [selected]
-            : VisibleSlots.Where(slot => string.Equals(slot.EffectiveResource, resource, StringComparison.OrdinalIgnoreCase)).ToArray();
+    private IReadOnlyList<SlotOverrideItemViewModel> SlotsForIdentityQuery(
+        string address, string? target, out SlotOverrideItemViewModel? queriedSlot)
+    {
+        queriedSlot = SelectedSlot is { } selected && selected.EffectiveResource == target ? selected : null;
+        if (queriedSlot is not null) return [queriedSlot];
+
+        // A failed binding preview can retain the original spelling.
+        return VisibleSlots.Where(slot => string.Equals(slot.EffectiveResource, address, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(slot.EffectiveResource, target, StringComparison.OrdinalIgnoreCase)).ToArray();
+    }
 
     private void RefreshCommission()
     {

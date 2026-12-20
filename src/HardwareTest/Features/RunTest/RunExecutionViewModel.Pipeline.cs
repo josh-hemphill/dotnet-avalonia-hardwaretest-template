@@ -53,6 +53,7 @@ public sealed partial class RunExecutionViewModel
         var station = PrepareStation(target, overlay);
         if (station is null) return;
 
+        var participants = StationParticipants(target, program.SelectionIncludesCleanup, listRequest);
         var snapshots = _station.InstrumentSlots.Where(s => !selectionOnly || string.IsNullOrEmpty(s.StationSerialSlot)).Select(s =>
         {
             var resource = s.ResourceName?.Trim() ?? string.Empty;
@@ -68,7 +69,8 @@ public sealed partial class RunExecutionViewModel
                 PlanId = program.Id,
                 RoleHint = s.RoleHint,
                 TypeName = s.TypeName,
-                ConfigurationIssue = s.ConfigurationIssue,
+                ConfigurationIssue = s.StationIssueStepIds is { Length: > 0 } ids && !ids.Any(participants.Contains)
+                    ? string.Empty : s.ConfigurationIssue,
                 // A raw plan may defer commissioning to station inventory. Do not
                 // promote its advisory warning into a pre-composition Run blocker.
                 // The Worker validates effective bindings for actual participants.

@@ -10,6 +10,8 @@ public sealed class StationIdnRecord
     public string PlanId { get; set; } = string.Empty;
     public string SlotName { get; set; } = string.Empty;
     public string Resource { get; set; } = string.Empty;
+    /// Null on older records, which lack evidence of the station connection mode.
+    public bool? UseMockVisa { get; set; }
     public string IdnRaw { get; set; } = string.Empty;
     public string IdnSummary { get; set; } = string.Empty;
     public DateTimeOffset QueriedAt { get; set; }

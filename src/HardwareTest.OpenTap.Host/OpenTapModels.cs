@@ -35,14 +35,17 @@ public sealed class OpenTapInstrumentSlot
     public required string RoleHint { get; init; }
     public string ResourceName { get; set; } = string.Empty;
     public string ConfigurationIssue { get; init; } = string.Empty;
+    // Only station-derived issues can be scoped to the steps consuming a slot.
+    // Missing metadata keeps admission conservative for authored errors and custom sessions.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? StationIssueStepIds { get; init; }
     // Passive comparison inputs are local. The Worker sends the resulting warning.
-    internal int? RegisteredIoTimeoutMilliseconds { get; init; }
-    internal bool SharedTimeoutConflict { get; set; }
+    internal DeviceSharingKey? SharingKey { get; init; }
+    internal string SharedDeviceWarning { get; set; } = string.Empty;
     public string ConfigurationWarning
     {
-        get => SharedTimeoutConflict
-            ? $"Registered slots sharing {ResourceName} have different I/O timeouts. Match the timeouts or assign separate devices."
-            : field;
+        get => SharedDeviceWarning.Length == 0 ? field
+            : string.IsNullOrEmpty(field) ? SharedDeviceWarning : $"{field} {SharedDeviceWarning}";
         init;
     } = string.Empty;
     public bool? SupportsIdentityQuery { get; init; }
@@ -209,6 +212,8 @@ public sealed class OpenTapStepNode
     public required string Path { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public DiagnosticGuard Guard { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsSafeShutdown { get; init; }
     public bool AuthoredEnabled { get; init; } = true;
     public bool Enabled { get; set; } = true;
     public string Verdict { get; set; } = "NotSet";

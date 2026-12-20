@@ -14,57 +14,78 @@ public static class InstrumentSlotCollector
     {
         ArgumentNullException.ThrowIfNull(plan);
         if (stationContext is not null) ArgumentException.ThrowIfNullOrWhiteSpace(planId);
-        var resources = Collect(plan, serialEndpoints is not null, out var enabled);
+        var consumers = new Dictionary<Instrument, List<string>>(ReferenceEqualityComparer.Instance);
+        var resources = Collect(plan, serialEndpoints is not null, out var enabled, consumers);
         var slots = resources.Select(resource =>
-            Describe(resource, stationContext, planId, serialEndpoints, scriptedNativeGpib, enabled.Contains(resource))).ToArray();
-        UpdateSharedTimeoutWarnings(slots);
+            Describe(resource, stationContext, planId, serialEndpoints, scriptedNativeGpib, enabled.Contains(resource), consumers[resource])).ToArray();
+        UpdateSharedDeviceWarnings(slots);
         return slots;
     }
 
-    // Compare resolved budgets for one program. A selected run may use just one
+    // Compare resolved declarations for one program. A selected run may use just one
     // of these slots, so only the execution overlay can reject the selection.
-    public static void UpdateSharedTimeoutWarnings(IEnumerable<OpenTapInstrumentSlot> slots)
+    public static void UpdateSharedDeviceWarnings(IEnumerable<OpenTapInstrumentSlot> slots)
     {
-        foreach (var group in slots.Where(slot => slot.RegisteredIoTimeoutMilliseconds.HasValue)
+        foreach (var group in slots.Where(slot => slot.SharingKey.HasValue)
             .GroupBy(slot => slot.ResourceName, StringComparer.Ordinal))
         {
-            var conflict = HasTimeoutConflict(group.First(), group);
-            foreach (var slot in group) slot.SharedTimeoutConflict = conflict;
+            var warning = SharedDeviceWarning(group.First(), group);
+            foreach (var slot in group) slot.SharedDeviceWarning = warning;
         }
     }
 
-    internal static bool HasTimeoutConflict(OpenTapInstrumentSlot slot, IEnumerable<OpenTapInstrumentSlot> peers)
-        => slot.RegisteredIoTimeoutMilliseconds is { } timeout && peers.Any(other =>
-            other.ResourceName == slot.ResourceName && other.RegisteredIoTimeoutMilliseconds is { } value && value != timeout);
-
-    internal static IReadOnlyList<Instrument> Collect(TestPlan plan, bool enabledSerialOnly, out HashSet<Instrument> enabled)
+    internal static string SharedDeviceWarning(OpenTapInstrumentSlot slot, IEnumerable<OpenTapInstrumentSlot> peers)
     {
-        enabled = new HashSet<Instrument>(InstrumentResourceAccess.CollectFromSteps(
-            OpenTapStepTree.Flatten(plan).Where(PlanDeviceOverlay.IsEnabled)), ReferenceEqualityComparer.Instance);
-        var resources = new List<Instrument>(); var named = new Dictionary<string, Plugins.Instruments.RegisteredInstrument>(StringComparer.OrdinalIgnoreCase);
-        foreach (var resource in InstrumentResourceAccess.CollectFromPlan(plan))
+        if (slot.SharingKey is not { } key) return string.Empty;
+        var conflict = false;
+        foreach (var peer in peers)
         {
-            if (enabledSerialOnly && resource is IStationSerialResource && !enabled.Contains(resource)) continue;
-            if (resource is Plugins.Instruments.RegisteredInstrument registered)
+            if (peer.ResourceName != slot.ResourceName || peer.SharingKey is not { } other) continue;
+            if (key.Binding.TimeoutMilliseconds != other.Binding.TimeoutMilliseconds)
+                return $"Registered slots sharing {slot.ResourceName} have different I/O timeouts. Match the timeouts or assign separate devices.";
+            conflict |= key != other;
+        }
+        return conflict
+            ? $"Registered slots sharing {slot.ResourceName} have incompatible device declarations. Match the device settings and execution policy or assign separate devices."
+            : string.Empty;
+    }
+
+    internal static IReadOnlyList<Instrument> Collect(TestPlan plan, bool enabledSerialOnly, out HashSet<Instrument> enabled,
+        Dictionary<Instrument, List<string>>? consumers = null)
+    {
+        enabled = new(ReferenceEqualityComparer.Instance);
+        var seen = new HashSet<Instrument>(ReferenceEqualityComparer.Instance);
+        var resources = new List<Instrument>();
+        var named = new Dictionary<string, Plugins.Instruments.RegisteredInstrument>(StringComparer.OrdinalIgnoreCase);
+        foreach (var step in OpenTapStepTree.Flatten(plan))
+        {
+            var active = PlanDeviceOverlay.IsEnabled(step);
+            foreach (var resource in InstrumentResourceAccess.CollectFromStep(step))
             {
-                if (named.TryGetValue(resource.Name, out var previous))
+                if (enabledSerialOnly && resource is IStationSerialResource && !active) continue;
+                var slot = resource;
+                if (resource is Plugins.Instruments.RegisteredInstrument registered && !named.TryAdd(resource.Name, registered))
                 {
+                    var previous = named[resource.Name];
                     if (previous.Binding != registered.Binding || previous.ExecutionPolicy != registered.ExecutionPolicy)
                         throw new InvalidOperationException($"Instrument slot '{resource.Name}' has conflicting saved declarations.");
-                    if (enabled.Contains(registered)) _ = enabled.Add(previous);
-                    continue;
+                    slot = previous;
                 }
-                named.Add(resource.Name, registered);
+                if (active) _ = enabled.Add(slot);
+                if (seen.Add(slot)) resources.Add(slot);
+                if (consumers is null) continue;
+                if (!consumers.TryGetValue(slot, out var ids)) consumers.Add(slot, ids = []);
+                ids.Add(step.Id.ToString());
             }
-            resources.Add(resource);
         }
         return resources;
     }
 
     internal static OpenTapInstrumentSlot Describe(Instrument resource, StationDeviceContext? context, string? planId,
-        IReadOnlyDictionary<string, StationSerialEndpoint>? serialEndpoints, bool scriptedNativeGpib, bool enabled)
+        IReadOnlyDictionary<string, StationSerialEndpoint>? serialEndpoints, bool scriptedNativeGpib, bool enabled,
+        List<string>? consumers = null)
     {
-        int? timeout = null;
+        DeviceSharingKey? sharingKey = null;
         var name = string.IsNullOrWhiteSpace(resource.Name) ? resource.GetType().Name : resource.Name;
         var issue = string.Empty; var warning = string.Empty; bool? identity = null;
         var rawAddress = InstrumentResourceAccess.GetResource(resource);
@@ -87,8 +108,9 @@ public static class InstrumentSlotCollector
                         ? Plugins.Instruments.DeviceDriverCatalog.TransportOperations(binding, capabilities)
                         : Plugins.Instruments.DeviceDriverCatalog.ManagedTextOperations(binding);
                     identity = !string.IsNullOrWhiteSpace(address) && operations?.Contains("QueryIdentity", StringComparer.Ordinal) == true;
-                    if (enabled && context is not null && !string.IsNullOrWhiteSpace(address)) timeout = binding.TimeoutMilliseconds;
                 }
+                if (enabled && context is not null && !string.IsNullOrWhiteSpace(address))
+                    sharingKey = new(binding, registered.ExecutionPolicy);
             }
             catch (Exception error) when (error is ArgumentException or FormatException or OverflowException or InstrumentComponents.Drivers.DriverException)
             { issue = error.Message; }
@@ -125,8 +147,12 @@ public static class InstrumentSlotCollector
             RoleHint = model?.Families ?? GuessRole(name),
             ResourceName = address,
             ConfigurationIssue = issue,
+            StationIssueStepIds = consumers is not null && issue.Length != 0 && context is not null
+                && resource is not IStationSerialResource
+                && Describe(resource, null, null, null, false, enabled).ConfigurationIssue.Length == 0
+                ? [.. consumers] : null,
             ConfigurationWarning = warning,
-            RegisteredIoTimeoutMilliseconds = timeout,
+            SharingKey = sharingKey,
             SupportsIdentityQuery = resource is IStationSerialResource ? false : identity,
             StationSerialSlot = (resource as IStationSerialResource)?.StationSerialSlot
         };

@@ -140,10 +140,10 @@ public partial class SlotOverrideItemViewModel : ReactiveObject
         };
     }
 
-    internal static void UpdateSharedTimeoutWarnings(IEnumerable<SlotOverrideItemViewModel> program)
+    internal static void UpdateSharedDeviceWarnings(IEnumerable<SlotOverrideItemViewModel> program)
     {
         var rows = program.Where(item => item._editIssue is null).Select(item => (Item: item, item.ConfigurationWarning)).ToArray();
-        InstrumentSlotCollector.UpdateSharedTimeoutWarnings(rows.Select(row => row.Item._slot));
+        InstrumentSlotCollector.UpdateSharedDeviceWarnings(rows.Select(row => row.Item._slot));
         foreach (var (item, previous) in rows)
         {
             if (item.ConfigurationWarning == previous) continue;

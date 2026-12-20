@@ -1,8 +1,10 @@
+using System.Text.Json;
 using Avalonia.Headless.XUnit;
 using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Settings;
 using HardwareTest.Features.Instruments;
 using HardwareTest.OpenTap.Host;
+using HardwareTest.OpenTap.Host.Worker;
 using HardwareTest.OpenTap.Plugins.Basic;
 using HardwareTest.OpenTap.Plugins.Instruments;
 using HardwareTest.OpenTap.Plugins.Mixins;
@@ -130,12 +132,29 @@ public sealed class OperatorStationSlotTests
     }
 
     [AvaloniaTheory]
-    [InlineData(null, 5000, true)]
-    [InlineData(30_000, 30_000, true)]
-    [InlineData(null, 30_000, false)]
-    [InlineData(30_000, 5000, false)]
-    public async Task Shared_meter_timeout_agrees_across_saved_preview_validation_and_apply(
-        int? station, int explicitValue, bool compatible)
+    [InlineData(null, 5000, true, false)]
+    [InlineData(30_000, 30_000, true, false)]
+    [InlineData(null, 30_000, false, false)]
+    [InlineData(30_000, 5000, false, false)]
+    [InlineData(30_000, 5000, false, true)]
+    public Task Shared_meter_timeout_agrees_across_saved_preview_validation_and_apply(
+        int? station, int explicitValue, bool compatible, bool disableSecond)
+        => CheckSharedMeters(station, explicitValue, compatible, disableSecond);
+
+    [AvaloniaTheory]
+    [InlineData("model", false)]
+    [InlineData("model", true)]
+    [InlineData("channels", false)]
+    [InlineData("channels", true)]
+    [InlineData("policy", false)]
+    [InlineData("policy", true)]
+    [InlineData("matching", false)]
+    [InlineData("matching", true)]
+    public Task Shared_meter_declarations_agree_across_saved_preview_validation_and_apply(string declarations, bool reverse)
+        => CheckSharedMeters(null, null, declarations == "matching", false, declarations, reverse);
+
+    private static async Task CheckSharedMeters(int? station, int? explicitValue, bool compatible, bool disableSecond,
+        string? declarations = null, bool reverse = false)
     {
         var root = Directory.CreateTempSubdirectory();
         var id = "shared-" + Guid.NewGuid().ToString("N");
@@ -149,7 +168,8 @@ public sealed class OperatorStationSlotTests
             settings.UseMockVisa = false;
             settings.NativeGpibEndpoints = [new(Commissioned, IoTimeoutMilliseconds: station), new(Incomplete)];
             var plan = new TestPlan();
-            foreach (var name in new[] { "Meter A", "Meter B" })
+            string[] names = reverse ? ["Meter B", "Meter A"] : ["Meter A", "Meter B"];
+            foreach (var name in names)
             {
                 settings.PlanSlotOverrides.Add(new() { PlanId = id, SlotName = name, Resource = Commissioned });
                 var meter = new RegisteredInstrument
@@ -159,13 +179,30 @@ public sealed class OperatorStationSlotTests
                     VisaAddress = Incomplete,
                     IoTimeoutMilliseconds = name == "Meter A" ? null : explicitValue,
                 };
-                plan.ChildTestSteps.Add(new DeviceOperationStep { Name = name, Instrument = meter, Operation = "QueryIdentity" });
+                if (declarations == "channels") meter.Channels = name == "Meter A" ? "1" : "2";
+                if (name == "Meter B" && declarations == "model")
+                {
+                    meter.DriverId = Driver;
+                    meter.Commissioning = "GpibScpiConfirmed";
+                }
+                if (name == "Meter B" && declarations == "policy") meter.ExecutionPolicy = DeviceExecutionPolicy.OwnedWorkflows;
+                plan.ChildTestSteps.Add(new DeviceOperationStep
+                {
+                    Name = name,
+                    Instrument = meter,
+                    Operation = "QueryIdentity",
+                    Enabled = name == "Meter A" || !disableSecond,
+                });
             }
             plan.ChildTestSteps.Add(new SafeShutdownStep());
             plan.Save(path);
             var report = PlanContractValidator.ValidateFile(path, new() { Settings = settings, ValidateNativeInventory = true });
-            if (compatible) Assert.False(report.HasErrors, string.Join(" / ", report.Findings.Select(f => f.Message)));
-            else Assert.Contains(report.Findings, item => item.Code == "DEVICE_STATION_BINDING");
+            if (compatible || disableSecond) Assert.False(report.HasErrors, string.Join(" / ", report.Findings.Select(f => f.Message)));
+            else
+            {
+                Assert.Contains(report.Findings, item => item.Code == "DEVICE_STATION_BINDING"
+                && (station is not null || item.Message.Contains("incompatible per-slot device declarations", StringComparison.Ordinal)));
+            }
 
             var factory = new RefusingVisa();
             var run = new OpenTapSession(settings, null, factory, null, false, null,
@@ -184,13 +221,39 @@ public sealed class OperatorStationSlotTests
                     Assert.Equal(slot.ResourceName, row.EffectiveResource);
                     Assert.Equal(slot.ConfigurationIssue, row.ConfigurationIssue);
                     Assert.Equal(slot.ConfigurationWarning, row.ConfigurationWarning);
-                    if (!shared || compatible) Assert.Equal(StationSlotReadinessKind.Ready, row.Readiness.Kind);
-                    else if (station is null) Assert.Contains("I/O timeout", row.ConfigurationWarning, StringComparison.Ordinal);
-                    else if (slot.Name == "Meter B") Assert.Contains("I/O timeout", row.ConfigurationIssue, StringComparison.Ordinal);
+                    if (!shared || compatible)
+                    {
+                        Assert.Equal(StationSlotReadinessKind.Ready, row.Readiness.Kind);
+                    }
+                    else if (station is null)
+                    {
+                        Assert.Empty(row.ConfigurationIssue);
+                        Assert.Equal(StationSlotReadinessKind.PendingStationConfiguration, row.Readiness.Kind);
+                        Assert.Contains(declarations is null ? "I/O timeout" : "incompatible device declarations",
+                            row.ConfigurationWarning, StringComparison.Ordinal);
+                    }
+                    else if (slot.Name == "Meter B")
+                    {
+                        Assert.Contains("I/O timeout", row.ConfigurationIssue, StringComparison.Ordinal);
+                    }
                 }
                 Assert.Equal(0, factory.Opens);
             }
             Check(shared: true);
+            if (station is not null && !compatible)
+            {
+                var json = WorkerJsonContext.Default.WorkerSnapshot;
+                var wire = JsonSerializer.Serialize(WorkerSnapshot.Capture(run), json);
+                foreach (var member in new[] { "SharingKey", "SharedDeviceWarning", "RegisteredIoTimeoutMilliseconds", "SharedTimeoutConflict" })
+                    Assert.DoesNotContain(member, wire, StringComparison.OrdinalIgnoreCase);
+                var snapshot = JsonSerializer.Deserialize(wire, json)!;
+                var second = Assert.Single(snapshot.StepTree, step => step.Name == "Meter B");
+                Assert.Equal(!disableSecond, second.Enabled);
+                var issue = Assert.Single(snapshot.InstrumentSlots, slot => slot.Name == "Meter B");
+                Assert.Contains("I/O timeout", issue.ConfigurationIssue, StringComparison.Ordinal);
+                Assert.Equal(second.Id, Assert.Single(issue.StationIssueStepIds!));
+                _ = Assert.Single(snapshot.StepTree, step => step.IsSafeShutdown);
+            }
             var saved = new StationProfile(StationDeviceContext.SavedSlotAddresses(id, settings.PlanSlotOverrides));
             await run.ApplyStationAndDutAsync(saved, new("test"));
             Check(shared: true);

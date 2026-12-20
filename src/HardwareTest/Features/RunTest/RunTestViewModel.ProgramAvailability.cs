@@ -45,6 +45,7 @@ public partial class RunTestViewModel
     private void InvalidateSelectedProgram(string message = "")
     {
         SetDiagnosticList(null);
+        _loadedSlotAssignments = null;
         _programSelectionVersion++;
         _readyProgram = null;
         _readyProgramVersion = -1;
@@ -73,6 +74,8 @@ public partial class RunTestViewModel
         if (program is null) return;
         var version = _programSelectionVersion;
         var wasReady = IsProgramLoadedFor(program);
+        var assignments = SlotAssignments(program);
+        var sameAssignments = _loadedSlotAssignments?.SequenceEqual(assignments) == true;
         var savedSelection = TakeRefreshSelection(program) ?? CaptureSelection(program);
         bool IsCurrent()
         {
@@ -83,6 +86,7 @@ public partial class RunTestViewModel
         {
             if (!IsCurrent()) return;
             _readyProgram = null;
+            _loadedSlotAssignments = assignments;
             IsProgramLoading = true;
             RaiseProgramAvailability();
         }).ConfigureAwait(false);
@@ -101,7 +105,7 @@ public partial class RunTestViewModel
             var beforeArtifacts = ReadReferenceArtifactHashes(program);
             // A host may already own the exact initial plan (for example restored replay
             // evidence). Adopt it once; a later failed/changed selection must load again.
-            var canAdoptInitialHostPlan = !_hasAttemptedProgramLoad && version == 1;
+            var canAdoptInitialHostPlan = !_hasAttemptedProgramLoad && version == 1 && assignments.Length == 0;
             _hasAttemptedProgramLoad = true;
             await RunOnUiAsync(() =>
             {
@@ -110,7 +114,7 @@ public partial class RunTestViewModel
                 ApplySelectedProgram(program);
             }).ConfigureAwait(false);
             if (!IsCurrent()) return;
-            var alreadyLoaded = (wasReady || canAdoptInitialHostPlan)
+            var alreadyLoaded = ((wasReady && sameAssignments) || canAdoptInitialHostPlan)
                 && string.Equals(_plan.LoadedPlanPath, program.Path, StringComparison.OrdinalIgnoreCase);
             if (!alreadyLoaded)
                 await LoadProgramEntryAsync(program, cancellationToken).ConfigureAwait(false);
@@ -134,6 +138,8 @@ public partial class RunTestViewModel
             await RunOnUiAsync(() =>
             {
                 if (!IsCurrent()) return;
+                if (!SlotAssignmentsMatch(program))
+                    throw new InvalidOperationException("The station assignments changed while loading. Reload programs before Run.");
                 if (savedSelection?.Roots is { } roots) SetDiagnosticList(ResolveDiagnosticList(roots).Roots);
                 if (!alreadyLoaded || (StepTree.Hierarchy.Count == 0 && StepTree.FullHierarchy.Count == 0))
                     StepTree.RebuildFromHost(preserveStagePath, preserveStepPath);
@@ -150,7 +156,7 @@ public partial class RunTestViewModel
                 _readyProgramVersion = version;
                 _loadedReferenceArtifacts = afterArtifacts;
             }).ConfigureAwait(false);
-            await RefreshBenchReferencesAsync().ConfigureAwait(false);
+            if (IsCurrent()) await RefreshBenchReferencesAsync().ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

@@ -25,7 +25,7 @@ public partial class RunTestViewModel
         this.RaisePropertyChanged(nameof(VisaModeText));
         this.RaisePropertyChanged(nameof(VisaModeHelpText));
         RefreshStationHealthGate();
-        if (References is { HasRules: true } && !IsRunning) Observe(RefreshBenchReferencesAsync());
+        if (References is { HasRules: true } && !IsRunning && IsSelectedProgramReady) Observe(RefreshBenchReferencesAsync());
     }
 
     internal void MarkLastRunSaved(string runId)

@@ -114,6 +114,34 @@ public sealed class StationDeviceContextTests
         Assert.Same(a, first.Instrument); Assert.Same(b, second.Instrument);
     }
     [Fact]
+    public void Shared_device_warning_preserves_commissioning_advice_and_allows_a_single_meter_selection()
+    {
+        var a = new RegisteredInstrument { Name = "A", DriverId = "keysight.34401a", VisaAddress = "MOCK::same", Commissioning = "GpibScpiConfirmed" };
+        var b = new RegisteredInstrument { Name = "B", DriverId = a.DriverId, VisaAddress = a.VisaAddress };
+        var second = new DeviceOperationStep { Instrument = b };
+        var plan = new TestPlan();
+        plan.ChildTestSteps.Add(new DeviceOperationStep { Instrument = a });
+        plan.ChildTestSteps.Add(second);
+        var inventory = new StationSlotInventory(new AppSettings(), useMockVisa: true);
+        var slots = inventory.Describe(plan, "plan", []);
+        Assert.All(slots, slot => Assert.Contains("incompatible device declarations", slot.Effective.ConfigurationWarning, StringComparison.Ordinal));
+        var pending = Assert.Single(slots, slot => slot.Effective.Name == "B");
+        Assert.Contains("commissioning remains unresolved", pending.Effective.ConfigurationWarning, StringComparison.Ordinal);
+        Assert.Equal("Station inventory or commissioning remains unresolved.", pending.Preview("MOCK::other").ConfigurationWarning);
+        Assert.Equal(pending.Effective.ConfigurationWarning, pending.Preview(a.VisaAddress).ConfigurationWarning);
+
+        var context = new StationDeviceContext("plan", []);
+        _ = Assert.Throws<InvalidOperationException>(() => PlanDeviceOverlay.Apply(plan, context));
+        second.Enabled = false;
+        var selected = InstrumentSlotCollector.FromPlan(plan, context, "plan");
+        Assert.Empty(Assert.Single(selected, slot => slot.Name == "A").ConfigurationWarning);
+        using var overlay = PlanDeviceOverlay.Apply(plan, context);
+        _ = Assert.Single(overlay.RegisteredOwners);
+        Assert.False(a.IsConnected);
+        Assert.False(b.IsConnected);
+    }
+
+    [Fact]
     public void Invalid_later_slot_leaves_every_association_untouched()
     {
         var a = new RegisteredInstrument { Name = "A", DriverId = "keysight.34401a", VisaAddress = "GPIB246::7::INSTR", Commissioning = "GpibScpiConfirmed" };

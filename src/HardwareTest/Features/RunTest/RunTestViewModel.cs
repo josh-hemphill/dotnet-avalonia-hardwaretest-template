@@ -332,7 +332,11 @@ public partial class RunTestViewModel : ReactiveObject, IRunBoardHost
                 RefreshHero();
                 if (args.PropertyName == nameof(IsRunning))
                 {
-                    if (!IsRunning) RefreshSelectedStepSettings();
+                    if (!IsRunning)
+                    {
+                        ReloadChangedAssignments();
+                        RefreshSelectedStepSettings();
+                    }
                     References.RefreshState();
                     this.RaisePropertyChanged(nameof(ShowSavedResult));
                     RaiseStartGates();
