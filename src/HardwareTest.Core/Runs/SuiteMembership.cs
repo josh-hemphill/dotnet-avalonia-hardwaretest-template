@@ -1,0 +1,106 @@
+using System.Text.Json.Serialization;
+using HardwareTest.Core.IO;
+
+namespace HardwareTest.Core.Runs;
+
+// Read only ownership fields, without restoring unrelated backups, binding
+// evidence, creating run directories, or materializing samples and reports.
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(SuiteMembership))]
+internal partial class MembershipContext : JsonSerializerContext;
+
+internal sealed record SuiteMembership(List<SuiteMemberId>? PlanRuns)
+{
+    // RenderSuiteAsync always persists this aggregate-only field, even as
+    // an empty map. Implicit reports have no suite-run.json to identify them.
+    internal static bool IsAggregate(TestRunRecord run) => run.SuiteHealthVariances is not null;
+
+    internal static bool HasDocument(string path) => File.Exists(path) || File.Exists(path + ".bak");
+
+    internal static async Task RequireAvailableAsync(IRunStore store, string root, IEnumerable<TestRunRecord> runs,
+        string? aggregate, bool checkMembers, CancellationToken token)
+    {
+        var names = new Dictionary<string, (string Directory, TestRunRecord? Run)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var run in runs) Add(run.RunId, run);
+        if (aggregate is not null) Add(aggregate, null);
+
+        // Look up aliases even on case-sensitive hosts. Empty directories are
+        // created by ordinary lookups and do not reserve a name.
+        RunEvidenceFiles.RequireOrdinaryDirectory(root);
+        foreach (var directory in Directory.EnumerateDirectories(root))
+        {
+            token.ThrowIfCancellationRequested();
+            CheckAlias(directory, "run.json");
+        }
+
+        var suites = Path.Combine(root, "suites");
+        var cache = (store as FileRunStore)?.Memberships ?? new(MembershipContext.Default.SuiteMembership);
+        if (!Directory.Exists(suites))
+        {
+            cache.Trim(0);
+            return;
+        }
+        RunEvidenceFiles.RequireOrdinaryDirectory(suites);
+        var observed = 0;
+        foreach (var directory in Directory.EnumerateDirectories(suites))
+        {
+            token.ThrowIfCancellationRequested();
+            CheckAlias(directory, "suite-run.json");
+            if (!checkMembers) continue;
+
+            // Retention may remove a run while a suite still embeds its ID.
+            var path = Path.Combine(directory, "suite-run.json");
+            var saved = await TryReadAsync(path).ConfigureAwait(false) ?? await TryReadAsync(path + ".bak").ConfigureAwait(false);
+            if (saved?.PlanRuns is null) continue;
+            foreach (var member in saved.PlanRuns)
+            {
+                if (member?.PortableName is null || !names.TryGetValue(member.PortableName, out var requested)) continue;
+                if (requested.Run is null || requested.Run.RunId != member.RunId)
+                    throw new InvalidDataException("A saved suite member already uses this directory. Choose a unique ID.");
+                if (requested.Run.IsDiagnosticSelection != (member.ExecutionScope == RunExecutionScopes.DiagnosticSelection))
+                    throw new InvalidOperationException("The saved diagnostic scope cannot be changed. Reload the original run.");
+            }
+
+            async ValueTask<SuiteMembership?> TryReadAsync(string document)
+            {
+                if (!File.Exists(document)) return null;
+                observed++;
+                try { return await cache.ReadAsync(directory, document, token).ConfigureAwait(false); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+                {
+                    // A damaged unrelated record must not block the whole store.
+                    return null;
+                }
+            }
+        }
+
+        if (checkMembers) cache.Trim(observed);
+
+        static string Key(string name)
+        {
+            return name.TrimEnd('.', ' ');
+        }
+
+        void Add(string id, TestRunRecord? run)
+        {
+            var name = PortableFileNames.Sanitize(id);
+            names.Add(Key(name), (name, run));
+        }
+
+        void CheckAlias(string directory, string document)
+        {
+            var name = Path.GetFileName(directory);
+            if (names.TryGetValue(Key(name), out var requested) && name != requested.Directory
+                && HasDocument(Path.Combine(directory, document)))
+            {
+                throw new InvalidDataException("A different saved run or suite already uses this portable directory name.");
+            }
+        }
+    }
+}
+
+internal sealed record SuiteMemberId(string? RunId, string? ExecutionScope)
+{
+    internal string? PortableName { get; } = string.IsNullOrWhiteSpace(RunId)
+        ? null : PortableFileNames.Sanitize(RunId).TrimEnd('.', ' ');
+}

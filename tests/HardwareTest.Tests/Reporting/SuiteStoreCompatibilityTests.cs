@@ -1,5 +1,7 @@
+using HardwareTest.Core.IO;
 using HardwareTest.Core.Reporting;
 using HardwareTest.Core.Runs;
+using HardwareTest.Core.Serialization;
 using HardwareTest.Core.Settings;
 using HardwareTest.Tests.Fixtures;
 using Xunit;
@@ -10,12 +12,17 @@ public sealed class SuiteStoreCompatibilityTests
 {
     private static TestRunRecord Member(string id = "child") => new()
     {
-        RunId = id, PlanName = "Channel test", Result = RunResult.Passed,
+        RunId = id,
+        PlanName = "Channel test",
+        Result = RunResult.Passed,
     };
 
     private static SuiteRunRecord Suite() => new()
     {
-        SuiteRunId = "batch", SuiteName = "Batch", Result = RunResult.Passed, PlanRuns = [Member()],
+        SuiteRunId = "batch",
+        SuiteName = "Batch",
+        Result = RunResult.Passed,
+        PlanRuns = [Member()],
     };
 
     [Theory]
@@ -52,7 +59,9 @@ public sealed class SuiteStoreCompatibilityTests
         var aggregate = Member(old.SuiteRunId);
         old.PlanRuns[0].SchemaVersion = aggregate.SchemaVersion = 5;
         await suites.SaveAsync(old);
-        await runs.SaveAsync(aggregate);
+        // Seed the pre-existing v5 aggregate without claiming a pending suite through a direct save.
+        var directory = runs.GetRunDirectory(old.SuiteRunId);
+        await AtomicFile.WriteJsonAsync(Path.Combine(directory, "run.json"), aggregate, AppJsonContext.Default.TestRunRecord);
         using var reports = new TypstReportService(runs, new AppSettings { DataDirectory = temp.Path }, suppliedStore ? suites : null);
         var first = await reports.GeneratePdfAsync(aggregate);
         var refreshed = Suite();

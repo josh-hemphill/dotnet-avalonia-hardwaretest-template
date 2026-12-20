@@ -49,6 +49,7 @@ public sealed class FileRunStore : IRunStore
 {
     private readonly string _runsDirectory;
     private readonly bool? _scriptedRuns;
+    internal RunEvidenceFiles.DocumentCache<SuiteMembership> Memberships { get; } = new(MembershipContext.Default.SuiteMembership);
 
     public FileRunStore(string runsDirectory) : this(runsDirectory, null) { }
 
@@ -78,7 +79,7 @@ public sealed class FileRunStore : IRunStore
 
     internal Task PublishSuiteAggregateAsync(TestRunRecord run, RunEvidenceSnapshot? baseline, IReadOnlyList<string> workingKinds,
         CancellationToken cancellationToken)
-        => SaveAsync(run, new ReportPublication(baseline, workingKinds, FileSuiteRunStore.Publication.Aggregate), cancellationToken);
+        => SaveAsync(run, new ReportPublication(baseline, workingKinds, FileSuiteRunStore.Publication.Aggregate), cancellationToken, writeHeld: true);
 
     private sealed record ReportPublication(RunEvidenceSnapshot? Baseline, IReadOnlyList<string> WorkingKinds,
         FileSuiteRunStore.Publication Source = FileSuiteRunStore.Publication.SingleRun);
@@ -109,7 +110,7 @@ public sealed class FileRunStore : IRunStore
             SchemaVersions.TestRunRecord, Path.Combine(dir, "run.json"), candidate.AppVersion);
         using var write = writeHeld ? null : await ReportRevisions.LockWriteAsync(dir, cancellationToken).ConfigureAwait(false);
         await FileSuiteRunStore.RequireCompatibleAggregateAsync(candidate, this, cancellationToken,
-            writeHeld ? FileSuiteRunStore.Publication.Member : publication?.Source ?? FileSuiteRunStore.Publication.SingleRun).ConfigureAwait(false);
+            publication?.Source ?? (writeHeld ? FileSuiteRunStore.Publication.Member : FileSuiteRunStore.Publication.SingleRun)).ConfigureAwait(false);
         RunEvidenceFiles.BindToRunDirectory(candidate, dir);
         StationHealthEvidence.Validate(candidate, seal: true);
         if (publication is null)

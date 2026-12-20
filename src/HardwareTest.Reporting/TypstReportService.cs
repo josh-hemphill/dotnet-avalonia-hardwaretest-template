@@ -196,6 +196,8 @@ public sealed class TypstReportService(
             CompletedAt = suiteRun.CompletedAt,
             ExecutionScope = suiteRun.PlanRuns.Any(run => run.IsDiagnosticSelection) ? RunExecutionScopes.DiagnosticSelection : null,
             Simulation = suiteRun.PlanRuns.Select(run => run.Simulation).FirstOrDefault(mode => mode is not null),
+            // Preserve the map even when empty. It identifies an aggregate in
+            // existing run files, including reports created without a suite link.
             SuiteHealthVariances = suiteRun.PlanRuns.Where(run => run.StationHealth is { VariancePending: true })
                 .ToDictionary(run => run.RunId, run => run.StationHealth!),
             Result = suiteRun.Result,
@@ -230,9 +232,9 @@ public sealed class TypstReportService(
         {
             if (!string.IsNullOrWhiteSpace(snapshot.RunId))
             {
+                await FileSuiteRunStore.RequireCompatibleAggregateAsync(snapshot, _runStore, cancellationToken).ConfigureAwait(false);
                 var stored = await _runStore.LoadAsync(snapshot.RunId, cancellationToken).ConfigureAwait(false);
                 RequireMatchingScope(snapshot, stored);
-                await FileSuiteRunStore.RequireCompatibleAggregateAsync(snapshot, _runStore, cancellationToken).ConfigureAwait(false);
             }
             return CompileTemplateCore(snapshot, resolved, history: null, KindTitle(resolved), cancellationToken, compileIdentity);
         }, cancellationToken);

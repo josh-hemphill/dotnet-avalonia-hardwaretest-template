@@ -1,6 +1,9 @@
+using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 using HardwareTest.Core.Credentials;
 using HardwareTest.Core.IO;
 using HardwareTest.Core.Serialization;
@@ -147,6 +150,38 @@ public static class RunEvidenceFiles
         source.Stream.CopyTo(output);
         RequireStable(before, source.SafeFileHandle);
         return output.ToArray();
+    }
+
+    // Keep only a small projection per document. Check the same open handle
+    // used for the read, so atomic replacements invalidate even equal-size data.
+    internal sealed class DocumentCache<T>(JsonTypeInfo<T> metadata) where T : class
+    {
+        private readonly ConcurrentDictionary<string, (OpenedFileIdentity Identity, T? Value)> _entries = new();
+
+        // Retention can remove a suite and both its documents. Amortize
+        // cleanup over a full scan, keeping the primary and possible backup.
+        internal void Trim(int observedDocuments)
+        {
+            if (_entries.Count <= 2L * observedDocuments) return;
+            foreach (var path in _entries.Keys)
+            {
+                if (!File.Exists(path)) _ = _entries.TryRemove(path, out _);
+            }
+        }
+
+        internal async ValueTask<T?> ReadAsync(string directory, string path, CancellationToken token)
+        {
+            using var source = OpenOwnedRead(directory, path, RunEvidenceLocation.RunRoot);
+            var before = OpenedFileIdentity.Read(source.SafeFileHandle);
+            if (_entries.TryGetValue(path, out var entry) && entry.Identity == before) return entry.Value;
+
+            T? value;
+            try { value = await JsonSerializer.DeserializeAsync(source.Stream, metadata, token).ConfigureAwait(false); }
+            catch (JsonException) { value = null; }
+            RequireStable(before, source.SafeFileHandle);
+            _entries[path] = (before, value);
+            return value;
+        }
     }
 
     public static OwnedEvidenceSnapshot Capture(TestRunRecord run, string sourcePath, RunEvidenceLocation location,

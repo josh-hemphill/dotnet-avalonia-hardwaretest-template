@@ -80,9 +80,12 @@ public static class ReportRevisions
         TestRunRecord run, IRunStore store, CancellationToken cancellationToken,
         FileSuiteRunStore.Publication publication = FileSuiteRunStore.Publication.SingleRun)
     {
+        // Reject aliases before a case-insensitive lookup can restore somebody else's sole backup.
+        await FileSuiteRunStore.RequireCompatibleAggregateAsync(run, store, cancellationToken, publication).ConfigureAwait(false);
         var baseline = await store.LoadEvidenceSnapshotAsync(run.RunId, cancellationToken).ConfigureAwait(false);
         var candidate = Clone(baseline?.Run ?? run);
-        await FileSuiteRunStore.RequireCompatibleAggregateAsync(candidate, store, cancellationToken, publication).ConfigureAwait(false);
+        if (candidate.IsDiagnosticSelection != run.IsDiagnosticSelection)
+            await FileSuiteRunStore.RequireCompatibleAggregateAsync(candidate, store, cancellationToken, publication).ConfigureAwait(false);
         if (baseline is null) await RefreshHistoryAsync(candidate, store, cancellationToken).ConfigureAwait(false);
         RunEvidenceFiles.BindToRunDirectory(candidate, store.GetRunDirectory(candidate.RunId));
         StationHealthEvidence.Validate(candidate, seal: true);
@@ -119,6 +122,8 @@ public static class ReportRevisions
 
         if (!string.Equals(run.RunId, committed.RunId, StringComparison.Ordinal))
             throw new InvalidDataException("This run directory already belongs to a different run.");
+        if (SuiteMembership.IsAggregate(committed) && !SuiteMembership.IsAggregate(run))
+            throw new InvalidOperationException("Reload the saved suite aggregate before editing it.");
         if (run.IsDiagnosticSelection != committed.IsDiagnosticSelection)
             throw new InvalidOperationException("The saved diagnostic scope cannot be changed. Reload the original run.");
 
@@ -198,6 +203,7 @@ public sealed class FileReportRevisionStore(IRunStore runs, IClock? clock = null
         if (run.IsDiagnosticSelection) throw new InvalidOperationException("Diagnostic selections cannot be certified.");
         var runDirectory = runs.GetRunDirectory(run.RunId);
         using var operation = operationLockHeld ? null : await ReportRevisions.LockAsync(runDirectory, cancellationToken).ConfigureAwait(false);
+        await FileSuiteRunStore.RequireCompatibleAggregateAsync(run, runs, cancellationToken).ConfigureAwait(false);
         if (loadBaseline)
         {
             baseline = await runs.LoadEvidenceSnapshotAsync(run.RunId, cancellationToken).ConfigureAwait(false);
@@ -210,7 +216,6 @@ public sealed class FileReportRevisionStore(IRunStore runs, IClock? clock = null
         ReportEvidenceWriteGuard.RequireCompletedAttempt(run);
         if (run.Simulation is not null) throw new InvalidOperationException("Simulation reports support diagnostic use only.");
         var candidate = ReportRevisions.Clone(run);
-        await FileSuiteRunStore.RequireCompatibleAggregateAsync(candidate, runs, cancellationToken).ConfigureAwait(false);
         await ReportRevisions.RefreshHistoryAsync(candidate, runs, cancellationToken).ConfigureAwait(false);
         RunEvidenceFiles.BindToRunDirectory(candidate, runDirectory);
         var snapshot = RunEvidenceFiles.SerializeForPersistence(run, runDirectory);

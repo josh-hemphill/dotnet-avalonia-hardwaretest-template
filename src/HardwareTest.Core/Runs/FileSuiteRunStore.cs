@@ -38,39 +38,19 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
     // and report callers must respect the suite already saved under this ID.
     internal enum Publication { SingleRun, Member, Aggregate }
 
-    // Look up aliases even on case-sensitive hosts. Empty folders are created
-    // by ordinary lookups and do not reserve an ID. Scan once for a whole batch.
-    private static void RequirePortableNames(string root, IEnumerable<string> ids, bool includeRuns, CancellationToken token)
-    {
-        var names = ids.Select(Sanitize).ToDictionary(name => name.TrimEnd('.', ' '), StringComparer.OrdinalIgnoreCase);
-        Check(Path.Combine(root, "suites"), "suite-run.json");
-        if (includeRuns) Check(root, "run.json");
-
-        void Check(string parent, string document)
-        {
-            if (!Directory.Exists(parent)) return;
-            RunEvidenceFiles.RequireOrdinaryDirectory(parent);
-            foreach (var directory in Directory.EnumerateDirectories(parent))
-            {
-                token.ThrowIfCancellationRequested();
-                var name = Path.GetFileName(directory);
-                if (!names.TryGetValue(name.TrimEnd('.', ' '), out var requested) || name == requested) continue;
-                var path = Path.Combine(directory, document);
-                if (File.Exists(path) || File.Exists(path + ".bak"))
-                    throw new InvalidDataException("A different saved run or suite already uses this portable directory name.");
-            }
-        }
-    }
-
     internal static async Task RequireCompatibleAggregateAsync(TestRunRecord run, IRunStore store, CancellationToken token,
         Publication publication = Publication.SingleRun)
     {
-        var root = Path.GetDirectoryName(store.GetRunDirectory(run.RunId))!;
+        var directory = store.GetRunDirectory(run.RunId);
+        var root = Path.GetDirectoryName(directory)!;
+        var firstRun = publication == Publication.SingleRun && !SuiteMembership.HasDocument(Path.Combine(directory, "run.json"));
         if (publication == Publication.SingleRun)
-            RequirePortableNames(root, [run.RunId], includeRuns: false, token);
+            await SuiteMembership.RequireAvailableAsync(store, root, [run], null, firstRun, token).ConfigureAwait(false);
         var path = PathContainment.CombineUnderRoot(root, "suites", Sanitize(run.RunId), "suite-run.json");
         RequireSuiteDocument(path);
-        if (!File.Exists(path) && !File.Exists(path + ".bak")) return;
+        if (!SuiteMembership.HasDocument(path)) return;
+        if (firstRun)
+            throw new InvalidOperationException("This ID is reserved for a saved suite. Generate its first report from the suite.");
         if (publication == Publication.Member)
             throw new InvalidDataException("A member run ID is reserved for a saved suite. Choose a unique run ID.");
         var saved = await new FileSuiteRunStore(store, root).LoadAsync(run.RunId, token).ConfigureAwait(false);
@@ -82,7 +62,7 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
     }
 
     public Task SaveAsync(SuiteRunRecord suiteRun, CancellationToken cancellationToken = default)
-        => SaveCoreAsync(suiteRun, null, persistSuite: true, cancellationToken);
+        => SaveCoreAsync(suiteRun, null, persistSuite: true, reserveAggregate: true, cancellationToken);
 
     internal async Task<string> PublishReportAsync(SuiteRunRecord suite, IRunStore destination,
         Func<SuiteRunRecord, Task<string>> render, bool persistSuite, CancellationToken token)
@@ -90,13 +70,13 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
         if (!Path.GetFullPath(_runStore.GetRunDirectory(suite.SuiteRunId)).Equals(
             Path.GetFullPath(destination.GetRunDirectory(suite.SuiteRunId)), StringComparison.Ordinal))
             throw new InvalidOperationException("Use the same runs directory for the report service and the suite store.");
-        return (await SaveCoreAsync(suite, render, persistSuite, token).ConfigureAwait(false))!;
+        return (await SaveCoreAsync(suite, render, persistSuite, destination is FileRunStore, token).ConfigureAwait(false))!;
     }
 
     // Suite write gate first, then the aggregate and child report gates in
     // path order. Keep membership stable until the aggregate and suite agree.
     private async Task<string?> SaveCoreAsync(SuiteRunRecord suiteRun, Func<SuiteRunRecord, Task<string>>? render,
-        bool persistSuite, CancellationToken cancellationToken)
+        bool persistSuite, bool reserveAggregate, CancellationToken cancellationToken)
     {
         RequireSuiteIdentity(suiteRun, suiteRun.SuiteRunId);
         if (suiteRun.IsSchemaReadOnly)
@@ -145,22 +125,25 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
         var aggregateDirectory = _runStore.GetRunDirectory(candidate.SuiteRunId);
         using var members = await ReportRevisions.LockAllAsync(memberDirectories.Values
             .Append(aggregateDirectory), cancellationToken).ConfigureAwait(false);
-        // Exclude a competing direct SaveAsync before the first aggregate exists.
-        // A renderer takes its own write lease and checks its publication baseline.
-        using var reservation = render is null
+        // File-backed rendering shares the aggregate write lease through
+        // publication, including the interval before the first run.json exists.
+        using var reservation = reserveAggregate
             ? await ReportRevisions.LockWriteAsync(aggregateDirectory, cancellationToken).ConfigureAwait(false) : null;
         // A direct run save takes only the write gate. Keep it outside the
         // interval from member validation through publication of the suite.
         var files = _runStore as FileRunStore;
         using var memberWrites = files is null ? null
             : await ReportRevisions.LockAllAsync(memberDirectories.Values, cancellationToken, writes: true).ConfigureAwait(false);
-        RequirePortableNames(_runsDirectory, memberDirectories.Keys.Prepend(candidate.SuiteRunId), includeRuns: true, cancellationToken);
+        await SuiteMembership.RequireAvailableAsync(_runStore, _runsDirectory, candidate.PlanRuns, candidate.SuiteRunId,
+            committed is null || candidate.PlanRuns.Count != committed.PlanRuns.Count, cancellationToken).ConfigureAwait(false);
         var aggregate = await _runStore.LoadAsync(candidate.SuiteRunId, cancellationToken).ConfigureAwait(false);
         var diagnostic = candidate.PlanRuns.Any(run => run.IsDiagnosticSelection);
         if ((aggregate is not null && aggregate.IsDiagnosticSelection != diagnostic)
             || (diagnostic && committed is not null && (!persistSuite || !string.IsNullOrEmpty(committed.ReportPdfPath))
                 && !committed.PlanRuns.Any(run => run.IsDiagnosticSelection)))
             throw new InvalidOperationException("This change would reclassify an existing suite report. Start a new suite instead.");
+        if (committed is null && aggregate is not null && !SuiteMembership.IsAggregate(aggregate))
+            throw new InvalidDataException("A standalone run already uses this suite ID. Choose a unique ID.");
         if (diagnostic && render is null && !string.IsNullOrWhiteSpace(candidate.ReportPdfPath)
             && (aggregate is null || !aggregate.Reports.Any(report => report.PdfPath == candidate.ReportPdfPath)))
             throw new InvalidOperationException("The suite report is not part of the saved diagnostic evidence.");
@@ -182,6 +165,8 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
                 SchemaDocumentTypes.TestRunRecord, child.StoredSchemaVersion, SchemaVersions.TestRunRecord, child.AppVersion));
             }
 
+            if (SuiteMembership.IsAggregate(child))
+                throw new InvalidDataException("A suite aggregate cannot be used as a member run.");
             var childDirectory = memberDirectories[child.RunId];
             var childPath = Path.Combine(childDirectory, "run.json");
             RunEvidenceFiles.RequireRunDocument(childPath);
@@ -198,6 +183,8 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
             _ = CommissioningKey.Resolve(child);
             if (await _runStore.LoadAsync(child.RunId, cancellationToken).ConfigureAwait(false) is { } stored)
             {
+                if (SuiteMembership.IsAggregate(stored))
+                    throw new InvalidDataException("A member run ID belongs to an existing suite report. Choose a unique ID.");
                 ReportRevisions.MergeHistory(child, stored);
                 existingMembers.Add(child.RunId);
             }
