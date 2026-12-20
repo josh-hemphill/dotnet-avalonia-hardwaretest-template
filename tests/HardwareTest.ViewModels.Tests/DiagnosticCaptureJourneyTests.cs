@@ -13,6 +13,7 @@ using Xunit;
 
 namespace HardwareTest.ViewModels.Tests;
 
+[Collection("OpenTAP catalog fixtures")]
 public sealed class DiagnosticCaptureJourneyTests(ITestOutputHelper output)
 {
     [Fact]

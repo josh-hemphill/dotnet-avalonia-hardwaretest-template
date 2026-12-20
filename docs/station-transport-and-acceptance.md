@@ -31,6 +31,8 @@ Use a canonical `GPIB<n>::<primary>::INSTR` or `GPIB<n>::<primary>::<secondary>:
 
 For a slow scope acquisition or counter reading, enter the per-transfer **I/O timeout** under the endpoint in Operator or set `ioTimeoutMilliseconds` in the recipe or settings. Use 100 through 120000 whole milliseconds. The example allows 30 seconds on GPIB0 address 7. The plan can supply the driver even when the station declares only the address and timeout. Save and restart Operator after editing a route.
 
+Use digits only in Operator. Authoring also accepts surrounding whitespace and a leading plus sign. The Authoring hardware editor now checks the 100–120000 ms range for every adapter, including adapters that previously accepted any positive value. Review older bindings outside that range before editing them.
+
 In Authoring, leave the registered instrument's **I/O timeout** blank to inherit that endpoint's value. A blank station field, omitted JSON member or JSON `null` leaves the plan in control. With both omitted, the effective timeout is 5000 ms. Existing XML such as `<IoTimeoutMilliseconds>5000</IoTimeoutMilliseconds>` remains explicit. When both sides specify a value they must agree. Clear the plan field and recompile to make the plan portable, or match the station value. The published Instrument Components provider always supplies a concrete timeout, so its bounded value must agree with an explicit station setting.
 
 Other legacy VISA instruments have no shared way to apply an endpoint timeout. Preflight and Run reject an explicit station value for those slots, even 5000 ms. Leave the endpoint timeout blank or use a registered or published instrument that supports it.
