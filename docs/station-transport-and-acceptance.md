@@ -41,7 +41,9 @@ Typed results record the effective `IoTimeoutMilliseconds` and `IoTimeoutSource`
 
 Use a matched Authoring, deployment, Operator and Worker build. Deployment checks the pinned release for station timeout support before staging a configured value, including one inherited from saved settings. Operator and Worker require matching protocol versions before loading a plan. Older settings readers can silently ignore a configured timeout, so keep each release’s settings in a separate directory.
 
-Before upgrading, back up the station settings, program, plugins and recipe. To roll back, stop the run, secure equipment, drain the Worker and restore the matching previous release and configuration together. Preserve run evidence and any pending recovery duties. Revalidate the station and its timing before returning it to service.
+Before upgrading, back up the station settings, compiled program, plugins and recipe. Authoring writes a blank registered timeout as an empty XML element. A previous release that expects an integer can reject that TapPlan. Removing the element by hand can silently select the older 5000 ms default.
+
+To roll back, stop the run, secure equipment, drain the Worker and restore the previous release, its compiled program and its configuration together. Preserve run evidence and any pending recovery duties. Revalidate the station and its timing before returning it to service.
 
 ### Configure sweep and framing
 

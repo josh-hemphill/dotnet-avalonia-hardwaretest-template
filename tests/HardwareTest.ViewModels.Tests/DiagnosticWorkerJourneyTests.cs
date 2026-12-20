@@ -31,7 +31,7 @@ public sealed class DiagnosticWorkerJourneyTests
             var key = OpenTapParameterInfo.FormatStepMemberKey(group.Id.ToString(), "Enabled");
             var setting = new PlanParameterOverride { PlanId = "guarded", MemberKey = key, Value = "False" };
             settings.PlanParameterOverrides.Add(setting);
-            using var worker = new OpenTap.Host.Worker.OpenTapWorkerClient(settings);
+            using var worker = new OpenTapWorkerClient(settings);
             var overrides = new StationOverridesViewModel(worker, worker, settings, null, _ => { });
             for (var load = 0; load < 2; load++)
             {
