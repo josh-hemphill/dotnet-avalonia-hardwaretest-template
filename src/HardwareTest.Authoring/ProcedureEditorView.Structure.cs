@@ -29,6 +29,7 @@ public partial class ProcedureEditorView
 
     private void Move(int offset) => Attempt(() =>
     {
+        CancelSearch();
         CommitFields();
         if (ResumePendingRow()) return;
         if (_item is not { } item) return;
@@ -142,6 +143,7 @@ public partial class ProcedureEditorView
 
     private void OpenStructureForm(string title, string submitLabel, Action submit)
     {
+        CancelSearch();
         CloseStructureForm();
         DetailsScroll.Offset = default;
         _confirmStructure = submit;
@@ -215,7 +217,8 @@ public partial class ProcedureEditorView
     private bool ResumePendingRow()
     {
         if (!HasRowFormEdits || _rowFormAnchor is not { } anchor) return false;
-        if (!StructureForm.IsVisible) RevealItem(1, anchor);
+        if (StructureForm.IsVisible) CancelSearch();
+        else RevealItem(1, anchor);
         DetailsScroll.Offset = default;
         FocusFormField();
         return true;
@@ -223,19 +226,19 @@ public partial class ProcedureEditorView
 
     private void RevealItem(int mode, string id)
     {
-        var items = _session.Items(mode == 1, "").ToDictionary(item => item.Id, StringComparer.Ordinal);
-        for (var current = items.GetValueOrDefault(id); current?.ParentId is { } parent; current = items.GetValueOrDefault(parent))
-            _ = _collapsedBranches.Remove(parent);
+        ExpandParents(id);
         SwitchMode(mode, id);
+    }
+
+    private void ExpandParents(string id)
+    {
+        if (_session.FindItem(id) is not { } changed) return;
+        foreach (var parent in Parents(changed)) _ = _collapsedBranches.Remove(parent.Id);
     }
 
     private void ShowChangedItem(string id, string change, bool revealBranch = false)
     {
-        _treeItems = _session.Items(_mode == 1, "").ToDictionary(entry => entry.Id, StringComparer.Ordinal);
-        if (_treeItems.TryGetValue(id, out var changed))
-        {
-            foreach (var parent in Parents(changed)) _ = _collapsedBranches.Remove(parent.Id);
-        }
+        ExpandParents(id);
         var search = ProcedureSearch.Text;
         if (!string.IsNullOrWhiteSpace(search) && (revealBranch || !_session.Items(_mode == 1, search).Any(item => item.Id == id)))
         {
@@ -264,7 +267,7 @@ public partial class ProcedureEditorView
         }
 
         var targetId = e.Key == Key.Left ? row.Item.ParentId
-            : _treeItems.Values.FirstOrDefault(item => item.ParentId == row.Item.Id)?.Id;
+            : _session.FirstChild(row.Item.Id)?.Id;
         if (ProcedureEntries.Items.OfType<ProcedureTreeRow>().FirstOrDefault(entry => entry.Item.Id == targetId) is { } target)
         {
             ProcedureEntries.SelectedItem = target;
@@ -274,6 +277,7 @@ public partial class ProcedureEditorView
 
     private void ToggleBranch(ProcedureTreeRow row) => Attempt(() =>
     {
+        CancelSearch();
         CommitFields();
         var selection = _item;
         if (!_collapsedBranches.Remove(row.Item.Id))
