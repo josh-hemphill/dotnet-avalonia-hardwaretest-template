@@ -107,6 +107,9 @@ public partial class RunTestViewModel
 
     private void RaiseStartGates()
     {
+        this.RaisePropertyChanged(nameof(CanEditDiagnostics));
+        this.RaisePropertyChanged(nameof(CanStartDiagnostics));
+        this.RaisePropertyChanged(nameof(DiagnosticRunTip));
         this.RaisePropertyChanged(nameof(CanStartRun));
         this.RaisePropertyChanged(nameof(CanStartRunTip));
         this.RaisePropertyChanged(nameof(CanStartRunSelected));

@@ -120,7 +120,10 @@ public static class OpenTapWorkerServer
                         if (policy is not null && (!string.Equals(init.MachinePolicyDigest, policy.Digest, StringComparison.Ordinal)
                             || init.MachinePolicyGeneration != policy.Policy.Generation
                             || !string.Equals(init.MachineStationId, policy.Policy.StationId, StringComparison.Ordinal)))
+                        {
                             throw new InvalidDataException("Operator and Worker machine-policy identities disagree; reload the canonical installation.");
+                        }
+
                         var composition = fixtureComposition?.Invoke(settings);
                         if (fixtureComposition is not null && (composition?.Managed is null || composition.OpenNative is null))
                             throw new InvalidOperationException("A fixture must replace both managed and native transports.");
@@ -315,6 +318,20 @@ public static class OpenTapWorkerServer
                         return;
                     }
 
+                case WorkerProtocol.VerifyRunSelection:
+                    {
+                        var expected = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.OpenTapRunAdmission)
+                            ?? throw new InvalidOperationException("Missing execution scope. Load a plan and verify the current selection before running.");
+                        var session = requireSession();
+                        var actual = expected.Evidence.Roots is { } roots
+                            ? await session.PrepareDiagnosticAsync(roots.Paths(), CancellationToken.None).ConfigureAwait(false)
+                            : await session.PrepareRunAsync(expected.Evidence.StepPath,
+                                expected.Evidence.IncludeCleanup, CancellationToken.None).ConfigureAwait(false);
+                        expected.RequireMatch(actual);
+                        writeOk(envelope.Id, method, WorkerProtocol.SerializePayload(actual, WorkerJsonContext.Default.OpenTapRunAdmission));
+                        return;
+                    }
+
                 case WorkerProtocol.Run:
                     {
                         var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerRunRequest)
@@ -324,7 +341,8 @@ public static class OpenTapWorkerServer
                         // The Worker owns this token before dispatch. Abort can cancel the attempt
                         // even if the OpenTAP execution context has yet to be created.
                         var summary = await requireSession()
-                            .RunWorkerAsync(progress, admittedRunControl!, req.RunId)
+                            .RunWorkerAsync(progress, admittedRunControl!, req.RunId,
+                                expected: req.Admission ?? throw new InvalidOperationException("Missing execution scope. Load a plan and verify the current selection before running."))
                             .ConfigureAwait(false);
                         WriteRunOutcome(summary);
                         return;
@@ -336,9 +354,14 @@ public static class OpenTapWorkerServer
                                   ?? throw new InvalidOperationException("runSelection requires a payload.");
                         var progress = new SynchronousProgress<OpenTapProgress>(
                             p => writeEvent(envelope.Id, WorkerProtocol.Progress, p));
+                        if ((req.StepPath is null) == (req.StepPaths is null))
+                            throw new InvalidOperationException("Supply exactly one selected step or a diagnostic list.");
                         // Cooperative cancel is Abort; see Run above.
                         var summary = await requireSession()
-                            .RunWorkerAsync(progress, admittedRunControl!, req.RunId, req.StepPath, req.IncludeCleanup)
+                            .RunWorkerAsync(progress, admittedRunControl!, req.RunId,
+                                req.StepPath, req.IncludeCleanup,
+                                expected: req.Admission ?? throw new InvalidOperationException("Missing execution scope. Load a plan and verify the current selection before running."),
+                                stepPaths: req.StepPaths)
                             .ConfigureAwait(false);
                         WriteRunOutcome(summary);
                         return;
@@ -692,7 +715,7 @@ public static class OpenTapWorkerServer
                     var admittedAt = System.Diagnostics.Stopwatch.GetTimestamp();
                     if (envelope.WatchdogTicks is { } ticks)
                     {
-                        if (ticks <= 0 || ticks > WorkerProtocol.MaxWatchdogTicks)
+                        if (ticks is <= 0 or > WorkerProtocol.MaxWatchdogTicks)
                             return Refuse(envelope, "Invalid worker watchdog duration.");
                         if (envelope.WatchdogAdmission is not { } origin || origin <= 0 || origin > admittedAt)
                             return Refuse(envelope, "Invalid worker watchdog admission.");

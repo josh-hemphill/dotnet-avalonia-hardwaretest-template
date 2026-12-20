@@ -169,6 +169,8 @@ public sealed class TypstReportService(
     {
         if (stored is null) return;
         RunSimulationEvidence.RequireMode(run, stored.Simulation is not null);
+        if (stored.Selection != run.Selection)
+            throw new InvalidOperationException("Reload the original step selection before reporting.");
         if (stored.IsDiagnosticSelection != run.IsDiagnosticSelection)
             throw new InvalidOperationException("The saved diagnostic scope differs. Reload the original evidence before reporting.");
     }

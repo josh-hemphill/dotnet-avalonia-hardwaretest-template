@@ -17,6 +17,61 @@ public sealed class SpectrumFrequencySessionTests
     public SpectrumFrequencySessionTests() => _ = PublishedLibraryMetadataFixture.Assembly;
 
     [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task Only_disabled_bound_spectrum_producers_are_exempt_in_a_diagnostic_suite(bool bound, bool parent)
+    {
+        using var root = new TempDataDirectory();
+        var producer = new VerdictNeutralStep { Name = "Expected signal" };
+        var group = new TestGroupStep { Name = "Capture" };
+        group.ChildTestSteps.Add(producer);
+        var plan = new TestPlan();
+        plan.ChildTestSteps.Add(group);
+        plan.ChildTestSteps.Add(new PublishBandScalarStep { Name = "Enabled", MetricName = "fixture", Value = 1, Unit = "V" });
+        var path = Path.Combine(root.Path, "disabled-signal.TapPlan");
+        plan.Save(path);
+        var profile = new SpectrumEnvelope("required", 1, "trace", "dBV", "Tests", DateTimeOffset.UnixEpoch,
+            "Expected capture", [new(0, -5, -10, 0), new(1, -5, -10, 0)], [new("Sweep", 0, 1, 1, 1)])
+        {
+            CaptureProducerStepId = bound ? producer.Id : null
+        };
+        var sidecar = Path.ChangeExtension(path, ".program.json");
+        Task Write(SpectrumEnvelope declaration)
+        {
+            return File.WriteAllTextAsync(sidecar,
+            JsonSerializer.Serialize(new ProgramSidecar { SpectrumEnvelopes = [declaration] }, ProgramCatalogJsonContext.Default.ProgramSidecar));
+        }
+
+        var session = new OpenTapSession(new AppSettings { DataDirectory = root.Path, IsEngineerDebugMode = true });
+        await Write(profile with { CaptureProducerStepId = Guid.NewGuid() });
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => session.LoadPlanAsync(path));
+        await Write(profile);
+        await session.LoadPlanAsync(path);
+        var measure = Assert.Single(session.StepTree[0].Children);
+        var outside = await session.RunSelectionAsync(["Enabled"]);
+        Assert.Equal(RunResult.Passed, outside.Result);
+        Assert.Empty(outside.SpectrumEnvelopeResults);
+        var included = await session.RunSelectionAsync(["Enabled", measure.Path]);
+        Assert.Equal(RunExecutionScopes.DiagnosticSelection, included.ExecutionScope);
+        Assert.Equal(bound ? RunResult.Error : RunResult.Passed, included.Result);
+        Assert.Equal(bound ? 1 : 0, included.SpectrumEnvelopeResults.Count);
+        var target = parent ? session.StepTree[0] : measure;
+        Assert.True(session.TrySetStepEnabled(target.Path, false));
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => session.RunSelectionAsync(measure.Path));
+        var masked = await session.RunAsync();
+        Assert.Equal(RunExecutionScopes.DiagnosticSelection, masked.ExecutionScope);
+        Assert.Equal(bound ? RunResult.Passed : RunResult.Error, masked.Result);
+        Assert.Equal(bound ? 0 : 1, masked.SpectrumEnvelopeResults.Count);
+        Assert.True(session.TrySetStepEnabled(target.Path, true));
+        var restored = await session.RunAsync();
+        Assert.Equal(RunExecutionScopes.FullSuite, restored.ExecutionScope);
+        Assert.Equal(RunResult.Error, restored.Result);
+        Assert.Contains("Expected a dBV spectrum", Assert.Single(restored.SpectrumEnvelopeResults).Detail);
+    }
+
+    [Theory]
     [InlineData(false, "carrier", "kHz", true)]
     [InlineData(true, "carrier", "kHz", true)]
     [InlineData(true, "carrier", "Hz", false)]
@@ -35,7 +90,7 @@ public sealed class SpectrumFrequencySessionTests
         plan.ChildTestSteps.Add(new TimeCaptureWithSpectrumMetricStep { Name = "Unrelated suite" });
         var path = Path.Combine(root.Path, "dynamic-spectrum.TapPlan");
         plan.Save(path);
-        var session = new OpenTapSession(new AppSettings { DataDirectory = root.Path });
+        var session = new OpenTapSession(new AppSettings { DataDirectory = root.Path, IsEngineerDebugMode = true });
         await session.LoadPlanAsync(path);
         var unscored = await session.RunAsync();
         Assert.True(unscored.Result == RunResult.Passed, unscored.ErrorMessage);
@@ -101,6 +156,22 @@ public sealed class SpectrumFrequencySessionTests
                 step => step.Name == captureStep.Name).Path);
             Assert.Equal(RunResult.Error, isolated.Result);
             Assert.Contains("earlier frequency producer", isolated.ErrorMessage, StringComparison.Ordinal);
+            var frequency = session.StepTree.SelectMany(step => step.Children).Single(step => step.Id == producer.Id.ToString());
+            var signal = session.StepTree.SelectMany(step => step.Children).Single(step => step.Id == captureStep.Id.ToString());
+            var missing = await session.RunSelectionAsync(["Unrelated suite", signal.Path]);
+            Assert.Equal(RunResult.Error, missing.Result);
+            Assert.Contains("earlier frequency producer", missing.ErrorMessage);
+            Assert.Empty(missing.Samples);
+            var complete = await session.RunSelectionAsync([signal.Path, frequency.Path]);
+            Assert.Equal(RunResult.Passed, complete.Result);
+            Assert.Equal("Pass", Assert.Single(complete.SpectrumEnvelopeResults).Verdict);
+            Assert.True(session.TrySetStepEnabled(frequency.Path, false));
+            var diagnostic = await session.RunAsync();
+            Assert.Equal(RunExecutionScopes.DiagnosticSelection, diagnostic.ExecutionScope);
+            Assert.Equal(RunResult.Error, diagnostic.Result);
+            Assert.Contains("earlier frequency producer", diagnostic.ErrorMessage);
+            Assert.Empty(diagnostic.Samples);
+
         }
     }
 
@@ -232,11 +303,14 @@ public sealed class SpectrumFrequencySessionTests
         plan.ChildTestSteps.Add(suite);
         var path = Path.Combine(root.Path, "disabled-cleanup.TapPlan");
         plan.Save(path);
-        var session = new OpenTapSession(new AppSettings { DataDirectory = root.Path });
+        var session = new OpenTapSession(new AppSettings { DataDirectory = root.Path, IsEngineerDebugMode = true });
         await session.LoadPlanAsync(path);
         var result = await session.RunSelectionAsync(Assert.Single(session.StepTree).Path);
         Assert.True(result.Result == RunResult.Passed, result.ErrorMessage);
         Assert.Contains(result.Steps, step => step.StepId == cleanup.Id.ToString() && step.Passed);
+        var diagnostic = await session.RunSelectionAsync([suite.Name]);
+        Assert.Contains(diagnostic.Steps, step => step.StepId == cleanup.Id.ToString() && step.Passed);
+        Assert.DoesNotContain(diagnostic.Samples, sample => sample.EffectiveMetricKey == "disabled.metric");
         Assert.DoesNotContain(result.Samples, sample => sample.EffectiveMetricKey == "disabled.metric");
         Assert.False(Assert.Single(Assert.Single(session.StepTree).Children).Enabled);
     }

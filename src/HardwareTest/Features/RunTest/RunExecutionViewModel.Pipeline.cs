@@ -21,14 +21,16 @@ public sealed partial class RunExecutionViewModel
 {
     private async Task RunPipelineAsync(
         SelectionTarget? target,
+        RunSelectionEvidence? listRequest,
         string? stagePath,
         ProgramItemViewModel program,
         DebugSelection? overlay,
+        string requestedChanges,
         StationHealthGateResult? gate,
         StationHealthUse? healthEvidence,
         CancellationToken cancellationToken)
     {
-        var selectionOnly = target is not null;
+        var selectionOnly = target is not null || listRequest is not null;
         var selectionPath = target?.Path;
         if (overlay is not null && target is not null)
             overlay = await PreserveBlankMeasurementsAsync(program, target, overlay, cancellationToken);
@@ -46,6 +48,8 @@ public sealed partial class RunExecutionViewModel
         var admittedArtifacts = _plan.LoadedProgramArtifactIdentity;
         if (program.LoadKind == ProgramLoadKind.TapPlanFile && admittedArtifacts is null)
             throw new InvalidOperationException("The loaded external program has no admitted artifact identity. Reload the complete bench program before Run.");
+        if (listRequest is not null && CaptureDiagnosticList() != listRequest)
+            throw new InvalidOperationException("The diagnostic program or steps changed. Reload and reselect the steps.");
         var station = PrepareStation(target, overlay);
         if (station is null) return;
 
@@ -84,7 +88,7 @@ public sealed partial class RunExecutionViewModel
         }
 
         var references = _host is RunTestViewModel referenceBoard
-            ? await referenceBoard.FreezeBenchReferencesAsync(program, selectionOnly).ConfigureAwait(false) : null;
+            ? await referenceBoard.FreezeBenchReferencesAsync(program, selectionOnly, listRequest?.Roots).ConfigureAwait(false) : null;
         if (references is not null)
             station = station with { ReferenceAcceptancePrepared = true, ReferenceAcquisition = references.IsAcquisition };
         var dut = _session.ToDutIdentity();
@@ -94,6 +98,9 @@ public sealed partial class RunExecutionViewModel
         cancellationToken.ThrowIfCancellationRequested();
         _session.TouchActivity();
 
+        var admission = await PrepareRunAsync(program, admittedArtifacts, target, listRequest, requestedChanges,
+            references?.IsAcquisition == true, cancellationToken).ConfigureAwait(false);
+        var diagnostic = admission.Evidence.ExecutionScope == RunExecutionScopes.DiagnosticSelection;
         var runId = Guid.NewGuid().ToString("N");
         var runDirectory = _runStore.GetRunDirectory(runId);
         using var activeAttempt = RunAttemptOwnership.TryAcquire(runDirectory)
@@ -101,12 +108,13 @@ public sealed partial class RunExecutionViewModel
         var training = Training;
         var scripted = training && _settings.NativeGpibSimulation is { };
         var simulation = scripted ? new RunSimulationEvidence("native-gpib", _settings.NativeGpibSimulation!.Sha256) : null;
-        List<string> reportKinds = scripted ? [ReportKinds.Status] : [.. program.ReportKinds];
-        var defaultReportKind = scripted ? ReportKinds.Status : program.DefaultReportKind;
-        var reportTemplates = scripted ? [] : ReportTemplateSnapshot.Capture(runDirectory, reportKinds,
+        List<string> reportKinds = scripted || diagnostic ? [ReportKinds.Status] : [.. program.ReportKinds];
+        var defaultReportKind = scripted || diagnostic ? ReportKinds.Status : program.DefaultReportKind;
+        var reportTemplates = scripted || diagnostic ? [] : ReportTemplateSnapshot.Capture(runDirectory, reportKinds,
             program.ReportTemplates, program.Path, _settings, cancellationToken);
         VerifyAdmission(program, gate);
-        using var qualification = BeginQualification(program, training, scripted, selectionOnly, references?.IsAcquisition == true);
+        RequireDiagnosticMode(admission.Evidence);
+        using var qualification = diagnostic ? null : BeginQualification(program, training, scripted, selectionOnly, references?.IsAcquisition == true);
         _host.LastRunId = runId;
         var startedAt = _clock.UtcNow;
         if (healthEvidence is not null) healthEvidence = healthEvidence with { AdmittedAt = startedAt };
@@ -118,8 +126,8 @@ public sealed partial class RunExecutionViewModel
             PlanName = program.DisplayName,
             PlanSha256 = admittedArtifacts?.PlanSha256,
             ProgramSidecarSha256 = admittedArtifacts?.ProgramSidecarSha256,
-            ExecutionScope = references?.IsAcquisition == true ? RunExecutionScopes.ReferenceAcquisition
-                : selectionOnly ? RunExecutionScopes.SelectedStep : RunExecutionScopes.FullSuite,
+            ExecutionScope = admission.Evidence.ExecutionScope,
+            Selection = admission.Evidence,
             SelectedStepPath = selectionOnly ? selectionPath : null,
             ReferenceContext = references?.Context,
             ReferenceRules = references?.Rules.Select(BenchReferenceEvaluator.CloneRule).ToList() ?? [],
@@ -150,10 +158,7 @@ public sealed partial class RunExecutionViewModel
         try
         {
             VerifyAdmission(program, gate);
-            summary = selectionOnly
-                ? await _runSession.RunSelectionAsync(selectionPath!, _progress, cancellationToken, runId,
-                    includeCleanup: program.SelectionIncludesCleanup).ConfigureAwait(false)
-                : await _runSession.RunAsync(_progress, cancellationToken, runId).ConfigureAwait(false);
+            summary = await ExecuteVerifiedAsync(admission, runId, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception error)
         {
@@ -176,6 +181,7 @@ public sealed partial class RunExecutionViewModel
         summary = summary with
         {
             RunId = runId,
+            Selection = admission.Evidence,
             PlanName = string.IsNullOrWhiteSpace(summary.PlanName) ? program.DisplayName : summary.PlanName,
         };
 
@@ -190,14 +196,14 @@ public sealed partial class RunExecutionViewModel
             StartedAt = summary.StartedAt,
             CompletedAt = summary.CompletedAt,
             SelectedStepPath = selectionOnly ? selectionPath : null,
-            ExecutionScope = references?.IsAcquisition == true ? RunExecutionScopes.ReferenceAcquisition
-                : selectionOnly ? RunExecutionScopes.SelectedStep : RunExecutionScopes.FullSuite,
+            ExecutionScope = admission.Evidence.ExecutionScope,
+            Selection = admission.Evidence,
             Samples = summary.Samples,
         };
         var referenceEvaluations = references is { IsAcquisition: false } && summary.Result is RunResult.Passed or RunResult.Failed
             ? BenchReferenceEvaluator.Evaluate(referenceRecord, references.Uses).ToList() : [];
         if (referenceEvaluations.Count > 0) summary = WithReferenceOutcome(summary, referenceEvaluations);
-        RecordAttempts(summary);
+        RecordAttempts(summary, admission.Evidence);
 
         var terminal = summary.Result is RunResult.Passed or RunResult.Failed
             or RunResult.Error or RunResult.Cancelled;
@@ -216,7 +222,12 @@ public sealed partial class RunExecutionViewModel
                 _host.Status = $"Reference acceptance: Failed. Saved result {ShortId.Display(summary.RunId)}.";
                 if (_host is RunTestViewModel failedBoard) failedBoard.SetRunCompletionBanner(RunBannerSeverity.Error, _host.Status);
             }
-            if (ProgramKinds.IsStationHealth(program.ProgramKind) && (references?.IsAcquisition == true || selectionOnly))
+            if (diagnostic)
+            {
+                _host.Status = $"Diagnostic selection. Cannot certify or qualify this run. {_host.Status}";
+                if (_host is RunTestViewModel diagnosticBoard) diagnosticBoard.SetRunCompletionBanner(RunBannerSeverity.Warning, _host.Status);
+            }
+            if (ProgramKinds.IsStationHealth(program.ProgramKind) && (diagnostic || references?.IsAcquisition == true || selectionOnly))
             {
                 _host.Status += " Health qualification was not updated; complete a full production run.";
                 var severity = summary.Result is RunResult.Failed or RunResult.Error ? RunBannerSeverity.Error : RunBannerSeverity.Warning;
@@ -246,8 +257,8 @@ public sealed partial class RunExecutionViewModel
             PlanName = summary.PlanName,
             PlanSha256 = admittedArtifacts?.PlanSha256,
             ProgramSidecarSha256 = admittedArtifacts?.ProgramSidecarSha256,
-            ExecutionScope = references?.IsAcquisition == true ? RunExecutionScopes.ReferenceAcquisition
-                : selectionOnly ? RunExecutionScopes.SelectedStep : RunExecutionScopes.FullSuite,
+            ExecutionScope = admission.Evidence.ExecutionScope,
+            Selection = admission.Evidence,
             SelectedStepPath = selectionOnly ? selectionPath : null,
             ReferenceContext = references?.Context,
             ReferenceRules = references?.Rules.Select(BenchReferenceEvaluator.CloneRule).ToList() ?? [],
@@ -274,7 +285,7 @@ public sealed partial class RunExecutionViewModel
             Events = summary.Events,
             Commissioning = summary.Commissioning,
             CommissioningUses = summary.CommissioningUses,
-            Steps = selectionOnly ? summary.Steps : BuildRolledUpSteps(summary),
+            Steps = selectionOnly || diagnostic ? summary.Steps : BuildRolledUpSteps(summary),
             StepAttempts = [.. _attemptLedger.Values.OrderBy(a => a.StepPath)],
             AppVersion = _buildInfo.InformationalVersion,
             AppCommitSha = _buildInfo.CommitSha,

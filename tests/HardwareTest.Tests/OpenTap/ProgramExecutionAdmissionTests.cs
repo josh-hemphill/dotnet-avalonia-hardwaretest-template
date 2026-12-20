@@ -38,8 +38,12 @@ public sealed class ProgramExecutionAdmissionTests
         var digest = new string('A', 64);
         var document = new MachinePolicyDocument
         {
-            Generation = 3, StationId = "site-a", StationMode = "production", InstallationDirectory = temp.Path,
-            StationReceiptSha256 = station ? digest : null, OfflineLockSha256 = station ? null : digest,
+            Generation = 3,
+            StationId = "site-a",
+            StationMode = "production",
+            InstallationDirectory = temp.Path,
+            StationReceiptSha256 = station ? digest : null,
+            OfflineLockSha256 = station ? null : digest,
         };
         var pins = new MachinePolicyV1
         {
@@ -48,20 +52,29 @@ public sealed class ProgramExecutionAdmissionTests
         };
         var envelope = new StationMachinePolicyV1
         {
-            Generation = 3, StationId = "site-a", Mode = "production", Packages = pins,
+            Generation = 3,
+            StationId = "site-a",
+            Mode = "production",
+            Packages = pins,
             PhysicalAdmission = JsonSerializer.SerializeToElement(document, PhysicalPolicyJsonContext.Default.MachinePolicyDocument),
         };
         var bytes = JsonSerializer.SerializeToUtf8Bytes(envelope, MachinePolicyJsonContext.Default.StationMachinePolicyV1);
         var packages = new MachinePolicySnapshot(path, bytes, pins);
         var policy = MachinePolicyFixture.Policy() with
         {
-            PolicyPath = path, PolicySha256 = packages.Sha256, StationId = "site-a", Generation = 3,
+            PolicyPath = path,
+            PolicySha256 = packages.Sha256,
+            StationId = "site-a",
+            Generation = 3,
         };
         var approved = PhysicalAdmissionPolicy.ReadPhysicalSection(policy, packages, temp.Path);
         Assert.Equal(digest, station ? approved.StationReceiptSha256 : approved.OfflineLockSha256);
         foreach (var changed in new[] { policy with { StationId = "site-b" }, policy with { Generation = 4 },
                      policy with { Mode = "maintenance" }, policy with { PolicySha256 = new string('C', 64) } })
+        {
             _ = Assert.Throws<InvalidDataException>(() => PhysicalAdmissionPolicy.ReadPhysicalSection(changed, packages, temp.Path));
+        }
+
         var missing = new MachinePolicySnapshot(path, bytes, new MachinePolicyV1());
         _ = Assert.Throws<InvalidDataException>(() => PhysicalAdmissionPolicy.ReadPhysicalSection(policy, missing, temp.Path));
     }
@@ -79,18 +92,18 @@ public sealed class ProgramExecutionAdmissionTests
 
         File.WriteAllText(fixture.PolicyPath, JsonSerializer.Serialize(document with { Revoked = true },
             PhysicalPolicyJsonContext.Default.MachinePolicyDocument));
-        Assert.Throws<InvalidDataException>(() => PhysicalAdmissionPolicy.LoadForTests(fixture.PolicyPath, root.Path));
+        _ = Assert.Throws<InvalidDataException>(() => PhysicalAdmissionPolicy.LoadForTests(fixture.PolicyPath, root.Path));
 
         File.WriteAllText(fixture.PolicyPath, JsonSerializer.Serialize(document with
         {
             Programs = [.. document.Programs, document.Programs.Single()],
         }, PhysicalPolicyJsonContext.Default.MachinePolicyDocument));
-        Assert.Throws<InvalidDataException>(() => PhysicalAdmissionPolicy.LoadForTests(fixture.PolicyPath, root.Path));
+        _ = Assert.Throws<InvalidDataException>(() => PhysicalAdmissionPolicy.LoadForTests(fixture.PolicyPath, root.Path));
 
         var canonical = JsonSerializer.Serialize(document, PhysicalPolicyJsonContext.Default.MachinePolicyDocument);
         File.WriteAllText(fixture.PolicyPath, canonical.Replace("\"generation\":1",
             "\"generation\":1,\"Generation\":2", StringComparison.Ordinal));
-        Assert.Throws<InvalidDataException>(() => PhysicalAdmissionPolicy.LoadForTests(fixture.PolicyPath, root.Path));
+        _ = Assert.Throws<InvalidDataException>(() => PhysicalAdmissionPolicy.LoadForTests(fixture.PolicyPath, root.Path));
     }
 
     [Fact]
@@ -150,6 +163,20 @@ public sealed class ProgramExecutionAdmissionTests
         public override void Reset() => calls.Add(slot + ".reset");
     }
 
+    [Fact]
+    public void Recorded_paths_reject_duplicate_step_ids_with_reload_guidance()
+    {
+        var plan = new TestPlan();
+        var first = new AcquireVoltageStep { Name = "First" };
+        var second = new AcquireVoltageStep { Name = "Second" };
+        plan.ChildTestSteps.Add(first);
+        plan.ChildTestSteps.Add(second);
+        second.Id = first.Id;
+
+        var error = Assert.Throws<InvalidOperationException>(() => OpenTapStepTree.CapturePaths(plan));
+        Assert.Contains("Duplicate step ID", error.Message);
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
@@ -162,8 +189,9 @@ public sealed class ProgramExecutionAdmissionTests
     [InlineData(false, false, "mismatch")]
     [InlineData(false, false, "wrong-plan")]
     [InlineData(false, false, "no-plan")]
+    [InlineData(false, true, null, true)]
     public async Task Two_device_physical_admission_orders_real_cleanup_on_full_and_selected_runs(
-        bool serialOnly, bool selected, string? receipt = null)
+        bool serialOnly, bool selected, string? receipt = null, bool replaceDisplayRow = false)
     {
         using var root = new TempDataDirectory();
         var app = Directory.CreateDirectory(Path.Combine(root.Path, "app")).FullName;
@@ -182,14 +210,26 @@ public sealed class ProgramExecutionAdmissionTests
         using var station = PhysicalAdmissionFixture.Create(app, path, sidecar);
         void PublishReceipt(string variant)
         {
-            static string Hash(string file) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(file)));
+            static string Hash(string file)
+            {
+                return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(file)));
+            }
+
             const string planPath = "app/Programs/meters.TapPlan";
             const string sidecarPath = "app/Programs/meters.program.json";
             const string handoffPath = "app/Programs/bench-program.json";
             var handoff = Path.Combine(root.Path, handoffPath);
             File.WriteAllText(handoff, "{}");
-            var program = new { programId = "meters", planPath, sidecarPath, handoffPath,
-                planSha256 = Hash(path), sidecarSha256 = Hash(sidecar), handoffSha256 = Hash(handoff) };
+            var program = new
+            {
+                programId = "meters",
+                planPath,
+                sidecarPath,
+                handoffPath,
+                planSha256 = Hash(path),
+                sidecarSha256 = Hash(sidecar),
+                handoffSha256 = Hash(handoff)
+            };
             var files = new[] { new { path = planPath, sha256 = program.planSha256 },
                 new { path = sidecarPath, sha256 = program.sidecarSha256 },
                 new { path = handoffPath, sha256 = program.handoffSha256 } }.ToList();
@@ -220,8 +260,12 @@ public sealed class ProgramExecutionAdmissionTests
                 }
             }
         }
-        var settings = new AppSettings { DataDirectory = root.Path, UseMockVisa = serialOnly,
-            SerialEndpoints = serialOnly ? [new("serial", "COM9")] : [] };
+        var settings = new AppSettings
+        {
+            DataDirectory = root.Path,
+            UseMockVisa = serialOnly,
+            SerialEndpoints = serialOnly ? [new("serial", "COM9")] : []
+        };
         var session = new OpenTapSession(settings, null, null, null, true, null, null,
             () => PhysicalAdmissionPolicy.LoadForTests(station.PolicyPath, app), bindFixtureDevices: BindMeters);
         await session.LoadPlanAsync(path);
@@ -230,6 +274,13 @@ public sealed class ProgramExecutionAdmissionTests
         _ = Assert.Throws<InvalidOperationException>(() => session.PrepareRunChallenge("1", target, true));
         Assert.Empty(calls);
         await session.ApplyStationAndDutAsync(stationSettings, new DutIdentity("DUT") { OperatorName = "Operator" });
+        if (replaceDisplayRow)
+        {
+            var rows = Assert.IsAssignableFrom<IList<OpenTapStepNode>>(session.StepTree);
+            var row = rows.Single(item => item.Path == target);
+            var other = rows.Single(item => item.Name == "Read first");
+            rows[rows.IndexOf(row)] = new OpenTapStepNode { Name = row.Name, Path = row.Path, Id = other.Id };
+        }
         var challenge = session.PrepareRunChallenge("1", target, true).Challenge!;
         using var control = new OpenTapRunControlState();
         control.BeginRun(CancellationToken.None);
@@ -252,6 +303,96 @@ public sealed class ProgramExecutionAdmissionTests
             Assert.True(calls.IndexOf(slot + ".off") > calls.LastIndexOf(slot + ".read"));
             Assert.True(calls.IndexOf(slot + ".reset") > calls.IndexOf(slot + ".off"));
         }
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(64)]
+    [InlineData(1, "different list")]
+    [InlineData(1, "whole program")]
+    public async Task Diagnostic_request_round_trips_through_station_readiness_and_runs_only_selected_measurements(
+        int count, string? selectionChange = null)
+    {
+        using var root = new TempDataDirectory();
+        var app = Directory.CreateDirectory(Path.Combine(root.Path, "app")).FullName;
+        var path = Path.Combine(Directory.CreateDirectory(Path.Combine(app, "Programs")).FullName, "diagnostic.TapPlan");
+        var sidecar = Path.ChangeExtension(path, ".program.json");
+        var plan = new TestPlan();
+        var meter = new MockDmmInstrument { Name = "meter", ResourceName = "MOCK::first" };
+        plan.ChildTestSteps.Add(new IdentityCheckStep { Name = "Identity", Instrument = meter, Dut = new HardwareDut() });
+        // The upper bound is 8192 UTF-16 code units, with six-byte JSON escapes.
+        var paths = Enumerable.Range(0, count).Select(i => $"{i:D2}".PadRight(128, '測')).ToArray();
+        foreach (var name in paths.Append("Unselected"))
+            plan.ChildTestSteps.Add(new AcquireVoltageStep { Name = name, Instrument = meter, SampleCount = 1, IntervalMs = 0 });
+        plan.ChildTestSteps.Add(new SafeShutdownStep { Name = "Idle", Instrument = meter });
+        plan.ChildTestSteps.Add(new SafeShutdownStep { Name = "Disabled", Instrument = meter, Enabled = false });
+        plan.Save(path);
+        File.WriteAllText(sidecar, "{}");
+        using var station = PhysicalAdmissionFixture.Create(app, path, sidecar);
+        var calls = new List<string>();
+        var recorded = new RecordedMeter("meter", calls) { Name = "meter" };
+        void BindMeter(TestPlan loaded)
+        {
+            foreach (var step in OpenTapStepTree.Flatten(loaded))
+            {
+                switch (step)
+                {
+                    case IdentityCheckStep id: id.Instrument = recorded; break;
+                    case AcquireVoltageStep read: read.Instrument = recorded; break;
+                    case SafeShutdownStep idle: idle.Instrument = recorded; break;
+                }
+            }
+        }
+        var settings = new AppSettings { DataDirectory = root.Path, IsEngineerDebugMode = true, UseMockVisa = false };
+        var session = new OpenTapSession(settings, null, null, null, true, null, null,
+            () => PhysicalAdmissionPolicy.LoadForTests(station.PolicyPath, app), bindFixtureDevices: BindMeter);
+        await session.LoadPlanAsync(path);
+        await session.ApplyStationAndDutAsync(new StationProfile(new Dictionary<string, string>()),
+            new DutIdentity("DUT") { OperatorName = "Operator" });
+        var selected = await session.PrepareDiagnosticAsync(paths, default);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var pipe = new PhysicalReadinessChannel();
+        var listening = PhysicalReadinessChannel.ServeAsync(pipe.Address, () => session, deadline.Token);
+        WorkerPrepareRunResult response;
+        try
+        {
+            response = await pipe.ExchangeAsync(new WorkerPrepareRunRequest { RunId = "1", StepPaths = paths }, deadline.Token);
+        }
+        finally
+        {
+            await deadline.CancelAsync();
+            await listening.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        Assert.True(response.Required, response.Error);
+        var challenge = Assert.IsType<WorkerRunChallenge>(response.Challenge);
+        Assert.Equal("diagnostic:" + selected.Evidence.EffectiveMaskSha256, challenge.Intent);
+        Assert.Empty(calls);
+        using var control = new OpenTapRunControlState();
+        control.BeginRun(CancellationToken.None);
+        if (selectionChange is not null)
+        {
+            // Choosing another scope after preparation requires fresh station readiness.
+            string[]? next = selectionChange == "different list" ? ["Unselected"] : null;
+            var changed = next is null
+                ? await session.PrepareRunAsync(null, true, default)
+                : await session.PrepareDiagnosticAsync(next, default);
+            var refused = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                session.RunWorkerAsync(new Progress<OpenTapProgress>(), control, "1",
+                    permit: Sign(station, challenge), expected: changed, stepPaths: next));
+            Assert.Contains("another run selection", refused.Message);
+            Assert.Empty(calls);
+            return;
+        }
+        var result = await session.RunWorkerAsync(new Progress<OpenTapProgress>(), control, "1",
+            permit: Sign(station, challenge), expected: selected, stepPaths: paths);
+        Assert.True(result.Result == HardwareTest.Core.Runs.RunResult.Passed, result.ErrorMessage);
+        Assert.Equal(selected.Evidence, result.Selection);
+        Assert.Equal(paths, result.Samples.Select(item => item.StepPath));
+        Assert.Equal(count, calls.Count(item => item == "meter.read"));
+        Assert.Equal(1, calls.Count(item => item == "meter.off"));
+        Assert.True(calls.IndexOf("meter.off") > calls.LastIndexOf("meter.read"));
+        Assert.Contains(result.Steps, step => step.StepPath == "Idle");
+        Assert.DoesNotContain(result.Steps, step => step.StepPath is "Disabled" or "Unselected");
     }
 
     private static void BindSampleDevice(TestPlan plan)
@@ -410,8 +551,8 @@ public sealed class ProgramExecutionAdmissionTests
         group.ChildTestSteps.Add(new SafeShutdownStep { Instrument = instrument });
         plan.ChildTestSteps.Add(group);
         var findings = PlanContractValidator.ValidateExecution(plan, new ProgramSidecar());
-        Assert.DoesNotContain(findings, f => f.Code == PlanContractValidator.Codes.UnprovenShutdownSequence
-            || f.Code == PlanContractValidator.Codes.UnsafeShutdownOrder || f.Code == PlanContractValidator.Codes.MissingSafeShutdown);
+        Assert.DoesNotContain(findings, f => f.Code is PlanContractValidator.Codes.UnprovenShutdownSequence
+            or PlanContractValidator.Codes.UnsafeShutdownOrder or PlanContractValidator.Codes.MissingSafeShutdown);
     }
 
     [Fact]
@@ -450,7 +591,7 @@ public sealed class ProgramExecutionAdmissionTests
 
     private static WorkerRunPermit Sign(PhysicalAdmissionFixture station, WorkerRunChallenge challenge)
     {
-        using var lease = station.Interlock.Acquire(new HardwareTest.Core.Engine.PhysicalRunChallenge(
+        using var lease = station.Interlock.Acquire(new Core.Engine.PhysicalRunChallenge(
             challenge.StationId, challenge.Nonce,
             DateTimeOffset.FromUnixTimeMilliseconds(challenge.ExpiresAtUnixMilliseconds), challenge.CanonicalBytes()));
         return new WorkerRunPermit { Challenge = challenge, SignerId = lease.SignerId, Signature = [.. lease.Signature] };

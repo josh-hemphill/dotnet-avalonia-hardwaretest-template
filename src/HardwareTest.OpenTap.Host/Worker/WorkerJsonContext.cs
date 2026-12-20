@@ -17,6 +17,7 @@ namespace HardwareTest.OpenTap.Host.Worker;
 [JsonSerializable(typeof(WorkerSnapshot))]
 [JsonSerializable(typeof(WorkerSettingsApplyResult))]
 [JsonSerializable(typeof(WorkerInitRequest))]
+[JsonSerializable(typeof(OpenTapRunAdmission))]
 [JsonSerializable(typeof(WorkerNativeConfiguration))]
 [JsonSerializable(typeof(JsonElement))]
 [JsonSerializable(typeof(WorkerPathRequest))]

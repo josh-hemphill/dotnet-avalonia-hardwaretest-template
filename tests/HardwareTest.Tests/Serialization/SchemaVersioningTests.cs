@@ -14,6 +14,107 @@ public sealed class SchemaVersioningTests
     private static string FixturePath(string name)
         => Path.Combine(AppContext.BaseDirectory, "fixtures", "schema", name);
 
+    [Fact]
+    public async Task Diagnostic_roots_round_trip_as_suite_evidence_and_require_matching_scope()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var suites = new FileSuiteRunStore(store, temp.RunsDirectory);
+        var mask = new RunSelectionEvidence("", "", new string('a', 64), "", RunExecutionScopes.DiagnosticSelection,
+            null, null, true)
+        { Roots = new([new("id1", "Tests/A"), new("id2", "Tests/B")]) };
+        var run = new TestRunRecord { RunId = "list", ExecutionScope = mask.ExecutionScope, Selection = mask };
+        await suites.SaveAsync(new SuiteRunRecord { SuiteRunId = "diagnostic-suite", PlanRuns = [run] });
+        var reopened = Assert.Single((await suites.LoadAsync("diagnostic-suite"))!.PlanRuns);
+        Assert.Equal(mask, reopened.Selection);
+        Assert.Equal(mask, (await store.LoadAsync(run.RunId))!.Selection);
+        await store.SaveAsync(reopened);
+        foreach (var invalid in new[]
+        {
+            mask with { IncludeCleanup = false }, mask with { StepPath = "Tests/A", StepId = "id1" },
+            mask with { Roots = null }, mask with { ExecutionScope = RunExecutionScopes.FullSuite },
+            mask with { ExecutionScope = RunExecutionScopes.ReferenceAcquisition }
+        })
+        {
+            run.Selection = invalid;
+            run.SelectedStepPath = invalid.StepPath;
+            run.ExecutionScope = invalid.ExecutionScope;
+            _ = Assert.Throws<InvalidDataException>(() => RunExecutionScopes.RequireConsistentEvidence(run));
+        }
+    }
+
+    [Theory]
+    [InlineData(RunExecutionScopes.FullSuite, "")]
+    [InlineData(RunExecutionScopes.DiagnosticSelection, "-group")]
+    [InlineData(RunExecutionScopes.ReferenceAcquisition, "")]
+    public async Task Whole_program_evidence_requires_cleanup_before_the_first_save(string scope, string changes)
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var evidence = new RunSelectionEvidence("", "", new string('a', 64), changes, scope, null, null, false);
+        var run = new TestRunRecord { RunId = "whole", ExecutionScope = scope, Selection = evidence };
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.SaveAsync(run));
+        Assert.Null(await store.LoadAsync(run.RunId));
+
+        run.Selection = evidence with { IncludeCleanup = true };
+        await store.SaveAsync(run);
+        Assert.Equal(run.Selection, (await store.LoadAsync(run.RunId))!.Selection);
+    }
+
+    [Theory]
+    [InlineData(RunExecutionScopes.SelectedStep, "")]
+    [InlineData(RunExecutionScopes.DiagnosticSelection, "-group")]
+    [InlineData(RunExecutionScopes.ReferenceAcquisition, "")]
+    public async Task A_single_step_can_still_record_omitted_cleanup(string scope, string changes)
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var evidence = new RunSelectionEvidence("", "", new string('a', 64), changes, scope, "Tests/A", "step-a", false);
+        var run = new TestRunRecord { RunId = "single", ExecutionScope = scope, SelectedStepPath = evidence.StepPath, Selection = evidence };
+        await store.SaveAsync(run);
+        Assert.Equal(evidence, (await store.LoadAsync(run.RunId))!.Selection);
+    }
+
+    [Fact]
+    public async Task A_legacy_record_without_a_selection_can_still_be_saved_and_reopened()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var run = new TestRunRecord { SchemaVersion = 5, RunId = "legacy" };
+        await store.SaveAsync(run);
+        var reopened = Assert.IsType<TestRunRecord>(await store.LoadAsync(run.RunId));
+        Assert.Equal(5, reopened.SchemaVersion);
+        Assert.Null(reopened.Selection);
+    }
+
+    [Fact]
+    public void Selection_metadata_must_describe_the_same_attempt_as_the_record()
+    {
+        var mask = new RunSelectionEvidence("", "", new string('a', 64), "-group", RunExecutionScopes.DiagnosticSelection,
+            "Group/Step", "leaf", true);
+        var run = new TestRunRecord { ExecutionScope = mask.ExecutionScope, Selection = mask, SelectedStepPath = mask.StepPath };
+        RunExecutionScopes.RequireConsistentEvidence(run);
+        foreach (var invalid in new[]
+        {
+            mask with { StepPath = null }, mask with { StepId = null }, mask with { StepPath = "Other" },
+            mask with { EffectiveMaskSha256 = "invalid" }, mask with { SidecarSha256 = new string('b', 64) },
+            mask with { PlanSha256 = new string('c', 64) },
+            mask with { ChangedStepIds = "" }, mask with { ExecutionScope = RunExecutionScopes.FullSuite }
+        })
+        {
+            run.Selection = invalid;
+            _ = Assert.Throws<InvalidDataException>(() => RunExecutionScopes.RequireConsistentEvidence(run));
+        }
+        run.ExecutionScope = RunExecutionScopes.FullSuite;
+        run.Selection = mask with { ExecutionScope = run.ExecutionScope, ChangedStepIds = "" };
+        _ = Assert.Throws<InvalidDataException>(() => RunExecutionScopes.RequireConsistentEvidence(run));
+        run.Selection = run.Selection with { StepPath = null, StepId = null };
+        run.SelectedStepPath = null;
+        RunExecutionScopes.RequireConsistentEvidence(run);
+        run.SchemaVersion = 5;
+        _ = Assert.Throws<InvalidDataException>(() => RunExecutionScopes.RequireConsistentEvidence(run));
+    }
+
     [Theory]
     [InlineData("run-v0-legacy.json", "legacy-run-1")]
     [InlineData("run-v1.json", "current-run-1")]

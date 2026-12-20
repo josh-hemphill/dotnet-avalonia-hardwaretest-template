@@ -44,6 +44,7 @@ public partial class RunTestViewModel
 
     private void InvalidateSelectedProgram(string message = "")
     {
+        SetDiagnosticList(null);
         _programSelectionVersion++;
         _readyProgram = null;
         _readyProgramVersion = -1;
@@ -72,6 +73,7 @@ public partial class RunTestViewModel
         if (program is null) return;
         var version = _programSelectionVersion;
         var wasReady = IsProgramLoadedFor(program);
+        var savedSelection = TakeRefreshSelection(program) ?? CaptureSelection(program);
         bool IsCurrent()
         {
             return version == _programSelectionVersion && ReferenceEquals(program, ProgramSelection.SelectedProgram);
@@ -119,14 +121,20 @@ public partial class RunTestViewModel
                 && (_plan.LoadedProgramArtifactIdentity is not { } loadedIdentity
                     || !string.Equals(loadedIdentity.PlanSha256, admitted.Plan, StringComparison.OrdinalIgnoreCase)
                     || !string.Equals(loadedIdentity.ProgramSidecarSha256 ?? string.Empty, admitted.Sidecar, StringComparison.OrdinalIgnoreCase)))
+            {
                 throw new InvalidOperationException("The Worker loaded different plan or sidecar bytes. Reload the complete bench program before Run.");
+            }
+
             cancellationToken.ThrowIfCancellationRequested();
             if (!IsCurrent()) return;
             await StationOverrides.ApplySavedParameterOverridesAsync(program.Id, cancellationToken).ConfigureAwait(false);
+            if (!IsCurrent()) return;
+            RestoreSelection(savedSelection, afterArtifacts, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             await RunOnUiAsync(() =>
             {
                 if (!IsCurrent()) return;
+                if (savedSelection?.Roots is { } roots) SetDiagnosticList(ResolveDiagnosticList(roots).Roots);
                 if (!alreadyLoaded || (StepTree.Hierarchy.Count == 0 && StepTree.FullHierarchy.Count == 0))
                     StepTree.RebuildFromHost(preserveStagePath, preserveStepPath);
                 else if (!string.IsNullOrWhiteSpace(preserveStepPath))
@@ -176,6 +184,7 @@ public partial class RunTestViewModel
             if (!IsCurrent()) return;
             _readyProgram = null;
             _readyProgramVersion = -1;
+            SetDiagnosticList(null);
             ProgramAvailabilityMessage = message;
             ProgramDetailsText = details;
             Status = message;

@@ -11,7 +11,7 @@ using HardwareTest.OpenTap.Plugins.Basic;
 
 namespace HardwareTest.ViewModels.Tests.Fakes;
 
-public sealed class FakeOpenTapSession : IOpenTapSession
+public sealed class FakeOpenTapSession : IOpenTapSession, IOpenTapAdmissionSession
 {
     private readonly OpenTapRunControlState _runControl = new();
     private readonly HashSet<string> _simulatedInteractions = [];
@@ -123,6 +123,8 @@ public sealed class FakeOpenTapSession : IOpenTapSession
             sidecarSource is null ? null : BenchProgramHandoff.Hash(sidecarSource));
     }
 
+    public Func<OpenTapStepNode>? SampleTreeFactory { get; init; }
+
     public async Task LoadSampleProgramAsync(CancellationToken cancellationToken = default)
     {
         if (ThrowOnLoad)
@@ -135,7 +137,7 @@ public sealed class FakeOpenTapSession : IOpenTapSession
         LoadedPlanName = "Sample Hardware Suite";
         ClearLoadedArtifactIdentity();
         Tree.Clear();
-        Tree.Add(BuildSampleTree());
+        Tree.Add(SampleTreeFactory?.Invoke() ?? BuildSampleTree());
         EnsureDefaultSlot();
     }
 
@@ -218,10 +220,7 @@ public sealed class FakeOpenTapSession : IOpenTapSession
         }
     }
 
-    private void ClearLoadedArtifactIdentity()
-    {
-        LoadedProgramArtifactIdentity = null;
-    }
+    private void ClearLoadedArtifactIdentity() => LoadedProgramArtifactIdentity = null;
 
     private void EnsureDefaultSlot()
     {
@@ -734,6 +733,35 @@ public sealed class FakeOpenTapSession : IOpenTapSession
             }
         }
         LastDut = dut;
+    }
+
+    private readonly Guid _loadId = Guid.NewGuid();
+
+    public Task<OpenTapRunAdmission> PrepareRunAsync(string? stepPath, bool includeCleanup, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(OpenTapRunAdmission.Capture(_loadId, LoadedProgramArtifactIdentity, Tree,
+            LastStation?.ReferenceAcquisition == true, stepPath, includeCleanup));
+    }
+
+    public Task<OpenTapRunAdmission> PrepareDiagnosticAsync(IReadOnlyList<string> stepPaths, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(OpenTapRunAdmission.CaptureDiagnostic(_loadId, LoadedProgramArtifactIdentity, Tree,
+            LastStation?.ReferenceAcquisition == true, stepPaths));
+    }
+
+    public async Task<OpenTapRunSummary> RunVerifiedAsync(OpenTapRunAdmission admission, IProgress<OpenTapProgress> progress,
+        CancellationToken cancellationToken, string runId)
+    {
+        var selection = admission.Evidence;
+        admission.RequireMatch(selection.Roots is { } roots
+            ? await PrepareDiagnosticAsync(roots.Paths(), cancellationToken)
+            : await PrepareRunAsync(selection.StepPath, selection.IncludeCleanup, cancellationToken));
+        var result = selection.StepPath is null
+            ? await RunAsync(progress, cancellationToken, runId)
+            : await RunSelectionAsync(selection.StepPath, progress, cancellationToken, runId, selection.IncludeCleanup);
+        return result with { Selection = result.Selection ?? selection };
     }
 
     public async Task<OpenTapRunSummary> RunAsync(

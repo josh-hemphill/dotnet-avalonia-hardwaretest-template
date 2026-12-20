@@ -97,6 +97,9 @@ public partial class RunTestViewModel : ReactiveObject, IRunBoardHost
         InitializeBenchReferences(benchReferenceStore, station, settingsStore);
 
         ContinueOperatorCommand = ReactiveCommand.CreateFromTask(ContinueOperatorAsync, ObserveAwaitingOperator(Interaction));
+        AddDiagnosticCommand = ReactiveCommand.Create(AddDiagnostic);
+        RemoveDiagnosticCommand = ReactiveCommand.Create(RemoveDiagnostic);
+        ClearDiagnosticsCommand = ReactiveCommand.Create(() => { if (CanEditDiagnostics) SetDiagnosticList(null); });
         ClearRunCommand = ReactiveCommand.Create(ClearRun, ObserveCanClearRun());
         ShowCurrentStepCommand = ReactiveCommand.Create(ShowCurrentStep);
         OpenLastRunResultsCommand = ReactiveCommand.Create(
@@ -222,6 +225,7 @@ public partial class RunTestViewModel : ReactiveObject, IRunBoardHost
         {
             if (args.PropertyName == nameof(ProgramSelectionViewModel.IsBusy))
             {
+                OnProgramBusyChanged();
                 RaiseProgramAvailability();
                 return;
             }
@@ -231,6 +235,7 @@ public partial class RunTestViewModel : ReactiveObject, IRunBoardHost
                 return;
             }
 
+            if (_hasAttemptedProgramLoad) StationOverrides.ClearTemporaryBinding();
             InvalidateSelectedProgram();
             SetReferenceOutcome(null, [], HardwareTest.Core.Runs.RunResult.Unknown);
             References.Configure(ProgramSelection.SelectedProgram, null);
@@ -313,6 +318,8 @@ public partial class RunTestViewModel : ReactiveObject, IRunBoardHost
         {
             if (args.PropertyName == nameof(IsEngineerDebugMode))
             {
+                if (!IsEngineerDebugMode) StationOverrides.ClearTemporaryBinding();
+                ClearDiagnosticSelection();
                 RefreshSelectedStepSettings();
                 References.RefreshState();
             }
@@ -325,6 +332,7 @@ public partial class RunTestViewModel : ReactiveObject, IRunBoardHost
                 RefreshHero();
                 if (args.PropertyName == nameof(IsRunning))
                 {
+                    if (!IsRunning) RefreshSelectedStepSettings();
                     References.RefreshState();
                     this.RaisePropertyChanged(nameof(ShowSavedResult));
                     RaiseStartGates();

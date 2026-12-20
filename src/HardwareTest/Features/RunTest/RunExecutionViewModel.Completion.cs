@@ -160,6 +160,10 @@ public sealed partial class RunExecutionViewModel
             status = $"Attempt #{attemptNo} for {selectionName ?? selectionPath}: {summary.Result} ({badge}). Snapshot also saved to Results.";
         }
 
+        else if (summary.ExecutionScope == RunExecutionScopes.DiagnosticSelection)
+        {
+            status = $"Finished with {summary.Result}. Results entry {ShortId.Display(summary.RunId)}.";
+        }
         else
         {
             status = $"Suite finished: {summary.Result}. Session attempts rolled up; Results entry {ShortId.Display(summary.RunId)}.";
@@ -175,8 +179,25 @@ public sealed partial class RunExecutionViewModel
     }
 
 
-    private void RecordAttempts(OpenTapRunSummary summary)
+    private readonly Dictionary<string, StepAttemptSummary> _ordinaryAttempts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, StepAttemptSummary> _diagnosticAttempts = new(StringComparer.OrdinalIgnoreCase);
+    private string? _diagnosticMask;
+    private Dictionary<string, StepAttemptSummary> _attemptLedger => _diagnosticMask is null ? _ordinaryAttempts : _diagnosticAttempts;
+
+    public void ClearAttempts()
     {
+        _ordinaryAttempts.Clear();
+        _diagnosticAttempts.Clear();
+        _diagnosticMask = null;
+    }
+
+    private void RecordAttempts(OpenTapRunSummary summary, RunSelectionEvidence evidence)
+    {
+        // An earlier diagnostic measurement cannot supply a missing step in a
+        // later suite, or inherit an ordinary attempt as diagnostic evidence.
+        var mask = evidence.ExecutionScope == RunExecutionScopes.DiagnosticSelection ? evidence.EffectiveMaskSha256 : null;
+        if (_diagnosticMask != mask) _diagnosticAttempts.Clear();
+        _diagnosticMask = mask;
         foreach (var step in summary.Steps)
         {
             var path = string.IsNullOrWhiteSpace(step.StepPath) ? step.StepType : step.StepPath;

@@ -1,5 +1,5 @@
 using System.Collections.Concurrent;
-using System.Reflection;
+using HardwareTest.Core.Runs;
 using HardwareTest.Core.Settings;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Plugins.Basic;
@@ -188,6 +188,35 @@ public sealed class ExecutionResourceLimitTests
     }
 
     [Fact]
+    public async Task Diagnostic_and_restored_runs_charge_their_own_enabled_producers()
+    {
+        var trace = new OperationTrace();
+        var optional = new CountingProducerStep(trace, dispatches: 1, declaredOperations: 1) { Name = "Second reading" };
+        var session = Session(new FakeClock(DateTimeOffset.UnixEpoch), ExecutionResourceLimits.Default with
+        {
+            MaximumHardwareOperations = 1,
+            MaximumSafetyCleanupOperations = 1,
+        }, engineer: true);
+        Bind(session, Plan(new CountingProducerStep(trace, dispatches: 1, declaredOperations: 1),
+            optional, new CountingRecoveryStep(trace)));
+
+        Assert.True(session.TrySetStepEnabled(optional.Name, false));
+        var request = await session.PrepareRunAsync(null, true, default);
+        var diagnostic = await session.RunVerifiedAsync(request, new Progress<OpenTapProgress>(), default, "diagnostic");
+        Assert.Equal(RunExecutionScopes.DiagnosticSelection, diagnostic.ExecutionScope);
+        Assert.Equal(request.Evidence, diagnostic.Selection);
+        Assert.Equal(RunResult.Passed, diagnostic.Result);
+        Assert.Equal(["ordinary-1", "recovery"], trace.Order);
+
+        Assert.True(session.TrySetStepEnabled(optional.Name, true));
+        var restored = await session.RunAsync();
+        Assert.Equal(RunExecutionScopes.FullSuite, restored.ExecutionScope);
+        Assert.Equal(RunResult.Error, restored.Result);
+        Assert.Contains("more than 1 hardware operations", restored.ErrorMessage, StringComparison.Ordinal);
+        Assert.Equal(["ordinary-1", "recovery"], trace.Order);
+    }
+
+    [Fact]
     public void Final_enabled_selection_excludes_disabled_oversized_work()
     {
         var plan = new TestPlan();
@@ -249,8 +278,8 @@ public sealed class ExecutionResourceLimitTests
     [Fact]
     public void Cancellation_retains_reset_evidence_within_budget_and_never_restarts_measurements()
     {
-        var events = new List<HardwareTest.Core.Runs.StoredEvent>();
-        var samples = new List<HardwareTest.Core.Runs.StoredSample>();
+        var events = new List<StoredEvent>();
+        var samples = new List<StoredSample>();
         var failures = new List<string>();
         var allowEvidence = false;
         var listener = new ProgressResultListener(null, samples, events, [], [],
@@ -273,14 +302,14 @@ public sealed class ExecutionResourceLimitTests
         Assert.Equal("fixture.reset", Assert.Single(events).Name);
         Assert.Empty(failures);
         listener.OnResultPublished(Guid.NewGuid(), reset);
-        Assert.Single(events);
-        Assert.Single(failures);
+        _ = Assert.Single(events);
+        _ = Assert.Single(failures);
     }
 
     [Fact]
     public void Retention_exhaustion_stops_streaming_and_bounds_output()
     {
-        var stored = new List<HardwareTest.Core.Runs.StoredSample>();
+        var stored = new List<StoredSample>();
         var failures = new List<string>();
         var budget = new ResultRetentionBudget(maximumRows: 2, maximumBytes: 8_192);
         var listener = new ProgressResultListener(
@@ -326,9 +355,9 @@ public sealed class ExecutionResourceLimitTests
         using var stopsReady = new CountdownEvent(4);
         using var releaseStops = new ManualResetEventSlim();
         var concurrentStops = Enumerable.Range(0, 4)
-            .Select(_ => Task.Run(() =>
+            .Select(index => Task.Run(() =>
             {
-                stopsReady.Signal();
+                _ = stopsReady.Signal();
                 releaseStops.Wait();
                 session.Abort();
             }))
@@ -408,9 +437,9 @@ public sealed class ExecutionResourceLimitTests
     private static OpenTapRunContext Context(FakeClock clock, ExecutionResourceLimits limits)
         => new(new AppSettings(), Serilog.Log.Logger, false, clock, false, false, null, limits);
 
-    private static OpenTapSession Session(FakeClock clock, ExecutionResourceLimits limits)
+    private static OpenTapSession Session(FakeClock clock, ExecutionResourceLimits limits, bool engineer = false)
         => new(
-            new AppSettings { UseMockVisa = true },
+            new AppSettings { UseMockVisa = true, IsEngineerDebugMode = engineer },
             Serilog.Log.Logger,
             visaBroker: null,
             bench: null,
@@ -420,9 +449,7 @@ public sealed class ExecutionResourceLimitTests
             resourceLimits: limits);
 
     private static void Bind(OpenTapSession session, TestPlan plan)
-        => typeof(OpenTapSession)
-            .GetMethod("BindPlan", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(session, [plan, "resource-limits.TapPlan", "Resource limits", null, null]);
+        => session.BindPlan(plan, "resource-limits.TapPlan", "Resource limits", null, null);
 
     private static TestPlan Plan(params ITestStep[] steps)
     {

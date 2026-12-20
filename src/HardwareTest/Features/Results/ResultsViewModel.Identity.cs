@@ -12,6 +12,9 @@ public partial class ResultsViewModel
         {
             var run = OpenedRun;
             if (run is null) return string.Empty;
+            var scope = run.ExecutionScopeText;
+            if (run.Selection?.Roots is { } roots)
+                scope += Environment.NewLine + string.Join(Environment.NewLine, roots.Items.Select(root => $"  • {root.StepPath}"));
             return string.Join(Environment.NewLine,
                 $"Verdict: {run.Result}",
                 $"Run ID: {Recorded(run.RunId)}",
@@ -24,7 +27,7 @@ public partial class ResultsViewModel
                 $"Operator: {Recorded(run.OperatorName)}",
                 $"Started at: {(run.StartedAt == default ? "Not recorded" : run.StartedAt.ToString("O", CultureInfo.InvariantCulture))}",
                 $"Completed at: {run.CompletedAt?.ToString("O", CultureInfo.InvariantCulture) ?? "Not recorded"}",
-                $"Execution: {run.ExecutionScopeText}",
+                $"Execution: {scope}",
                 $"Backend execution: {run.ReferenceBackendResult?.ToString() ?? "Not separately recorded"}",
                 BenchReferenceEvidence.Describe(run));
         }

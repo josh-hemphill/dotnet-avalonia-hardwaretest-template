@@ -9,7 +9,7 @@ namespace HardwareTest.OpenTap.Host.Worker;
 /// Worker method names and source-generated payload serialization.
 public static class WorkerProtocol
 {
-    public const int SchemaVersion = 3;
+    public const int SchemaVersion = 4;
     internal const long MaxWatchdogTicks = (uint.MaxValue - 1L) * TimeSpan.TicksPerMillisecond;
 
     public const string Init = "init";
@@ -27,6 +27,7 @@ public static class WorkerProtocol
     public const string LoadPlanShape = "loadPlanShape";
     public const string TrySetStepEnabled = "trySetStepEnabled";
     public const string TryGetStepConditionSummary = "tryGetStepConditionSummary";
+    public const string VerifyRunSelection = "verifyRunSelection";
     public const string Run = "run";
     public const string RunSelection = "runSelection";
     public const string PrepareRun = "prepareRun";
@@ -90,6 +91,8 @@ public sealed class WorkerSettingsApplyResult
 }
 public sealed class WorkerSnapshot
 {
+    public Guid? PlanLoadId { get; set; }
+    public bool ReferenceAcquisition { get; set; }
     public int? IsolatedWatchdogVersion { get; set; }
     public bool? EffectiveUseMockVisa { get; set; }
     public string? EffectiveNativeGpibSimulationDigest { get; set; }
@@ -110,6 +113,8 @@ public sealed class WorkerSnapshot
     public static WorkerSnapshot Capture(OpenTapSession session)
         => new()
         {
+            PlanLoadId = session.PlanLoadId,
+            ReferenceAcquisition = session.ReferenceAcquisition,
             LoadedPlanPath = session.LoadedPlanPath,
             LoadedPlanName = session.LoadedPlanName,
             LoadedProgramArtifactIdentity = session.LoadedProgramArtifactIdentity,
@@ -131,6 +136,8 @@ public sealed class WorkerSnapshot
             Name = node.Name,
             Path = node.Path,
             Enabled = node.Enabled,
+            AuthoredEnabled = node.AuthoredEnabled,
+            Guard = node.Guard,
             Verdict = node.Verdict,
             StatusText = node.StatusText,
             KeyValue = node.KeyValue,
@@ -177,13 +184,16 @@ public sealed class WorkerFixtureRequest
 
 public sealed class WorkerRunRequest
 {
+    public OpenTapRunAdmission? Admission { get; set; }
     public string? RunId { get; set; }
     public WorkerRunPermit? Permit { get; set; }
 }
 
 public sealed class WorkerRunSelectionRequest
 {
-    public string StepPath { get; set; } = string.Empty;
+    public OpenTapRunAdmission? Admission { get; set; }
+    public string? StepPath { get; set; }
+    public string[]? StepPaths { get; set; }
     public bool IncludeCleanup { get; set; } = true;
     public string? RunId { get; set; }
     public WorkerRunPermit? Permit { get; set; }
@@ -194,6 +204,7 @@ public sealed class WorkerPrepareRunRequest
     public WorkerRunPermit? ControlPermit { get; set; }
     public string RunId { get; set; } = string.Empty;
     public string? StepPath { get; set; }
+    public string[]? StepPaths { get; set; }
     public bool IncludeCleanup { get; set; } = true;
 }
 

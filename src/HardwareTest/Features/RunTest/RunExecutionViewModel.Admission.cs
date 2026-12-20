@@ -39,6 +39,36 @@ public sealed partial class RunExecutionViewModel
         public bool Matches(HierarchyStepViewModel? step) => step?.Id == Id && step.Path == Path;
     }
 
+    private bool CanRunSelection(string? selectionPath)
+    {
+        if (string.IsNullOrWhiteSpace(selectionPath))
+        {
+            BlockStart(RunBannerSeverity.Warning, "Select a visible stage or step to run.");
+            return false;
+        }
+
+        if (_stepTree.IsReadOnlyEvidenceSelection)
+        {
+            BlockStart(RunBannerSeverity.Warning, "Reference acceptance is read-only evidence. Select the measured test or use Run to evaluate it again.");
+            return false;
+        }
+
+        if (_stepTree.IsWholePlanSelection(selectionPath))
+        {
+            BlockStart(
+                RunBannerSeverity.Warning,
+                "Run Selected needs a specific stage or step — not the entire program. Use Run for the full suite.");
+            return false;
+        }
+
+        if (!_stepTree.IsSelectedStepVisible())
+        {
+            BlockStart(RunBannerSeverity.Warning, "Select a visible stage or step to run.");
+            return false;
+        }
+        return true;
+    }
+
     private sealed record DebugSelection(string SlotName, string Resource, bool Enabled,
         string SampleCount, string IntervalMs, string Threshold)
     {
@@ -75,7 +105,10 @@ public sealed partial class RunExecutionViewModel
         var preserved = live.Where(item => keys.Contains(item.MemberKey)).ToArray();
         if (preserved.Any(item => item.StepId != target.Id || item.StepPath != target.Path || string.IsNullOrWhiteSpace(item.Value))
             || keys.Any(key => preserved.Count(item => item.MemberKey == key) != 1))
+        {
             throw new InvalidOperationException("Cannot confirm the current measurement settings. Reload the plan and check the step.");
+        }
+
         return overlay with { Preserved = preserved };
     }
 

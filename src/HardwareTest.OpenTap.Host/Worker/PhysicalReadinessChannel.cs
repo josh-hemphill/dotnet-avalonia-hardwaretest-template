@@ -69,7 +69,7 @@ internal sealed class PhysicalReadinessChannel : IDisposable
                     }
                     else
                     {
-                        response = current.PrepareRunChallenge(request.RunId, request.StepPath, request.IncludeCleanup);
+                        response = current.PrepareRunChallenge(request.RunId, request.StepPath, request.IncludeCleanup, request.StepPaths);
                     }
                 }
                 catch (Exception error)

@@ -29,7 +29,7 @@ public interface IOpenTapPlanSession
 /// Named to avoid collision with Core <c>IRunControl</c> (VISA/engine pause-cancel).
 public interface IOpenTapRunSession : INotifyPropertyChanged
 {
-    /// True while <see cref="RunAsync"/> / <see cref="RunSelectionAsync"/> holds the single-flight gate.
+    /// True while <see cref="RunAsync"/> / RunSelectionAsync holds the single-flight gate.
     bool IsExecuting { get; }
     bool IsAwaitingOperator { get; }
     string? OperatorPromptMessage { get; }
@@ -45,6 +45,12 @@ public interface IOpenTapRunSession : INotifyPropertyChanged
         CancellationToken cancellationToken = default,
         string? runId = null,
         bool includeCleanup = true);
+    Task<OpenTapRunSummary> RunSelectionAsync(
+        IReadOnlyList<string> stepPaths,
+        IProgress<OpenTapProgress>? progress = null,
+        CancellationToken cancellationToken = default,
+        string? runId = null)
+        => throw new NotSupportedException("This session does not support diagnostic lists.");
     void Pause();
     void Resume(OperatorInteractionResponse? response = null);
     Task<bool> SubmitOperatorResponseAsync(OperatorInteractionResponse response)

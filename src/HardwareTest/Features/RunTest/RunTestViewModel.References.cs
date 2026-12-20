@@ -1,5 +1,6 @@
 using System.Globalization;
 using HardwareTest.Core.BenchReferences;
+using HardwareTest.Core.Runs;
 using HardwareTest.Core.Settings;
 using HardwareTest.OpenTap.Host;
 using ReactiveUI;
@@ -20,7 +21,7 @@ public partial class RunTestViewModel
     public string ReferenceOutcomeSummary { get; private set; } = string.Empty;
     public string ReferenceOutcomeDetails { get; private set; } = string.Empty;
     public bool HasReferenceOutcome => !string.IsNullOrWhiteSpace(ReferenceOutcomeSummary);
-    internal void SetReferenceOutcome(BenchReferenceRunSnapshot? snapshot, IReadOnlyList<BenchReferenceEvaluation> evaluations, Core.Runs.RunResult backend)
+    internal void SetReferenceOutcome(BenchReferenceRunSnapshot? snapshot, IReadOnlyList<BenchReferenceEvaluation> evaluations, RunResult backend)
     {
         ReferenceOutcomeDetails = snapshot is null || (!snapshot.IsAcquisition && snapshot.Rules.Count == 0) ? string.Empty : snapshot.IsAcquisition
             ? $"Reference acquisition: {backend}; reference acceptance unevaluated — not production acceptance."
@@ -136,9 +137,18 @@ public partial class RunTestViewModel
         return program.ReferenceRules.Where(rule => ids.Contains(rule.ProducerStepId)).ToArray();
     }
 
-    internal async Task<BenchReferenceRunSnapshot?> FreezeBenchReferencesAsync(ProgramItemViewModel program, bool selectionOnly)
+    private IReadOnlyList<BenchReferenceRule> DiagnosticReferenceRules(ProgramItemViewModel program, DiagnosticRoots roots)
+    {
+        var enabled = ResolveDiagnosticList(roots).EnabledIds;
+        return program.ReferenceRules.Where(rule => enabled.Contains(rule.ProducerStepId.ToString())).ToArray();
+    }
+
+    internal async Task<BenchReferenceRunSnapshot?> FreezeBenchReferencesAsync(ProgramItemViewModel program, bool selectionOnly,
+        DiagnosticRoots? roots = null)
     {
         if (program.ReferenceRules.Count == 0 && string.IsNullOrWhiteSpace(program.ReferenceDeclarationError)) return null;
-        return await References.FreezeAsync(CreateReferenceContext(program), selectionOnly ? SelectedReferenceRules() : null).ConfigureAwait(false);
+        var rules = roots is not null ? DiagnosticReferenceRules(program, roots)
+            : selectionOnly ? SelectedReferenceRules() : null;
+        return await References.FreezeAsync(CreateReferenceContext(program), rules).ConfigureAwait(false);
     }
 }

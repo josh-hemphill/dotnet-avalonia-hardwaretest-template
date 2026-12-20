@@ -137,6 +137,8 @@ public static class ReportRevisions
             throw new InvalidOperationException("Reload the original run or suite aggregate before editing it.");
         }
 
+        if (run.Selection != committed.Selection)
+            throw new InvalidOperationException("The saved step selection cannot be changed.");
         if (run.IsDiagnosticSelection != committed.IsDiagnosticSelection)
             throw new InvalidOperationException("The saved diagnostic scope cannot be changed. Reload the original run.");
 
@@ -166,7 +168,8 @@ public static class ReportRevisions
 
     public static void PublishHistory(TestRunRecord destination, TestRunRecord source)
     {
-        if (destination.RunId != source.RunId || destination.IsDiagnosticSelection != source.IsDiagnosticSelection
+        if (destination.RunId != source.RunId || destination.Selection != source.Selection
+            || destination.IsDiagnosticSelection != source.IsDiagnosticSelection
             || (destination.Simulation is null) != (source.Simulation is null))
         {
             return;

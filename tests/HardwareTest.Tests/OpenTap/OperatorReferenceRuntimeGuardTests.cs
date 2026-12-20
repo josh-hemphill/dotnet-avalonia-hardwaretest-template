@@ -236,6 +236,55 @@ public sealed class OperatorReferenceRuntimeGuardTests
         Assert.Equal(RunResult.Passed, (await worker.RunAsync()).Result);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Changed_measurement_mask_cannot_be_admitted_for_reference_acquisition(bool isolated)
+    {
+        using var temp = new TempDataDirectory();
+        var settings = new AppSettings { UseMockVisa = true, CrashEnabled = false, DataDirectory = temp.Path, IsEngineerDebugMode = true };
+        using var worker = isolated ? new OpenTapWorkerClient(settings) : null;
+        IOpenTapSession session = isolated ? worker! : new OpenTapSession(settings);
+        await session.LoadPlanAsync(SaveGuardedPlan(temp));
+        var measurement = session.StepTree.Single(root => root.Name == "Measure");
+        Assert.True(session.TrySetStepEnabled(measurement.Path, false));
+        await Prepare(session, acquisition: true);
+        var verified = Assert.IsAssignableFrom<IOpenTapAdmissionSession>(session);
+        var rejected = await Assert.ThrowsAsync<InvalidOperationException>(() => verified.PrepareRunAsync(null, true, default));
+        Assert.Contains("authored step selection", rejected.Message);
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => session.RunAsync());
+        Assert.False(session.IsExecuting);
+        Assert.True(session.TrySetStepEnabled(measurement.Path, true));
+        await Prepare(session, acquisition: true);
+        var acquired = await session.RunAsync();
+        Assert.Equal(RunExecutionScopes.ReferenceAcquisition, acquired.Selection?.ExecutionScope);
+        Assert.Equal(RunResult.Passed, acquired.Result);
+        Assert.Contains(acquired.Samples, sample => sample.Channel == "guard.measurement");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Diagnostic_lists_require_the_guard_and_cannot_acquire_even_with_an_unmodified_plan(bool isolated)
+    {
+        using var temp = new TempDataDirectory();
+        var settings = new AppSettings { UseMockVisa = true, CrashEnabled = false, DataDirectory = temp.Path, IsEngineerDebugMode = true };
+        using var worker = isolated ? new OpenTapWorkerClient(settings) : null;
+        IOpenTapSession session = isolated ? worker! : new OpenTapSession(settings);
+        await session.LoadPlanAsync(SaveGuardedPlan(temp));
+        var guard = Flatten(session.StepTree).Single(step => step.Name == "Check reference inputs");
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => session.RunSelectionAsync(["Measure"]));
+        await Prepare(session, acquisition: true);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => session.RunSelectionAsync(["Measure"]));
+        Assert.Contains("reference acquisition", error.Message);
+        await Prepare(session, acquisition: false);
+        var result = await session.RunSelectionAsync(["Measure"]);
+        Assert.Equal(RunExecutionScopes.DiagnosticSelection, result.ExecutionScope);
+        Assert.Equal(RunResult.Passed, result.Result);
+        Assert.Contains(result.Steps, step => step.StepId == guard.Id && step.Passed);
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => session.RunSelectionAsync(["Measure"]));
+    }
+
     private static Task Prepare(IOpenTapStationSession session, bool acquisition)
         => session.ApplyStationAndDutAsync(new StationProfile(new Dictionary<string, string>())
         {

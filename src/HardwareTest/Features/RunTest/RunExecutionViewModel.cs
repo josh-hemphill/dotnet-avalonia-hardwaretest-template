@@ -51,8 +51,6 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
     private readonly IStationHealthStore? _stationHealthStore;
     private readonly IStationHealthGate? _stationHealthGate;
 
-    private readonly Dictionary<string, StepAttemptSummary> _attemptLedger =
-        new(StringComparer.OrdinalIgnoreCase);
 
     public RunExecutionViewModel(
         IRunBoardHost host,
@@ -109,13 +107,15 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
         _stationHealthStore = stationHealthStore;
         _stationHealthGate = stationHealthGate;
 
-        RunCommand = ReactiveCommand.CreateFromTask(() => ExecuteRunAsync(selectionOnly: false));
-        RunSelectedCommand = ReactiveCommand.CreateFromTask(() => ExecuteRunAsync(selectionOnly: true));
+        RunCommand = ReactiveCommand.CreateFromTask(() => ExecuteRunAsync(RunChoice.Program));
+        RunSelectedCommand = ReactiveCommand.CreateFromTask(() => ExecuteRunAsync(RunChoice.SelectedStep));
+        RunDiagnosticsCommand = ReactiveCommand.CreateFromTask(() => ExecuteRunAsync(RunChoice.DiagnosticList));
         CancelCommand = ReactiveCommand.Create(Cancel);
     }
 
     public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> RunCommand { get; }
     public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> RunSelectedCommand { get; }
+    public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> RunDiagnosticsCommand { get; }
     public ReactiveCommand<ReactiveUI.Primitives.RxVoid, ReactiveUI.Primitives.RxVoid> CancelCommand { get; }
 
     public StepAttemptSummary? FindAttempt(string stepPath)
@@ -127,7 +127,6 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
         private set => this.RaiseAndSetIfChanged(ref field, value);
     }
 
-    public void ClearAttempts() => _attemptLedger.Clear();
     public void Cancel()
     {
         if (_runControl.IsSafetyStopping)
@@ -157,7 +156,9 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
         }
     }
 
-    private async Task ExecuteRunAsync(bool selectionOnly)
+    private enum RunChoice { Program, SelectedStep, DiagnosticList }
+
+    private async Task ExecuteRunAsync(RunChoice choice)
     {
         if (_approvalPending) return;
         if (_host.IsRunning)
@@ -222,39 +223,24 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
         var gate = EvaluateHealth(program);
         if (!CanBeginWithHealth(gate)) return;
 
-        var target = selectionOnly && _stepTree.SelectedStep is { } step ? new SelectionTarget(step.Id, step.Path, step.Name) : null;
-        var selectionPath = target?.Path;
-        var stagePath = _stepTree.SelectedStage?.Path;
-        if (selectionOnly)
+        RunSelectionEvidence? listRequest = null;
+        if (choice == RunChoice.DiagnosticList)
         {
-            if (string.IsNullOrWhiteSpace(selectionPath))
+            try { listRequest = CaptureDiagnosticList(); }
+            catch (InvalidOperationException error)
             {
-                BlockStart(RunBannerSeverity.Warning, "Select a visible stage or step to run.");
-                return;
-            }
-
-            if (_stepTree.IsReadOnlyEvidenceSelection)
-            {
-                BlockStart(RunBannerSeverity.Warning, "Reference acceptance is read-only evidence. Select the measured test or use Run to evaluate it again.");
-                return;
-            }
-
-            if (_stepTree.IsWholePlanSelection(selectionPath))
-            {
-                BlockStart(
-                    RunBannerSeverity.Warning,
-                    "Run Selected needs a specific stage or step — not the entire program. Use Run for the full suite.");
-                return;
-            }
-
-            if (!_stepTree.IsSelectedStepVisible())
-            {
-                BlockStart(RunBannerSeverity.Warning, "Select a visible stage or step to run.");
+                BlockStart(RunBannerSeverity.Warning, error.Message);
                 return;
             }
         }
 
-        var overlay = selectionOnly ? CaptureOverlay(program) : null;
+        var singleStep = choice == RunChoice.SelectedStep;
+        var target = singleStep && _stepTree.SelectedStep is { } step ? new SelectionTarget(step.Id, step.Path, step.Name) : null;
+        var stagePath = _stepTree.SelectedStage?.Path;
+        if (singleStep && !CanRunSelection(target?.Path)) return;
+
+        var overlay = singleStep ? CaptureOverlay(program) : null;
+        var requestedChanges = _stationOverrides.RequestedChanges(target?.Id, overlay?.Enabled);
         // Even a ready plan replays saved parameters during preparation. Refuse
         // incomplete inputs before replay can replace a live temporary value.
         // PrepareStation rechecks the selection and inputs after loading.
@@ -268,6 +254,13 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
         {
             healthEvidence = await ConfirmExpiredAsync(program, gate, expired, target);
             if (healthEvidence is null) return;
+            if ((listRequest is not null && !MatchesDiagnosticList(listRequest))
+                || (singleStep && CaptureOverlay(program) != overlay)
+                || _stationOverrides.RequestedChanges(target?.Id, overlay?.Enabled) != requestedChanges)
+            {
+                BlockStart(RunBannerSeverity.Warning, "The run settings changed during approval. Check the selection and request approval again.");
+                return;
+            }
         }
 
         _host.IsRunning = true;
@@ -288,7 +281,7 @@ public sealed partial class RunExecutionViewModel : ReactiveObject
 
         try
         {
-            await RunPipelineAsync(target, stagePath, program, overlay, gate, healthEvidence, cts.Token);
+            await RunPipelineAsync(target, listRequest, stagePath, program, overlay, requestedChanges, gate, healthEvidence, cts.Token);
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {

@@ -22,7 +22,7 @@ public sealed class OpenTapWorkerRunException(OpenTapRunSummary summary, Excepti
 }
 
 /// UI-process <see cref="IOpenTapSession"/> façade over the killable OpenTAP worker.
-public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChanged, IDisposable
+public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChanged, IDisposable
 {
     private readonly AppSettings _settings;
     private readonly ILogger _logger;
@@ -39,7 +39,6 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
     private readonly object _killLock = new();
     private List<OpenTapStepNode> _stepTree = [];
     private List<OpenTapInstrumentSlot> _slots = [];
-    private OpenTapProgramArtifactIdentity? _loadedProgramArtifactIdentity;
     private long _loadedProgramArtifactGeneration;
     private int _runGate;
     private readonly object _interactionSync = new();
@@ -132,9 +131,13 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         get
         {
             lock (_interactionSync)
+            {
                 return _loadedProgramArtifactGeneration == _currentGeneration
-                    ? _loadedProgramArtifactIdentity : null;
+                    ? field : null;
+            }
         }
+
+        private set;
     }
     public string? LoadedPlanSha256 => LoadedProgramArtifactIdentity?.PlanSha256;
     public string? LoadedProgramSidecarSha256 => LoadedProgramArtifactIdentity?.ProgramSidecarSha256;
@@ -208,16 +211,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         IProgress<OpenTapProgress>? progress = null,
         CancellationToken cancellationToken = default,
         string? runId = null)
-    {
-        var id = string.IsNullOrWhiteSpace(runId) ? Guid.NewGuid().ToString("N") : runId;
-        return RunCoreAsync(
-            WorkerProtocol.Run,
-            new WorkerRunRequest { RunId = id },
-            WorkerJsonContext.Default.WorkerRunRequest,
-            progress,
-            cancellationToken,
-            id);
-    }
+        => ExecuteAsync(CaptureAdmission(null, true), null, true, progress, cancellationToken, runId);
 
     public Task<OpenTapRunSummary> RunSelectionAsync(
         string stepPath,
@@ -226,19 +220,8 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         string? runId = null,
         bool includeCleanup = true)
     {
-        var id = string.IsNullOrWhiteSpace(runId) ? Guid.NewGuid().ToString("N") : runId;
-        return RunCoreAsync(
-            WorkerProtocol.RunSelection,
-            new WorkerRunSelectionRequest
-            {
-                StepPath = stepPath,
-                IncludeCleanup = includeCleanup,
-                RunId = id,
-            },
-            WorkerJsonContext.Default.WorkerRunSelectionRequest,
-            progress,
-            cancellationToken,
-            id);
+        ArgumentNullException.ThrowIfNull(stepPath);
+        return ExecuteAsync(CaptureAdmission(stepPath, includeCleanup), stepPath, includeCleanup, progress, cancellationToken, runId);
     }
 
     public void Pause()
@@ -720,6 +703,12 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
     {
         var startedAt = _clock.UtcNow;
         var planName = LoadedPlanName ?? Path.GetFileNameWithoutExtension(LoadedPlanPath) ?? string.Empty;
+        var evidence = payload switch
+        {
+            WorkerRunRequest run => run.Admission?.Evidence,
+            WorkerRunSelectionRequest selected => selected.Admission?.Evidence,
+            _ => null,
+        };
         var dispatched = false;
         IPhysicalRunLease? physicalLease = null;
         CancellationTokenRegistration withdrawal = default;
@@ -761,6 +750,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
                 if (paused is null) break;
                 await paused.WaitAsync(startup.Token).ConfigureAwait(false);
             }
+            if (evidence?.ExecutionScope == RunExecutionScopes.DiagnosticSelection) RequireEngineerMode();
             physicalLease = await PreparePhysicalLeaseAsync(method, payload, runId, startup.Token).ConfigureAwait(false);
             if (physicalLease is not null)
             {
@@ -788,6 +778,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
                                 paused = _pausedBeforeRun?.Task;
                                 if (paused is null && IsExecuting)
                                 {
+                                    if (evidence?.ExecutionScope == RunExecutionScopes.DiagnosticSelection) RequireEngineerMode();
                                     // Queue Run under the same lock that owns pre-dispatch Abort.
                                     var version = _runVersion;
                                     var generation = _runGeneration;
@@ -833,6 +824,8 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
                 ThrowIfFailed(envelope);
                 var result = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerRunResult)
                              ?? throw new InvalidOperationException("Worker run response was empty.");
+                if (evidence is null || result.Summary.Selection != evidence)
+                    throw new InvalidOperationException("Worker returned a missing or mismatched execution scope.");
                 if (result.Snapshot is not null)
                 {
                     ApplySnapshot(result.Snapshot, expectedGeneration: _runGeneration);
@@ -865,7 +858,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
                         terminalSafetyConfirmed = false;
                     if (!terminalSafetyConfirmed)
                     {
-                        Interlocked.CompareExchange(ref _physicalUnavailable, 1, 0);
+                        _ = Interlocked.CompareExchange(ref _physicalUnavailable, 1, 0);
                         summary = summary with
                         {
                             Result = RunResult.Error,
@@ -898,7 +891,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
                 {
                     if (!terminalSafetyConfirmed)
                     {
-                        Interlocked.CompareExchange(ref _physicalUnavailable, 1, 0);
+                        _ = Interlocked.CompareExchange(ref _physicalUnavailable, 1, 0);
                         TryInvalidatePhysicalRecovery("Physical execution ended without matched terminal station safety feedback.");
                     }
                     if (!await DisablePhysicalEnableOnceAsync("Physical enable retirement failed.").ConfigureAwait(false))
@@ -911,8 +904,11 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
                         SafetyCallback? callback;
                         bool dispatch;
                         lock (_killLock)
+                        {
                             callback = JoinOrStartSafetyCallbackUnderLock(_runGeneration, Task.CompletedTask,
                                 true, "Physical run ended without matched terminal station safety feedback.", out dispatch);
+                        }
+
                         if (dispatch) DispatchSafetyCallback(callback!);
                         if (callback is not null) await callback.Completion.ConfigureAwait(false);
                     }
@@ -940,6 +936,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         string runId, CancellationToken cancellationToken)
     {
         string? stepPath = null;
+        string[]? stepPaths = null;
         var includeCleanup = true;
         switch (payload)
         {
@@ -947,6 +944,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
                 break;
             case WorkerRunSelectionRequest selected:
                 stepPath = selected.StepPath;
+                stepPaths = selected.StepPaths;
                 includeCleanup = selected.IncludeCleanup;
                 break;
             default:
@@ -960,7 +958,12 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         budget.CancelAfter(ReadinessTimeout);
         var token = budget.Token;
         var prepared = await channel.ExchangeAsync(new WorkerPrepareRunRequest
-            { RunId = runId, StepPath = stepPath, IncludeCleanup = includeCleanup }, token).ConfigureAwait(false);
+        {
+            RunId = runId,
+            StepPath = stepPath,
+            StepPaths = stepPaths,
+            IncludeCleanup = includeCleanup,
+        }, token).ConfigureAwait(false);
         if (prepared.Error is { } errorMessage) throw new InvalidOperationException(errorMessage);
         if (!prepared.Required) throw new InvalidOperationException("Worker did not require physical readiness.");
         var challenge = prepared.Challenge ?? throw new InvalidOperationException("Worker omitted its physical readiness challenge.");
@@ -1211,8 +1214,9 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             lock (_interactionSync)
             {
                 _currentGeneration = 0;
+                _planLoadId = null; _acquisition = false;
                 LoadedPlanPath = null; LoadedPlanName = null; _stepTree = []; _slots = [];
-                _loadedProgramArtifactIdentity = null; _loadedProgramArtifactGeneration = 0;
+                LoadedProgramArtifactIdentity = null; _loadedProgramArtifactGeneration = 0;
                 _pendingInteraction = null; IsAwaitingOperator = false; OperatorPromptMessage = null;
                 _interactionVersion++;
             }
@@ -1256,9 +1260,11 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             if (interactionVersion is not null && interactionVersion != _interactionVersion)
                 return false;
 
+            _planLoadId = snapshot.PlanLoadId;
+            _acquisition = snapshot.ReferenceAcquisition;
             LoadedPlanPath = snapshot.LoadedPlanPath;
             LoadedPlanName = snapshot.LoadedPlanName;
-            _loadedProgramArtifactIdentity = snapshot.LoadedProgramArtifactIdentity;
+            LoadedProgramArtifactIdentity = snapshot.LoadedProgramArtifactIdentity;
             _loadedProgramArtifactGeneration = snapshot.LoadedProgramArtifactIdentity is null
                 ? 0 : expectedGeneration ?? _currentGeneration;
             _stepTree = snapshot.StepTree;
@@ -1282,7 +1288,10 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
             if (_disposed != 0 || !_killEligible || _runGate == 0 || _runVersion != version
                 || _runGeneration != generation || (workerStop.HasValue && (_terminalProgress
                     || _process.Generation != generation || IsRetirementCommittedUnderLock(generation))))
+            {
                 return null;
+            }
+
             TimeSpan Remaining()
             {
                 var left = _killTimeout - System.Diagnostics.Stopwatch.GetElapsedTime(_killStarted);
@@ -1539,7 +1548,11 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
     private void ReleaseSafetyCallbackUnderLock(SafetyCallback safety)
     {
         if (!ReferenceEquals(_safetyCallback, safety) || !safety.Completion.IsCompleted || safety.RetainForRun
-            || (safety.RetirementCommitted && !safety.Retirement.IsCompleted)) return;
+            || (safety.RetirementCommitted && !safety.Retirement.IsCompleted))
+        {
+            return;
+        }
+
         _safetyCallback = null;
     }
 
@@ -1660,7 +1673,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
     private void TryInvalidatePhysicalRecovery(string reason)
     {
         if (_safety is not IPhysicalRunInterlock interlock) return;
-        Interlocked.CompareExchange(ref _physicalUnavailable, 1, 0);
+        _ = Interlocked.CompareExchange(ref _physicalUnavailable, 1, 0);
         try { interlock.InvalidateRecovery(reason); }
         catch (Exception error)
         {
@@ -1676,7 +1689,7 @@ public sealed class OpenTapWorkerClient : IOpenTapSession, INotifyPropertyChange
         {
             if (_loadedProgramArtifactGeneration == generation)
             {
-                _loadedProgramArtifactIdentity = null;
+                LoadedProgramArtifactIdentity = null;
                 _loadedProgramArtifactGeneration = 0;
             }
         }

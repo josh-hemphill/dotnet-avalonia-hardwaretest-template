@@ -90,6 +90,8 @@ internal sealed record SuiteMembership(List<SuiteMemberId>? PlanRuns)
                     if (IsAggregate(requested.Run))
                         throw new InvalidOperationException("A saved suite member cannot become a suite aggregate.");
                     RunSimulationEvidence.RequireMode(requested.Run, member.Simulation is not null);
+                    if (requested.Run.Selection != member.Selection)
+                        throw new InvalidOperationException("Reload the original run to preserve its saved step selection.");
                     if (requested.Run.IsDiagnosticSelection != (member.ExecutionScope == RunExecutionScopes.DiagnosticSelection))
                         throw new InvalidOperationException("The saved diagnostic scope cannot be changed. Reload the original run.");
                     // Suite saves reconcile a fresh DTO with its stored run before
@@ -151,7 +153,7 @@ internal sealed record SuiteMembership(List<SuiteMemberId>? PlanRuns)
     }
 }
 
-internal sealed record SuiteMemberId(string? RunId, string? ExecutionScope, int SchemaVersion, RunSimulationEvidence? Simulation)
+internal sealed record SuiteMemberId(string? RunId, string? ExecutionScope, int SchemaVersion, RunSimulationEvidence? Simulation, RunSelectionEvidence? Selection)
 {
     internal string? PortableName { get; } = string.IsNullOrWhiteSpace(RunId)
         ? null : PortableFileNames.Sanitize(RunId).TrimEnd('.', ' ');

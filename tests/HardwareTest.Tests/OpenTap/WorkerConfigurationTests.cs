@@ -18,6 +18,115 @@ public sealed class WorkerConfigurationTests
         (_, _, _) => (new NoVisaFactory(), new NoVisaDiscovery()),
         (_, _, _) => throw new InvalidOperationException("No test may open hardware."));
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Worker_refuses_diagnostic_scope_substitution_or_omission_even_if_the_parent_is_bypassed(bool engineer)
+    {
+        using var root = new TempDataDirectory();
+        await using var host = await RpcHarness.Create(_ => NoHardware, acknowledgeProgress: true);
+        var settings = new AppSettings { DataDirectory = root.Path, IsEngineerDebugMode = engineer, UseMockVisa = true };
+        Assert.True((await host.Send(WorkerProtocol.Init, new WorkerInitRequest { Settings = settings }, WorkerJsonContext.Default.WorkerInitRequest)).Ok);
+        Assert.True((await host.Send(WorkerProtocol.LoadPlanShape,
+            new WorkerFixtureRequest { FixtureFileName = PlanShapeFixtures.FlatLeavesName }, WorkerJsonContext.Default.WorkerFixtureRequest)).Ok);
+        async Task<WorkerSnapshot> Snapshot()
+        {
+            return WorkerProtocol.ReadPayload(await host.Send(WorkerProtocol.GetSnapshot),
+            WorkerJsonContext.Default.WorkerSnapshot)!;
+        }
+
+        var fresh = await Snapshot();
+        var full = OpenTapRunAdmission.Capture(fresh.PlanLoadId!.Value, fresh.LoadedProgramArtifactIdentity, fresh.StepTree, false, null, true);
+        var edited = await host.Send(WorkerProtocol.TrySetStepEnabled,
+            new WorkerSetEnabledRequest { StepPath = fresh.StepTree[0].Path, Enabled = false }, WorkerJsonContext.Default.WorkerSetEnabledRequest);
+        Assert.True(edited.Ok, edited.Error);
+        var changed = await Snapshot();
+        Assert.False(changed.StepTree[0].Enabled);
+        var diagnostic = OpenTapRunAdmission.Capture(changed.PlanLoadId!.Value, changed.LoadedProgramArtifactIdentity, changed.StepTree, false, null, true);
+        var attempt = 0;
+        Task<WorkerEnvelope> Run(OpenTapRunAdmission? admission)
+        {
+            return host.SendEnvelope(new()
+            {
+                Method = WorkerProtocol.Run,
+                RunAttempt = (++attempt).ToString(System.Globalization.CultureInfo.InvariantCulture),
+                Payload = WorkerProtocol.SerializePayload(new WorkerRunRequest { Admission = admission }, WorkerJsonContext.Default.WorkerRunRequest),
+            });
+        }
+
+        foreach (var request in new OpenTapRunAdmission?[]
+        {
+            null, full, diagnostic with { LoadId = Guid.NewGuid() },
+            diagnostic with { Evidence = diagnostic.Evidence with { ExecutionScope = full.Evidence.ExecutionScope } },
+            diagnostic with { Evidence = diagnostic.Evidence with { ChangedStepIds = "" } },
+            diagnostic with { Evidence = diagnostic.Evidence with { EffectiveMaskSha256 = full.Evidence.EffectiveMaskSha256 } },
+        })
+        {
+            var denied = await Run(request);
+            Assert.False(denied.Ok);
+            Assert.Null(denied.Payload);
+            Assert.All((await Snapshot()).StepTree, step => Assert.Equal("Pending", step.StatusText));
+        }
+        var valid = await Run(diagnostic);
+        if (!engineer)
+        {
+            Assert.False(valid.Ok);
+            Assert.Contains("Engineer", valid.Error);
+            Assert.Null(valid.Payload);
+            return;
+        }
+        Assert.True(valid.Ok, valid.Error);
+        var summary = WorkerProtocol.ReadPayload(valid, WorkerJsonContext.Default.WorkerRunResult)!.Summary;
+        Assert.Equal(diagnostic.Evidence, summary.Selection);
+        Assert.DoesNotContain(summary.Steps, step => step.StepId == fresh.StepTree[0].Id);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Worker_requires_engineer_mode_and_matching_diagnostic_list_for_selected_dispatch(bool engineer)
+    {
+        using var root = new TempDataDirectory();
+        await using var host = await RpcHarness.Create(_ => NoHardware, acknowledgeProgress: true);
+        var settings = new AppSettings { DataDirectory = root.Path, IsEngineerDebugMode = engineer, UseMockVisa = true };
+        Assert.True((await host.Send(WorkerProtocol.Init, new WorkerInitRequest { Settings = settings }, WorkerJsonContext.Default.WorkerInitRequest)).Ok);
+        Assert.True((await host.Send(WorkerProtocol.LoadPlanShape,
+            new WorkerFixtureRequest { FixtureFileName = PlanShapeFixtures.FlatLeavesName }, WorkerJsonContext.Default.WorkerFixtureRequest)).Ok);
+        var plan = WorkerProtocol.ReadPayload(await host.Send(WorkerProtocol.GetSnapshot), WorkerJsonContext.Default.WorkerSnapshot)!;
+        var paths = plan.StepTree.Take(2).Select(step => step.Path).ToArray();
+        var admission = OpenTapRunAdmission.CaptureDiagnostic(plan.PlanLoadId!.Value, plan.LoadedProgramArtifactIdentity, plan.StepTree, false, paths);
+        var verified = await host.Send(WorkerProtocol.VerifyRunSelection, admission, WorkerJsonContext.Default.OpenTapRunAdmission);
+        Assert.Equal(engineer, verified.Ok);
+        var attempt = 0;
+        Task<WorkerEnvelope> Run(WorkerRunSelectionRequest request)
+        {
+            return host.SendEnvelope(new()
+            {
+                Method = WorkerProtocol.RunSelection,
+                RunAttempt = (++attempt).ToString(System.Globalization.CultureInfo.InvariantCulture),
+                Payload = WorkerProtocol.SerializePayload(request, WorkerJsonContext.Default.WorkerRunSelectionRequest),
+            });
+        }
+
+        foreach (var request in new WorkerRunSelectionRequest[]
+        {
+            new() { Admission = admission, StepPaths = [] },
+            new() { Admission = admission, StepPaths = paths, StepPath = paths[0] },
+            new() { Admission = admission, StepPaths = [paths[0]] },
+            new() { Admission = admission, StepPaths = paths, IncludeCleanup = false },
+            new() { StepPaths = paths },
+            new() { StepPaths = paths, Admission = admission with { Evidence = admission.Evidence with { ExecutionScope = "full-suite" } } },
+        })
+        {
+            Assert.False((await Run(request)).Ok);
+        }
+
+        var actual = await Run(new() { Admission = admission, StepPaths = paths });
+        Assert.Equal(engineer, actual.Ok);
+        if (!engineer) Assert.Contains("Engineer", actual.Error);
+        else Assert.Equal(admission.Evidence, WorkerProtocol.ReadPayload(actual, WorkerJsonContext.Default.WorkerRunResult)!.Summary.Selection);
+    }
+
     [Fact]
     public void Prepared_init_owns_all_settings_and_canonical_identity_covers_every_route_field()
     {
@@ -59,11 +168,12 @@ public sealed class WorkerConfigurationTests
     [InlineData("{\"protocolVersion\":1}")]
     [InlineData("{\"protocolVersion\":2}")]
     [InlineData("{\"protocolVersion\":2147483647}")]
-    [InlineData("{\"protocolVersion\":4}")]
+    [InlineData("{\"protocolVersion\":3}")]
+    [InlineData("{\"protocolVersion\":5}")]
     public async Task Init_refuses_unversioned_or_mismatched_parents_before_composing_transports(string? payload)
     {
         var calls = 0;
-        await using var host = await RpcHarness.Create(_ => { Interlocked.Increment(ref calls); return NoHardware; });
+        await using var host = await RpcHarness.Create(configuration => { _ = Interlocked.Increment(ref calls); return NoHardware; });
         var reply = await host.SendEnvelope(new()
         {
             Method = WorkerProtocol.Init,
@@ -83,12 +193,12 @@ public sealed class WorkerConfigurationTests
         Assert.True(reply.Ok, reply.Error);
         var snapshot = WorkerProtocol.ReadPayload(reply, WorkerJsonContext.Default.WorkerSnapshot)!;
         Assert.Null(snapshot.IsolatedWatchdogVersion);
-        Assert.Throws<InvalidOperationException>(() => OpenTapWorkerProcess.RequireIsolatedWatchdog(reply));
+        _ = Assert.Throws<InvalidOperationException>(() => OpenTapWorkerProcess.RequireIsolatedWatchdog(reply));
         snapshot.IsolatedWatchdogVersion = WorkerProtocol.SchemaVersion + 1;
         reply.Payload = WorkerProtocol.SerializePayload(snapshot, WorkerJsonContext.Default.WorkerSnapshot);
-        Assert.Throws<InvalidOperationException>(() => OpenTapWorkerProcess.RequireIsolatedWatchdog(reply));
+        _ = Assert.Throws<InvalidOperationException>(() => OpenTapWorkerProcess.RequireIsolatedWatchdog(reply));
         reply.Payload = null;
-        Assert.Throws<InvalidOperationException>(() => OpenTapWorkerProcess.RequireIsolatedWatchdog(reply));
+        _ = Assert.Throws<InvalidOperationException>(() => OpenTapWorkerProcess.RequireIsolatedWatchdog(reply));
     }
 
     [Theory]
@@ -163,9 +273,9 @@ public sealed class WorkerConfigurationTests
     public async Task Refused_mode_switch_does_not_compose_physical_provider_and_preserves_next_transaction()
     {
         var physicalCompositions = 0;
-        await using var host = await RpcHarness.Create(_ => new WorkerTransportComposition((mock, gate, report) =>
+        await using var host = await RpcHarness.Create(configuration => new WorkerTransportComposition((mock, gate, report) =>
         {
-            if (!mock) Interlocked.Increment(ref physicalCompositions);
+            if (!mock) _ = Interlocked.Increment(ref physicalCompositions);
             return NoHardware.Managed(mock, gate, report);
         }, NoHardware.OpenNative));
         var settings = new AppSettings { UseMockVisa = true };
@@ -194,7 +304,7 @@ public sealed class WorkerConfigurationTests
         var cancelled = false;
         await using var host = await RpcHarness.Create(_ => NoHardware, control =>
         {
-            Interlocked.Increment(ref dispatches);
+            _ = Interlocked.Increment(ref dispatches);
             control.Abort();
             cancelled = control.IsCancellationRequested;
         }, acknowledgeProgress: true, launchDeadline: thread =>
@@ -218,7 +328,7 @@ public sealed class WorkerConfigurationTests
         {
             Method = WorkerProtocol.Run,
             RunAttempt = "1",
-            Payload = WorkerProtocol.SerializePayload(new WorkerRunRequest(), WorkerJsonContext.Default.WorkerRunRequest)
+            Payload = WorkerProtocol.SerializePayload(WorkerAdmissionFixture.FromSnapshot(await host.Send(WorkerProtocol.GetSnapshot)), WorkerJsonContext.Default.WorkerRunRequest)
         });
         Assert.True(next.Ok, next.Error);
         Assert.True(cancelled);
@@ -250,8 +360,8 @@ public sealed class WorkerConfigurationTests
             Method = WorkerProtocol.Run,
             RunAttempt = "1",
             WatchdogTicks = TimeSpan.TicksPerSecond,
-            WatchdogAdmission = now - 10 * second,
-            Payload = WorkerProtocol.SerializePayload(new WorkerRunRequest(), WorkerJsonContext.Default.WorkerRunRequest)
+            WatchdogAdmission = now - (10 * second),
+            Payload = WorkerProtocol.SerializePayload(WorkerAdmissionFixture.FromSnapshot(await host.Send(WorkerProtocol.GetSnapshot)), WorkerJsonContext.Default.WorkerRunRequest)
         });
         var control = await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         try
@@ -260,7 +370,7 @@ public sealed class WorkerConfigurationTests
             {
                 Method = WorkerProtocol.Abort,
                 RunAttempt = "1",
-                Payload = WorkerProtocol.SerializePayload(new WorkerAbortRequest { WatchdogArmedAt = now - 7 * second },
+                Payload = WorkerProtocol.SerializePayload(new WorkerAbortRequest { WatchdogArmedAt = now - (7 * second) },
                     WorkerJsonContext.Default.WorkerAbortRequest)
             });
             Assert.True(stop.Ok, stop.Error);
@@ -301,7 +411,7 @@ public sealed class WorkerConfigurationTests
         var settings = new AppSettings { UseMockVisa = true };
         Assert.True((await host.Send(WorkerProtocol.Init, new WorkerInitRequest { Settings = settings }, WorkerJsonContext.Default.WorkerInitRequest)).Ok);
         Assert.True((await host.SendEnvelope(new() { Method = WorkerProtocol.LoadSample })).Ok);
-        var run = host.SendEnvelope(new() { Method = WorkerProtocol.Run, RunAttempt = "1", Payload = WorkerProtocol.SerializePayload(new WorkerRunRequest(), WorkerJsonContext.Default.WorkerRunRequest) });
+        var run = host.SendEnvelope(new() { Method = WorkerProtocol.Run, RunAttempt = "1", Payload = WorkerProtocol.SerializePayload(WorkerAdmissionFixture.FromSnapshot(await host.Send(WorkerProtocol.GetSnapshot)), WorkerJsonContext.Default.WorkerRunRequest) });
         Assert.True(dispatchEntered.Wait(TimeSpan.FromSeconds(5)));
         var abort = host.SendEnvelope(new() { Method = WorkerProtocol.Abort, RunAttempt = "1" });
         try

@@ -441,8 +441,8 @@ public sealed class WorkerProgressOrderingTests
         Assert.True(response.Ok, response.Error);
     }
 
-    private static Task<WorkerEnvelope> RunAsync(OpenTapWorkerProcess process, Action<WorkerEnvelope> callback, string? attempt = null)
-        => process.Request(WorkerProtocol.Run, new WorkerRunRequest(),
+    private static async Task<WorkerEnvelope> RunAsync(OpenTapWorkerProcess process, Action<WorkerEnvelope> callback, string? attempt = null)
+        => await process.Request(WorkerProtocol.Run, await WorkerAdmissionFixture.RequestAsync(process),
             WorkerJsonContext.Default.WorkerRunRequest, CancellationToken.None, callback, runAttempt: attempt ?? Interlocked.Increment(ref _nextAttempt).ToString(System.Globalization.CultureInfo.InvariantCulture));
 
     private sealed class CallbackProgress(Action<OpenTapProgress> callback) : IProgress<OpenTapProgress>

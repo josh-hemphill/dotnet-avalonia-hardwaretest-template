@@ -56,7 +56,6 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
     private OpenTapRunContext? _activeContext;
     private bool _pausedBeforeRun;
     private bool _referenceAcceptancePrepared;
-    private bool _referenceAcquisition;
     private long _planGeneration;
     private long _stationGeneration;
 
@@ -313,7 +312,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
     }
 
     // In-memory test fixtures only. All production loaders supply explicit admission.
-    private void BindPlan(TestPlan plan, string path, string displayName,
+    internal void BindPlan(TestPlan plan, string path, string displayName,
         IReadOnlyList<SpectrumEnvelope>? spectrumEnvelopes, string? simulationScenario)
     {
         if (PlanExecutionAdmission.RequiresPhysicalAdmission(_settings))
@@ -334,15 +333,18 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             global::HardwareTest.OpenTap.Plugins.Instruments.RegisteredDevices.SharePlanResources(plan);
             var instruments = InstrumentResourceAccess.CollectFromPlan(plan).ToList();
             var dut = OpenTapStepTree.FindDut(plan);
-            var tree = OpenTapStepTree.Build(plan);
+            var tree = OpenTapStepTree.Build(plan, physical: PlanExecutionAdmission.RequiresPhysicalAdmission(_settings));
+            var authored = AuthoredSteps(plan);
             var slots = InstrumentSlotCollector.FromPlan(plan, null, null, _serialEndpoints, _catalog.Simulation is not null).ToList();
-            _referenceAcceptancePrepared = false; _referenceAcquisition = false;
+            _referenceAcceptancePrepared = false; ReferenceAcquisition = false;
             _rootPaths = new();
             _planGeneration = checked(_planGeneration + 1);
             _stationGeneration = checked(_stationGeneration + 1);
             InvalidateRunChallenge();
             admission.BindGeneration(plan, _planGeneration);
             _plan = plan; _executionAdmission = admission; _bindingRestoreFailure = null;
+            _authored = authored;
+            PlanLoadId = Guid.NewGuid();
             _stationSlotAddresses = FrozenDictionary<string, string>.Empty;
             _simulationScenario = simulationScenario;
             _spectrumEnvelopes = spectrumEnvelopes ?? []; _instruments = instruments; _dut = dut;
@@ -373,7 +375,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             ClearReferencePreparation();
             // Failed station preparation must not leave a previous capability available.
             _referenceAcceptancePrepared = false;
-            _referenceAcquisition = false;
+            ReferenceAcquisition = false;
             // Materialize all fallible declarations and passive diagnostics before
             // changing the live projection or DUT fields.
             var addresses = station.SlotToResource.Where(pair => !string.IsNullOrWhiteSpace(pair.Value))
@@ -392,7 +394,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             _stationGeneration = checked(_stationGeneration + 1);
             InvalidateRunChallenge();
             _referenceAcceptancePrepared = station.ReferenceAcceptancePrepared;
-            _referenceAcquisition = station.ReferenceAcceptancePrepared && station.ReferenceAcquisition;
+            ReferenceAcquisition = station.ReferenceAcceptancePrepared && station.ReferenceAcquisition;
         }
 
         Raise(nameof(InstrumentSlots));
@@ -408,12 +410,11 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
     }
 
     private async Task<OpenTapRunSummary> RunSelectionUnderGateAsync(
-        RestorationAttempt? restoration, string stepPath,
+        RestorationAttempt? restoration, RunSelectionEvidence selection, OpenTapDiagnosticSelection? diagnostic,
         IProgress<OpenTapProgress>? progress = null,
         CancellationToken cancellationToken = default,
         string? runId = null,
-        bool includeCleanup = true, OpenTapRunControlState? workerControl = null,
-        Worker.WorkerRunPermit? permit = null)
+        OpenTapRunControlState? workerControl = null, Worker.WorkerRunPermit? permit = null)
     {
         if (_plan is null)
         {
@@ -421,43 +422,57 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             throw new InvalidOperationException("Load a plan before running.");
         }
 
-        var selected = FindStepByPath(stepPath);
-        if (selected is null || !PlanDeviceOverlay.IsEnabled(selected))
+        var stepPath = selection.StepPath;
+        // DescribeRun resolved this ID from the live plan. The display tree
+        // is mutable and cannot decide which subtree runs after admission.
+        var selected = selection.StepId is null ? null : FindStepById(selection.StepId);
+        if (diagnostic is null && (selected is null || !PlanDeviceOverlay.IsEnabled(selected)))
         {
             ClearReferencePreparation();
             throw new InvalidOperationException($"Enabled step not found: {stepPath}");
         }
         var mask = OpenTapStepTree.Flatten(_plan).Select(step => (Step: step, step.Enabled, Effective: PlanDeviceOverlay.IsEnabled(step))).ToArray();
 
-        // Reset only steps that will execute (subtree + optional SafeShutdown). Ancestors stay enabled for
-        // OpenTAP structure but keep prior live status; rollup refreshes them afterward.
+        // List runs reset the entire effective union. Single-step runs keep
+        // their existing parent rollup and optional mock cleanup behavior.
         var resetStepIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         OpenTapRunSummary? selectedOutcome = null; Exception? selectionFailure = null;
         try
         {
-            // Mock selections retain the existing explicit cleanup behavior. Physical
-            // operation requires an enabled shutdown and all its ancestors enabled.
-            var physical = PlanExecutionAdmission.RequiresPhysicalAdmission(_settings);
-            var cleanupSteps = PlanExecutionAdmission.IncludeCleanup(includeCleanup, _settings)
-                ? OpenTapStepTree.Flatten(_plan).Where(step => OpenTapStepKinds.IsSafeShutdown(step)
-                    && (!physical || PlanDeviceOverlay.IsEnabled(step))).ToList()
-                : [];
-            var referenceGuards = OpenTapStepTree.Flatten(_plan).OfType<RequireOperatorReferenceAcceptanceStep>().ToArray();
-            foreach (var (step, _, effective) in mask)
+            if (diagnostic is not null)
             {
-                var inSelection = effective && OpenTapStepTree.IsInSubtree(step, selected);
-                var cleanupSupport = cleanupSteps.Any(c => ReferenceEquals(step, c) || OpenTapStepTree.IsAncestorOf(step, c));
-                var referenceSupport = referenceGuards.Any(guard => ReferenceEquals(step, guard) || OpenTapStepTree.IsAncestorOf(step, guard));
-                step.Enabled = inSelection || (effective && OpenTapStepTree.IsAncestorOf(step, selected)) || cleanupSupport || referenceSupport;
-                if (inSelection || cleanupSupport || step is RequireOperatorReferenceAcceptanceStep)
+                resetStepIds.UnionWith(diagnostic.EnabledIds);
+                foreach (var entry in mask)
+                    entry.Step.Enabled = diagnostic.EnabledIds.Contains(entry.Step.Id.ToString());
+                if (mask.Any(entry => PlanDeviceOverlay.IsEnabled(entry.Step) != diagnostic.EnabledIds.Contains(entry.Step.Id.ToString())))
+                    throw new InvalidOperationException("The applied diagnostic steps differ from the verified selection.");
+            }
+            else
+            {
+                // Mock selections retain the existing explicit cleanup behavior. Physical
+                // operation requires an enabled shutdown and all its ancestors enabled.
+                var physical = PlanExecutionAdmission.RequiresPhysicalAdmission(_settings);
+                var cleanupSteps = PlanExecutionAdmission.IncludeCleanup(selection.IncludeCleanup, _settings)
+                    ? OpenTapStepTree.Flatten(_plan).Where(step => OpenTapStepKinds.IsSafeShutdown(step)
+                        && (!physical || PlanDeviceOverlay.IsEnabled(step))).ToList()
+                    : [];
+                var referenceGuards = OpenTapStepTree.Flatten(_plan).OfType<RequireOperatorReferenceAcceptanceStep>().ToArray();
+                foreach (var (step, _, effective) in mask)
                 {
-                    _ = resetStepIds.Add(step.Id.ToString());
+                    var inSelection = effective && OpenTapStepTree.IsInSubtree(step, selected!);
+                    var cleanupSupport = cleanupSteps.Any(c => ReferenceEquals(step, c) || OpenTapStepTree.IsAncestorOf(step, c));
+                    var referenceSupport = referenceGuards.Any(guard => ReferenceEquals(step, guard) || OpenTapStepTree.IsAncestorOf(step, guard));
+                    step.Enabled = inSelection || (effective && OpenTapStepTree.IsAncestorOf(step, selected!)) || cleanupSupport || referenceSupport;
+                    if (inSelection || cleanupSupport || step is RequireOperatorReferenceAcceptanceStep)
+                    {
+                        _ = resetStepIds.Add(step.Id.ToString());
+                    }
                 }
             }
 
             RefreshTreeSettings();
             selectedOutcome = await RunAsyncCoreUnderGate(restoration, progress, cancellationToken, resetStepIds,
-                runId, workerControl, permit, stepPath, includeCleanup).ConfigureAwait(false);
+                runId, workerControl, permit, selection).ConfigureAwait(false);
             return selectedOutcome;
         }
         catch (Exception error) { selectionFailure = error; throw; }
@@ -479,7 +494,11 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
 
     public Task<OpenTapRunSummary> RunSelectionAsync(string stepPath, IProgress<OpenTapProgress>? progress = null,
         CancellationToken cancellationToken = default, string? runId = null, bool includeCleanup = true)
-        => RunAsyncCore(progress, cancellationToken, runId, stepPath, includeCleanup);
+        => RunAsyncCore(progress, cancellationToken, runId, stepPath ?? throw new ArgumentNullException(nameof(stepPath)), includeCleanup);
+
+    public Task<OpenTapRunSummary> RunSelectionAsync(IReadOnlyList<string> stepPaths, IProgress<OpenTapProgress>? progress = null,
+        CancellationToken cancellationToken = default, string? runId = null)
+        => RunAsyncCore(progress, cancellationToken, runId, stepPaths: stepPaths ?? throw new ArgumentNullException(nameof(stepPaths)));
 
     public Task<OpenTapRunSummary> RunAsync(
         IProgress<OpenTapProgress>? progress = null,
@@ -488,14 +507,16 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         => RunAsyncCore(progress, cancellationToken, runId);
 
     internal Task<OpenTapRunSummary> RunWorkerAsync(IProgress<OpenTapProgress> progress, OpenTapRunControlState control,
-        string? runId, string? selectionPath = null, bool includeCleanup = true, Worker.WorkerRunPermit? permit = null)
-        => RunAsyncCore(progress, control.Token, runId, selectionPath, includeCleanup, control, permit);
+        string? runId, string? selectionPath = null, bool includeCleanup = true, Worker.WorkerRunPermit? permit = null,
+        OpenTapRunAdmission? expected = null, IReadOnlyList<string>? stepPaths = null)
+        => RunAsyncCore(progress, control.Token, runId, selectionPath, includeCleanup, control, permit, expected, stepPaths);
 
     private async Task<OpenTapRunSummary> RunAsyncCore(
         IProgress<OpenTapProgress>? progress,
         CancellationToken cancellationToken,
         string? runId = null, string? selectionPath = null, bool includeCleanup = true,
-        OpenTapRunControlState? workerControl = null, Worker.WorkerRunPermit? permit = null)
+        OpenTapRunControlState? workerControl = null, Worker.WorkerRunPermit? permit = null,
+        OpenTapRunAdmission? expected = null, IReadOnlyList<string>? stepPaths = null)
     {
         IDisposable? benchLease = null;
         if (_bench is not null && !_bench.TryEnter(BenchOperation.Run, out benchLease, out var busy))
@@ -528,6 +549,8 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         {
             try
             {
+                var admission = DescribeRun(selectionPath, includeCleanup, stepPaths, out var diagnostic);
+                expected?.RequireMatch(admission);
                 restoration = RestorationAttempt.Admit(_serialDataDirectory);
                 if (workerControl is not null)
                 {
@@ -536,20 +559,23 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
                 }
 
                 Raise(nameof(IsExecuting));
-                if (selectionPath is not null)
+                RequireSelectionMode(admission.Evidence);
+                if (selectionPath is not null || diagnostic is not null)
                 {
-                    summary = await RunSelectionUnderGateAsync(restoration, selectionPath, progress, acceptedStop.Token,
-                        runId, includeCleanup, workerControl, permit).ConfigureAwait(false);
+                    summary = await RunSelectionUnderGateAsync(restoration, admission.Evidence, diagnostic, progress, acceptedStop.Token,
+                        runId, workerControl, permit).ConfigureAwait(false);
                 }
                 else
                 {
                     summary = await RunAsyncCoreUnderGate(restoration, progress, acceptedStop.Token, resetStepIds: null,
-                        runId, workerControl, permit, selectionPath: null, includeCleanup: true).ConfigureAwait(false);
+                        runId, workerControl, permit, admission.Evidence).ConfigureAwait(false);
                 }
+                summary = summary with { Selection = admission.Evidence };
             }
             catch (Exception error)
             {
                 failures.Add(error);
+                ClearReferencePreparation();
                 if (error is PlanBindingRestoreException) lock (_sync) _bindingRestoreFailure = error;
             }
             finally
@@ -587,8 +613,8 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         RestorationAttempt? restoration, IProgress<OpenTapProgress>? progress,
         CancellationToken cancellationToken,
         HashSet<string>? resetStepIds,
-        string? runId, OpenTapRunControlState? workerControl = null,
-        Worker.WorkerRunPermit? permit = null, string? selectionPath = null, bool includeCleanup = true)
+        string? runId, OpenTapRunControlState? workerControl,
+        Worker.WorkerRunPermit? permit, RunSelectionEvidence selection)
     {
         TestPlan plan;
         PlanExecutionAdmission admission;
@@ -596,9 +622,9 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         lock (_sync)
         {
             var referencePrepared = _referenceAcceptancePrepared;
-            var referenceAcquisition = _referenceAcquisition;
+            var referenceAcquisition = ReferenceAcquisition;
             _referenceAcceptancePrepared = false;
-            _referenceAcquisition = false;
+            ReferenceAcquisition = false;
             plan = _plan ?? throw new InvalidOperationException("Load a plan before running.");
             admission = _executionAdmission
                 ?? throw new InvalidOperationException("Reload the plan before running; its execution admission is missing.");
@@ -666,14 +692,13 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
                 {
                     var selected = resetStepIds is not null;
                     var enabled = OpenTapStepTree.Flatten(plan).Where(PlanDeviceOverlay.IsEnabled).Select(step => step.Id).ToHashSet();
-                    var expected = selected
-                        ? _spectrumEnvelopes.Where(envelope => envelope.CaptureProducerStepId is { } producer && enabled.Contains(producer)).ToArray()
-                        : _spectrumEnvelopes;
+                    var expected = _spectrumEnvelopes.Where(envelope => envelope.CaptureProducerStepId is { } producer
+                        ? enabled.Contains(producer) : !selected).ToArray();
                     foreach (var envelope in expected)
                     {
                         if (SpectrumEnvelopeEvaluator.SessionFrequencyError(envelope, _dutIdentity?.SessionFields) is { } frequencyError)
                             throw new InvalidDataException(frequencyError);
-                        if (selected && envelope.FrequencyBinding?.ProducerStepId is { } input && !enabled.Contains(input))
+                        if (envelope.FrequencyBinding?.ProducerStepId is { } input && !enabled.Contains(input))
                             throw new InvalidDataException($"Envelope '{envelope.Id}' needs its earlier frequency producer in this selection. Run the enclosing suite.");
                     }
                     spectrum = await FreezeSpectrumAsync(expected, cancellationToken).ConfigureAwait(false);
@@ -699,7 +724,9 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             var finalAdmission = admission.ValidateBeforeExecution(plan, _settings, _dutIdentity,
                 PlanExecutionAdmission.RequiresPhysicalAdmission(_settings) ? _machinePolicy() : null,
                 _planGeneration, _stationGeneration, PlanExecutionAdmission.SelectionDigest(plan));
-            ConsumeRunPermit(finalAdmission, runId ?? string.Empty, selectionPath, includeCleanup, permit);
+            RequireSelectionMode(selection);
+            var paths = OpenTapStepTree.CapturePaths(plan);
+            ConsumeRunPermit(finalAdmission, runId ?? string.Empty, selection, permit);
             completedSummary = await context.ExecuteOwnedAsync(
                     plan,
                     LoadedPlanName,
@@ -709,7 +736,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
                     cancellationToken,
                     runId ?? string.Empty,
                     UpdateNodeLive,
-                    ResolveStepPath,
+                    (id, _) => paths.GetValueOrDefault(id),
                     preservedSamples: null,
                     preservedEvents: null,
                     sampleScopePaths: null,
@@ -793,7 +820,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         lock (_sync)
         {
             _referenceAcceptancePrepared = false;
-            _referenceAcquisition = false;
+            ReferenceAcquisition = false;
             InvalidateRunChallenge();
             _pausedBeforeRun = false;
             stop = _admittedRunStop;
@@ -820,13 +847,13 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         lock (_sync)
         {
             _referenceAcceptancePrepared = false;
-            _referenceAcquisition = false;
+            ReferenceAcquisition = false;
         }
     }
 
     private void UpdateNodeLive(string stepId, string? name, string status, string verdict, string? keyValue)
     {
-        var node = OpenTapStepTree.FindNode(_stepTree, stepId) ?? OpenTapStepTree.FindNodeByName(_stepTree, name);
+        var node = OpenTapStepTree.FindNode(_stepTree, stepId);
         if (node is null)
         {
             return;
@@ -842,16 +869,16 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
         Raise(nameof(StepTree));
     }
 
-    private string? ResolveStepPath(string stepId, string? name)
-    {
-        var node = OpenTapStepTree.FindNode(_stepTree, stepId) ?? OpenTapStepTree.FindNodeByName(_stepTree, name);
-        return node?.Path;
-    }
-
     private ITestStep? FindStepByPath(string stepPath)
     {
         if (_plan is null || OpenTapStepNode.Resolve(_stepTree, stepPath) is not { } node) return null;
-        var matches = OpenTapStepTree.Flatten(_plan).Where(step => step.Id.ToString() == node.Id).Take(2).ToArray();
+        return FindStepById(node.Id);
+    }
+
+    private ITestStep? FindStepById(string id)
+    {
+        if (_plan is null) return null;
+        var matches = OpenTapStepTree.Flatten(_plan).Where(step => step.Id.ToString() == id).Take(2).ToArray();
         return matches.Length == 1 ? matches[0] : null;
     }
 

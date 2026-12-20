@@ -104,6 +104,7 @@ public sealed class OpenTapProgressFrameDto
 
 public sealed class OpenTapRunSummaryDto
 {
+    public RunSelectionEvidence? Selection { get; set; }
     public string RunId { get; set; } = string.Empty;
     public string PlanName { get; set; } = string.Empty;
     public RunResult Result { get; set; }
@@ -124,6 +125,7 @@ public sealed class OpenTapRunSummaryDto
 
     public static OpenTapRunSummaryDto From(OpenTapRunSummary s) => new()
     {
+        Selection = s.Selection,
         RunId = s.RunId,
         PlanName = s.PlanName,
         Result = s.Result,
@@ -145,6 +147,7 @@ public sealed class OpenTapRunSummaryDto
 
     public OpenTapRunSummary ToSummary() => new()
     {
+        Selection = Selection,
         RunId = RunId,
         PlanName = PlanName,
         Result = Result,

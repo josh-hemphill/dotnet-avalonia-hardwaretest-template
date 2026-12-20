@@ -13,6 +13,11 @@ public partial class RunStepsWorkspaceView : UserControl
     {
         InitializeComponent();
         StepList.AddHandler(KeyDownEvent, OnStepKeyDown, RoutingStrategies.Tunnel);
+        DiagnosticsButton.PropertyChanged += (_, change) =>
+        {
+            if (change.Property == IsVisibleProperty && !DiagnosticsButton.IsVisible)
+                DiagnosticsButton.Flyout?.Hide();
+        };
         DataContextChanged += OnDataContextChanged;
         DetachedFromVisualTree += (_, _) => Unsubscribe();
     }
@@ -58,6 +63,10 @@ public partial class RunStepsWorkspaceView : UserControl
 
         Dispatcher.UIThread.Post(Scroll, DispatcherPriority.Loaded);
     }
+
+    // Button runs its bound command after Click. Keep the flyout attached until then.
+    private void OnRunDiagnostics(object? sender, RoutedEventArgs e)
+        => Dispatcher.UIThread.Post(() => DiagnosticsButton.Flyout?.Hide());
 
     private void OnOpenGroup(object? sender, RoutedEventArgs e)
     {

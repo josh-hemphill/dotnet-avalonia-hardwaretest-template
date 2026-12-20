@@ -39,6 +39,92 @@ public sealed class BenchReferenceWorkflowTests
     }
 
     [Fact]
+    public async Task Diagnostic_list_freezes_only_covered_reference_rules_and_refuses_acquisition()
+    {
+        var root = Temp();
+        try
+        {
+            var rules = Rules();
+            var path = Path.Combine(root, "reference-list.TapPlan");
+            File.WriteAllText(path, "<TestPlan />");
+            File.WriteAllText(Path.ChangeExtension(path, ".program.json"), JsonSerializer.Serialize(new ProgramSidecar
+            {
+                DisplayName = "Diagnostic comparison",
+                ReferenceRules = [.. rules]
+            }, ProgramCatalogJsonContext.Default.ProgramSidecar));
+            var settings = new AppSettings { DataDirectory = root, UseMockVisa = true, IsEngineerDebugMode = true };
+            var clock = new FakeClock(DateTimeOffset.UtcNow);
+            var references = new FileBenchReferenceStore(root, clock);
+            using var runs = new FakeRunStore();
+            var tap = new FakeOpenTapSession(preloadSample: false) { ReportSamples = false };
+            tap.Tree.Add(new OpenTapStepNode
+            {
+                Id = "measures",
+                Name = "Measure",
+                Path = "Measure",
+                IsStage = true,
+                Children = [.. rules.Select(rule => new OpenTapStepNode
+                {
+                    Id = rule.ProducerStepId.ToString(),
+                    Name = rule.MetricKey,
+                    Path = "Measure/" + rule.MetricKey
+                })]
+            });
+            tap.SummarySamplesFactory = (started, _) => [.. rules.Select(rule => new StoredSample
+            {
+                ProducerStepId = rule.ProducerStepId,
+                MetricKey = rule.MetricKey,
+                Channel = rule.MetricKey,
+                Unit = rule.Unit,
+                Timestamp = started,
+                Value = 1,
+                StepPath = "Measure/" + rule.MetricKey
+            })];
+            var vm = new RunTestViewModel(tap, tap, tap, new OperatorSession(clock), new FakeRunControl(), new FakeReportService(),
+                runs, settings, clock: clock, benchReferenceStore: references)
+            { UiScheduler = action => action() };
+            vm.ProgramSelection.RequestPlanFilePath = _ => Task.FromResult<string?>(path);
+            await vm.ProgramSelection.OpenPlanFileCommand.ExecuteAsync();
+            vm.ApplySelectionFromInspect("Measure/left");
+            await vm.AddDiagnosticCommand.ExecuteAsync();
+            Assert.Equal("Measure/left", Assert.Single(vm.DiagnosticPaths));
+            vm.References.IsAcquisition = true;
+            await Confirm("GOLDEN");
+            Assert.False(vm.CanStartDiagnostics);
+            await vm.Run.RunDiagnosticsCommand.ExecuteAsync();
+            Assert.Equal(0, tap.RunCount);
+            await vm.Run.RunCommand.ExecuteAsync();
+            var source = Assert.IsType<TestRunRecord>(await runs.LoadAsync(vm.LastRunId!));
+            clock.UtcNow = DateTimeOffset.UtcNow;
+            var profile = BenchReferenceEvaluator.Capture("Golden", source, rules, clock.UtcNow);
+            await references.SaveAsync(profile);
+            vm.References.IsAcquisition = false;
+            await vm.RefreshBenchReferencesAsync();
+            await Confirm("PRODUCT");
+            Assert.False(vm.CanStartDiagnostics);
+            Assert.Contains("compatible references", vm.DiagnosticRunTip);
+            var row = vm.References.Rules.Single(row => row.Rule.RuleId == "left-rule");
+            row.SelectedChoice = Assert.Single(row.Choices);
+            await Confirm("PRODUCT");
+            Assert.True(vm.CanStartDiagnostics, vm.DiagnosticRunTip);
+            Assert.False(vm.CanStartRun);
+            await vm.Run.RunDiagnosticsCommand.ExecuteAsync();
+            var partial = Assert.IsType<TestRunRecord>(await runs.LoadAsync(vm.LastRunId!));
+            Assert.True(partial.IsDiagnosticSelection, vm.Status);
+            Assert.Equal(RunResult.Passed, partial.Result);
+            Assert.Equal("left-rule", Assert.Single(partial.ReferenceEvaluations).RuleId);
+
+            async Task Confirm(string serial)
+            {
+                vm.SessionPanel.DutSerialInput = serial;
+                vm.SessionPanel.OperatorInput = "Reference technician";
+                await vm.SessionPanel.ConfirmSessionCommand.ExecuteAsync();
+            }
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
     public async Task Actual_run_pipeline_bootstraps_and_consumes_independent_references_in_the_persisted_final_verdict()
     {
         var root = Temp();
