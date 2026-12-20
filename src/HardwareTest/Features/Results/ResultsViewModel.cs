@@ -168,7 +168,7 @@ public partial class ResultsViewModel : ReactiveObject
                 this.RaisePropertyChanged(nameof(ReferenceEvidenceText));
                 this.RaisePropertyChanged(nameof(HasReferenceEvidence));
                 this.RaisePropertyChanged(nameof(ShowReferencePromotion));
-                ReferencePromotion.Configure(OpenedRun);
+                ReferencePromotion.Configure(OpenedRun?.HasWorkerLoss == true ? null : OpenedRun);
                 ResetEvaluatedRows();
             }
             if (args.PropertyName == nameof(OpenedRun) && !ReferenceEquals(OpenedRun, _pendingAttestationRun)) DismissAttestationPrompt();
@@ -195,7 +195,7 @@ public partial class ResultsViewModel : ReactiveObject
 
     public BenchReferencePromotionViewModel ReferencePromotion { get; }
     public bool HasReferenceEvidence => OpenedRun is { IsDiagnosticSelection: false, ReferenceRules.Count: > 0 } or { ReferenceUses.Count: > 0 };
-    public bool ShowReferencePromotion => _settings?.IsEngineerDebugMode == true && OpenedRun is { IsDiagnosticSelection: false, ReferenceRules.Count: > 0 };
+    public bool ShowReferencePromotion => _settings?.IsEngineerDebugMode == true && OpenedRun is { HasWorkerLoss: false, IsDiagnosticSelection: false, ReferenceRules.Count: > 0 };
     public string ReferenceEvidenceText => OpenedRun is { } run
         ? $"Backend execution: {run.ReferenceBackendResult?.ToString() ?? "Not separately recorded"}\n{BenchReferenceEvidence.Describe(run)}" : string.Empty;
 }

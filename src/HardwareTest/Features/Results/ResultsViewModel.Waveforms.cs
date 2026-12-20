@@ -23,8 +23,9 @@ public partial class ResultsViewModel
         WaveformOverlay.ClearLayers();
         WaveformOverlay.SelectedReferenceRun = null;
         WaveformOverlay.ReferenceStatus = string.Empty;
-        WaveformOverlay.ReferenceRuns = run is null ? [] : _allRuns
-            .Where(candidate => candidate.Result is RunResult.Passed or RunResult.Failed
+        WaveformOverlay.ReferenceRuns = run is not { HasWorkerLoss: false } ? [] : _allRuns
+            .Where(candidate => !candidate.HasWorkerLoss
+                && candidate.Result is RunResult.Passed or RunResult.Failed
                 && !string.Equals(candidate.RunId, run.RunId, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(candidate.PlanId, run.PlanId, StringComparison.OrdinalIgnoreCase))
             .Select(candidate =>
@@ -46,7 +47,7 @@ public partial class ResultsViewModel
         _comparisonWaveforms = [];
         _waveformComparisonRun = null;
         RefreshWaveformOverlay();
-        if (candidate is null)
+        if (candidate is null || OpenedRun is not { HasWorkerLoss: false })
         {
             WaveformOverlay.ReferenceStatus = string.Empty;
             return;
@@ -63,20 +64,24 @@ public partial class ResultsViewModel
             comparison = null;
         }
 
-        var tiles = comparison is null ? [] : PresentationRoleMap.BuildFromStoredSamples(comparison.Samples)
-            .Where(tile => tile.IsChart && tile.IsCapture).ToArray();
+        var tiles = comparison is { HasWorkerLoss: false }
+            ? PresentationRoleMap.BuildFromStoredSamples(comparison.Samples)
+                .Where(tile => tile.IsChart && tile.IsCapture).ToArray()
+            : null;
         await RunOnUiAsync(() =>
         {
             if (version != _waveformLoadVersion) return;
-            _comparisonWaveforms = tiles;
-            _waveformComparisonRun = comparison;
-            RefreshWaveformOverlay();
-            if (comparison is null)
+            if (tiles is null)
             {
-                WaveformOverlay.ReferenceStatus = "The selected run is unavailable.";
+                WaveformOverlay.ReferenceStatus = comparison is null
+                    ? "The selected run is unavailable."
+                    : "Captures from interrupted runs are for review only.";
                 return;
             }
 
+            _comparisonWaveforms = tiles;
+            _waveformComparisonRun = comparison;
+            RefreshWaveformOverlay();
             if (tiles.Length == 0)
             {
                 WaveformOverlay.ReferenceStatus = "This run has no waveform captures.";
@@ -96,7 +101,7 @@ public partial class ResultsViewModel
     {
         var primary = SelectedWaveform;
         WaveformOverlay.HasLimits = primary is { LimitLow: not null } or { LimitHigh: not null } or { PointLimits: not null };
-        if (primary?.IsCapture != true)
+        if (primary?.IsCapture != true || OpenedRun is not { HasWorkerLoss: false })
         {
             WaveformOverlay.SetSources(null, []);
             return;

@@ -833,7 +833,7 @@ public static class OpenTapWorkerServer
                             ownedRun.MarkTerminal();
                         }
                     }
-                    (progressPump ?? throw new InvalidOperationException("Progress requires a run request.")).Enqueue(id, method, progress);
+                    (progressPump ?? throw new InvalidOperationException("Progress requires a run request.")).Enqueue(id, method, envelope.RunAttempt, progress);
                 }
                 Task Dispatch()
                 {
@@ -1010,7 +1010,7 @@ public static class OpenTapWorkerServer
             Completion = ConsumeAsync();
         }
 
-        public void Enqueue(long id, string method, OpenTapProgress progress)
+        public void Enqueue(long id, string method, string? attempt, OpenTapProgress progress)
         {
             lock (_enqueueGate)
             {
@@ -1018,6 +1018,7 @@ public static class OpenTapWorkerServer
                 {
                     Id = id,
                     Method = method,
+                    RunAttempt = attempt,
                     Ok = true,
                     Payload = WorkerProtocol.SerializePayload(progress, WorkerJsonContext.Default.OpenTapProgress),
                 };

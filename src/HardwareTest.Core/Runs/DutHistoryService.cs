@@ -47,6 +47,14 @@ public sealed class DutHistoryService(IRunStore runStore, int priorLimit = DutHi
         TestRunRecord current,
         CancellationToken cancellationToken = default)
     {
+        if (current.HasWorkerLoss)
+        {
+            return new DutHistoryReport
+            {
+                OperatorSummary = "DUT history is unavailable for runs with a worker failure.",
+            };
+        }
+
         if (string.IsNullOrWhiteSpace(current.DutSerial))
         {
             return new DutHistoryReport
@@ -64,10 +72,12 @@ public sealed class DutHistoryService(IRunStore runStore, int priorLimit = DutHi
         }
 
         var summaries = await _runStore.ListAsync(cancellationToken).ConfigureAwait(false);
-        var candidateIds = new List<string>();
+        var candidateCount = 0;
+        var priorMeans = new Dictionary<string, List<double>>(StringComparer.OrdinalIgnoreCase);
+        var loadedPriors = 0;
         foreach (var summary in summaries.OrderByDescending(s => s.StartedAt))
         {
-            if (candidateIds.Count >= _priorLimit)
+            if (candidateCount >= _priorLimit)
             {
                 break;
             }
@@ -83,29 +93,22 @@ public sealed class DutHistoryService(IRunStore runStore, int priorLimit = DutHi
             }
 
             // Summaries expose PlanName; match current PlanId or PlanName.
-            if (summary.IsDiagnosticSelection != current.IsDiagnosticSelection
+            if (summary.HasWorkerLoss || summary.IsDiagnosticSelection != current.IsDiagnosticSelection
                 || (summary.Simulation is null) != (current.Simulation is null) || !PlanMatches(summary, current))
             {
                 continue;
             }
 
-            candidateIds.Add(summary.RunId);
-        }
-
-        if (candidateIds.Count == 0)
-        {
-            return new DutHistoryReport
-            {
-                OperatorSummary = "No prior runs for this DUT and plan yet.",
-            };
-        }
-
-        var priorMeans = new Dictionary<string, List<double>>(StringComparer.OrdinalIgnoreCase);
-        var loadedPriors = 0;
-        foreach (var runId in candidateIds)
-        {
             cancellationToken.ThrowIfCancellationRequested();
-            var prior = await _runStore.LoadAsync(runId, cancellationToken).ConfigureAwait(false);
+            var prior = await _runStore.LoadAsync(summary.RunId, cancellationToken).ConfigureAwait(false);
+            // A listed attempt can finish with worker loss before loading. It must
+            // neither contribute measurements nor displace an older eligible run.
+            if (prior is { HasWorkerLoss: true })
+            {
+                continue;
+            }
+
+            candidateCount++;
             if (prior is null || prior.IsDiagnosticSelection != current.IsDiagnosticSelection || prior.Samples.Count == 0 || (prior.Simulation is null) != (current.Simulation is null))
             {
                 continue;
@@ -131,6 +134,14 @@ public sealed class DutHistoryService(IRunStore runStore, int priorLimit = DutHi
 
                 list.Add(mean);
             }
+        }
+
+        if (candidateCount == 0)
+        {
+            return new DutHistoryReport
+            {
+                OperatorSummary = "No prior runs for this DUT and plan yet.",
+            };
         }
 
         var currentMeans = ChannelMeans(current.Samples);

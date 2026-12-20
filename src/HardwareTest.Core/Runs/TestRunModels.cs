@@ -63,6 +63,22 @@ public static class RunExecutionScopes
             throw new InvalidDataException("The run selection evidence does not match the execution scope.");
         }
 
+        run.WorkerLoss?.Validate(run);
+        // Validate the reference entries before deriving a failed-delivery verdict.
+        // The store can then isolate an unreadable record from its healthy siblings.
+        if (run.WorkerDeliveryResult.HasValue) RunEvidenceFiles.RequireCompleteEvidence(run);
+        if (run.WorkerDeliveryResult is { } original && (run.SchemaVersion < SchemaVersions.WorkerLossTestRunRecord
+            || run.WorkerLoss is not null || run.Selection is null || run.CompletedAt is null || run.IsInProgress
+            || !Enum.IsDefined(original) || string.IsNullOrWhiteSpace(run.ErrorMessage)
+            || run.Attestations is not { Count: 0 } || run.Reports is not { Count: 0 } || run.StepAttempts is not { Count: 0 }
+            || run.SuiteCommissioningScopes is not null || run.SuiteHealthVariances is not null
+            || (run.ReferenceBackendResult.HasValue && run.ReferenceBackendResult != original)
+            || !BenchReferenceEvaluator.MatchesDeliveredEvidence(run, original)
+            || run.Result != (original != RunResult.Passed ? original
+                : run.ReferenceEvaluations.Any(item => !item.Passed) ? RunResult.Failed : RunResult.Error)))
+        {
+            throw new InvalidDataException("Inconsistent terminal evidence after worker delivery failed.");
+        }
         if (!run.IsDiagnosticSelection) return;
         if (run.SchemaVersion <= SchemaVersions.PreDiagnosticTestRunRecord)
             throw new InvalidDataException("Diagnostic selections require run schema 6 or later.");
@@ -72,6 +88,9 @@ public static class RunExecutionScopes
             throw new InvalidDataException("Diagnostic selections support unsigned working status reports only.");
         }
     }
+
+    internal static string WorkerLabel(bool loss, RunResult? original)
+        => original.HasValue ? $"Worker delivery failed (original {original}) · " : loss ? "Partial diagnostics · " : "";
 
     public static string Describe(string? scope, string? selectedStepPath)
         => scope switch
@@ -90,6 +109,13 @@ public static class RunExecutionScopes
 
 public sealed class TestRunRecord
 {
+    public WorkerLossDiagnostics? WorkerLoss { get; set; }
+    /// Original terminal result when delivery or retirement failed. Keep the measurements
+    /// separate from missing-summary progress, but neither case can qualify an attempt.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RunResult? WorkerDeliveryResult { get; set; }
+    [JsonIgnore] public bool HasWorkerLoss => WorkerLoss is not null || WorkerDeliveryResult.HasValue;
+    [JsonIgnore] public bool HasPartialProgress => WorkerLoss is not null;
     public bool IsInProgress { get; set; }
 
     /// Persisted document schema version (see SchemaVersions.TestRunRecord).
@@ -109,8 +135,8 @@ public sealed class TestRunRecord
     public bool IsDiagnosticSelection => ExecutionScope == RunExecutionScopes.DiagnosticSelection;
     public string? SelectedStepPath { get; set; }
     [JsonIgnore]
-    public string ExecutionScopeText => Simulation is null ? RunExecutionScopes.Describe(ExecutionScope, SelectedStepPath)
-        : "Simulation · " + RunExecutionScopes.Describe(ExecutionScope, SelectedStepPath);
+    public string ExecutionScopeText => RunExecutionScopes.WorkerLabel(HasWorkerLoss, WorkerDeliveryResult)
+        + (Simulation is null ? "" : "Simulation · ") + RunExecutionScopes.Describe(ExecutionScope, SelectedStepPath);
     public BenchReferenceContext? ReferenceContext { get; set; }
     public List<BenchReferenceRule> ReferenceRules { get; set; } = [];
     public List<BenchReferenceUse> ReferenceUses { get; set; } = [];

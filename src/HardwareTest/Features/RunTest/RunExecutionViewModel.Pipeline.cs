@@ -203,23 +203,33 @@ public sealed partial class RunExecutionViewModel
         var referenceEvaluations = references is { IsAcquisition: false } && summary.Result is RunResult.Passed or RunResult.Failed
             ? BenchReferenceEvaluator.Evaluate(referenceRecord, references.Uses).ToList() : [];
         if (referenceEvaluations.Count > 0) summary = WithReferenceOutcome(summary, referenceEvaluations);
-        RecordAttempts(summary, admission.Evidence);
+        // Preserve the terminal observations and reference comparisons, but never
+        // use a failed delivery to qualify the station or replace a prior attempt.
+        RunResult? deliveryResult = summary.DeliveryFailed && summary.WorkerLoss is null ? backendResult : null;
+        if (deliveryResult.HasValue && summary.Result == RunResult.Passed)
+            summary = summary with { Result = RunResult.Error, Verdict = "Error" };
 
-        var terminal = summary.Result is RunResult.Passed or RunResult.Failed
+        // A completed worker reply consumes the confirmed DUT even when its verdict was inconclusive.
+        var terminal = summary.CompletedAt != default || summary.Result is RunResult.Passed or RunResult.Failed
             or RunResult.Error or RunResult.Cancelled;
+        var interrupted = summary.DeliveryFailed || summary.WorkerLoss is not null || !terminal
+            || (summary.Steps.Count == 0 && summary.Result is RunResult.Unknown or RunResult.Cancelled or RunResult.Error);
+        UpdateAttempts(admission.Evidence, interrupted ? [] : summary.Steps);
+
+        var unknownOrInterrupted = summary.Result == RunResult.Unknown || interrupted;
         await _host.RunOnUiAsync(() =>
         {
             PublishRunOutcome(selectionOnly, selectionPath, target?.Name, summary);
             if (_host is RunTestViewModel outcomeBoard)
                 outcomeBoard.SetReferenceOutcome(references, referenceEvaluations, backendResult);
-            if (references?.IsAcquisition == true)
+            if (references?.IsAcquisition == true && !unknownOrInterrupted)
             {
                 _host.Status = $"Reference acquisition: {backendResult}. Not a production pass. Save qualified values from Results.";
                 if (_host is RunTestViewModel acquisitionBoard) acquisitionBoard.SetRunCompletionBanner(RunBannerSeverity.Warning, _host.Status);
             }
             else if (referenceEvaluations.Any(evaluation => !evaluation.Passed))
             {
-                _host.Status = $"Reference acceptance: Failed. Saved result {ShortId.Display(summary.RunId)}.";
+                _host.Status = WithDeliveryWarning($"Reference acceptance: Failed. Saved result {ShortId.Display(summary.RunId)}.", summary);
                 if (_host is RunTestViewModel failedBoard) failedBoard.SetRunCompletionBanner(RunBannerSeverity.Error, _host.Status);
             }
             if (diagnostic)
@@ -227,7 +237,7 @@ public sealed partial class RunExecutionViewModel
                 _host.Status = $"Diagnostic selection. Cannot certify or qualify this run. {_host.Status}";
                 if (_host is RunTestViewModel diagnosticBoard) diagnosticBoard.SetRunCompletionBanner(RunBannerSeverity.Warning, _host.Status);
             }
-            if (ProgramKinds.IsStationHealth(program.ProgramKind) && (diagnostic || references?.IsAcquisition == true || selectionOnly))
+            if (ProgramKinds.IsStationHealth(program.ProgramKind) && (unknownOrInterrupted || diagnostic || references?.IsAcquisition == true || selectionOnly))
             {
                 _host.Status += " Health qualification was not updated; complete a full production run.";
                 var severity = summary.Result is RunResult.Failed or RunResult.Error ? RunBannerSeverity.Error : RunBannerSeverity.Warning;
@@ -285,13 +295,15 @@ public sealed partial class RunExecutionViewModel
             Events = summary.Events,
             Commissioning = summary.Commissioning,
             CommissioningUses = summary.CommissioningUses,
-            Steps = selectionOnly || diagnostic ? summary.Steps : BuildRolledUpSteps(summary),
-            StepAttempts = [.. _attemptLedger.Values.OrderBy(a => a.StepPath)],
+            WorkerLoss = summary.WorkerLoss,
+            WorkerDeliveryResult = deliveryResult,
+            Steps = interrupted || selectionOnly || diagnostic ? summary.Steps : BuildRolledUpSteps(summary),
+            StepAttempts = interrupted ? [] : [.. _attemptLedger.Values.OrderBy(a => a.StepPath)],
             AppVersion = _buildInfo.InformationalVersion,
             AppCommitSha = _buildInfo.CommitSha,
         };
         await _runStore.SaveAsync(record).ConfigureAwait(false);
-        if (qualification is not null && record.Simulation is null && training == Training
+        if (!record.HasWorkerLoss && qualification is not null && record.Simulation is null && training == Training
             && (training || program.LoadKind == ProgramLoadKind.FactoryStationHealthDemo || !record.Samples.Any(s => s.IsTrainingMeasurement)))
         {
             await qualification.CompleteAsync(_clock, program.Id, record.RunId, record.Result, record.Samples).ConfigureAwait(false);
@@ -304,6 +316,7 @@ public sealed partial class RunExecutionViewModel
                 savedBoard.OfferSavedRunResult(record.RunId);
             }
         }).ConfigureAwait(false);
+        if (record.HasWorkerLoss) return;
         var historyReport = await AnalyzeHistoryAsync(record, summary.Result).ConfigureAwait(false);
         await GenerateReportsAsync(record, program, summary.Result, historyReport).ConfigureAwait(false);
     }

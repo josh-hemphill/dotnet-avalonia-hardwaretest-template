@@ -1,4 +1,6 @@
 using HardwareTest.Core.Runs;
+using HardwareTest.OpenTap.Host;
+using HardwareTest.OpenTap.Host.Worker;
 using HardwareTest.Tests.Fixtures;
 using Xunit;
 
@@ -40,6 +42,101 @@ public sealed class DutHistoryServiceTests
         var comparisons = new RunComparisonService(store);
         Assert.Equal("eligible", (await comparisons.CompareToPreviousAsync(current)).PreviousRunId);
         Assert.Empty((await comparisons.CompareAsync(current.RunId, "different")).Metrics);
+    }
+
+    private static TestRunRecord HistoryRun(string id, int minute)
+    {
+        var start = DateTimeOffset.UnixEpoch;
+        var selection = OpenTapRunAdmission.Capture(Guid.NewGuid(), null, [], false, null, true).Evidence;
+        return new()
+        {
+            RunId = id,
+            PlanId = "sample",
+            PlanName = "Sample",
+            DutSerial = "SN-HIST",
+            ExecutionScope = selection.ExecutionScope,
+            Selection = selection,
+            StartedAt = start.AddMinutes(minute),
+            CompletedAt = start.AddMinutes(minute + 1),
+            Result = RunResult.Passed,
+            Samples = [new StoredSample { Channel = "VDC", Value = 10, HistoryEnabled = true, Timestamp = start.AddMinutes(minute) }],
+        };
+    }
+
+    [Fact]
+    public async Task Analyze_reports_worker_loss_as_unavailable_and_excludes_it_from_later_history()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var service = new DutHistoryService(store, priorLimit: 1);
+
+        await store.SaveAsync(HistoryRun("prior", 0));
+        var current = HistoryRun("interrupted", 1);
+        using var recovery = new WorkerProgressRecovery(current.RunId, 1, 1, () => new MemoryStream());
+        recovery.Receive(new() { Message = "Reading", Sample = new("VDC", 0, 100, current.StartedAt) });
+        current.Result = RunResult.Error;
+        current.Samples.Clear();
+        current.WorkerLoss = recovery.Recover();
+        await store.SaveAsync(current);
+
+        var report = await service.AnalyzeAsync(current);
+        Assert.Contains("unavailable", report.OperatorSummary, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("worker failure", report.OperatorSummary, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, report.PriorRunCount);
+        Assert.Empty(report.Metrics);
+
+        var later = await service.AnalyzeAsync(HistoryRun("later", 2));
+        Assert.Equal(1, later.PriorRunCount);
+        Assert.Equal(10d, Assert.Single(later.Metrics).PriorMean);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Analyze_rechecks_worker_failure_after_listing_and_keeps_the_last_compatible_prior(bool deliveryFailed)
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        await store.SaveAsync(HistoryRun("prior", 0));
+        var attempt = HistoryRun("attempt", 1);
+        var completion = attempt.CompletedAt;
+        attempt.CompletedAt = null;
+        attempt.IsInProgress = true;
+        attempt.Result = RunResult.Unknown;
+        attempt.Samples.Clear();
+        await store.SaveAsync(attempt);
+        var summaries = await store.ListAsync();
+        Assert.False(Assert.Single(summaries, s => s.RunId == attempt.RunId).HasWorkerLoss);
+
+        attempt.IsInProgress = false;
+        attempt.CompletedAt = completion;
+        attempt.Result = RunResult.Error;
+        if (deliveryFailed)
+        {
+            attempt.WorkerDeliveryResult = RunResult.Passed;
+            attempt.ErrorMessage = "Worker delivery failed.";
+            attempt.Samples = [new StoredSample { Channel = "VDC", Value = 100, Timestamp = attempt.StartedAt }];
+        }
+        else
+        {
+            using var recovery = new WorkerProgressRecovery(attempt.RunId, 1, 1, () => new MemoryStream());
+            recovery.Receive(new() { Message = "Reading", Sample = new("VDC", 0, 100, attempt.StartedAt) });
+            attempt.WorkerLoss = recovery.Recover();
+        }
+        await store.SaveAsync(attempt);
+        var service = new DutHistoryService(new StaleRunList(store, summaries), priorLimit: 1);
+        var report = await service.AnalyzeAsync(HistoryRun("current", 2));
+        Assert.Equal(1, report.PriorRunCount);
+        Assert.Equal(10, Assert.Single(report.Metrics).PriorMean);
+        Assert.Equal(DutHistorySeverity.Normal, report.OverallSeverity);
+    }
+
+    private sealed class StaleRunList(IRunStore store, IReadOnlyList<TestRunSummary> summaries) : IRunStore
+    {
+        public Task<IReadOnlyList<TestRunSummary>> ListAsync(CancellationToken cancellationToken) => Task.FromResult(summaries);
+        public Task<TestRunRecord?> LoadAsync(string runId, CancellationToken cancellationToken) => store.LoadAsync(runId, cancellationToken);
+        public Task SaveAsync(TestRunRecord run, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public string GetRunDirectory(string runId) => store.GetRunDirectory(runId);
     }
 
     [Fact]
