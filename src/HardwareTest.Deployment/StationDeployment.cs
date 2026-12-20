@@ -42,12 +42,22 @@ public sealed partial class StationDeployment(string recipePath)
             var buildDigest = recipe.Workspace is not null || HardwareTest.MachinePolicy.MachinePolicyStore.IsProvisioned()
                 ? asset.Sha256 : null;
             if (buildDigest is not null)
+            {
                 HardwareTest.MachinePolicy.MachinePolicyStore.LoadRequired(cancellationToken)
                     .RequireBuildStage(buildDigest, app, cancellationToken);
+            }
+
             await ValidateReleaseAsync(app, release, rid, buildDigest, cancellationToken).ConfigureAwait(false);
-            if (recipe.Workspace is not null) await PackWorkspaceAsync(recipe, input, app, stage, rid,
-                asset.Sha256, cancellationToken).ConfigureAwait(false);
-            else StageProgram(recipe, input, app);
+            if (recipe.Workspace is not null)
+            {
+                await PackWorkspaceAsync(recipe, input, app, stage, rid,
+                    asset.Sha256, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                StageProgram(recipe, input, app);
+            }
+
             var plugins = StagePlugins(recipe, input, stage, rid);
             var plan = await PrepareProgramAsync(app, recipe.ProgramId, cancellationToken).ConfigureAwait(false);
             await StageSettingsAsync(recipe, input, stage, cancellationToken).ConfigureAwait(false);
@@ -72,7 +82,11 @@ public sealed partial class StationDeployment(string recipePath)
             var sidecarPath = DeploymentFiles.Relative(stage, Path.ChangeExtension(plan, ".program.json"));
             var handoffPath = DeploymentFiles.Relative(stage, Path.Combine(Path.GetDirectoryName(plan)!, HandoffName));
             var files = await InventoryAsync(stage, cancellationToken).ConfigureAwait(false);
-            StationFile Pinned(string path) => files.Single(file => file.Path == path);
+            StationFile Pinned(string path)
+            {
+                return files.Single(file => file.Path == path);
+            }
+
             var program = new StationProgramApproval(recipe.ProgramId,
                 planPath, Pinned(planPath).Sha256,
                 sidecarPath, Pinned(sidecarPath).Sha256,
