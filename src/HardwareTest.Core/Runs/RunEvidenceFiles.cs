@@ -284,6 +284,26 @@ public static class RunEvidenceFiles
         return output.ToArray();
     }
 
+    internal static bool MatchesWorkingPdf(TestRunRecord run, string path, long length,
+        ReadOnlySpan<byte> expectedHash, CancellationToken token)
+    {
+        using var source = OpenOwnedRead(RequireBoundDirectory(run), path, RunEvidenceLocation.RunRoot);
+        var before = OpenedFileIdentity.Read(source.SafeFileHandle);
+        if (before.Length != length) return false;
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        Span<byte> buffer = stackalloc byte[8192];
+        while (length > 0)
+        {
+            token.ThrowIfCancellationRequested();
+            var read = source.Stream.Read(buffer);
+            if (read == 0 || read > length) return false;
+            hash.AppendData(buffer[..read]);
+            length -= read;
+        }
+        RequireStable(before, source.SafeFileHandle);
+        return CryptographicOperations.FixedTimeEquals(hash.GetHashAndReset(), expectedHash);
+    }
+
     // Keep only a small projection per document. Check the same open handle
     // used for the read, so atomic replacements invalidate even equal-size data.
     internal sealed class DocumentCache<T>(JsonTypeInfo<T> metadata) where T : class

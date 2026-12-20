@@ -28,7 +28,8 @@ public partial class ReportPreviewViewModel : ReactiveObject, IDisposable
     private bool _selectionLoading;
     private bool _actionInProgress;
     internal Func<string, List<Bitmap>>? PreviewRenderer { get; set; }
-    internal Func<string, CancellationToken, IReadOnlyList<ReportPreviewPage>>? EncodedPreviewRenderer { get; set; }
+    internal Func<string, int, CancellationToken, (int PageCount, ReportPreviewPage Page)> EncodedPreviewRenderer
+    { get; set; } = ReportWorkerClient.RenderPreviewPage;
     internal Func<ReportPreviewPage, Bitmap>? PreviewBitmapDecoder { get; set; }
     private readonly SemaphoreSlim _actionGate = new(1, 1);
     private readonly SemaphoreSlim _previewSwapGate = new(1, 1);
@@ -40,7 +41,7 @@ public partial class ReportPreviewViewModel : ReactiveObject, IDisposable
     private PendingAction? _pending;
     private OperatorCredential? _capturedCredential;
     private enum ActionKind { Sign, Save, Print, Open }
-    private sealed record PendingAction(TestRunRecord Run, string Kind, ActionKind Action, long Version);
+    private sealed record PendingAction(TestRunRecord Run, string Kind, ActionKind Action, long Version, ReviewedWorkingReport Review);
     private sealed record LoadedSelection(long Version, CancellationToken Token);
     private sealed record SigningOperation(PendingAction Pending, CancellationToken Token, string? Pin, OperatorCredential? Credential);
 
@@ -67,6 +68,11 @@ public partial class ReportPreviewViewModel : ReactiveObject, IDisposable
         Pages = [];
         Status = "Select a run PDF to preview.";
 
+        PreviousPageCommand = ReactiveCommand.CreateFromTask(() => NavigateToPageAsync(CurrentPage - 1));
+        NextPageCommand = ReactiveCommand.CreateFromTask(() => NavigateToPageAsync(CurrentPage + 1));
+        GoToPageCommand = ReactiveCommand.CreateFromTask(() =>
+            NavigateToPageAsync(int.TryParse(PageInput, out var number) ? number : 0));
+        RetryPageCommand = ReactiveCommand.CreateFromTask(() => NavigateToPageAsync(_failedPage));
         LoadLatestCommand = ReactiveCommand.CreateFromTask(LoadLatestAsync);
         PrintCommand = ReactiveCommand.CreateFromTask(() => RequestActionAsync(ActionKind.Print));
         SignCommand = ReactiveCommand.CreateFromTask(() => RequestActionAsync(ActionKind.Sign));
@@ -116,7 +122,8 @@ public partial class ReportPreviewViewModel : ReactiveObject, IDisposable
 
     public Task LoadFromPathAsync(string path) => LoadFromPathCoreAsync(path, null);
 
-    private async Task<LoadedSelection?> LoadFromPathCoreAsync(string path, long? expectedVersion)
+    private async Task<LoadedSelection?> LoadFromPathCoreAsync(string path, long? expectedVersion,
+        ReviewedWorkingReport? refresh = null)
     {
         LoadedSelection? selection = null;
         await RunOnUiAsync(() =>
@@ -138,6 +145,23 @@ public partial class ReportPreviewViewModel : ReactiveObject, IDisposable
         _operatorSession?.TouchActivity();
         try
         {
+            TestRunRecord? refreshedRun = null;
+            if (refresh is not null)
+            {
+                try
+                {
+                    (path, refreshedRun) = await refresh.ResolveRefreshAsync(_runStore, _reportService, selection.Token)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    await RunOnUiAsync(() =>
+                    {
+                        if (IsCurrentSelection(selection)) Status = "Report refresh failed: " + ex.Message;
+                    }).ConfigureAwait(false);
+                    return null;
+                }
+            }
             if (!File.Exists(path))
             {
                 await RunOnUiAsync(() =>
@@ -176,13 +200,31 @@ public partial class ReportPreviewViewModel : ReactiveObject, IDisposable
             }
             if (selectedRun is null || artifact is null)
                 throw new InvalidDataException("The selected PDF ownership lookup did not complete.");
-            using var evidence = RunEvidenceFiles.Capture(_runStore.GetRunDirectory(selectedRun.RunId), path,
-                RunEvidenceFiles.LocationFor(artifact), Path.GetFileName(path));
-            var previewPath = evidence.Path;
-
             try
             {
-                if (!await ReplacePreviewAsync(path, previewPath, summary, selection).ConfigureAwait(false))
+                var directory = _runStore.GetRunDirectory(selectedRun.RunId);
+                RunEvidenceSnapshot? working = null;
+                OwnedEvidenceSnapshot evidence;
+                // Serialize working-copy capture with regeneration, but never hold the
+                // report lock while rendering, waiting for the UI or prompting for a badge.
+                using (var lease = _attestation is not null && ReportArtifactRoles.IsWorking(artifact.Role)
+                    ? await ReportRevisions.LockAsync(directory, selection.Token).ConfigureAwait(false) : null)
+                {
+                    if (lease is not null)
+                    {
+                        working = await _runStore.LoadEvidenceSnapshotAsync(selectedRun.RunId, selection.Token).ConfigureAwait(false);
+                        if (working is null || !ReportAttestationService.PathEquals(path,
+                                ReportAttestationService.ResolveWorkingPdfPath(working.Run, artifact.Kind)))
+                        {
+                            throw new InvalidDataException("The working report changed. Reopen it to review.");
+                        }
+                    }
+                    if (refresh is not null && !refresh.MatchesRefresh(refreshedRun!, working, artifact.Kind))
+                        throw new InvalidDataException("The run changed again during review. Reopen the working report.");
+                    evidence = RunEvidenceFiles.Capture(directory, path, RunEvidenceFiles.LocationFor(artifact), Path.GetFileName(path));
+                }
+                using var owned = evidence;
+                if (!await ReplacePreviewAsync(path, owned.Path, summary, selection, working, artifact.Kind).ConfigureAwait(false))
                     return null;
             }
             catch (Exception ex)
@@ -216,7 +258,7 @@ public partial class ReportPreviewViewModel : ReactiveObject, IDisposable
 
     private async Task LoadLatestAsync()
     {
-        var version = ResetSelection(null, loading: true)!.Value;
+        if (ResetSelection(null, loading: true) is not { } version) return;
         try
         {
             var runs = await _runStore.ListAsync().ConfigureAwait(false);
@@ -323,7 +365,7 @@ public partial class ReportPreviewViewModel : ReactiveObject, IDisposable
         CancellationTokenSource? printCancellation;
         lock (_selectionLock)
         {
-            if (expectedVersion is not null && expectedVersion != _selectionVersion) return null;
+            if (_previewDisposed || (expectedVersion is not null && expectedVersion != _selectionVersion)) return null;
             version = ++_selectionVersion;
             _selectionLoading = loading;
             printCancellation = _printCancellation;
@@ -341,6 +383,7 @@ public partial class ReportPreviewViewModel : ReactiveObject, IDisposable
         UiDispatch.Post(() =>
         {
             if (version != _selectionVersion) return;
+            ResetPageRequest();
             IsLoadingReport = loading && _selectionLoading;
             IsBusy = IsLoadingReport || _actionInProgress;
             ShowSigningPrompt = false;

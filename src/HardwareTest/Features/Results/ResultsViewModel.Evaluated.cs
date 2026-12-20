@@ -1,15 +1,24 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
 using HardwareTest.Core.Runs;
+using HardwareTest.Features.Presentation;
 using HardwareTest.Widgets.Presentation;
-using ReactiveUI;
 using ReactiveUI.SourceGenerators;
 
 namespace HardwareTest.Features.Results;
 
 public partial class ResultsViewModel
 {
-    private const int EvaluatedPreviewCount = 12;
+    private sealed record ExecutionTrace(string Attempt, string? Route, string? Captures);
+
+    private StoredSample[] _evaluated = [];
+    private StoredSample[] _matches = [];
+    private Dictionary<Guid, ExecutionTrace> _traces = [];
+    private string _revisions = string.Empty;
+    private int _failedCount;
+    private bool _resettingEvaluation;
+
+    public ResultsPager EvaluatedPager => field ??= new("evaluated results", 50, ShowEvaluatedPage);
 
     public ObservableCollection<EvaluatedResultRow> EvaluatedRows { get; } = [];
 
@@ -20,60 +29,85 @@ public partial class ResultsViewModel
 
     private void ResetEvaluatedRows()
     {
-        EvaluatedSearch = string.Empty;
-        ShowFailedMetricsOnly = OpenedRun?.Samples.Any(IsFailedMeasurement) == true;
+        var run = OpenedRun;
+        var evaluated = run?.Samples.Where(sample => !string.IsNullOrWhiteSpace(sample.RowVerdict)).ToArray() ?? [];
+        _traces = run is null || evaluated.Length == 0 ? [] : BuildExecutionTraces(run, evaluated);
+        _revisions = string.Join(Environment.NewLine, run?.Events
+            .Where(mark => mark.Name is "procedure.source" or "tables")
+            .Select(mark => mark.Label).Where(label => !string.IsNullOrWhiteSpace(label)) ?? []);
+        _evaluated = [.. evaluated.OrderByDescending(IsFailedMeasurement)];
+        _failedCount = _evaluated.Count(IsFailedMeasurement);
+        HasEvaluatedRows = _evaluated.Length > 0;
+
+        _resettingEvaluation = true;
+        try
+        {
+            EvaluatedSearch = string.Empty;
+            ShowFailedMetricsOnly = _failedCount > 0;
+        }
+        finally { _resettingEvaluation = false; }
         RebuildEvaluatedRows();
+    }
+
+    // Use timestamps and break ties by publication order, before failure sorting or filtering.
+    private static Dictionary<Guid, ExecutionTrace> BuildExecutionTraces(TestRunRecord run, StoredSample[] evaluated)
+    {
+        var captures = run.Samples.Where(point => point.StepRunId.HasValue && (point.IsCapture
+            || CaptureTrace.HasCaptureCoordinates(point.SampleIndex, point.CaptureId, point.CaptureCoordinateBasis,
+                point.CaptureCoordinate, point.CaptureCoordinateUnit))).ToLookup(point => point.StepRunId!.Value);
+        var events = run.Events.Where(mark => mark.StepRunId.HasValue).ToLookup(mark => mark.StepRunId!.Value);
+        var traces = new Dictionary<Guid, ExecutionTrace>();
+        foreach (var producer in evaluated.Where(sample => sample.StepRunId.HasValue).GroupBy(sample => sample.ProducerStepId))
+        {
+            var attempt = 0;
+            foreach (var id in producer.OrderBy(sample => sample.Timestamp).Select(sample => sample.StepRunId!.Value).Distinct())
+            {
+                attempt++;
+                if (traces.ContainsKey(id)) continue;
+                var route = events[id].FirstOrDefault(mark => mark.Name == "case.route")?.Label;
+                var configuration = events[id].FirstOrDefault(mark => mark.Name == "case.configuration")?.Label;
+                var points = captures[id];
+                var count = points.Count();
+                var channels = points.Select(point => point.EffectiveMetricKey).Distinct();
+                traces.Add(id, new ExecutionTrace(
+                    $"Attempt {attempt}" + (configuration is null ? string.Empty : $" · {configuration}"),
+                    route, count == 0 ? null : $"{count} capture points · {string.Join(", ", channels)}"));
+            }
+        }
+        return traces;
     }
 
     private void RebuildEvaluatedRows()
     {
-        var run = OpenedRun;
-        var evaluated = run?.Samples.Where(sample => !string.IsNullOrWhiteSpace(sample.RowVerdict)).ToArray() ?? [];
-        HasEvaluatedRows = evaluated.Length > 0;
-        EvaluatedRows.Clear();
+        if (_resettingEvaluation) return;
         var query = EvaluatedSearch.Trim();
-        var matches = evaluated
+        _matches = [.. _evaluated
             .Where(sample => !ShowFailedMetricsOnly || IsFailedMeasurement(sample))
             .Where(sample => query.Length == 0
                 || sample.EffectiveMetricKey.Contains(query, StringComparison.OrdinalIgnoreCase)
                 || sample.MetricDisplayName?.Contains(query, StringComparison.OrdinalIgnoreCase) == true
                 || sample.StepRunId?.ToString("D").Contains(query, StringComparison.OrdinalIgnoreCase) == true
-                || sample.StepPath.Contains(query, StringComparison.OrdinalIgnoreCase))
-            .OrderByDescending(IsFailedMeasurement)
-            .ToArray();
-        var executionSamples = run?.Samples.Where(sample => sample.StepRunId.HasValue).ToLookup(sample => sample.StepRunId);
-        var executionEvents = run?.Events.Where(mark => mark.StepRunId.HasValue).ToLookup(mark => mark.StepRunId);
-        var attempts = evaluated.Where(sample => sample.StepRunId.HasValue).GroupBy(sample => sample.ProducerStepId)
-            .SelectMany(group => group.OrderBy(sample => sample.Timestamp).Select(sample => sample.StepRunId).Distinct()
-                .Select((execution, index) => (Id: execution!.Value, Attempt: index + 1)))
-            .GroupBy(pair => pair.Id).ToDictionary(group => group.Key, group => group.First().Attempt);
-        var source = run?.Events.Where(mark => mark.Name is "procedure.source" or "tables").Select(mark => mark.Label).ToArray() ?? [];
-        foreach (var sample in matches.Take(EvaluatedPreviewCount))
+                || sample.StepPath.Contains(query, StringComparison.OrdinalIgnoreCase))];
+        EvaluatedPager.Reset(_matches.Length);
+        GaugePager.GoToPage(1);
+    }
+
+    private void ShowEvaluatedPage(ResultsPager page)
+    {
+        EvaluatedRows.Clear();
+        foreach (var sample in _matches.Skip(page.Offset).Take(page.PageSize))
         {
-            var execution = sample.StepRunId;
-            var events = executionEvents?[execution].ToArray() ?? [];
-            var route = events.FirstOrDefault(mark => mark.Name == "case.route")?.Label;
-            var configuration = events.FirstOrDefault(mark => mark.Name == "case.configuration")?.Label;
-            var captures = executionSamples?[execution].Where(point => point.SampleIndex.HasValue).ToArray() ?? [];
-            var keys = captures.Select(point => point.EffectiveMetricKey).Distinct().ToArray();
-            EvaluatedRows.Add(new EvaluatedResultRow(sample,
-                execution is { } id ? attempts.GetValueOrDefault(id, 1) : null,
-                configuration, route, captures.Length, keys, source));
+            var trace = sample.StepRunId is { } id ? _traces[id] : null;
+            EvaluatedRows.Add(new EvaluatedResultRow(sample, trace?.Attempt, trace?.Route, trace?.Captures, _revisions));
         }
 
-        EvaluatedSummary = $"Showing {EvaluatedRows.Count} of {matches.Length} matches. "
-            + $"{evaluated.Count(IsFailedMeasurement)} failed of {evaluated.Length} evaluated.";
-        if (matches.Length > EvaluatedPreviewCount)
-        {
-            EvaluatedSummary += " Narrow the search to see other rows.";
-        }
+        EvaluatedSummary = $"{page.Describe("match", "matches")} {_failedCount} failed of {_evaluated.Length} evaluated.";
     }
 
     private static bool IsFailedMeasurement(StoredSample sample)
         => string.Equals(sample.RowVerdict, "Fail", StringComparison.OrdinalIgnoreCase);
 
-    public sealed class EvaluatedResultRow(StoredSample sample, int? attempt, string? configuration, string? input,
-        int captureCount, IReadOnlyList<string> captureChannels, IReadOnlyList<string?> revisions)
+    public sealed class EvaluatedResultRow(StoredSample sample, string? attempt, string? input, string? captures, string revisions)
     {
         public string Name => string.IsNullOrWhiteSpace(sample.MetricDisplayName) ? sample.EffectiveMetricKey : sample.MetricDisplayName;
         public string Verdict => sample.RowVerdict ?? string.Empty;
@@ -83,12 +117,12 @@ public partial class ResultsViewModel
         public string Timestamp => sample.Timestamp.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
         public string StepPath => sample.StepPath;
         public bool HasTrace => sample.StepRunId is not null;
-        public string AttemptSummary => $"Attempt {attempt}" + (configuration is null ? string.Empty : $" · {configuration}");
+        public string AttemptSummary => attempt ?? string.Empty;
         public string Trace => string.Join(Environment.NewLine, new[]
         {
             $"Timestamp {Timestamp}", $"Metric {sample.EffectiveMetricKey}", StepPath, $"Execution {sample.StepRunId:D}", input,
-            captureCount > 0 ? $"{captureCount} capture points · {string.Join(", ", captureChannels)}" : null
-        }.Concat(revisions).Where(line => !string.IsNullOrWhiteSpace(line)));
+            captures, revisions
+        }.Where(line => !string.IsNullOrWhiteSpace(line)));
 
         private string WithUnit(string number)
             => string.IsNullOrWhiteSpace(sample.Unit) || number == "—" ? number : $"{number} {sample.Unit}";
