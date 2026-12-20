@@ -532,6 +532,73 @@ public sealed class RunBoardChildViewModelTests
         Assert.Null(panel.NextIncompleteSessionField());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Switching_between_station_health_and_dut_starts_a_fresh_session(bool healthFirst)
+    {
+        static ProgramItemViewModel Program(string id, bool health) => new()
+        {
+            Id = id,
+            DisplayName = id,
+            Path = id,
+            ProgramKind = health ? ProgramKinds.StationHealth : ProgramKinds.Dut,
+        };
+
+        var session = new OperatorSession();
+        ProgramItemViewModel? selected = Program("initial", healthFirst);
+        var panel = new OperatorSessionPanelViewModel(session, new AppSettings(), _ => { }, () => selected);
+        panel.RefreshRequirementFlags();
+        panel.DutSerialInput = healthFirst ? "CAL-REF-9" : "UNIT-42";
+        panel.DutPartInput = "board";
+        panel.DutRevisionInput = "B";
+        panel.OperatorInput = "Morgan";
+        _ = panel.ConfirmSessionCommand.Execute().Subscribe();
+        var initial = session.SessionId;
+
+        selected = Program("same kind", healthFirst);
+        panel.RefreshRequirementFlags();
+        Assert.Equal(initial, session.SessionId);
+        Assert.True(session.CanRun);
+        selected = null;
+        panel.RefreshRequirementFlags();
+        selected = Program("same kind", !healthFirst);
+        panel.RefreshRequirementFlags();
+
+        Assert.NotEqual(initial, session.SessionId);
+        Assert.True(panel.SessionBlocked);
+        Assert.Empty(panel.DutSerialInput);
+        Assert.Empty(panel.DutPartInput);
+        Assert.Empty(panel.DutRevisionInput);
+        Assert.Empty(panel.OperatorInput);
+        _ = panel.ConfirmSameDutCommand.Execute().Subscribe();
+        Assert.False(session.CanRun);
+    }
+
+    [Fact]
+    public void Full_confirmation_points_to_the_empty_technician_field_even_with_a_previous_operator()
+    {
+        var session = new OperatorSession { OperatorName = "Morgan" };
+        var panel = new OperatorSessionPanelViewModel(session, new AppSettings(), _ => { });
+        panel.RefreshRequirementFlags();
+        panel.DutSerialInput = "SN-2";
+        panel.OperatorInput = "  ";
+        string? focused = null;
+        panel.RequestFocusSessionField += field => focused = field;
+
+        Assert.Equal(OperatorSessionPanelViewModel.SessionFieldTechnician, panel.NextIncompleteSessionField());
+        _ = panel.ConfirmSessionCommand.Execute().Subscribe();
+        Assert.Equal(OperatorSessionPanelViewModel.SessionFieldTechnician, focused);
+        Assert.True(panel.HasOperatorError);
+        Assert.False(panel.HasDutSerialError);
+        Assert.True(panel.SessionBlocked);
+        panel.OperatorInput = "Quinn";
+        _ = panel.ConfirmSessionCommand.Execute().Subscribe();
+        Assert.False(panel.SessionBlocked);
+        Assert.False(panel.HasOperatorError);
+        Assert.Equal("Quinn", session.OperatorName);
+    }
+
     [Fact]
     public void SessionPanel_idle_soft_warn_blocks_until_same_dut()
     {

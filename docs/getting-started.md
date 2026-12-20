@@ -125,6 +125,8 @@ When every sample must stay in band, or you need config-change marks:
 
 ### Station health
 
+Switching between a health check and a DUT program starts a fresh Operator session, even within the same DUT family. Confirm the incoming identity before Run. The built-in health demo needs no serial. External plans require a serial and an operator. For an external health check, enter the serial of the reference used for the check. Record station and fixture IDs separately in [program session fields](session-fields-and-reports.md) when the procedure needs them. The health profile determines which check qualifies the DUT run.
+
 **Report Station Health.** Publishes `cal.dc.offset` and `cal.age.hours`. Use unique ChannelKeys (no single mixin covering both). Mark the sidecar `programKind` as `stationHealth` for the health program itself; DUT programs opt in with `requireStationHealth` + `warn`|`block`. Do not skip this step via `Enabled`. Details: [adapting.md](adapting.md#author-a-locked-program).
 
 ### Cleanup — Safe Shutdown
