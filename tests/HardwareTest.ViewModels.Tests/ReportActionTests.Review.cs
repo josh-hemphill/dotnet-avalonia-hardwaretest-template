@@ -1,8 +1,11 @@
 using HardwareTest.Core.Credentials;
+using HardwareTest.Core.Reporting;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Settings;
 using HardwareTest.Features.ReportPreview;
 using HardwareTest.ViewModels.Tests.Fakes;
+using MiPdf;
+using MiPdf.Text;
 using Xunit;
 
 namespace HardwareTest.ViewModels.Tests;
@@ -16,6 +19,9 @@ public sealed partial class ReportActionTests
     [InlineData("sign", "prompt", true)]
     [InlineData("save", "pin", false)]
     [InlineData("print", "pin", true)]
+    [InlineData("sign", "read-pin", false)]
+    [InlineData("sign", "rotate-before", false)]
+    [InlineData("save", "rotate-pin", false)]
     [InlineData("sign", "capture", false)]
     [InlineData("save", "signing", false)]
     [InlineData("print", "signing", true)]
@@ -25,14 +31,31 @@ public sealed partial class ReportActionTests
     {
         var store = new FileRunStore(_root);
         var run = await SeedAsync(store, "review");
-        var path = run.Reports[0].PdfPath;
+        var settings = new AppSettings { RequireAttestationBeforeExport = true, AllowPresenceInLieuOfSigning = true, DataDirectory = _root };
+        using var reports = new TypstReportService(store, settings);
+        var rotate = stage is "rotate-before" or "rotate-pin";
+        var before = stage is "before" or "rotate-before";
+        var pin = stage is "pin" or "rotate-pin" or "read-pin";
+        var realPdf = rotate || changeRunOnly;
+        if (realPdf)
+        {
+            var directory = Directory.CreateDirectory(Path.Combine(_root, "reports"));
+            await File.WriteAllTextAsync(Path.Combine(directory.FullName, "certification-report.typ"),
+                "#sys.inputs.planName\n#pagebreak()\nSecond page");
+            run.PlanName = "OriginalPlan";
+            await store.SaveAsync(run);
+            _ = await reports.GenerateReportsAsync(run, [ReportKinds.Certification]);
+        }
+        var path = ReportAttestationService.ResolveWorkingPdfPath(run, ReportKinds.Certification)!;
         var original = await File.ReadAllBytesAsync(path);
-        var settings = new AppSettings { RequireAttestationBeforeExport = true, AllowPresenceInLieuOfSigning = true };
-        var broker = new ReviewBroker { AskForPin = stage == "pin" };
-        var service = new NotifyingAttestation(new FixtureReportAttestationService(broker, store, settings));
+        if (realPdf) Assert.Contains("OriginalPlan", Text(original));
+        var broker = new ReviewBroker { AskForPin = pin };
+        var interrupt = new InterruptedReviewStore(store);
+        var service = new NotifyingAttestation(new FixtureReportAttestationService(broker,
+            stage == "read-pin" ? interrupt : store, settings));
         var actions = new Actions(Path.Combine(_root, "copy.pdf"));
         byte[]? displayed = null;
-        using var vm = new ReportPreviewViewModel(store, new FakeReportService(), attestation: service,
+        using var vm = new ReportPreviewViewModel(store, reports, attestation: service,
             printer: actions, desktop: actions, settings: settings)
         {
             UiScheduler = callback => callback(),
@@ -55,12 +78,12 @@ public sealed partial class ReportActionTests
             _ => vm.SaveCopyCommand,
         };
         var complete = action == "presence" ? vm.UsePresenceCommand : vm.SignAndContinueCommand;
-        if (stage == "before") await ChangeAsync();
+        if (before) await ChangeAsync();
         await request.ExecuteAsync();
-        if (stage != "before")
+        if (!before)
         {
             Assert.True(vm.ShowSigningPrompt, vm.Status);
-            if (stage == "pin")
+            if (pin)
             {
                 await complete.ExecuteAsync();
                 Assert.True(vm.ShowSigningPin, vm.Status);
@@ -69,13 +92,21 @@ public sealed partial class ReportActionTests
             if (stage == "capture") broker.DuringCapture = ChangeAsync;
             else if (stage == "signing") broker.DuringSigning = ChangeAsync;
             else await ChangeAsync();
+            interrupt.FailNextRead = stage == "read-pin";
             await complete.ExecuteAsync();
         }
 
+        Assert.False(interrupt.FailNextRead);
         Assert.Contains("Review it again", vm.Status);
         Assert.Equal(1, vm.CurrentPage);
-        Assert.Equal(await File.ReadAllBytesAsync(path), displayed);
-        Assert.Equal(changeRunOnly, original.SequenceEqual(displayed!));
+        Assert.Equal(await File.ReadAllBytesAsync(vm.PdfPath!), displayed);
+        Assert.NotEqual(original, displayed);
+        if (realPdf)
+        {
+            Assert.NotEqual(path, vm.PdfPath);
+            Assert.Contains("UpdatedPlan", Text(displayed!));
+            Assert.DoesNotContain("OriginalPlan", Text(displayed!));
+        }
         Assert.False(vm.ShowSigningPrompt);
         Assert.False(vm.ShowSigningPin);
         Assert.Empty(vm.SigningPin);
@@ -85,7 +116,7 @@ public sealed partial class ReportActionTests
         var saved = (await store.LoadAsync(run.RunId))!;
         Assert.Empty(saved.Attestations);
         Assert.True(ReportArtifactRoles.IsWorking(Assert.Single(saved.Reports).Role));
-        Assert.Equal(stage is "capture" or "pin" or "signing" ? 1 : 0, broker.Captures);
+        Assert.Equal(pin || stage is "capture" or "signing" ? 1 : 0, broker.Captures);
         Assert.Equal(stage == "signing" ? 1 : 0, broker.Signatures);
         var calls = service.Calls;
         await complete.ExecuteAsync();
@@ -96,7 +127,7 @@ public sealed partial class ReportActionTests
         await request.ExecuteAsync();
         Assert.True(vm.ShowSigningPrompt, vm.Status);
         await complete.ExecuteAsync();
-        if (stage == "pin")
+        if (pin)
         {
             Assert.True(vm.ShowSigningPin, vm.Status);
             vm.SigningPin = "test";
@@ -108,17 +139,30 @@ public sealed partial class ReportActionTests
         var issued = Assert.Single(updated.Reports, r => ReportArtifactRoles.IsIssued(r.Role));
         Assert.Equal(Assert.Single(updated.Attestations).RevisionId, issued.RevisionId);
         Assert.Equal(issued.PdfPath, vm.PdfPath);
+        if (realPdf) Assert.Contains("UpdatedPlan", Text(await File.ReadAllBytesAsync(issued.PdfPath)));
         if (action == "print") Assert.Equal(await File.ReadAllBytesAsync(issued.PdfPath), Assert.Single(actions.PrintBytes));
         else Assert.Empty(actions.Prints);
         if (action is "save" or "presence") Assert.Equal(await File.ReadAllBytesAsync(issued.PdfPath), Assert.Single(actions.SaveBytes));
         else Assert.Empty(actions.Saves);
 
+        static string Text(byte[] bytes)
+        {
+            using var document = PdfDocument.Open(bytes);
+            return PdfTextExtractor.ExtractText(document);
+        }
+
         async Task ChangeAsync()
         {
-            if (changeRunOnly)
+            if (realPdf)
             {
-                run.PlanName = "Changed while reviewing";
+                run.PlanName = "UpdatedPlan";
                 await store.SaveAsync(run);
+                Assert.Equal(original, await File.ReadAllBytesAsync(path));
+                if (rotate)
+                {
+                    _ = await reports.GenerateReportsAsync(run, [ReportKinds.Certification]);
+                    Assert.NotEqual(path, ReportAttestationService.ResolveWorkingPdfPath(run, ReportKinds.Certification));
+                }
             }
             else
             {
@@ -162,6 +206,27 @@ public sealed partial class ReportActionTests
         Assert.False(vm.ShowSigningPrompt);
         Assert.Equal(0, broker.Captures);
         Assert.Empty((await store.LoadAsync(run.RunId))!.Attestations);
+    }
+
+    private sealed class InterruptedReviewStore(FileRunStore inner) : IRunStore
+    {
+        public bool FailNextRead { get; set; }
+        public Task<RunEvidenceSnapshot?> LoadEvidenceSnapshotAsync(string runId, CancellationToken cancellationToken = default)
+        {
+            if (!FailNextRead) return inner.LoadEvidenceSnapshotAsync(runId, cancellationToken);
+            FailNextRead = false;
+            throw new IOException("Interrupted evidence read.");
+        }
+        public string GetRunDirectory(string runId) => inner.GetRunDirectory(runId);
+        public Task<TestRunRecord?> LoadAsync(string runId, CancellationToken cancellationToken = default)
+            => inner.LoadAsync(runId, cancellationToken);
+        public Task<IReadOnlyList<TestRunSummary>> ListAsync(CancellationToken cancellationToken = default)
+            => inner.ListAsync(cancellationToken);
+        public Task SaveAsync(TestRunRecord run, CancellationToken cancellationToken = default)
+            => inner.SaveAsync(run, cancellationToken);
+        public Task PublishReportEvidenceAsync(TestRunRecord run, RunEvidenceSnapshot? baseline,
+            IReadOnlyList<string> workingKinds, CancellationToken cancellationToken = default)
+            => inner.PublishReportEvidenceAsync(run, baseline, workingKinds, cancellationToken);
     }
 
     private sealed class ReviewBroker : IOperatorCredentialBroker

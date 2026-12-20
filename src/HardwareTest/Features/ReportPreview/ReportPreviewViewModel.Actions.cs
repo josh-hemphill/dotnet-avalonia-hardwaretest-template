@@ -22,7 +22,7 @@ public partial class ReportPreviewViewModel
         token.ThrowIfCancellationRequested();
     }
 
-    private async Task ReviewAgainAsync(string path, long version)
+    private async Task ReviewAgainAsync(ReviewedWorkingReport review, long version)
     {
         lock (_selectionLock)
         {
@@ -31,7 +31,7 @@ public partial class ReportPreviewViewModel
             // never restore the old signing request, even if the file reappears.
             _activePreview?.InvalidateReview();
         }
-        var refreshed = await LoadFromPathCoreAsync(path, version).ConfigureAwait(false);
+        var refreshed = await LoadFromPathCoreAsync(review.Path, version, review).ConfigureAwait(false);
         if (refreshed is null) return;
         await RunOnUiAsync(() =>
         {
@@ -55,6 +55,7 @@ public partial class ReportPreviewViewModel
         long version;
         CancellationToken token;
         string? path;
+        ReviewedWorkingReport? displayedReview;
         lock (_selectionLock)
         {
             if (_selectionLoading || (expectedVersion is not null && expectedVersion != _selectionVersion)
@@ -67,19 +68,26 @@ public partial class ReportPreviewViewModel
             version = _selectionVersion;
             token = _selectionCancellation.Token;
             path = PdfPath;
+            displayedReview = action == ActionKind.Open ? null : _activePreview?.Review;
         }
         var selectedPath = path;
         var actionTransition = Guid.NewGuid();
         try
         {
             await BeginActionAsync().ConfigureAwait(false);
-            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            if (string.IsNullOrWhiteSpace(path) || (displayedReview is null && !File.Exists(path)))
             {
                 await RunOnUiAsync(() => { if (version == _selectionVersion) Status = "No PDF selected."; }).ConfigureAwait(false);
                 return;
             }
-            var run = await Task.Run(() => FindRunForPdfAsync(path)).ConfigureAwait(false)
-                ?? throw new InvalidDataException("The selected PDF is not owned by a saved run.");
+            var run = await Task.Run(() => displayedReview is null
+                ? FindRunForPdfAsync(path) : _runStore.LoadAsync(displayedReview.RunId, token), token).ConfigureAwait(false);
+            if (displayedReview is not null && (run is null || !ReportAttestationService.RunOwnsPdf(run, path)))
+            {
+                await ReviewAgainAsync(displayedReview, version).ConfigureAwait(false);
+                return;
+            }
+            if (run is null) throw new InvalidDataException("The selected PDF is not owned by a saved run.");
             _ = run.Reports.FirstOrDefault(report => ReportAttestationService.PathEquals(report.PdfPath, path))
                 ?? throw new InvalidDataException("The selected PDF is not an unambiguous report artifact.");
             if (version != _selectionVersion || token.IsCancellationRequested) return;
@@ -152,16 +160,18 @@ public partial class ReportPreviewViewModel
                     }).ConfigureAwait(false);
                     return;
                 }
-                ReviewedWorkingReport? review;
+                ReviewedWorkingReport review;
+                bool needsRefresh;
                 lock (_selectionLock)
                 {
                     if (version != _selectionVersion || token.IsCancellationRequested) return;
-                    review = _activePreview?.Review;
+                    review = _activePreview?.Review ?? throw new InvalidDataException("Reopen the working report to sign.");
+                    needsRefresh = _activePreview.NeedsRefresh;
                 }
-                if (review is null || !ReportAttestationService.PathEquals(review.Path, path)
+                if (needsRefresh || !ReportAttestationService.PathEquals(review.Path, path)
                     || !await review.IsCurrentAsync(_runStore, run.RunId, kind, token).ConfigureAwait(false))
                 {
-                    await ReviewAgainAsync(path, version).ConfigureAwait(false);
+                    await ReviewAgainAsync(review, version).ConfigureAwait(false);
                     return;
                 }
                 lock (_selectionLock)
@@ -339,7 +349,7 @@ public partial class ReportPreviewViewModel
             {
                 result.Authorization?.Dispose();
                 capture.Dispose();
-                await ReviewAgainAsync(pending.Review.Path, pending.Version).ConfigureAwait(false);
+                await ReviewAgainAsync(pending.Review, pending.Version).ConfigureAwait(false);
                 return;
             }
             if (!result.Succeeded)

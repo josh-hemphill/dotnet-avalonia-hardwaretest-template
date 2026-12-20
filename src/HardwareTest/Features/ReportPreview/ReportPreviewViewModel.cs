@@ -122,7 +122,8 @@ public partial class ReportPreviewViewModel : ReactiveObject, IDisposable
 
     public Task LoadFromPathAsync(string path) => LoadFromPathCoreAsync(path, null);
 
-    private async Task<LoadedSelection?> LoadFromPathCoreAsync(string path, long? expectedVersion)
+    private async Task<LoadedSelection?> LoadFromPathCoreAsync(string path, long? expectedVersion,
+        ReviewedWorkingReport? refresh = null)
     {
         LoadedSelection? selection = null;
         await RunOnUiAsync(() =>
@@ -144,6 +145,23 @@ public partial class ReportPreviewViewModel : ReactiveObject, IDisposable
         _operatorSession?.TouchActivity();
         try
         {
+            TestRunRecord? refreshedRun = null;
+            if (refresh is not null)
+            {
+                try
+                {
+                    (path, refreshedRun) = await refresh.ResolveRefreshAsync(_runStore, _reportService, selection.Token)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    await RunOnUiAsync(() =>
+                    {
+                        if (IsCurrentSelection(selection)) Status = "Report refresh failed: " + ex.Message;
+                    }).ConfigureAwait(false);
+                    return null;
+                }
+            }
             if (!File.Exists(path))
             {
                 await RunOnUiAsync(() =>
@@ -201,6 +219,8 @@ public partial class ReportPreviewViewModel : ReactiveObject, IDisposable
                             throw new InvalidDataException("The working report changed. Reopen it to review.");
                         }
                     }
+                    if (refresh is not null && !refresh.MatchesRefresh(refreshedRun!, working, artifact.Kind))
+                        throw new InvalidDataException("The run changed again during review. Reopen the working report.");
                     evidence = RunEvidenceFiles.Capture(directory, path, RunEvidenceFiles.LocationFor(artifact), Path.GetFileName(path));
                 }
                 using var owned = evidence;

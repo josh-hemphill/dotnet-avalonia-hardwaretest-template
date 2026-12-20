@@ -20,8 +20,17 @@ public partial class ReportPreviewViewModel
     {
         var snapshot = await Task.Run(
             () => OwnedReportSnapshot.Create(capturedPath, selection.Token), selection.Token).ConfigureAwait(false);
-        var preview = new PreviewState(path, summary, snapshot,
-            working is null ? null : snapshot.Review(working, kind, path));
+        PreviewState preview;
+        try
+        {
+            preview = new PreviewState(path, summary, snapshot,
+                working is null ? null : snapshot.Review(working, kind, path));
+        }
+        catch
+        {
+            snapshot.Dispose();
+            throw;
+        }
         return await RenderPageAsync(preview, 1, selection, expectedCount: null).ConfigureAwait(false);
     }
 
@@ -203,8 +212,9 @@ public partial class ReportPreviewViewModel
         ReviewedWorkingReport? review) : IDisposable
     {
         private readonly RefCountDisposable _owner = new(snapshot);
-        public ReviewedWorkingReport? Review { get; private set; } = review;
-        public void InvalidateReview() => Review = null;
+        public ReviewedWorkingReport? Review { get; } = review;
+        public bool NeedsRefresh { get; private set; }
+        public void InvalidateReview() => NeedsRefresh = true;
         public string SelectedPath { get; } = selectedPath;
         public string Summary { get; } = summary;
         public OwnedReportSnapshot Snapshot { get; } = snapshot;

@@ -335,7 +335,18 @@ public class ReportAttestationService : IReportAttestationService
         if (request.IsDiagnosticSelection)
             return Failure(null, "Diagnostic selections cannot be signed or attested by badge presence.");
         using var operation = await ReportRevisions.LockAsync(directory, cancellationToken).ConfigureAwait(false);
-        var (candidate, baseline) = await ReportRevisions.CaptureInputsAsync(request, _runStore, cancellationToken).ConfigureAwait(false);
+        TestRunRecord candidate;
+        RunEvidenceSnapshot? baseline;
+        try
+        {
+            (candidate, baseline) = await ReportRevisions.CaptureInputsAsync(request, _runStore, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (review is not null && ex is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            // A concurrent save can interrupt the initial read itself. Never carry
+            // the pending badge or PIN over to an unverified baseline.
+            return ReviewRequired();
+        }
         if (review is not null && !review.Matches(baseline, reportKind, cancellationToken))
             return ReviewRequired();
         if (candidate.IsDiagnosticSelection)
