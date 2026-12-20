@@ -11,6 +11,7 @@ using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Settings;
 using HardwareTest.Core.StationHealth;
 using HardwareTest.Core.Time;
+using HardwareTest.Features;
 using HardwareTest.Features.Home;
 using HardwareTest.Features.Settings;
 using HardwareTest.OpenTap.Host;
@@ -81,6 +82,7 @@ public sealed class OperatorSettingsWorkflowTests
         var settings = Assert.IsType<SettingsViewModel>(shown.Main.CurrentPage);
         var view = Assert.Single(shown.Window.GetVisualDescendants().OfType<SettingsView>());
         settings.IsEngineerDebugMode = true;
+        await WaitForEndpointEditingAsync(shown.Main);
         await ExpandAsync(view, "Engineer settings");
         await ExpandAsync(view, "Native GPIB endpoints");
         await settings.AddNativeGpibEndpointCommand.ExecuteAsync();
@@ -118,7 +120,7 @@ public sealed class OperatorSettingsWorkflowTests
         var engineerMode = Assert.Single(view.GetVisualDescendants().OfType<CheckBox>(),
             control => Equals(control.Content, "Engineer / debug mode"));
         engineerMode.IsChecked = true;
-        await E2EHarness.PumpUiAsync();
+        await WaitForEndpointEditingAsync(main);
         await ExpandAsync(view, "Native GPIB endpoints");
         Field(view, "Native preset VISA address").Text = "GPIB0::18::INSTR";
         await E2EHarness.PumpUiAsync();
@@ -156,6 +158,12 @@ public sealed class OperatorSettingsWorkflowTests
             button.Command!.Execute(button.CommandParameter);
         }
     }
+
+    // Changing Engineer mode schedules a save that temporarily disables endpoint editing.
+    // Wait for the saved mode to reach the Run page and the endpoint controls to re-enable.
+    private static Task WaitForEndpointEditingAsync(MainWindowViewModel main)
+        => E2EHarness.WaitUntilAsync(() => main.RunTest.IsEngineerDebugMode
+            && main.CurrentPage is SettingsViewModel { CanEditNativeGpibEndpoints: true });
 
     private static async Task ExpandAsync(SettingsView view, string label)
     {
