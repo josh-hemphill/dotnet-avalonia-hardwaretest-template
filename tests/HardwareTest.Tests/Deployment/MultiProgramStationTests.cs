@@ -151,6 +151,69 @@ public sealed class MultiProgramStationTests
     }
 
     [Theory]
+    [InlineData("console", "same")]
+    [InlineData("Console", "same")]
+    [InlineData("console", "different")]
+    public void A_shell_app_id_belongs_to_one_workspace(string secondId, string contents)
+    {
+        using var temp = new TempDataDirectory();
+        var seed = Path.Combine(temp.Path, "seed");
+        var first = Path.Combine(temp.Path, "first");
+        var second = Path.Combine(temp.Path, "second");
+        File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(first, "shell-apps", "console")).FullName, "app"), "same");
+        File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(second, "shell-apps", secondId)).FullName, "app"), contents);
+        StationDeployment.StageShellApp(first, seed, "shell-apps/console", default);
+        var error = Assert.Throws<InvalidDataException>(() =>
+            StationDeployment.StageShellApp(second, seed, "shell-apps/" + secondId, default));
+        Assert.Contains("unique shell app ID", error.Message, StringComparison.Ordinal);
+        Assert.Equal("same", File.ReadAllText(Assert.Single(DeploymentFiles.Tree(seed))));
+    }
+
+    [Theory]
+    [InlineData("same")]
+    [InlineData("changed-source")]
+    [InlineData("changed-target")]
+    public async Task Workspace_install_promotes_only_the_declared_bytes(string mode)
+    {
+        using var temp = new TempDataDirectory();
+        var app = Directory.CreateDirectory(Path.Combine(temp.Path, "app")).FullName;
+        var first = Path.Combine(app, "shared.txt");
+        File.WriteAllText(first, "shared");
+        foreach (var name in new[] { "first", "second" })
+        {
+            var archiveFile = Path.Combine(temp.Path, name + ".TapPackage");
+            var installed = Directory.CreateDirectory(Path.Combine(temp.Path, name)).FullName;
+            var metadata = Directory.CreateDirectory(Path.Combine(installed, "Packages", name)).FullName;
+            File.WriteAllText(Path.Combine(installed, "Packages", ".changeId"), name);
+            File.WriteAllText(Path.Combine(installed, ".lock"), "");
+            File.WriteAllText(Path.Combine(metadata, "package.xml"), $"<Package Name='{name}' Version='1.0.0'/>");
+            File.WriteAllText(Path.Combine(installed, "shared.txt"), "shared");
+            File.WriteAllText(Path.Combine(installed, name + ".txt"), name);
+            using (var archive = ZipFile.Open(archiveFile, ZipArchiveMode.Create))
+            {
+                foreach (var path in new[] { $"Packages/{name}/package.xml", "shared.txt", name + ".txt" })
+                    _ = archive.CreateEntryFromFile(DeploymentFiles.Under(installed, path), path);
+            }
+
+            var manifest = await StationDeployment.CheckPackedFilesAsync(app, [archiveFile], default);
+            if (name == "second" && mode != "same")
+            {
+                File.WriteAllText(Path.Combine(mode == "changed-source" ? installed : app, "shared.txt"), "different");
+                _ = await Assert.ThrowsAsync<InvalidDataException>(() =>
+                    StationDeployment.PublishPackedFilesAsync(installed, app, manifest, default));
+                Assert.Equal("first", File.ReadAllText(Path.Combine(app, "first.txt")));
+                return;
+            }
+
+            await StationDeployment.PublishPackedFilesAsync(installed, app, manifest, default);
+        }
+
+        Assert.Equal(["Packages/first/package.xml", "Packages/second/package.xml", "first.txt", "second.txt", "shared.txt"],
+            DeploymentFiles.Tree(app).Select(path => DeploymentFiles.Relative(app, path)).Order(StringComparer.Ordinal));
+        Assert.Equal("shared", File.ReadAllText(first));
+    }
+
+    [Theory]
     [InlineData("same-bytes")]
     [InlineData("conflict")]
     [InlineData("case-alias")]
@@ -459,6 +522,21 @@ public sealed class MultiProgramStationTests
         _ = await Assert.ThrowsAsync<IOException>(Execute);
     }
 
+    [Theory]
+    [InlineData("dut", -1, 0)]
+    [InlineData("dut", 0, -1)]
+    [InlineData("HEALTH", 0, 0)]
+    [InlineData("", 0, 0)]
+    [InlineData("../other", 0, 0)]
+    [InlineData(null, 0, 0)]
+    public void Smoke_batch_rejects_invalid_counts_or_program_ids(string? secondId, int samples, int rows)
+    {
+        var batch = new StationSmokeReceiptV2(2, Guid.NewGuid().ToString("N"), true, "Passed", samples, rows, [],
+            [new("health", "Passed", "health-run", null), new(secondId!, "Passed", "dut-run", null)]);
+        var json = JsonSerializer.Serialize(batch, StationReceiptJson.Default.StationSmokeReceiptV2);
+        _ = Assert.Throws<JsonException>(() => JsonSerializer.Deserialize(json, StationDeploymentJson.Default.StationSmokeReceipt));
+    }
+
     [Fact]
     public void Single_smoke_receipts_keep_the_original_wire_shape()
     {
@@ -484,6 +562,7 @@ public sealed class MultiProgramStationTests
     [InlineData("nonzero", "dut-run")]
     [InlineData("invalid", null)]
     [InlineData("truncated", null)]
+    [InlineData("oversized", null)]
     public async Task Failed_subset_retains_an_available_child_run_and_bounds_the_error(string mode, string? expectedId)
     {
         using var temp = new TempDataDirectory();
@@ -495,8 +574,19 @@ public sealed class MultiProgramStationTests
             if (mode == "return") return Task.FromResult(child);
             _ = Directory.CreateDirectory(folder);
             var path = Path.Combine(folder, "smoke-receipt.json");
-            if (mode == "truncated") File.WriteAllText(path, "{");
-            else DeploymentFiles.Write(path, child, StationDeploymentJson.Default.StationSmokeReceipt);
+            if (mode == "truncated")
+            {
+                File.WriteAllText(path, "{");
+            }
+            else if (mode == "oversized")
+            {
+                DeploymentFiles.Write(path, child, StationDeploymentJson.Default.StationSmokeReceipt);
+                File.AppendAllText(path, new string(' ', DocumentLimitBytes));
+            }
+            else
+            {
+                DeploymentFiles.Write(path, child, StationDeploymentJson.Default.StationSmokeReceipt);
+            }
             throw new IOException("HardwareTest exited with 1." + new string('x', 4096));
         }
 

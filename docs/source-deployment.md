@@ -67,6 +67,8 @@ The output contains `payload/`, the installed `station/`, and `evidence/` if the
 
 The verified launcher removes inherited `HARDWARETEST_*` overrides and supplies the verified plug-in paths. [Addressed device recovery](registered-device-recovery.md#commission-the-route) therefore stays disabled on this launch path. Keep the verified launcher in place for these installations.
 
+Station recipes, station receipts and individual Operator smoke receipts have a 4 MiB limit, including for v1. Remove duplicate recipe keys before upgrading. Give each baked shell app a unique ID across the station, even if two workspaces build identical app files. A protected v2 build extracts a fresh copy of the pinned release for each workspace pack and each plan inspection. It reuses that scratch space sequentially, so allow extra build time for larger stations.
+
 ### Pair a bench check with a DUT program
 
 The generated starter includes [station-pair.json](../starters/test-set/station-pair.json), a compiled mock bench check and a separate gated Authoring project. Use the matching SDK and platform deployment tool. If installation and administrator provisioning are separate operations, run them in stages.
@@ -77,7 +79,7 @@ The generated starter includes [station-pair.json](../starters/test-set/station-
 ../hardwaretest-kit/deploy/HardwareTest.Deploy verify ../pair-station
 ```
 
-The approved build host must cover the release, Authoring inputs and package pins. Provision the matching [machine policy](machine-policy-v1.md) on the installed station before smoke or launch. The combined `station` command requests all v2 smoke tests automatically. For an external product retain its source pin, build receipt and `productPlugin` identity at station scope. Each program can have a different ID and input fields. [Run the paired example and qualify a profile](../starters/test-set/README.md#install-the-two-program-simulation)
+The approved build host must cover the release, Authoring inputs and package pins. Provision the matching [machine policy](machine-policy-v1.md) on the installed station before smoke or launch. The combined `station` command reads the verified installation receipt and requests all v2 smoke tests automatically. Later edits to the source recipe apply only to the next assembly. For an external product retain its source pin, build receipt and `productPlugin` identity at station scope. Each program can have a different ID and input fields. [Run the paired example and qualify a profile](../starters/test-set/README.md#install-the-two-program-simulation)
 
 ### Start an advanced product test set
 

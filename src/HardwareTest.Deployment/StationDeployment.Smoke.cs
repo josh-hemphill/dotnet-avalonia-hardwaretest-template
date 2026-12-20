@@ -102,13 +102,19 @@ public sealed partial class StationDeployment
             && StationProductPluginFiles.PortableSegment(child.RunId) ? child.RunId : null;
     }
 
+    private static StationSmokeReceipt ReadChildReceipt(string folder)
+    {
+        using var input = ReadStationDocument(Path.Combine(folder, SmokeReceiptName));
+        return JsonSerializer.Deserialize(input, StationDeploymentJson.Default.StationSmokeReceipt)
+            ?? throw new InvalidDataException("The Operator returned an empty smoke receipt.");
+    }
+
     // The Operator can save a failed measurement and its receipt before exiting nonzero.
     private static string? SavedRunId(string folder)
     {
         try
         {
-            var receipt = DeploymentFiles.Read(Path.Combine(folder, SmokeReceiptName), StationDeploymentJson.Default.StationSmokeReceipt);
-            return ChildRunId(receipt);
+            return ChildRunId(ReadChildReceipt(folder));
         }
         catch (Exception error) when (error is IOException or InvalidDataException or JsonException or UnauthorizedAccessException)
         {
@@ -146,7 +152,7 @@ public sealed partial class StationDeployment
         {
             DeploymentFiles.Write(requestPath, request, StationDeploymentJson.Default.StationSmokeRequest);
             _ = await DeploymentProcess.RunAsync(Executable(app, "HardwareTest"), ["--deployment-smoke", requestPath], evidence, timeout.Token).ConfigureAwait(false);
-            return DeploymentFiles.Read(Path.Combine(evidenceDirectory, SmokeReceiptName), StationDeploymentJson.Default.StationSmokeReceipt);
+            return ReadChildReceipt(evidenceDirectory);
         }
         finally { File.Delete(requestPath); }
     }

@@ -217,3 +217,62 @@ test("multi-program recipes pin the shared product independently of program IDs"
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test("station smoke follows the verified installation when the source recipe changes", {
+  skip: process.platform !== "linux" || !nativeStation,
+}, async () => {
+  const parent = await fs.mkdtemp(join(tmpdir(), "ht-station-source-"));
+  try {
+    const kit = join(parent, "kit");
+    const recipe = join(parent, "station.json");
+    const deploy = join(kit, "deploy", "HardwareTest.Deploy");
+    await fs.mkdir(join(kit, "deploy"), { recursive: true });
+    await fs.writeFile(join(kit, "hardwaretest-release.json"), "{}");
+    // Only the native CLI is simulated. Swap the source after install, at verify.
+    await fs.writeFile(deploy, `#!/usr/bin/env node
+const fs = require("node:fs");
+const path = require("node:path");
+const root = path.resolve(__dirname, "../..");
+const [command, dir, dest, ...ids] = process.argv.slice(2);
+switch (command) {
+  case "assemble":
+    fs.mkdirSync(dest);
+    fs.copyFileSync(dir, path.join(dest, "station-receipt.json"));
+    break;
+  case "install":
+    fs.cpSync(dir, dest, { recursive: true });
+    break;
+  case "verify":
+    fs.copyFileSync(path.join(root, "replacement.json"), path.join(root, "station.json"));
+    break;
+  case "smoke":
+    fs.writeFileSync(dest, JSON.stringify({ dir, ids }));
+    break;
+  default: throw new Error(command);
+}
+`, { mode: 0o755 });
+    const pair = { schemaVersion: 2, programs: [{ id: "health" }, { id: "dut" }] };
+    const legacy = { schemaVersion: 1 };
+    const check = async (name: string, original: object, replacement: object, smoke: boolean) => {
+      const output = join(parent, name);
+      await fs.writeFile(recipe, JSON.stringify(original));
+      await fs.writeFile(join(parent, "replacement.json"), JSON.stringify(replacement));
+      const result = await runCapture([process.execPath, tool, "station", kit, recipe, output]);
+      assert.equal(result.code, 0, result.stderr);
+      assert.deepEqual(JSON.parse(await fs.readFile(recipe, "utf8")), replacement);
+      const evidence = join(output, "evidence");
+      if (smoke) {
+        assert.deepEqual(JSON.parse(await fs.readFile(evidence, "utf8")), {
+          dir: join(output, "station"), ids: [],
+        });
+      } else {
+        await assert.rejects(fs.access(evidence), { code: "ENOENT" });
+      }
+    };
+    await check("multi", pair, legacy, true);
+    await check("legacy", legacy, pair, false);
+    await check("legacy-smoke", { ...legacy, smoke: {} }, legacy, true);
+  } finally {
+    await fs.rm(parent, { recursive: true, force: true });
+  }
+});

@@ -139,9 +139,9 @@ public sealed partial class StationDeployment
         if (!paths.TryAdd(file, file)) throw new InvalidDataException($"Conflicting station paths: {file}");
     }
 
-    // Compare ship-manifest package files before OpenTAP unpacks anything into
-    // the shared target. Identical dependencies may occur in several workspaces.
-    internal static async Task CheckPackedFilesAsync(string app, string[] packages, CancellationToken token)
+    // Compare ship-manifest package files with the shared target before
+    // unpacking them into scratch. Identical dependencies may occur in several workspaces.
+    internal static async Task<Dictionary<string, string>> CheckPackedFilesAsync(string app, string[] packages, CancellationToken token)
     {
         var paths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var digests = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -170,6 +170,25 @@ public sealed partial class StationDeployment
                 else if (digests[file] != hash)
                     throw new InvalidDataException($"Conflicting workspace package content: {file}");
             }
+        }
+
+        return digests;
+    }
+
+    // tap also writes its own per-install metadata, including Packages/.changeId.
+    // Only declared package files belong in the shared installation.
+    internal static async Task PublishPackedFilesAsync(string installed, string app, Dictionary<string, string> files, CancellationToken token)
+    {
+        foreach (var (relative, hash) in files)
+        {
+            token.ThrowIfCancellationRequested();
+            var source = DeploymentFiles.Under(installed, relative);
+            var destination = DeploymentFiles.Under(app, relative);
+            if (await DeploymentFiles.HashAsync(source, token).ConfigureAwait(false) != hash)
+                throw new InvalidDataException($"Installed file differs from the selected package: {relative}");
+            if (!File.Exists(destination)) DeploymentFiles.Copy(source, destination);
+            if (await DeploymentFiles.HashAsync(destination, token).ConfigureAwait(false) != hash)
+                throw new InvalidDataException($"Station file differs from the selected package: {relative}");
         }
     }
 

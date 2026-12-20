@@ -167,8 +167,12 @@ internal sealed class StationSmokeReceiptConverter : JsonConverter<StationSmokeR
         }
 
         var batch = root.Deserialize(StationReceiptJson.Default.StationSmokeReceiptV2)!;
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (batch.SchemaVersion != 2 || !Guid.TryParseExact(batch.BatchId, "N", out _) || batch.Reports is null
-            || batch.Programs is not { Length: > 0 } || batch.Programs.Any(item => item?.Result is not ("Passed" or "Failed" or "Omitted")))
+            || batch.Samples < 0 || batch.EvaluatedRows < 0
+            || batch.Programs is not { Length: > 0 and <= StationDeployment.MaximumPrograms }
+            || batch.Programs.Any(item => item?.Result is not ("Passed" or "Failed" or "Omitted")
+                || !StationDeployment.ValidProgramId(item.Id) || !ids.Add(item.Id)))
         {
             throw new JsonException("Invalid smoke batch receipt.");
         }

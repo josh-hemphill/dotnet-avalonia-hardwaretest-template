@@ -49,16 +49,18 @@ public sealed partial class StationDeployment(string recipePath)
             }
 
             await ValidateReleaseAsync(app, release, rid, buildDigest, cancellationToken).ConfigureAwait(false);
-            // Keep every workspace build and validation executable on a pristine,
-            // policy-approved image, even after another program has been staged.
-            var validator = app;
-            if (buildDigest is not null)
+            // OpenTAP may create runtime files during a pack or inspection. Never reuse
+            // that image for the next protected build step, even within one station.
+            async Task WithFreshImageAsync(Func<string, Task> action)
             {
-                validator = Path.Combine(stage, ".validator");
+                var validator = Path.Combine(stage, ".validator");
                 await DeploymentFiles.ExtractReleaseAsync(archive, asset, validator, cancellationToken).ConfigureAwait(false);
                 HardwareTest.MachinePolicy.MachinePolicyStore.LoadRequired(cancellationToken)
-                    .RequireBuildStage(buildDigest, validator, cancellationToken);
+                    .RequireBuildStage(asset.Sha256, validator, cancellationToken);
+                await action(validator).ConfigureAwait(false);
+                Directory.Delete(validator, recursive: true);
             }
+
             foreach (var entry in programs)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -66,10 +68,14 @@ public sealed partial class StationDeployment(string recipePath)
                 {
                     StageProgram(entry, input, app);
                 }
+                else if (version == 1)
+                {
+                    await PackWorkspaceAsync(entry, input, app, stage, rid, asset.Sha256, app, cancellationToken).ConfigureAwait(false);
+                }
                 else
                 {
-                    await PackWorkspaceAsync(entry, input, app, stage, rid, asset.Sha256,
-                        version == 1 ? app : validator, cancellationToken).ConfigureAwait(false);
+                    await WithFreshImageAsync(image => PackWorkspaceAsync(entry, input, app, stage, rid, asset.Sha256,
+                        image, cancellationToken)).ConfigureAwait(false);
                 }
             }
 
@@ -80,8 +86,15 @@ public sealed partial class StationDeployment(string recipePath)
             await StageSettingsAsync(recipe, input, stage, cancellationToken).ConfigureAwait(false);
             var inspectNative = HasStagedNativeGpibRoutes(stage);
             foreach (var plan in plans)
-                await ValidatePlanAsync(validator, plan, plugins, inspectNative, buildDigest, cancellationToken).ConfigureAwait(false);
-            if (buildDigest is not null) Directory.Delete(validator, recursive: true);
+            {
+                Task InspectAsync(string image)
+                {
+                    return ValidatePlanAsync(image, plan, plugins, inspectNative, buildDigest, cancellationToken);
+                }
+
+                if (buildDigest is null) await InspectAsync(app).ConfigureAwait(false);
+                else await WithFreshImageAsync(InspectAsync).ConfigureAwait(false);
+            }
             foreach (var relative in recipe.ReportAssets)
             {
                 DeploymentFiles.Copy(DeploymentFiles.Under(Path.Combine(input, "reports"), relative),
