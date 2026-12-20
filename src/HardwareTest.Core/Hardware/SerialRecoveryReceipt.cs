@@ -42,7 +42,9 @@ internal static partial class SerialRecoveryReceipt
         {
             // Publish a new name without replacing any earlier authorization.
             const uint writeThrough = 8;
-            if (!MoveFileEx(source, destination, writeThrough)) throw IoFailure("publish");
+            var from = WindowsMovePath(Path.GetFullPath(source));
+            var to = WindowsMovePath(Path.GetFullPath(destination));
+            if (!MoveFileEx(from, to, writeThrough)) throw IoFailure("publish");
         }
         else if (OperatingSystem.IsLinux())
         {
@@ -53,6 +55,21 @@ internal static partial class SerialRecoveryReceipt
         {
             throw new PlatformNotSupportedException("Durable station records support Windows and Linux.");
         }
+    }
+
+    // File.Open handles long Windows paths, but our direct MoveFileExW call
+    // needs the extended form. The pending suffix alone can cross MAX_PATH.
+    internal static string WindowsMovePath(string fullPath)
+    {
+        if (fullPath.Length < 260 || fullPath.StartsWith(@"\\?\", StringComparison.Ordinal)
+            || fullPath.StartsWith(@"\\.\", StringComparison.Ordinal))
+        {
+            return fullPath;
+        }
+
+        return fullPath.StartsWith(@"\\", StringComparison.Ordinal)
+            ? @"\\?\UNC\" + fullPath[2..]
+            : @"\\?\" + fullPath;
     }
 
     internal static void FlushLinuxDirectory(string path)
