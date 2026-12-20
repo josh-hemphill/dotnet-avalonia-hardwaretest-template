@@ -13,7 +13,7 @@ public sealed partial class StationDeployment
     private const string HandoffName = "bench-program.json";
 
     internal static async Task StagePackedProgramAsync(string app, string programId, (string Name, string Version) expected,
-        IReadOnlyList<string> packages, CancellationToken token)
+        IReadOnlyList<string> packages, CancellationToken token, bool singlePair = false)
     {
         var payloads = packages.Select(path => (Path: path, Identity: StationWorkspacePackages.ReadIdentity(path),
             Files: ApprovedRootPayload(path))).ToArray();
@@ -40,6 +40,8 @@ public sealed partial class StationDeployment
             token.ThrowIfCancellationRequested();
             if (!names.Add(name)) throw new InvalidDataException($"Duplicate packed path '{name}'.");
             if (name != plan && name.EndsWith(".TapPlan", StringComparison.OrdinalIgnoreCase)) continue;
+            if (singlePair && name != sidecar && name.EndsWith(".program.json", StringComparison.OrdinalIgnoreCase))
+                continue;
             var source = DeploymentFiles.Under(app, name);
             var target = DeploymentFiles.Under(destination, name);
             DeploymentFiles.Copy(source, target);
@@ -52,6 +54,14 @@ public sealed partial class StationDeployment
 
     internal static async Task<string> PrepareProgramAsync(string app, string programId, CancellationToken token)
     {
+        var plan = FindProgram(app, programId);
+        var receipt = Path.Combine(Path.GetDirectoryName(plan)!, HandoffName);
+        await CheckHandoffAsync(plan, receipt, create: true, token).ConfigureAwait(false);
+        return plan;
+    }
+
+    private static string FindProgram(string app, string programId)
+    {
         var root = Path.Combine(app, "Programs");
         var matches = DeploymentFiles.Tree(root)
             .Where(file => file.EndsWith(".TapPlan", StringComparison.OrdinalIgnoreCase)
@@ -63,10 +73,7 @@ public sealed partial class StationDeployment
             throw new InvalidDataException($"Expected one staged program under Programs/{programId}.");
         }
 
-        var plan = matches[0];
-        var receipt = Path.Combine(Path.GetDirectoryName(plan)!, HandoffName);
-        await CheckHandoffAsync(plan, receipt, create: true, token).ConfigureAwait(false);
-        return plan;
+        return matches[0];
     }
 
     private static async Task CheckHandoffAsync(string plan, string receipt, bool create, CancellationToken token)

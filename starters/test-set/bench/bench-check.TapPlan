@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TestPlan type="OpenTap.TestPlan">
+  <Steps>
+    <TestStep type="HardwareTest.OpenTap.Plugins.Basic.TestGroupStep" Id="ac8d6aba-0549-4b9a-bfd5-b63f30afe87a">
+      <AuthoringSection>false</AuthoringSection>
+      <Name Metadata="Step Name">Station Health (Demo)</Name>
+      <ChildTestSteps>
+        <TestStep type="HardwareTest.OpenTap.Plugins.Basic.TestGroupStep" Id="bdb7ed4e-ce54-4877-b00f-ed4ce6127a34">
+          <AuthoringSection>false</AuthoringSection>
+          <Name Metadata="Step Name">Station cal</Name>
+          <ChildTestSteps>
+            <TestStep type="HardwareTest.OpenTap.Plugins.Basic.ReportStationHealthStep" Id="d122d6ee-5970-4a6d-a278-6298bb4a0859">
+              <OffsetVolts>0.002</OffsetVolts>
+              <OffsetLimitLow>-0.01</OffsetLimitLow>
+              <OffsetLimitHigh>0.01</OffsetLimitHigh>
+              <AgeHours>0</AgeHours>
+              <MaxAgeHours>24</MaxAgeHours>
+              <ResultSource>measured</ResultSource>
+              <MockCalPath></MockCalPath>
+              <FailWhenOutOfBand>true</FailWhenOutOfBand>
+              <Name Metadata="Step Name">Report station cal</Name>
+              <ChildTestSteps />
+            </TestStep>
+          </ChildTestSteps>
+        </TestStep>
+        <TestStep type="HardwareTest.OpenTap.Plugins.Basic.TestGroupStep" Id="db9d5dac-fef0-4492-924d-ecc716e412bd">
+          <AuthoringSection>false</AuthoringSection>
+          <Name Metadata="Step Name">Safety</Name>
+          <ChildTestSteps>
+            <TestStep type="HardwareTest.OpenTap.Plugins.Basic.SafeShutdownStep" Id="2a8e60a9-5eba-42a5-b20a-a91ae39d8467">
+              <Instrument type="HardwareTest.OpenTap.Plugins.Basic.MockDmmInstrument">
+                <VisaAddress>MOCK::INSTR0</VisaAddress>
+                <ResourceName>MOCK::INSTR0</ResourceName>
+                <Name>DMM</Name>
+              </Instrument>
+              <Name Metadata="Step Name">Safe Shutdown</Name>
+              <ChildTestSteps />
+            </TestStep>
+          </ChildTestSteps>
+        </TestStep>
+      </ChildTestSteps>
+    </TestStep>
+  </Steps>
+  <Package.Dependencies />
+</TestPlan>
