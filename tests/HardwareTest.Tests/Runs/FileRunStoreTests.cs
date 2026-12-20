@@ -188,6 +188,46 @@ public sealed class FileRunStoreTests
         Assert.Equal(damaged, await File.ReadAllTextAsync(path));
     }
 
+    [Theory]
+    [InlineData(RunResult.Unknown, false, true, 5)]
+    [InlineData(RunResult.Error, false, true, 5)]
+    [InlineData(RunResult.Cancelled, false, true, 5)]
+    [InlineData(RunResult.Passed, true, true, 5)]
+    [InlineData(RunResult.Passed, false, false, 0)]
+    public async Task Failed_delivery_without_a_comparison_requires_explicit_sample_values(
+        RunResult original, bool acquisition, bool hasRules, double value)
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        await store.SaveAsync(new TestRunRecord { RunId = "healthy", Result = RunResult.Passed });
+        var run = ReferenceDelivery(original, acquisition, value);
+        if (!hasRules)
+        {
+            run.ReferenceRules = [];
+            run.ReferenceUses = [];
+            run.ReferenceEvaluations = [];
+            run.ReferenceBackendResult = null;
+        }
+        Assert.Empty(run.ReferenceEvaluations);
+        await store.SaveAsync(run);
+        var restored = Assert.IsType<TestRunRecord>(await store.LoadAsync(run.RunId));
+        Assert.Equal(value, Assert.Single(restored.Samples).Value);
+
+        var path = Path.Combine(store.GetRunDirectory(run.RunId), "run.json");
+        var intact = await File.ReadAllTextAsync(path);
+        await File.WriteAllTextAsync(path + ".bak", intact);
+        var document = JsonNode.Parse(intact)!;
+        Assert.True(document["samples"]![0]!.AsObject().Remove("value"));
+        var damaged = document.ToJsonString();
+        await File.WriteAllTextAsync(path, damaged);
+
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.LoadAsync(run.RunId));
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.LoadEvidenceSnapshotAsync(run.RunId));
+        Assert.Equal("healthy", Assert.Single(await store.ListAsync()).RunId);
+        Assert.Equal(damaged, await File.ReadAllTextAsync(path));
+        Assert.Equal(intact, await File.ReadAllTextAsync(path + ".bak"));
+    }
+
     [Fact]
     public async Task Failed_delivery_allows_an_unavailable_measurement()
     {
@@ -203,6 +243,27 @@ public sealed class FileRunStoreTests
         Assert.False(comparison.Passed);
         Assert.Null(comparison.MeasuredValue);
         Assert.Null(comparison.Deviation);
+    }
+
+    [Fact]
+    public async Task Missing_sample_without_a_comparison_prevents_restoring_a_suite_backup()
+    {
+        using var temp = new TempDataDirectory();
+        var suites = new FileSuiteRunStore(new FileRunStore(temp.RunsDirectory), temp.RunsDirectory);
+        var suite = new SuiteRunRecord
+        {
+            SuiteRunId = "batch",
+            PlanRuns = [new() { RunId = "healthy" }, ReferenceDelivery(RunResult.Unknown)],
+        };
+        var path = Path.Combine(suites.GetSuiteRunDirectory(suite.SuiteRunId), "suite-run.json");
+        var document = JsonSerializer.SerializeToNode(suite, AppJsonContext.Default.SuiteRunRecord)!;
+        Assert.True(document["planRuns"]![1]!["samples"]![0]!.AsObject().Remove("value"));
+        var damaged = document.ToJsonString();
+        await File.WriteAllTextAsync(path + ".bak", damaged);
+
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => suites.LoadAsync(suite.SuiteRunId));
+        Assert.False(File.Exists(path));
+        Assert.Equal(damaged, await File.ReadAllTextAsync(path + ".bak"));
     }
 
     [Fact]

@@ -88,18 +88,18 @@ public static class DocumentSchemaGate
             ? appVersion.GetString() : null;
         var status = Evaluate(documentType, version, currentVersion, writer);
         if (status.Kind == DocumentSchemaKind.Unsupported) throw new UnsupportedDocumentSchemaException(status, path);
-        if (documentType == SchemaDocumentTypes.TestRunRecord && version == SchemaVersions.WorkerLossTestRunRecord
+        if (documentType == SchemaDocumentTypes.TestRunRecord && version >= SchemaVersions.WorkerLossTestRunRecord
             && !status.IsReadOnly && root.TryGetProperty("workerDeliveryResult", out var delivery)
             && delivery.ValueKind != JsonValueKind.Null)
         {
-            RequireDeliveredReferenceInputs(root);
+            RequireDeliveredInputs(root);
         }
         return status;
     }
 
     // Check presence before missing inputs become zero or false. InvalidDataException
     // keeps inconsistent evidence intact during backup recovery.
-    private static void RequireDeliveredReferenceInputs(JsonElement run)
+    private static void RequireDeliveredInputs(JsonElement run)
     {
         static bool Missing(JsonElement row, string field)
         {
@@ -113,18 +113,17 @@ public static class DocumentSchemaGate
             throw new InvalidDataException("A frozen reference reading is missing after worker delivery failed.");
         }
 
-        if (!run.TryGetProperty("referenceEvaluations", out var rows)
-            || rows.ValueKind != JsonValueKind.Array || rows.GetArrayLength() == 0)
-        {
-            return;
-        }
-
-        if (rows.EnumerateArray().Any(row => Missing(row, "referenceValue") || Missing(row, "passed")))
-            throw new InvalidDataException("A reference comparison is incomplete after worker delivery failed.");
+        // A run can deliver measurements without evaluating any reference.
         if (run.TryGetProperty("samples", out var samples) && samples.ValueKind == JsonValueKind.Array
             && samples.EnumerateArray().Any(sample => Missing(sample, "value")))
         {
             throw new InvalidDataException("A measurement value is missing after worker delivery failed.");
+        }
+
+        if (run.TryGetProperty("referenceEvaluations", out var rows) && rows.ValueKind == JsonValueKind.Array
+            && rows.EnumerateArray().Any(row => Missing(row, "referenceValue") || Missing(row, "passed")))
+        {
+            throw new InvalidDataException("A reference comparison is incomplete after worker delivery failed.");
         }
     }
 
