@@ -36,16 +36,23 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
 
     // The aggregate can be absent until the first PDF. Ordinary run writers
     // and report callers must respect the suite already saved under this ID.
-    internal static async Task RequireCompatibleAggregateAsync(TestRunRecord run, IRunStore store, CancellationToken token)
+    internal enum Publication { SingleRun, Member, Aggregate }
+
+    internal static async Task RequireCompatibleAggregateAsync(TestRunRecord run, IRunStore store, CancellationToken token,
+        Publication publication = Publication.SingleRun)
     {
-        if (run.IsDiagnosticSelection) return;
         var root = Path.GetDirectoryName(store.GetRunDirectory(run.RunId))!;
         var path = PathContainment.CombineUnderRoot(root, "suites", Sanitize(run.RunId), "suite-run.json");
         RequireSuiteDocument(path);
         if (!File.Exists(path) && !File.Exists(path + ".bak")) return;
+        if (publication == Publication.Member)
+            throw new InvalidDataException("A member run ID is reserved for a saved suite. Choose a unique run ID.");
         var saved = await new FileSuiteRunStore(store, root).LoadAsync(run.RunId, token).ConfigureAwait(false);
-        if (saved is null || saved.PlanRuns.Any(member => member.IsDiagnosticSelection))
-            throw new InvalidOperationException("Cannot use a saved diagnostic suite ID for an ordinary run or report.");
+        // Only the coordinated suite writer can add a diagnostic member before
+        // the first aggregate, while holding the suite and all member gates.
+        if (saved is null || (saved.PlanRuns.Any(member => member.IsDiagnosticSelection) != run.IsDiagnosticSelection
+            && !(publication == Publication.Aggregate && run.IsDiagnosticSelection)))
+            throw new InvalidOperationException("The requested scope differs from the saved suite. Reload the suite before reporting.");
     }
 
     public Task SaveAsync(SuiteRunRecord suiteRun, CancellationToken cancellationToken = default)
@@ -156,7 +163,7 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
             await CurrentDocumentFile.ValidateWriteDestinationAsync(childPath,
                 AppJsonContext.Default.TestRunRecord, SchemaDocumentTypes.TestRunRecord, SchemaVersions.TestRunRecord,
                 cancellationToken).ConfigureAwait(false);
-            await RequireCompatibleAggregateAsync(child, _runStore, cancellationToken).ConfigureAwait(false);
+            await RequireCompatibleAggregateAsync(child, _runStore, cancellationToken, Publication.Member).ConfigureAwait(false);
             if (render is not null) ReportEvidenceWriteGuard.RequireReportWritable(child, _runStore.GetRunDirectory(child.RunId));
             RunExecutionScopes.RequireConsistentEvidence(child);
             StationHealthEvidence.Validate(child, seal: true);

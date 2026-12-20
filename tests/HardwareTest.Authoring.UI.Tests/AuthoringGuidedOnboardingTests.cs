@@ -15,7 +15,7 @@ public sealed class AuthoringGuidedOnboardingTests
     [AvaloniaTheory]
     [InlineData(false)]
     [InlineData(true)]
-    public void Explicit_mock_voltage_task_uses_shared_document_preview_save_reopen_and_completion(bool demo)
+    public async Task Explicit_mock_voltage_task_uses_shared_document_preview_save_reopen_and_completion(bool demo)
     {
         using var fixture = new AuthoringUiFixture(); _ = fixture.Show();
         var root = Path.Combine(Path.GetDirectoryName(fixture.WorkspaceRoot)!, "first-success");
@@ -76,13 +76,15 @@ public sealed class AuthoringGuidedOnboardingTests
         AuthoringUiFixture.Click(GuidanceUiActions.Action(fixture, "Preview voltage result"));
         Assert.Equal(5, fixture.Window!.FindControl<TabControl>("WorkspaceTabs")!.SelectedIndex);
         AuthoringUiFixture.Click(GuidanceUiActions.Action(fixture, "Save and check draft"));
-        Assert.True(GuidanceUiActions.Feedback(fixture).Text!.Contains("First voltage test complete", StringComparison.Ordinal), GuidanceUiActions.Feedback(fixture).Text);
+        await fixture.WaitForReadinessAsync();
+        Assert.Contains("First voltage test complete", GuidanceUiActions.Feedback(fixture).Text, StringComparison.Ordinal);
         var source = new AuthoringDocumentStore(root).Load("first-voltage").Document!; Assert.False(source.RequiresCompilation);
         AuthoringUiFixture.Click(GuidanceUiActions.Action(fixture, "Leave saved guidance"));
         fixture.ViewModel.Open(root); fixture.ViewModel.SelectProgram("first-voltage"); AuthoringUiFixture.Drain();
         Assert.Equal(metric.NodeId, Measurement(fixture.ViewModel.SelectedProgram!).NodeId);
         AuthoringUiFixture.Click(fixture.Control<Button>("Resume guidance"));
-        Assert.True(GuidanceUiActions.Feedback(fixture).Text!.Contains("First voltage test complete", StringComparison.Ordinal), GuidanceUiActions.Feedback(fixture).Text);
+        await fixture.WaitForReadinessAsync();
+        Assert.Contains("First voltage test complete", GuidanceUiActions.Feedback(fixture).Text, StringComparison.Ordinal);
         GuidanceUiActions.ShowPlanDetails(fixture);
         Assert.Contains("Demo — Mock", fixture.Control<TextBlock>("Guidance hardware mode").Text);
     }

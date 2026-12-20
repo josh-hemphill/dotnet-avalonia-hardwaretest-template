@@ -45,6 +45,19 @@ public sealed class TypstReportLibraryTests
     }
 
     [Fact]
+    public async Task Queued_status_preview_uses_the_scope_at_request_time()
+    {
+        using var temp = new TempDataDirectory();
+        using var reports = new TypstReportService(new FileRunStore(temp.RunsDirectory), new AppSettings { DataDirectory = temp.Path });
+        var run = Run();
+        run.ExecutionScope = RunExecutionScopes.DiagnosticSelection;
+        var pending = reports.CompileTemplateAsync(run);
+        run.ExecutionScope = RunExecutionScopes.FullSuite;
+        Assert.Contains("DIAGNOSTIC SELECTION ONLY", ReadText(await pending), StringComparison.Ordinal);
+        Assert.DoesNotContain("DIAGNOSTIC SELECTION ONLY", ReadText(await reports.CompileTemplateAsync(run)), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Suite_report_rejects_a_diagnostic_member_that_would_overwrite_the_aggregate()
     {
         using var temp = new TempDataDirectory();

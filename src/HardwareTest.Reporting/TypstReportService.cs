@@ -66,7 +66,8 @@ public sealed class TypstReportService(
         // The suite store already holds this gate together with its members.
         using var operation = useSuiteAggregate ? null
             : await ReportRevisions.LockAsync(_runStore.GetRunDirectory(run.RunId), cancellationToken).ConfigureAwait(false);
-        var (candidate, baseline) = await ReportRevisions.CaptureInputsAsync(run, _runStore, cancellationToken).ConfigureAwait(false);
+        var (candidate, baseline) = await ReportRevisions.CaptureInputsAsync(run, _runStore, cancellationToken,
+            useSuiteAggregate ? FileSuiteRunStore.Publication.Aggregate : FileSuiteRunStore.Publication.SingleRun).ConfigureAwait(false);
         RequireMatchingScope(run, baseline?.Run);
         if (useSuiteAggregate)
         {
@@ -75,7 +76,7 @@ public sealed class TypstReportService(
         }
         ReportEvidenceWriteGuard.RequireCompletedAttempt(candidate);
         var normalized = NormalizeKinds(kinds);
-        var artifacts = await GenerateReportsCoreAsync(candidate, normalized, history, compileIdentity, baseline, cancellationToken).ConfigureAwait(false);
+        var artifacts = await GenerateReportsCoreAsync(candidate, normalized, history, compileIdentity, baseline, useSuiteAggregate, cancellationToken).ConfigureAwait(false);
         ReportRevisions.PublishHistory(run, candidate);
         return artifacts;
     }
@@ -86,6 +87,7 @@ public sealed class TypstReportService(
         DutHistoryReport? history,
         ReportAttestation? compileIdentity,
         RunEvidenceSnapshot? baseline,
+        bool useSuiteAggregate,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -128,7 +130,10 @@ public sealed class TypstReportService(
 
             MergeGeneratedArtifacts(run, artifacts);
             saveAttempted = true;
-            await _runStore.PublishReportEvidenceAsync(run, baseline, kinds, cancellationToken).ConfigureAwait(false);
+            if (useSuiteAggregate && _runStore is FileRunStore files)
+                await files.PublishSuiteAggregateAsync(run, baseline, kinds, cancellationToken).ConfigureAwait(false);
+            else
+                await _runStore.PublishReportEvidenceAsync(run, baseline, kinds, cancellationToken).ConfigureAwait(false);
         }
         catch
         {
@@ -218,9 +223,9 @@ public sealed class TypstReportService(
     {
         var normalized = NormalizeKinds([kind]);
         var resolved = normalized[0];
+        var snapshot = ReportRevisions.Clone(run);
         return Task.Run(async () =>
         {
-            var snapshot = ReportRevisions.Clone(run);
             if (!string.IsNullOrWhiteSpace(snapshot.RunId))
             {
                 var stored = await _runStore.LoadAsync(snapshot.RunId, cancellationToken).ConfigureAwait(false);

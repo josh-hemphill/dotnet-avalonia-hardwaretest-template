@@ -65,7 +65,7 @@ public sealed class RunRetentionService(
         if (maxCount > 0)
         {
             var keepable = candidates
-                .Where(c => !c.IsInProgress && !toDelete.Contains(c.DirectoryPath))
+                .Where(c => !c.IsInProgress && !c.IsEmpty && !toDelete.Contains(c.DirectoryPath))
                 .OrderByDescending(c => c.StartedAt)
                 .ToList();
             foreach (var excess in keepable.Skip(maxCount))
@@ -194,6 +194,8 @@ public sealed class RunRetentionService(
                     IsInProgress = IsInProgress(suite.Result),
                 };
             }
+
+            return FromDirectoryTimes(directoryPath);
         }
         catch (Exception ex)
         {
@@ -201,8 +203,6 @@ public sealed class RunRetentionService(
             _log?.Warning(ex, "Run retention protected unreadable record in {Path}", directoryPath);
             return null;
         }
-
-        return FromDirectoryTimes(directoryPath);
     }
 
     private static RunFolderInfo FromDirectoryTimes(string directoryPath)
@@ -213,6 +213,9 @@ public sealed class RunRetentionService(
             DirectoryPath = directoryPath,
             StartedAt = new DateTimeOffset(DateTime.SpecifyKind(created, DateTimeKind.Utc)),
             IsInProgress = false,
+            // A reserved directory, e.g. before the first suite PDF, may age
+            // out normally but must never displace a run from the count limit.
+            IsEmpty = !Directory.EnumerateFileSystemEntries(directoryPath).Any(),
         };
     }
 
@@ -224,5 +227,6 @@ public sealed class RunRetentionService(
         public required string DirectoryPath { get; init; }
         public required DateTimeOffset StartedAt { get; init; }
         public required bool IsInProgress { get; init; }
+        public bool IsEmpty { get; init; }
     }
 }

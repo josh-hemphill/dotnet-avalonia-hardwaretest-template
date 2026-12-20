@@ -383,11 +383,12 @@ public static class AuthoringCli
         var failed = false;
         foreach (var dataset in datasets)
         {
+            var scope = dataset.Identity?.IsDiagnosticSelection == true ? " · Diagnostic selection · preview only" : string.Empty;
             var program = draft.Programs.FirstOrDefault(item =>
                 string.Equals(item.PlanId, dataset.Run.PlanId, StringComparison.OrdinalIgnoreCase));
             if (program is null)
             {
-                output.WriteLine($"skip {dataset.Run.PlanId} {dataset.Path} no matching program");
+                output.WriteLine($"skip {dataset.Run.PlanId} {dataset.Path} no matching program{scope}");
                 continue;
             }
 
@@ -397,12 +398,12 @@ public static class AuthoringCli
                 foreach (var sample in results)
                 {
                     output.WriteLine(
-                        $"ok {program.PlanId} {dataset.Path} {sample.EffectiveMetricKey}={sample.Value}");
+                        $"ok {program.PlanId} {dataset.Path} {sample.EffectiveMetricKey}={sample.Value}{scope}");
                 }
             }
             catch (AuthoringWorkspaceException ex)
             {
-                error.WriteLine($"{dataset.Path}: {ex.Message}");
+                error.WriteLine($"{dataset.Path}: {ex.Message}{scope}");
                 failed = true;
             }
         }

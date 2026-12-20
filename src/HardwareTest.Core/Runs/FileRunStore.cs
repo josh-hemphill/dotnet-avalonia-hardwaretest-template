@@ -76,7 +76,12 @@ public sealed class FileRunStore : IRunStore
         CancellationToken cancellationToken = default)
         => SaveAsync(run, new ReportPublication(baseline, workingKinds), cancellationToken);
 
-    private sealed record ReportPublication(RunEvidenceSnapshot? Baseline, IReadOnlyList<string> WorkingKinds);
+    internal Task PublishSuiteAggregateAsync(TestRunRecord run, RunEvidenceSnapshot? baseline, IReadOnlyList<string> workingKinds,
+        CancellationToken cancellationToken)
+        => SaveAsync(run, new ReportPublication(baseline, workingKinds, FileSuiteRunStore.Publication.Aggregate), cancellationToken);
+
+    private sealed record ReportPublication(RunEvidenceSnapshot? Baseline, IReadOnlyList<string> WorkingKinds,
+        FileSuiteRunStore.Publication Source = FileSuiteRunStore.Publication.SingleRun);
 
     // FileSuiteRunStore holds the ordered batch of member write leases.
     internal Task SaveSuiteMemberAsync(TestRunRecord run, CancellationToken cancellationToken)
@@ -103,7 +108,8 @@ public sealed class FileRunStore : IRunStore
         DocumentSchemaGate.RequireWritable(SchemaDocumentTypes.TestRunRecord, candidate.SchemaVersion,
             SchemaVersions.TestRunRecord, Path.Combine(dir, "run.json"), candidate.AppVersion);
         using var write = writeHeld ? null : await ReportRevisions.LockWriteAsync(dir, cancellationToken).ConfigureAwait(false);
-        await FileSuiteRunStore.RequireCompatibleAggregateAsync(candidate, this, cancellationToken).ConfigureAwait(false);
+        await FileSuiteRunStore.RequireCompatibleAggregateAsync(candidate, this, cancellationToken,
+            publication?.Source ?? FileSuiteRunStore.Publication.SingleRun).ConfigureAwait(false);
         RunEvidenceFiles.BindToRunDirectory(candidate, dir);
         StationHealthEvidence.Validate(candidate, seal: true);
         if (publication is null)

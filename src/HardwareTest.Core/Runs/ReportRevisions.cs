@@ -73,11 +73,12 @@ public static class ReportRevisions
     }
 
     internal static async Task<(TestRunRecord Run, RunEvidenceSnapshot? Baseline)> CaptureInputsAsync(
-        TestRunRecord run, IRunStore store, CancellationToken cancellationToken)
+        TestRunRecord run, IRunStore store, CancellationToken cancellationToken,
+        FileSuiteRunStore.Publication publication = FileSuiteRunStore.Publication.SingleRun)
     {
         var baseline = await store.LoadEvidenceSnapshotAsync(run.RunId, cancellationToken).ConfigureAwait(false);
         var candidate = Clone(baseline?.Run ?? run);
-        await FileSuiteRunStore.RequireCompatibleAggregateAsync(candidate, store, cancellationToken).ConfigureAwait(false);
+        await FileSuiteRunStore.RequireCompatibleAggregateAsync(candidate, store, cancellationToken, publication).ConfigureAwait(false);
         if (baseline is null) await RefreshHistoryAsync(candidate, store, cancellationToken).ConfigureAwait(false);
         RunEvidenceFiles.BindToRunDirectory(candidate, store.GetRunDirectory(candidate.RunId));
         StationHealthEvidence.Validate(candidate, seal: true);
