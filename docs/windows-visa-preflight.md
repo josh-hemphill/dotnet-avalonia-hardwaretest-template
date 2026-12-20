@@ -5,7 +5,7 @@ Use this optional check on an installed physical station after saving the native
 ## Run the check
 
 1. Use the approved Windows x64 Operator installation with its [machine policy](windows-machine-policy.md) and physical admission settings. Save the [native GPIB endpoint list](station-transport-and-acceptance.md#commission-native-gpib-on-a-station) and restart Operator. Leave the bench idle.
-2. In **Instruments**, select **Check VISA runtime**. Read the diagnostic under **Instrument setup**. Use this same button for an offline-qualified installation. The check uses its bound station data folder.
+2. In **Instruments**, select **Check VISA runtime**. Read the diagnostic under **Instrument setup**. Use this same button for an offline-qualified installation. The check uses its bound station data folder. Saving changes to the configured controllers invalidates the displayed inventory even while another page is open. Return to Instruments and check again.
 3. To check a standard deployment from PowerShell, close Operator and run the following from the installation directory. Replace the plan path with the installed program. If the program has additional plugin directories, pass their paths under `seed\plugins` after the plan and before the final flag.
 
 ```powershell

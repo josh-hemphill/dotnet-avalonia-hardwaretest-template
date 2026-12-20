@@ -158,6 +158,57 @@ public sealed class VisaRuntimePreflightTests : IDisposable
         Assert.Empty(vm.DiscoveredVisa);
     }
 
+    [AvaloniaFact]
+    public async Task Changing_saved_controllers_invalidates_only_the_displayed_inventory()
+    {
+        var app = E2EHarness.RequireApp();
+        using var shown = E2EHarness.ShowMainWindow();
+        var store = new SettingsStore(_root.FullName);
+        store.AppSettings.UseMockVisa = false;
+        store.AppSettings.NativeGpibEndpoints = [new("GPIB8::1::INSTR")];
+        var guard = new NoIo();
+        var vm = new InstrumentsViewModel(store, guard, app.Services.GetRequiredService<IOpenTapHostCatalog>(), guard,
+            visaModeController: guard, bench: new BenchOperationCoordinator())
+        {
+            CheckRuntime = expected => new(VisaRuntimeInventory.Inspect(expected, () => true, _ => expected)),
+        };
+        shown.Main.NavigateToPageId("Instruments");
+        shown.Main.CurrentPage = vm;
+        await vm.RefreshSlotsCommand.ExecuteAsync();
+        await E2EHarness.PumpUiAsync();
+        await vm.CheckVisaRuntimeCommand.ExecuteAsync();
+        var success = vm.Status;
+        Assert.Contains("VISA lists", success, StringComparison.Ordinal);
+
+        shown.Main.NavigateToPageId("RunTest");
+        await SaveEndpoint("GPIB8::4::INSTR");
+        Assert.Equal(success, vm.Status);
+        await SaveEndpoint("GPIB9::4::INSTR");
+        shown.Main.NavigateToPageId("Instruments");
+        shown.Main.CurrentPage = vm;
+        await E2EHarness.PumpUiAsync();
+        Assert.Contains("Station configuration changed", vm.Status, StringComparison.Ordinal);
+        var status = Assert.Single(shown.Window.GetVisualDescendants().OfType<TextBlock>(),
+            control => AutomationProperties.GetName(control) == "Instrument setup status" && control.IsEffectivelyVisible);
+        Assert.Equal(vm.Status, status.Text);
+
+        await vm.CheckVisaRuntimeCommand.ExecuteAsync();
+        Assert.Equal(success, vm.Status);
+        vm.FocusProgram("other-program");
+        var navigation = vm.Status;
+        Assert.Contains("was not found", navigation, StringComparison.Ordinal);
+        await SaveEndpoint("GPIB10::4::INSTR");
+        Assert.Equal(navigation, vm.Status);
+        Assert.Equal(0, guard.Calls);
+
+        async Task SaveEndpoint(string endpoint)
+        {
+            store.AppSettings.NativeGpibEndpoints = [new(endpoint)];
+            await store.SaveAppSettingsAsync();
+            await E2EHarness.PumpUiAsync();
+        }
+    }
+
     [AvaloniaTheory]
     [InlineData("kill-failed")]
     [InlineData("exit-delayed")]
@@ -183,6 +234,10 @@ public sealed class VisaRuntimePreflightTests : IDisposable
             await E2EHarness.WaitUntilAsync(() => vm.Status.Contains("exit is unconfirmed", StringComparison.Ordinal));
             await E2EHarness.WaitUntilAsync(() => helper.Rechecked);
             Assert.True(vm.IsBusy);
+            var warning = vm.Status;
+            vm.FocusProgram("unbound", "meter");
+            Assert.Equal(warning, vm.Status);
+            Assert.Contains("Keep the station idle", vm.Status, StringComparison.Ordinal);
             Assert.False(helper.Disposed);
             Assert.False(check.IsCompleted);
             Assert.Equal(1, helper.Kills);
@@ -199,6 +254,8 @@ public sealed class VisaRuntimePreflightTests : IDisposable
         Assert.True(helper.Disposed);
         Assert.False(vm.IsBusy);
         Assert.Contains("has exited", vm.Status, StringComparison.Ordinal);
+        vm.FocusProgram("missing");
+        Assert.Contains("was not found", vm.Status, StringComparison.Ordinal);
         Assert.Equal(0, guard.Calls);
         foreach (var operation in new[] { BenchOperation.Run, BenchOperation.ModeSwap })
         {

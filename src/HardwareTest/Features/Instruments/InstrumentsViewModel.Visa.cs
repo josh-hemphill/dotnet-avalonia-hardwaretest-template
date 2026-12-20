@@ -1,4 +1,5 @@
 using HardwareTest.Core.Hardware;
+using HardwareTest.UiThreading;
 using ReactiveUI;
 using ReactiveUI.Primitives;
 
@@ -6,8 +7,27 @@ namespace HardwareTest.Features.Instruments;
 
 public partial class InstrumentsViewModel
 {
+    private bool _waitingForInventoryExit;
+    private string[]? _displayedControllers;
+
     public ReactiveCommand<RxVoid, RxVoid> CheckVisaRuntimeCommand { get; }
     internal Func<string[], VisaInventoryAttempt> CheckRuntime { get; init; } = VisaPreflightCommand.StartInventory;
+
+    private bool IsCurrentInventory(string[] controllers)
+    {
+        var current = _settingsStore.AppSettings;
+        return VisaRuntimeInventory.CheckMode(current, _visaModeController?.EffectiveUseMockVisa) is null
+            && controllers.SequenceEqual(VisaRuntimeInventory.Controllers(current));
+    }
+
+    private static string InventoryChanged => VisaRuntimeResult.Unverified(
+        "Station configuration changed. Refresh settings and retry.").Message;
+
+    private void OnInventorySettingsSaved(object? sender, EventArgs args) => UiDispatch.Post(() =>
+    {
+        if (_displayedControllers is { } controllers && !IsCurrentInventory(controllers))
+            Status = InventoryChanged;
+    }, UiScheduler);
 
     private async Task CheckVisaRuntimeAsync()
     {
@@ -40,21 +60,34 @@ public partial class InstrumentsViewModel
                 var attempt = await Task.Run(() => CheckRuntime(controllers)).ConfigureAwait(false);
                 if (attempt.PendingExit is { } pending)
                 {
-                    try { await RunOnUiAsync(() => Status = attempt.Result.Message).ConfigureAwait(false); }
+                    try
+                    {
+                        await RunOnUiAsync(() =>
+                        {
+                            _waitingForInventoryExit = true;
+                            _ = this.RaiseAndSetIfChanged(ref _status, attempt.Result.Message, nameof(Status));
+                        }).ConfigureAwait(false);
+                    }
                     finally { await pending.ConfigureAwait(false); }
 
-                    await RunOnUiAsync(() => Status = VisaRuntimeResult.Unverified(
-                        "Inventory helper has exited. Check the vendor runtime before retrying.").Message).ConfigureAwait(false);
+                    await RunOnUiAsync(() =>
+                    {
+                        _waitingForInventoryExit = false;
+                        Status = VisaRuntimeResult.Unverified(
+                            "Inventory helper has exited. Check the vendor runtime before retrying.").Message;
+                    }).ConfigureAwait(false);
                     return;
                 }
 
                 await RunOnUiAsync(() =>
                 {
-                    var current = _settingsStore.AppSettings;
-                    Status = VisaRuntimeInventory.CheckMode(current, _visaModeController?.EffectiveUseMockVisa) is not null
-                        || !controllers.SequenceEqual(VisaRuntimeInventory.Controllers(current))
-                        ? VisaRuntimeResult.Unverified("Station configuration changed. Refresh settings and retry.").Message
-                        : attempt.Result.Message;
+                    if (!IsCurrentInventory(controllers))
+                    {
+                        Status = InventoryChanged;
+                        return;
+                    }
+                    _displayedControllers = controllers;
+                    _ = this.RaiseAndSetIfChanged(ref _status, attempt.Result.Message, nameof(Status));
                 }).ConfigureAwait(false);
             }
             finally { await RunOnUiAsync(() => IsBusy = false).ConfigureAwait(false); }

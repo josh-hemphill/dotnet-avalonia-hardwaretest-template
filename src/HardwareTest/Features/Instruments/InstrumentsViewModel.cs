@@ -58,6 +58,7 @@ public partial class InstrumentsViewModel : ReactiveObject
         Status = "Discover VISA or OpenTAP resources, then set per-plan OpenTAP slot overrides.";
 
         visaModeController?.ModeApplied += OnVisaModeApplied;
+        settingsStore.AppSettingsSaved += OnInventorySettingsSaved;
 
         CheckVisaRuntimeCommand = ReactiveCommand.CreateFromTask(CheckVisaRuntimeAsync);
         RefreshVisaDiscoverCommand = ReactiveCommand.CreateFromTask(RefreshVisaDiscoverAsync);
@@ -155,7 +156,19 @@ public partial class InstrumentsViewModel : ReactiveObject
     [Reactive] private DiscoveredResourceItem? _selectedVisa;
     [Reactive] private OpenTapDiscoveredResourceItem? _selectedOpenTap;
     [Reactive] private SlotOverrideItemViewModel? _selectedSlot;
-    [Reactive] private string _status = string.Empty;
+    private string _status = string.Empty;
+    public string Status
+    {
+        get => _status;
+        set
+        {
+            // Navigation and slot refreshes must leave the helper exit instructions visible.
+            if (_waitingForInventoryExit) return;
+            _displayedControllers = null;
+            _ = this.RaiseAndSetIfChanged(ref _status, value);
+        }
+    }
+
     [Reactive] private bool _isBusy;
     [Reactive] private bool _hasDiscoveredVisa;
     [Reactive] private bool _hasDiscoveredOpenTap;
