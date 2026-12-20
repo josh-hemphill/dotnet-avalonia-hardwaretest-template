@@ -40,6 +40,7 @@ public static class BenchReferenceEvaluator
         DateTimeOffset? expiresAt = null)
     {
         ArgumentNullException.ThrowIfNull(source);
+        if (source.HasWorkerLoss) throw new InvalidOperationException("A worker failure prevents reference qualification.");
         StationHealthEvidence.Validate(source);
         if (source.StationHealth is { VariancePending: true } || source.SuiteHealthVariances is { Count: > 0 })
             throw new InvalidOperationException("A run awaiting station-health variance review cannot qualify a reference.");
@@ -48,7 +49,7 @@ public static class BenchReferenceEvaluator
         var selected = rules.Select(CloneRule).ToArray();
         RequireValidRules(selected);
         if (selected.Length == 0) throw new InvalidOperationException("Select at least one declared reference metric to capture.");
-        if (source.IsSchemaReadOnly || source.SchemaVersion is not (SchemaVersions.PreDiagnosticTestRunRecord or SchemaVersions.TestRunRecord))
+        if (source.IsSchemaReadOnly || source.SchemaVersion is not (SchemaVersions.PreDiagnosticTestRunRecord or 6 or SchemaVersions.TestRunRecord))
             throw new InvalidOperationException("Unsupported or legacy source cannot qualify a bench reference.");
         if (source.Result != RunResult.Passed || source.CompletedAt is null || source.CompletedAt.Value < source.StartedAt)
             throw new InvalidOperationException("Only a successfully completed acquisition or full run can qualify a bench reference.");
@@ -220,6 +221,40 @@ public static class BenchReferenceEvaluator
         }
         if (validUses.Count > 0) evaluations.AddRange(Evaluate(CurrentSamples(run), validUses));
         return evaluations;
+    }
+
+    // A failed delivery can retain a terminal verdict and comparisons, but only for
+    // the frozen inputs and observations from that invocation. Never reopen the catalog.
+    internal static bool MatchesDeliveredEvidence(TestRunRecord run, RunResult original)
+    {
+        var rules = run.ReferenceRules;
+        var uses = run.ReferenceUses;
+        var saved = run.ReferenceEvaluations;
+        if (rules.Count == 0) return uses.Count == 0 && saved.Count == 0;
+        if (run.ReferenceBackendResult != original || ValidateRules(rules).Count != 0) return false;
+        if (run.ExecutionScope == RunExecutionScopes.ReferenceAcquisition)
+            return uses.Count == 0 && saved.Count == 0;
+        if (uses.Count != rules.Count || uses.Any(use => string.IsNullOrWhiteSpace(use.ReferenceId)
+            || !ValidValue(use.ReferenceValue) || !Matches(use.ReferenceValue, use.Rule))
+            || !rules.ToHashSet().SetEquals(uses.Select(use => use.Rule)))
+        {
+            return false;
+        }
+
+        if (original is not (RunResult.Passed or RunResult.Failed)) return saved.Count == 0;
+        if (saved.Count != rules.Count) return false;
+        try
+        {
+            var expected = Evaluate(run, uses);
+            // Human-readable wording can change independently of the comparison.
+            return expected.Count == saved.Count && expected.Zip(saved).All(pair =>
+                !string.IsNullOrWhiteSpace(pair.Second.Message)
+                && pair.First == pair.Second with { Message = pair.First.Message });
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
     }
 
     /// Preserved samples outside this invocation's time/scope are display history, never acceptance inputs.

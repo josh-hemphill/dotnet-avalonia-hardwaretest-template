@@ -48,7 +48,12 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
         var root = Path.GetDirectoryName(directory)!;
         var firstRun = publication == Publication.SingleRun && !SuiteMembership.HasDocument(Path.Combine(directory, "run.json"));
         if (publication == Publication.SingleRun)
-            await SuiteMembership.RequireAvailableAsync(store, root, [run], null, firstRun, token).ConfigureAwait(false);
+        {
+            // A provisional run can already be a suite member. Check before
+            // making it immutable, even when its standalone file still exists.
+            await SuiteMembership.RequireAvailableAsync(store, root, [run], null,
+                checkMembers: firstRun || run.HasWorkerLoss, token).ConfigureAwait(false);
+        }
         var path = PathContainment.CombineUnderRoot(root, "suites", Sanitize(run.RunId), "suite-run.json");
         RequireSuiteDocument(path);
         if (!SuiteMembership.HasDocument(path)) return;
@@ -88,6 +93,8 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
     {
         RequireSuiteIdentity(suiteRun, suiteRun.SuiteRunId);
         ReportEvidenceWriteGuard.RequireDistinctRunDirectories(suiteRun);
+        if (suiteRun.PlanRuns.Any(child => child.HasWorkerLoss))
+            throw new InvalidOperationException("Partial worker diagnostics cannot be used in a suite.");
         if (suiteRun.IsSchemaReadOnly)
         {
             var futureChild = suiteRun.PlanRuns.FirstOrDefault(child => child.IsSchemaReadOnly);
@@ -361,6 +368,8 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
     {
         if (members is null || members.Any(member => member is null))
             throw new InvalidDataException("Saved suite has incomplete member records.");
+        if (members.Any(member => member.HasWorkerLoss))
+            throw new InvalidDataException("A saved suite cannot contain partial worker diagnostics.");
         var result = new Dictionary<string, string>(StringComparer.Ordinal);
         var directories = new HashSet<string>(OperatingSystem.IsWindows()
             ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);

@@ -1,4 +1,6 @@
 using HardwareTest.Core.Runs;
+using HardwareTest.OpenTap.Host;
+using HardwareTest.OpenTap.Host.Worker;
 using Xunit;
 
 namespace HardwareTest.Tests.Runs;
@@ -25,6 +27,107 @@ public sealed class RunComparisonServiceTests
         Assert.True(row.Unavailable);
         Assert.Equal("Measurement units differ", row.UnavailableReason);
         Assert.Null(row.PercentDelta);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CompareToPrevious_rejects_current_worker_failure_without_listing_runs(bool deliveryFailed)
+    {
+        using var directory = new Fixtures.TempDataDirectory();
+        var store = new StaleRunList(new FileRunStore(directory.Path), []);
+        var current = WorkerAttempt("current", DateTimeOffset.UnixEpoch);
+        FailWorker(current, deliveryFailed);
+
+        var report = await new RunComparisonService(store).CompareToPreviousAsync(current);
+
+        Assert.Equal(0, store.ListCount);
+        Assert.Empty(store.LoadedIds);
+        Assert.Equal(current.RunId, report.CurrentRunId);
+        Assert.Null(report.PreviousRunId);
+        Assert.Empty(report.Metrics);
+        Assert.Equal("Partial worker diagnostics are unavailable for measurement comparison.", report.OperatorSummary);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CompareToPrevious_skips_prior_that_failed_after_listing(bool deliveryFailed)
+    {
+        using var directory = new Fixtures.TempDataDirectory();
+        var files = new FileRunStore(directory.Path);
+        var start = DateTimeOffset.UnixEpoch;
+        await files.SaveAsync(SampleRun("oldest", start, "SN-1", "sample", ("VDC", 1)));
+        await files.SaveAsync(SampleRun("previous", start.AddMinutes(1), "SN-1", "sample", ("VDC", 8)));
+        await files.SaveAsync(SampleRun("other-dut", start.AddMinutes(2), "SN-2", "sample", ("VDC", 2)));
+        var attempt = WorkerAttempt("attempt", start.AddMinutes(3));
+        await files.SaveAsync(attempt);
+        var current = SampleRun("current", start.AddMinutes(4), "SN-1", "sample", ("VDC", 9));
+        await files.SaveAsync(current);
+        var store = new StaleRunList(files, await files.ListAsync());
+        FailWorker(attempt, deliveryFailed);
+        await files.SaveAsync(attempt);
+
+        var report = await new RunComparisonService(store).CompareToPreviousAsync(current);
+
+        Assert.Equal("previous", report.PreviousRunId);
+        Assert.Equal(8, Assert.Single(report.Metrics).PreviousMean);
+        Assert.Equal(1, store.ListCount);
+        Assert.Equal(["attempt", "previous"], store.LoadedIds.Where(id => id != current.RunId));
+
+        var direct = await new RunComparisonService(files).CompareAsync(current.RunId, attempt.RunId);
+        Assert.Empty(direct.Metrics);
+        Assert.Equal("Partial worker diagnostics are unavailable for measurement comparison.", direct.OperatorSummary);
+    }
+
+    private static TestRunRecord WorkerAttempt(string id, DateTimeOffset started)
+    {
+        var run = SampleRun(id, started, "SN-1", "sample");
+        run.Selection = OpenTapRunAdmission.Capture(Guid.NewGuid(), null, [], false, null, true).Evidence;
+        run.ExecutionScope = run.Selection.ExecutionScope;
+        run.IsInProgress = true;
+        run.Result = RunResult.Unknown;
+        return run;
+    }
+
+    private static void FailWorker(TestRunRecord run, bool deliveryFailed)
+    {
+        run.IsInProgress = false;
+        run.CompletedAt = run.StartedAt.AddSeconds(30);
+        run.Result = RunResult.Error;
+        if (deliveryFailed)
+        {
+            run.WorkerDeliveryResult = RunResult.Passed;
+            run.ErrorMessage = "Worker delivery failed.";
+            run.Samples.Add(new StoredSample { Channel = "VDC", Value = 100, Timestamp = run.StartedAt });
+        }
+        else
+        {
+            using var recovery = new WorkerProgressRecovery(run.RunId, 1, 1, () => new MemoryStream());
+            recovery.Receive(new() { Message = "Reading", Sample = new("VDC", 0, 100, run.StartedAt) });
+            run.WorkerLoss = recovery.Recover();
+        }
+    }
+
+    private sealed class StaleRunList(IRunStore store, IReadOnlyList<TestRunSummary> summaries) : IRunStore
+    {
+        public int ListCount { get; private set; }
+        public List<string> LoadedIds { get; } = [];
+
+        public Task<IReadOnlyList<TestRunSummary>> ListAsync(CancellationToken cancellationToken)
+        {
+            ListCount++;
+            return Task.FromResult(summaries);
+        }
+
+        public Task<TestRunRecord?> LoadAsync(string runId, CancellationToken cancellationToken)
+        {
+            LoadedIds.Add(runId);
+            return store.LoadAsync(runId, cancellationToken);
+        }
+
+        public Task SaveAsync(TestRunRecord run, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public string GetRunDirectory(string runId) => store.GetRunDirectory(runId);
     }
 
     [Fact]

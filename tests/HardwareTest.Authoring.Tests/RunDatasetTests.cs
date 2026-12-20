@@ -1,7 +1,11 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using HardwareTest.Authoring;
 using HardwareTest.Core.Runs;
+using HardwareTest.Core.Serialization;
 using HardwareTest.OpenTap.Host;
+using HardwareTest.OpenTap.Host.Worker;
+using HardwareTest.OpenTap.Plugins.Basic;
 using Xunit;
 
 namespace HardwareTest.Authoring.Tests;
@@ -220,6 +224,172 @@ public sealed class RunDatasetTests
         Assert.Equal(before, File.ReadAllBytes(path));
     }
 
+    internal static TestRunRecord WorkerFailure(bool deliveryFailed)
+    {
+        var selection = OpenTapRunAdmission.Capture(Guid.NewGuid(), null, [], false, null, true).Evidence;
+        var run = new TestRunRecord
+        {
+            RunId = "attempt",
+            PlanId = "sample",
+            ExecutionScope = selection.ExecutionScope,
+            Selection = selection,
+            StartedAt = DateTimeOffset.UnixEpoch,
+            CompletedAt = DateTimeOffset.UnixEpoch.AddSeconds(1),
+            Result = RunResult.Error,
+        };
+        if (deliveryFailed)
+        {
+            run.WorkerDeliveryResult = RunResult.Passed;
+            run.ErrorMessage = "Worker delivery failed.";
+            run.Samples = [new StoredSample { Channel = "VDC", Value = 10 }];
+        }
+        else
+        {
+            using var recovery = new WorkerProgressRecovery(run.RunId, 1, 1, () => new MemoryStream());
+            recovery.Receive(new() { Message = "Reading", Sample = new("VDC", 0, 10, run.StartedAt) });
+            run.WorkerLoss = recovery.Recover();
+        }
+        return run;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Import_rejects_worker_loss_before_copying_a_recording(bool deliveryFailed)
+    {
+        var root = CopyTemplateWorkspace();
+        try
+        {
+            var workspace = AuthoringWorkspaceLoader.Load(root);
+            var path = Path.Combine(root, "run.json");
+            var run = WorkerFailure(deliveryFailed);
+            File.WriteAllText(path, JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord));
+            Assert.True(RunDatasetCatalog.Load(path).Run.HasWorkerLoss);
+
+            var error = Assert.Throws<AuthoringWorkspaceException>(() => RunDatasetCatalog.Import(workspace, path, "captured", "sample"));
+            Assert.Contains("worker failure", error.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.False(Directory.Exists(RunDatasetCatalog.ResolveRecordingsRoot(workspace)));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Loaded_worker_failure_preserves_diagnostics_but_cannot_supply_preview_samples(bool deliveryFailed)
+    {
+        var root = NewTempDir();
+        try
+        {
+            var path = Path.Combine(root, "run.json");
+            File.WriteAllText(path, JsonSerializer.Serialize(WorkerFailure(deliveryFailed), AppJsonContext.Default.TestRunRecord));
+            var run = RunDatasetCatalog.Load(path).Run;
+            Assert.True(run.HasWorkerLoss);
+            if (deliveryFailed) Assert.Equal(10, Assert.Single(run.Samples).Value);
+            else Assert.Equal(1, run.WorkerLoss!.RetainedSamples);
+
+            var draft = AuthoringRecipeCatalog.Apply(MockDmmDraftFixture.Create("sample"), AuthoringRecipeIds.Acquire);
+            var tile = Assert.Single(BoardPreviewBuilder.Build(draft, run));
+            Assert.Empty(tile.Preview.CannedSamples);
+            Assert.Contains("worker failure", tile.Preview.Note, StringComparison.OrdinalIgnoreCase);
+            Assert.False(RunDatasetCatalog.CanPreviewSamples(run));
+            var error = Assert.Throws<AuthoringWorkspaceException>(() => FormulaDatasetEval.EvaluateProgram(FormulaDraft("sample"), run));
+            Assert.Contains("worker failure", error.Message, StringComparison.OrdinalIgnoreCase);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Loaded_worker_failure_cannot_supply_procedure_row_results(bool deliveryFailed)
+    {
+        var root = NewTempDir();
+        try
+        {
+            var planPath = Path.Combine(root, "sample.TapPlan");
+            var plan = new global::OpenTap.TestPlan();
+            var procedure = new RecordedRowProcedure();
+            procedure.ChildTestSteps.Add(new RecordedRowProcedure());
+            plan.ChildTestSteps.Add(procedure);
+            plan.Save(planPath);
+            _ = Directory.CreateDirectory(Path.Combine(root, "tables"));
+            File.WriteAllText(Path.Combine(root, "tables", "cases.json"), """
+                {"cases":[{"id":"rail","criteria":[{"id":"voltage","unit":"V","low":1,"high":3}]}]}
+                """);
+            var manifest = new AuthoringManifest { ProgramAssets = { ["sample"] = ["tables/cases.json"] } };
+            var editor = new ProcedureEditorSession(new PlanCompiler().Load(planPath), planPath, manifest);
+            Assert.True(editor.CanEdit, editor.InspectionReason);
+            var row = Assert.Single(editor.Items(true, "voltage"));
+            var path = Path.Combine(root, "run.json");
+            var ordinary = new TestRunRecord
+            {
+                RunId = "complete",
+                PlanId = "sample",
+                Result = RunResult.Passed,
+                StartedAt = DateTimeOffset.UnixEpoch,
+                CompletedAt = DateTimeOffset.UnixEpoch.AddSeconds(1),
+                Samples =
+                [
+                    new() { MetricKey = "rail.voltage", Unit = "V", Value = 4, RowVerdict = "Pass" },
+                    new() { MetricKey = "rail.capture.raw", SampleIndex = 0, IsCapture = true },
+                    new() { MetricKey = "rail.capture.raw", SampleIndex = 1, IsCapture = true }
+                ]
+            };
+            File.WriteAllText(path, JsonSerializer.Serialize(ordinary, AppJsonContext.Default.TestRunRecord));
+            Assert.Contains("Recorded Pass · draft band [1, 3] Fail · 2 capture points", editor.RecordedResults(row, RunDatasetCatalog.Load(path)));
+
+            var failure = WorkerFailure(deliveryFailed);
+            if (deliveryFailed) failure.Samples = ordinary.Samples;
+            File.WriteAllText(path, JsonSerializer.Serialize(failure, AppJsonContext.Default.TestRunRecord));
+            var loaded = RunDatasetCatalog.Load(path);
+            Assert.Null(editor.RecordedResults(row, loaded));
+            // A missing summary has no scored rows. Even a stale selection must short-circuit before step lookup.
+            var removedStep = editor.Steps()[0] with { Id = Guid.NewGuid().ToString() };
+            Assert.Null(editor.RecordedResults(removedStep, loaded));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Workspace_refresh_drops_worker_failure_at_selected_path_and_keeps_other_recordings(bool deliveryFailed)
+    {
+        var root = CopyTemplateWorkspace();
+        var vm = new AuthoringWorkspaceViewModel();
+        try
+        {
+            var draft = AuthoringRecipeCatalog.Apply(MockDmmDraftFixture.Create("sample"), AuthoringRecipeIds.Acquire);
+            new PlanCompiler().Save(draft, Path.Combine(root, "sample.TapPlan"));
+            var workspace = AuthoringWorkspaceLoader.Load(root);
+            var source = Path.Combine(root, "run.json");
+            var valid = new TestRunRecord { RunId = "attempt", PlanId = "sample", Samples = [new StoredSample { Channel = "VDC", Value = 2 }] };
+            File.WriteAllText(source, JsonSerializer.Serialize(valid, AppJsonContext.Default.TestRunRecord));
+            var selected = RunDatasetCatalog.Import(workspace, source, "attempt", "sample");
+            vm.Open(root);
+            vm.StopRecovery();
+            vm.SelectDataset(0);
+            Assert.Equal(selected.Path, vm.SelectedDataset!.Path);
+
+            var failure = JsonSerializer.SerializeToUtf8Bytes(WorkerFailure(deliveryFailed), AppJsonContext.Default.TestRunRecord);
+            File.WriteAllBytes(selected.Path, failure);
+            var other = RunDatasetCatalog.Import(workspace, Path.Combine(FindRepoRoot(), "tests", "fixtures", "authoring", "recordings", "sample", "mean-vdc", "run.json"), "other", "sample");
+            Assert.True(await vm.RefreshRecordingsAsync());
+            Assert.Null(vm.SelectedDataset);
+            Assert.Equal(other.Path, Assert.Single(vm.Datasets).Path);
+            Assert.Equal(other.Path, Assert.Single(RunDatasetCatalog.List(workspace)).Path);
+            vm.SelectDataset(0);
+            Assert.Equal(new[] { 1d, 3d }, Assert.Single(vm.BoardTiles).Preview.CannedSamples);
+            Assert.Equal(failure, File.ReadAllBytes(selected.Path));
+        }
+        finally
+        {
+            vm.StopRecovery();
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     [Fact]
     public void Template_workspace_lists_no_recordings()
     {
@@ -313,4 +483,15 @@ public sealed class RunDatasetTests
         throw new InvalidOperationException(
             $"Could not locate dirs.proj above '{AppContext.BaseDirectory}'.");
     }
+}
+
+[global::OpenTap.AllowAnyChild]
+public sealed class RecordedRowProcedure : global::OpenTap.TestStep, IProcedureAuthoring
+{
+    ProcedureEditorProfile IProcedureAuthoring.EditorProfile => new(1, [],
+        [new("tables/cases.json", "Cases", [new("cases", "Case", ["id"], [],
+            [new("criteria", "Criterion", ["id"], [])])], [])]);
+
+    public void ValidateAuthoring() { }
+    public override void Run() { }
 }

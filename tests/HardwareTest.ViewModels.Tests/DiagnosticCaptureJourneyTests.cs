@@ -1,3 +1,4 @@
+using System.Reactive.Concurrency;
 using System.Text.Json;
 using HardwareTest.Core.Engine;
 using HardwareTest.Core.Hardware;
@@ -28,10 +29,12 @@ public sealed class DiagnosticCaptureJourneyTests(ITestOutputHelper output)
                 AppSettings = { UseMockVisa = true, IsEngineerDebugMode = true, CrashEnabled = false, DataDirectory = directory.FullName },
             };
             var runs = new FileRunStore(settings.RunsDirectory);
+            // Queue worker notifications and delayed progress flushes on one UI thread.
+            using var ui = new EventLoopScheduler();
             using var worker = new OpenTapWorkerClient(settings.AppSettings);
             var vm = new RunTestViewModel(worker, worker, worker, new OperatorSession(), new RunControl(new VisaSessionGate()),
                 reports, runs, settings.AppSettings, settings)
-            { IsEngineerDebugMode = true, UiScheduler = action => action() };
+            { IsEngineerDebugMode = true, UiScheduler = action => ui.Schedule(action) };
             vm.ProgramSelection.RequestPlanFilePath = _ => Task.FromResult<string?>(path);
             await vm.ProgramSelection.OpenPlanFileCommand.ExecuteAsync();
             Assert.True(vm.IsSelectedProgramReady, vm.ProgramDetailsText);
@@ -113,7 +116,8 @@ public sealed class DiagnosticCaptureJourneyTests(ITestOutputHelper output)
                 var prompt = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 void OnInteraction(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
                 {
-                    if (vm.Interaction.IsAwaitingOperator) _ = prompt.TrySetResult();
+                    // Let the current frame finish before the test responds to the prompt.
+                    if (vm.Interaction.IsAwaitingOperator) _ = ui.Schedule(() => { _ = prompt.TrySetResult(); });
                 }
 
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));

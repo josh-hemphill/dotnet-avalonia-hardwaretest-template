@@ -8,6 +8,7 @@ public static class RunDatasetBinder
     /// Only the requested producer contributes; executions and repeat iterations remain separate.
     public static IReadOnlyList<IReadOnlyList<StoredSample>> SeriesForProducer(TestRunRecord run, string key, Guid producer)
     {
+        RunDatasetCatalog.RequireNoWorkerLoss(run);
         var candidates = run.Samples.Where(sample => string.Equals(sample.EffectiveMetricKey, key, StringComparison.OrdinalIgnoreCase)).ToArray();
         if (candidates.Any(sample => sample.ProducerStepId is not null)) candidates = [.. candidates.Where(sample => sample.ProducerStepId == producer)];
         return candidates.GroupBy(sample => (sample.ProducerStepId, sample.StepRunId, sample.StepPath, sample.LoopRunId, sample.LoopPath, sample.IterationIndex))
@@ -18,6 +19,7 @@ public static class RunDatasetBinder
     public static IReadOnlyDictionary<string, IReadOnlyList<StoredSample>> SeriesByMetric(TestRunRecord run)
     {
         ArgumentNullException.ThrowIfNull(run);
+        RunDatasetCatalog.RequireNoWorkerLoss(run);
         return run.Samples
             .Where(sample => !string.IsNullOrWhiteSpace(sample.EffectiveMetricKey))
             .GroupBy(sample => sample.EffectiveMetricKey, StringComparer.OrdinalIgnoreCase)

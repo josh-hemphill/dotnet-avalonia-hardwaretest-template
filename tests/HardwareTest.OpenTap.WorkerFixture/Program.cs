@@ -11,6 +11,12 @@ using HardwareTest.OpenTap.Plugins.Basic;
 using Ivi.Visa;
 using CoreSession = HardwareTest.Core.Hardware.IVisaSession;
 
+if (args is ["--worker-loss", var scenario])
+{
+    await WorkerLossFixture.RunAsync(scenario);
+    return;
+}
+
 if (args is ["--offline-journey-operator", var policyPath, var applicationDirectory, .. var command])
 {
     var policy = OfflineJourneyPolicy(policyPath);
@@ -89,7 +95,12 @@ await OpenTapWorkerServer.RunIsolatedAsync(Console.OpenStandardInput(), Console.
         using var worker = System.Diagnostics.Process.GetCurrentProcess();
         worker.Kill();
     },
-    settings => args is ["--lifecycle", var scenario]
+    settings => args is ["--mock-flat"]
+        ? new WorkerTransportComposition(
+            (mock, gate, _) => mock ? (new MockVisaSessionFactory(gate), new MockVisaResourceDiscovery())
+                : throw new InvalidOperationException("Mock only"),
+            (_, _, _) => throw new InvalidOperationException("No native opens"))
+        : args is ["--lifecycle", var scenario]
         ? new LifecycleStation(settings, scenario).Composition
         : new ScriptedStation(settings).Composition);
 

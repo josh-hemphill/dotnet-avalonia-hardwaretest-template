@@ -200,6 +200,17 @@
         <Panel>
           <ScrollViewer x:Name="RunDetailsScroller" Padding="0,0,4,0">
             <StackPanel Spacing="6">
+            <StackPanel IsVisible="{Binding OpenedRun.HasPartialProgress}" Spacing="6">
+              <TextBlock Text="{Binding OpenedRun.WorkerLoss.Description}" FontWeight="SemiBold" TextWrapping="Wrap"
+                         AutomationProperties.Name="Partial worker diagnostics" />
+              <WrapPanel>
+                <Button Content="Earlier" Command="{Binding EarlierProgressCommand}" IsEnabled="{Binding HasEarlierProgress}" />
+                <TextBlock Text="{Binding RecoveryRange}" VerticalAlignment="Center" Margin="10,0" />
+                <Button Content="Later" Command="{Binding LaterProgressCommand}" IsEnabled="{Binding HasLaterProgress}" />
+              </WrapPanel>
+              <SelectableTextBlock Text="{Binding RecoveryText}" TextWrapping="Wrap"
+                                   AutomationProperties.Name="Recovered progress in receipt order" />
+            </StackPanel>
             <StackPanel x:Name="EvaluatedResultsPanel" Spacing="6" IsVisible="{Binding HasEvaluatedRows}">
               <TextBlock Text="Evaluated results" FontWeight="SemiBold" />
               <TextBox x:Name="EvaluatedSearchBox"

@@ -61,7 +61,7 @@ public static class Composition
                 sp.GetRequiredService<IBenchOperationCoordinator>(),
                 sp.GetRequiredService<CrashDossierWriter>(),
                 sp.GetRequiredService<BuildInfo>(),
-                clock: sp.GetRequiredService<IClock>()));
+                clock: sp.GetRequiredService<IClock>(), runStore: sp.GetRequiredService<Core.Runs.IRunStore>()));
         // Same singleton instance for the aggregate and each focused surface (Phase 14).
         // UI process talks to the killable worker; in-process OpenTapSession is the test-only host.
         _ = services.AddSingleton<IOpenTapSession>(sp => sp.GetRequiredService<OpenTapWorkerClient>());
