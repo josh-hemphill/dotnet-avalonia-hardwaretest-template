@@ -161,7 +161,36 @@ public sealed class ElectricalDutyTests
     }
 
     [Fact]
-    public async Task Independent_inspection_requires_its_own_authority_and_invalidates_old_production_qualification()
+    public void Interrupted_observation_preserves_completed_results_but_prevents_automatic_release()
+    {
+        using var station = new TempDataDirectory();
+        using var active = RestorationAttempt.Admit(station.Path)!;
+        var duty = Commit(active);
+        active.RecordShutdown(Power.ActionId, true, "Power off.", DateTimeOffset.UtcNow);
+        var folder = Path.Combine(station.Path, "electrical-shutdown-audit", duty.AttemptId.ToString("N"));
+        var pending = Path.Combine(folder, $"{Plan}.observation.pending-{Guid.NewGuid():N}");
+        File.WriteAllText(pending, "{");
+        var incomplete = Assert.IsType<ElectricalInspection>(RestorationAttempt.Inspection(station.Path));
+        Assert.True(incomplete.ObservationInterrupted);
+        Assert.Equal(Power.ActionId, Assert.Single(incomplete.Observations).ActionId);
+        active.RecordShutdown(Route.ActionId, true, "Route open.", DateTimeOffset.UtcNow);
+        _ = Assert.Throws<InvalidOperationException>(active.ReleaseVerifiedShutdown);
+        active.Dispose();
+        _ = Assert.Throws<InvalidOperationException>(() => RestorationAttempt.Admit(station.Path));
+        var next = Assert.IsType<ElectricalInspection>(ElectricalRecovery.ReadyForClearance(station.Path));
+        Assert.Equal(duty.AttemptId, next.Duty.AttemptId);
+        Assert.True(next.ObservationInterrupted);
+        Assert.Equal(2, next.Observations.Count);
+        Assert.Equal("{", File.ReadAllText(pending));
+        File.Move(pending, pending + "-unexpected");
+        _ = Assert.Throws<InvalidDataException>(() => ElectricalRecovery.ReadyForClearance(station.Path));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Independent_inspection_requires_its_own_authority_and_invalidates_old_production_qualification(
+        bool interruptedRemoval)
     {
         using var station = new TempDataDirectory();
         using var active = RestorationAttempt.Admit(station.Path)!;
@@ -200,6 +229,20 @@ public sealed class ElectricalDutyTests
         Assert.Equal(1, captures);
         Assert.Equal(32, new FileInfo(marker).Length);
         _ = Assert.Throws<InvalidOperationException>(() => RestorationAttempt.Admit(station.Path));
+        if (interruptedRemoval)
+        {
+            // A power loss after the directory flush can leave this second name.
+            var original = Marker(station.Path);
+            var staged = Path.Combine(Path.GetDirectoryName(original)!,
+                Path.GetFileName(original).Replace("electrical-v1-", "electrical-v1-retiring-", StringComparison.Ordinal));
+            File.Move(original, staged);
+            Assert.True(ElectricalRecovery.IsPending(station.Path));
+            _ = Assert.Throws<InvalidOperationException>(() => RestorationAttempt.Admit(station.Path));
+            Assert.Empty(RestorationAttempt.Inspect(station.Path));
+            expected = Assert.IsType<ElectricalInspection>(ElectricalRecovery.ReadyForClearance(station.Path));
+            Assert.Equal(duty.AttemptId, expected.Duty.AttemptId);
+            Assert.Equal("Unconfirmed.", Assert.Single(expected.Observations).Detail);
+        }
         await recovery.ClearAsync(station.Path, expected, true, reason, null);
         Assert.Null(ElectricalRecovery.ReadyForClearance(station.Path));
         Assert.Null(health.ReadForAdmission("bench"));

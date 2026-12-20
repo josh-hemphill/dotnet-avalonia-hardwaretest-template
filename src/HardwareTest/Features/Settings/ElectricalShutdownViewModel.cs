@@ -24,6 +24,7 @@ public sealed partial class ElectricalShutdownViewModel : ReactiveObject
 
     public ReactiveCommand<RxVoid, RxVoid> RefreshCommand { get; }
     public ReactiveCommand<RxVoid, RxVoid> SignCommand { get; }
+    internal event Action? ClearanceAttempted;
     [Reactive] private bool _visible;
     [Reactive] private bool _busy;
     [Reactive] private bool _canSign;
@@ -54,6 +55,8 @@ public sealed partial class ElectricalShutdownViewModel : ReactiveObject
                 $"Station {duty.Station}",
                 $"Plan {duty.PlanSha256}"
             };
+            if (inspection.ObservationInterrupted)
+                lines.Add("Result recording was interrupted. Verify every output independently.");
             foreach (var action in duty.Actions)
             {
                 var observed = inspection.Observations.FirstOrDefault(item => item.ActionId == action.ActionId);
@@ -86,22 +89,22 @@ public sealed partial class ElectricalShutdownViewModel : ReactiveObject
         try
         {
             await Task.Run(() => _recovery.ClearAsync(directory, expected, inspected, reason, pin));
+            _inspection = null;
+            Reason = Checklist = string.Empty;
+            Status = "Electrical inspection recorded. Resolve any other pending actions and repeat station qualification before production.";
         }
         catch (Exception error) when (ExpectedFailure(error))
         {
             Status = $"Electrical clearance refused. Refresh the checklist before retrying. {error.Message}";
-            CanSign = false;
-            return;
         }
         finally
         {
+            CanSign = false;
             Busy = false;
             Inspected = false;
+            // A storage failure can occur after some qualifications have already been retired.
+            ClearanceAttempted?.Invoke();
         }
-        _inspection = null;
-        CanSign = false;
-        Reason = Checklist = string.Empty;
-        Status = "Electrical inspection recorded. Resolve any other pending actions and repeat station qualification before production.";
     }
 
     private static bool ExpectedFailure(Exception error)

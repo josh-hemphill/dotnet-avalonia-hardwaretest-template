@@ -28,10 +28,12 @@ before beginning; physical runs refuse unclassified steps without an explicit IE
 
 Safe shutdown is not charged to the ordinary-work meter. It remains a separate,
 finite cleanup path so exhaustion cannot consume the authority needed to issue the
-bounded output-off and reset sequence. If ordinary work or the execution deadline
-is exhausted, the host pre-reserves and invokes each enabled, explicitly bounded
-cleanup step that has not already started exactly once before releasing run
-ownership. Plan-defined cleanup without a trusted bound is refused during preflight.
+bounded output-off and reset sequence. For runs without enrolled owners, the
+host reserves each enabled, explicitly bounded cleanup step in advance. If ordinary
+work or the execution deadline is exhausted, it invokes each such step that has yet
+to start once before releasing run ownership. In the [isolated Worker fixture](advanced-instrument-workflows.md),
+enrolled supplies use the reserved Worker shutdown path instead. Both paths preserve
+the original resource error. Preflight refuses plan-defined cleanup without a trusted bound.
 
 ## Runtime exhaustion
 

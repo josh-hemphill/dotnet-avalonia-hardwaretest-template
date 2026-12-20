@@ -35,6 +35,15 @@ internal sealed partial class LifecycleStation
                 Outputs = "psu:1"
             };
             parent.ChildTestSteps.Add(new Drive { Name = owner.Name, Instrument = owner, Station = this });
+            if (_scenario == "dc-resource-limit")
+            {
+                plan.ChildTestSteps.Add(new ScriptedStation.RecordingShutdown
+                {
+                    Name = "Independent cleanup",
+                    Instrument = owner,
+                    Trace = _directory
+                });
+            }
             if (_scenario is "dc-normal" or "dc-verified")
                 plan.ChildTestSteps.Add(new DeviceOperationStep { Name = "Ordinary shutdown", Instrument = owner, Operation = "Shutdown" });
             if (_scenario == "dc-verified")
@@ -90,7 +99,7 @@ internal sealed partial class LifecycleStation
         }
     }
 
-    public sealed class Drive : TestStep, IRegisteredDeviceStep, IExecutionResourceCost
+    public sealed class Drive : RuntimeAwareTestStep, IRegisteredDeviceStep, IExecutionResourceCost
     {
         internal LifecycleStation Station { get; init; } = null!;
         public RegisteredInstrument Instrument { get; set; } = null!;
@@ -123,6 +132,8 @@ internal sealed partial class LifecycleStation
 
                 if (Station._scenario is "dc-stop" or "dc-safety" or "dc-expired" or "dc-no-ack")
                     Station.Park("active", "release");
+                // Force a runtime overrun after ON without issuing another transfer.
+                if (Station._scenario == "dc-resource-limit") ReserveHardwareOperations(int.MaxValue);
                 if (Station._scenario == "dc-fault") throw new IOException("Synthetic step failure");
                 UpgradeVerdict(Verdict.Pass);
             }

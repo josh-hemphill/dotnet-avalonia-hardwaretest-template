@@ -8,7 +8,11 @@ namespace HardwareTest.Core.Hardware;
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record ShutdownObservation(string DutyHash, string ActionId, bool Verified, string Detail, DateTimeOffset RecordedAt);
 
-public sealed record ElectricalInspection(ElectricalDuty Duty, IReadOnlyList<ShutdownObservation> Observations);
+public sealed record ElectricalInspection(ElectricalDuty Duty, IReadOnlyList<ShutdownObservation> Observations)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ObservationInterrupted { get; init; }
+}
 
 internal sealed partial class RestorationAttempt
 {
@@ -50,15 +54,27 @@ internal sealed partial class RestorationAttempt
         var folder = AttemptFolder(directory, duty);
         var observations = new Dictionary<string, ShutdownObservation>(StringComparer.Ordinal);
         if (!HasStationDirectory(folder)) return new(duty, []);
+        var interrupted = false;
         foreach (var path in Directory.EnumerateFileSystemEntries(folder))
         {
             RequireRegular(path);
+            // PublishNew can leave a partial write. Keep the complete records for
+            // the checklist, but never infer an action or outcome from a fragment.
+            var name = Path.GetFileName(path);
+            if (name.Length == 64 + ".observation.pending-".Length + 32
+                && name.AsSpan(64).StartsWith(".observation.pending-", StringComparison.Ordinal)
+                && name.Take(64).All(char.IsAsciiHexDigit) && Guid.TryParseExact(name.AsSpan(^32), "N", out _))
+            {
+                interrupted = true;
+                continue;
+            }
+
             using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
             if (stream.Length is <= 0 or > 8192)
                 throw new InvalidDataException("Invalid electrical observation size.");
             var bytes = new byte[stream.Length];
             stream.ReadExactly(bytes);
-            if (Path.GetFileName(path) != ObservationName(bytes))
+            if (name != ObservationName(bytes))
                 throw new InvalidDataException("Invalid electrical shutdown observation.");
             var item = JsonSerializer.Deserialize(bytes, AppJsonContext.Default.ShutdownObservation);
             if (item is null || item.DutyHash != expectedHash || item.RecordedAt == default || !Valid(item.Detail, 512)
@@ -70,7 +86,8 @@ internal sealed partial class RestorationAttempt
         }
 
         return new(duty, duty.Actions.Where(action => observations.ContainsKey(action.ActionId))
-            .Select(action => observations[action.ActionId]).ToArray());
+            .Select(action => observations[action.ActionId]).ToArray())
+        { ObservationInterrupted = interrupted };
     }
 
     internal void RecordShutdown(string actionId, bool verified, string detail, DateTimeOffset at)
@@ -115,7 +132,8 @@ internal sealed partial class RestorationAttempt
             {
                 var duty = CurrentDuty();
                 var recorded = Inspection(_directory);
-                if (_shutdownUncertain || recorded is null || recorded.Observations.Count != duty.Actions.Count
+                if (_shutdownUncertain || recorded is null || recorded.ObservationInterrupted
+                    || recorded.Observations.Count != duty.Actions.Count
                     || !recorded.Observations.All(item => item.Verified && _observed.TryGetValue(item.ActionId, out var prior) && item == prior))
                 {
                     throw new InvalidOperationException("Electrical shutdown unverified. Check every output independently.");
@@ -147,11 +165,17 @@ internal sealed partial class RestorationAttempt
 
     private static void RemoveDuty(string directory, string name)
     {
-        var root = EnsureRoot(directory);
-        var path = Path.Combine(root, name);
-        RequireRegular(path);
-        _ = ReadElectrical(directory, path);
-        File.Delete(path);
-        if (OperatingSystem.IsLinux()) SerialRecoveryReceipt.FlushLinuxDirectory(root);
+        var duty = InspectElectrical(directory, out var path);
+        if (path is null || duty is null || DutyName(EncodeDuty(duty)) != name)
+            throw new InvalidDataException("The electrical inspection changed before removal.");
+
+        // Both names block admission. Keep the only duty through the directory flush,
+        // including when a fresh inspection retries an interrupted removal.
+        var target = Path.GetFileName(path) == name ? RetiringName(name) : name;
+        var staged = Path.Combine(Path.GetDirectoryName(path)!, target);
+        SerialRecoveryReceipt.MoveNew(path, staged);
+        // The audit is already durable. Unlink is the commit point. If a power loss
+        // restores the staged name, the next admission requires a fresh inspection.
+        File.Delete(staged);
     }
 }

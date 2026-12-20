@@ -29,6 +29,10 @@ Drain the station and restart Operator and its workers to change or revoke autho
 
 The electrical duty lives under `physical-restoration` so earlier releases also refuse to start with an unresolved record. The `electrical-shutdown-audit` directory holds individual results and inspection evidence. A receipt can survive an interrupted clearance. The pending duty remains authoritative until clearance completes. Preserve both directories, station health data and all other fences during backup, migration and rollback. Never remove or rename a duty to unblock a station.
 
+If Settings reports that recording was interrupted, the checklist shows only completed results. A positive result for an individual output does not clear the inspection. The worker may have lost contact during release. Verify every listed output independently, including those with a recorded result. Settings refreshes production readiness after each clearance attempt, including a partial failure. Training qualifications remain separate.
+
+During removal, the software first records the outcome and then moves the pending duty to another blocking name in the same folder. Both names require inspection. Only after that move completes does it delete the record. If storage fails, or power loss restores the pending name, keep the station isolated and refresh the checklist. Repeat the independent inspection before clearance. Never delete or rename either file by hand. If the checklist cannot load, keep the station isolated and contact station support.
+
 ## Roll back
 
 Drain Operator and its workers. Keep the station blocked while any duty remains unresolved. Resolve it with the matching tools under the station procedure before returning to an older build. Preserve the full data directory, use matched application and worker versions and repeat qualification before production.

@@ -93,6 +93,7 @@ public sealed class WorkerShutdownTests
     [InlineData("verified", RunResult.Passed)]
     [InlineData("early", RunResult.Passed)]
     [InlineData("fault", RunResult.Error)]
+    [InlineData("resource-limit", RunResult.Error)]
     [InlineData("parallel", RunResult.Passed)]
     [InlineData("detached", RunResult.Passed)]
     [InlineData("busy", RunResult.Error, true)]
@@ -288,6 +289,12 @@ public sealed class WorkerShutdownTests
                 var summary = WorkerProtocol.ReadPayload(response, WorkerJsonContext.Default.WorkerRunResult)!.Summary;
                 output.WriteLine($"{mode} {summary.Result} {summary.ErrorMessage}");
                 Assert.Equal(expected, summary.Result);
+                if (mode == "resource-limit")
+                {
+                    Assert.Equal("Execution resource limit exceeded: Run exceeded the hardware-operation budget.", summary.ErrorMessage);
+                    Assert.Contains(snapshot.StepTree, step => step.Enabled && step.Name == "Independent cleanup");
+                    Assert.False(File.Exists(Path.Combine(root.Path, "recorded-cleanup")));
+                }
                 if (mode != "lost") Assert.Equal(expected, Assert.Single(terminal));
             }
             if (restoration is not null)
@@ -466,7 +473,7 @@ public sealed class WorkerShutdownTests
 
     private static void AssertTrace(Entry[] events, string mode)
     {
-        if (mode is "paused" or "paused-prompt")
+        if (mode is "paused" or "paused-prompt" or "resource-limit")
         {
             string[] gate = mode == "paused" ? ["paused", "cancelled"] : [];
             Assert.Equal(["open", "on", "drain", "finally", .. gate, "off", "verify", "close", "released"],
@@ -521,7 +528,7 @@ public sealed class WorkerShutdownTests
         Assert.All(events.Where(e => e.Event == "finally"), e =>
         {
             Assert.True(e.Open);
-            if (mode is "stop" or "safety" or "no-ack" or "expired")
+            if (mode is "stop" or "safety" or "no-ack" or "expired" or "resource-limit")
                 Assert.True(e.Run && e.Broker && e.Tap);
         });
     }

@@ -63,6 +63,7 @@ public partial class SettingsViewModel : ReactiveObject
         _serialRecovery = serialRecovery;
         _restorationRecovery = restorationRecovery;
         ElectricalShutdown = new(settingsStore, electricalRecovery);
+        ElectricalShutdown.ClearanceAttempted += RefreshStationHealthSummary;
         _buildInfo = buildInfo ?? BuildInfo.FromAssembly(typeof(SettingsViewModel).Assembly);
         var s = settingsStore.AppSettings;
         // Prefer the live factory mode so the checkbox never claims a mode the DI façade is not using.

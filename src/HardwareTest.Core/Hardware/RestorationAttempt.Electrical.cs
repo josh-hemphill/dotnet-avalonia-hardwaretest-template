@@ -20,6 +20,7 @@ internal sealed partial class RestorationAttempt
     // unrecognized name. A separate directory would lose that rollback fence.
     private const string Prefix = "electrical-v1-";
     private const string Suffix = ".duty";
+    private const string Retiring = "retiring-";
     private const int MaxElectricalBytes = 128 * 1024;
     private string? _electricalName;
 
@@ -68,7 +69,11 @@ internal sealed partial class RestorationAttempt
     }
 
     internal static ElectricalDuty? InspectElectrical(string directory)
+        => InspectElectrical(directory, out _);
+
+    private static ElectricalDuty? InspectElectrical(string directory, out string? marker)
     {
+        marker = null;
         ElectricalDuty? duty = null;
         foreach (var path in Directory.EnumerateFileSystemEntries(EnsureRoot(directory)))
         {
@@ -78,13 +83,19 @@ internal sealed partial class RestorationAttempt
             if (!IsElectricalRecord(name) || duty is not null)
                 throw new InvalidDataException("Unexpected electrical shutdown records. Keep the station isolated and contact station support.");
             duty = ReadElectrical(directory, path);
+            marker = path;
         }
         return duty;
     }
 
     private static bool IsElectricalRecord(string name)
-        => name.Length == Prefix.Length + 64 + Suffix.Length && name.StartsWith(Prefix, StringComparison.Ordinal)
-            && name.EndsWith(Suffix, StringComparison.Ordinal);
+        => name.StartsWith(Prefix, StringComparison.Ordinal)
+            && name.EndsWith(Suffix, StringComparison.Ordinal)
+            && (name.Length == Prefix.Length + 64 + Suffix.Length
+                || (name.Length == Prefix.Length + Retiring.Length + 64 + Suffix.Length
+                    && name.StartsWith(Prefix + Retiring, StringComparison.Ordinal)));
+
+    private static string RetiringName(string name) => name.Insert(Prefix.Length, Retiring);
 
     private static string DutyName(byte[] content)
         => Prefix + Convert.ToHexStringLower(SHA256.HashData(content)) + Suffix;
@@ -104,7 +115,9 @@ internal sealed partial class RestorationAttempt
             throw new InvalidDataException("Invalid electrical shutdown record size.");
         var bytes = new byte[stream.Length];
         stream.ReadExactly(bytes);
-        if (Path.GetFileName(path) != DutyName(bytes))
+        var name = DutyName(bytes);
+        var actual = Path.GetFileName(path);
+        if (actual != name && actual != RetiringName(name))
             throw new InvalidDataException("Electrical shutdown record damaged. Keep the station isolated.");
         var duty = JsonSerializer.Deserialize(bytes, AppJsonContext.Default.ElectricalDuty)
             ?? throw new InvalidDataException("Empty electrical shutdown record.");

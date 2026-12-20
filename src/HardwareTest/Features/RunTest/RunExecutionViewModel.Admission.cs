@@ -15,17 +15,19 @@ public sealed partial class RunExecutionViewModel
     private string? RestorationBlock()
     {
         if (string.IsNullOrWhiteSpace(_settings.DataDirectory)) return null;
+        var check = "electrical shutdown";
         try
         {
             if (ElectricalRecovery.IsPending(_settings.DataDirectory))
                 return "Electrical shutdown unverified. Keep the station isolated. Open Settings → Electrical shutdown.";
+            check = "physical restoration";
             return RestorationRecovery.Inspect(_settings.DataDirectory).Count == 0 ? null
                 : "Physical restoration pending. Verify equipment safety independently, then open Settings → Physical restoration.";
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException
             or ArgumentException or InvalidOperationException or System.Text.Json.JsonException)
         {
-            return $"Cannot verify physical restoration. {error.Message}";
+            return $"Cannot verify {check}. {error.Message}";
         }
     }
 
