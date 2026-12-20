@@ -1,7 +1,6 @@
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
-using Avalonia.Threading;
 using HardwareTest.Core.Crash;
 using HardwareTest.Core.Diagnostics;
 using HardwareTest.Core.Engine;
@@ -113,18 +112,19 @@ public partial class App : Application
             };
         }
 
-        // First paint (or headless E2E) before OpenTAP plugin search / plan load / retention.
+        // Startup can outlive a headless application. Keep its callbacks on
+        // this application's dispatcher even while the next one initializes.
         _ = DeferredStartup.RunProtectedAsync(
             token => RunDeferredStartupWorkAsync(shell, token),
             _startupCts.Token,
             async () =>
             {
-                await Dispatcher.UIThread.InvokeAsync(shell.CompleteStartup);
+                await Dispatcher.InvokeAsync(shell.CompleteStartup);
             },
             async ex =>
             {
                 Log.Warning(ex, "Deferred startup work failed");
-                await Dispatcher.UIThread.InvokeAsync(() =>
+                await Dispatcher.InvokeAsync(() =>
                 {
                     shell.StartupStatus = $"Startup warning: {ex.Message}";
                 });
@@ -151,7 +151,7 @@ public partial class App : Application
         await SetStartupStatusAsync(shell, "Loading programs…");
         cancellationToken.ThrowIfCancellationRequested();
         // Bind collections on the UI thread while the startup overlay is visible.
-        await Dispatcher.UIThread.InvokeAsync(async () =>
+        await Dispatcher.InvokeAsync(async () =>
         {
             cancellationToken.ThrowIfCancellationRequested();
             await shell.RunTest.WarmProgramsAsync(cancellationToken).ConfigureAwait(true);
@@ -172,8 +172,8 @@ public partial class App : Application
             cancellationToken).ConfigureAwait(false);
     }
 
-    private static Task SetStartupStatusAsync(MainWindowViewModel shell, string status)
-        => Dispatcher.UIThread.InvokeAsync(() => shell.StartupStatus = status).GetTask();
+    private Task SetStartupStatusAsync(MainWindowViewModel shell, string status)
+        => Dispatcher.InvokeAsync(() => shell.StartupStatus = status).GetTask();
 
     private void ReconcileDanglingRuns()
     {
@@ -242,7 +242,7 @@ public partial class App : Application
                 return;
             }
 
-            Dispatcher.UIThread.Post(() => ClockSkewNotification.Apply(shell.ShellNotification, result));
+            Dispatcher.Post(() => ClockSkewNotification.Apply(shell.ShellNotification, result));
         }
         catch (Exception ex)
         {
