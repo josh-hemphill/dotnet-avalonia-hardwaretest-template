@@ -311,7 +311,7 @@ public static class ReportWorkerClient
                 .AsTask().WaitAsync(maxWallTime, cancellationToken).ConfigureAwait(false);
             if (readyCount != 1 || ready[0] != WorkerReadyByte)
                 throw new InvalidOperationException("Report worker did not confirm sandbox and resource limits.");
-            var startSignal = new byte[] { WorkerStartByte };
+            var startSignal = "T"u8.ToArray();
             await standardInput.WriteAsync(startSignal, cancellationToken).ConfigureAwait(false);
             await standardInput.FlushAsync(cancellationToken).ConfigureAwait(false);
             standardInput.Close();
@@ -363,7 +363,9 @@ public static class ReportWorkerClient
                 if (process.TotalProcessorTime > ReportWorkerLimits.MaxCpuTime)
                     throw new InvalidDataException("Report worker exceeded its CPU-time limit.");
             }
-            catch (InvalidOperationException) when (process.HasExited)
+            // A short-lived renderer can exit between HasExited and the OS statistics read.
+            // On Linux, Process.GetStat reports that race as a Win32Exception.
+            catch (Exception error) when (error is InvalidOperationException or Win32Exception && process.HasExited)
             {
                 break;
             }
@@ -457,12 +459,15 @@ public static class ReportWorkerClient
         bool isLinux,
         bool isMacOS)
     {
-        var supported = isLinux && architecture == Architecture.X64
-            || isWindows && architecture == Architecture.X64
-            || isMacOS && architecture == Architecture.Arm64;
+        var supported = (isLinux && architecture == Architecture.X64)
+            || (isWindows && architecture == Architecture.X64)
+            || (isMacOS && architecture == Architecture.Arm64);
         if (!supported)
+        {
             throw new PlatformNotSupportedException(
                 $"The report worker has no sandbox for {rid}.");
+        }
+
         var fileName = isWindows ? ExecutableName + ".exe" : ExecutableName;
         var packaged = Path.Combine(baseDirectory, "report-worker", rid, fileName);
         if (File.Exists(packaged)) return packaged;
@@ -551,7 +556,7 @@ public static class ReportWorkerClient
     {
         cancellationToken.ThrowIfCancellationRequested();
         using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (input.Length < 1 || input.Length > limit || requireExactLimit && input.Length != limit)
+        if (input.Length < 1 || input.Length > limit || (requireExactLimit && input.Length != limit))
             throw new InvalidDataException($"Report worker returned an invalid {label} size.");
         if (input.Length > int.MaxValue) throw new InvalidDataException($"Report worker {label} is too large.");
         var bytes = new byte[(int)input.Length];

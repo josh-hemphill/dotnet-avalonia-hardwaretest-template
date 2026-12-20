@@ -51,10 +51,12 @@ public static class DocumentSchemaGate
             CurrentVersion = currentVersion,
             Kind = storedVersion == currentVersion ? DocumentSchemaKind.Current
                 : storedVersion > currentVersion ? DocumentSchemaKind.FutureReadOnly
-                // Version 5 adds reference-dependent acceptance provenance. Preserve
-                // immediately previous operator records for inspection, but never
-                // rewrite them as though references had been recorded at execution.
-                : documentType == SchemaDocumentTypes.TestRunRecord && storedVersion == 4 && currentVersion == 5
+                // Retain v5 evidence with its original version. Only v6 can
+                // store a diagnostic selection. A v5 reader sees v6 as read-only.
+                : documentType == SchemaDocumentTypes.TestRunRecord && storedVersion == 5 && currentVersion == 6
+                    ? DocumentSchemaKind.Current
+                // v4 lacks reference-dependent acceptance provenance.
+                : documentType == SchemaDocumentTypes.TestRunRecord && storedVersion == 4 && currentVersion is 5 or 6
                     ? DocumentSchemaKind.PreviousReadOnly : DocumentSchemaKind.Unsupported,
             WriterAppVersion = writerAppVersion,
         };

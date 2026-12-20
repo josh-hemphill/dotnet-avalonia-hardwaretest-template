@@ -21,12 +21,20 @@ public partial class MainWindow : Window
         _viewModel = viewModel;
         _packOutputPicker = packOutputPicker;
         _offlinePackagePicker = offlinePackagePicker;
-        _viewModel.ConfigurePreviewProcessing(action => Avalonia.Threading.Dispatcher.UIThread.Post(action), () => !_ownerClosed);
-        _viewModel.ConfigureEnvironmentInspection(action => Avalonia.Threading.Dispatcher.UIThread.Post(action), () => !_ownerClosed);
-        _viewModel.ConfigureEditingIssueProcessing(action => Avalonia.Threading.Dispatcher.UIThread.Post(action), () => !_ownerClosed);
-        _viewModel.ConfigureBuildInspection(action => Avalonia.Threading.Dispatcher.UIThread.Post(action), () => !_ownerClosed);
-        _viewModel.ConfigureRecipeAvailability(action => Avalonia.Threading.Dispatcher.UIThread.Post(action), () => !_ownerClosed);
-        _viewModel.ConfigureMovementAvailability(action => Avalonia.Threading.Dispatcher.UIThread.Post(action), () => !_ownerClosed);
+        // Detached work can finish after this window closes. Keep callbacks on the
+        // original dispatcher even if another application is starting on a different thread.
+        var dispatcher = Dispatcher;
+        void Post(Action action)
+        {
+            dispatcher.Post(action);
+        }
+
+        _viewModel.ConfigurePreviewProcessing(Post, () => !_ownerClosed);
+        _viewModel.ConfigureEnvironmentInspection(Post, () => !_ownerClosed);
+        _viewModel.ConfigureEditingIssueProcessing(Post, () => !_ownerClosed);
+        _viewModel.ConfigureBuildInspection(Post, () => !_ownerClosed);
+        _viewModel.ConfigureRecipeAvailability(Post, () => !_ownerClosed);
+        _viewModel.ConfigureMovementAvailability(Post, () => !_ownerClosed);
         InitializeComponent();
         DataContext = viewModel;
         InitializeShell();
@@ -34,9 +42,8 @@ public partial class MainWindow : Window
         InitializePlanCommands();
         InitializeGuidance();
         InitializeLifecycle(lifecycleInteraction, workspacePicker);
-        _viewModel.ConfigureRecoveryDispatch(action => Avalonia.Threading.Dispatcher.UIThread.Post(action));
-        _viewModel.ConfigureOperations(CreateOperationRunner(),
-            action => Avalonia.Threading.Dispatcher.UIThread.Post(action));
+        _viewModel.ConfigureRecoveryDispatch(Post);
+        _viewModel.ConfigureOperations(CreateOperationRunner(), Post);
         Closed += (_, _) => { _viewModel.StopRecovery(); _viewModel.StopOperations(); _viewModel.StopPreviewProcessing(); _viewModel.StopMovementAvailability(); _viewModel.StopRecipeAvailability(); _viewModel.StopEnvironmentInspection(); _viewModel.StopEditingIssueProcessing(); _viewModel.StopBuildInspection(); };
     }
 

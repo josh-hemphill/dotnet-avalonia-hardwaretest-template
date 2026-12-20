@@ -5,7 +5,8 @@ public static class SchemaVersions
 {
     public const int AppSettings = 1;
     public const int UiState = 1;
-    public const int TestRunRecord = 5;
+    public const int TestRunRecord = 6;
+    public const int PreDiagnosticTestRunRecord = 5;
     public const int SuiteRunRecord = 1;
     public const int CrashReport = 1;
     public const int StationHealthRecord = 1;

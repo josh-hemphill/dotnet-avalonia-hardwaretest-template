@@ -62,17 +62,25 @@ public sealed class TypstReportService(
         TestRunRecord run, IReadOnlyList<string> kinds, DutHistoryReport? history, ReportAttestation? compileIdentity,
         bool useSuiteAggregate, CancellationToken cancellationToken)
     {
-        ReportEvidenceWriteGuard.RequireReportWritable(run, _runStore.GetRunDirectory(run.RunId));
-        using var operation = await ReportRevisions.LockAsync(_runStore.GetRunDirectory(run.RunId), cancellationToken).ConfigureAwait(false);
-        var (candidate, baseline) = await ReportRevisions.CaptureInputsAsync(run, _runStore, cancellationToken).ConfigureAwait(false);
+        var request = ReportRevisions.Clone(run);
+        var directory = useSuiteAggregate
+            ? _runStore.GetRunDirectory(request.RunId)
+            : await FileRunStore.PrepareReportDirectoryAsync(_runStore, request, cancellationToken).ConfigureAwait(false);
+        ReportEvidenceWriteGuard.RequireReportWritable(request, directory);
+        var normalized = NormalizeKinds(kinds);
+        // The suite store already holds this gate together with its members.
+        using var operation = useSuiteAggregate ? null
+            : await ReportRevisions.LockAsync(directory, cancellationToken).ConfigureAwait(false);
+        var (candidate, baseline) = await ReportRevisions.CaptureInputsAsync(request, _runStore, cancellationToken,
+            useSuiteAggregate ? FileSuiteRunStore.Publication.Aggregate : FileSuiteRunStore.Publication.SingleRun).ConfigureAwait(false);
+        RequireMatchingScope(request, baseline?.Run);
         if (useSuiteAggregate)
         {
-            candidate = ReportRevisions.Clone(run);
-            if (baseline is not null) ReportRevisions.MergeHistory(candidate, baseline.Run);
+            candidate = request;
+            if (baseline is not null) ReportRevisions.MergeHistory(candidate, baseline.Run, publishingAggregate: true);
         }
         ReportEvidenceWriteGuard.RequireCompletedAttempt(candidate);
-        var normalized = NormalizeKinds(kinds);
-        var artifacts = await GenerateReportsCoreAsync(candidate, normalized, history, compileIdentity, baseline, cancellationToken).ConfigureAwait(false);
+        var artifacts = await GenerateReportsCoreAsync(candidate, normalized, history, compileIdentity, baseline, useSuiteAggregate, cancellationToken).ConfigureAwait(false);
         ReportRevisions.PublishHistory(run, candidate);
         return artifacts;
     }
@@ -83,6 +91,7 @@ public sealed class TypstReportService(
         DutHistoryReport? history,
         ReportAttestation? compileIdentity,
         RunEvidenceSnapshot? baseline,
+        bool useSuiteAggregate,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -94,7 +103,7 @@ public sealed class TypstReportService(
         {
             var title = KindTitle(kind);
             var pdfBytes = await Task.Run(
-                    () => CompileTemplateCore(run, kind, history, title, cancellationToken, compileIdentity, plotPolicy),
+                    () => CompileTemplateCore(ReportRevisions.Clone(run), kind, history, title, cancellationToken, compileIdentity, plotPolicy),
                     cancellationToken)
                 .ConfigureAwait(false);
             compiled.Add((kind, title, pdfBytes, plotPolicy));
@@ -125,7 +134,10 @@ public sealed class TypstReportService(
 
             MergeGeneratedArtifacts(run, artifacts);
             saveAttempted = true;
-            await _runStore.PublishReportEvidenceAsync(run, baseline, kinds, cancellationToken).ConfigureAwait(false);
+            if (useSuiteAggregate && _runStore is FileRunStore files)
+                await files.PublishSuiteAggregateAsync(run, baseline, kinds, cancellationToken).ConfigureAwait(false);
+            else
+                await _runStore.PublishReportEvidenceAsync(run, baseline, kinds, cancellationToken).ConfigureAwait(false);
         }
         catch
         {
@@ -153,32 +165,29 @@ public sealed class TypstReportService(
         }
     }
 
+    private static void RequireMatchingScope(TestRunRecord run, TestRunRecord? stored)
+    {
+        if (stored is null) return;
+        RunSimulationEvidence.RequireMode(run, stored.Simulation is not null);
+        if (stored.IsDiagnosticSelection != run.IsDiagnosticSelection)
+            throw new InvalidOperationException("The saved diagnostic scope differs. Reload the original evidence before reporting.");
+    }
+
     public async Task<string> GenerateSuitePdfAsync(SuiteRunRecord suiteRun, CancellationToken cancellationToken = default)
     {
-        foreach (var child in suiteRun.PlanRuns)
+        ReportEvidenceWriteGuard.RequireDistinctRunDirectories(suiteRun);
+        var store = _suiteRunStore switch
         {
-            ReportEvidenceWriteGuard.RequireReportWritable(child, _runStore.GetRunDirectory(child.RunId));
-        }
-        if (suiteRun.IsSchemaReadOnly)
-        {
-            var storedVersion = Math.Max(suiteRun.StoredSchemaVersion, suiteRun.SchemaVersion);
-            if (storedVersion > SchemaVersions.SuiteRunRecord)
-            {
-                throw new SchemaReadOnlyException(DocumentSchemaGate.Evaluate(
-                    SchemaDocumentTypes.SuiteRunRecord, storedVersion, SchemaVersions.SuiteRunRecord));
-            }
-            throw new InvalidOperationException("This suite run is read-only; reports cannot be regenerated.");
-        }
-        DocumentSchemaGate.RequireWritable(SchemaDocumentTypes.SuiteRunRecord, suiteRun.SchemaVersion,
-            SchemaVersions.SuiteRunRecord,
-            _suiteRunStore is null ? null : Path.Combine(_suiteRunStore.GetSuiteRunDirectory(suiteRun.SuiteRunId), "suite-run.json"));
-        if (_suiteRunStore is not null)
-        {
-            await CurrentDocumentFile.ValidateWriteDestinationAsync(
-                Path.Combine(_suiteRunStore.GetSuiteRunDirectory(suiteRun.SuiteRunId), "suite-run.json"),
-                AppJsonContext.Default.SuiteRunRecord, SchemaDocumentTypes.SuiteRunRecord, SchemaVersions.SuiteRunRecord,
-                cancellationToken).ConfigureAwait(false);
-        }
+            FileSuiteRunStore files => files,
+            null => new FileSuiteRunStore(_runStore, Path.GetDirectoryName(FileRunStore.DestinationPath(_runStore, suiteRun.SuiteRunId))!),
+            _ => throw new InvalidOperationException("Suite reporting requires a store that locks the complete suite during publication."),
+        };
+        return await store.PublishReportAsync(suiteRun, _runStore, candidate => RenderSuiteAsync(candidate, cancellationToken),
+            persistSuite: _suiteRunStore is not null, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<string> RenderSuiteAsync(SuiteRunRecord suiteRun, CancellationToken cancellationToken)
+    {
         // Each child has already passed RequireReportWritable independently. Preserve its
         // boundaries in the flattened report because another plan may reuse its step IDs.
         var aggregate = new TestRunRecord
@@ -189,7 +198,10 @@ public sealed class TypstReportService(
             PlanName = suiteRun.SuiteName,
             StartedAt = suiteRun.StartedAt,
             CompletedAt = suiteRun.CompletedAt,
+            ExecutionScope = suiteRun.PlanRuns.Any(run => run.IsDiagnosticSelection) ? RunExecutionScopes.DiagnosticSelection : null,
             Simulation = suiteRun.PlanRuns.Select(run => run.Simulation).FirstOrDefault(mode => mode is not null),
+            // Preserve the map even when empty. It identifies an aggregate in
+            // existing run files, including reports created without a suite link.
             SuiteHealthVariances = suiteRun.PlanRuns.Where(run => run.StationHealth is { VariancePending: true })
                 .ToDictionary(run => run.RunId, run => run.StationHealth!),
             Result = suiteRun.Result,
@@ -205,25 +217,11 @@ public sealed class TypstReportService(
 
         var reports = await GenerateReportsAsync(aggregate, [ReportKinds.Status], history: null, compileIdentity: null,
             useSuiteAggregate: true, cancellationToken).ConfigureAwait(false);
-        var path = reports.Single().PdfPath;
-        suiteRun.ReportPdfPath = path;
-        if (_suiteRunStore is not null)
-        {
-            await _suiteRunStore.SaveAsync(suiteRun, CancellationToken.None).ConfigureAwait(false);
-        }
-
-        return path;
+        return reports.Single().PdfPath;
     }
 
     public Task<byte[]> CompileTemplateAsync(TestRunRecord run, CancellationToken cancellationToken = default)
-        => Task.Run(
-            () => CompileTemplateCore(
-                run,
-                ReportKinds.Status,
-                history: null,
-                KindTitle(ReportKinds.Status),
-                cancellationToken),
-            cancellationToken);
+        => CompileReportAsync(run, ReportKinds.Status, cancellationToken);
 
     public Task<byte[]> CompileReportAsync(
         TestRunRecord run,
@@ -233,15 +231,17 @@ public sealed class TypstReportService(
     {
         var normalized = NormalizeKinds([kind]);
         var resolved = normalized[0];
-        return Task.Run(
-            () => CompileTemplateCore(
-                run,
-                resolved,
-                history: null,
-                KindTitle(resolved),
-                cancellationToken,
-                compileIdentity),
-            cancellationToken);
+        var snapshot = ReportRevisions.Clone(run);
+        return Task.Run(async () =>
+        {
+            if (!string.IsNullOrWhiteSpace(snapshot.RunId))
+            {
+                await FileSuiteRunStore.RequireCompatibleAggregateAsync(snapshot, _runStore, cancellationToken).ConfigureAwait(false);
+                var stored = await _runStore.LoadAsync(snapshot.RunId, cancellationToken).ConfigureAwait(false);
+                RequireMatchingScope(snapshot, stored);
+            }
+            return CompileTemplateCore(snapshot, resolved, history: null, KindTitle(resolved), cancellationToken, compileIdentity);
+        }, cancellationToken);
     }
 
     /// Replaces working artifacts for regenerated kinds; issued copies stay frozen.
@@ -314,25 +314,26 @@ public sealed class TypstReportService(
         ReportPlotPolicy? plotPolicy = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        RunExecutionScopes.RequireConsistentEvidence(run);
         StationHealthEvidence.Validate(run);
         _ = CommissioningKey.Resolve(run);
         if (run.Simulation is not null && kind != ReportKinds.Status)
             throw new InvalidDataException("Simulation runs support diagnostic reports only.");
 
-        var assets = run.Simulation is not null
+        if (run.IsDiagnosticSelection && (kind != ReportKinds.Status || compileIdentity is not null))
+            throw new InvalidDataException("Diagnostic selections support unsigned status reports only.");
+
+        var assets = run.IsDiagnosticSelection || run.Simulation is not null
             ? TypstReportAssets.Load("test-report.typ", dataDirectory: null, cancellationToken)
             : run.ReportTemplates.TryGetValue(kind, out var template)
-            ? ReportTemplateSnapshot.Read(_runStore.GetRunDirectory(run.RunId), kind, template, cancellationToken)
+            ? ReportTemplateSnapshot.Read(FileRunStore.DestinationPath(_runStore, run.RunId), kind, template, cancellationToken)
             : kind is ReportKinds.Status or ReportKinds.Certification
                 ? TypstReportAssets.Load(ResolveTemplateName(kind), _settings.DataDirectory, cancellationToken)
                 : throw new InvalidDataException($"Report kind '{kind}' has no saved Typst template.");
-        var snapshot = JsonSerializer.Deserialize(
-            JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord),
-            AppJsonContext.Default.TestRunRecord)
-            ?? throw new InvalidOperationException("Could not snapshot the run for Typst.");
-        _ = snapshot.Attestations.RemoveAll(a =>
+        // The caller supplied a private snapshot for this one template.
+        _ = run.Attestations.RemoveAll(a =>
             string.Equals(a.ReportKind, kind, StringComparison.OrdinalIgnoreCase));
-        var resultJson = JsonSerializer.Serialize(snapshot, AppJsonContext.Default.TestRunRecord);
+        var resultJson = JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord);
         var working = run.Reports.LastOrDefault(report => ReportArtifactRoles.IsWorking(report.Role)
             && string.Equals(report.Kind, kind, StringComparison.OrdinalIgnoreCase));
         plotPolicy ??= working?.PlotPolicy ?? (working is null

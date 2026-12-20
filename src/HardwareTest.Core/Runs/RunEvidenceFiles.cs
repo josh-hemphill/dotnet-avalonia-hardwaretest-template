@@ -1,6 +1,9 @@
+using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 using HardwareTest.Core.Credentials;
 using HardwareTest.Core.IO;
 using HardwareTest.Core.Serialization;
@@ -149,6 +152,40 @@ public static class RunEvidenceFiles
         return output.ToArray();
     }
 
+    // Keep only a small projection per document. Check the same open handle
+    // used for the read, so atomic replacements invalidate even equal-size data.
+    internal sealed class DocumentCache<T>(JsonTypeInfo<T> metadata) where T : class
+    {
+        private readonly ConcurrentDictionary<string, (OpenedFileIdentity Identity, T? Value)> _entries = new();
+        internal Action<string>? BeforeReadForTesting { get; set; }
+
+        // Retention can remove a suite and both its documents. Amortize
+        // cleanup over a full scan, keeping the primary and possible backup.
+        internal void Trim(int observedDocuments)
+        {
+            if (_entries.Count <= 2L * observedDocuments) return;
+            foreach (var path in _entries.Keys)
+            {
+                if (!File.Exists(path)) _ = _entries.TryRemove(path, out _);
+            }
+        }
+
+        internal async ValueTask<T?> ReadAsync(string directory, string path, CancellationToken token)
+        {
+            BeforeReadForTesting?.Invoke(path);
+            using var source = OpenOwnedRead(directory, path, RunEvidenceLocation.RunRoot);
+            var before = OpenedFileIdentity.Read(source.SafeFileHandle);
+            if (_entries.TryGetValue(path, out var entry) && entry.Identity == before) return entry.Value;
+
+            T? value;
+            try { value = await JsonSerializer.DeserializeAsync(source.Stream, metadata, token).ConfigureAwait(false); }
+            catch (JsonException) { value = null; }
+            RequireStable(before, source.SafeFileHandle);
+            _entries[path] = (before, value);
+            return value;
+        }
+    }
+
     public static OwnedEvidenceSnapshot Capture(TestRunRecord run, string sourcePath, RunEvidenceLocation location,
         string? fileName = null)
         => Capture(RequireBoundDirectory(run), sourcePath, location, fileName);
@@ -159,7 +196,10 @@ public static class RunEvidenceFiles
         fileName ??= "evidence";
         if (string.IsNullOrWhiteSpace(fileName) || fileName != Path.GetFileName(fileName)
             || fileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+        {
             throw new ArgumentException("Snapshot filename must be a safe filename.", nameof(fileName));
+        }
+
         var directory = Directory.CreateTempSubdirectory("hwtest-evidence-").FullName;
         var destination = Path.Combine(directory, fileName);
         try
@@ -234,7 +274,9 @@ public static class RunEvidenceFiles
                         var confirmedIdentity = OpenedFileIdentity.Read(confirmation.SafeFileHandle);
                         if (firstIdentity.Device == confirmedIdentity.Device
                             && firstIdentity.FileId == confirmedIdentity.FileId)
+                        {
                             return;
+                        }
                     }
                 }
             }
@@ -253,7 +295,11 @@ public static class RunEvidenceFiles
         => ReportArtifactRoles.IsIssued(report.Role) ? RunEvidenceLocation.Issued : RunEvidenceLocation.RunRoot;
 
     public static RunEvidenceLocation LocationFor(ReportAttestation stamp)
-        => RunEvidenceLocation.Issued;
+    {
+        // Preserve the public overload and named argument. All stamps belong to issued revisions.
+        _ = stamp;
+        return RunEvidenceLocation.Issued;
+    }
 
     internal static string ExpectedSidecarPath(TestRunRecord run, RunReportArtifact artifact)
     {
@@ -272,17 +318,32 @@ public static class RunEvidenceFiles
         return directory;
     }
 
+    // The persistence serializer omits null properties. Check the original
+    // object as well as records read from disk before defaults can hide gaps.
+    internal static void RequireCompleteEvidence(TestRunRecord run, string? directory = null)
+    {
+        if (run.ReferenceRules is null || run.ReferenceUses is null || run.ReferenceEvaluations is null
+            || run.ReferenceRules.Any(rule => rule is null)
+            || run.ReferenceUses.Any(use => use is null || use.Rule is null || use.ReferenceValue is null || use.Context is null)
+            || run.ReferenceEvaluations.Any(evaluation => evaluation is null))
+        {
+            throw new InvalidDataException($"Saved run has incomplete reference evidence: {directory ?? run.RunId}. Preserve the original file and open another run or restore an intact copy.");
+        }
+
+        if (run.Reports is null || run.Attestations is null
+            || run.Reports.Any(report => report is null || report.Kind is null || (run.IsDiagnosticSelection && report.Role is null))
+            || run.Attestations.Any(stamp => stamp is null))
+        {
+            throw new InvalidDataException("Saved run has incomplete report evidence.");
+        }
+    }
+
     private static void Transform(TestRunRecord run, string runDirectory, bool bind)
     {
         ArgumentNullException.ThrowIfNull(run);
         var root = NormalizeDirectory(runDirectory);
         RequireOrdinaryDirectory(root);
-        if (run.Reports is null || run.Attestations is null
-            || run.Reports.Any(report => report is null)
-            || run.Attestations.Any(stamp => stamp is null))
-        {
-            throw new InvalidDataException("Saved run has incomplete report evidence.");
-        }
+        RequireCompleteEvidence(run, runDirectory);
 
         var issuedKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var report in run.Reports)
@@ -327,7 +388,10 @@ public static class RunEvidenceFiles
     {
         if (string.IsNullOrWhiteSpace(report.Kind) || PortableFileNames.Sanitize(report.Kind) != report.Kind
             || report.Kind is "." or "..")
+        {
             throw new InvalidDataException("Report evidence has an invalid kind.");
+        }
+
         if (string.IsNullOrWhiteSpace(report.PdfPath) || !HasExpectedExtension(report.PdfPath, ".pdf"))
             throw new InvalidDataException("Report evidence must name a PDF file.");
 
@@ -345,7 +409,10 @@ public static class RunEvidenceFiles
         {
             if (!PathEquals(Path.GetDirectoryName(pdf), issuedRoot)
                 || !string.Equals(Path.GetFileName(pdf), report.Kind + ".pdf", PathComparison))
+            {
                 throw new InvalidDataException("Legacy issued report evidence does not match its kind and role.");
+            }
+
             if (!string.IsNullOrWhiteSpace(report.RunSnapshotPath))
                 throw new InvalidDataException("Legacy issued report evidence cannot declare revision snapshot files.");
         }
@@ -445,9 +512,13 @@ public static class RunEvidenceFiles
             {
                 var descriptor = UnixOpenAt(handles[^1].DangerousGetHandle().ToInt32(), segments[index],
                     UnixDirectoryOpenFlags());
-                if (descriptor < 0) throw NativeOpenFailure("open an owned evidence directory", full,
+                if (descriptor < 0)
+                {
+                    throw NativeOpenFailure("open an owned evidence directory", full,
                     Marshal.GetLastPInvokeError());
-                SafeFileHandle? directory = new((nint)descriptor, ownsHandle: true);
+                }
+
+                SafeFileHandle? directory = new(descriptor, ownsHandle: true);
                 try
                 {
                     var identity = OpenedFileIdentity.Read(directory);
@@ -462,9 +533,13 @@ public static class RunEvidenceFiles
 
             var fileDescriptor = UnixOpenAt(handles[^1].DangerousGetHandle().ToInt32(), segments[^1],
                 UnixFileOpenFlags());
-            if (fileDescriptor < 0) throw NativeOpenFailure("open owned run evidence", full,
+            if (fileDescriptor < 0)
+            {
+                throw NativeOpenFailure("open owned run evidence", full,
                 Marshal.GetLastPInvokeError());
-            final = new SafeFileHandle((nint)fileDescriptor, ownsHandle: true);
+            }
+
+            final = new SafeFileHandle(fileDescriptor, ownsHandle: true);
             RequireRegularSingleName(final);
             var stream = new FileStream(final, FileAccess.Read, 4096, isAsync: false);
             final = null;
@@ -532,9 +607,13 @@ public static class RunEvidenceFiles
         else if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
         {
             var descriptor = UnixOpen(directory, UnixDirectoryOpenFlags());
-            if (descriptor < 0) throw NativeOpenFailure("open the run evidence owner directory", directory,
+            if (descriptor < 0)
+            {
+                throw NativeOpenFailure("open the run evidence owner directory", directory,
                 Marshal.GetLastPInvokeError());
-            handle = new SafeFileHandle((nint)descriptor, ownsHandle: true);
+            }
+
+            handle = new SafeFileHandle(descriptor, ownsHandle: true);
         }
         else
         {
@@ -760,8 +839,8 @@ public static class RunEvidenceFiles
             var descriptor = handle.DangerousGetHandle().ToInt32();
             if (Statx(descriptor, string.Empty, 0x1000, 0x7ff, out var info) != 0)
                 throw NativeFailure("inspect opened run evidence");
-            var modified = checked(info.Modified.Seconds * 1_000_000_000L + info.Modified.Nanoseconds);
-            var changed = checked(info.Changed.Seconds * 1_000_000_000L + info.Changed.Nanoseconds);
+            var modified = checked((info.Modified.Seconds * 1_000_000_000L) + info.Modified.Nanoseconds);
+            var changed = checked((info.Changed.Seconds * 1_000_000_000L) + info.Changed.Nanoseconds);
             var device = ((ulong)info.DeviceMajor << 32) | info.DeviceMinor;
             return new OpenedFileIdentity(device, info.Inode, info.LinkCount, checked((long)info.Size), modified,
                 changed, (info.Mode & UnixFileTypeMask) == UnixRegularFile,
@@ -774,8 +853,8 @@ public static class RunEvidenceFiles
                 throw new InvalidDataException("Opened-file identity checks are unsupported on this macOS architecture.");
             var descriptor = handle.DangerousGetHandle().ToInt32();
             if (MacFStat(descriptor, out var info) != 0) throw NativeFailure("inspect opened run evidence");
-            var modified = checked(info.ModifiedSeconds * 1_000_000_000L + info.ModifiedNanoseconds);
-            var changed = checked(info.ChangedSeconds * 1_000_000_000L + info.ChangedNanoseconds);
+            var modified = checked((info.ModifiedSeconds * 1_000_000_000L) + info.ModifiedNanoseconds);
+            var changed = checked((info.ChangedSeconds * 1_000_000_000L) + info.ChangedNanoseconds);
             return new OpenedFileIdentity(unchecked((uint)info.Device), info.Inode, info.LinkCount, info.Size, modified,
                 changed, (info.Mode & UnixFileTypeMask) == UnixRegularFile,
                 (info.Mode & UnixFileTypeMask) == UnixDirectory);

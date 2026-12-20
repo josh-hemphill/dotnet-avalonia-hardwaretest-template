@@ -4,7 +4,7 @@ using Xunit;
 namespace HardwareTest.Authoring.Tests;
 
 [Collection("AuthoringOpenTap")]
-public sealed class PreparedAuthoringWorkspaceTests : IDisposable
+public sealed class PreparedAuthoringWorkspaceTests : IAsyncDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "ht-prepared-source-" + Guid.NewGuid().ToString("N"));
     private readonly AuthoringWorkspaceViewModel _vm = new();
@@ -20,9 +20,9 @@ public sealed class PreparedAuthoringWorkspaceTests : IDisposable
         _store.Save(AuthoringDocumentDto.FromDraft(_vm.SelectedProgram!, revision: 7));
     }
 
-    public void Dispose()
+    public async ValueTask DisposeAsync()
     {
-        _vm.StopRecovery();
+        await _vm.StopRecoveryAsync();
         Directory.Delete(_root, true);
     }
 

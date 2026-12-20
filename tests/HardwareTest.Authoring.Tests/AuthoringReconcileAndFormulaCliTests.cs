@@ -1,3 +1,5 @@
+using System.Text.Json.Nodes;
+using HardwareTest.Core.Runs;
 using Xunit;
 
 namespace HardwareTest.Authoring.Tests;
@@ -52,10 +54,17 @@ public sealed class AuthoringReconcileAndFormulaCliTests
         var output = new StringWriter(); var error = new StringWriter();
         Assert.Equal(0, AuthoringCli.Run(["--eval-formulas", root], output, error));
         Assert.Contains("exploration=4", output.ToString(), StringComparison.Ordinal); Assert.Equal("", error.ToString());
+        Assert.DoesNotContain("Diagnostic selection", output.ToString(), StringComparison.Ordinal);
+        var runPath = Path.Combine(recording, "run.json");
+        var run = JsonNode.Parse(File.ReadAllBytes(runPath))!;
+        run["schemaVersion"] = 6;
+        run["executionScope"] = RunExecutionScopes.DiagnosticSelection;
+        File.WriteAllText(runPath, run.ToJsonString());
         var edited = source.ToDraft() with { Measure = [metric with { Metric = metric.Metric with { Source = new ExpressionAlgorithm(["VDC"], "mean(VDC)+3") } }] };
         var next = AuthoringDocumentDto.FromDraft(edited); next.RequiresCompilation = true; store.Save(next);
         _ = output.GetStringBuilder().Clear();
-        Assert.Equal(0, AuthoringCli.Run(["--eval-formulas", root], output, error)); Assert.Contains("exploration=5", output.ToString(), StringComparison.Ordinal);
+        Assert.Equal(0, AuthoringCli.Run(["--eval-formulas", root], output, error));
+        Assert.Contains("exploration=5 · Diagnostic selection · preview only", output.ToString(), StringComparison.Ordinal);
         if (sourceOnly) Assert.False(File.Exists(path));
         else Assert.Equal(compiledBytes, File.ReadAllBytes(path));
     }

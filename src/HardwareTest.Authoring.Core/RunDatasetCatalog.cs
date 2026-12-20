@@ -18,10 +18,12 @@ public sealed record RunDataset(string Path, TestRunRecord Run)
 /// Small immutable display metadata captured before the compatibility DTO is exposed.
 public sealed record RecordingIdentity(string RunId, string? DutSerial, DateTimeOffset StartedAt, int SampleCount)
 {
+    public bool IsDiagnosticSelection { get; init; }
     public string DisplayDetails => $"Run: {(string.IsNullOrWhiteSpace(RunId) ? "Not recorded" : RunId)}\n"
         + $"Device: {(string.IsNullOrWhiteSpace(DutSerial) ? "Not recorded" : DutSerial)}\n"
         + $"Started: {(StartedAt == default ? "Not recorded" : StartedAt.ToString("yyyy-MM-dd HH:mm:ss zzz", System.Globalization.CultureInfo.InvariantCulture))}\n"
-        + $"Samples: {SampleCount.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+        + $"Samples: {SampleCount.ToString(System.Globalization.CultureInfo.InvariantCulture)}"
+        + (IsDiagnosticSelection ? "\nDiagnostic selection · preview only" : string.Empty);
 }
 
 internal sealed record AuthoringRecordingSnapshot(string Json, int StoredVersion, bool IsReadOnly)
@@ -99,6 +101,7 @@ public static class RunDatasetCatalog
         {
             status = DocumentSchemaGate.ReadHeader(Encoding.UTF8.GetBytes(raw), SchemaDocumentTypes.TestRunRecord, SchemaVersions.TestRunRecord, fullPath);
             run = JsonSerializer.Deserialize(raw, AppJsonContext.Default.TestRunRecord);
+            if (run is not null) RunExecutionScopes.RequireConsistentEvidence(run);
         }
         catch (Exception ex)
         {
@@ -127,7 +130,7 @@ public static class RunDatasetCatalog
         return new RunDataset(fullPath, run)
         {
             RecordingSnapshot = new(raw, status.StoredVersion, status.IsReadOnly),
-            Identity = new(run.RunId, run.DutSerial, run.StartedAt, run.Samples.Count)
+            Identity = new(run.RunId, run.DutSerial, run.StartedAt, run.Samples.Count) { IsDiagnosticSelection = run.IsDiagnosticSelection }
         };
     }
 

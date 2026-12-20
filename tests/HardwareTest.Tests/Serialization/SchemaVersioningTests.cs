@@ -34,6 +34,83 @@ public sealed class SchemaVersioningTests
         Assert.False(File.Exists(dest + ".bak"));
     }
 
+    [Theory]
+    [InlineData("other", "other")]
+    [InlineData("other", "OTHER")]
+    [InlineData("other?", "other*")]
+    [InlineData("other", "mixed")]
+    [InlineData("other", "other.")]
+    [InlineData("other", "other .")]
+    [InlineData("other", "other. .")]
+    [InlineData("other", "...")]
+    public async Task Mixed_scopes_cannot_publish_the_same_run_twice(string ordinary, string diagnostic)
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var suites = new FileSuiteRunStore(store, temp.RunsDirectory);
+        var member = new TestRunRecord { RunId = diagnostic, ExecutionScope = RunExecutionScopes.DiagnosticSelection };
+        var suite = new SuiteRunRecord { SuiteRunId = "mixed", PlanRuns = [new() { RunId = "first" }, new() { RunId = ordinary }, member] };
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => suites.SaveAsync(suite));
+        Assert.Null(await store.LoadAsync("first"));
+        Assert.Null(await store.LoadAsync(ordinary));
+        Assert.Null(await suites.LoadAsync(suite.SuiteRunId));
+    }
+
+    [Fact]
+    public async Task Invalid_diagnostic_member_blocks_the_whole_batch_before_any_child_is_published()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var suites = new FileSuiteRunStore(store, temp.RunsDirectory);
+        var child = new TestRunRecord { RunId = "diagnostic", ExecutionScope = RunExecutionScopes.DiagnosticSelection, SchemaVersion = 5 };
+        var suite = new SuiteRunRecord { SuiteRunId = "mixed", PlanRuns = [new() { RunId = "first" }, child] };
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => suites.SaveAsync(suite));
+        Assert.Null(await store.LoadAsync("first"));
+        child.SchemaVersion = SchemaVersions.TestRunRecord;
+        child.Reports.Add(new() { Kind = ReportKinds.Certification });
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => suites.SaveAsync(suite));
+        Assert.Null(await store.LoadAsync("first"));
+        child.Reports.Clear();
+        child.Attestations.Add(new());
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => suites.SaveAsync(suite));
+        Assert.Null(await store.LoadAsync("first"));
+        child.Attestations.Clear();
+        await suites.SaveAsync(suite);
+        Assert.True((await suites.LoadAsync(suite.SuiteRunId))!.PlanRuns[1].IsDiagnosticSelection);
+    }
+
+    [Fact]
+    public async Task Diagnostic_runs_are_read_only_to_v5_and_never_written_under_a_v5_header()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var run = new TestRunRecord { RunId = "debug", ExecutionScope = RunExecutionScopes.DiagnosticSelection };
+        await store.SaveAsync(run);
+        var path = Path.Combine(store.GetRunDirectory(run.RunId), "run.json");
+        var data = await File.ReadAllBytesAsync(path);
+        var oldReader = DocumentSchemaGate.ReadHeader(data, SchemaDocumentTypes.TestRunRecord, 5);
+        Assert.Equal(DocumentSchemaKind.FutureReadOnly, oldReader.Kind);
+        _ = Assert.Throws<SchemaReadOnlyException>(() => DocumentSchemaGate.RequireCurrentHeader(data, SchemaDocumentTypes.TestRunRecord, 5));
+        run.SchemaVersion = 5;
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.SaveAsync(run));
+        Assert.Equal(data, await File.ReadAllBytesAsync(path));
+    }
+
+    [Fact]
+    public async Task V5_run_round_trip_keeps_its_schema_and_scope()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var run = new TestRunRecord { RunId = "v5", ExecutionScope = RunExecutionScopes.SelectedStep, SchemaVersion = 5 };
+        await store.SaveAsync(run);
+        var loaded = (await store.LoadAsync(run.RunId))!;
+        Assert.False(loaded.IsSchemaReadOnly);
+        await store.SaveAsync(loaded);
+        var saved = (await store.LoadAsync(run.RunId))!;
+        Assert.Equal(5, saved.StoredSchemaVersion);
+        Assert.Equal(RunExecutionScopes.SelectedStep, saved.ExecutionScope);
+    }
+
     [Fact]
     public async Task Future_run_fixture_loads_read_only_and_loaded_or_fresh_save_is_rejected()
     {
@@ -94,6 +171,17 @@ public sealed class SchemaVersioningTests
     }
 
     [Theory]
+    [InlineData(5)]
+    [InlineData(SchemaVersions.TestRunRecord)]
+    public void Run_v4_remains_read_only_for_both_readers(int current)
+    {
+        var previous = DocumentSchemaGate.ReadHeader("{\"schemaVersion\":4}"u8.ToArray(), SchemaDocumentTypes.TestRunRecord, current);
+        Assert.Equal(DocumentSchemaKind.PreviousReadOnly, previous.Kind);
+        Assert.True(previous.IsReadOnly);
+        Assert.Contains("predates", previous.FormatOperatorWarning(), StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData(SchemaDocumentTypes.AppSettings, SchemaVersions.AppSettings)]
     [InlineData(SchemaDocumentTypes.UiState, SchemaVersions.UiState)]
     [InlineData(SchemaDocumentTypes.TestRunRecord, SchemaVersions.TestRunRecord)]
@@ -106,12 +194,10 @@ public sealed class SchemaVersioningTests
         Assert.Equal(DocumentSchemaKind.Current, status.Kind);
         foreach (var json in new[] { "{}", "{\"schemaVersion\":0}", "{\"schemaVersion\":-1}", $"{{\"schemaVersion\":{current - 1}}}", $"{{\"SchemaVersion\":{current}}}" })
         {
-            if (kind == SchemaDocumentTypes.TestRunRecord && current == 5 && json == "{\"schemaVersion\":4}")
+            if (kind == SchemaDocumentTypes.TestRunRecord && current == 6 && json == "{\"schemaVersion\":5}")
             {
-                var previous = DocumentSchemaGate.ReadHeader(Encoding.UTF8.GetBytes(json), kind, current);
-                Assert.Equal(DocumentSchemaKind.PreviousReadOnly, previous.Kind);
-                Assert.True(previous.IsReadOnly);
-                Assert.Contains("predates", previous.FormatOperatorWarning(), StringComparison.Ordinal);
+                var existing = DocumentSchemaGate.ReadHeader(Encoding.UTF8.GetBytes(json), kind, current);
+                Assert.Equal(DocumentSchemaKind.Current, existing.Kind);
                 continue;
             }
             var error = Assert.Throws<UnsupportedDocumentSchemaException>(() => DocumentSchemaGate.ReadHeader(Encoding.UTF8.GetBytes(json), kind, current));

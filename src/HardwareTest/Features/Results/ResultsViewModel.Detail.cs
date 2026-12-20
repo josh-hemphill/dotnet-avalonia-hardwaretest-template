@@ -504,8 +504,9 @@ public partial class ResultsViewModel
                     return;
                 }
 
+                var openedKind = run.Reports.First(report => ReportArtifactRoles.IsWorking(report.Role) && report.PdfPath == path).Kind;
                 ReportOpened?.Invoke(this, path);
-                Status = $"Opened default report ({run.DefaultReportKind ?? ProgramCatalog.ResolveDefaultReportKind(run.PlanId)}).";
+                Status = $"Opened default report ({openedKind}).";
             }).ConfigureAwait(false);
         }
         catch (Exception error) when (error is InvalidDataException or IOException or System.Text.Json.JsonException or UnauthorizedAccessException)
@@ -562,7 +563,11 @@ public partial class ResultsViewModel
                     .Select(r => r.Kind)
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .ToArray();
-                if (kinds.Count == 0)
+                if (run.IsDiagnosticSelection)
+                {
+                    kinds = [ReportKinds.Status];
+                }
+                else if (kinds.Count == 0)
                 {
                     kinds = run.RequestedReportKinds.Count > 0 ? run.RequestedReportKinds : ProgramCatalog.ResolveReportKinds(run.PlanId);
                 }

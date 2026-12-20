@@ -32,6 +32,7 @@ public sealed class TestRunSummary
     public required string PlanName { get; init; }
     public string PlanId { get; init; } = string.Empty;
     public string? ExecutionScope { get; init; }
+    internal bool IsDiagnosticSelection => ExecutionScope == RunExecutionScopes.DiagnosticSelection;
     public string? SelectedStepPath { get; init; }
     public string ExecutionScopeText => (Simulation is null ? "" : "Simulation · ") + RunExecutionScopes.Describe(ExecutionScope, SelectedStepPath);
     public RunSimulationEvidence? Simulation { get; init; }
@@ -49,6 +50,7 @@ public sealed class FileRunStore : IRunStore
 {
     private readonly string _runsDirectory;
     private readonly bool? _scriptedRuns;
+    internal RunEvidenceFiles.DocumentCache<SuiteMembership> Memberships { get; } = new(MembershipContext.Default.SuiteMembership);
 
     public FileRunStore(string runsDirectory) : this(runsDirectory, null) { }
 
@@ -60,10 +62,39 @@ public sealed class FileRunStore : IRunStore
         RunEvidenceFiles.RequireOrdinaryDirectory(_runsDirectory);
     }
 
-    public string GetRunDirectory(string runId)
+    private string RunDirectoryPath(string runId) => PathContainment.CombineUnderRoot(_runsDirectory, Sanitize(runId));
+
+    public string GetRunDirectory(string runId) => EnsureRunDirectory(RunDirectoryPath(runId));
+
+    // Reservation keys and ownership checks must not create a directory. A
+    // rejected alias would otherwise choose its spelling for a retained run.
+    internal static string DestinationPath(IRunStore store, string id)
+        => store is FileRunStore files ? files.RunDirectoryPath(id) : store.GetRunDirectory(id);
+
+    internal static async Task<string> PrepareReportDirectoryAsync(IRunStore store, TestRunRecord run, CancellationToken token)
+    {
+        if (store is not FileRunStore files) return store.GetRunDirectory(run.RunId);
+        if (files.ExistingRunDirectory(run.RunId, token) is { } existing) return existing;
+
+        var path = files.RunDirectoryPath(run.RunId);
+        using var write = await ReportRevisions.LockWriteAsync(path, token).ConfigureAwait(false);
+        await FileSuiteRunStore.RequireCompatibleAggregateAsync(run, store, token).ConfigureAwait(false);
+        return files.EnsureRunDirectory(path);
+    }
+
+    private string? ExistingRunDirectory(string runId, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var directory = RunDirectoryPath(runId);
+        RunEvidenceFiles.RequireOrdinaryDirectory(_runsDirectory);
+        if (!SuiteMembership.Exists(directory)) return null;
+        RunEvidenceFiles.RequireOrdinaryDirectory(directory);
+        return directory;
+    }
+
+    private string EnsureRunDirectory(string dir)
     {
         RunEvidenceFiles.RequireOrdinaryDirectory(_runsDirectory);
-        var dir = PathContainment.CombineUnderRoot(_runsDirectory, Sanitize(runId));
         _ = Directory.CreateDirectory(dir);
         RunEvidenceFiles.RequireOrdinaryDirectory(dir);
         return dir;
@@ -76,9 +107,19 @@ public sealed class FileRunStore : IRunStore
         CancellationToken cancellationToken = default)
         => SaveAsync(run, new ReportPublication(baseline, workingKinds), cancellationToken);
 
-    private sealed record ReportPublication(RunEvidenceSnapshot? Baseline, IReadOnlyList<string> WorkingKinds);
+    internal Task PublishSuiteAggregateAsync(TestRunRecord run, RunEvidenceSnapshot? baseline, IReadOnlyList<string> workingKinds,
+        CancellationToken cancellationToken)
+        => SaveAsync(run, new ReportPublication(baseline, workingKinds, FileSuiteRunStore.Publication.Aggregate), cancellationToken, writeHeld: true);
 
-    private async Task SaveAsync(TestRunRecord run, ReportPublication? publication, CancellationToken cancellationToken)
+    private sealed record ReportPublication(RunEvidenceSnapshot? Baseline, IReadOnlyList<string> WorkingKinds,
+        FileSuiteRunStore.Publication Source = FileSuiteRunStore.Publication.SingleRun);
+
+    // FileSuiteRunStore holds the ordered batch of member write leases.
+    internal Task SaveSuiteMemberAsync(TestRunRecord run, CancellationToken cancellationToken)
+        => SaveAsync(run, publication: null, cancellationToken, writeHeld: true);
+
+    private async Task SaveAsync(TestRunRecord run, ReportPublication? publication, CancellationToken cancellationToken,
+        bool writeHeld = false)
     {
         if (run.IsSchemaReadOnly)
         {
@@ -90,14 +131,19 @@ public sealed class FileRunStore : IRunStore
                     run.AppVersion));
         }
 
-        var dir = GetRunDirectory(run.RunId);
-        RequireOwnedRunId(run, run.RunId, dir);
-        RequireReadableEvidence(run, "run " + run.RunId, dir, bindEvidencePaths: false);
-        RequireRunDocumentFiles(Path.Combine(dir, "run.json"));
-        DocumentSchemaGate.RequireWritable(SchemaDocumentTypes.TestRunRecord, run.SchemaVersion,
-            SchemaVersions.TestRunRecord, Path.Combine(dir, "run.json"), run.AppVersion);
-        using var write = await ReportRevisions.LockWriteAsync(dir, cancellationToken).ConfigureAwait(false);
         var candidate = ReportRevisions.Clone(run);
+        // Windows may normalize a trailing dot when opening the directory.
+        // Join an existing suite reservation before creating or inspecting it.
+        var dir = RunDirectoryPath(candidate.RunId);
+        using var write = writeHeld ? null : await ReportRevisions.LockWriteAsync(dir, cancellationToken).ConfigureAwait(false);
+        var source = publication?.Source ?? (writeHeld ? FileSuiteRunStore.Publication.Member : FileSuiteRunStore.Publication.SingleRun);
+        await FileSuiteRunStore.RequireCompatibleAggregateAsync(candidate, this, cancellationToken, source).ConfigureAwait(false);
+        _ = EnsureRunDirectory(dir);
+        RequireOwnedRunId(candidate, candidate.RunId, dir);
+        RequireReadableEvidence(candidate, dir, bindEvidencePaths: false);
+        RequireRunDocumentFiles(Path.Combine(dir, "run.json"));
+        DocumentSchemaGate.RequireWritable(SchemaDocumentTypes.TestRunRecord, candidate.SchemaVersion,
+            SchemaVersions.TestRunRecord, Path.Combine(dir, "run.json"), candidate.AppVersion);
         RunEvidenceFiles.BindToRunDirectory(candidate, dir);
         StationHealthEvidence.Validate(candidate, seal: true);
         if (publication is null)
@@ -106,24 +152,30 @@ public sealed class FileRunStore : IRunStore
         }
         else
         {
-            var stored = await LoadEvidenceSnapshotAsync(run.RunId, cancellationToken).ConfigureAwait(false);
+            var stored = await LoadEvidenceSnapshotAsync(candidate.RunId, cancellationToken).ConfigureAwait(false);
             var expected = publication.Baseline;
             if (stored is null ? expected is not null : expected is null || !stored.Json.AsSpan().SequenceEqual(expected.Json))
                 throw new InvalidOperationException("The saved run changed while report evidence was being prepared. Reload the run and retry.");
-            if (stored is not null) ReportRevisions.MergeHistory(candidate, stored.Run, publication.WorkingKinds);
+            if (stored is not null)
+            {
+                ReportRevisions.MergeHistory(candidate, stored.Run, publication.WorkingKinds,
+                    publishingAggregate: publication.Source == FileSuiteRunStore.Publication.Aggregate);
+            }
         }
         RunEvidenceFiles.BindToRunDirectory(candidate, dir);
         var persisted = RunEvidenceFiles.CloneForPersistence(candidate, dir);
         var path = Path.Combine(dir, "run.json");
         await CurrentDocumentFile.WriteAsync(path, persisted, AppJsonContext.Default.TestRunRecord,
-                SchemaDocumentTypes.TestRunRecord, run.SchemaVersion, SchemaVersions.TestRunRecord, cancellationToken)
+                SchemaDocumentTypes.TestRunRecord, candidate.SchemaVersion, SchemaVersions.TestRunRecord, cancellationToken)
             .ConfigureAwait(false);
-        ReportRevisions.PublishHistory(run, candidate);
+        if (run.RunId == candidate.RunId && run.IsDiagnosticSelection == candidate.IsDiagnosticSelection)
+            ReportRevisions.PublishHistory(run, candidate);
     }
 
     public async Task<TestRunRecord?> LoadAsync(string runId, CancellationToken cancellationToken = default)
     {
-        var directory = GetRunDirectory(runId);
+        var directory = ExistingRunDirectory(runId, cancellationToken);
+        if (directory is null) return null;
         var path = Path.Combine(directory, "run.json");
         RequireRunDocumentFiles(path);
         var (run, status, bytes) = await CurrentDocumentFile.ReadWithBytesAsync(path, AppJsonContext.Default.TestRunRecord,
@@ -131,14 +183,15 @@ public sealed class FileRunStore : IRunStore
         if (run is null) return null;
         RequireExactDocumentBytes(directory, path, bytes);
         RequireOwnedRunId(run, runId, directory);
-        RequireReadableEvidence(run, path, directory, bindEvidencePaths: true);
+        RequireReadableEvidence(run, directory, bindEvidencePaths: true);
         ApplySchemaStatus(run, status);
         return run;
     }
 
     public async Task<RunEvidenceSnapshot?> LoadEvidenceSnapshotAsync(string runId, CancellationToken cancellationToken = default)
     {
-        var directory = GetRunDirectory(runId);
+        var directory = ExistingRunDirectory(runId, cancellationToken);
+        if (directory is null) return null;
         var path = Path.Combine(directory, "run.json");
         RequireRunDocumentFiles(path);
         var (run, status, bytes) = await CurrentDocumentFile.ReadWithBytesAsync(path, AppJsonContext.Default.TestRunRecord,
@@ -146,7 +199,7 @@ public sealed class FileRunStore : IRunStore
         if (run is null || bytes is null) return null;
         RequireExactDocumentBytes(directory, path, bytes);
         RequireOwnedRunId(run, runId, directory);
-        RequireReadableEvidence(run, path, directory, bindEvidencePaths: true);
+        RequireReadableEvidence(run, directory, bindEvidencePaths: true);
         ApplySchemaStatus(run, status);
         return new RunEvidenceSnapshot(run, bytes);
     }
@@ -172,7 +225,7 @@ public sealed class FileRunStore : IRunStore
                 {
                     RequireExactDocumentBytes(dir, path, Bytes);
                     RequireOwnedRunId(run, Path.GetFileName(dir), dir);
-                    RequireReadableEvidence(run, path, dir, bindEvidencePaths: true);
+                    RequireReadableEvidence(run, dir, bindEvidencePaths: true);
                     ApplySchemaStatus(run, Status);
                 }
             }
@@ -217,23 +270,20 @@ public sealed class FileRunStore : IRunStore
         run.IsSchemaReadOnly = status.IsReadOnly;
     }
 
-    private void RequireReadableEvidence(TestRunRecord run, string path, string runDirectory, bool bindEvidencePaths)
+    private void RequireReadableEvidence(TestRunRecord run, string runDirectory, bool bindEvidencePaths)
     {
         StationHealthEvidence.Validate(run);
         _ = CommissioningKey.Resolve(run);
-        if (_scriptedRuns is { } scripted && scripted != (run.Simulation is not null))
-            throw new InvalidDataException("This evidence belongs to a different execution mode. Open the station with the matching production or scripted profile.");
-
-        if (run.ReferenceRules is null || run.ReferenceUses is null || run.ReferenceEvaluations is null
-            || run.ReferenceRules.Any(rule => rule is null)
-            || run.ReferenceUses.Any(use => use is null || use.Rule is null || use.ReferenceValue is null || use.Context is null)
-            || run.ReferenceEvaluations.Any(evaluation => evaluation is null))
-        {
-            throw new InvalidDataException($"Saved run has incomplete reference evidence: {path}. Preserve the original file and open another run or restore an intact copy.");
-        }
+        RunExecutionScopes.RequireConsistentEvidence(run);
+        RequireExecutionMode(run);
 
         if (bindEvidencePaths) RunEvidenceFiles.BindToRunDirectory(run, runDirectory);
         else RunEvidenceFiles.Validate(run, runDirectory);
+    }
+
+    internal void RequireExecutionMode(TestRunRecord run)
+    {
+        if (_scriptedRuns is { } scripted) RunSimulationEvidence.RequireMode(run, scripted);
     }
 
     private static void RequireRunDocumentFiles(string path)
@@ -246,7 +296,9 @@ public sealed class FileRunStore : IRunStore
     {
         if (expected is null
             || !RunEvidenceFiles.MatchesDocument(directory, path, expected))
+        {
             throw new InvalidDataException("Saved run changed while its ownership record was being read.");
+        }
     }
 
     private static void RequireOwnedRunId(TestRunRecord run, string expectedRunId, string directory)

@@ -1,5 +1,5 @@
-using System.Text.Json;
 using System.Buffers.Binary;
+using System.Text.Json;
 using Avalonia;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
@@ -24,6 +24,36 @@ public sealed class ReportActionTests : IDisposable
     private readonly string _root = Path.Combine(Path.GetTempPath(), "report-actions-" + Guid.NewGuid().ToString("N"));
 
     static ReportActionTests() => SkiaPlatform.Initialize(new SkiaOptions());
+
+    [Fact]
+    public async Task Diagnostic_preview_can_save_an_unsigned_copy_but_never_requests_a_badge()
+    {
+        var store = new FileRunStore(_root);
+        var path = Path.Combine(store.GetRunDirectory("diagnostic"), "status.pdf");
+        await File.WriteAllBytesAsync(path, "%PDF-1.4 mock report"u8.ToArray());
+        var run = new TestRunRecord
+        {
+            RunId = "diagnostic",
+            ExecutionScope = RunExecutionScopes.DiagnosticSelection,
+            Reports = [new() { Kind = ReportKinds.Status, PdfPath = path }],
+        };
+        await store.SaveAsync(run);
+        var settings = new AppSettings { RequireAttestationBeforeExport = true, AllowPresenceInLieuOfSigning = true };
+        var service = new FixtureReportAttestationService(new MockOperatorCredentialBroker(), store, settings);
+        var actions = new Actions(Path.Combine(_root, "copy.pdf"));
+        var vm = new ReportPreviewViewModel(store, new FakeReportService(), attestation: service, printer: actions,
+            desktop: actions, settings: settings)
+        { UiScheduler = action => action(), PreviewRenderer = _ => [] };
+        await vm.LoadFromPathAsync(path);
+        Assert.Equal(path, vm.PdfPath);
+        await vm.SignCommand.ExecuteAsync();
+        Assert.False(vm.ShowSigningPrompt);
+        Assert.Contains("unsigned", vm.Status);
+        await vm.SaveCopyCommand.ExecuteAsync();
+        Assert.False(ReportAttestationService.PathEquals(path, Assert.Single(actions.Saves)));
+        Assert.Equal(await File.ReadAllBytesAsync(path), Assert.Single(actions.SaveBytes));
+        Assert.Empty((await store.LoadAsync(run.RunId))!.Attestations);
+    }
 
     [Fact]
     public async Task Standalone_sign_creates_revision_and_previews_without_print_or_save()
@@ -222,7 +252,7 @@ public sealed class ReportActionTests : IDisposable
         var store = new FileRunStore(_root);
         var first = await SeedAsync(store, "ten-page-a");
         var second = await SeedAsync(store, "ten-page-b");
-        var before = ReportDecodedImageBudget.Current;
+        var initialPixels = ReportDecodedImageBudget.Current.Pixels;
         long peak = 0;
         var vm = new ReportPreviewViewModel(store, new FakeReportService())
         {
@@ -231,10 +261,10 @@ public sealed class ReportActionTests : IDisposable
                 .Select(_ => new ReportPreviewPage(PngEnvelope(1224, 1584), 1224, 1584)).ToArray(),
             PreviewBitmapDecoder = page =>
             {
-                peak = Math.Max(peak, ReportDecodedImageBudget.Current.Pixels - before.Pixels);
+                peak = Math.Max(peak, ReportDecodedImageBudget.Current.Pixels - initialPixels);
                 return new WriteableBitmap(
-                new PixelSize(page.Width, page.Height), new Vector(96, 96),
-                PixelFormat.Bgra8888, AlphaFormat.Premul);
+                    new PixelSize(page.Width, page.Height), new Vector(96, 96),
+                    PixelFormat.Bgra8888, AlphaFormat.Premul);
             },
         };
         await vm.LoadFromPathAsync(first.Reports[0].PdfPath);
@@ -244,9 +274,9 @@ public sealed class ReportActionTests : IDisposable
         Assert.Equal(second.Reports[0].PdfPath, vm.PdfPath);
         Assert.Equal(10, vm.Pages.Count);
         Assert.InRange(peak, 10L * 1224 * 1584, ReportWorkerLimits.MaxPreviewPixels);
-        var held = ReportDecodedImageBudget.Current;
-        Assert.Equal(before.Pixels + 19_388_160L, held.Pixels);
-        Assert.True(held.Pixels <= before.Pixels + ReportWorkerLimits.MaxPreviewPixels);
+        var heldPixels = ReportDecodedImageBudget.Current.Pixels;
+        Assert.Equal(initialPixels + 19_388_160L, heldPixels);
+        Assert.True(heldPixels <= initialPixels + ReportWorkerLimits.MaxPreviewPixels);
         vm.Dispose();
     }
 
@@ -622,9 +652,15 @@ public sealed class ReportActionTests : IDisposable
 
         Assert.Equal(0, actions.SaveToCalls);
         Assert.Equal(0, actions.PrintCalls);
-        if (reselect) Assert.Equal(other.Reports[0].PdfPath, vm.PdfPath);
-        else Assert.Contains("Protected policy or credential mode",
+        if (reselect)
+        {
+            Assert.Equal(other.Reports[0].PdfPath, vm.PdfPath);
+        }
+        else
+        {
+            Assert.Contains("Protected policy or credential mode",
             vm.Status, StringComparison.OrdinalIgnoreCase);
+        }
     }
 
     [Fact]
@@ -1381,26 +1417,26 @@ public sealed class ReportActionTests : IDisposable
     public void Dispose() { if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true); }
 }
 
-    internal sealed class PhysicalRecordingBroker : IOperatorCredentialBroker
+internal sealed class PhysicalRecordingBroker : IOperatorCredentialBroker
+{
+    internal int Captures { get; private set; }
+    internal OperatorCredential Badge => new() { DisplayName = "Current badge", Serial = "current", CapturedAt = DateTimeOffset.UtcNow.AddSeconds(-1) };
+    public bool IsMock => false;
+    public bool CanSign => false;
+    public string? SigningAlgorithm => null;
+    public string StatusText => "Recording presence";
+    public Task<CredentialCaptureResult> WaitForPresenceAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
     {
-        internal int Captures { get; private set; }
-        internal OperatorCredential Badge => new() { DisplayName = "Current badge", Serial = "current", CapturedAt = DateTimeOffset.UtcNow.AddSeconds(-1) };
-        public bool IsMock => false;
-        public bool CanSign => false;
-        public string? SigningAlgorithm => null;
-        public string StatusText => "Recording presence";
-        public Task<CredentialCaptureResult> WaitForPresenceAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            Captures++;
-            return Task.FromResult(new CredentialCaptureResult { Credential = Badge });
-        }
-        public Task<CredentialSignResult> TrySignPayloadAsync(byte[] payload, OperatorCredential credential,
-            string? pin = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        cancellationToken.ThrowIfCancellationRequested();
+        Captures++;
+        return Task.FromResult(new CredentialCaptureResult { Credential = Badge });
     }
+    public Task<CredentialSignResult> TrySignPayloadAsync(byte[] payload, OperatorCredential credential,
+        string? pin = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+}
 
 
-internal sealed class PhysicalPrintFixture : IDisposable, HardwareTest.Core.Time.IClock
+internal sealed class PhysicalPrintFixture : IDisposable, Core.Time.IClock
 {
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("print-grant-");
     private readonly AppSettings _settings = new() { AllowPresenceInLieuOfSigning = true, RequireAttestationBeforeExport = true };

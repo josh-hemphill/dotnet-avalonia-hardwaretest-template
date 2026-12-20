@@ -13,16 +13,20 @@ public static class ReportRevisions
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> WriteGates = new(StringComparer.OrdinalIgnoreCase);
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> Gates = new(StringComparer.OrdinalIgnoreCase);
 
+    // Use the same key for names that refer to one directory on Windows,
+    // including when staging a station data directory on Linux.
+    private static string GateKey(string directory) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory)).TrimEnd('.', ' ');
+
     public static async Task<IDisposable> LockAsync(string runDirectory, CancellationToken cancellationToken)
     {
-        var gate = Gates.GetOrAdd(Path.GetFullPath(runDirectory), _ => new SemaphoreSlim(1, 1));
+        var gate = Gates.GetOrAdd(GateKey(runDirectory), _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         return new Lease(gate);
     }
 
     public static async Task<IDisposable> LockWriteAsync(string runDirectory, CancellationToken cancellationToken)
     {
-        var gate = WriteGates.GetOrAdd(Path.GetFullPath(runDirectory), _ => new SemaphoreSlim(1, 1));
+        var gate = WriteGates.GetOrAdd(GateKey(runDirectory), _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         return new Lease(gate);
     }
@@ -32,15 +36,17 @@ public static class ReportRevisions
         public void Dispose() => gate.Release();
     }
 
-    internal static async Task<IDisposable> LockAllAsync(IEnumerable<string> directories, CancellationToken cancellationToken)
+    internal static async Task<IDisposable> LockAllAsync(IEnumerable<string> directories, CancellationToken cancellationToken,
+        bool writes = false)
     {
         var leases = new List<IDisposable>();
         try
         {
-            foreach (var directory in directories.Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase)
+            foreach (var directory in directories.Select(GateKey).Distinct(StringComparer.OrdinalIgnoreCase)
                          .Order(StringComparer.OrdinalIgnoreCase))
             {
-                leases.Add(await LockAsync(directory, cancellationToken).ConfigureAwait(false));
+                var lease = writes ? LockWriteAsync(directory, cancellationToken) : LockAsync(directory, cancellationToken);
+                leases.Add(await lease.ConfigureAwait(false));
             }
 
             return new CompositeLease(leases);
@@ -62,6 +68,8 @@ public static class ReportRevisions
 
     public static TestRunRecord Clone(TestRunRecord run)
     {
+        CommissioningKey.RequireCollections(run);
+        RunEvidenceFiles.RequireCompleteEvidence(run);
         var copy = JsonSerializer.Deserialize(JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord),
             AppJsonContext.Default.TestRunRecord)!;
         copy.IsSchemaReadOnly = run.IsSchemaReadOnly;
@@ -71,10 +79,16 @@ public static class ReportRevisions
     }
 
     internal static async Task<(TestRunRecord Run, RunEvidenceSnapshot? Baseline)> CaptureInputsAsync(
-        TestRunRecord run, IRunStore store, CancellationToken cancellationToken)
+        TestRunRecord run, IRunStore store, CancellationToken cancellationToken,
+        FileSuiteRunStore.Publication publication = FileSuiteRunStore.Publication.SingleRun)
     {
+        // Reject aliases before a case-insensitive lookup can restore somebody else's sole backup.
+        await FileSuiteRunStore.RequireCompatibleAggregateAsync(run, store, cancellationToken, publication).ConfigureAwait(false);
         var baseline = await store.LoadEvidenceSnapshotAsync(run.RunId, cancellationToken).ConfigureAwait(false);
+        if (baseline is not null) RunSimulationEvidence.RequireMode(run, baseline.Run.Simulation is not null);
         var candidate = Clone(baseline?.Run ?? run);
+        if (candidate.IsDiagnosticSelection != run.IsDiagnosticSelection)
+            await FileSuiteRunStore.RequireCompatibleAggregateAsync(candidate, store, cancellationToken, publication).ConfigureAwait(false);
         if (baseline is null) await RefreshHistoryAsync(candidate, store, cancellationToken).ConfigureAwait(false);
         RunEvidenceFiles.BindToRunDirectory(candidate, store.GetRunDirectory(candidate.RunId));
         StationHealthEvidence.Validate(candidate, seal: true);
@@ -101,7 +115,8 @@ public static class ReportRevisions
         MergeHistory(run, committed, publishedWorkingKinds);
     }
 
-    internal static void MergeHistory(TestRunRecord run, TestRunRecord committed, IReadOnlyList<string>? publishedWorkingKinds = null)
+    internal static void MergeHistory(TestRunRecord run, TestRunRecord committed,
+        IReadOnlyList<string>? publishedWorkingKinds = null, bool publishingAggregate = false)
     {
         if (committed.IsSchemaReadOnly)
         {
@@ -109,6 +124,25 @@ public static class ReportRevisions
             SchemaDocumentTypes.TestRunRecord, committed.StoredSchemaVersion, SchemaVersions.TestRunRecord, committed.AppVersion));
         }
 
+        if (!string.Equals(run.RunId, committed.RunId, StringComparison.Ordinal))
+            throw new InvalidDataException("This run directory already belongs to a different run.");
+        // A store that reads both partitions can update either one, but a
+        // saved attempt must stay in the mode in which it was recorded.
+        RunSimulationEvidence.RequireMode(run, committed.Simulation is not null);
+        // Coordinated publication may fill in a missing legacy aggregate
+        // marker. A direct save must preserve the role in both directions.
+        if (SuiteMembership.IsAggregate(committed) != SuiteMembership.IsAggregate(run)
+            && !(publishingAggregate && SuiteMembership.IsAggregate(run)))
+        {
+            throw new InvalidOperationException("Reload the original run or suite aggregate before editing it.");
+        }
+
+        if (run.IsDiagnosticSelection != committed.IsDiagnosticSelection)
+            throw new InvalidOperationException("The saved diagnostic scope cannot be changed. Reload the original run.");
+
+        // A regenerated aggregate or a fresh child DTO can default to the
+        // current schema even when its stored ordinary run is still v5.
+        run.SchemaVersion = committed.SchemaVersion;
         var issued = committed.Reports.Where(r => ReportArtifactRoles.IsIssued(r.Role)).ToList();
         issued.AddRange(run.Reports.Where(r => ReportArtifactRoles.IsIssued(r.Role)
             && !issued.Any(c => c.RevisionId == r.RevisionId && (r.RevisionId is not null || c.PdfPath == r.PdfPath)
@@ -132,6 +166,12 @@ public static class ReportRevisions
 
     public static void PublishHistory(TestRunRecord destination, TestRunRecord source)
     {
+        if (destination.RunId != source.RunId || destination.IsDiagnosticSelection != source.IsDiagnosticSelection
+            || (destination.Simulation is null) != (source.Simulation is null))
+        {
+            return;
+        }
+
         destination.Reports = source.Reports;
         destination.Attestations = source.Attestations;
         destination.OperatorName = source.OperatorName;
@@ -166,21 +206,28 @@ public interface IReportRevisionStore
 /// Direct commit callers acquire that lock here.
 public sealed class FileReportRevisionStore(IRunStore runs, IClock? clock = null) : IReportRevisionStore
 {
-    public async Task CommitAsync(TestRunRecord run, string kind, byte[] pdf, ReportAttestationSidecar sidecar,
+    public Task CommitAsync(TestRunRecord run, string kind, byte[] pdf, ReportAttestationSidecar sidecar,
         CancellationToken cancellationToken = default, bool operationLockHeld = false)
-    {
-        using var operation = operationLockHeld ? null : await ReportRevisions.LockAsync(runs.GetRunDirectory(run.RunId), cancellationToken).ConfigureAwait(false);
-        var baseline = await runs.LoadEvidenceSnapshotAsync(run.RunId, cancellationToken).ConfigureAwait(false);
-        if (baseline is not null && !ReportRevisions.SameRenderedEvidence(run, baseline.Run))
-            throw new InvalidOperationException("The saved run changed before the issued report could be published. Reload the run and retry.");
-        await CommitFromEvidenceAsync(run, kind, pdf, sidecar, baseline, cancellationToken, operationLockHeld: true).ConfigureAwait(false);
-    }
+        => CommitCoreAsync(run, kind, pdf, sidecar, null, true, cancellationToken, operationLockHeld);
 
-    public async Task CommitFromEvidenceAsync(TestRunRecord run, string kind, byte[] pdf, ReportAttestationSidecar sidecar,
+    public Task CommitFromEvidenceAsync(TestRunRecord run, string kind, byte[] pdf, ReportAttestationSidecar sidecar,
         RunEvidenceSnapshot? baseline, CancellationToken cancellationToken = default, bool operationLockHeld = false)
+        => CommitCoreAsync(run, kind, pdf, sidecar, baseline, false, cancellationToken, operationLockHeld);
+
+    private async Task CommitCoreAsync(TestRunRecord destinationRun, string kind, byte[] pdf, ReportAttestationSidecar sidecar,
+        RunEvidenceSnapshot? baseline, bool loadBaseline, CancellationToken cancellationToken, bool operationLockHeld)
     {
-        var runDirectory = runs.GetRunDirectory(run.RunId);
+        var run = ReportRevisions.Clone(destinationRun);
+        if (run.IsDiagnosticSelection) throw new InvalidOperationException("Diagnostic selections cannot be certified.");
+        var runDirectory = await FileRunStore.PrepareReportDirectoryAsync(runs, run, cancellationToken).ConfigureAwait(false);
         using var operation = operationLockHeld ? null : await ReportRevisions.LockAsync(runDirectory, cancellationToken).ConfigureAwait(false);
+        await FileSuiteRunStore.RequireCompatibleAggregateAsync(run, runs, cancellationToken).ConfigureAwait(false);
+        if (loadBaseline)
+        {
+            baseline = await runs.LoadEvidenceSnapshotAsync(run.RunId, cancellationToken).ConfigureAwait(false);
+            if (baseline is not null && !ReportRevisions.SameRenderedEvidence(run, baseline.Run))
+                throw new InvalidOperationException("The saved run changed before the issued report could be published. Reload the run and retry.");
+        }
         if (PortableFileNames.Sanitize(kind) != kind || kind is "." or "..")
             throw new ArgumentException("Report kind must be a portable filename.", nameof(kind));
         ReportEvidenceWriteGuard.RequireReportWritable(run, runDirectory);
@@ -237,10 +284,7 @@ public sealed class FileReportRevisionStore(IRunStore runs, IClock? clock = null
             destinationCreated = true;
             RunEvidenceFiles.BindToRunDirectory(candidate, runDirectory);
             await runs.PublishReportEvidenceAsync(candidate, baseline, workingKinds: [], cancellationToken).ConfigureAwait(false);
-            run.Reports = candidate.Reports;
-            run.Attestations = candidate.Attestations;
-            run.OperatorName = candidate.OperatorName;
-            run.SchemaVersion = candidate.SchemaVersion;
+            ReportRevisions.PublishHistory(destinationRun, candidate);
         }
         catch
         {

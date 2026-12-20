@@ -18,6 +18,26 @@ public sealed class BenchReferenceWorkflowTests
     private static readonly DateTimeOffset Now = new(2026, 11, 5, 12, 0, 0, TimeSpan.Zero);
     private static Task OnUi(Action action) { action(); return Task.CompletedTask; }
 
+    [Theory]
+    [InlineData(RunExecutionScopes.DiagnosticSelection, false)]
+    [InlineData(RunExecutionScopes.ReferenceAcquisition, true)]
+    public async Task Reference_promotion_visibility_respects_the_recorded_scope(string scope, bool show)
+    {
+        using var runs = new FakeRunStore();
+        var run = new TestRunRecord
+        {
+            RunId = "stored-reference",
+            ExecutionScope = scope,
+            Result = RunResult.Passed,
+            ReferenceRules = [.. Rules()],
+        };
+        runs.Seed(run);
+        var vm = new ResultsViewModel(runs, new FakeReportService(), settings: new AppSettings { IsEngineerDebugMode = true });
+        await vm.OpenRunByIdAsync(run.RunId);
+        Assert.Equal(scope, vm.OpenedRun!.ExecutionScope);
+        Assert.Equal(show, vm.ShowReferencePromotion);
+    }
+
     [Fact]
     public async Task Actual_run_pipeline_bootstraps_and_consumes_independent_references_in_the_persisted_final_verdict()
     {

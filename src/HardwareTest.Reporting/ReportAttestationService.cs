@@ -1,6 +1,6 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
-using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 using HardwareTest.Core.IO;
@@ -9,8 +9,8 @@ using HardwareTest.Core.Runs;
 using HardwareTest.Core.Serialization;
 using HardwareTest.Core.Settings;
 using HardwareTest.Core.Time;
-using HardwareTest.Reporting.Pdf;
 using HardwareTest.MachinePolicy;
+using HardwareTest.Reporting.Pdf;
 
 namespace HardwareTest.Core.Credentials;
 
@@ -120,7 +120,7 @@ public class ReportAttestationService : IReportAttestationService
         if (string.Equals(reportKind, ReportKinds.Certification, StringComparison.OrdinalIgnoreCase)
             || string.Equals(reportKind, PackageKind, StringComparison.OrdinalIgnoreCase))
         {
-            var required = TryCapturePolicy(out var policy) ? policy.RequireAttestation : true;
+            var required = !TryCapturePolicy(out var policy) || policy.RequireAttestation;
             return required && run.Reports.Any(r =>
                 string.Equals(r.Kind, ReportKinds.Certification, StringComparison.OrdinalIgnoreCase));
         }
@@ -133,7 +133,7 @@ public class ReportAttestationService : IReportAttestationService
 
     public bool HasValidAttestation(TestRunRecord run, string reportKind, string? revisionId)
     {
-        if (run.Simulation is not null) return false;
+        if (run.IsDiagnosticSelection || run.Simulation is not null) return false;
 
         var lookupKind = string.Equals(reportKind, PackageKind, StringComparison.OrdinalIgnoreCase)
             ? ReportKinds.Certification
@@ -147,7 +147,7 @@ public class ReportAttestationService : IReportAttestationService
 
     public bool HasValidAttestationForPdf(TestRunRecord run, string reportKind, string pdfPath)
     {
-        if (run.Simulation is not null) return false;
+        if (run.IsDiagnosticSelection || run.Simulation is not null) return false;
 
         var kind = string.Equals(reportKind, PackageKind, StringComparison.OrdinalIgnoreCase)
             ? ReportKinds.Certification : reportKind;
@@ -245,10 +245,16 @@ public class ReportAttestationService : IReportAttestationService
                 if (string.IsNullOrWhiteSpace(artifact.RunSnapshotPath)) return false;
                 var snapshot = ReadEvidence(run, artifact.RunSnapshotPath, location);
                 if (!string.Equals(HashBytes(snapshot), attestation.RunJsonSha256, StringComparison.OrdinalIgnoreCase)
-                    || !SidecarMatches(run, attestation, artifact.SidecarSha256, sidecar, expectedSidecar)) return false;
+                    || !SidecarMatches(run, attestation, artifact.SidecarSha256, sidecar, expectedSidecar))
+                {
+                    return false;
+                }
             }
             else if (!SidecarMatches(run, attestation, artifact.SidecarSha256, sidecar, expectedSidecar,
-                         requireHash: false)) return false;
+                         requireHash: false))
+            {
+                return false;
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
         {
@@ -309,12 +315,20 @@ public class ReportAttestationService : IReportAttestationService
         bool skipSigning,
         CancellationToken cancellationToken)
     {
-        ReportEvidenceWriteGuard.RequireReportWritable(run, _runStore.GetRunDirectory(run.RunId));
-        using var operation = await ReportRevisions.LockAsync(_runStore.GetRunDirectory(run.RunId), cancellationToken).ConfigureAwait(false);
-        var (candidate, baseline) = await ReportRevisions.CaptureInputsAsync(run, _runStore, cancellationToken).ConfigureAwait(false);
+        var request = ReportRevisions.Clone(run);
+        var directory = await FileRunStore.PrepareReportDirectoryAsync(_runStore, request, cancellationToken).ConfigureAwait(false);
+        ReportEvidenceWriteGuard.RequireReportWritable(request, directory);
+        if (request.IsDiagnosticSelection)
+            return Failure(null, "Diagnostic selections cannot be signed or attested by badge presence.");
+        using var operation = await ReportRevisions.LockAsync(directory, cancellationToken).ConfigureAwait(false);
+        var (candidate, baseline) = await ReportRevisions.CaptureInputsAsync(request, _runStore, cancellationToken).ConfigureAwait(false);
+        if (candidate.IsDiagnosticSelection)
+            return Failure(null, "Diagnostic selections cannot be signed or attested by badge presence.");
         if (candidate.IsInProgress) return Failure(credential, "Wait for the run to finish before certifying a report.");
         var result = await AttestCoreAsync(candidate, reportKind, credential, pin, skipSigning, baseline, cancellationToken).ConfigureAwait(false);
         if (!result.Succeeded) return result;
+        if (run.RunId != candidate.RunId || run.IsDiagnosticSelection != candidate.IsDiagnosticSelection)
+            return Failure(result.Credential, "The original report was published. Reload the selected run before continuing.");
         ReportRevisions.PublishHistory(run, candidate);
         if (action is null) return result; // Sign-only intentionally grants no downstream action.
 
@@ -377,11 +391,14 @@ public class ReportAttestationService : IReportAttestationService
             {
                 return Failure(null, capture.Error ?? "Present a badge to certify this report.");
             }
-            if (!broker.IsMock && (captured is not null && !string.Equals(captured.Serial,
-                    capture.Credential.Serial, StringComparison.OrdinalIgnoreCase)
+            if (!broker.IsMock && ((captured is not null && !string.Equals(captured.Serial,
+                    capture.Credential.Serial, StringComparison.OrdinalIgnoreCase))
                 || (!broker.CanSign && !IsFreshPhysicalCapture(capture.Credential))
                 || CaptureBroker() != brokerSnapshot))
+            {
                 return Failure(captured, "The current station broker did not confirm the selected badge.");
+            }
+
             captured = capture.Credential;
         }
 
@@ -682,7 +699,7 @@ public class ReportAttestationService : IReportAttestationService
 
     public static ReportAttestation? FindRecordedAttestation(TestRunRecord run, RunReportArtifact artifact)
     {
-        if (string.IsNullOrWhiteSpace(artifact.PdfPath)) return null;
+        if (run.IsDiagnosticSelection || string.IsNullOrWhiteSpace(artifact.PdfPath)) return null;
         string sidecarPath;
         try { sidecarPath = ExpectedSidecarPath(run, artifact); }
         catch (InvalidDataException) { return null; }
@@ -836,7 +853,10 @@ public class ReportAttestationService : IReportAttestationService
             var policy = _settings.ReadSigningPolicy();
             if (policy is null || policy.Mode != "production"
                 || policy.SigningBackend == MachinePolicy.MachineSigningBackend.Disabled)
+            {
                 return null;
+            }
+
             signers = policy.ApprovedSignerThumbprints;
         }
         catch (Exception ex) when (ex is MachinePolicy.MachinePolicyException or IOException or UnauthorizedAccessException
@@ -957,10 +977,15 @@ public class ReportAttestationService : IReportAttestationService
             || string.IsNullOrWhiteSpace(artifact.RunSnapshotPath)
             || string.IsNullOrWhiteSpace(artifact.SidecarSha256)
             || string.IsNullOrWhiteSpace(attestation.SidecarPath))
+        {
             return null;
+        }
+
         if (string.Equals(reportKind, PackageKind, StringComparison.OrdinalIgnoreCase)
             && !MatchesCurrentRun(run, artifact))
+        {
             return null;
+        }
 
         if (!TryCapturePolicy(out var policy)) return null;
         var broker = CaptureBroker();
@@ -1021,7 +1046,10 @@ public class ReportAttestationService : IReportAttestationService
             || !string.Equals(attestation.PolicyDigest, policy.Digest, StringComparison.Ordinal)
             || !string.Equals(attestation.PolicyVersion, policy.PolicyVersion, StringComparison.Ordinal)
             || !string.Equals(attestation.StationId, policy.StationId, StringComparison.Ordinal))
+        {
             return false;
+        }
+
         if (string.Equals(attestation.Source, AttestationSource.IsolatedMock, StringComparison.Ordinal))
         {
             return attestation.NonProduction && AllowsMockSession(policy, broker);
@@ -1080,7 +1108,10 @@ public class ReportAttestationService : IReportAttestationService
         if (!string.Equals(HashBytes(pdf), grant.PdfSha256, StringComparison.OrdinalIgnoreCase)
             || !string.Equals(HashBytes(snapshot), grant.RunJsonSha256, StringComparison.OrdinalIgnoreCase)
             || !string.Equals(HashBytes(bytes), grant.SidecarSha256, StringComparison.OrdinalIgnoreCase))
+        {
             throw new InvalidOperationException("Issued report evidence changed before submission.");
+        }
+
         ReportAttestationSidecar sidecar;
         try
         {
@@ -1101,7 +1132,9 @@ public class ReportAttestationService : IReportAttestationService
             || attestation.NonProduction != grant.NonProduction
             || !string.Equals(attestation.PdfSha256, grant.PdfSha256, StringComparison.OrdinalIgnoreCase)
             || !string.Equals(attestation.RunJsonSha256, grant.RunJsonSha256, StringComparison.OrdinalIgnoreCase))
+        {
             throw new InvalidOperationException("Issued report classification or hashes changed before submission.");
+        }
 
         if (!TryCapturePolicy(out var policy))
             throw new InvalidOperationException("Protected machine policy is unavailable at report submission.");
@@ -1129,7 +1162,10 @@ public class ReportAttestationService : IReportAttestationService
         {
             if (!File.Exists(submission.Path)
                 || !string.Equals(HashFile(submission.Path), grant.PdfSha256, StringComparison.OrdinalIgnoreCase))
+            {
                 throw new InvalidOperationException("Submitted PDF bytes do not match the authorized revision.");
+            }
+
             return;
         }
 
@@ -1212,7 +1248,9 @@ public class ReportAttestationService : IReportAttestationService
             var expected = NormalizeEvidencePath(run, expectedSidecarPath);
             if (!PathEquals(NormalizeEvidencePath(run, attestation.SidecarPath), expected)
                 || !PathEquals(NormalizeEvidencePath(run, sidecar.Attestation.SidecarPath), expected))
+            {
                 return false;
+            }
 
             var recorded = JsonSerializer.Deserialize(
                 JsonSerializer.Serialize(attestation, AppJsonContext.Default.ReportAttestation),
