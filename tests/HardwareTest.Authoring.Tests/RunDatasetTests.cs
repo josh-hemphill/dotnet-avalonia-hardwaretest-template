@@ -223,28 +223,45 @@ public sealed class RunDatasetTests
         Assert.Equal(before, File.ReadAllBytes(path));
     }
 
-    [Fact]
-    public void Import_rejects_worker_loss_before_copying_a_recording()
+    private static TestRunRecord WorkerFailure(bool deliveryFailed)
+    {
+        var selection = OpenTapRunAdmission.Capture(Guid.NewGuid(), null, [], false, null, true).Evidence;
+        var run = new TestRunRecord
+        {
+            RunId = "attempt",
+            PlanId = "sample",
+            ExecutionScope = selection.ExecutionScope,
+            Selection = selection,
+            StartedAt = DateTimeOffset.UnixEpoch,
+            CompletedAt = DateTimeOffset.UnixEpoch.AddSeconds(1),
+            Result = RunResult.Error,
+        };
+        if (deliveryFailed)
+        {
+            run.WorkerDeliveryResult = RunResult.Passed;
+            run.ErrorMessage = "Worker delivery failed.";
+            run.Samples = [new StoredSample { Channel = "VDC", Value = 10 }];
+        }
+        else
+        {
+            using var recovery = new WorkerProgressRecovery(run.RunId, 1, 1, () => new MemoryStream());
+            recovery.Receive(new() { Message = "Reading", Sample = new("VDC", 0, 10, run.StartedAt) });
+            run.WorkerLoss = recovery.Recover();
+        }
+        return run;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Import_rejects_worker_loss_before_copying_a_recording(bool deliveryFailed)
     {
         var root = CopyTemplateWorkspace();
         try
         {
             var workspace = AuthoringWorkspaceLoader.Load(root);
             var path = Path.Combine(root, "run.json");
-            using var recovery = new WorkerProgressRecovery("interrupted", 1, 1, () => new MemoryStream());
-            recovery.Receive(new() { Message = "Reading", Sample = new("VDC", 0, 10, DateTimeOffset.UnixEpoch) });
-            var selection = OpenTapRunAdmission.Capture(Guid.NewGuid(), null, [], false, null, true).Evidence;
-            var run = new TestRunRecord
-            {
-                RunId = "interrupted",
-                PlanId = "sample",
-                ExecutionScope = selection.ExecutionScope,
-                Selection = selection,
-                StartedAt = DateTimeOffset.UnixEpoch,
-                CompletedAt = DateTimeOffset.UnixEpoch.AddSeconds(1),
-                Result = RunResult.Error,
-                WorkerLoss = recovery.Recover(),
-            };
+            var run = WorkerFailure(deliveryFailed);
             File.WriteAllText(path, JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord));
             Assert.True(RunDatasetCatalog.Load(path).Run.HasWorkerLoss);
 
@@ -253,6 +270,71 @@ public sealed class RunDatasetTests
             Assert.False(Directory.Exists(RunDatasetCatalog.ResolveRecordingsRoot(workspace)));
         }
         finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Loaded_worker_failure_preserves_diagnostics_but_cannot_supply_preview_samples(bool deliveryFailed)
+    {
+        var root = NewTempDir();
+        try
+        {
+            var path = Path.Combine(root, "run.json");
+            File.WriteAllText(path, JsonSerializer.Serialize(WorkerFailure(deliveryFailed), AppJsonContext.Default.TestRunRecord));
+            var run = RunDatasetCatalog.Load(path).Run;
+            Assert.True(run.HasWorkerLoss);
+            if (deliveryFailed) Assert.Equal(10, Assert.Single(run.Samples).Value);
+            else Assert.Equal(1, run.WorkerLoss!.RetainedSamples);
+
+            var draft = AuthoringRecipeCatalog.Apply(MockDmmDraftFixture.Create("sample"), AuthoringRecipeIds.Acquire);
+            var tile = Assert.Single(BoardPreviewBuilder.Build(draft, run));
+            Assert.Empty(tile.Preview.CannedSamples);
+            Assert.Contains("worker failure", tile.Preview.Note, StringComparison.OrdinalIgnoreCase);
+            Assert.False(RunDatasetCatalog.CanPreviewSamples(run));
+            var error = Assert.Throws<AuthoringWorkspaceException>(() => FormulaDatasetEval.EvaluateProgram(FormulaDraft("sample"), run));
+            Assert.Contains("worker failure", error.Message, StringComparison.OrdinalIgnoreCase);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Workspace_refresh_drops_worker_failure_at_selected_path_and_keeps_other_recordings(bool deliveryFailed)
+    {
+        var root = CopyTemplateWorkspace();
+        var vm = new AuthoringWorkspaceViewModel();
+        try
+        {
+            var draft = AuthoringRecipeCatalog.Apply(MockDmmDraftFixture.Create("sample"), AuthoringRecipeIds.Acquire);
+            new PlanCompiler().Save(draft, Path.Combine(root, "sample.TapPlan"));
+            var workspace = AuthoringWorkspaceLoader.Load(root);
+            var source = Path.Combine(root, "run.json");
+            var valid = new TestRunRecord { RunId = "attempt", PlanId = "sample", Samples = [new StoredSample { Channel = "VDC", Value = 2 }] };
+            File.WriteAllText(source, JsonSerializer.Serialize(valid, AppJsonContext.Default.TestRunRecord));
+            var selected = RunDatasetCatalog.Import(workspace, source, "attempt", "sample");
+            vm.Open(root);
+            vm.StopRecovery();
+            vm.SelectDataset(0);
+            Assert.Equal(selected.Path, vm.SelectedDataset!.Path);
+
+            var failure = JsonSerializer.SerializeToUtf8Bytes(WorkerFailure(deliveryFailed), AppJsonContext.Default.TestRunRecord);
+            File.WriteAllBytes(selected.Path, failure);
+            var other = RunDatasetCatalog.Import(workspace, Path.Combine(FindRepoRoot(), "tests", "fixtures", "authoring", "recordings", "sample", "mean-vdc", "run.json"), "other", "sample");
+            Assert.True(await vm.RefreshRecordingsAsync());
+            Assert.Null(vm.SelectedDataset);
+            Assert.Equal(other.Path, Assert.Single(vm.Datasets).Path);
+            Assert.Equal(other.Path, Assert.Single(RunDatasetCatalog.List(workspace)).Path);
+            vm.SelectDataset(0);
+            Assert.Equal(new[] { 1d, 3d }, Assert.Single(vm.BoardTiles).Preview.CannedSamples);
+            Assert.Equal(failure, File.ReadAllBytes(selected.Path));
+        }
+        finally
+        {
+            vm.StopRecovery();
+            Directory.Delete(root, recursive: true);
+        }
     }
 
     [Fact]

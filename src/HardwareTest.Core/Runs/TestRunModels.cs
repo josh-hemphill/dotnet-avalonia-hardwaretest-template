@@ -64,6 +64,9 @@ public static class RunExecutionScopes
         }
 
         run.WorkerLoss?.Validate(run);
+        // Validate the reference entries before deriving a failed-delivery verdict.
+        // The store can then isolate an unreadable record from its healthy siblings.
+        if (run.WorkerDeliveryResult.HasValue) RunEvidenceFiles.RequireCompleteEvidence(run);
         if (run.WorkerDeliveryResult is { } original && (run.SchemaVersion < SchemaVersions.WorkerLossTestRunRecord
             || run.WorkerLoss is not null || run.Selection is null || run.CompletedAt is null || run.IsInProgress
             || !Enum.IsDefined(original) || string.IsNullOrWhiteSpace(run.ErrorMessage)

@@ -9,7 +9,9 @@ using HardwareTest.Core.Settings;
 using HardwareTest.Core.StationHealth;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Host.Worker;
+using HardwareTest.OpenTap.Plugins.Basic;
 using HardwareTest.Tests.Fixtures;
+using OpenTap;
 using Xunit;
 
 namespace HardwareTest.Tests.OpenTap;
@@ -22,17 +24,18 @@ public sealed class WorkerLossTests
         public void Report(OpenTapProgress value) => receive(value);
     }
 
+    private static string FixturePath => Path.Combine(AppContext.BaseDirectory,
+        "HardwareTest.OpenTap.WorkerFixture" + (OperatingSystem.IsWindows() ? ".exe" : ""));
+
     private static OpenTapWorkerClient Client(TempDataDirectory temp, string scenario)
     {
-        var path = Path.Combine(AppContext.BaseDirectory,
-            "HardwareTest.OpenTap.WorkerFixture" + (OperatingSystem.IsWindows() ? ".exe" : ""));
         var client = new OpenTapWorkerClient(new AppSettings
         {
             DataDirectory = temp.Path,
             UseMockVisa = true,
             CrashEnabled = true,
             RedactIdentifiersInDiagnostics = false,
-        }, executablePath: path, killTimeout: TimeSpan.FromMilliseconds(600),
+        }, executablePath: FixturePath, killTimeout: TimeSpan.FromMilliseconds(600),
             crashWriter: new CrashDossierWriter(Path.Combine(temp.Path, "crashes"), redactIdentifiers: false));
         client.SetExecutableArguments("--worker-loss", scenario);
         return client;
@@ -248,6 +251,75 @@ public sealed class WorkerLossTests
         Assert.Equal("fresh", Assert.Single(next.WorkerLoss!.Frames).Message);
         Assert.Equal(2, next.WorkerLoss.Attempt);
         Assert.Empty(next.Samples);
+    }
+
+    public sealed class InconclusiveStep : TestStep, IExecutionResourceCost
+    {
+        public int MaximumHardwareOperations => 0;
+        public int MaximumSafetyCleanupOperations => 0;
+        public override void Run() => UpgradeVerdict(Verdict.Inconclusive);
+    }
+
+    [Theory]
+    [InlineData(0.002, RunResult.Passed, "Pass")]
+    [InlineData(0.02, RunResult.Failed, "Fail")]
+    [InlineData(0.002, RunResult.Unknown, "Inconclusive")]
+    public async Task Physical_delivery_failure_preserves_the_terminal_outcome_and_blocks_reuse(
+        double offset, RunResult expected, string verdict)
+    {
+        using var temp = new TempDataDirectory();
+        var path = Path.Combine(temp.Path, "health.TapPlan");
+        var sidecar = Path.ChangeExtension(path, ".program.json");
+        var plan = StationHealthDemoProgramFactory.Create();
+        OpenTapStepTree.Flatten(plan).OfType<ReportStationHealthStep>().Single().OffsetVolts = offset;
+        if (expected == RunResult.Unknown) plan.ChildTestSteps.Add(new InconclusiveStep());
+        plan.Save(path);
+        File.WriteAllText(sidecar, "{}");
+        // The scripted Worker requires a route. The mock plan must never open it.
+        const string address = "GPIB247::7::INSTR";
+        File.WriteAllText(Path.Combine(temp.Path, "worker-transport-script.json"),
+            $$"""{"Address":"{{address}}","Script":[]}""");
+        using var station = PhysicalAdmissionFixture.Create(temp.Path, path, sidecar);
+        using var client = new OpenTapWorkerClient(new AppSettings
+        {
+            DataDirectory = temp.Path,
+            UseMockVisa = false,
+            NativeGpibEndpoints = [new(address)],
+        }, safety: station.Interlock, executablePath: FixturePath)
+        { TestMachinePolicy = station.Policy };
+        await client.LoadPlanAsync(path);
+        await client.ApplyStationAndDutAsync(new StationProfile(new Dictionary<string, string>()),
+            new DutIdentity("SIM") { OperatorName = "Fixture" });
+        var admission = await client.PrepareRunAsync(null, true, default);
+        RunResult? observed = null;
+        var run = client.RunVerifiedAsync(admission, new Sink(item =>
+        {
+            if (!item.IsCompleted) return;
+            observed = item.Result;
+            throw new IOException("terminal progress rejected");
+        }), default, "physical-delivery");
+
+        var failure = await Assert.ThrowsAsync<OpenTapWorkerRunException>(() => run.WaitAsync(TimeSpan.FromSeconds(45)));
+        var summary = failure.Summary;
+        Assert.Equal(expected, observed);
+        Assert.Contains("terminal progress rejected", failure.Message);
+        Assert.Contains("Terminal safety is unconfirmed", summary.ErrorMessage);
+        if (expected == RunResult.Failed) Assert.Contains("One or more steps failed", summary.ErrorMessage);
+        Assert.Equal(admission.Evidence, summary.Selection);
+        Assert.Equal("physical-delivery", summary.RunId);
+        Assert.Null(summary.WorkerLoss);
+        Assert.Equal(offset, Assert.Single(summary.Samples, s => s.MetricKey == ReportStationHealthStep.OffsetMetric).Value);
+        Assert.Equal(expected, summary.Result);
+        Assert.Equal(verdict, summary.Verdict);
+        Assert.True(summary.DeliveryFailed);
+
+        Assert.False(client.IsExecuting);
+        Assert.False(station.Interlock.IsRecoveryConfirmed);
+        Assert.Equal(1, station.Interlock.Fallbacks);
+        var blocked = await Assert.ThrowsAsync<InvalidOperationException>(() => client.RunAsync());
+        Assert.Contains("fresh independent", blocked.Message);
+        Assert.Equal(1, station.Interlock.Dispatches);
+        Assert.False(File.Exists(Path.Combine(temp.Path, "provider-opened")));
     }
 
     [Fact]

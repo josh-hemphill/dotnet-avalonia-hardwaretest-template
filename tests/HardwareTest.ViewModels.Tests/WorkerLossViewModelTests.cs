@@ -14,6 +14,7 @@ public sealed class WorkerLossViewModelTests
     [InlineData("partial")]
     [InlineData("diagnostic")]
     [InlineData("delivery")]
+    [InlineData("failed-delivery")]
     [InlineData("inconclusive")]
     [InlineData("foreign")]
     [InlineData("unfinished")]
@@ -36,6 +37,13 @@ public sealed class WorkerLossViewModelTests
         var first = Assert.IsType<TestRunRecord>(await store.LoadAsync(vm.LastRunId!));
         Assert.NotEmpty(first.Steps);
         var before = reports.GenerateCount;
+        var backendResult = mode switch
+        {
+            "partial" or "diagnostic" or "startup" => RunResult.Cancelled,
+            "inconclusive" => RunResult.Unknown,
+            "failed-delivery" => RunResult.Failed,
+            _ => RunResult.Passed,
+        };
         var partial = mode is "partial" or "diagnostic";
         if (mode == "diagnostic")
         {
@@ -54,10 +62,10 @@ public sealed class WorkerLossViewModelTests
                 Simulation = new RunSimulationEvidence("native-gpib", digest, partial ? null : "scripted"),
                 StartedAt = provisional.StartedAt,
                 CompletedAt = mode == "unfinished" ? default : provisional.StartedAt.AddSeconds(1),
-                Result = partial || mode == "startup" ? RunResult.Cancelled : mode == "inconclusive" ? RunResult.Unknown : RunResult.Passed,
-                Verdict = mode == "inconclusive" ? "Inconclusive" : "NotSet",
+                Result = backendResult,
+                Verdict = mode == "inconclusive" ? "Inconclusive" : mode == "failed-delivery" ? "Fail" : "NotSet",
                 ErrorMessage = "primary outcome",
-                Samples = mode is "delivery" or "foreign" or "inconclusive" or "unfinished" ? [new() { Channel = "terminal", Value = 45 }] : [],
+                Samples = mode is "delivery" or "failed-delivery" or "foreign" or "inconclusive" or "unfinished" ? [new() { Channel = "terminal", Value = 45 }] : [],
                 WorkerLoss = !partial ? null : new WorkerLossDiagnostics
                 {
                     Version = 1,
@@ -93,10 +101,10 @@ public sealed class WorkerLossViewModelTests
             Assert.Equal(first.Selection, saved.Selection);
         }
 
-        if (mode is "delivery" or "inconclusive")
+        if (mode is "delivery" or "failed-delivery" or "inconclusive")
         {
-            Assert.Equal(mode == "delivery" ? RunResult.Error : RunResult.Unknown, saved.Result);
-            Assert.Equal(mode == "delivery" ? RunResult.Passed : RunResult.Unknown, saved.WorkerDeliveryResult);
+            Assert.Equal(backendResult == RunResult.Passed ? RunResult.Error : backendResult, saved.Result);
+            Assert.Equal(backendResult, saved.WorkerDeliveryResult);
             Assert.True(saved.HasWorkerLoss);
             Assert.False(saved.HasPartialProgress);
             Assert.Empty(saved.StepAttempts);

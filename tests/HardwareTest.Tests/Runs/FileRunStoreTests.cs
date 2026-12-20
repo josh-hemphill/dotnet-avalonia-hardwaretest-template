@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Serialization;
 using HardwareTest.Tests.Fixtures;
@@ -60,6 +61,37 @@ public sealed class FileRunStoreTests
         Assert.Equal(2, list.Count);
         Assert.Equal("run-new", list[0].RunId);
         Assert.Equal("run-old", list[1].RunId);
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("[null]")]
+    public async Task Incomplete_delivery_comparisons_do_not_hide_other_runs(string invalid)
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        await store.SaveAsync(new TestRunRecord { RunId = "healthy", Result = RunResult.Passed });
+        var failed = new TestRunRecord
+        {
+            RunId = "delivery",
+            CompletedAt = DateTimeOffset.UtcNow,
+            ExecutionScope = RunExecutionScopes.FullSuite,
+            Selection = new("", "", new string('a', 64), "", RunExecutionScopes.FullSuite, null, null, true),
+            Result = RunResult.Error,
+            WorkerDeliveryResult = RunResult.Passed,
+            ErrorMessage = "Worker delivery failed.",
+        };
+        await store.SaveAsync(failed);
+        Assert.Equal(2, (await store.ListAsync()).Count);
+        var path = Path.Combine(store.GetRunDirectory(failed.RunId), "run.json");
+        var document = JsonNode.Parse(await File.ReadAllBytesAsync(path))!.AsObject();
+        Assert.True(document.ContainsKey("referenceEvaluations"));
+        document["referenceEvaluations"] = JsonNode.Parse(invalid);
+        await File.WriteAllTextAsync(path, document.ToJsonString());
+
+        var reopened = new FileRunStore(temp.RunsDirectory);
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => reopened.LoadAsync(failed.RunId));
+        Assert.Equal("healthy", Assert.Single(await reopened.ListAsync()).RunId);
     }
 
     [Fact]

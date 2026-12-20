@@ -871,12 +871,12 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
                 var summary = result.Summary;
                 if (!envelope.Ok && physicalLease is not null)
                 {
-                    // Keep the pre-existing fail-closed withdrawal path in finally.
-                    // A failed RPC must never clear the independent safety latch.
+                    // Keep the original verdict on the exception for comparison and
+                    // audit. The failed RPC never confirms safety or returns success.
+                    // The finally block withdraws the lease and latches physical reuse.
                     summary = summary with
                     {
-                        Result = RunResult.Error,
-                        Verdict = "Error",
+                        DeliveryFailed = true,
                         ErrorMessage = $"{summary.ErrorMessage} Physical Worker delivery failed. Terminal safety is unconfirmed.".Trim(),
                     };
                 }
