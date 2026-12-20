@@ -90,7 +90,11 @@ public sealed class OperatorSettingsWorkflowTests
         Field(view, "Native GPIB catalog driver ID").Text = "keysight.34980a";
         var inventory = CommissioningEditorChecks.Inventory();
         await CommissioningEditorChecks.PasteAndScrollAsync(Field(view, "Native GPIB commissioning"), inventory);
-        Assert.True(Field(view, "Native GPIB sweep timeout").Focus());
+        var sweep = Field(view, "Native GPIB sweep timeout");
+        sweep.BringIntoView();
+        await E2EHarness.PumpUiAsync();
+        Assert.True(sweep.Focus());
+        Assert.True(sweep.IsFocused);
         await settings.SaveCommand.ExecuteAsync();
         Assert.Contains("Restart Operator", settings.Status);
         var store = E2EHarness.RequireApp().Services.GetRequiredService<ISettingsStore>();
