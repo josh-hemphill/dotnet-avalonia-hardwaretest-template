@@ -76,8 +76,7 @@ internal sealed class WorkerStartupConfiguration
         if (NativeGpibEndpoint.ValidationError(routes) is { } error) throw new InvalidDataException(error);
         foreach (var route in routes)
         {
-            DeviceBindingSettings.Validate(new(route.DriverId, route.Address, route.Channels, route.Outputs, route.Commissioning,
-                SweepTimeoutMilliseconds: route.SweepTimeoutMilliseconds, UngatedZeroSpanNormalModeConfirmed: route.UngatedZeroSpanNormalModeConfirmed));
+            DeviceBindingSettings.Validate(StationDeviceContext.RouteBinding(route));
         }
         return [.. routes.OrderBy(route => route.Address, StringComparer.Ordinal)];
     }

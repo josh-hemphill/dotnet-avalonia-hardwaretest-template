@@ -75,6 +75,9 @@ public sealed class LibraryEnvironmentRecoveryTests
         Assert.Contains(models, label => label.Contains("AFG31022", StringComparison.Ordinal));
         hardware.SelectedItem = hardware.Items.Single(item => item!.ToString()!.StartsWith("Create Rigol Technologies DP832", StringComparison.Ordinal));
         Assert.Equal("", fixture.Control<TextBox>("Instrument address", dialog).Text);
+        var timeout = fixture.Control<TextBox>("Instrument I/O timeout ms", dialog);
+        Assert.True(string.IsNullOrEmpty(timeout.Text));
+        Assert.Contains("Inherit station", timeout.PlaceholderText);
         fixture.Control<TextBox>("Instrument slot", dialog).Text = "Rail";
         fixture.Control<TextBox>("Instrument address", dialog).Text = "TCPIP::192.0.2.9::INSTR";
         fixture.Control<TextBox>("Instrument I/O timeout ms", dialog).Text = "8123";

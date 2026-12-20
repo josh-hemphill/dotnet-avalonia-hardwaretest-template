@@ -54,6 +54,41 @@ public sealed class SettingsViewModelTests
     }
 
     [Fact]
+    public async Task Native_io_timeout_changes_alone_require_restart_and_blank_restores_inheritance()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var store = new SettingsStore(root.FullName);
+            await store.LoadAsync();
+            store.AppSettings.NativeGpibEndpoints = [new("GPIB0::7::INSTR")];
+            var vm = new SettingsViewModel(store, new FakeOpenTapSession());
+            var row = Assert.Single(vm.NativeGpibEndpoints);
+            Assert.Null(row.IoTimeoutMilliseconds);
+            foreach (var bad in new[] { "99", "120001", "1.5", "later" })
+            {
+                row.IoTimeoutMilliseconds = bad;
+                await vm.SaveCommand.ExecuteAsync();
+                Assert.Contains("I/O timeout", vm.Status);
+                Assert.Null(Assert.Single(store.AppSettings.NativeGpibEndpoints).IoTimeoutMilliseconds);
+            }
+            foreach (var text in new[] { "100", "5000", "30000", "120000", "" })
+            {
+                row.IoTimeoutMilliseconds = text;
+                await vm.SaveCommand.ExecuteAsync();
+                Assert.Contains("Restart Operator", vm.Status);
+                var reopened = new SettingsStore(root.FullName);
+                await reopened.LoadAsync();
+                var reloaded = new SettingsViewModel(reopened, new FakeOpenTapSession());
+                Assert.Equal(text, Assert.Single(reloaded.NativeGpibEndpoints).IoTimeoutMilliseconds ?? "");
+                await reloaded.SaveCommand.ExecuteAsync();
+                Assert.DoesNotContain("Restart Operator", reloaded.Status);
+            }
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
     public async Task Hp_preset_and_serial_mappings_are_staged_then_persisted_without_authorizing_hardware()
     {
         var root = Directory.CreateTempSubdirectory();

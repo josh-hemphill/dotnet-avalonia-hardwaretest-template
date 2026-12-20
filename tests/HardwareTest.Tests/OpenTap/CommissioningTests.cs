@@ -117,6 +117,51 @@ public sealed class CommissioningTests
         Assert.DoesNotContain(PlanContractValidator.ValidateFile(path, options).Findings, f => f.Code is "DEVICE_STATION_BINDING" or "PLAN_LOAD_FAILED");
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData(5000)]
+    [InlineData(30000)]
+    public void Legacy_visa_slots_cannot_silently_drop_a_station_io_timeout(int? timeout)
+    {
+        using var temp = new TempDataDirectory();
+        var path = Path.Combine(temp.Path, "legacy.TapPlan");
+        var plan = new TestPlan();
+        const string authored = "GPIB0::6::INSTR";
+        var meter = new MockDmmInstrument { Name = "Dmm", VisaAddress = authored };
+        plan.ChildTestSteps.Add(new IdentityCheckStep { Instrument = meter });
+        plan.ChildTestSteps.Add(new SafeShutdownStep { Instrument = meter });
+        plan.Save(path);
+        var settings = new AppSettings
+        {
+            NativeGpibEndpoints = [new(Address, IoTimeoutMilliseconds: timeout)],
+            PlanSlotOverrides = [new() { PlanId = "legacy", SlotName = "Dmm", Resource = Address }],
+        };
+        var context = StationDeviceContext.ForDeployment("legacy", settings);
+        var result = PlanContractValidator.ValidateFile(path, new() { Settings = settings, ValidateNativeInventory = true });
+        var slot = Assert.Single(InstrumentSlotCollector.FromPlan(plan, context, "legacy"));
+        Assert.False(meter.IsConnected);
+        Assert.Equal(authored, meter.VisaAddress);
+        if (timeout is null)
+        {
+            Assert.DoesNotContain(result.Findings, f => f.Code is "DEVICE_STATION_BINDING" or "PLAN_LOAD_FAILED");
+            Assert.Empty(slot.ConfigurationIssue);
+            Assert.Equal(Address, slot.ResourceName);
+            using var applied = PlanDeviceOverlay.Apply(plan, context);
+            Assert.Equal(Address, meter.VisaAddress);
+        }
+        else
+        {
+            var error = Assert.Throws<ArgumentException>(() => PlanDeviceOverlay.Apply(plan, context));
+            Assert.Contains("Dmm", error.Message, StringComparison.Ordinal);
+            Assert.Contains("ioTimeoutMilliseconds", error.Message, StringComparison.Ordinal);
+            Assert.Equal(error.Message, slot.ConfigurationIssue);
+            Assert.Contains(result.Findings, f => f.Code == "DEVICE_STATION_BINDING"
+                && f.Severity == PlanContractSeverity.Error && f.Message == error.Message);
+        }
+        Assert.False(meter.IsConnected);
+        Assert.Equal(authored, meter.VisaAddress);
+    }
+
     [Fact]
     public void Passive_preflight_rejects_unbound_hp3497a_inputs()
     {
