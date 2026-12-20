@@ -140,7 +140,9 @@ public sealed partial class OpenTapSession
     private string EffectiveSelectionDigest(TestPlan plan, string? selectionPath, bool includeCleanup)
     {
         if (selectionPath is null) return PlanExecutionAdmission.SelectionDigest(plan);
-        var selected = FindStepByPath(selectionPath);
+        // Use the same plan identity as dispatch, even if a display row has been replaced.
+        var id = DescribeRun(selectionPath, includeCleanup, null, out _).Evidence.StepId;
+        var selected = id is null ? null : FindStepById(id);
         if (selected is null || !PlanDeviceOverlay.IsEnabled(selected))
             throw new InvalidOperationException($"Enabled step not found: {selectionPath}");
         var steps = OpenTapStepTree.Flatten(plan).ToArray();

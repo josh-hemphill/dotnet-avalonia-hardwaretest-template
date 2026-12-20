@@ -56,7 +56,8 @@ public static class RunExecutionScopes
             || (mask.PlanSha256 != "" && !IsDigest(mask.PlanSha256))
             || (mask.SidecarSha256 != "" && (mask.PlanSha256 == "" || !IsDigest(mask.SidecarSha256)))
             || !IsDigest(mask.EffectiveMaskSha256) || mask.ChangedStepIds is null
-            || (mask.Roots is not null && (mask.StepPath is not null || !mask.IncludeCleanup))
+            || (mask.StepPath is null && !mask.IncludeCleanup)
+            || (mask.Roots is not null && mask.StepPath is not null)
             || (mask.ChangedStepIds.Length != 0 || mask.Roots is not null) != run.IsDiagnosticSelection))
         {
             throw new InvalidDataException("The run selection evidence does not match the execution scope.");

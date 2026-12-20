@@ -163,6 +163,20 @@ public sealed class ProgramExecutionAdmissionTests
         public override void Reset() => calls.Add(slot + ".reset");
     }
 
+    [Fact]
+    public void Recorded_paths_reject_duplicate_step_ids_with_reload_guidance()
+    {
+        var plan = new TestPlan();
+        var first = new AcquireVoltageStep { Name = "First" };
+        var second = new AcquireVoltageStep { Name = "Second" };
+        plan.ChildTestSteps.Add(first);
+        plan.ChildTestSteps.Add(second);
+        second.Id = first.Id;
+
+        var error = Assert.Throws<InvalidOperationException>(() => OpenTapStepTree.CapturePaths(plan));
+        Assert.Contains("Duplicate step ID", error.Message);
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
@@ -175,8 +189,9 @@ public sealed class ProgramExecutionAdmissionTests
     [InlineData(false, false, "mismatch")]
     [InlineData(false, false, "wrong-plan")]
     [InlineData(false, false, "no-plan")]
+    [InlineData(false, true, null, true)]
     public async Task Two_device_physical_admission_orders_real_cleanup_on_full_and_selected_runs(
-        bool serialOnly, bool selected, string? receipt = null)
+        bool serialOnly, bool selected, string? receipt = null, bool replaceDisplayRow = false)
     {
         using var root = new TempDataDirectory();
         var app = Directory.CreateDirectory(Path.Combine(root.Path, "app")).FullName;
@@ -259,6 +274,13 @@ public sealed class ProgramExecutionAdmissionTests
         _ = Assert.Throws<InvalidOperationException>(() => session.PrepareRunChallenge("1", target, true));
         Assert.Empty(calls);
         await session.ApplyStationAndDutAsync(stationSettings, new DutIdentity("DUT") { OperatorName = "Operator" });
+        if (replaceDisplayRow)
+        {
+            var rows = Assert.IsAssignableFrom<IList<OpenTapStepNode>>(session.StepTree);
+            var row = rows.Single(item => item.Path == target);
+            var other = rows.Single(item => item.Name == "Read first");
+            rows[rows.IndexOf(row)] = new OpenTapStepNode { Name = row.Name, Path = row.Path, Id = other.Id };
+        }
         var challenge = session.PrepareRunChallenge("1", target, true).Challenge!;
         using var control = new OpenTapRunControlState();
         control.BeginRun(CancellationToken.None);

@@ -63,7 +63,8 @@ internal static class OpenTapStepTree
             foreach (var step in parent.ChildTestSteps)
             {
                 var path = StepPath(parentPath, step.Name);
-                paths.Add(step.Id.ToString(), path);
+                if (!paths.TryAdd(step.Id.ToString(), path))
+                    throw new InvalidOperationException("Duplicate step ID. Reload the authored program.");
                 Visit(step, path);
             }
         }

@@ -43,6 +43,50 @@ public sealed class SchemaVersioningTests
         }
     }
 
+    [Theory]
+    [InlineData(RunExecutionScopes.FullSuite, "")]
+    [InlineData(RunExecutionScopes.DiagnosticSelection, "-group")]
+    [InlineData(RunExecutionScopes.ReferenceAcquisition, "")]
+    public async Task Whole_program_evidence_requires_cleanup_before_the_first_save(string scope, string changes)
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var evidence = new RunSelectionEvidence("", "", new string('a', 64), changes, scope, null, null, false);
+        var run = new TestRunRecord { RunId = "whole", ExecutionScope = scope, Selection = evidence };
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.SaveAsync(run));
+        Assert.Null(await store.LoadAsync(run.RunId));
+
+        run.Selection = evidence with { IncludeCleanup = true };
+        await store.SaveAsync(run);
+        Assert.Equal(run.Selection, (await store.LoadAsync(run.RunId))!.Selection);
+    }
+
+    [Theory]
+    [InlineData(RunExecutionScopes.SelectedStep, "")]
+    [InlineData(RunExecutionScopes.DiagnosticSelection, "-group")]
+    [InlineData(RunExecutionScopes.ReferenceAcquisition, "")]
+    public async Task A_single_step_can_still_record_omitted_cleanup(string scope, string changes)
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var evidence = new RunSelectionEvidence("", "", new string('a', 64), changes, scope, "Tests/A", "step-a", false);
+        var run = new TestRunRecord { RunId = "single", ExecutionScope = scope, SelectedStepPath = evidence.StepPath, Selection = evidence };
+        await store.SaveAsync(run);
+        Assert.Equal(evidence, (await store.LoadAsync(run.RunId))!.Selection);
+    }
+
+    [Fact]
+    public async Task A_legacy_record_without_a_selection_can_still_be_saved_and_reopened()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var run = new TestRunRecord { SchemaVersion = 5, RunId = "legacy" };
+        await store.SaveAsync(run);
+        var reopened = Assert.IsType<TestRunRecord>(await store.LoadAsync(run.RunId));
+        Assert.Equal(5, reopened.SchemaVersion);
+        Assert.Null(reopened.Selection);
+    }
+
     [Fact]
     public void Selection_metadata_must_describe_the_same_attempt_as_the_record()
     {

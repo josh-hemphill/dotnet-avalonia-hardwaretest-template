@@ -112,6 +112,10 @@ public sealed class DiagnosticListUiTests
         var roots = Assert.IsType<DiagnosticRoots>(record.Selection?.Roots);
         Assert.Equal(row.Step!.Path, Assert.Single(roots.Items).StepPath);
         Assert.Equal(RunResult.Passed, record.Result);
+        Assert.NotEmpty(record.Samples);
+        Assert.All(record.Samples, sample => Assert.Equal(row.Step.Path, sample.StepPath));
+        Assert.Contains(record.Steps, step => step.StepId == row.Step.Id);
+        Assert.DoesNotContain(record.Steps, step => step.StepId == SampleProgramFactory.MeanGteStepId.ToString());
     }
 
     private static async Task<RunStepsWorkspaceView> OpenStepsAsync(ShownMainWindow shown)
