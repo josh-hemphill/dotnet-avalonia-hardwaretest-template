@@ -61,12 +61,13 @@ public sealed class TypstReportService(
         TestRunRecord run, IReadOnlyList<string> kinds, DutHistoryReport? history, ReportAttestation? compileIdentity,
         bool useSuiteAggregate, CancellationToken cancellationToken)
     {
+        var normalized = NormalizeKinds(kinds);
+        foreach (var kind in normalized) RequireAllowedReport(run, kind, compileIdentity);
         var request = ReportRevisions.Clone(run);
         var directory = useSuiteAggregate
             ? _runStore.GetRunDirectory(request.RunId)
             : await FileRunStore.PrepareReportDirectoryAsync(_runStore, request, cancellationToken).ConfigureAwait(false);
         ReportEvidenceWriteGuard.RequireReportWritable(request, directory);
-        var normalized = NormalizeKinds(kinds);
         // The suite store already holds this gate together with its members.
         using var operation = useSuiteAggregate ? null
             : await ReportRevisions.LockAsync(directory, cancellationToken).ConfigureAwait(false);
@@ -97,9 +98,10 @@ public sealed class TypstReportService(
         var dir = _runStore.GetRunDirectory(run.RunId);
         ReportEvidenceWriteGuard.RequireReportWritable(run, dir);
         var compiled = new List<(string Kind, string Title, byte[] Pdf, ReportPlotPolicy PlotPolicy)>();
-        var plotPolicy = ReportPlotPolicy.FromSettings(_settings);
+        var fallback = ReportPlotPolicy.FromSettings(_settings);
         foreach (var kind in kinds)
         {
+            var plotPolicy = CapturedPolicy(run, kind) ?? fallback;
             var title = KindTitle(kind);
             var pdfBytes = await Task.Run(
                     () => CompileTemplateCore(
@@ -171,6 +173,8 @@ public sealed class TypstReportService(
             throw new InvalidOperationException("Partial worker diagnostics cannot be reported.");
         if (stored is null) return;
         RunSimulationEvidence.RequireMode(run, stored.Simulation is not null);
+        if (stored.InitialPlotPolicy != run.InitialPlotPolicy)
+            throw new InvalidOperationException("The saved initial plot policy differs. Reload the original run before reporting.");
         if (stored.Selection != run.Selection)
             throw new InvalidOperationException("Reload the original step selection before reporting.");
         if (stored.IsDiagnosticSelection != run.IsDiagnosticSelection)
@@ -235,6 +239,7 @@ public sealed class TypstReportService(
     {
         var normalized = NormalizeKinds([kind]);
         var resolved = normalized[0];
+        RequireAllowedReport(run, resolved, compileIdentity);
         cancellationToken.ThrowIfCancellationRequested();
         // Capture the source before preparing the caller's mutable data for the queue.
         var source = string.IsNullOrWhiteSpace(run.RunId) ? null : new RunEvidenceFiles.PreviewSource(_runStore, run.RunId);
@@ -244,6 +249,7 @@ public sealed class TypstReportService(
             ExecutionScope = run.ExecutionScope,
             Selection = run.Selection,
             Simulation = run.Simulation,
+            InitialPlotPolicy = run.InitialPlotPolicy,
             SchemaVersion = run.SchemaVersion,
             SuiteHealthVariances = run.SuiteHealthVariances is null ? null : [],
         };
@@ -251,7 +257,7 @@ public sealed class TypstReportService(
         return await Task.Run(async () =>
         {
             if (source is null) return CompileTemplateCore(request, cancellationToken);
-            var revision = await ReadPreviewRevisionAsync(scope, cancellationToken).ConfigureAwait(false);
+            var revision = await ReadPreviewRevisionAsync(scope, request, cancellationToken).ConfigureAwait(false);
             source.RequireUnchanged();
             var pdf = CompileTemplateCore(request, cancellationToken);
             await source.ConfirmAsync(revision, cancellationToken).ConfigureAwait(false);
@@ -259,7 +265,7 @@ public sealed class TypstReportService(
         }, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<byte[]?> ReadPreviewRevisionAsync(TestRunRecord scope, CancellationToken cancellationToken)
+    private async Task<byte[]?> ReadPreviewRevisionAsync(TestRunRecord scope, TemplateRequest request, CancellationToken cancellationToken)
     {
         await FileSuiteRunStore.RequireCompatibleAggregateAsync(scope, _runStore, cancellationToken).ConfigureAwait(false);
         var baseline = await _runStore.LoadEvidenceSnapshotAsync(scope.RunId, cancellationToken).ConfigureAwait(false);
@@ -268,6 +274,8 @@ public sealed class TypstReportService(
         if (stored is null && _runStore is not FileRunStore)
             stored = await _runStore.LoadAsync(scope.RunId, cancellationToken).ConfigureAwait(false);
         RequireMatchingScope(scope, stored);
+        if (stored is not null && CapturedPolicy(stored, request.Kind) is { } policy && policy != request.PlotPolicy)
+            throw new InvalidOperationException("The saved plot policy differs. Reload the original run before reporting.");
         return baseline?.Json;
     }
 
@@ -331,7 +339,28 @@ public sealed class TypstReportService(
 
     private static string KindTitle(string kind) => ReportKinds.Title(kind);
 
+    private static void RequireAllowedReport(TestRunRecord run, string kind, ReportAttestation? compileIdentity)
+    {
+        if (run.HasWorkerLoss) throw new InvalidOperationException("Partial worker diagnostics cannot be reported.");
+        if (run.IsDiagnosticSelection && (kind != ReportKinds.Status || compileIdentity is not null))
+            throw new InvalidDataException("Diagnostic selections support unsigned status reports only.");
+        if (run.Simulation is not null && kind != ReportKinds.Status)
+            throw new InvalidDataException("Simulation runs support diagnostic reports only.");
+    }
+
+    private static ReportPlotPolicy? CapturedPolicy(TestRunRecord run, string kind)
+    {
+        // Older runs can carry different working policies for different kinds.
+        // Never consult a live setting for a revision with no recorded policy.
+        var existing = run.Reports.LastOrDefault(report => ReportArtifactRoles.IsWorking(report.Role)
+            && string.Equals(report.Kind, kind, StringComparison.OrdinalIgnoreCase))
+            ?? run.Reports.LastOrDefault(report => ReportArtifactRoles.IsIssued(report.Role)
+                && string.Equals(report.Kind, kind, StringComparison.OrdinalIgnoreCase));
+        return existing?.PlotPolicy ?? run.InitialPlotPolicy ?? (existing is null ? null : ReportPlotPolicy.Default);
+    }
+
     private sealed record TemplateRequest(string RunId, string Kind, bool BundledOnly, ReportTemplateIdentity? Template,
+        ReportPlotPolicy PlotPolicy,
         bool Variance, Dictionary<string, string> Inputs, string RunJson);
 
     private TemplateRequest PrepareTemplate(
@@ -348,18 +377,8 @@ public sealed class TypstReportService(
         RunExecutionScopes.RequireConsistentEvidence(run);
         StationHealthEvidence.Validate(run);
         _ = CommissioningKey.Resolve(run);
-        if (run.Simulation is not null && kind != ReportKinds.Status)
-            throw new InvalidDataException("Simulation runs support diagnostic reports only.");
-
-        if (run.HasWorkerLoss) throw new InvalidOperationException("Partial worker diagnostics cannot be reported.");
-        if (run.IsDiagnosticSelection && (kind != ReportKinds.Status || compileIdentity is not null))
-            throw new InvalidDataException("Diagnostic selections support unsigned status reports only.");
-
-        var working = run.Reports.LastOrDefault(report => ReportArtifactRoles.IsWorking(report.Role)
-            && string.Equals(report.Kind, kind, StringComparison.OrdinalIgnoreCase));
-        plotPolicy ??= working?.PlotPolicy ?? (working is null
-            ? ReportPlotPolicy.FromSettings(_settings)
-            : new ReportPlotPolicy(_settings.EmbedPlotsInReport, ReportPlotPolicy.DefaultTypedCap, false, false));
+        RequireAllowedReport(run, kind, compileIdentity);
+        plotPolicy ??= CapturedPolicy(run, kind) ?? ReportPlotPolicy.FromSettings(_settings);
         var includePlots = plotPolicy.EmbedPlots && run.Samples.Count > 0;
         var includeHistory = string.Equals(kind, ReportKinds.Status, StringComparison.OrdinalIgnoreCase)
                              && history is not null
@@ -430,7 +449,7 @@ public sealed class TypstReportService(
         ReportTemplateIdentity? template = null;
         if (!bundledOnly && run.ReportTemplates.TryGetValue(kind, out template) && template is null)
             throw new InvalidDataException($"Report kind '{kind}' has no saved Typst template.");
-        return new TemplateRequest(run.RunId, kind, bundledOnly, template, variance, inputs, run.SerializeForTemplate(kind));
+        return new TemplateRequest(run.RunId, kind, bundledOnly, template, plotPolicy, variance, inputs, run.SerializeForTemplate(kind));
     }
 
     private byte[] CompileTemplateCore(TemplateRequest request, CancellationToken cancellationToken)

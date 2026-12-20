@@ -3,7 +3,7 @@
 
 #let plot-trace(points, name: "", pattern: auto, marker: "none") = {
   assert(pattern == auto or pattern in ("solid", "dash", "dot", "dash-dot", "long-dash"), message: "Unknown trace pattern.")
-  assert(marker in ("none", "circle", "square", "diamond"), message: "Unknown trace marker.")
+  assert(marker in ("none", "circle", "square", "diamond", "sites", "dense-sites"), message: "Unknown trace marker.")
   (points: points, name: name, pattern: pattern, marker: marker)
 }
 
@@ -61,6 +61,10 @@
 }
 
 #let mark(x, y, kind, color, radius: 2.1pt) = {
+  if kind == "dense-sites" {
+    let r = 0.75pt
+    return place(top + left, dx: x - r, dy: y - r, circle(radius: r, fill: color, stroke: none))
+  }
   let size = 2 * radius
   let edge = 0.78pt + color
   place(top + left, dx: x - radius, dy: y - radius, if kind == "square" {
@@ -105,7 +109,9 @@
 
 #let legend-entry(name, stroke: none, marker: "none", fill: none) = box(baseline: 31%)[
   #box(width: 22pt, height: 9pt)[
-    #if fill == none {
+    #if marker in ("sites", "dense-sites") {
+      for x in (4pt, 11pt, 18pt) { mark(x, 4.5pt, marker, stroke.paint) }
+    } else if fill == none {
       grid-line(0pt, 4.5pt, 22pt, 4.5pt, stroke)
       if marker != "none" { mark(11pt, 4.5pt, marker, stroke.paint) }
     } else { rect(width: 22pt, height: 8pt, fill: fill, stroke: 0.35pt + luma(160)) }
@@ -199,6 +205,11 @@
         #for (position, _) in ym.majors { grid-line(0pt, (1 - position) * plot-height, w, (1 - position) * plot-height, major-grid) }
         #for (i, trace) in traces.enumerate() {
           let stroke = trace-stroke(trace, i, colors)
+          // Site traces are discrete on the transformed axis, including in the legend.
+          if trace.marker in ("sites", "dense-sites") {
+            for point in trace.points.filter(valid) { mark(..xy(point), trace.marker, stroke.paint) }
+            continue
+          }
           for part in segments(trace.points, valid) {
             let coords = part.map(xy)
             draw-path(coords, stroke: stroke)

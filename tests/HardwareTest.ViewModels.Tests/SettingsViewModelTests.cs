@@ -85,6 +85,7 @@ public sealed class SettingsViewModelTests
             Assert.Equal(new StationSerialEndpoint("Fixture serial", "COM3"), Assert.Single(reopened.AppSettings.SerialEndpoints));
             Assert.Equal(12, reopened.AppSettings.ReportTypedPlotCap);
             Assert.True(reopened.AppSettings.ReportLogFrequency);
+            Assert.Equal(new ReportPlotDefaults(TypedCap: 12, LogFrequency: true), reopened.AppSettings.PlotOverrides);
         }
         finally
         {
@@ -115,6 +116,7 @@ public sealed class SettingsViewModelTests
         Assert.Empty(store.AppSettings.SerialEndpoints);
         Assert.Equal(ReportPlotPolicy.DefaultTypedCap, store.AppSettings.ReportTypedPlotCap);
         Assert.True(store.AppSettings.EmbedPlotsInReport);
+        Assert.Equal(new ReportPlotDefaults(), store.AppSettings.PlotOverrides);
         _ = Assert.Single(vm.NativeGpibEndpoints);
         _ = Assert.Single(vm.SerialEndpoints);
     }

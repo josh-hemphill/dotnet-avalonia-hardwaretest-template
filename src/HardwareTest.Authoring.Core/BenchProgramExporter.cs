@@ -42,7 +42,7 @@ public static class BenchProgramExporter
             SourceRevision = source.Document?.Revision,
             PlanSha256 = BenchProgramHandoff.Hash(planBytes),
             SidecarSha256 = BenchProgramHandoff.Hash(sidecarBytes),
-            RequiredOperatorCapability = sidecar.ReferenceRules is { Count: > 0 } ? "bench-references-v1" : string.Empty,
+            RequiredOperatorCapability = sidecar.RequiredOperatorCapability,
         };
         var root = Path.GetFullPath(destinationRoot);
         var destination = Path.Combine(root, planId);

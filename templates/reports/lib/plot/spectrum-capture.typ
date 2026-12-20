@@ -17,10 +17,10 @@
     and result.at("stepRunId", default: none) == capture.attempt
     and result.at("metricKey", default: none) == capture.metric
     and result.at("unit", default: none) == capture.unit)
-  if results.len() != 1 or results.first().at("verdict", default: "") == "Error" { return none }
+  if results.len() != 1 or results.first().at("verdict", default: "") not in ("Pass", "Fail") { return none }
   let result = results.first()
   let uses = run.at("spectrumEnvelopes", default: ()).filter(use =>
-    use.envelope.id == result.envelopeId and use.envelope.revision == result.revision
+    use.envelope.id == result.at("envelopeId", default: none) and use.envelope.revision == result.at("revision", default: none)
     and use.envelope.metricKey == capture.metric and use.envelope.unit == capture.unit)
   if uses.len() != 1 { return none }
   let envelope = uses.first().envelope
@@ -28,7 +28,7 @@
   if envelope.at("frequencyBinding", default: none) != none and resolved == none { return none }
   let knots = if resolved == none { envelope.knots } else { resolved.knots }
   if knots.len() < 2 { return none }
-  (knots: knots, label: envelope.id + " revision " + str(envelope.revision))
+  (knots: knots, verdict: result.verdict, label: envelope.id + " revision " + str(envelope.revision))
 }
 
 // Subdivide log-X rendering in physical Hz so plotted scoring bounds follow the
@@ -53,7 +53,7 @@
 }
 
 // Draw an individual capture from sample-chart.typ in the standard run reports.
-#let stored-plot(run, capture, log-frequency: false) = {
+#let stored-plot(run, capture, log-frequency: false, y-label: "Value", show-verdict: false) = {
   let spectrum = spectrum-selection(run, capture)
   let frequency = frequency-axis(capture.coordinate-unit, basis: capture.basis)
   let logarithmic = log-frequency and capture.mode == "numeric" and frequency
@@ -96,18 +96,25 @@
   let stamp-kind = if capture.rows.any(row => row.at("received", default: false)) { "Received" } else { "Recorded" }
   // The scored point curve is linear in Hz. On a log axis, draw its measured sites
   // without suggesting that transformed-space lines are used for acceptance.
-  let measured = if use-log and spectrum != none and kind == "points" {
-    capture.points.map(point => (point, none)).join()
-  } else { capture.points }
-  let traces = (plot-trace(measured, name: capture.metric),)
+  let marker = if use-log and kind == "points" {
+    if capture.points.len() > 200 { "dense-sites" } else { "sites" }
+  } else { "none" }
+  let traces = (plot-trace(capture.points, name: capture.metric, marker: marker),)
   if spectrum != none { traces.push(plot-trace(curve(spectrum.knots, "golden", subdivisions), name: "Golden nominal", pattern: "dash")) }
   let lower = if spectrum == none { capture.lower } else { curve(spectrum.knots, "lower", subdivisions) }
   let upper = if spectrum == none { capture.upper } else { curve(spectrum.knots, "upper", subdivisions) }
   scientific-plot(traces,
-    x: x, y: plot-axis(label: "Value", unit: capture.unit), lower: lower, upper: upper,
+    x: x, y: plot-axis(label: y-label, unit: capture.unit), lower: lower, upper: upper,
     height: 130pt, traceability: [
       #evidence.join(" · ")
-      #if spectrum != none [ #linebreak() Envelope #spectrum.label ]
+      #if spectrum != none [
+        #linebreak() Envelope #spectrum.label
+        #if show-verdict {
+          let failed = spectrum.verdict == "Fail"
+          box(inset: (x: 4pt, y: 1.5pt), stroke: 0.65pt + black, fill: if failed { black } else { white },
+            text(weight: "bold", fill: if failed { white } else { black }, if failed { "FAIL" } else { "PASS" }))
+        }
+      ]
       #if spectrum == none and has-envelope(run, capture) [
         #linebreak() Golden nominal unavailable for this capture.
       ]

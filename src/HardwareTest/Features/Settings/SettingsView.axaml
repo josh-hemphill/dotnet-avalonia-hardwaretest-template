@@ -88,6 +88,7 @@
           <CheckBox Content="Embed plots in report" IsChecked="{Binding EmbedPlotsInReport}" IsEnabled="{Binding !EmbedPlotsInReportReadOnly}" MinHeight="40"/>
           <Expander Header="Report plot settings" HorizontalContentAlignment="Stretch">
             <StackPanel Spacing="6" Margin="8,6">
+              <TextBlock Text="Changed values override program defaults for new runs. See Settings sources and diagnostics for inherited values." TextWrapping="Wrap"/>
               <TextBlock Text="Plot limit per report (0–64)" TextWrapping="Wrap"/>
               <TextBox Text="{Binding ReportTypedPlotCap}" IsEnabled="{Binding CanEditReportTypedPlotCap}" AutomationProperties.Name="Report plot limit"/>
               <CheckBox Content="Use a logarithmic frequency axis when supported" IsChecked="{Binding ReportLogFrequency}" IsEnabled="{Binding CanEditReportLogFrequency}"/>

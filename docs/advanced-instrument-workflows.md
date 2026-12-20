@@ -18,7 +18,7 @@ Publish scored captures in increasing frequency order. Set a gap limit that acco
 
 Use **Report plot settings** in Operator Settings to configure the built-in reports. Set a shared plot limit from 0 to 64 across all capture sources. The default is four. Optionally prioritize spectrum acceptance captures and choose log frequency where supported. Each report lists eligible plots and identifies captures omitted by the cap. The golden nominal overlays the exact scored capture when its acceptance evidence identifies the envelope revision. Nominal peaks appear as individual marks at the published frequencies. DC and nonpositive frequencies use a linear axis with an explanation.
 
-A newly generated working draft captures the current station plot policy. Preview and signing of that draft use its captured policy. Issued PDFs remain fixed. Regenerate a working draft to use a changed station policy. Station custom templates can keep using the existing Typst helpers.
+An explicit station setting overrides the corresponding [program plot default](session-fields-and-reports.md#set-plot-defaults-for-one-program). Operator saves the resolved policy at run start. Preview, regeneration and signing keep the working revision's plot choices. Changed settings apply to new runs. Issued PDFs remain fixed. For optional axis labels and verdicts see [stored plots](typst-report-chart-generation.md#plot-stored-run-data).
 
 ## Script a native GPIB training scenario
 

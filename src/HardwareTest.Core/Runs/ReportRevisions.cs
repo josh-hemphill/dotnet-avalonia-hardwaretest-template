@@ -144,6 +144,8 @@ public static class ReportRevisions
             throw new InvalidOperationException("Partial worker diagnostics are immutable and can only finish their original attempt.");
         }
 
+        if (run.InitialPlotPolicy != committed.InitialPlotPolicy)
+            throw new InvalidOperationException("The saved initial plot policy cannot be changed. Reload the original run.");
         if (run.Selection != committed.Selection)
             throw new InvalidOperationException("The saved step selection cannot be changed.");
         if (run.IsDiagnosticSelection != committed.IsDiagnosticSelection)
@@ -182,6 +184,7 @@ public static class ReportRevisions
             return;
         }
 
+        destination.InitialPlotPolicy = source.InitialPlotPolicy;
         destination.Reports = source.Reports;
         destination.Attestations = source.Attestations;
         destination.OperatorName = source.OperatorName;

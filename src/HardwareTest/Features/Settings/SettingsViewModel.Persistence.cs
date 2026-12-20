@@ -144,7 +144,7 @@ public partial class SettingsViewModel
                 s.ThemePreference = ThemePreference;
             }
 
-            if (plotPolicy is null && !EmbedPlotsInReportReadOnly)
+            if (plotPolicy is null && !EmbedPlotsInReportReadOnly && s.EmbedPlotsInReport != EmbedPlotsInReport)
             {
                 s.EmbedPlotsInReport = EmbedPlotsInReport;
             }
@@ -232,7 +232,7 @@ public partial class SettingsViewModel
         var previousEndpoints = s.NativeGpibEndpoints;
         var previousSerial = s.SerialEndpoints;
         if (serial is not null) s.SerialEndpoints = serial;
-        var previousPlotPolicy = ReportPlotPolicy.FromSettings(s);
+        var previousPlotPolicy = s.PlotOverrides;
         if (plotPolicy is not null) ApplyReportPlotPolicy(s, plotPolicy);
         if (nativeEndpoints is not null) s.NativeGpibEndpoints = nativeEndpoints;
         var persisted = false;
@@ -245,7 +245,7 @@ public partial class SettingsViewModel
         {
             if (nativeEndpoints is not null && !persisted) s.NativeGpibEndpoints = previousEndpoints;
             if (serial is not null && !persisted) s.SerialEndpoints = previousSerial;
-            if (plotPolicy is not null && !persisted) ApplyReportPlotPolicy(s, previousPlotPolicy);
+            if (plotPolicy is not null && !persisted) s.PlotOverrides = previousPlotPolicy;
         }
         await UiDispatch.RunAsync(() =>
         {
@@ -269,10 +269,10 @@ public partial class SettingsViewModel
 
     private static void ApplyReportPlotPolicy(AppSettings settings, ReportPlotPolicy policy)
     {
-        settings.EmbedPlotsInReport = policy.EmbedPlots;
-        settings.ReportTypedPlotCap = policy.TypedCap;
-        settings.ReportLogFrequency = policy.LogFrequency;
-        settings.PrioritizeAcceptanceReportPlots = policy.PrioritizeAcceptance;
+        if (settings.EmbedPlotsInReport != policy.EmbedPlots) settings.EmbedPlotsInReport = policy.EmbedPlots;
+        if (settings.ReportTypedPlotCap != policy.TypedCap) settings.ReportTypedPlotCap = policy.TypedCap;
+        if (settings.ReportLogFrequency != policy.LogFrequency) settings.ReportLogFrequency = policy.LogFrequency;
+        if (settings.PrioritizeAcceptanceReportPlots != policy.PrioritizeAcceptance) settings.PrioritizeAcceptanceReportPlots = policy.PrioritizeAcceptance;
     }
 
     /// Whole seconds only — culture `T` can include fractional seconds and reflow the sticky Save row.
