@@ -194,6 +194,12 @@ jobs:
           pnpm exec node tools/ci/main.ts publish --rid "$CI_RID"
           pnpm exec node tools/ci/main.ts verify --rid "$CI_RID"
 
+      - name: Check published Windows VISA preflight without a provider
+        if: inputs.suite == 'publish' && inputs.rid == 'win-x64'
+        env:
+          VISA_PREFLIGHT_RUNNER_KIND: ${{ runner.environment }}
+        run: pnpm exec node tools/ci/windows-visa-preflight.ts
+
       - name: Require blocking test results
         if: ${{ !cancelled() && inputs.suite != 'quality' && inputs.suite != 'publish' }}
         shell: bash

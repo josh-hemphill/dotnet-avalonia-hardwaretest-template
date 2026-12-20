@@ -32,6 +32,8 @@ If a check fails or times out, Operator requests termination and waits up to two
 
 ## Qualification and rollback
 
-Before rollout, validate an approved clean x64 image with missing components, an image with the controller driver or board mapping unavailable, and a provisioned station. Compare the reported interfaces with the vendor utility. Confirm that mock and scripted settings yield **Unverified** without invoking the vendor runtime.
+Full pull request CI stages the published Windows x64 Operator with temporary seed and station settings. It validates a simulation plan without running it, checks mock and scripted refusals, and requires the isolated helper to report missing physical station approval. The clean runner stops before provider lookup. Separate automated tests inject provider and controller responses.
+
+After merge and before rollout, validate the installed release on an approved clean x64 image with missing components, an image with the controller driver or board mapping unavailable, and a provisioned station. Compare the reported interfaces with the vendor utility. Confirm that mock and scripted settings yield **Unverified** without invoking the vendor runtime.
 
 The check saves no setting or commissioning result. Omit `--visa-preflight` to restore the original passive command, or skip the button. If a runtime update needs rollback, stop station processes, restore the site's previously approved driver and VISA runtime set, and repeat station qualification before service.
