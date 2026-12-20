@@ -41,9 +41,9 @@ internal sealed record SuiteMembership(List<SuiteMemberId>? PlanRuns)
         foreach (var run in runs) Add(run.RunId, run);
         if (aggregate is not null) Add(aggregate, null);
 
-        // The file store creates all target folders before this check. On a
-        // case-preserving volume an old empty folder can silently retain
-        // different casing and strand the first record as soon as it is saved.
+        // A genuinely absent destination can be created after ownership is
+        // settled. If a path already resolves it must have the exact spelling,
+        // even when it is an empty folder on a case-preserving volume.
         var missing = store is FileRunStore
             ? names.Values.Select(item => item.Directory).ToHashSet(StringComparer.Ordinal) : null;
         RunEvidenceFiles.RequireOrdinaryDirectory(root);
@@ -53,14 +53,13 @@ internal sealed record SuiteMembership(List<SuiteMemberId>? PlanRuns)
             missing?.Remove(Path.GetFileName(directory));
             CheckAlias(directory, "run.json");
         }
-        if (missing is { Count: > 0 }) throw FolderMismatch();
+        if (missing is not null && missing.Any(name => Exists(Path.Combine(root, name)))) throw FolderMismatch();
 
         var suites = Path.Combine(root, "suites");
         var suiteFolder = aggregate is null ? null : PortableFileNames.Sanitize(aggregate);
         var cache = (store as FileRunStore)?.Memberships ?? new(MembershipContext.Default.SuiteMembership);
         if (!Exists(suites))
         {
-            if (suiteFolder is not null) throw FolderMismatch();
             cache.Trim(0);
             return;
         }
@@ -119,7 +118,7 @@ internal sealed record SuiteMembership(List<SuiteMemberId>? PlanRuns)
             }
         }
 
-        if (suiteFolder is not null) throw FolderMismatch();
+        if (suiteFolder is not null && Exists(Path.Combine(suites, suiteFolder))) throw FolderMismatch();
         if (checkMembers) cache.Trim(observed);
 
         static InvalidDataException FolderMismatch() => new(
@@ -133,6 +132,7 @@ internal sealed record SuiteMembership(List<SuiteMemberId>? PlanRuns)
         void Add(string id, TestRunRecord? run)
         {
             var name = PortableFileNames.Sanitize(id);
+            if (OperatingSystem.IsWindows() && name != Key(name)) throw FolderMismatch();
             names.Add(Key(name), (name, run));
         }
 

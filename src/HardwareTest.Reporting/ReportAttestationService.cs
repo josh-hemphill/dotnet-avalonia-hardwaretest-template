@@ -310,7 +310,7 @@ public class ReportAttestationService : IReportAttestationService
         CancellationToken cancellationToken)
     {
         var request = ReportRevisions.Clone(run);
-        var directory = _runStore.GetRunDirectory(request.RunId);
+        var directory = await FileRunStore.PrepareReportDirectoryAsync(_runStore, request, cancellationToken).ConfigureAwait(false);
         ReportEvidenceWriteGuard.RequireReportWritable(request, directory);
         if (request.IsDiagnosticSelection)
             return Failure(null, "Diagnostic selections cannot be signed or attested by badge presence.");

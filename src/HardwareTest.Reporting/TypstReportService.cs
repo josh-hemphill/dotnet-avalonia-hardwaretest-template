@@ -63,7 +63,9 @@ public sealed class TypstReportService(
         bool useSuiteAggregate, CancellationToken cancellationToken)
     {
         var request = ReportRevisions.Clone(run);
-        var directory = _runStore.GetRunDirectory(request.RunId);
+        var directory = useSuiteAggregate
+            ? _runStore.GetRunDirectory(request.RunId)
+            : await FileRunStore.PrepareReportDirectoryAsync(_runStore, request, cancellationToken).ConfigureAwait(false);
         ReportEvidenceWriteGuard.RequireReportWritable(request, directory);
         var normalized = NormalizeKinds(kinds);
         // The suite store already holds this gate together with its members.
@@ -177,7 +179,7 @@ public sealed class TypstReportService(
         var store = _suiteRunStore switch
         {
             FileSuiteRunStore files => files,
-            null => new FileSuiteRunStore(_runStore, Path.GetDirectoryName(_runStore.GetRunDirectory(suiteRun.SuiteRunId))!),
+            null => new FileSuiteRunStore(_runStore, Path.GetDirectoryName(FileRunStore.DestinationPath(_runStore, suiteRun.SuiteRunId))!),
             _ => throw new InvalidOperationException("Suite reporting requires a store that locks the complete suite during publication."),
         };
         return await store.PublishReportAsync(suiteRun, _runStore, candidate => RenderSuiteAsync(candidate, cancellationToken),
@@ -324,7 +326,7 @@ public sealed class TypstReportService(
         var assets = run.IsDiagnosticSelection || run.Simulation is not null
             ? TypstReportAssets.Load("test-report.typ", dataDirectory: null, cancellationToken)
             : run.ReportTemplates.TryGetValue(kind, out var template)
-            ? ReportTemplateSnapshot.Read(_runStore.GetRunDirectory(run.RunId), kind, template, cancellationToken)
+            ? ReportTemplateSnapshot.Read(FileRunStore.DestinationPath(_runStore, run.RunId), kind, template, cancellationToken)
             : kind is ReportKinds.Status or ReportKinds.Certification
                 ? TypstReportAssets.Load(ResolveTemplateName(kind), _settings.DataDirectory, cancellationToken)
                 : throw new InvalidDataException($"Report kind '{kind}' has no saved Typst template.");

@@ -212,7 +212,7 @@ public sealed class FileReportRevisionStore(IRunStore runs, IClock? clock = null
     {
         var run = ReportRevisions.Clone(destinationRun);
         if (run.IsDiagnosticSelection) throw new InvalidOperationException("Diagnostic selections cannot be certified.");
-        var runDirectory = runs.GetRunDirectory(run.RunId);
+        var runDirectory = await FileRunStore.PrepareReportDirectoryAsync(runs, run, cancellationToken).ConfigureAwait(false);
         using var operation = operationLockHeld ? null : await ReportRevisions.LockAsync(runDirectory, cancellationToken).ConfigureAwait(false);
         await FileSuiteRunStore.RequireCompatibleAggregateAsync(run, runs, cancellationToken).ConfigureAwait(false);
         if (loadBaseline)

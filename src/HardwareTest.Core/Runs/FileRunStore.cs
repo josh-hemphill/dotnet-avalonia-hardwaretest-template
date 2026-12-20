@@ -65,6 +65,22 @@ public sealed class FileRunStore : IRunStore
 
     public string GetRunDirectory(string runId) => EnsureRunDirectory(RunDirectoryPath(runId));
 
+    // Reservation keys and ownership checks must not create a directory. A
+    // rejected alias would otherwise choose its spelling for a retained run.
+    internal static string DestinationPath(IRunStore store, string id)
+        => store is FileRunStore files ? files.RunDirectoryPath(id) : store.GetRunDirectory(id);
+
+    internal static async Task<string> PrepareReportDirectoryAsync(IRunStore store, TestRunRecord run, CancellationToken token)
+    {
+        if (store is not FileRunStore files) return store.GetRunDirectory(run.RunId);
+        if (files.ExistingRunDirectory(run.RunId, token) is { } existing) return existing;
+
+        var path = files.RunDirectoryPath(run.RunId);
+        using var write = await ReportRevisions.LockWriteAsync(path, token).ConfigureAwait(false);
+        await FileSuiteRunStore.RequireCompatibleAggregateAsync(run, store, token).ConfigureAwait(false);
+        return files.EnsureRunDirectory(path);
+    }
+
     private string? ExistingRunDirectory(string runId, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -119,14 +135,14 @@ public sealed class FileRunStore : IRunStore
         // Join an existing suite reservation before creating or inspecting it.
         var dir = RunDirectoryPath(candidate.RunId);
         using var write = writeHeld ? null : await ReportRevisions.LockWriteAsync(dir, cancellationToken).ConfigureAwait(false);
+        var source = publication?.Source ?? (writeHeld ? FileSuiteRunStore.Publication.Member : FileSuiteRunStore.Publication.SingleRun);
+        await FileSuiteRunStore.RequireCompatibleAggregateAsync(candidate, this, cancellationToken, source).ConfigureAwait(false);
         _ = EnsureRunDirectory(dir);
         RequireOwnedRunId(candidate, candidate.RunId, dir);
         RequireReadableEvidence(candidate, dir, bindEvidencePaths: false);
         RequireRunDocumentFiles(Path.Combine(dir, "run.json"));
         DocumentSchemaGate.RequireWritable(SchemaDocumentTypes.TestRunRecord, candidate.SchemaVersion,
             SchemaVersions.TestRunRecord, Path.Combine(dir, "run.json"), candidate.AppVersion);
-        await FileSuiteRunStore.RequireCompatibleAggregateAsync(candidate, this, cancellationToken,
-            publication?.Source ?? (writeHeld ? FileSuiteRunStore.Publication.Member : FileSuiteRunStore.Publication.SingleRun)).ConfigureAwait(false);
         RunEvidenceFiles.BindToRunDirectory(candidate, dir);
         StationHealthEvidence.Validate(candidate, seal: true);
         if (publication is null)
