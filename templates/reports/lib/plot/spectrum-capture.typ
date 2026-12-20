@@ -103,6 +103,17 @@
   if spectrum != none { traces.push(plot-trace(curve(spectrum.knots, "golden", subdivisions), name: "Golden nominal", pattern: "dash")) }
   let lower = if spectrum == none { capture.lower } else { curve(spectrum.knots, "lower", subdivisions) }
   let upper = if spectrum == none { capture.upper } else { curve(spectrum.knots, "upper", subdivisions) }
+  // Row limits say nothing about the space between samples. Joining their
+  // projected coordinates would imply interpolation in log frequency.
+  if use-log and spectrum == none {
+    for (bounds, label, symbol) in ((lower, "Lower limit", "lower-sites"), (upper, "Upper limit", "upper-sites")) {
+      if bounds != none and bounds.any(point => point != none) {
+        traces.push(plot-trace(bounds, name: label, marker: symbol))
+      }
+    }
+    lower = none
+    upper = none
+  }
   scientific-plot(traces,
     x: x, y: plot-axis(label: y-label, unit: capture.unit), lower: lower, upper: upper,
     height: 130pt, traceability: [

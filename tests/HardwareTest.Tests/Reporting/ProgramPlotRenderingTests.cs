@@ -109,6 +109,85 @@ public sealed class ProgramPlotRenderingTests
     }
 
     [Fact]
+    public async Task Regeneration_uses_revision_order_and_ignores_missing_or_unrelated_history()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var settings = new AppSettings { ReportTypedPlotCap = 1 };
+        using var reports = new TypstReportService(store, settings);
+        var eight = new ReportPlotPolicy(true, 8, true, false);
+        var disabled = new ReportPlotPolicy(false, 0, false, false);
+        var run = HistoricalRun(7,
+            HistoricalReport(2, eight),
+            HistoricalReport(1, disabled),
+            HistoricalReport(3, null),
+            HistoricalReport(4, disabled, ReportKinds.Certification));
+        await store.SaveAsync(run);
+        var loaded = (await store.LoadAsync(run.RunId))!;
+        Assert.Contains("Rendered 8 of 8 eligible plots.", ReadText(await reports.CompileTemplateAsync(loaded)));
+        var artifacts = await reports.GenerateReportsAsync(loaded, [ReportKinds.Status, ReportKinds.Certification]);
+        Assert.Equal(eight, artifacts[0].PlotPolicy);
+        Assert.Equal(disabled, artifacts[1].PlotPolicy);
+        Assert.Contains("Rendered 8 of 8 eligible plots.", ReadText(File.ReadAllBytes(artifacts[0].PdfPath)));
+        Assert.Equal(4, loaded.Reports.Count(report => ReportArtifactRoles.IsIssued(report.Role)));
+    }
+
+    [Theory]
+    [InlineData(5)]
+    [InlineData(6)]
+    [InlineData(7)]
+    public async Task Missing_history_never_reenables_plots_at_a_disabled_station(int version)
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var settings = new AppSettings { EmbedPlotsInReport = false, ReportTypedPlotCap = 8 };
+        using var reports = new TypstReportService(store, settings);
+        var run = HistoricalRun(version, HistoricalReport(1, null));
+        await store.SaveAsync(run);
+        var loaded = (await store.LoadAsync(run.RunId))!;
+        var artifact = Assert.Single(await reports.GenerateReportsAsync(loaded, [ReportKinds.Status]));
+        Assert.Equal(ReportPlotPolicy.FromSettings(settings), artifact.PlotPolicy);
+        settings.EmbedPlotsInReport = true;
+        settings.ReportTypedPlotCap = 1;
+        var reopened = (await store.LoadAsync(run.RunId))!;
+        var regenerated = Assert.Single(await reports.GenerateReportsAsync(reopened, [ReportKinds.Status]));
+        Assert.Equal(artifact.PlotPolicy, regenerated.PlotPolicy);
+        Assert.Equal(version, reopened.SchemaVersion);
+    }
+
+    [Fact]
+    public async Task Newer_disabled_policy_wins_even_when_an_older_revision_is_listed_last()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        using var reports = new TypstReportService(store, new AppSettings());
+        var disabled = new ReportPlotPolicy(false, 0, false, false);
+        var run = HistoricalRun(6, HistoricalReport(2, disabled), HistoricalReport(1, ReportPlotPolicy.Default));
+        await store.SaveAsync(run);
+        var artifact = Assert.Single(await reports.GenerateReportsAsync(run, [ReportKinds.Status]));
+        Assert.Equal(disabled, artifact.PlotPolicy);
+    }
+
+    private static TestRunRecord HistoricalRun(int version, params RunReportArtifact[] reports) => new()
+    {
+        RunId = "historical",
+        SchemaVersion = version,
+        Reports = [.. reports],
+        Samples = [.. Enumerable.Range(0, 8).SelectMany(i => Enumerable.Range(0, 12)
+            .Select(j => Sample(i, 10 + (j * 90), -28 + (2 * Math.Sin(i + (j * 0.35))))))],
+    };
+
+    private static RunReportArtifact HistoricalReport(int revision, ReportPlotPolicy? policy, string kind = ReportKinds.Status) => new()
+    {
+        Kind = kind,
+        Role = ReportArtifactRoles.Issued,
+        RevisionId = $"r{revision}",
+        RevisionNumber = revision,
+        PdfPath = $"issued/{kind}/r{revision}/{kind}-r{revision}.pdf",
+        PlotPolicy = policy,
+    };
+
+    [Fact]
     public async Task Suite_aggregate_keeps_its_own_cap_and_retained_members_keep_their_policies()
     {
         using var temp = new TempDataDirectory();
@@ -233,6 +312,53 @@ public sealed class ProgramPlotRenderingTests
         var matched = expected is not null || scenario == "default";
         Assert.Equal(matched, text.Contains("Envelope sweep revision 2", StringComparison.Ordinal));
         Assert.Equal(!matched, text.Contains("Golden nominal unavailable", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("revision")]
+    [InlineData("Error")]
+    [InlineData("absent")]
+    public async Task Log_plot_without_a_matching_envelope_marks_only_the_recorded_row_limits(string scenario)
+    {
+        using var temp = new TempDataDirectory();
+        var run = Sweep(false, 201);
+        var result = Assert.Single(run.SpectrumEnvelopeResults);
+        if (scenario == "absent") run.SpectrumEnvelopes = [];
+        run.SpectrumEnvelopeResults = scenario switch
+        {
+            "revision" => [result with { Revision = 3 }],
+            "Error" => [result with { Verdict = "Error" }],
+            _ => [],
+        };
+        foreach (var sample in run.Samples) sample.LimitLow = sample.LimitHigh = null;
+        // Changing limits at 10 and 60 Hz, a gap at 110 Hz, then one-sided limits.
+        (run.Samples[0].LimitLow, run.Samples[0].LimitHigh) = (-36, -24);
+        (run.Samples[1].LimitLow, run.Samples[1].LimitHigh) = (-34, -22);
+        run.Samples[3].LimitLow = -35;
+        run.Samples[4].LimitHigh = -20;
+
+        var directory = Directory.CreateDirectory(Path.Combine(temp.Path, "reports"));
+        File.WriteAllText(Path.Combine(directory.FullName, "custom.typ"), """
+            #import "lib/sample-chart.typ": plotted-series
+            #import "lib/plot/stored-capture.typ": stored-plot
+            #let run = json("run.json")
+            #let limits = counter("limits")
+            #let sites = counter("sites")
+            #show polygon: marker => { limits.step(); marker }
+            #show circle: marker => { sites.step(); marker }
+            #let paths = counter("paths")
+            #show curve: path => { paths.step(); path }
+            #stored-plot(run, plotted-series(run).first(), log-frequency: true, show-verdict: true)
+            #context [#limits.display() triangles, #sites.display() circles, #paths.display() curves]
+            """);
+        using var reports = new TypstReportService(new FileRunStore(temp.RunsDirectory),
+            new AppSettings { DataDirectory = temp.Path, ReportTemplateName = "custom.typ" });
+        var text = ReadText(await reports.CompileTemplateAsync(run));
+        Assert.Contains("Lower limit", text);
+        Assert.Contains("Upper limit", text);
+        Assert.DoesNotContain("Out of spec", text);
+        // Each of the three legend keys adds three symbols.
+        Assert.Contains("12 triangles, 204 circles, 0 curves", text);
     }
 
     private static TestRunRecord Sweep(bool fail, int count)

@@ -67,7 +67,9 @@ A custom template can set the Y-axis title and request an envelope verdict. The 
 
 Both `stored-capture.typ` and `spectrum-capture.typ` default to `y-label: "Value"`, `show-verdict: false` and `log-frequency: false`. The unit stays on the axis. A badge requires one saved Pass or Fail for the same Hz capture, execution, metric and unit and one matching envelope ID and revision with usable knots. The badge describes that envelope alone. Missing, ambiguous, errored or unresolved evidence gets no badge.
 
-Log-frequency PointSamples show individual sites with no connecting segments. Above 200 points the sites use small filled monochrome dots. Golden and limit curves still interpolate in physical Hz before projection. Inspect dense captures at the intended print size. Keep any station overrides of these modules and `scientific-plot.typ` on matching versions.
+Log-frequency PointSamples show individual sites with no connecting segments. Above 200 points the sites use small filled monochrome dots. Inspect dense captures at the intended print size.
+
+On a logarithmic frequency axis, a matched envelope supplies the golden and limit curves. The plot interpolates them in physical Hz before projection. Without a match, triangle tips mark the recorded lower and upper limits at each measured frequency. Missing limits leave gaps. The plot draws no lines or shading between row limits. Keep any station overrides of these modules and `scientific-plot.typ` on matching versions.
 
 In Operator, open **Results → Waveforms → Plot options** to shade outside the primary point limits, use a logarithmic X axis on a numeric sweep, or save the selected waveform comparison as a vector PDF. A log X axis leaves gaps at nonpositive coordinates. The figure includes the selected overlays and primary limits, identifies the source runs and executions, and is saved as a separate inspection document. [Waveform figure template](../templates/reports/waveform-figure.typ)
 

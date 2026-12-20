@@ -193,7 +193,12 @@ public static class ReportRevisions
         destination.EvidenceDirectory = source.EvidenceDirectory;
     }
 
-    public static RunReportArtifact? Latest(TestRunRecord run, string kind) => run.Reports
+    public static RunReportArtifact? Latest(TestRunRecord run, string kind) => LatestIssued(run.Reports, kind);
+
+    public static RunReportArtifact? LatestWithPlotPolicy(TestRunRecord run, string kind)
+        => LatestIssued(run.Reports.Where(report => report.PlotPolicy is not null), kind);
+
+    private static RunReportArtifact? LatestIssued(IEnumerable<RunReportArtifact> reports, string kind) => reports
         .Select((artifact, index) => (artifact, index))
         .Where(item => ReportArtifactRoles.IsIssued(item.artifact.Role)
             && string.Equals(item.artifact.Kind, kind, StringComparison.OrdinalIgnoreCase))

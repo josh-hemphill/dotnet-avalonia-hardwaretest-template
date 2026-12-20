@@ -95,7 +95,9 @@ Operator records the resolved policy as `initialPlotPolicy` at admission. Each w
 
 ### Upgrade and rollback
 
-Upgrade Authoring, deployment tools, Operator and the report library together before exporting defaults. New Authoring drafts use schema 5 and new runs use schema 8. The current release reads older drafts and retains writable run schemas 5, 6 and 7 without adding an initial policy. For historical reports it uses the saved working policy, then the issued policy if only issued copies remain. A historical artifact with no recorded policy uses the built-in values above. Its original station choices cannot be reconstructed. For a kind with no artifact and no initial policy, the first working report uses the current station settings.
+Upgrade Authoring, deployment tools, Operator and the report library together before exporting defaults. New Authoring drafts use schema 5 and new runs use schema 8. The current release reads older drafts and retains writable run schemas 5, 6 and 7 without adding an initial policy.
+
+For each report kind, regeneration uses the working copy’s saved settings, then the newest issued revision with recorded settings, then the run’s initial settings. Revision numbers determine which copy is newer, even if the list is out of order. When none of those records contains a policy, the original choices cannot be reconstructed. Preview then uses the current station settings until you generate a working report. Generate that copy before changing station settings if you need repeatable plots. Existing issued PDFs remain unchanged.
 
 Older station settings files often contain all four keys, including defaults written automatically. Treat those as explicit until reviewed. Back up the file, stop Operator, remove only keys that should inherit, and restart. Omit corresponding environment and command-line overrides. A newly changed UI value becomes explicit. Use an explicit seed key to pin the displayed default without changing its value.
 

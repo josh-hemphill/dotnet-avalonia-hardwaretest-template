@@ -1,9 +1,11 @@
 // Offline, text-and-vector plots for test reports. Coordinates are in the units of plot-axis.
 #import "plot/axes.typ": plot-axis, resolve-axis, numeric, valid-axis-value
 
+#let site-markers = ("sites", "dense-sites", "lower-sites", "upper-sites")
+
 #let plot-trace(points, name: "", pattern: auto, marker: "none") = {
   assert(pattern == auto or pattern in ("solid", "dash", "dot", "dash-dot", "long-dash"), message: "Unknown trace pattern.")
-  assert(marker in ("none", "circle", "square", "diamond", "sites", "dense-sites"), message: "Unknown trace marker.")
+  assert(marker in ("none", "circle", "square", "diamond", ..site-markers), message: "Unknown trace marker.")
   (points: points, name: name, pattern: pattern, marker: marker)
 }
 
@@ -65,6 +67,13 @@
     let r = 0.75pt
     return place(top + left, dx: x - r, dy: y - r, circle(radius: r, fill: color, stroke: none))
   }
+  if kind in ("lower-sites", "upper-sites") {
+    // The tip touches the bound. Keep the body on the excluded side.
+    let tip = if kind == "lower-sites" { 0pt } else { 2.2pt }
+    let base = 2.2pt - tip
+    return place(top + left, dx: x - 1.3pt, dy: y - tip,
+      polygon((1.3pt, tip), (0pt, base), (2.6pt, base), fill: color, stroke: none))
+  }
   let size = 2 * radius
   let edge = 0.78pt + color
   place(top + left, dx: x - radius, dy: y - radius, if kind == "square" {
@@ -109,7 +118,7 @@
 
 #let legend-entry(name, stroke: none, marker: "none", fill: none) = box(baseline: 31%)[
   #box(width: 22pt, height: 9pt)[
-    #if marker in ("sites", "dense-sites") {
+    #if marker in site-markers {
       for x in (4pt, 11pt, 18pt) { mark(x, 4.5pt, marker, stroke.paint) }
     } else if fill == none {
       grid-line(0pt, 4.5pt, 22pt, 4.5pt, stroke)
@@ -206,7 +215,7 @@
         #for (i, trace) in traces.enumerate() {
           let stroke = trace-stroke(trace, i, colors)
           // Site traces are discrete on the transformed axis, including in the legend.
-          if trace.marker in ("sites", "dense-sites") {
+          if trace.marker in site-markers {
             for point in trace.points.filter(valid) { mark(..xy(point), trace.marker, stroke.paint) }
             continue
           }

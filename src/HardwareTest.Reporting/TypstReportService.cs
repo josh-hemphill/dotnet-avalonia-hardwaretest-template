@@ -350,13 +350,11 @@ public sealed class TypstReportService(
 
     private static ReportPlotPolicy? CapturedPolicy(TestRunRecord run, string kind)
     {
-        // Older runs can carry different working policies for different kinds.
-        // Never consult a live setting for a revision with no recorded policy.
-        var existing = run.Reports.LastOrDefault(report => ReportArtifactRoles.IsWorking(report.Role)
-            && string.Equals(report.Kind, kind, StringComparison.OrdinalIgnoreCase))
-            ?? run.Reports.LastOrDefault(report => ReportArtifactRoles.IsIssued(report.Role)
-                && string.Equals(report.Kind, kind, StringComparison.OrdinalIgnoreCase));
-        return existing?.PlotPolicy ?? run.InitialPlotPolicy ?? (existing is null ? null : ReportPlotPolicy.Default);
+        // Missing metadata on a later revision does not reset a recorded policy.
+        // With no saved choices, use the same station fallback as a first report.
+        var working = run.Reports.LastOrDefault(report => ReportArtifactRoles.IsWorking(report.Role)
+            && string.Equals(report.Kind, kind, StringComparison.OrdinalIgnoreCase));
+        return working?.PlotPolicy ?? ReportRevisions.LatestWithPlotPolicy(run, kind)?.PlotPolicy ?? run.InitialPlotPolicy;
     }
 
     private sealed record TemplateRequest(string RunId, string Kind, bool BundledOnly, ReportTemplateIdentity? Template,
