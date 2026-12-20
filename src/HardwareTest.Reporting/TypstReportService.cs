@@ -75,7 +75,7 @@ public sealed class TypstReportService(
         if (useSuiteAggregate)
         {
             candidate = request;
-            if (baseline is not null) ReportRevisions.MergeHistory(candidate, baseline.Run);
+            if (baseline is not null) ReportRevisions.MergeHistory(candidate, baseline.Run, publishingAggregate: true);
         }
         ReportEvidenceWriteGuard.RequireCompletedAttempt(candidate);
         var artifacts = await GenerateReportsCoreAsync(candidate, normalized, history, compileIdentity, baseline, useSuiteAggregate, cancellationToken).ConfigureAwait(false);

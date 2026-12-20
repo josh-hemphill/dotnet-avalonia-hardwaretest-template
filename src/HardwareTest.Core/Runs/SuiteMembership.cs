@@ -50,15 +50,24 @@ internal sealed record SuiteMembership(List<SuiteMemberId>? PlanRuns)
 
             // Retention may remove a run while a suite still embeds its ID.
             var path = Path.Combine(directory, "suite-run.json");
-            var saved = await TryReadAsync(path).ConfigureAwait(false) ?? await TryReadAsync(path + ".bak").ConfigureAwait(false);
-            if (saved?.PlanRuns is null) continue;
-            foreach (var member in saved.PlanRuns)
+            // A small projection can parse a primary whose full header or
+            // body would trigger recovery. Reserve names in both revisions.
+            CheckMembers(await TryReadAsync(path).ConfigureAwait(false));
+            CheckMembers(await TryReadAsync(path + ".bak").ConfigureAwait(false));
+
+            void CheckMembers(SuiteMembership? saved)
             {
-                if (member?.PortableName is null || !names.TryGetValue(member.PortableName, out var requested)) continue;
-                if (requested.Run is null || requested.Run.RunId != member.RunId)
-                    throw new InvalidDataException("A saved suite member already uses this directory. Choose a unique ID.");
-                if (requested.Run.IsDiagnosticSelection != (member.ExecutionScope == RunExecutionScopes.DiagnosticSelection))
-                    throw new InvalidOperationException("The saved diagnostic scope cannot be changed. Reload the original run.");
+                if (saved?.PlanRuns is null) return;
+                foreach (var member in saved.PlanRuns)
+                {
+                    if (member?.PortableName is null || !names.TryGetValue(member.PortableName, out var requested)) continue;
+                    if (requested.Run is null || requested.Run.RunId != member.RunId)
+                        throw new InvalidDataException("A saved suite member already uses this directory. Choose a unique ID.");
+                    if (IsAggregate(requested.Run))
+                        throw new InvalidOperationException("A saved suite member cannot become a suite aggregate.");
+                    if (requested.Run.IsDiagnosticSelection != (member.ExecutionScope == RunExecutionScopes.DiagnosticSelection))
+                        throw new InvalidOperationException("The saved diagnostic scope cannot be changed. Reload the original run.");
+                }
             }
 
             async ValueTask<SuiteMembership?> TryReadAsync(string document)

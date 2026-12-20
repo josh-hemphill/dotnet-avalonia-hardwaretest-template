@@ -262,4 +262,66 @@ public sealed class SuiteOwnershipTests
         Assert.Equal("{invalid", await File.ReadAllTextAsync(damaged));
         Assert.Equal(2, (await suites.LoadAsync("batch"))!.PlanRuns.Count);
     }
+
+    [Theory]
+    [InlineData(5, false, false, false)]
+    [InlineData(6, false, false, true)]
+    [InlineData(6, true, false, false)]
+    [InlineData(6, true, false, true)]
+    [InlineData(5, false, true, false)]
+    [InlineData(6, false, true, true)]
+    [InlineData(6, true, true, false)]
+    [InlineData(6, true, true, true)]
+    public async Task Direct_saves_cannot_convert_a_member_to_an_aggregate(int schema, bool diagnostic,
+        bool retainedOnly, bool backup)
+    {
+        using var temp = new TempDataDirectory();
+        var runs = new FileRunStore(temp.RunsDirectory);
+        var suites = new FileSuiteRunStore(runs, temp.RunsDirectory);
+        var member = Run("probe", diagnostic);
+        member.SchemaVersion = schema;
+        var original = Suite("batch", member);
+        await suites.SaveAsync(original);
+        var changed = (await runs.LoadAsync("probe"))!;
+        if (retainedOnly) Directory.Delete(runs.GetRunDirectory("probe"), true);
+        if (backup)
+        {
+            var path = Path.Combine(suites.GetSuiteRunDirectory("batch"), "suite-run.json");
+            File.Move(path, path + ".bak");
+        }
+        var before = Snapshot(temp.RunsDirectory);
+        changed.SuiteHealthVariances = [];
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => runs.SaveAsync(changed));
+        AssertUnchanged(temp.RunsDirectory, before);
+        using var reports = new TypstReportService(runs, new AppSettings { DataDirectory = temp.Path }, suites);
+        Assert.True(File.Exists(await reports.GenerateSuitePdfAsync((await suites.LoadAsync("batch"))!)));
+        var saved = (await runs.LoadAsync("probe"))!;
+        Assert.Null(saved.SuiteHealthVariances);
+        Assert.Equal(schema, saved.SchemaVersion);
+        Assert.Equal(diagnostic, saved.IsDiagnosticSelection);
+    }
+
+    [Theory]
+    [InlineData("{\"schemaVersion\":\"bad\",\"planRuns\":[]}")]
+    [InlineData("{\"schemaVersion\":1,\"planRuns\":[],\"result\":{}}")]
+    public async Task Restorable_backup_reserves_members_even_when_the_primary_projects_empty(string damaged)
+    {
+        using var temp = new TempDataDirectory();
+        var runs = new FileRunStore(temp.RunsDirectory);
+        var suites = new FileSuiteRunStore(runs, temp.RunsDirectory);
+        await suites.SaveAsync(Suite("batch", Run("probe", true)));
+        Directory.Delete(runs.GetRunDirectory("probe"), true);
+        var path = Path.Combine(suites.GetSuiteRunDirectory("batch"), "suite-run.json");
+        File.Move(path, path + ".bak");
+        await File.WriteAllTextAsync(path, damaged);
+        var before = Snapshot(temp.RunsDirectory);
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => runs.SaveAsync(Run("probe", false)));
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => runs.SaveAsync(Run("PROBE", false)));
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => suites.SaveAsync(Suite("probe", Run("new", true))));
+        AssertUnchanged(temp.RunsDirectory, before);
+        var recovered = (await suites.LoadAsync("batch"))!;
+        Assert.True(Assert.Single(recovered.PlanRuns).IsDiagnosticSelection);
+        using var reports = new TypstReportService(runs, new AppSettings { DataDirectory = temp.Path }, suites);
+        Assert.True(File.Exists(await reports.GenerateSuitePdfAsync(recovered)));
+    }
 }

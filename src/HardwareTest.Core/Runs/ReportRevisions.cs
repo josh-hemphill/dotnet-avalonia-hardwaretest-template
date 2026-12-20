@@ -112,7 +112,8 @@ public static class ReportRevisions
         MergeHistory(run, committed, publishedWorkingKinds);
     }
 
-    internal static void MergeHistory(TestRunRecord run, TestRunRecord committed, IReadOnlyList<string>? publishedWorkingKinds = null)
+    internal static void MergeHistory(TestRunRecord run, TestRunRecord committed,
+        IReadOnlyList<string>? publishedWorkingKinds = null, bool publishingAggregate = false)
     {
         if (committed.IsSchemaReadOnly)
         {
@@ -122,8 +123,11 @@ public static class ReportRevisions
 
         if (!string.Equals(run.RunId, committed.RunId, StringComparison.Ordinal))
             throw new InvalidDataException("This run directory already belongs to a different run.");
-        if (SuiteMembership.IsAggregate(committed) && !SuiteMembership.IsAggregate(run))
-            throw new InvalidOperationException("Reload the saved suite aggregate before editing it.");
+        // Coordinated publication may fill in a missing legacy aggregate
+        // marker. A direct save must preserve the role in both directions.
+        if (SuiteMembership.IsAggregate(committed) != SuiteMembership.IsAggregate(run)
+            && !(publishingAggregate && SuiteMembership.IsAggregate(run)))
+            throw new InvalidOperationException("Reload the original run or suite aggregate before editing it.");
         if (run.IsDiagnosticSelection != committed.IsDiagnosticSelection)
             throw new InvalidOperationException("The saved diagnostic scope cannot be changed. Reload the original run.");
 

@@ -123,7 +123,9 @@ public sealed class FileRunStore : IRunStore
             var expected = publication.Baseline;
             if (stored is null ? expected is not null : expected is null || !stored.Json.AsSpan().SequenceEqual(expected.Json))
                 throw new InvalidOperationException("The saved run changed while report evidence was being prepared. Reload the run and retry.");
-            if (stored is not null) ReportRevisions.MergeHistory(candidate, stored.Run, publication.WorkingKinds);
+            if (stored is not null)
+                ReportRevisions.MergeHistory(candidate, stored.Run, publication.WorkingKinds,
+                    publishingAggregate: publication.Source == FileSuiteRunStore.Publication.Aggregate);
         }
         RunEvidenceFiles.BindToRunDirectory(candidate, dir);
         var persisted = RunEvidenceFiles.CloneForPersistence(candidate, dir);
