@@ -337,6 +337,70 @@ public sealed class OperatorSettingsWorkflowTests
         _ = Assert.Single(Directory.GetFiles(Path.Combine(directory, "physical-restoration-audit"), "*.receipt"));
     }
 
+    [AvaloniaFact]
+    public async Task Electrical_checklist_requires_an_independent_signed_inspection_and_never_saves_the_pin()
+    {
+        using var shown = E2EHarness.ShowMainWindow();
+        var services = E2EHarness.RequireApp().Services;
+        var store = services.GetRequiredService<ISettingsStore>();
+        var directory = store.AppSettings.DataDirectory;
+        var station = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        var stationId = Convert.ToHexStringLower(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
+            OperatingSystem.IsWindows() ? station.ToUpperInvariant() : station)));
+        var duty = new ElectricalDuty(stationId, Guid.NewGuid(), "run-17", new string('a', 64), DateTimeOffset.UtcNow,
+            [new("GPIB0::1::INSTR", "test.supply", "disable", "Check output independently.")]);
+        var data = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(duty, HardwareTest.Core.Serialization.AppJsonContext.Default.ElectricalDuty);
+        var folder = Directory.CreateDirectory(Path.Combine(directory, "physical-restoration"));
+        var path = Path.Combine(folder.FullName, "electrical-v1-" + Convert.ToHexStringLower(SHA256.HashData(data)) + ".duty");
+        await File.WriteAllBytesAsync(path, data);
+        shown.Main.NavigateToPageId("Settings");
+        await E2EHarness.PumpUiAsync();
+        var view = Assert.Single(shown.Window.GetVisualDescendants().OfType<SettingsView>());
+        var card = Assert.Single(view.GetVisualDescendants().OfType<Border>(), control => control.Name == "ElectricalCard");
+        Assert.True(card.IsEffectivelyVisible);
+        var initial = Assert.IsType<SettingsViewModel>(view.DataContext).ElectricalShutdown;
+        Assert.False(initial.CanSign);
+        Assert.Contains("GPIB0::1::INSTR", initial.Checklist);
+        Assert.Contains(duty.AttemptId.ToString("D"), initial.Checklist);
+        Assert.Contains("No result recorded", initial.Checklist);
+
+        using var key = RSA.Create(2048);
+        var request = new CertificateRequest("CN=Electrical test supervisor", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+        using var cert = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+        var controller = new ElectricalRecovery(new SupervisorBadge(cert, key),
+            services.GetRequiredService<IBenchOperationCoordinator>(), SystemClock.Instance,
+            [Convert.ToHexStringLower(SHA256.HashData(cert.RawData))]);
+        var vm = new SettingsViewModel(store, services.GetRequiredService<IOpenTapHostCatalog>(), electricalRecovery: controller);
+        view.DataContext = vm;
+        var panel = vm.ElectricalShutdown;
+        panel.Refresh();
+        await E2EHarness.PumpUiAsync();
+        var sign = Assert.Single(card.GetVisualDescendants().OfType<Button>(), item => Equals(item.Content, "Sign electrical inspection"));
+        Assert.False(sign.IsEffectivelyEnabled);
+        Assert.Single(card.GetVisualDescendants().OfType<CheckBox>()).IsChecked = true;
+        var fields = card.GetVisualDescendants().OfType<TextBox>().ToArray();
+        string SettingsSnapshot()
+        {
+            return System.Text.Json.JsonSerializer.Serialize(store.AppSettings, HardwareTest.Core.Serialization.AppJsonContext.Default.AppSettings);
+        }
+
+        var beforeSigning = SettingsSnapshot();
+        Assert.Single(fields, item => item.PasswordChar == '*').Text = "4291";
+        Assert.Single(fields, item => item.MaxLength == 500).Text = "All outputs independently checked.";
+        await E2EHarness.PumpUiAsync();
+        Assert.True(sign.IsEffectivelyEnabled);
+        sign.Command!.Execute(null);
+        await E2EHarness.WaitUntilAsync(() => panel.Status.Contains("inspection recorded", StringComparison.Ordinal));
+        Assert.Empty(panel.Pin);
+        Assert.False(panel.Inspected);
+        Assert.False(panel.CanSign);
+        Assert.False(File.Exists(path));
+        var receipt = Assert.Single(Directory.GetFiles(Path.Combine(directory, "electrical-shutdown-audit"), "*.receipt"));
+        Assert.Contains("All outputs independently checked.", File.ReadAllText(receipt));
+        Assert.Equal(beforeSigning, SettingsSnapshot());
+    }
+
     private sealed class SupervisorBadge(X509Certificate2 certificate, RSA key) : IOperatorCredentialBroker
     {
         public bool IsMock => false;

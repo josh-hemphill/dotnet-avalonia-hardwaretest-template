@@ -106,6 +106,9 @@ public static class Composition
             .Split([',', ';'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
         }
 
+        _ = services.AddSingleton(sp => new ElectricalRecovery(sp.GetRequiredService<IOperatorCredentialBroker>(),
+            sp.GetRequiredService<IBenchOperationCoordinator>(), sp.GetRequiredService<IClock>(),
+            ReadPins("HARDWARETEST_ELECTRICAL_SUPERVISOR_CERT_SHA256")));
         _ = services.AddSingleton(sp => new RestorationRecovery(sp.GetRequiredService<IOperatorCredentialBroker>(),
             sp.GetRequiredService<IBenchOperationCoordinator>(), sp.GetRequiredService<IClock>(),
             ReadPins("HARDWARETEST_RESTORATION_CERT_SHA256"), ReadPins("HARDWARETEST_ROUTINE_RESTORATION_CERT_SHA256"),

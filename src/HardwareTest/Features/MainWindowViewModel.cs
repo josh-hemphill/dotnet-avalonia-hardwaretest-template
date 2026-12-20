@@ -1,9 +1,9 @@
-using HardwareTest.Core.Credentials;
 using System;
 using System.Collections.ObjectModel;
 using System.Threading.Tasks;
 using Avalonia.Automation;
 using FluentAvalonia.UI.Controls;
+using HardwareTest.Core.Credentials;
 using HardwareTest.Core.Engine;
 using HardwareTest.Core.Settings;
 using HardwareTest.Features.Home;
@@ -385,6 +385,7 @@ public partial class MainWindowViewModel : ReactiveObject
     {
         settings.EnsurePackagesLoaded();
         settings.RefreshStationHealthSummary();
+        settings.ElectricalShutdown.Refresh();
         settings.RefreshRestorations();
     }
 

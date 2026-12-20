@@ -143,7 +143,11 @@ public static class OpenTapWorkerServer
                             bench,
                             cancelExecuteWithToken: true, clock: null, nativeOpen: composition?.OpenNative,
                             machinePolicy: policy is null ? null : policy.Revalidate,
-                            bindFixtureDevices: composition?.BindFixtureDevices);
+                            bindFixtureDevices: composition?.BindFixtureDevices)
+                        {
+                            SimulatedShutdown = composition?.SimulatedDcOutputs is { } outputs
+                                ? new(visa, outputs.ToArray()) : null
+                        };
                         // Publish only after complete construction; the Init admission
                         // state keeps every other nontrivial method out until its reply is ready.
                         setSettings(settings); setVisa(visa); setSession(session);

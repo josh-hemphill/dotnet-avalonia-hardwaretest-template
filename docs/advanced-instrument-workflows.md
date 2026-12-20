@@ -69,6 +69,8 @@ Provision Operator with the approved supervisor certificate fingerprints as comm
 
 Deploy Operator and Worker together and restart Operator after updating them. Startup requires version 4 of the private Worker protocol (verified execution scope) and confirmation of the isolated stop watchdog. If either check fails, verify that the deployed Worker executable and Operator came from the same build. For rollback, drain active runs and restore the previous pair together. No plan or station file migration is needed.
 
+See [electrical shutdown recovery](electrical-shutdown-recovery.md) for the inspection checklist and the limits of the worker shutdown simulation.
+
 Before accepting each run the Worker reserves one background thread to enforce the exit deadline independently of device calls. The thread waits until Stop or completion. If the Worker cannot start it, the run is refused before dispatch. Check available memory and process thread limits, then restart Operator before trying again.
 
 When an operator declines a physical intervention or a progress callback fails during execution, the Worker can start cancellation without a button press. It now asks Operator to arm the same watchdog used by **Stop run**, even while a progress handler is blocked. A repeated stop joins the earliest deadline for that execution. The watchdog uses the client's effective timeout (normally eight seconds). At expiry Operator allows up to one second to check for completed execution and up to four seconds for the station safety callback before forced termination. Completed execution can still be waiting for a progress acknowledgement. Keep callbacks short and return from them promptly.

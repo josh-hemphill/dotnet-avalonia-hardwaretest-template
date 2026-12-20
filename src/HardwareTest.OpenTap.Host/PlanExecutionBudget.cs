@@ -44,12 +44,14 @@ internal static class PlanExecutionBudget
         long DwellMilliseconds)
     {
         public static Cost operator +(Cost left, Cost right)
-            => new(
+        {
+            return new(
                 SaturatingAdd(left.HardwareOperations, right.HardwareOperations),
                 SaturatingAdd(left.SafetyCleanupOperations, right.SafetyCleanupOperations),
                 SaturatingAdd(left.RetainedRows, right.RetainedRows),
                 SaturatingAdd(left.RetainedBytes, right.RetainedBytes),
                 SaturatingAdd(left.DwellMilliseconds, right.DwellMilliseconds));
+        }
 
         public Cost Multiply(int factor)
             => new(
@@ -60,12 +62,14 @@ internal static class PlanExecutionBudget
                 SaturatingMultiply(DwellMilliseconds, factor));
     }
 
-    public static void Validate(TestPlan plan, ExecutionResourceLimits? limits = null, bool physical = false)
+    public static void Validate(TestPlan plan, ExecutionResourceLimits? limits = null, bool physical = false,
+        int ownerShutdownOperations = 0)
     {
         ArgumentNullException.ThrowIfNull(plan);
         limits ??= ExecutionResourceLimits.Default;
         limits.Validate();
-        var cost = EstimateChildren(plan, physical);
+        ArgumentOutOfRangeException.ThrowIfNegative(ownerShutdownOperations);
+        var cost = EstimateChildren(plan, physical) + SafetyCleanup(ownerShutdownOperations);
         if (cost.HardwareOperations > limits.MaximumHardwareOperations)
         {
             throw new InvalidDataException(

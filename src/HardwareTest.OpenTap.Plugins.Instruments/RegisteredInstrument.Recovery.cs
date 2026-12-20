@@ -66,7 +66,7 @@ public static partial class RegisteredDevices
     internal static void NotifyObservers(string operation, Exception error)
     {
         if (OperationFailure is not { } observers) return;
-        foreach (Action<string, Exception> observer in observers.GetInvocationList())
+        foreach (Action<string, Exception> observer in observers.GetInvocationList().Cast<Action<string, Exception>>())
         {
             if (observer.Target is IDeviceOperationJournal) continue;
             try { observer(operation, error); }
@@ -82,7 +82,7 @@ public sealed partial class RegisteredInstrument
     private void EnsureAvailable()
     {
         EnsureUnchanged();
-        if (_opening || _closing || _connection is null || _connection.Recovering)
+        if (_shutdown is { Sealed: true } || _opening || _closing || _connection is null || _connection.Recovering)
             throw new InvalidOperationException("Device must be open and outside recovery.");
     }
 
@@ -105,7 +105,10 @@ public sealed partial class RegisteredInstrument
             connection = _connection!;
             if (connection.Active != 0 || _procedurePins != (reservation.HasValue ? 1 : 0)
                 || connection.Journal is null || !ReferenceEquals(connection.Journal, RegisteredDevices.Journal))
+            {
                 throw new InvalidOperationException("Recovery requires the idle, owning resource in its execution session.");
+            }
+
             connection.Recovering = true;
             handle = _handle;
             client = _client;
@@ -128,7 +131,9 @@ public sealed partial class RegisteredInstrument
                     else client.RetireOwnedState(addressedDeviceClearAuthorized: true, stop);
                     if (client.Snapshot is not { Backend: BackendOwnership.None, CallActive: false } state
                         || state.Health != (next.HasValue ? ClientHealth.Reserved : ClientHealth.Idle))
+                    {
                         throw new InvalidOperationException("Retirement did not establish a fresh device state.");
+                    }
                 }
                 else
                 {
@@ -142,7 +147,7 @@ public sealed partial class RegisteredInstrument
                 return next;
             }, options);
         }
-        finally { lock (_sync) connection.Recovering = false; }
+        finally { lock (_sync) { connection.Recovering = false; _shutdown?.ObserveDrain(); } }
     }
 
     // The SDK releases its owner on retirement. The host pin spans the
@@ -163,6 +168,8 @@ public sealed partial class RegisteredInstrument
         {
             EnsureAvailable();
             if (!reservation.HasValue) RequireUnpinned();
+            if (_shutdown is not null && _connection!.Active != 0)
+                throw new InvalidOperationException("An enrolled output requires serial operations.");
             connection = _connection!;
             connection.Active++;
         }
@@ -175,7 +182,7 @@ public sealed partial class RegisteredInstrument
             }
             return dispatch(connection, stop);
         }
-        finally { lock (_sync) connection.Active--; }
+        finally { lock (_sync) { connection.Active--; _shutdown?.ObserveDrain(); } }
     }
 
     // Neither a manual reservation nor a composite is a retry of a single
@@ -216,7 +223,10 @@ public sealed partial class RegisteredInstrument
         if (connection.Journal is not null && report.Termination != WorkflowTermination.Complete
             && !(report.Termination == WorkflowTermination.Cancelled && report.CallerCancellationAtPrimaryFailure != false
                 && RegisteredDevices.RunCancellation.IsCancellationRequested && report.Cleanup.All(outcome => outcome.Succeeded)))
+        {
             _ = RegisteredDevices.ReportWorkflow(connection.Owner, report, connection.Journal);
+        }
+
         return report;
     }
 

@@ -41,6 +41,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
     private readonly IClock _clock;
     private readonly ExecutionResourceLimits? _resourceLimits;
     private readonly Action<TestPlan>? _bindFixtureDevices;
+    internal SimulatedDcStation? SimulatedShutdown { get; init; }
     /// 0 = idle, 1 = a run holds the single-flight gate.
     private int _runGate;
     private bool _editingPlan;
@@ -727,6 +728,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             RequireSelectionMode(selection);
             var paths = OpenTapStepTree.CapturePaths(plan);
             ConsumeRunPermit(finalAdmission, runId ?? string.Empty, selection, permit);
+            context.Shutdown = SimulatedShutdown?.Prepare(_settings, overlay, finalAdmission, restoration, context.Control);
             completedSummary = await context.ExecuteOwnedAsync(
                     plan,
                     LoadedPlanName,

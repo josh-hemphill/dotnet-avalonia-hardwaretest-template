@@ -17,6 +17,8 @@ public sealed partial class RunExecutionViewModel
         if (string.IsNullOrWhiteSpace(_settings.DataDirectory)) return null;
         try
         {
+            if (ElectricalRecovery.IsPending(_settings.DataDirectory))
+                return "Electrical shutdown unverified. Keep the station isolated. Open Settings → Electrical shutdown.";
             return RestorationRecovery.Inspect(_settings.DataDirectory).Count == 0 ? null
                 : "Physical restoration pending. Verify equipment safety independently, then open Settings → Physical restoration.";
         }

@@ -16,6 +16,9 @@ namespace HardwareTest.Core.Serialization;
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     UseStringEnumConverter = true)]
 [JsonSerializable(typeof(RestorationNotice))]
+[JsonSerializable(typeof(ElectricalDuty))]
+[JsonSerializable(typeof(ShutdownObservation))]
+[JsonSerializable(typeof(ElectricalInspection))]
 [JsonSerializable(typeof(AppSettings))]
 [JsonSerializable(typeof(PhysicalSigningBackend))]
 [JsonSerializable(typeof(UiState))]

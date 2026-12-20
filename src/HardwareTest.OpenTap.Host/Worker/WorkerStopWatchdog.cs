@@ -23,6 +23,7 @@ internal sealed class WorkerStopWatchdog
     private static readonly TimeSpan ReceiptTimeout = TimeSpan.FromMilliseconds(250);
     private readonly object _sync = new();
     private readonly TaskCompletionSource<bool> _confirmation = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private CancellationTokenSource? _shutdown;
     private long _started;
     private long _requestedAt;
     private bool _terminal;
@@ -48,6 +49,31 @@ internal sealed class WorkerStopWatchdog
     }
 
     internal Task<bool> Confirmation => _confirmation.Task;
+    internal bool IsIsolated => _expire is not null;
+
+    // Normal completion and spontaneous failure need the same parent fence
+    // as Stop. Join any earlier origin, including time already spent draining.
+    internal CancellationToken? ConfirmShutdown()
+    {
+        if (!IsIsolated) return null;
+        Start();
+        TimeSpan wait;
+        lock (_sync)
+        {
+            if (_terminal || _expired || _disconnected) return null;
+            wait = TimeSpan.FromTicks(Math.Min(
+                (ReceiptTimeout - Stopwatch.GetElapsedTime(_requestedAt)).Ticks,
+                (Budget - Stopwatch.GetElapsedTime(_started)).Ticks));
+        }
+        if (!Confirmation.IsCompleted && wait > TimeSpan.Zero) _ = Confirmation.Wait(wait);
+        lock (_sync)
+        {
+            var left = Remaining;
+            if (left <= TimeSpan.Zero) return null;
+            _shutdown ??= new(left);
+            return _shutdown.Token;
+        }
+    }
 
     // Only a live, timely receipt can establish a budget. This is not a
     // teardown authorization. No electrical actions are enabled by a receipt.
@@ -57,8 +83,12 @@ internal sealed class WorkerStopWatchdog
         {
             lock (_sync)
             {
-                if (_terminal || _expired || _disconnected || !Confirmation.IsCompletedSuccessfully || !Confirmation.Result)
+                if (_terminal || _expired || _disconnected || _shutdown?.IsCancellationRequested == true
+                    || !Confirmation.IsCompletedSuccessfully || !Confirmation.Result)
+                {
                     return TimeSpan.Zero;
+                }
+
                 var left = Budget - Stopwatch.GetElapsedTime(_started);
                 return left > TimeSpan.Zero ? left : TimeSpan.Zero;
             }
@@ -72,6 +102,7 @@ internal sealed class WorkerStopWatchdog
         lock (_sync)
         {
             _disconnected = true;
+            _shutdown?.CancelAfter(TimeSpan.Zero);
             _ = _confirmation.TrySetResult(false);
         }
         Start();
@@ -89,6 +120,9 @@ internal sealed class WorkerStopWatchdog
                 if (origin < _started)
                 {
                     _started = origin;
+                    // Shorten even an in-flight transfer. CancelAfter never
+                    // executes a provider callback under the watchdog lock.
+                    _shutdown?.CancelAfter(Remaining);
                     Monitor.PulseAll(_sync);
                 }
                 return;
@@ -179,6 +213,8 @@ internal sealed class WorkerStopWatchdog
         {
             if (_expired) throw new TimeoutException("Worker execution exceeded its stop deadline.");
             _terminal = true;
+            _shutdown?.Dispose();
+            _shutdown = null;
             _ = _confirmation.TrySetResult(false);
             Monitor.PulseAll(_sync);
         }

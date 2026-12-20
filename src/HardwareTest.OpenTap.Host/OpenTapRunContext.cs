@@ -32,6 +32,7 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
     private readonly object _safetyCleanupCreditSync = new();
     private IProgress<OpenTapProgress>? _progress;
     private readonly bool _ownsControl;
+    internal WorkerShutdown? Shutdown { get; set; }
     internal RestorationAttempt? RestorationOwner { get; init; }
     private RestorationAttempt? _restoration;
     private volatile TapThread? _interventionEngine;
@@ -383,8 +384,8 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
         _stepStarted.Clear();
         _commissioning.Clear();
         _commissioningUses.Clear();
-        Interlocked.Exchange(ref _hardwareOperations, 0);
-        Interlocked.Exchange(ref _safetyCleanupOperations, 0);
+        _ = Interlocked.Exchange(ref _hardwareOperations, 0);
+        _ = Interlocked.Exchange(ref _safetyCleanupOperations, 0);
         lock (_safetyCleanupCreditSync)
         {
             _safetyCleanupCredit = 0;
@@ -410,7 +411,8 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
         {
             try
             {
-                PlanExecutionBudget.Validate(plan, _resourceLimits, PlanExecutionAdmission.RequiresPhysicalAdmission(_settings));
+                PlanExecutionBudget.Validate(plan, _resourceLimits, PlanExecutionAdmission.RequiresPhysicalAdmission(_settings),
+                    Shutdown?.MaximumOperations ?? 0);
             }
             catch (InvalidDataException error)
             {
@@ -518,13 +520,19 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
                                 null,
                                 _resourceLimits.MaximumRunDuration,
                                 Timeout.InfiniteTimeSpan);
+                            if (Shutdown is { } shutdown)
+                            {
+                                ReserveSafetyCleanupOperations(shutdown.MaximumOperations);
+                                shutdown.Arm(runId);
+                            }
                             return plan.Execute(listeners, []);
                         }
                         finally
                         {
                             plan.BreakOffered -= journal.Starting;
                             _interventionEngine = null;
-                            RunIndependentSafetyCleanup(plan, deviceFailures.Enqueue);
+                            if (Shutdown is null) RunIndependentSafetyCleanup(plan, deviceFailures.Enqueue);
+                            else Shutdown.Finish(deviceFailures.Enqueue);
                             journal.Finish(listener, _events, abortedRetries);
                         }
                     }
