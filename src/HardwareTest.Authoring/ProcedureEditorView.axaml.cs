@@ -99,6 +99,7 @@ public partial class ProcedureEditorView : UserControl
         if (_updating || !ReferenceEquals(e.Source, ProcedureMode) || ProcedureMode.SelectedIndex is not (0 or 1)) return;
         var next = ProcedureMode.SelectedIndex;
         if (Attempt(() => { CommitFields(); SwitchMode(next); })) return;
+        CancelSearch();
         _updating = true;
         ProcedureMode.SelectedIndex = _mode;
         _updating = false;

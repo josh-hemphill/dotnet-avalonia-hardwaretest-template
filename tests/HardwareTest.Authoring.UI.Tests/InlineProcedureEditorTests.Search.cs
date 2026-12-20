@@ -164,6 +164,81 @@ public sealed partial class InlineProcedureEditorTests
         finally { window.Close(); }
     }
 
+    [AvaloniaFact]
+    public void Rejected_mode_switch_cancels_search_and_keeps_the_invalid_edit()
+    {
+        using var fixture = new AuthoringUiFixture();
+        InstallFixture(fixture.WorkspaceRoot);
+        fixture.ViewModel.Open(fixture.WorkspaceRoot);
+        var session = fixture.ViewModel.OpenProcedureEditor();
+        var ticks = new SearchQueue();
+        var editor = new ProcedureEditorView(_ => { }, () => { }) { ScheduleSearch = ticks.Schedule };
+        editor.LoadSession(session, null, true);
+        var window = new Window { Content = editor };
+        window.Show();
+        try
+        {
+            var modes = editor.FindControl<TabStrip>("ProcedureMode")!;
+            var items = editor.FindControl<ListBox>("ProcedureEntries")!;
+            var search = editor.FindControl<TextBox>("ProcedureSearch")!;
+            modes.SelectedIndex = 1;
+            search.Text = "rail-logic";
+            ticks.Dispatch(cancelled: 0, active: 1);
+            var rows = items.ItemsSource;
+            var nominal = fixture.Control<TextBox>("Nominal", editor);
+            nominal.Text = "invalid";
+            search.Text = "Station routes";
+            modes.SelectedIndex = 0;
+
+            Assert.Equal(1, modes.SelectedIndex);
+            Assert.Contains("finite number", editor.FindControl<TextBlock>("ProcedureStatus")!.Text, StringComparison.Ordinal);
+            Assert.Equal("invalid", nominal.Text);
+            Assert.Equal("rail-logic", search.Text);
+            nominal.Text = "1.82";
+            ticks.Dispatch(cancelled: 1, active: 0);
+            Assert.Same(rows, items.ItemsSource);
+            Assert.False(session.HasChanges);
+            modes.SelectedIndex = 0;
+            Assert.Equal(0, modes.SelectedIndex);
+            Assert.True(session.HasChanges);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaTheory]
+    [InlineData("Mover", true)]
+    [InlineData("Temporary", false)]
+    public void Moving_applies_pending_search_immediately_unless_it_would_hide_the_selection(string query, bool matches)
+    {
+        using var fixture = new AuthoringUiFixture();
+        InstallStructureFixture(fixture.WorkspaceRoot, "50");
+        fixture.ViewModel.Open(fixture.WorkspaceRoot);
+        var session = fixture.ViewModel.OpenProcedureEditor();
+        var ticks = new SearchQueue();
+        var editor = new ProcedureEditorView(_ => { }, () => { }) { ScheduleSearch = ticks.Schedule };
+        editor.LoadSession(session, null, true);
+        var window = new Window { Content = editor };
+        window.Show();
+        try
+        {
+            var items = editor.FindControl<ListBox>("ProcedureEntries")!;
+            var search = editor.FindControl<TextBox>("ProcedureSearch")!;
+            var mover = items.Items.Cast<ProcedureTreeRow>().Single(row => row.Item.Name == "Mover");
+            items.SelectedItem = mover;
+            search.Text = query;
+            AuthoringUiFixture.Click(editor.FindControl<Button>("MoveEarlier")!);
+
+            Assert.Equal(mover.Item.Id, session.FirstChild(mover.Item.ParentId!)?.Id);
+            Assert.Equal(mover.Item.Id, Assert.IsType<ProcedureTreeRow>(items.SelectedItem).Item.Id);
+            Assert.Equal(matches ? query : "", search.Text ?? "");
+            Assert.Equal(matches ? 1 : session.Steps().Count, items.ItemCount);
+            var rows = items.ItemsSource;
+            ticks.Dispatch(cancelled: 1, active: 0);
+            Assert.Same(rows, items.ItemsSource);
+        }
+        finally { window.Close(); }
+    }
+
     private sealed class SearchQueue
     {
         private readonly List<Tick> _queued = [];

@@ -113,7 +113,7 @@ public sealed partial class ProcedureEditorSession
             var links = Related(item).Where(related => !related.IsStep).ToArray();
             return links.Length == 0 ? item.Kind : string.Join(Environment.NewLine, links.Select(link => $"{link.Kind} · {link.Name}: {link.Detail}"));
         }
-        return FindData(item.Id).Item.Detail;
+        return Index.ById(item.Id)?.Item.Detail ?? item.Detail;
     }
 
     public IReadOnlyList<ProcedureEditorItem> Related(ProcedureEditorItem item)

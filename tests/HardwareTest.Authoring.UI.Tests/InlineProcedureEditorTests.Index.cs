@@ -151,6 +151,23 @@ public sealed partial class InlineProcedureEditorTests
     }
 
     [AvaloniaFact]
+    public void Describe_uses_current_data_until_the_row_is_removed()
+    {
+        using var fixture = new AuthoringUiFixture();
+        InstallFixture(fixture.WorkspaceRoot);
+        fixture.ViewModel.Open(fixture.WorkspaceRoot);
+        var session = fixture.ViewModel.OpenProcedureEditor();
+        var row = Assert.Single(session.Items(true, "rail-logic"));
+
+        session.SetFields(row, new Dictionary<string, string> { ["nominal"] = "2" });
+        Assert.Equal("Nominal 2", session.Describe(row));
+        _ = session.RemoveData(row);
+        Assert.Null(session.FindItem(row.Id));
+        Assert.Equal(row.Detail, session.Describe(row));
+        _ = Assert.Throws<InvalidDataException>(() => session.Fields(row));
+    }
+
+    [AvaloniaFact]
     public void Duplicate_source_rows_are_addressable_and_duplicate_inserts_still_fail()
     {
         using var fixture = new AuthoringUiFixture();
