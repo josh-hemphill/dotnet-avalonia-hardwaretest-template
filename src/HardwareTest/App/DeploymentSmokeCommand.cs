@@ -166,7 +166,10 @@ internal static class DeploymentSmokeCommand
         if (admittedArtifacts is null
             || !string.Equals(admittedArtifacts.PlanSha256, program.PlanSha256, StringComparison.OrdinalIgnoreCase)
             || !string.Equals(admittedArtifacts.ProgramSidecarSha256, program.SidecarSha256, StringComparison.OrdinalIgnoreCase))
+        {
             throw new InvalidDataException("The Worker loaded different plan or sidecar bytes than the installed program catalog.");
+        }
+
         await worker.ApplyStationAndDutAsync(new StationProfile(request.Smoke.Slots), dut, token).ConfigureAwait(false);
         var run = await RespondAsync(worker, request.Smoke, token).ConfigureAwait(false);
         var receipt = await SaveAsync(program, admittedArtifacts, dut, run, settings, reportSettings, request.Smoke, token).ConfigureAwait(false);
