@@ -290,6 +290,7 @@ public sealed class CredentialSignResult
 /// Outcome of attesting a report before export or print.
 public sealed class ReportAttestationResult
 {
+    public bool ReviewRequired { get; init; }
     public bool Succeeded { get; init; }
     public bool PinRequired { get; init; }
     public OperatorCredential? Credential { get; init; }
