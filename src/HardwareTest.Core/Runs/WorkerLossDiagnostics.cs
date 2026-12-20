@@ -21,6 +21,7 @@ public sealed record WorkerLossDiagnostics
     public required long Attempt { get; init; }
     public required bool MissingTerminalSummary { get; init; }
     public required bool SawTerminalProgress { get; init; }
+    public long ReadoutUpdates { get; init; }
     public required long ReceivedFrames { get; init; }
     public required long ReceivedSamples { get; init; }
     public required bool LimitReached { get; init; }
@@ -34,6 +35,7 @@ public sealed record WorkerLossDiagnostics
     public string Description =>
         $"Partial diagnostics only. Missing terminal summary. Retained {Frames.Length} of {ReceivedFrames} progress frames, "
         + $"{RetainedSamples} of {ReceivedSamples} delivered samples. Unsent rows and capture tails are unknown. Cannot certify."
+        + (ReadoutUpdates > 0 ? $" Excluded {ReadoutUpdates} display updates." : "")
         + (Truncated ? " Truncated." : "")
         + (LimitReached ? " Recovery limit reached." : "")
         + (SpoolFailed ? " Temporary storage failed. Check disk space and permissions." : "")
@@ -51,7 +53,7 @@ public sealed record WorkerLossDiagnostics
             || run.SuiteCommissioningScopes is not null || run.SuiteHealthVariances is not null
             || run.ReferenceEvaluations is not { Count: 0 } || run.ReferenceBackendResult is RunResult.Passed or RunResult.Failed
             || run.Attestations is not { Count: 0 } || run.Reports is not { Count: 0 }
-            || Frames is null || Frames.Length > MaxFrames || ReceivedFrames < Frames.Length)
+            || ReadoutUpdates < 0 || Frames is null || Frames.Length > MaxFrames || ReceivedFrames < Frames.Length)
         {
             throw new InvalidDataException("Invalid or mixed worker-loss evidence.");
         }
@@ -62,8 +64,8 @@ public sealed record WorkerLossDiagnostics
         for (var i = 0; i < Frames.Length; i++)
         {
             var frame = Frames[i];
-            if (frame is null || frame.Message is null || frame.Sequence != i + 1 || frame.CaptureSamples is { Length: > MaxBatch }
-                || frame.CaptureSamples?.Any(point => point is null) == true
+            if (frame is null || frame.Message is null || frame.Sample is { Channel: null } || frame.Sequence != i + 1 || frame.CaptureSamples is { Length: > MaxBatch }
+                || frame.CaptureSamples?.Any(point => point?.Channel is null) == true
                 || (samples += frame.SampleCount) > MaxSamples)
             {
                 throw new InvalidDataException("Invalid worker-loss progress sequence or sample count.");

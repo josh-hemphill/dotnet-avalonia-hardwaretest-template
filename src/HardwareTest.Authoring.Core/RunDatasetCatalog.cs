@@ -165,6 +165,8 @@ public static class RunDatasetCatalog
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(expectedPlanId);
         var source = Load(sourcePath);
+        if (source.Run.HasWorkerLoss)
+            throw new AuthoringWorkspaceException("Cannot import recordings from runs with a worker failure.");
         RequireExpectedPlan(source.Run, expectedPlanId);
         if (!CanImportSchema(source.Run)) throw new AuthoringWorkspaceException("Unsupported recording schema cannot be imported.");
         if (string.IsNullOrWhiteSpace(source.Run.PlanId) || source.Run.Samples.Any(sample => !double.IsFinite(sample.Value) || string.IsNullOrWhiteSpace(sample.EffectiveMetricKey)))

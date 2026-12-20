@@ -31,10 +31,17 @@ public sealed partial class RunExecutionViewModel
             });
         }
 
+        var error = summary.ErrorMessage;
+        if (failed)
+        {
+            var comparison = "Reference acceptance failed: " + string.Join(" ", evaluations.Where(evaluation => !evaluation.Passed).Select(evaluation => evaluation.Message));
+            error = string.IsNullOrWhiteSpace(error) ? comparison : $"{error} {comparison}";
+        }
+
         return summary with
         {
             Result = failed && summary.Result == RunResult.Passed ? RunResult.Failed : summary.Result,
-            ErrorMessage = failed ? "Reference acceptance failed: " + string.Join(" ", evaluations.Where(evaluation => !evaluation.Passed).Select(evaluation => evaluation.Message)) : summary.ErrorMessage,
+            ErrorMessage = error,
             Steps = steps,
             Verdict = failed ? "Fail" : summary.Verdict,
         };
@@ -74,7 +81,7 @@ public sealed partial class RunExecutionViewModel
         if (_host is RunTestViewModel completedBoard) completedBoard.SetRunCompletionBanner(completionSeverity, _host.Status);
         else _host.SetBanner(completionSeverity, _host.Status);
         _stepDetail.AttemptSummaryChip = string.Empty;
-        if (summary.WorkerLoss is null && selectionOnly
+        if (!summary.DeliveryFailed && summary.WorkerLoss is null && selectionOnly
             && !string.IsNullOrWhiteSpace(selectionPath)
             && _attemptLedger.TryGetValue(selectionPath, out var ledger))
         {
@@ -153,6 +160,8 @@ public sealed partial class RunExecutionViewModel
     {
         if (summary.WorkerLoss is { } loss)
             return (summary.Simulation is null ? "" : "Simulation · ") + $"Worker lost. {summary.Result}. {loss.Description} Open Results for details.";
+        if (summary.DeliveryFailed)
+            return WithDeliveryWarning((summary.Simulation is null ? "" : "Simulation · ") + $"Attempt ended with {summary.Result}.", summary);
         string status;
         if (selectionOnly && !string.IsNullOrWhiteSpace(selectionPath))
         {
@@ -177,10 +186,11 @@ public sealed partial class RunExecutionViewModel
             var detail = summary.ErrorMessage.Length > 220 ? summary.ErrorMessage[..220] + "…" : summary.ErrorMessage;
             status += " " + detail + " Open Results for the full error and recovery details.";
         }
-        if (summary.DeliveryFailed) status += " Worker delivery failed. Review the saved outcome and error in Results.";
         return summary.Simulation is null ? status : "Simulation · " + status;
     }
 
+    private static string WithDeliveryWarning(string status, OpenTapRunSummary summary)
+        => summary.DeliveryFailed ? status + " Worker delivery failed. Retained for review only. Open Results for details." : status;
 
     private readonly Dictionary<string, StepAttemptSummary> _ordinaryAttempts = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, StepAttemptSummary> _diagnosticAttempts = new(StringComparer.OrdinalIgnoreCase);

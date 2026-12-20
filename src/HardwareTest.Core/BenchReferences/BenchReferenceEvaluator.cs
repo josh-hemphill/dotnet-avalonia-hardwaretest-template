@@ -40,7 +40,7 @@ public static class BenchReferenceEvaluator
         DateTimeOffset? expiresAt = null)
     {
         ArgumentNullException.ThrowIfNull(source);
-        if (source.WorkerLoss is not null) throw new InvalidOperationException("Partial worker diagnostics cannot qualify a reference.");
+        if (source.HasWorkerLoss) throw new InvalidOperationException("A worker failure prevents reference qualification.");
         StationHealthEvidence.Validate(source);
         if (source.StationHealth is { VariancePending: true } || source.SuiteHealthVariances is { Count: > 0 })
             throw new InvalidOperationException("A run awaiting station-health variance review cannot qualify a reference.");

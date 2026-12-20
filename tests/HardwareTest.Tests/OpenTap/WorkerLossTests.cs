@@ -319,6 +319,39 @@ public sealed class WorkerLossTests
     }
 
     [Fact]
+    public void Long_prompt_refreshes_leave_room_for_following_rows_and_count_only_display_updates()
+    {
+        using var log = new WorkerProgressRecovery("id", 1, 1, () => new MemoryStream());
+        var update = new OpenTapProgress { Message = "readout", IsInteractionUpdate = true, AwaitingOperator = true };
+        log.Receive(new() { Message = "prompt", AwaitingOperator = true });
+        for (var i = 0; i < 40_000; i++) log.Receive(update);
+        log.Receive(new() { Message = "row", IsInteractionUpdate = true, Sample = new("V", 1, 12, DateTimeOffset.UnixEpoch) });
+        log.Receive(new() { Message = "terminal", IsInteractionUpdate = true, IsCompleted = true });
+        var loss = log.Recover();
+        Assert.False(loss.Truncated);
+        Assert.True(loss.SawTerminalProgress);
+        Assert.Equal(40_000, loss.ReadoutUpdates);
+        Assert.Equal(3, loss.ReceivedFrames);
+        Assert.Equal(1, loss.ReceivedSamples);
+        Assert.Equal(2, loss.Frames[1].Sequence);
+        Assert.Equal(12, loss.Frames[1].Sample!.Value);
+        Assert.Equal("Operator interaction", loss.Frames[1].Message);
+        Assert.Contains("40000 display updates", loss.Description);
+    }
+
+    [Fact]
+    public void Missing_channel_is_a_projection_error_and_stops_the_prefix()
+    {
+        using var log = new WorkerProgressRecovery("id", 1, 1, () => new MemoryStream());
+        log.Receive(new() { Message = "invalid", Sample = new(null!, 1, 12, DateTimeOffset.UnixEpoch) });
+        var loss = log.Recover();
+        Assert.True(loss.ProjectionFailed);
+        Assert.False(loss.SpoolFailed);
+        Assert.True(loss.Truncated);
+        Assert.Empty(loss.Frames);
+    }
+
+    [Fact]
     public void Disk_full_retains_the_uncommitted_chunk_and_counts_later_loss()
     {
         using var log = new WorkerProgressRecovery("id", 1, 1, () => throw new IOException("disk full"));
@@ -404,7 +437,7 @@ public sealed class WorkerLossTests
         _ = Assert.Throws<SchemaReadOnlyException>(() => DocumentSchemaGate.RequireCurrentHeader(bytes, SchemaDocumentTypes.TestRunRecord, 6));
         foreach (var invalid in new[]
         {
-            loss with { Version = 2 }, loss with { RunId = "other" }, loss with { MissingTerminalSummary = false },
+            loss with { ReadoutUpdates = -1 }, loss with { Version = 2 }, loss with { RunId = "other" }, loss with { MissingTerminalSummary = false },
             loss with { Frames = [loss.Frames[0] with { Sequence = 2 }] }, loss with { ReceivedFrames = 10 },
         })
         {

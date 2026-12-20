@@ -36,7 +36,8 @@ public sealed class TestRunSummary
     internal bool IsDiagnosticSelection => ExecutionScope == RunExecutionScopes.DiagnosticSelection;
     public string? SelectedStepPath { get; init; }
     public bool HasWorkerLoss { get; init; }
-    public string ExecutionScopeText => (HasWorkerLoss ? "Partial diagnostics · " : "") + (Simulation is null ? "" : "Simulation · ") + RunExecutionScopes.Describe(ExecutionScope, SelectedStepPath);
+    public RunResult? WorkerDeliveryResult { get; init; }
+    public string ExecutionScopeText => RunExecutionScopes.WorkerLabel(HasWorkerLoss, WorkerDeliveryResult) + (Simulation is null ? "" : "Simulation · ") + RunExecutionScopes.Describe(ExecutionScope, SelectedStepPath);
     public RunSimulationEvidence? Simulation { get; init; }
     public required DateTimeOffset StartedAt { get; init; }
     public required RunResult Result { get; init; }

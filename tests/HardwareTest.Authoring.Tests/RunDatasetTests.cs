@@ -1,7 +1,10 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using HardwareTest.Authoring;
 using HardwareTest.Core.Runs;
+using HardwareTest.Core.Serialization;
 using HardwareTest.OpenTap.Host;
+using HardwareTest.OpenTap.Host.Worker;
 using Xunit;
 
 namespace HardwareTest.Authoring.Tests;
@@ -218,6 +221,38 @@ public sealed class RunDatasetTests
         var error = Assert.Throws<AuthoringWorkspaceException>(() => RunDatasetCatalog.Load(path));
         Assert.Contains("Unsupported", error.Message, StringComparison.Ordinal);
         Assert.Equal(before, File.ReadAllBytes(path));
+    }
+
+    [Fact]
+    public void Import_rejects_worker_loss_before_copying_a_recording()
+    {
+        var root = CopyTemplateWorkspace();
+        try
+        {
+            var workspace = AuthoringWorkspaceLoader.Load(root);
+            var path = Path.Combine(root, "run.json");
+            using var recovery = new WorkerProgressRecovery("interrupted", 1, 1, () => new MemoryStream());
+            recovery.Receive(new() { Message = "Reading", Sample = new("VDC", 0, 10, DateTimeOffset.UnixEpoch) });
+            var selection = OpenTapRunAdmission.Capture(Guid.NewGuid(), null, [], false, null, true).Evidence;
+            var run = new TestRunRecord
+            {
+                RunId = "interrupted",
+                PlanId = "sample",
+                ExecutionScope = selection.ExecutionScope,
+                Selection = selection,
+                StartedAt = DateTimeOffset.UnixEpoch,
+                CompletedAt = DateTimeOffset.UnixEpoch.AddSeconds(1),
+                Result = RunResult.Error,
+                WorkerLoss = recovery.Recover(),
+            };
+            File.WriteAllText(path, JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord));
+            Assert.True(RunDatasetCatalog.Load(path).Run.HasWorkerLoss);
+
+            var error = Assert.Throws<AuthoringWorkspaceException>(() => RunDatasetCatalog.Import(workspace, path, "captured", "sample"));
+            Assert.Contains("worker failure", error.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.False(Directory.Exists(RunDatasetCatalog.ResolveRecordingsRoot(workspace)));
+        }
+        finally { Directory.Delete(root, recursive: true); }
     }
 
     [Fact]

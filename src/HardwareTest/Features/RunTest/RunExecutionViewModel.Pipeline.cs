@@ -203,7 +203,12 @@ public sealed partial class RunExecutionViewModel
         var referenceEvaluations = references is { IsAcquisition: false } && summary.Result is RunResult.Passed or RunResult.Failed
             ? BenchReferenceEvaluator.Evaluate(referenceRecord, references.Uses).ToList() : [];
         if (referenceEvaluations.Count > 0) summary = WithReferenceOutcome(summary, referenceEvaluations);
-        var interrupted = summary.WorkerLoss is not null || summary.Result == RunResult.Unknown || (summary.Steps.Count == 0
+        // Preserve the terminal observations and reference comparisons, but never
+        // use a failed delivery to qualify the station or replace a prior attempt.
+        RunResult? deliveryResult = summary.DeliveryFailed && summary.WorkerLoss is null ? backendResult : null;
+        if (deliveryResult.HasValue && summary.Result == RunResult.Passed)
+            summary = summary with { Result = RunResult.Error, Verdict = "Error" };
+        var interrupted = summary.DeliveryFailed || summary.WorkerLoss is not null || summary.Result == RunResult.Unknown || (summary.Steps.Count == 0
             && summary.Result is RunResult.Cancelled or RunResult.Error);
         if (!interrupted) RecordAttempts(summary, admission.Evidence);
 
@@ -221,7 +226,7 @@ public sealed partial class RunExecutionViewModel
             }
             else if (referenceEvaluations.Any(evaluation => !evaluation.Passed))
             {
-                _host.Status = $"Reference acceptance: Failed. Saved result {ShortId.Display(summary.RunId)}.";
+                _host.Status = WithDeliveryWarning($"Reference acceptance: Failed. Saved result {ShortId.Display(summary.RunId)}.", summary);
                 if (_host is RunTestViewModel failedBoard) failedBoard.SetRunCompletionBanner(RunBannerSeverity.Error, _host.Status);
             }
             if (diagnostic)
@@ -229,7 +234,7 @@ public sealed partial class RunExecutionViewModel
                 _host.Status = $"Diagnostic selection. Cannot certify or qualify this run. {_host.Status}";
                 if (_host is RunTestViewModel diagnosticBoard) diagnosticBoard.SetRunCompletionBanner(RunBannerSeverity.Warning, _host.Status);
             }
-            if (ProgramKinds.IsStationHealth(program.ProgramKind) && (diagnostic || references?.IsAcquisition == true || selectionOnly))
+            if (ProgramKinds.IsStationHealth(program.ProgramKind) && (interrupted || diagnostic || references?.IsAcquisition == true || selectionOnly))
             {
                 _host.Status += " Health qualification was not updated; complete a full production run.";
                 var severity = summary.Result is RunResult.Failed or RunResult.Error ? RunBannerSeverity.Error : RunBannerSeverity.Warning;
@@ -288,6 +293,7 @@ public sealed partial class RunExecutionViewModel
             Commissioning = summary.Commissioning,
             CommissioningUses = summary.CommissioningUses,
             WorkerLoss = summary.WorkerLoss,
+            WorkerDeliveryResult = deliveryResult,
             Steps = interrupted || selectionOnly || diagnostic ? summary.Steps : BuildRolledUpSteps(summary),
             StepAttempts = interrupted ? [] : [.. _attemptLedger.Values.OrderBy(a => a.StepPath)],
             AppVersion = _buildInfo.InformationalVersion,

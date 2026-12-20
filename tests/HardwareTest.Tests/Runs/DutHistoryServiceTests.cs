@@ -1,4 +1,6 @@
 using HardwareTest.Core.Runs;
+using HardwareTest.OpenTap.Host;
+using HardwareTest.OpenTap.Host.Worker;
 using HardwareTest.Tests.Fixtures;
 using Xunit;
 
@@ -40,6 +42,51 @@ public sealed class DutHistoryServiceTests
         var comparisons = new RunComparisonService(store);
         Assert.Equal("eligible", (await comparisons.CompareToPreviousAsync(current)).PreviousRunId);
         Assert.Empty((await comparisons.CompareAsync(current.RunId, "different")).Metrics);
+    }
+
+    [Fact]
+    public async Task Analyze_reports_worker_loss_as_unavailable_and_excludes_it_from_later_history()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var service = new DutHistoryService(store, priorLimit: 1);
+        var start = DateTimeOffset.UnixEpoch;
+        var selection = OpenTapRunAdmission.Capture(Guid.NewGuid(), null, [], false, null, true).Evidence;
+        TestRunRecord Record(string id, int minute)
+        {
+            return new()
+            {
+                RunId = id,
+                PlanId = "sample",
+                PlanName = "Sample",
+                DutSerial = "SN-HIST",
+                ExecutionScope = selection.ExecutionScope,
+                Selection = selection,
+                StartedAt = start.AddMinutes(minute),
+                CompletedAt = start.AddMinutes(minute + 1),
+                Result = RunResult.Passed,
+                Samples = [new StoredSample { Channel = "VDC", Value = 10, HistoryEnabled = true, Timestamp = start.AddMinutes(minute) }],
+            };
+        }
+
+        await store.SaveAsync(Record("prior", 0));
+        var current = Record("interrupted", 1);
+        using var recovery = new WorkerProgressRecovery(current.RunId, 1, 1, () => new MemoryStream());
+        recovery.Receive(new() { Message = "Reading", Sample = new("VDC", 0, 100, current.StartedAt) });
+        current.Result = RunResult.Error;
+        current.Samples.Clear();
+        current.WorkerLoss = recovery.Recover();
+        await store.SaveAsync(current);
+
+        var report = await service.AnalyzeAsync(current);
+        Assert.Contains("unavailable", report.OperatorSummary, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("worker failure", report.OperatorSummary, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, report.PriorRunCount);
+        Assert.Empty(report.Metrics);
+
+        var later = await service.AnalyzeAsync(Record("later", 2));
+        Assert.Equal(1, later.PriorRunCount);
+        Assert.Equal(10d, Assert.Single(later.Metrics).PriorMean);
     }
 
     [Fact]

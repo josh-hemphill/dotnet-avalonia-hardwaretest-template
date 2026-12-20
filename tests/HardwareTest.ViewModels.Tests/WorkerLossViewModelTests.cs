@@ -95,15 +95,28 @@ public sealed class WorkerLossViewModelTests
 
         if (mode is "delivery" or "inconclusive")
         {
-            Assert.Equal(mode == "delivery" ? RunResult.Passed : RunResult.Unknown, saved.Result);
+            Assert.Equal(mode == "delivery" ? RunResult.Error : RunResult.Unknown, saved.Result);
+            Assert.Equal(mode == "delivery" ? RunResult.Passed : RunResult.Unknown, saved.WorkerDeliveryResult);
+            Assert.True(saved.HasWorkerLoss);
+            Assert.False(saved.HasPartialProgress);
+            Assert.Empty(saved.StepAttempts);
+            Assert.Equal(before, reports.GenerateCount);
+            Assert.Empty(saved.Reports);
+            Assert.Empty(saved.Attestations);
+            RunExecutionScopes.RequireConsistentEvidence(saved);
+            var viewer = new Features.Results.ResultsViewModel(store, reports) { UiScheduler = action => action() };
+            await viewer.OpenRunByIdAsync(saved.RunId);
+            Assert.Contains("Worker delivery failed", viewer.Status);
+            Assert.Empty(viewer.RecoveryText);
             Assert.Contains("delivery failed", vm.Status);
-            if (mode == "inconclusive") Assert.Empty(saved.StepAttempts);
             Assert.Equal("terminal", Assert.Single(saved.Samples).Channel);
             Assert.Contains("retirement failed", saved.ErrorMessage);
             Assert.Null(saved.WorkerLoss);
+            await CheckNextDutAsync();
             return;
         }
 
+        Assert.Null(saved.WorkerDeliveryResult);
         Assert.Empty(saved.Samples);
         Assert.Empty(saved.Steps);
         Assert.Empty(saved.StepAttempts);
@@ -126,5 +139,28 @@ public sealed class WorkerLossViewModelTests
         Assert.Contains("last observed", results.RecoveryText);
         await results.OpenRunByIdAsync(first.RunId);
         Assert.Empty(results.RecoveryText);
+        if (mode == "partial") await CheckNextDutAsync();
+
+        async Task CheckNextDutAsync()
+        {
+            Assert.Equal("LOSS", saved.DutSerial);
+            tap.RunResponse = null;
+            vm.SessionPanel.DutSerialInput = "NEXT";
+            vm.SessionPanel.OperatorInput = "Next technician";
+            await vm.SessionPanel.ConfirmSessionCommand.ExecuteAsync();
+            await vm.Run.RunCommand.ExecuteAsync();
+            var next = Assert.IsType<TestRunRecord>(await store.LoadAsync(vm.LastRunId!));
+            Assert.NotEqual(saved.RunId, next.RunId);
+            Assert.Equal("NEXT", next.DutSerial);
+            Assert.Equal("Next technician", next.OperatorName);
+            Assert.Equal(RunResult.Passed, next.Result);
+            Assert.False(next.HasWorkerLoss);
+            Assert.DoesNotContain(next.Samples, row => row.Channel == "terminal");
+            var reopened = Assert.IsType<TestRunRecord>(await store.LoadAsync(saved.RunId));
+            Assert.Equal("LOSS", reopened.DutSerial);
+            Assert.Equal(saved.WorkerDeliveryResult, reopened.WorkerDeliveryResult);
+            Assert.Equal(saved.WorkerLoss?.RetainedSamples, reopened.WorkerLoss?.RetainedSamples);
+            Assert.Equal(saved.ErrorMessage, reopened.ErrorMessage);
+        }
     }
 }

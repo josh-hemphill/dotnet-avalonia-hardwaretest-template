@@ -7,6 +7,7 @@ using HardwareTest.Core.Runs;
 using HardwareTest.Core.Settings;
 using HardwareTest.Core.StationHealth;
 using HardwareTest.OpenTap.Host;
+using HardwareTest.OpenTap.Host.Worker;
 using HardwareTest.OpenTap.Plugins.Basic;
 
 namespace HardwareTest.ViewModels.Tests.Fakes;
@@ -92,6 +93,7 @@ public sealed class FakeOpenTapSession : IOpenTapSession, IOpenTapAdmissionSessi
     public bool EmitOperatorInteractionDuringRun { get; set; }
     public RunResult CompletionResult { get; set; } = RunResult.Passed;
     public Func<string, OpenTapRunSummary>? RunResponse { get; set; }
+    public Exception? TerminalDeliveryFailure { get; set; }
     /// When true, <see cref="LoadSampleProgramAsync"/> (and other Load*) yield so
     /// <c>ConfigureAwait(false)</c> continuations leave the caller thread.
     public bool YieldOnLoad { get; set; }
@@ -761,7 +763,9 @@ public sealed class FakeOpenTapSession : IOpenTapSession, IOpenTapAdmissionSessi
         var result = selection.StepPath is null
             ? await RunAsync(progress, cancellationToken, runId)
             : await RunSelectionAsync(selection.StepPath, progress, cancellationToken, runId, selection.IncludeCleanup);
-        return result with { Selection = result.Selection ?? selection };
+        var terminal = result with { Selection = result.Selection ?? selection };
+        if (TerminalDeliveryFailure is { } failure) throw new OpenTapWorkerRunException(terminal, failure);
+        return terminal;
     }
 
     public async Task<OpenTapRunSummary> RunAsync(

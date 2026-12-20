@@ -13,6 +13,8 @@ internal sealed class WorkerProgressRecovery(string runId, long generation, long
     private Stream? _spool;
     private int _spooled;
     private int _bytes;
+    private readonly object _receiveGate = new();
+    private long _readoutUpdates;
     private long _received;
     private long _samples;
     private bool _terminal;
@@ -22,6 +24,19 @@ internal sealed class WorkerProgressRecovery(string runId, long generation, long
 
     internal void Receive(OpenTapProgress progress)
     {
+        lock (_receiveGate) Append(progress);
+    }
+
+    private void Append(OpenTapProgress progress)
+    {
+        // A prompt can be open for hours. UI refreshes carry no measurement
+        // evidence and would otherwise exhaust the prefix before work resumes.
+        if (progress.IsInteractionUpdate && !progress.IsCompleted && progress.Result is null
+            && progress.Sample is null && progress.CaptureSamples is not { Length: > 0 } && progress.Event is null)
+        {
+            _readoutUpdates++;
+            return;
+        }
         _received++;
         _samples += (progress.Sample is null ? 0L : 1L) + (progress.CaptureSamples?.Length ?? 0);
         _terminal |= progress.IsCompleted;
@@ -105,6 +120,7 @@ internal sealed class WorkerProgressRecovery(string runId, long generation, long
             Attempt = attempt,
             MissingTerminalSummary = true,
             SawTerminalProgress = _terminal,
+            ReadoutUpdates = _readoutUpdates,
             ReceivedFrames = _received,
             ReceivedSamples = _samples,
             SpoolFailed = _disk,
@@ -166,7 +182,7 @@ internal sealed class WorkerProgressRecovery(string runId, long generation, long
 
     private static RecoveredSample ProjectSample(MeasurementSampleEvent s)
     {
-        if (s is null) throw new InvalidDataException("Missing capture sample.");
+        if (s?.Channel is null) throw new InvalidDataException("Missing capture sample or channel.");
         return new(s.Channel, s.Index, s.Value, s.Timestamp, s.MetricKey, s.DisplayRole, s.Unit, s.LimitLow,
             s.LimitHigh, s.ElapsedMs, s.ProducerStepId, s.StepRunId, s.StepPath, s.LoopPath, s.IterationIndex,
             s.LoopRunId, s.IsCapture, s.SampleIndex, s.CaptureId, s.CaptureCoordinateBasis, s.CaptureCoordinate,

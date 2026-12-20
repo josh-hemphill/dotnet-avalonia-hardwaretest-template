@@ -200,7 +200,7 @@
         <Panel>
           <ScrollViewer x:Name="RunDetailsScroller" Padding="0,0,4,0">
             <StackPanel Spacing="6">
-            <StackPanel IsVisible="{Binding OpenedRun.HasWorkerLoss}" Spacing="6">
+            <StackPanel IsVisible="{Binding OpenedRun.HasPartialProgress}" Spacing="6">
               <TextBlock Text="{Binding OpenedRun.WorkerLoss.Description}" FontWeight="SemiBold" TextWrapping="Wrap"
                          AutomationProperties.Name="Partial worker diagnostics" />
               <WrapPanel>

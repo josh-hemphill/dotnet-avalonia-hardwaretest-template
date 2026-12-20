@@ -646,7 +646,8 @@ public sealed class RunTestViewModelTests
             Assert.Equal("prior", health.ReadForAdmission(profile)?.RunId);
             var tap = new FakeOpenTapSession(preloadSample: false) { SampleTreeFactory = DiagnosticTree };
             var settings = new AppSettings { IsEngineerDebugMode = true, UseMockVisa = training };
-            var vm = CreateVm(tap, settings: settings, store: store, stationHealthStore: files);
+            var reports = new FakeReportService();
+            var vm = CreateVm(tap, reports, settings: settings, store: store, stationHealthStore: files);
             vm.UiScheduler = action => action();
             vm.IsEngineerDebugMode = true;
             await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
@@ -684,6 +685,8 @@ public sealed class RunTestViewModelTests
                 {
                     RunId = id,
                     PlanName = "fixture",
+                    StartedAt = DateTimeOffset.UtcNow,
+                    CompletedAt = DateTimeOffset.UtcNow,
                     Result = RunResult.Passed,
                     Samples = [measurement],
                     Steps = [new StepResultRecord { StepId = name, StepType = "Fixture", StepPath = name, Passed = true }]
@@ -710,6 +713,25 @@ public sealed class RunTestViewModelTests
             Assert.Equal(full.RunId, health.ReadForAdmission(profile)?.RunId);
             Assert.Equal("production", Assert.Single(full.Steps).StepPath);
             Assert.Equal("production", Assert.Single(full.StepAttempts).StepPath);
+
+            // A completed measurement can be followed by failure while retiring
+            // the worker. Keep its own terminal evidence, never the prior ledger.
+            var generated = reports.GenerateCount;
+            tap.TerminalDeliveryFailure = new IOException("retirement failed");
+            tap.RunResponse = id => Response(id, "interrupted");
+            await vm.Run.RunCommand.ExecuteAsync();
+            var interrupted = Assert.IsType<TestRunRecord>(await store.LoadAsync(vm.LastRunId!));
+            Assert.Equal(RunResult.Error, interrupted.Result);
+            Assert.Equal(RunResult.Passed, interrupted.WorkerDeliveryResult);
+            Assert.Equal("interrupted", Assert.Single(interrupted.Steps).StepPath);
+            Assert.Empty(interrupted.StepAttempts);
+            Assert.Equal(.05, Assert.Single(interrupted.Samples).Value);
+            Assert.Contains("retirement failed", interrupted.ErrorMessage);
+            Assert.Null(health.ReadForAdmission(profile));
+            Assert.Equal(generated, reports.GenerateCount);
+            Assert.Empty(interrupted.Reports);
+            Assert.Empty(interrupted.Attestations);
+            Assert.Contains("Health qualification was not updated", vm.Status);
         }
         finally { root.Delete(recursive: true); }
     }

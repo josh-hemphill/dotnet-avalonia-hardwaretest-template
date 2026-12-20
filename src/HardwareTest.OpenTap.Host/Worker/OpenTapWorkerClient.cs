@@ -729,6 +729,7 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
         using var recovery = new WorkerProgressRecovery(runId, _runGeneration, _runVersion, () => OpenRecoverySpool(runId, profile is not null));
         OpenTapRunSummary? outcome = null;
         var dispatched = false;
+        var receivedEnvelope = false;
         IPhysicalRunLease? physicalLease = null;
         CancellationTokenRegistration withdrawal = default;
         var terminalSafetyConfirmed = false;
@@ -840,6 +841,7 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
             using (cancellationToken.Register(() => Abort(safetyStop: false)))
             {
                 var envelope = await requestTask.ConfigureAwait(false);
+                receivedEnvelope = true;
                 if (!envelope.Ok && envelope.Payload is null) ThrowIfFailed(envelope);
                 var result = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerRunResult)
                              ?? throw new InvalidOperationException("Worker run response was empty.");
@@ -919,6 +921,13 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
             catch (Exception retirement) { runFailure = RetirementFailure(retirement, null, ex); }
             if (outcome is null)
             {
+                // A rejected response remains an error even if the worker also
+                // exited. Do not disguise it as an interrupted request.
+                if (receivedEnvelope)
+                {
+                    if (!ReferenceEquals(runFailure, ex)) throw runFailure;
+                    throw;
+                }
                 var reason = physicalLease is null ? "OpenTAP worker was terminated."
                     : "Physical Worker state was lost before independent terminal shutdown feedback; reuse is latched unavailable.";
                 outcome = CancelledSummary(runId, planName, startedAt, reason + " " + ex.Message) with

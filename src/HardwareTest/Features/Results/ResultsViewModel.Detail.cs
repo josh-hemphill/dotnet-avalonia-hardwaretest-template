@@ -371,7 +371,9 @@ public partial class ResultsViewModel
         LoadReportItems(OpenedRun);
         LoadAttestation(OpenedRun);
 
-        Status = OpenedRun.WorkerLoss?.Description ?? $"Opened run {ShortId.Display(OpenedRun.RunId)} ({OpenedRun.Result}) · {OpenedRun.Steps.Count} steps · {OpenedRun.Samples.Count} samples";
+        Status = OpenedRun.WorkerDeliveryResult is { } original
+            ? $"Worker delivery failed. Original result {original}. Retained {OpenedRun.Samples.Count} samples for review only."
+            : OpenedRun.WorkerLoss?.Description ?? $"Opened run {ShortId.Display(OpenedRun.RunId)} ({OpenedRun.Result}) · {OpenedRun.Steps.Count} steps · {OpenedRun.Samples.Count} samples";
 
         // Detail pane only — default PDF is opened via double-click / OpenDefaultReportCommand.
     }

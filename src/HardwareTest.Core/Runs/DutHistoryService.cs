@@ -47,6 +47,14 @@ public sealed class DutHistoryService(IRunStore runStore, int priorLimit = DutHi
         TestRunRecord current,
         CancellationToken cancellationToken = default)
     {
+        if (current.HasWorkerLoss)
+        {
+            return new DutHistoryReport
+            {
+                OperatorSummary = "DUT history is unavailable for runs with a worker failure.",
+            };
+        }
+
         if (string.IsNullOrWhiteSpace(current.DutSerial))
         {
             return new DutHistoryReport
