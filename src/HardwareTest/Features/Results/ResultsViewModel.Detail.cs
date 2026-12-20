@@ -49,11 +49,9 @@ public partial class ResultsViewModel
     public ObservableCollection<string> StepDetails { get; }
     public ObservableCollection<string> SampleDetails { get; }
     public ObservableCollection<PresentationTileViewModel> PresentationTiles { get; }
-    public ObservableCollection<PresentationTileViewModel> MeasurementTiles { get; } = [];
     public ObservableCollection<PresentationTileViewModel> WaveformTiles { get; } = [];
     [Reactive] private PresentationTileViewModel? _selectedWaveform;
     [Reactive] private bool _hasWaveforms;
-    [Reactive] private bool _hasMeasurementTiles;
     public ObservableCollection<MeasurementEventMark> TimingEvents { get; } = [];
     public ObservableCollection<DutHistoryMetricRow> HistoryMetrics { get; }
     public ObservableCollection<RunReportItemViewModel> ReportItems { get; }
@@ -272,15 +270,16 @@ public partial class ResultsViewModel
     {
         SelectedWaveform = null;
         WaveformTiles.Clear();
-        MeasurementTiles.Clear();
         PresentationTiles.Clear();
+        ResetGauges();
         HasWaveforms = false;
-        HasMeasurementTiles = false;
         HasPresentationTiles = false;
     }
 
     private void ApplyOpenedRun(TestRunRecord? opened)
     {
+        // A store may return the same object when a closed detail is reopened.
+        if (opened is not null && ReferenceEquals(OpenedRun, opened)) ResetEvaluatedRows();
         OpenedRun = opened;
         ShowRecoveryPage();
         SampleDetails.Clear();
@@ -355,12 +354,11 @@ public partial class ResultsViewModel
 
             PresentationTiles.Add(tile);
             if (tile.IsChart) WaveformTiles.Add(tile);
-            else if (tile.IsGauge) MeasurementTiles.Add(tile);
         }
 
         SelectedWaveform = WaveformTiles.FirstOrDefault(tile => tile.IsCapture) ?? WaveformTiles.FirstOrDefault();
         HasWaveforms = WaveformTiles.Count > 0;
-        HasMeasurementTiles = MeasurementTiles.Count > 0;
+        ResetGauges();
         HasPresentationTiles = PresentationTiles.Any(t => !t.IsStrip);
         var chart = PresentationTiles.FirstOrDefault(t => t.IsChart && t.UsesTimeAxis);
         TimingSpans = chart?.OutOfBandSpans ?? [];

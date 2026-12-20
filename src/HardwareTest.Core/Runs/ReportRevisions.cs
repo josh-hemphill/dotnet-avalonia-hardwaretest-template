@@ -95,7 +95,7 @@ public static class ReportRevisions
         return (candidate, baseline);
     }
 
-    private static byte[] RenderedEvidenceIdentity(TestRunRecord run)
+    internal static byte[] RenderedEvidenceIdentity(TestRunRecord run)
     {
         var copy = Clone(run);
         StationHealthEvidence.Validate(copy, seal: true);

@@ -101,7 +101,8 @@ public sealed class ReportPreviewUiThreadTests
     [Fact]
     public async Task Print_unsigned_certification_raises_before_os_print()
     {
-        var store = new FakeRunStore();
+        using var temporary = new FakeRunStore();
+        var store = new FileRunStore(temporary.GetRunDirectory("runs"));
         var pdf = Path.Combine(store.GetRunDirectory("cert-preview-print"), "certification.pdf");
         _ = Directory.CreateDirectory(Path.GetDirectoryName(pdf)!);
         await File.WriteAllBytesAsync(pdf, "%PDF-1.4"u8.ToArray());
@@ -124,19 +125,20 @@ public sealed class ReportPreviewUiThreadTests
                 },
             ],
         };
-        store.Seed(run);
+        await store.SaveAsync(run);
         var settings = new AppSettings
         {
             RequireAttestationBeforeExport = true,
             AllowPresenceInLieuOfSigning = false,
         };
-        var vm = new ReportPreviewViewModel(
+        using var vm = new ReportPreviewViewModel(
             store,
             new FakeReportService(),
             attestation: new FixtureReportAttestationService(
                 new MockOperatorCredentialBroker(canSign: true),
                 store,
-                settings)) { PreviewRenderer = _ => [] };
+                settings))
+        { PreviewRenderer = _ => [] };
         await vm.LoadFromPathAsync(pdf);
         await vm.PrintCommand.ExecuteAsync();
         Assert.True(vm.ShowSigningPrompt);

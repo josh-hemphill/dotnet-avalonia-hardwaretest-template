@@ -189,6 +189,10 @@ Then:
 4. **Run**. Operator Prompt/Input appear in-panel. Band gauges show scalar/passband; Chart appears when a timeseries earns Focus.
 5. Open **Results** for the run, DUT history, and Typst PDFs (`status` / `certification`).
 
+In **Results → Measurements**, **Evaluated results** shows up to 50 matching rows per page. Failures come first. If any failed, clear **Failed results only** to include the other verdicts. Search by metric key, display name, step path or execution ID. Expand an attempt to inspect the recorded execution, route and capture channels when available.
+
+**Metrics** shows up to 12 gauges per page. Its count reflects the scalar and passband tiles for the whole run. Several readings can share a gauge, and some evaluated rows have no gauge. Each section has its own **First**, **Previous**, **Next** and **Last** buttons when there is more than one page. Use Tab and Enter to navigate them. Changing the search or failed-only filter returns both sections to the first page. Opening another run also clears the search and restores that run’s default filter.
+
 Mock instruments: keep `UseMockVisa` on until a vendor VISA runtime is installed. Pack output is `dist/` artifacts for bake, not a live load into the operator process. Ship tab **Pack…** writes that `dist/`. Headless `--pack` also runs the TUI compatibility checker.
 
 ## 7. Optional: OpenTAP TUI escape hatch

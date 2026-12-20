@@ -22,6 +22,24 @@ public partial class ReportPreviewViewModel
         token.ThrowIfCancellationRequested();
     }
 
+    private async Task ReviewAgainAsync(ReviewedWorkingReport review, long version)
+    {
+        lock (_selectionLock)
+        {
+            if (_previewDisposed || version != _selectionVersion) return;
+            // A failed refresh can leave the last good page visible. It must
+            // never restore the old signing request, even if the file reappears.
+            _activePreview?.InvalidateReview();
+        }
+        var refreshed = await LoadFromPathCoreAsync(review.Path, version, review).ConfigureAwait(false);
+        if (refreshed is null) return;
+        await RunOnUiAsync(() =>
+        {
+            if (IsCurrentSelection(refreshed))
+                Status = "The working report changed. Review it again from page 1 before signing.";
+        }).ConfigureAwait(false);
+    }
+
     private async Task RequestActionAsync(
         ActionKind action,
         long? expectedVersion = null,
@@ -37,6 +55,7 @@ public partial class ReportPreviewViewModel
         long version;
         CancellationToken token;
         string? path;
+        ReviewedWorkingReport? displayedReview;
         lock (_selectionLock)
         {
             if (_selectionLoading || (expectedVersion is not null && expectedVersion != _selectionVersion)
@@ -49,19 +68,26 @@ public partial class ReportPreviewViewModel
             version = _selectionVersion;
             token = _selectionCancellation.Token;
             path = PdfPath;
+            displayedReview = action == ActionKind.Open ? null : _activePreview?.Review;
         }
         var selectedPath = path;
         var actionTransition = Guid.NewGuid();
         try
         {
             await BeginActionAsync().ConfigureAwait(false);
-            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            if (string.IsNullOrWhiteSpace(path) || (displayedReview is null && !File.Exists(path)))
             {
                 await RunOnUiAsync(() => { if (version == _selectionVersion) Status = "No PDF selected."; }).ConfigureAwait(false);
                 return;
             }
-            var run = await Task.Run(() => FindRunForPdfAsync(path)).ConfigureAwait(false)
-                ?? throw new InvalidDataException("The selected PDF is not owned by a saved run.");
+            var run = await Task.Run(() => displayedReview is null
+                ? FindRunForPdfAsync(path) : _runStore.LoadAsync(displayedReview.RunId, token), token).ConfigureAwait(false);
+            if (displayedReview is not null && (run is null || !ReportAttestationService.RunOwnsPdf(run, path)))
+            {
+                await ReviewAgainAsync(displayedReview, version).ConfigureAwait(false);
+                return;
+            }
+            if (run is null) throw new InvalidDataException("The selected PDF is not owned by a saved run.");
             _ = run.Reports.FirstOrDefault(report => ReportAttestationService.PathEquals(report.PdfPath, path))
                 ?? throw new InvalidDataException("The selected PDF is not an unambiguous report artifact.");
             if (version != _selectionVersion || token.IsCancellationRequested) return;
@@ -134,13 +160,27 @@ public partial class ReportPreviewViewModel
                     }).ConfigureAwait(false);
                     return;
                 }
+                ReviewedWorkingReport review;
+                bool needsRefresh;
+                lock (_selectionLock)
+                {
+                    if (version != _selectionVersion || token.IsCancellationRequested) return;
+                    review = _activePreview?.Review ?? throw new InvalidDataException("Reopen the working report to sign.");
+                    needsRefresh = _activePreview.NeedsRefresh;
+                }
+                if (needsRefresh || !ReportAttestationService.PathEquals(review.Path, path)
+                    || !await review.IsCurrentAsync(_runStore, run.RunId, kind, token).ConfigureAwait(false))
+                {
+                    await ReviewAgainAsync(review, version).ConfigureAwait(false);
+                    return;
+                }
                 lock (_selectionLock)
                 {
                     if (version != _selectionVersion || token.IsCancellationRequested) return;
                     _signingCancellation?.Cancel();
                     _signingCancellation?.Dispose();
                     _signingCancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
-                    _pending = new PendingAction(run, kind, action, version);
+                    _pending = new PendingAction(run, kind, action, version, review);
                     _capturedCredential = null;
                 }
                 await RunOnUiAsync(() =>
@@ -296,21 +336,20 @@ public partial class ReportPreviewViewModel
         ReportActionAuthorization? authorization = null;
         try
         {
-            ReportAttestationResult result;
-            result = pending.Action == ActionKind.Sign
-                ? await Task.Run(() => _attestation.AttestAsync(pending.Run, pending.Kind, operation.Credential,
-                    operation.Pin, presence, token), token).ConfigureAwait(false)
-                : await Task.Run(() => _attestation.AttestForActionAsync(
-                    pending.Run,
-                    pending.Kind,
-                    ToReportAction(pending.Action),
-                    operation.Credential,
-                    operation.Pin,
-                    presence,
-                    token), token).ConfigureAwait(false);
+            var result = await Task.Run(() => _attestation.AttestReviewedAsync(
+                pending.Run, pending.Kind, pending.Review,
+                pending.Action == ActionKind.Sign ? null : ToReportAction(pending.Action),
+                operation.Credential, operation.Pin, presence, token), token).ConfigureAwait(false);
             if (!ReferenceEquals(_pending, pending) || pending.Version != _selectionVersion || token.IsCancellationRequested)
             {
                 result.Authorization?.Dispose();
+                return;
+            }
+            if (result.ReviewRequired)
+            {
+                result.Authorization?.Dispose();
+                capture.Dispose();
+                await ReviewAgainAsync(pending.Review, pending.Version).ConfigureAwait(false);
                 return;
             }
             if (!result.Succeeded)
