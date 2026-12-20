@@ -198,6 +198,20 @@ public sealed class StationDeploymentTests
     }
 
     [Fact]
+    public async Task Installation_rejects_an_inventory_matching_timeout_seed_for_an_older_application()
+    {
+        using var temp = new TempDataDirectory();
+        var payload = Path.Combine(temp.Path, "payload");
+        var station = Path.Combine(temp.Path, "station");
+        CreatePayload(payload, settings: """
+            {"schemaVersion":1,"nativeGpibEndpoints":[{"address":"GPIB0::2::INSTR","ioTimeoutMilliseconds":30000}]}
+            """);
+        var failure = await Assert.ThrowsAsync<InvalidDataException>(() => StationDeployment.InstallAsync(payload, station));
+        Assert.Contains("native-gpib-io-timeout-v1", failure.Message);
+        Assert.False(Directory.Exists(station));
+    }
+
+    [Fact]
     public async Task Verification_detects_nonlog_files_in_the_OpenTap_log_directory()
     {
         using var temp = new TempDataDirectory();
@@ -676,7 +690,7 @@ public sealed class StationDeploymentTests
 
     private static int AdapterCalls(string path) => File.Exists(path) ? File.ReadLines(path).Count() : 0;
 
-    private static void CreatePayload(string root, string? recordingOperator = null)
+    private static void CreatePayload(string root, string? recordingOperator = null, string settings = "{}")
     {
         const string plan = "app/Programs/example.TapPlan";
         const string sidecar = "app/Programs/example.program.json";
@@ -686,7 +700,7 @@ public sealed class StationDeploymentTests
         {
             var path = Path.Combine(root, name);
             _ = Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(path, "{}");
+            File.WriteAllText(path, name == "seed/settings.json" ? settings : "{}");
         }
         var handoffPath = Path.Combine(root, handoff);
         File.WriteAllText(handoffPath, JsonSerializer.Serialize(new ProgramHandoff(1, "example",

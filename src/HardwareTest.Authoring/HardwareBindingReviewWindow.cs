@@ -49,6 +49,8 @@ public sealed class HardwareBindingReviewWindow : Window
             proposed.Children.Add(Note($"Previously: {current.VisaAddress}"));
         if (replacement.Settings.TryGetValue("IoTimeoutMilliseconds", out var timeout))
             proposed.Children.Add(Value("I/O timeout", timeout + " ms", "Reviewed binding timeout"));
+        else if (replacement.TypeId == HardwareTest.OpenTap.Plugins.Instruments.DeviceDriverCatalog.RegisteredTypeId)
+            proposed.Children.Add(Value("I/O timeout", "Inherit station value or use 5000 ms", "Reviewed binding timeout"));
         if (replacement.Settings.TryGetValue("Channels", out var channels))
             proposed.Children.Add(Value("Channels", channels, "Reviewed binding channels"));
         if (replacement.Settings.TryGetValue("Outputs", out var outputs))
