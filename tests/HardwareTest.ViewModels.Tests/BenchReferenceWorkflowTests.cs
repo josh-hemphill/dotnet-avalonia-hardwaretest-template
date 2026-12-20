@@ -124,8 +124,11 @@ public sealed class BenchReferenceWorkflowTests
         finally { Directory.Delete(root, true); }
     }
 
-    [Fact]
-    public async Task Actual_run_pipeline_bootstraps_and_consumes_independent_references_in_the_persisted_final_verdict()
+    [Theory]
+    [InlineData("none")]
+    [InlineData("acquisition")]
+    [InlineData("comparison")]
+    public async Task Actual_run_pipeline_bootstraps_and_consumes_independent_references_in_the_persisted_final_verdict(string deliveryFailure)
     {
         var root = Temp();
         try
@@ -155,7 +158,9 @@ public sealed class BenchReferenceWorkflowTests
             Assert.Equal(0, tap.RunCount);
             Assert.Null(tap.LastDut); // No hardware/station execution is accepted without required inputs.
 
+            if (deliveryFailure == "acquisition") tap.TerminalDeliveryFailure = new IOException("Worker retirement interrupted");
             var first = await Acquire("GOLDEN-A", 1, 2);
+            tap.TerminalDeliveryFailure = null;
             var second = await Acquire("GOLDEN-B", 10, 20);
             Assert.Empty(health.Training.Written);
             vm.References.IsAcquisition = false;
@@ -185,12 +190,31 @@ public sealed class BenchReferenceWorkflowTests
             Assert.True(vm.SessionPanel.SessionBlocked);
             await Confirm("PRODUCT-2");
             SetSamples(1, 2);
+            if (deliveryFailure == "comparison") tap.TerminalDeliveryFailure = new IOException("Worker retirement interrupted");
             await vm.Run.RunCommand.ExecuteAsync();
+            tap.TerminalDeliveryFailure = null;
             var failed = Assert.IsType<TestRunRecord>(await runs.LoadAsync(vm.LastRunId!));
+            Assert.Contains("Reference acceptance failed", failed.ErrorMessage, StringComparison.Ordinal);
+            if (deliveryFailure == "comparison")
+            {
+                Assert.Contains("Worker retirement interrupted", failed.ErrorMessage, StringComparison.Ordinal);
+                Assert.Contains("Worker delivery failed", vm.BannerMessage, StringComparison.Ordinal);
+                Assert.Contains("Worker delivery failed", vm.Status, StringComparison.Ordinal);
+            }
             Assert.Equal(RunResult.Passed, failed.ReferenceBackendResult);
             Assert.Equal(RunResult.Failed, failed.Result);
-            Assert.Equal(2, health.Training.Written.Count);
-            Assert.Equal(StationHealthVerdicts.Fail, health.Training.Written.Last().Verdict);
+            if (deliveryFailure == "comparison")
+            {
+                Assert.Equal(RunResult.Passed, failed.WorkerDeliveryResult);
+                _ = Assert.Single(health.Training.Written);
+                Assert.Empty(failed.Reports);
+                Assert.Empty(failed.StepAttempts);
+            }
+            else
+            {
+                Assert.Equal(2, health.Training.Written.Count);
+                Assert.Equal(StationHealthVerdicts.Fail, health.Training.Written.Last().Verdict);
+            }
             Assert.False(failed.ReferenceEvaluations.Single(evaluation => evaluation.MetricKey == "left").Passed);
             Assert.True(failed.ReferenceEvaluations.Single(evaluation => evaluation.MetricKey == "right").Passed);
             Assert.Equal([second.Id, first.Id], failed.ReferenceUses.Select(use => use.ReferenceId));
@@ -293,6 +317,28 @@ public sealed class BenchReferenceWorkflowTests
                 await vm.Run.RunCommand.ExecuteAsync();
                 var source = Assert.IsType<TestRunRecord>(await runs.LoadAsync(vm.LastRunId!));
                 Assert.Equal(RunExecutionScopes.ReferenceAcquisition, source.ExecutionScope);
+                if (tap.TerminalDeliveryFailure is not null)
+                {
+                    Assert.Contains("Worker retirement interrupted", source.ErrorMessage, StringComparison.Ordinal);
+                    Assert.Contains("Worker delivery failed", vm.BannerMessage, StringComparison.Ordinal);
+                    Assert.Contains("Worker delivery failed", vm.Status, StringComparison.Ordinal);
+                    Assert.DoesNotContain("Save qualified", vm.Status);
+                    Assert.Equal(RunResult.Error, source.Result);
+                    Assert.Equal(RunResult.Passed, source.WorkerDeliveryResult);
+                    Assert.True(source.HasWorkerLoss);
+                    Assert.Empty(source.Reports);
+                    _ = Assert.Throws<InvalidOperationException>(() => BenchReferenceEvaluator.Capture(serial, source, rules, clock.UtcNow));
+                    var entry = Assert.Single(await runs.ListAsync(), run => run.RunId == source.RunId);
+                    Assert.True(entry.HasWorkerLoss);
+                    Assert.Contains("Worker delivery failed (original Passed)", entry.ExecutionScopeText);
+                    var rejected = source.RunId;
+                    tap.TerminalDeliveryFailure = null;
+                    await Confirm(serial);
+                    await vm.Run.RunCommand.ExecuteAsync();
+                    source = Assert.IsType<TestRunRecord>(await runs.LoadAsync(vm.LastRunId!));
+                    Assert.NotEqual(rejected, source.RunId);
+                    Assert.False(source.HasWorkerLoss);
+                }
                 Assert.Empty(source.ReferenceUses);
                 Assert.Contains("not a production pass", vm.Status, StringComparison.OrdinalIgnoreCase);
                 Assert.Contains("Health qualification was not updated", vm.Status, StringComparison.Ordinal);

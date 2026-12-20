@@ -47,7 +47,7 @@ public static class RunDatasetCatalog
             : "Unsupported recording schema · read-only. Original bytes are preserved."
         : string.Empty;
 
-    /// Lists `{recordingsDirectory}/**/run.json`. Missing folder is empty, not an error.
+    /// Lists `{recordingsDirectory}/**/run.json` excluding worker failures. Missing folders are empty.
     public static IReadOnlyList<RunDataset> List(AuthoringWorkspace workspace)
     {
         ArgumentNullException.ThrowIfNull(workspace);
@@ -64,7 +64,8 @@ public static class RunDatasetCatalog
         {
             try
             {
-                datasets.Add(Load(path));
+                var dataset = Load(path);
+                if (!dataset.Run.HasWorkerLoss) datasets.Add(dataset);
             }
             catch (Exception ex) when (ex is AuthoringWorkspaceException or JsonException or IOException)
             {
@@ -165,8 +166,9 @@ public static class RunDatasetCatalog
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(expectedPlanId);
         var source = Load(sourcePath);
+        RequireNoWorkerLoss(source.Run);
         RequireExpectedPlan(source.Run, expectedPlanId);
-        if (!CanImportSchema(source.Run)) throw new AuthoringWorkspaceException("Unsupported recording schema cannot be imported.");
+        if (!CanPreviewSamples(source.Run)) throw new AuthoringWorkspaceException("Unsupported recording schema cannot be imported.");
         if (string.IsNullOrWhiteSpace(source.Run.PlanId) || source.Run.Samples.Any(sample => !double.IsFinite(sample.Value) || string.IsNullOrWhiteSpace(sample.EffectiveMetricKey)))
             throw new AuthoringWorkspaceException("Recording requires a plan id and finite sample values.");
         if (string.IsNullOrWhiteSpace(destinationName) || destinationName.StartsWith(".import-", StringComparison.Ordinal) || destinationName != Path.GetFileName(destinationName)
@@ -192,7 +194,7 @@ public static class RunDatasetCatalog
             File.Copy(source.Path, Path.Combine(temporary, "run.json"));
             var validated = Load(Path.Combine(temporary, "run.json"));
             RequireExpectedPlan(validated.Run, expectedPlanId);
-            if (validated.Run.PlanId != source.Run.PlanId || !CanImportSchema(validated.Run)
+            if (validated.Run.PlanId != source.Run.PlanId || !CanPreviewSamples(validated.Run)
                 || validated.RecordingSnapshot?.Json != source.RecordingSnapshot?.Json
                 || validated.Run.Samples.Any(sample => !double.IsFinite(sample.Value) || string.IsNullOrWhiteSpace(sample.EffectiveMetricKey)))
             {
@@ -215,8 +217,18 @@ public static class RunDatasetCatalog
     }
 
     internal static bool CanPreviewSamples(TestRunRecord run)
-        => !run.IsSchemaReadOnly || run.StoredSchemaVersion == 4;
+        => !run.HasWorkerLoss && (!run.IsSchemaReadOnly || run.StoredSchemaVersion == 4);
 
-    private static bool CanImportSchema(TestRunRecord run) => CanPreviewSamples(run);
+    internal static void RequireNoWorkerLoss(TestRunRecord run)
+    {
+        if (run.HasWorkerLoss)
+            throw new AuthoringWorkspaceException("Cannot use recordings from runs with a worker failure.");
+    }
 
+    internal static void RequirePreviewSamples(TestRunRecord run)
+    {
+        if (CanPreviewSamples(run)) return;
+        RequireNoWorkerLoss(run);
+        throw new AuthoringWorkspaceException($"Unsupported recording schema {run.StoredSchemaVersion}.");
+    }
 }

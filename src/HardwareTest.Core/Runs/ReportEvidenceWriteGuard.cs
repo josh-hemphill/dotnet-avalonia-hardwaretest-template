@@ -22,12 +22,14 @@ internal static class ReportEvidenceWriteGuard
 
     public static void RequireCompletedAttempt(TestRunRecord run)
     {
+        if (run.HasWorkerLoss) throw new InvalidOperationException("Partial worker diagnostics cannot be reported, signed or exported.");
         if (run.IsInProgress) throw new InvalidOperationException("Wait for the run to finish before generating, certifying, or exporting reports.");
     }
 
     /// Validates the run and its persisted header before touching report files or stamps.
     public static void RequireReportWritable(TestRunRecord run, string runDirectory)
     {
+        if (run.HasWorkerLoss) RequireCompletedAttempt(run);
         if (run.IsSchemaReadOnly)
         {
             var storedVersion = Math.Max(run.StoredSchemaVersion, run.SchemaVersion);

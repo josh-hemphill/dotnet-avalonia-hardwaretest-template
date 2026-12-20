@@ -87,6 +87,8 @@ internal sealed record SuiteMembership(List<SuiteMemberId>? PlanRuns)
                     if (member?.PortableName is null || !names.TryGetValue(member.PortableName, out var requested)) continue;
                     if (requested.Run is null || requested.Run.RunId != member.RunId)
                         throw new InvalidDataException("A saved suite member already uses this directory. Choose a unique ID.");
+                    if (requested.Run.HasWorkerLoss)
+                        throw new InvalidOperationException("Partial worker diagnostics cannot replace a saved suite member.");
                     if (IsAggregate(requested.Run))
                         throw new InvalidOperationException("A saved suite member cannot become a suite aggregate.");
                     RunSimulationEvidence.RequireMode(requested.Run, member.Simulation is not null);

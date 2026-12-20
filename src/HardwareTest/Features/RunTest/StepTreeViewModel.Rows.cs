@@ -370,10 +370,7 @@ public partial class StepTreeViewModel
 
     private void ApplyAttemptTexts(HierarchyStepViewModel node)
     {
-        if (_attemptLookup(node.Path) is { } ledger)
-        {
-            node.AttemptsText = ledger.Display;
-        }
+        node.AttemptsText = _attemptLookup(node.Path)?.Display ?? string.Empty;
 
         foreach (var child in node.Children)
         {

@@ -31,10 +31,17 @@ public sealed partial class RunExecutionViewModel
             });
         }
 
+        var error = summary.ErrorMessage;
+        if (failed)
+        {
+            var comparison = "Reference acceptance failed: " + string.Join(" ", evaluations.Where(evaluation => !evaluation.Passed).Select(evaluation => evaluation.Message));
+            error = string.IsNullOrWhiteSpace(error) ? comparison : $"{error} {comparison}";
+        }
+
         return summary with
         {
             Result = failed && summary.Result == RunResult.Passed ? RunResult.Failed : summary.Result,
-            ErrorMessage = failed ? "Reference acceptance failed: " + string.Join(" ", evaluations.Where(evaluation => !evaluation.Passed).Select(evaluation => evaluation.Message)) : summary.ErrorMessage,
+            ErrorMessage = error,
             Steps = steps,
             Verdict = failed ? "Fail" : summary.Verdict,
         };
@@ -67,14 +74,14 @@ public sealed partial class RunExecutionViewModel
         _host.Status = BuildCompletionStatus(selectionOnly, selectionPath, selectionName, summary);
         var completionSeverity = summary.Result switch
         {
-            RunResult.Passed => RunBannerSeverity.Info,
+            RunResult.Passed when !summary.DeliveryFailed => RunBannerSeverity.Info,
             RunResult.Failed or RunResult.Error => RunBannerSeverity.Error,
             _ => RunBannerSeverity.Warning,
         };
         if (_host is RunTestViewModel completedBoard) completedBoard.SetRunCompletionBanner(completionSeverity, _host.Status);
         else _host.SetBanner(completionSeverity, _host.Status);
         _stepDetail.AttemptSummaryChip = string.Empty;
-        if (selectionOnly
+        if (!summary.DeliveryFailed && summary.WorkerLoss is null && selectionOnly
             && !string.IsNullOrWhiteSpace(selectionPath)
             && _attemptLedger.TryGetValue(selectionPath, out var ledger))
         {
@@ -151,6 +158,10 @@ public sealed partial class RunExecutionViewModel
         string? selectionName,
         OpenTapRunSummary summary)
     {
+        if (summary.WorkerLoss is { } loss)
+            return (summary.Simulation is null ? "" : "Simulation · ") + $"Worker lost. {summary.Result}. {loss.Description} Open Results for details.";
+        if (summary.DeliveryFailed)
+            return WithDeliveryWarning((summary.Simulation is null ? "" : "Simulation · ") + $"Attempt ended with {summary.Result}.", summary);
         string status;
         if (selectionOnly && !string.IsNullOrWhiteSpace(selectionPath))
         {
@@ -178,6 +189,8 @@ public sealed partial class RunExecutionViewModel
         return summary.Simulation is null ? status : "Simulation · " + status;
     }
 
+    private static string WithDeliveryWarning(string status, OpenTapRunSummary summary)
+        => summary.DeliveryFailed ? status + " Worker delivery failed. Retained for review only. Open Results for details." : status;
 
     private readonly Dictionary<string, StepAttemptSummary> _ordinaryAttempts = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, StepAttemptSummary> _diagnosticAttempts = new(StringComparer.OrdinalIgnoreCase);
@@ -191,14 +204,14 @@ public sealed partial class RunExecutionViewModel
         _diagnosticMask = null;
     }
 
-    private void RecordAttempts(OpenTapRunSummary summary, RunSelectionEvidence evidence)
+    private void UpdateAttempts(RunSelectionEvidence evidence, IReadOnlyList<StepResultRecord> steps)
     {
         // An earlier diagnostic measurement cannot supply a missing step in a
         // later suite, or inherit an ordinary attempt as diagnostic evidence.
         var mask = evidence.ExecutionScope == RunExecutionScopes.DiagnosticSelection ? evidence.EffectiveMaskSha256 : null;
         if (_diagnosticMask != mask) _diagnosticAttempts.Clear();
         _diagnosticMask = mask;
-        foreach (var step in summary.Steps)
+        foreach (var step in steps)
         {
             var path = string.IsNullOrWhiteSpace(step.StepPath) ? step.StepType : step.StepPath;
             if (string.IsNullOrWhiteSpace(path))

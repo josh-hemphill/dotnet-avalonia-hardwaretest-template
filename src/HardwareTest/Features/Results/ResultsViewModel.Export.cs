@@ -291,6 +291,7 @@ public partial class ResultsViewModel
             return resolvePath?.Invoke(path) ?? path;
         }
 
+        if (run.HasWorkerLoss) return "Partial worker diagnostics cannot be exported as a report package.";
         if (run.IsInProgress) return "Export blocked: wait for the run to finish.";
         if (run.IsDiagnosticSelection) return "Diagnostic selections support unsigned status PDFs only.";
         if (run.Simulation is not null) return "Simulation runs are available as diagnostic reports.";
