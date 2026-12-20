@@ -78,6 +78,16 @@ Keep a run directory together with its `run.json`, working PDFs, `issued/` histo
 
 Older records with absolute evidence paths can be migrated without changing signed sidecars or snapshots: open them in their original contained run tree and save the record once, then move the complete runs tree. The save rewrites only location fields in `run.json` and embedded suite members as relative paths. An absolute path already outside the owning run directory is treated as tampered evidence and cannot be migrated by the application.
 
+## Refresh saved run history
+
+The first Results list reads and validates each complete run. A station's `FileRunStore` keeps up to 512 immutable summaries in memory, scoped to its runs directory and execution mode. Each entry allows up to 16,384 characters of summary text and bound report paths. Larger entries and runs beyond the limit still appear in the list and go through the full reader again.
+
+Every refresh streams the entire primary `run.json` through SHA-256 before reusing a summary. The absolute path, schema and validator versions, and digest must match. The store checks the opened file against its current name and repeats the file checks for working PDFs, issued PDFs and snapshots. This avoids rebuilding sample objects on a hit. Large histories still require reading all the JSON, so storage speed matters.
+
+A changed run, regenerated report or attestation goes through the full reader on the next list. Missing or malformed primaries follow normal backup recovery. A replacement during verification retries against the new document. A completed scan drops missing and unreadable entries. Detail, qualification, signing and retention continue to read the underlying records independently.
+
+Restart the application to clear the summaries. To roll back this optimization, redeploy the previous application build. There is no cache file, data migration or change to saved evidence format.
+
 ## Verify the example
 
 1. Run the Advanced Procedure Operator demo. Select **Advanced Fixture Procedure (Simulation)** and enter `00042` in **Job order number** while confirming the session.
