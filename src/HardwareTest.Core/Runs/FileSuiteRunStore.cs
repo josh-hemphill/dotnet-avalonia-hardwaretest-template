@@ -62,7 +62,7 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
     }
 
     public Task SaveAsync(SuiteRunRecord suiteRun, CancellationToken cancellationToken = default)
-        => SaveCoreAsync(suiteRun, null, persistSuite: true, reserveAggregate: true, cancellationToken);
+        => SaveCoreAsync(suiteRun, null, persistSuite: true, reportFiles: null, cancellationToken);
 
     internal async Task<string> PublishReportAsync(SuiteRunRecord suite, IRunStore destination,
         Func<SuiteRunRecord, Task<string>> render, bool persistSuite, CancellationToken token)
@@ -70,13 +70,13 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
         if (!Path.GetFullPath(_runStore.GetRunDirectory(suite.SuiteRunId)).Equals(
             Path.GetFullPath(destination.GetRunDirectory(suite.SuiteRunId)), StringComparison.Ordinal))
             throw new InvalidOperationException("Use the same runs directory for the report service and the suite store.");
-        return (await SaveCoreAsync(suite, render, persistSuite, destination is FileRunStore, token).ConfigureAwait(false))!;
+        return (await SaveCoreAsync(suite, render, persistSuite, destination as FileRunStore, token).ConfigureAwait(false))!;
     }
 
     // Suite write gate first, then the aggregate and child report gates in
     // path order. Keep membership stable until the aggregate and suite agree.
     private async Task<string?> SaveCoreAsync(SuiteRunRecord suiteRun, Func<SuiteRunRecord, Task<string>>? render,
-        bool persistSuite, bool reserveAggregate, CancellationToken cancellationToken)
+        bool persistSuite, FileRunStore? reportFiles, CancellationToken cancellationToken)
     {
         RequireSuiteIdentity(suiteRun, suiteRun.SuiteRunId);
         ReportEvidenceWriteGuard.RequireDistinctRunDirectories(suiteRun);
@@ -142,7 +142,7 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
             .Append(aggregateDirectory), cancellationToken).ConfigureAwait(false);
         // File-backed rendering shares the aggregate write lease through
         // publication, including the interval before the first run.json exists.
-        using var reservation = reserveAggregate
+        using var reservation = render is null || reportFiles is not null
             ? await ReportRevisions.LockWriteAsync(aggregateDirectory, cancellationToken).ConfigureAwait(false) : null;
         // A direct run save takes only the write gate. Keep it outside the
         // interval from member validation through publication of the suite.
@@ -176,6 +176,10 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
         // Refresh all candidates before any child write. A later or embedded-only member can still veto the batch.
         foreach (var child in candidate.PlanRuns)
         {
+            // A report service and its suite store can share a directory but
+            // enforce different partitions. Check both before the first write.
+            files?.RequireExecutionMode(child);
+            if (reportFiles != files) reportFiles?.RequireExecutionMode(child);
             if (SuiteMembership.IsAggregate(child))
                 throw new InvalidDataException("A suite aggregate cannot be used as a member run.");
             var childDirectory = memberDirectories[child.RunId];
@@ -275,6 +279,7 @@ public sealed class FileSuiteRunStore : ISuiteRunStore
         suite.IsSchemaReadOnly = status.IsReadOnly;
         foreach (var child in suite.PlanRuns)
         {
+            (_runStore as FileRunStore)?.RequireExecutionMode(child);
             _ = CommissioningKey.Resolve(child);
             RunExecutionScopes.RequireConsistentEvidence(child);
             StationHealthEvidence.Validate(child);

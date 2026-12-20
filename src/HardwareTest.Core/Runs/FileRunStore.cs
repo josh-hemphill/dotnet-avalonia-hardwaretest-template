@@ -61,10 +61,13 @@ public sealed class FileRunStore : IRunStore
         RunEvidenceFiles.RequireOrdinaryDirectory(_runsDirectory);
     }
 
-    public string GetRunDirectory(string runId)
+    private string RunDirectoryPath(string runId) => PathContainment.CombineUnderRoot(_runsDirectory, Sanitize(runId));
+
+    public string GetRunDirectory(string runId) => EnsureRunDirectory(RunDirectoryPath(runId));
+
+    private string EnsureRunDirectory(string dir)
     {
         RunEvidenceFiles.RequireOrdinaryDirectory(_runsDirectory);
-        var dir = PathContainment.CombineUnderRoot(_runsDirectory, Sanitize(runId));
         _ = Directory.CreateDirectory(dir);
         RunEvidenceFiles.RequireOrdinaryDirectory(dir);
         return dir;
@@ -102,13 +105,16 @@ public sealed class FileRunStore : IRunStore
         }
 
         var candidate = ReportRevisions.Clone(run);
-        var dir = GetRunDirectory(candidate.RunId);
+        // Windows may normalize a trailing dot when opening the directory.
+        // Join an existing suite reservation before creating or inspecting it.
+        var dir = RunDirectoryPath(candidate.RunId);
+        using var write = writeHeld ? null : await ReportRevisions.LockWriteAsync(dir, cancellationToken).ConfigureAwait(false);
+        _ = EnsureRunDirectory(dir);
         RequireOwnedRunId(candidate, candidate.RunId, dir);
         RequireReadableEvidence(candidate, dir, bindEvidencePaths: false);
         RequireRunDocumentFiles(Path.Combine(dir, "run.json"));
         DocumentSchemaGate.RequireWritable(SchemaDocumentTypes.TestRunRecord, candidate.SchemaVersion,
             SchemaVersions.TestRunRecord, Path.Combine(dir, "run.json"), candidate.AppVersion);
-        using var write = writeHeld ? null : await ReportRevisions.LockWriteAsync(dir, cancellationToken).ConfigureAwait(false);
         await FileSuiteRunStore.RequireCompatibleAggregateAsync(candidate, this, cancellationToken,
             publication?.Source ?? (writeHeld ? FileSuiteRunStore.Publication.Member : FileSuiteRunStore.Publication.SingleRun)).ConfigureAwait(false);
         RunEvidenceFiles.BindToRunDirectory(candidate, dir);
@@ -238,11 +244,16 @@ public sealed class FileRunStore : IRunStore
         StationHealthEvidence.Validate(run);
         _ = CommissioningKey.Resolve(run);
         RunExecutionScopes.RequireConsistentEvidence(run);
-        if (_scriptedRuns is { } scripted && scripted != (run.Simulation is not null))
-            throw new InvalidDataException("This evidence belongs to a different execution mode. Open the station with the matching production or scripted profile.");
+        RequireExecutionMode(run);
 
         if (bindEvidencePaths) RunEvidenceFiles.BindToRunDirectory(run, runDirectory);
         else RunEvidenceFiles.Validate(run, runDirectory);
+    }
+
+    internal void RequireExecutionMode(TestRunRecord run)
+    {
+        if (_scriptedRuns is { } scripted && scripted != (run.Simulation is not null))
+            throw new InvalidDataException("This evidence belongs to a different execution mode. Open the station with the matching production or scripted profile.");
     }
 
     private static void RequireRunDocumentFiles(string path)

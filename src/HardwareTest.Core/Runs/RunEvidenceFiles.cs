@@ -320,7 +320,7 @@ public static class RunEvidenceFiles
         }
 
         if (run.Reports is null || run.Attestations is null
-            || run.Reports.Any(report => report is null)
+            || run.Reports.Any(report => report is null || report.Kind is null || (run.IsDiagnosticSelection && report.Role is null))
             || run.Attestations.Any(stamp => stamp is null))
         {
             throw new InvalidDataException("Saved run has incomplete report evidence.");
