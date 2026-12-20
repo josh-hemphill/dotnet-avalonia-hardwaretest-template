@@ -263,8 +263,8 @@ public sealed class ReportActionTests : IDisposable
             {
                 peak = Math.Max(peak, ReportDecodedImageBudget.Current.Pixels - initialPixels);
                 return new WriteableBitmap(
-                new PixelSize(page.Width, page.Height), new Vector(96, 96),
-                PixelFormat.Bgra8888, AlphaFormat.Premul);
+                    new PixelSize(page.Width, page.Height), new Vector(96, 96),
+                    PixelFormat.Bgra8888, AlphaFormat.Premul);
             },
         };
         await vm.LoadFromPathAsync(first.Reports[0].PdfPath);
@@ -274,9 +274,9 @@ public sealed class ReportActionTests : IDisposable
         Assert.Equal(second.Reports[0].PdfPath, vm.PdfPath);
         Assert.Equal(10, vm.Pages.Count);
         Assert.InRange(peak, 10L * 1224 * 1584, ReportWorkerLimits.MaxPreviewPixels);
-        var held = ReportDecodedImageBudget.Current;
-        Assert.Equal(initialPixels + 19_388_160L, held.Pixels);
-        Assert.True(held.Pixels <= initialPixels + ReportWorkerLimits.MaxPreviewPixels);
+        var heldPixels = ReportDecodedImageBudget.Current.Pixels;
+        Assert.Equal(initialPixels + 19_388_160L, heldPixels);
+        Assert.True(heldPixels <= initialPixels + ReportWorkerLimits.MaxPreviewPixels);
         vm.Dispose();
     }
 
