@@ -104,7 +104,8 @@ public sealed partial class PlanInitializationWindow
         if (SelectedHardware?.Resource is { } resource) return [CopyResource(resource) with { SlotName = _slot.Text ?? "" }];
         if (SelectedHardware?.Adapter is not { } adapter) return [];
         var settings = new Dictionary<string, string>(StringComparer.Ordinal);
-        if (adapter.ConfigurationFields.Contains("IoTimeoutMilliseconds") && !string.IsNullOrEmpty(_timeout.Text)) settings["IoTimeoutMilliseconds"] = _timeout.Text;
+        if (adapter.ConfigurationFields.Contains("IoTimeoutMilliseconds") && !string.IsNullOrWhiteSpace(_timeout.Text))
+            settings["IoTimeoutMilliseconds"] = AuthoringWorkspaceViewModel.NormalizeIoTimeout(_timeout.Text);
         if (SelectedHardware?.Driver is { } driver)
         {
             settings["DriverId"] = driver.Id;
@@ -131,7 +132,6 @@ public sealed partial class PlanInitializationWindow
         _commissioningMode.IsVisible = commissioningOptions.Count > 0;
         _commissioningMode.SelectedItem = commissioningOptions.FirstOrDefault(option => option.Value == _commissioning.Text)?.Label;
         _commissioning.IsVisible = commissioningOptions.Count == 0 && choice?.Driver?.Commissioning.Length > 0;
-        var resources = SelectedResources();
         if (choice?.Driver is { } configured)
         {
             _identity.IsEnabled = configured.Operations.Contains("QueryIdentity");
@@ -140,7 +140,8 @@ public sealed partial class PlanInitializationWindow
             if (!_shutdown.IsEnabled) _shutdown.IsChecked = false;
         }
         else { _identity.IsEnabled = true; _shutdown.IsEnabled = true; }
-        if (choice?.Resource is { } reused) { _address.Text = reused.VisaAddress; _timeout.Text = reused.Settings.GetValueOrDefault("IoTimeoutMilliseconds") ?? "5000"; }
+        _timeout.PlaceholderText = InstrumentTimeoutLabelConverter.PlaceholderText(choice?.Adapter);
+        if (choice?.Resource is { } reused) { _address.Text = reused.VisaAddress; _timeout.Text = reused.Settings.GetValueOrDefault("IoTimeoutMilliseconds") ?? string.Empty; }
         if (_guided) Title = library ? "First test plan — library lifecycle" : "First test plan";
         _measurement.Content = new TextBlock { Text = library ? "Include demo voltage measurement (Mock DMM only; clear for a device scaffold)" : "Include first measurement", TextWrapping = Avalonia.Media.TextWrapping.Wrap };
         _criterion.Content = new TextBlock { Text = library ? "Include demo average criterion (Mock DMM only)" : _guided ? "Pass when average voltage reaches the threshold" : "Mean greater than or equal criterion", TextWrapping = Avalonia.Media.TextWrapping.Wrap };
@@ -148,14 +149,15 @@ public sealed partial class PlanInitializationWindow
         _timeout.IsReadOnly = choice?.Resource is not null;
         _address.IsEnabled = choice?.Adapter is not null;
         _timeout.IsEnabled = choice?.Adapter?.ConfigurationFields.Contains("IoTimeoutMilliseconds") == true;
-        if (resources.Any(resource => !AuthoringInstrumentCatalog.TryGet(resource.TypeId, out _)))
-        {
-            _readiness.Text = string.Join("\n", resources.Select(resource => $"{resource.SlotName} · {resource.TypeId}\nThis retained resource type is unavailable. Its original address, configuration and source are preserved; review its package in Environment before creating supported actions."));
-            _coverage.Text = "Cleanup capability is unknown for this retained resource; no supported action can be claimed.";
-            return;
-        }
         try
         {
+            var resources = SelectedResources();
+            if (resources.Any(resource => !AuthoringInstrumentCatalog.TryGet(resource.TypeId, out _)))
+            {
+                _readiness.Text = string.Join("\n", resources.Select(resource => $"{resource.SlotName} · {resource.TypeId}\nThis retained resource type is unavailable. Its original address, configuration and source are preserved; review its package in Environment before creating supported actions."));
+                _coverage.Text = "Cleanup capability is unknown for this retained resource; no supported action can be claimed.";
+                return;
+            }
             var result = assessPlan ? _vm.ReviewPlanInitialization(Request()) : null;
             _readiness.Text = resources.Count == 0
                 ? _vm.LibraryEnvironmentReadinessText + "\nChoose an installed library device, reuse a binding, or save without hardware. If Instrument Components choices are missing, open Environment, declare the library dependency, then prepare/import its package. Your inputs are retained."

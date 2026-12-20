@@ -143,11 +143,14 @@ public sealed class WorkerConfigurationTests
         copy.NativeGpibEndpoints.Reverse(); Assert.Equal(prepared.Identity, WorkerStartupConfiguration.Prepare(copy).Identity);
         var changes = new[]{route with{AppendLineFeed=true},route with{RequireTrailingLineFeed=true},route with{MaxMessageBytes=100},
             route with{DriverId="keysight.53132a"},route with{Channels="2"},route with{Outputs="none"},route with{Commissioning="GpibScpiRevision2Confirmed"},
-            route with{SweepTimeoutMilliseconds=600000},route with{UngatedZeroSpanNormalModeConfirmed=false}};
+            route with{IoTimeoutMilliseconds=5000},route with{IoTimeoutMilliseconds=30000},route with{SweepTimeoutMilliseconds=600000},route with{UngatedZeroSpanNormalModeConfirmed=false}};
         foreach (var changed in changes)
         {
             var settings = prepared.CopySettings(); settings.NativeGpibEndpoints[0] = changed;
-            Assert.NotEqual(prepared.Identity, WorkerStartupConfiguration.Prepare(settings).Identity);
+            var updated = WorkerStartupConfiguration.Prepare(settings);
+            Assert.NotEqual(prepared.Identity, updated.Identity);
+            Assert.False(WorkerStartupConfiguration.SameRoutes(prepared.CopySettings(), updated.CopySettings()));
+            Assert.Equal(changed, updated.CopySettings().NativeGpibEndpoints[0]);
         }
         Assert.Equal("first", prepared.CopySettings().OpenTapPluginDirectories[0]);
     }
@@ -169,7 +172,9 @@ public sealed class WorkerConfigurationTests
     [InlineData("{\"protocolVersion\":2}")]
     [InlineData("{\"protocolVersion\":2147483647}")]
     [InlineData("{\"protocolVersion\":3}")]
+    [InlineData("{\"protocolVersion\":4}")]
     [InlineData("{\"protocolVersion\":5}")]
+    [InlineData("{\"protocolVersion\":6}")]
     public async Task Init_refuses_unversioned_or_mismatched_parents_before_composing_transports(string? payload)
     {
         var calls = 0;
@@ -186,6 +191,30 @@ public sealed class WorkerConfigurationTests
     }
 
     [Fact]
+    public async Task Matched_worker_preserves_the_station_timeout_across_initialization_and_settings_updates()
+    {
+        using var root = new TempDataDirectory();
+        var settings = new AppSettings
+        {
+            UseMockVisa = true,
+            DataDirectory = root.Path,
+            NativeGpibEndpoints = [new("GPIB249::4::INSTR", IoTimeoutMilliseconds: 30_000)],
+        };
+        using var worker = new OpenTapWorkerProcess();
+        await worker.StartAsync(settings, CancellationToken.None);
+        async Task<bool> Apply()
+        {
+            var reply = await worker.Request(WorkerProtocol.ApplySettings, settings, WorkerJsonContext.Default.AppSettings, CancellationToken.None);
+            Assert.True(reply.Ok, reply.Error);
+            return WorkerProtocol.ReadPayload(reply, WorkerJsonContext.Default.WorkerSettingsApplyResult)!.Applied;
+        }
+
+        Assert.True(await Apply());
+        settings.NativeGpibEndpoints[0] = settings.NativeGpibEndpoints[0] with { IoTimeoutMilliseconds = null };
+        Assert.False(await Apply());
+    }
+
+    [Fact]
     public async Task In_process_server_cannot_claim_an_isolated_watchdog()
     {
         await using var host = await RpcHarness.Create(_ => NoHardware);
@@ -194,9 +223,12 @@ public sealed class WorkerConfigurationTests
         var snapshot = WorkerProtocol.ReadPayload(reply, WorkerJsonContext.Default.WorkerSnapshot)!;
         Assert.Null(snapshot.IsolatedWatchdogVersion);
         _ = Assert.Throws<InvalidOperationException>(() => OpenTapWorkerProcess.RequireIsolatedWatchdog(reply));
-        snapshot.IsolatedWatchdogVersion = WorkerProtocol.SchemaVersion + 1;
-        reply.Payload = WorkerProtocol.SerializePayload(snapshot, WorkerJsonContext.Default.WorkerSnapshot);
-        _ = Assert.Throws<InvalidOperationException>(() => OpenTapWorkerProcess.RequireIsolatedWatchdog(reply));
+        foreach (var version in new[] { 4, 5, 6, WorkerProtocol.SchemaVersion + 1 })
+        {
+            snapshot.IsolatedWatchdogVersion = version;
+            reply.Payload = WorkerProtocol.SerializePayload(snapshot, WorkerJsonContext.Default.WorkerSnapshot);
+            _ = Assert.Throws<InvalidOperationException>(() => OpenTapWorkerProcess.RequireIsolatedWatchdog(reply));
+        }
         reply.Payload = null;
         _ = Assert.Throws<InvalidOperationException>(() => OpenTapWorkerProcess.RequireIsolatedWatchdog(reply));
     }
@@ -234,7 +266,8 @@ public sealed class WorkerConfigurationTests
         var settings = new AppSettings { DataDirectory = temp.Path, UseMockVisa = true, NativeGpibEndpoints = [new("GPIB249::4::INSTR")] };
         Assert.True((await host.Send(WorkerProtocol.Init, new WorkerInitRequest { Settings = settings }, WorkerJsonContext.Default.WorkerInitRequest)).Ok);
         foreach (var incoming in new[]{new AppSettings{DataDirectory=temp.Path,UseMockVisa=false,NativeGpibEndpoints=settings.NativeGpibEndpoints},
-            new AppSettings{DataDirectory=temp.Path,UseMockVisa=true},new AppSettings{DataDirectory=temp.Path,UseMockVisa=true,NativeGpibEndpoints=[settings.NativeGpibEndpoints[0] with{AppendLineFeed=true}]}})
+            new AppSettings{DataDirectory=temp.Path,UseMockVisa=true},new AppSettings{DataDirectory=temp.Path,UseMockVisa=true,NativeGpibEndpoints=[settings.NativeGpibEndpoints[0] with{AppendLineFeed=true}]},
+            new AppSettings{DataDirectory=temp.Path,UseMockVisa=true,NativeGpibEndpoints=[settings.NativeGpibEndpoints[0] with{IoTimeoutMilliseconds=5000}]}})
         {
             var envelope = await host.Send(WorkerProtocol.ApplySettings, incoming, WorkerJsonContext.Default.AppSettings); Assert.True(envelope.Ok, envelope.Error);
             var result = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerSettingsApplyResult)!;

@@ -79,7 +79,7 @@ public static class InstrumentSlotCollector
             try
             {
                 address = InstrumentResourceAccess.UsesVisaAddress(resource)
-                    ? context.Resolve(planId!, name, new("", address)).Address : context.ResolveIndependentAddress(name, address);
+                    ? context.ResolveVisaAddress(planId!, name, resource, address) : context.ResolveIndependentAddress(name, address);
                 if (address != InstrumentResourceAccess.GetResource(resource) && !InstrumentResourceAccess.HasWritableResourceProperty(resource))
                     issue = "The selected address is read-only and cannot be rebound safely.";
             }
