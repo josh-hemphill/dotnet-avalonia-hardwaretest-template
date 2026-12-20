@@ -8,7 +8,7 @@
         <TabStripItem Content="Procedure" AutomationProperties.Name="Procedure"/>
         <TabStripItem x:Name="DataMode" Content="Data tables" AutomationProperties.Name="Data tables"/>
       </TabStrip>
-      <TextBox Grid.Column="1" x:Name="ProcedureSearch" PlaceholderText="Search procedure" TextChanged="OnSearchChanged"
+      <TextBox Grid.Column="1" x:Name="ProcedureSearch" PlaceholderText="Search procedure" TextChanging="OnSearchChanging"
                AutomationProperties.Name="Search procedure or data"/>
     </Grid>
     <Grid Grid.Row="1" ColumnDefinitions="2*,8,3*">

@@ -12,7 +12,7 @@ using Xunit;
 
 namespace HardwareTest.Authoring.UI.Tests;
 
-public sealed class InlineProcedureEditorTests
+public sealed partial class InlineProcedureEditorTests
 {
     [AvaloniaFact]
     public void Imported_procedure_envelope_is_validated_applied_and_reopened_from_the_sidecar()
@@ -222,7 +222,7 @@ public sealed class InlineProcedureEditorTests
     }
 
     [AvaloniaFact]
-    public void Sequence_switches_between_procedure_and_data_and_preserves_the_pending_edit()
+    public async Task Sequence_switches_between_procedure_and_data_and_preserves_the_pending_edit()
     {
         using var fixture = new AuthoringUiFixture(rememberWorkspace: true);
         InstallFixture(fixture.WorkspaceRoot);
@@ -251,8 +251,7 @@ public sealed class InlineProcedureEditorTests
             Assert.NotEmpty(items.Items);
             Assert.All(items.Items.Cast<ProcedureTreeRow>().Select(row => row.Item), item => Assert.False(item.IsStep));
             search.Text = "rail-logic";
-            AuthoringUiFixture.Drain();
-            Assert.Contains(items.Items.Cast<ProcedureTreeRow>().Select(row => row.Item), item => item.Name == "rail-logic");
+            await WaitForSearchAsync(() => items.SelectedItem is ProcedureTreeRow { Item.Name: "rail-logic" });
             fixture.Control<TextBox>("Nominal", editor).Text = "1.82";
             ClickMode(window, modes, 0);
             Assert.Equal("Inline fixture", search.Text);
@@ -274,6 +273,14 @@ public sealed class InlineProcedureEditorTests
             Assert.Contains("1.82", draft.ImportedData["tables/routes.json"], StringComparison.Ordinal);
             Assert.Equal("Updated plan title", draft.Sidecar.DisplayName);
             Assert.Same(editor, window.FindControl<ContentControl>("ProcedureEditorHost")!.Content);
+
+            search.Text = "no such route";
+            fixture.ViewModel.Undo();
+            AuthoringUiFixture.Drain();
+            Assert.Equal("1.8", fixture.Control<TextBox>("Nominal", editor).Text);
+            fixture.ViewModel.Redo();
+            AuthoringUiFixture.Drain();
+            Assert.Equal("1.82", fixture.Control<TextBox>("Nominal", editor).Text);
 
             fixture.Control<TextBox>("Nominal", editor).Text = "1.83";
             var discard = editor.FindControl<Button>("DiscardProcedure")!;

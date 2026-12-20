@@ -36,7 +36,7 @@ public sealed partial class ProcedureEditorSession
         child.Element("ChildTestSteps")?.RemoveNodes();
         if (child.Element("CaseId") is { } caseElement) caseElement.Value = string.Empty;
         InsertBeforeFinalizer(children, child);
-        _changedPlan = true;
+        PlanChanged();
         return id;
     }
 
@@ -59,7 +59,7 @@ public sealed partial class ProcedureEditorSession
         if (dependent is not null) throw new AuthoringWorkspaceException($"'{dependent.Element("Name")?.Value}' depends on this step. Update its prerequisites before removing the step.");
         var parent = step.Parent!.Parent!;
         step.Remove();
-        _changedPlan = true;
+        PlanChanged();
         return StepId(parent);
     }
 
@@ -87,7 +87,7 @@ public sealed partial class ProcedureEditorSession
         step.Remove();
         if (offset < 0) sibling.AddBeforeSelf(step);
         else sibling.AddAfterSelf(step);
-        _changedPlan = true;
+        PlanChanged();
     }
 
     public IReadOnlyList<ProcedureEditorItem> StepDestinations(ProcedureEditorItem item)
@@ -107,7 +107,7 @@ public sealed partial class ProcedureEditorSession
         }
         step.Remove();
         InsertBeforeFinalizer(children, step);
-        _changedPlan = true;
+        PlanChanged();
     }
 
     private bool CanReparent(ProcedureEditorItem item, ProcedureEditorItem parent)

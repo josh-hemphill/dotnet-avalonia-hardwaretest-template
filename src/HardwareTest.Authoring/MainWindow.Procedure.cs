@@ -18,8 +18,9 @@ public partial class MainWindow
     {
         WorkspaceTabs.SelectionChanged += (_, e) =>
         {
-            if (ReferenceEquals(e.Source, WorkspaceTabs) && WorkspaceTabs.SelectedIndex == SequenceRouteIndex)
-                QueueProcedureEditorRefresh(reload: true);
+            if (!ReferenceEquals(e.Source, WorkspaceTabs)) return;
+            if (WorkspaceTabs.SelectedIndex == SequenceRouteIndex) QueueProcedureEditorRefresh(reload: true);
+            else ProcedureEditor?.CancelSearch();
         };
         _viewModel.PropertyChanged += (_, e) =>
         {

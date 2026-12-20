@@ -34,8 +34,15 @@ public sealed partial class ProcedureEditorSession
         foreach (var file in _files.Where(file => _changedData.Contains(file.Path)))
         {
             var initial = _original.ImportedData.GetValueOrDefault(file.Path);
-            if (initial is not null) CompareFile(file, JsonNode.Parse(initial)!.AsObject(), _data[file.Path], changes);
-            else changes.Add($"Updated {file.Label}");
+            if (initial is null)
+            {
+                changes.Add($"Updated {file.Label}");
+            }
+            else
+            {
+                var currentRows = Index.Rows.Where(row => row.Path == file.Path && row.Parent is not null);
+                CompareFile(file, JsonNode.Parse(initial)!.AsObject(), _data[file.Path], changes, currentRows);
+            }
         }
         return changes;
     }
@@ -55,12 +62,13 @@ public sealed partial class ProcedureEditorSession
         return changes;
     }
 
-    private static void CompareFile(ProcedureDataEditor file, JsonObject original, JsonObject updated, List<string> changes)
+    private static void CompareFile(ProcedureDataEditor file, JsonObject original, JsonObject updated, List<string> changes,
+        IEnumerable<DataEntry>? currentRows = null)
     {
         foreach (var field in file.HeaderFields)
             AddChange(changes, file.Label, field.Label, Display(original[field.Key]), Display(updated[field.Key]));
         var beforeRows = AllRows(file, original).Where(row => !row.Item.IsTable).ToArray();
-        var afterRows = AllRows(file, updated).Where(row => !row.Item.IsTable).ToArray();
+        var afterRows = (currentRows ?? AllRows(file, updated).Where(row => !row.Item.IsTable)).ToArray();
         var before = beforeRows.ToDictionary(row => row.Item.Id, StringComparer.Ordinal);
         var orders = beforeRows.GroupBy(row => row.Item.ParentId!).ToDictionary(group => group.Key, group => group.Select(row => row.Item.Id).ToArray(), StringComparer.Ordinal);
         foreach (var group in afterRows.GroupBy(row => row.Item.ParentId!))
