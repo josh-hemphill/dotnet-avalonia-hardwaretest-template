@@ -101,7 +101,7 @@ public sealed class TypstReportService(
         var fallback = ReportPlotPolicy.FromSettings(_settings);
         foreach (var kind in kinds)
         {
-            var plotPolicy = CapturedPolicy(run, kind) ?? fallback;
+            var plotPolicy = ResolvePlotPolicy(run, kind, preview: false) ?? fallback;
             var title = KindTitle(kind);
             var pdfBytes = await Task.Run(
                     () => CompileTemplateCore(
@@ -274,7 +274,7 @@ public sealed class TypstReportService(
         if (stored is null && _runStore is not FileRunStore)
             stored = await _runStore.LoadAsync(scope.RunId, cancellationToken).ConfigureAwait(false);
         RequireMatchingScope(scope, stored);
-        if (stored is not null && CapturedPolicy(stored, request.Kind) is { } policy && policy != request.PlotPolicy)
+        if (stored is not null && ResolvePlotPolicy(stored, request.Kind, preview: true) is { } policy && policy != request.PlotPolicy)
             throw new InvalidOperationException("The saved plot policy differs. Reload the original run before reporting.");
         return baseline?.Json;
     }
@@ -348,13 +348,16 @@ public sealed class TypstReportService(
             throw new InvalidDataException("Simulation runs support diagnostic reports only.");
     }
 
-    private static ReportPlotPolicy? CapturedPolicy(TestRunRecord run, string kind)
+    private ReportPlotPolicy? ResolvePlotPolicy(TestRunRecord run, string kind, bool preview)
     {
         // Missing metadata on a later revision does not reset a recorded policy.
-        // With no saved choices, use the same station fallback as a first report.
         var working = run.Reports.LastOrDefault(report => ReportArtifactRoles.IsWorking(report.Role)
             && string.Equals(report.Kind, kind, StringComparison.OrdinalIgnoreCase));
-        return working?.PlotPolicy ?? ReportRevisions.LatestWithPlotPolicy(run, kind)?.PlotPolicy ?? run.InitialPlotPolicy;
+        var saved = working?.PlotPolicy ?? ReportRevisions.LatestWithPlotPolicy(run, kind)?.PlotPolicy ?? run.InitialPlotPolicy;
+        if (saved is not null || !preview || working is null) return saved;
+
+        // A pre-policy working copy used the built-in preview layout until explicit regeneration.
+        return ReportPlotPolicy.Default with { EmbedPlots = _settings.EmbedPlotsInReport };
     }
 
     private sealed record TemplateRequest(string RunId, string Kind, bool BundledOnly, ReportTemplateIdentity? Template,
@@ -376,7 +379,7 @@ public sealed class TypstReportService(
         StationHealthEvidence.Validate(run);
         _ = CommissioningKey.Resolve(run);
         RequireAllowedReport(run, kind, compileIdentity);
-        plotPolicy ??= CapturedPolicy(run, kind) ?? ReportPlotPolicy.FromSettings(_settings);
+        plotPolicy ??= ResolvePlotPolicy(run, kind, preview: true) ?? ReportPlotPolicy.FromSettings(_settings);
         var includePlots = plotPolicy.EmbedPlots && run.Samples.Count > 0;
         var includeHistory = string.Equals(kind, ReportKinds.Status, StringComparison.OrdinalIgnoreCase)
                              && history is not null
