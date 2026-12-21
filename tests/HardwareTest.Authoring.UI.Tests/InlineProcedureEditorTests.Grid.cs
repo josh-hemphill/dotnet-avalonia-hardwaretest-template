@@ -408,7 +408,9 @@ public sealed partial class InlineProcedureEditorTests
     [InlineData("nested-identity", "steps", "index")]
     [InlineData("child-field", "jobs", "steps")]
     [InlineData("child-identity", "jobs", "steps")]
-    public void Duplicate_table_field_or_identity_keys_fall_back_to_inspection(string kind, string expectedTable, string expectedKey)
+    [InlineData("header-duplicate", "tables/routes.json", "strict")]
+    [InlineData("header-table", "tables/routes.json", "jobs")]
+    public void Duplicate_table_field_or_identity_keys_fall_back_to_inspection(string kind, string expectedScope, string expectedKey)
     {
         using var fixture = new AuthoringUiFixture();
         InstallFixture(fixture.WorkspaceRoot);
@@ -418,7 +420,7 @@ public sealed partial class InlineProcedureEditorTests
         plan.ChildTestSteps.Add(root);
         plan.Save(Path.Combine(fixture.WorkspaceRoot, "inline-fixture.TapPlan"));
         const string path = "tables/routes.json";
-        var initialJson = """{"jobs":[{"rack":"R","slot":1,"count":4,"steps":[{"index":1,"limit":2.5}]}]}""";
+        var initialJson = """{"strict":true,"jobs":[{"rack":"R","slot":1,"count":4,"steps":[{"index":1,"limit":2.5}]}]}""";
         File.WriteAllText(Path.Combine(fixture.WorkspaceRoot, path), initialJson);
         var workspace = fixture.ViewModel;
         workspace.Open(fixture.WorkspaceRoot);
@@ -427,12 +429,71 @@ public sealed partial class InlineProcedureEditorTests
         var session = workspace.OpenProcedureEditor();
         Assert.False(session.CanEdit);
         Assert.NotNull(session.InspectionReason);
-        Assert.Contains(expectedTable, session.InspectionReason, StringComparison.Ordinal);
+        Assert.Contains(expectedScope, session.InspectionReason, StringComparison.Ordinal);
         Assert.Contains(expectedKey, session.InspectionReason, StringComparison.Ordinal);
         Assert.NotEmpty(session.Steps());
+        ProgramDraft? applied = null;
+        var editor = new ProcedureEditorView(draft => applied = draft, () => { });
+        editor.LoadSession(session, null, true);
+        var window = new Window { Content = editor, Width = 920, Height = 580 };
+        window.Show();
+        try
+        {
+            editor.FindControl<TabStrip>("ProcedureMode")!.SelectedIndex = 1;
+            AuthoringUiFixture.Drain();
+            Assert.False(editor.HasLocalEdits);
+        }
+        finally { window.Close(); }
+        Assert.Null(applied);
         Assert.False(session.HasChanges);
         Assert.Same(originalDraft, workspace.SelectedProgram);
         Assert.Equal(initialJson, File.ReadAllText(Path.Combine(fixture.WorkspaceRoot, path)));
+    }
+
+    [AvaloniaFact]
+    public void Valid_disjoint_header_fields_coexist_with_root_table_grid()
+    {
+        using var fixture = new AuthoringUiFixture();
+        InstallFixture(fixture.WorkspaceRoot);
+        var plan = new global::OpenTap.TestPlan();
+        var root = new DuplicateSchemaKeyFixtureStep { Name = "Disjoint header fixture", Variant = "header-valid" };
+        root.ChildTestSteps.Add(new IndexedSuiteStep { Name = "Suite" });
+        plan.ChildTestSteps.Add(root);
+        plan.Save(Path.Combine(fixture.WorkspaceRoot, "inline-fixture.TapPlan"));
+        const string path = "tables/routes.json";
+        var initialJson = """{"strict":true,"jobs":[{"rack":"R","slot":1,"count":4}]}""";
+        File.WriteAllText(Path.Combine(fixture.WorkspaceRoot, path), initialJson);
+        var workspace = fixture.ViewModel;
+        workspace.Open(fixture.WorkspaceRoot);
+
+        var session = workspace.OpenProcedureEditor();
+        Assert.True(session.CanEdit);
+        ProgramDraft? applied = null;
+        var editor = new ProcedureEditorView(draft => applied = draft, () => { });
+        editor.LoadSession(session, null, true);
+        var window = new Window { Content = editor, Width = 920, Height = 580 };
+        window.Show();
+        try
+        {
+            editor.FindControl<TabStrip>("ProcedureMode")!.SelectedIndex = 1;
+            var tree = editor.FindControl<ListBox>("ProcedureEntries")!;
+            tree.SelectedItem = tree.Items.Cast<ProcedureTreeRow>().Single(row => row.Item.Name == "Configuration");
+            AuthoringUiFixture.Drain();
+            tree.SelectedItem = tree.Items.Cast<ProcedureTreeRow>().Single(row => row.Item.Name == "Jobs");
+            AuthoringUiFixture.Drain();
+            Assert.False(session.HasChanges);
+            var rows = editor.FindControl<ListBox>("TableRows")!;
+            Assert.Equal(1, rows.ItemCount);
+            var count = rows.ContainerFromIndex(0)!.GetVisualDescendants().OfType<TextBox>()
+                .Single(box => AutomationProperties.GetName(box)?.StartsWith("Count, row 1, R / 1", StringComparison.Ordinal) == true);
+            count.Text = "9";
+            AuthoringUiFixture.Click(editor.FindControl<Button>("ApplyProcedure")!);
+            Assert.NotNull(applied);
+            var parsed = JsonNode.Parse(applied.ImportedData[path])!;
+            Assert.True((bool)parsed["strict"]!);
+            Assert.Equal(9, (int)parsed["jobs"]![0]!["count"]!);
+        }
+        finally { window.Close(); }
     }
 
     [AvaloniaFact]
@@ -592,6 +653,25 @@ public sealed class DuplicateSchemaKeyFixtureStep : global::OpenTap.TestStep, IP
                 new("jobs", "Jobs", ["rack", "steps"], [new("count", "Count", ProcedureFieldKind.Integer)], [
                     new("steps", "Steps", ["index"], [new("limit", "Limit", ProcedureFieldKind.Number)])
                 ])], [])]),
+        "header-duplicate" => new(1, [new(typeof(DuplicateSchemaKeyFixtureStep).FullName!, "Fixture", [], [])],
+            [new("tables/routes.json", "Configuration", [
+                new("jobs", "Jobs", ["rack", "slot"], [new("count", "Count", ProcedureFieldKind.Integer)])
+            ], [
+                new("strict", "Strict", ProcedureFieldKind.Boolean),
+                new("strict", "Duplicate Strict", ProcedureFieldKind.Boolean)
+            ])]),
+        "header-table" => new(1, [new(typeof(DuplicateSchemaKeyFixtureStep).FullName!, "Fixture", [], [])],
+            [new("tables/routes.json", "Configuration", [
+                new("jobs", "Jobs", ["rack", "slot"], [new("count", "Count", ProcedureFieldKind.Integer)])
+            ], [
+                new("jobs", "Jobs Toggle", ProcedureFieldKind.Boolean)
+            ])]),
+        "header-valid" => new(1, [new(typeof(DuplicateSchemaKeyFixtureStep).FullName!, "Fixture", [], [])],
+            [new("tables/routes.json", "Configuration", [
+                new("jobs", "Jobs", ["rack", "slot"], [new("count", "Count", ProcedureFieldKind.Integer)])
+            ], [
+                new("strict", "Strict", ProcedureFieldKind.Boolean)
+            ])]),
         _ => new(1, [new(typeof(DuplicateSchemaKeyFixtureStep).FullName!, "Fixture", [], [])],
             [new("tables/routes.json", "Configuration", [
                 new("jobs", "Jobs", ["rack", "slot"], [new("count", "Count", ProcedureFieldKind.Integer)], [

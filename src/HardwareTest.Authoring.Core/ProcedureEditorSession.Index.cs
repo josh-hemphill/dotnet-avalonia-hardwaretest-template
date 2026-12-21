@@ -17,6 +17,23 @@ public sealed partial class ProcedureEditorSession
     // Empty tables may acquire rows later, so check their children too.
     private static void ValidateTableKeys(ProcedureDataEditor file)
     {
+        var headers = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var header in file.HeaderFields)
+        {
+            if (!headers.Add(header.Key))
+            {
+                throw new AuthoringWorkspaceException(
+                    $"Duplicate header field key '{header.Key}' in the editor profile for '{file.Path}'. Correct the plugin and reopen the workspace.");
+            }
+        }
+        foreach (var table in file.Tables)
+        {
+            if (headers.Contains(table.Key))
+            {
+                throw new AuthoringWorkspaceException(
+                    $"Root table key '{table.Key}' conflicts with a header field key in the editor profile for '{file.Path}'. Correct the plugin and reopen the workspace.");
+            }
+        }
         var pending = new Stack<IReadOnlyList<ProcedureTableEditor>>();
         var visited = new HashSet<IReadOnlyList<ProcedureTableEditor>>(ReferenceEqualityComparer.Instance);
         pending.Push(file.Tables);
