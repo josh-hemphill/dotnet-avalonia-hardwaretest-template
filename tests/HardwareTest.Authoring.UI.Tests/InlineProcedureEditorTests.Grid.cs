@@ -1162,6 +1162,8 @@ public sealed partial class InlineProcedureEditorTests
                 new Dictionary<string, string> { ["rack"] = "R", ["slot"] = "2", ["route"] = "B", ["count"] = "1", ["tags"] = "Alpha", ["order"] = "A, ,B" }));
             _ = Assert.Throws<InvalidDataException>(() => session.AddData(table.Item,
                 new Dictionary<string, string> { ["rack"] = "R", ["slot"] = "2", ["route"] = "B", ["count"] = "1", ["tags"] = "Alpha", ["levels"] = "1,,2" }));
+            _ = Assert.Throws<InvalidDataException>(() => session.AddData(table.Item,
+                new Dictionary<string, string> { ["rack"] = "R", ["slot"] = "2", ["route"] = "B", ["count"] = "1", ["tags"] = "Alpha", ["levels"] = "1, 2," }));
             Assert.False(session.HasChanges);
             Assert.Equal(initialJson, File.ReadAllText(Path.Combine(fixture.WorkspaceRoot, path)));
 
@@ -1381,6 +1383,83 @@ public sealed partial class InlineProcedureEditorTests
             {
                 return formFields.GetVisualDescendants().OfType<TextBox>()
                     .Single(box => string.Equals(AutomationProperties.GetName(box), "Ohms", StringComparison.Ordinal));
+            }
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public void Optional_reference_list_rejects_whitespace_only_input_across_all_entry_paths()
+    {
+        using var fixture = new AuthoringUiFixture();
+        InstallFixture(fixture.WorkspaceRoot);
+        var plan = new global::OpenTap.TestPlan();
+        var root = new GenericListAndOptionalRefFixtureStep { Name = "Optional whitespace list fixture" };
+        root.ChildTestSteps.Add(new IndexedSuiteStep { Name = "Suite" });
+        plan.ChildTestSteps.Add(root);
+        plan.Save(Path.Combine(fixture.WorkspaceRoot, "inline-fixture.TapPlan"));
+        const string path = "tables/routes.json";
+        var initialJson = """{"routes":[{"id":" "},{"id":"B"}],"jobs":[{"rack":"R","slot":1,"route":"B","count":4,"tags":["Alpha"],"order":["B"]}]}""";
+        File.WriteAllText(Path.Combine(fixture.WorkspaceRoot, path), initialJson);
+        var workspace = fixture.ViewModel;
+        workspace.Open(fixture.WorkspaceRoot);
+        var session = workspace.OpenProcedureEditor();
+        ProgramDraft? applied = null;
+        var editor = new ProcedureEditorView(draft => applied = draft, () => { });
+        editor.LoadSession(session, null, true);
+        var window = new Window { Content = editor, Width = 920, Height = 580 };
+        window.Show();
+        try
+        {
+            editor.FindControl<TabStrip>("ProcedureMode")!.SelectedIndex = 1;
+            var tree = editor.FindControl<ListBox>("ProcedureEntries")!;
+            var table = tree.Items.Cast<ProcedureTreeRow>().Single(row => row.Item.Name == "Jobs");
+            tree.SelectedItem = table;
+            AuthoringUiFixture.Drain();
+            var rows = editor.FindControl<ListBox>("TableRows")!;
+            var apply = editor.FindControl<Button>("ApplyProcedure")!;
+            var status = editor.FindControl<TextBlock>("ProcedureStatus")!;
+            var first = session.TableRows(table.Item)[0];
+
+            // 1. Grid rejects single-space input in optional reference list while retaining pending edits and JSON.
+            Box("Count").Text = "8";
+            Box("Order").Text = " ";
+            AuthoringUiFixture.Click(apply);
+            Assert.Contains("leave it blank to clear", status.Text, StringComparison.Ordinal);
+            Assert.True(Box("Order").IsFocused);
+            Assert.Null(applied);
+            Assert.False(session.HasChanges);
+            Assert.Equal("8", Box("Count").Text);
+            Assert.Equal(initialJson, File.ReadAllText(Path.Combine(fixture.WorkspaceRoot, path)));
+
+            // 2. Single-row SetFields and AddData also reject non-empty whitespace-only input.
+            _ = Assert.Throws<InvalidDataException>(() => session.SetFields(first,
+                new Dictionary<string, string> { ["order"] = " " }));
+            _ = Assert.Throws<InvalidDataException>(() => session.AddData(table.Item,
+                new Dictionary<string, string> { ["rack"] = "R", ["slot"] = "2", ["route"] = "B", ["count"] = "1", ["tags"] = "Alpha", ["order"] = " " }));
+            Assert.False(session.HasChanges);
+            Assert.Equal(initialJson, File.ReadAllText(Path.Combine(fixture.WorkspaceRoot, path)));
+
+            // 3. Explicit zero-length input clears the optional reference list cleanly through Apply, Save, and reopen.
+            Box("Order").Text = "";
+            AuthoringUiFixture.Click(apply);
+            Assert.NotNull(applied);
+            workspace.ApplyProcedureEdit(workspace.SelectedProgram!, applied);
+            Assert.True(workspace.SaveAll().Succeeded);
+            var savedRow = JsonNode.Parse(File.ReadAllText(Path.Combine(fixture.WorkspaceRoot, path)))!["jobs"]![0]!;
+            Assert.Equal(8, (int)savedRow["count"]!);
+            Assert.True(JsonNode.DeepEquals(JsonNode.Parse("[]"), savedRow["order"]));
+
+            workspace.Open(fixture.WorkspaceRoot);
+            var reopened = workspace.OpenProcedureEditor();
+            var reopenedRow = reopened.TableRows(reopened.Items(true, "").Single(item => item.Name == "Jobs"))[0];
+            Assert.Equal("", reopened.Fields(reopenedRow).Single(field => field.Definition.Key == "order").Value);
+            Assert.Equal("8", reopened.Fields(reopenedRow).Single(field => field.Definition.Key == "count").Value);
+
+            TextBox Box(string label)
+            {
+                return rows.ContainerFromIndex(0)!.GetVisualDescendants().OfType<TextBox>()
+                    .Single(box => AutomationProperties.GetName(box)?.StartsWith($"{label}, row 1, R / 1", StringComparison.Ordinal) == true);
             }
         }
         finally { window.Close(); }

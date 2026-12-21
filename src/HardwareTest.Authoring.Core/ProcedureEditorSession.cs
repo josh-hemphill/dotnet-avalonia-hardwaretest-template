@@ -250,7 +250,9 @@ public sealed partial class ProcedureEditorSession
         if (text.Length == 0 && !field.Optional) throw new InvalidDataException($"Enter {field.Label}.");
         if (field.Kind is ProcedureFieldKind.TextList or ProcedureFieldKind.NumberList)
         {
-            if (text.Length == 0) return new JsonArray();
+            if (value.Length == 0) return new JsonArray();
+            if (text.Length == 0)
+                throw new InvalidDataException($"Enter {field.Label} without empty items between commas, or leave it blank to clear.");
             var rawSegments = value.Split(',');
             var parts = new string[rawSegments.Length];
             for (var i = 0; i < rawSegments.Length; i++)
