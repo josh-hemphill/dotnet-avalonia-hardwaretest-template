@@ -9,6 +9,7 @@ import {
   AUTHORING_WINDOWS_FILTER,
   classifyPaths,
   eventProfile,
+  runsHeavySuites,
 } from "./lib/profile.ts";
 import { formatProjects } from "./lib/format.ts";
 import { TASKS } from "./main.ts";
@@ -99,6 +100,17 @@ test("known operator UI and docs use fast; non-PR and absent diff always use ful
   assertEquals(eventProfile("pull_request"), "full");
   for (const event of ["push", "schedule", "workflow_dispatch", "unknown"]) {
     assertEquals(eventProfile(event, paths), "full");
+  }
+});
+
+test("staging PRs defer heavy cross-OS and release jobs unless ci-full or promoting to latest", () => {
+  assertEquals(runsHeavySuites("pull_request", "staging", false), false);
+  assertEquals(runsHeavySuites("pull_request", "staging", true), true);
+  for (const baseRef of ["latest", "main", "master", "", undefined]) {
+    assertEquals(runsHeavySuites("pull_request", baseRef, false), true, String(baseRef));
+  }
+  for (const event of ["push", "schedule", "workflow_dispatch", "unknown"]) {
+    assertEquals(runsHeavySuites(event, "staging", false), true, event);
   }
 });
 
