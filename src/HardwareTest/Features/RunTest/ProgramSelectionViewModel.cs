@@ -151,6 +151,7 @@ public partial class ProgramSelectionViewModel : ReactiveObject
         ReportKinds = entry.ReportKinds,
         DefaultReportKind = entry.DefaultReportKind,
         ReportTemplates = entry.ReportTemplates,
+        ReportPlotPolicy = entry.ReportPlotPolicy,
         ReportDeclarationError = entry.ReportDeclarationError,
         SelectionIncludesCleanup = entry.SelectionIncludesCleanup,
         ProgramKind = entry.ProgramKind,

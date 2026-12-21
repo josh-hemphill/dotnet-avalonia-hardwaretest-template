@@ -1,5 +1,6 @@
 using System.Text.Json;
 using HardwareTest.Authoring;
+using HardwareTest.Core.Settings;
 using HardwareTest.OpenTap.Host;
 using Xunit;
 
@@ -27,6 +28,22 @@ public sealed class BenchProgramExporterTests : IDisposable
         Assert.Equal(original, File.ReadAllBytes(PlanPath));
         Assert.Equal(sidecar, File.ReadAllBytes(PlanCompiler.SidecarPath(PlanPath)));
         Assert.Equal(7, result.Receipt.SourceRevision);
+    }
+
+    [Fact]
+    public void Plot_defaults_survive_draft_compile_and_require_a_matched_operator()
+    {
+        var defaults = new ReportPlotDefaults(TypedCap: 8, LogFrequency: true);
+        var workspace = SavedProgram(plots: defaults);
+        var source = new AuthoringDocumentStore(_root).Load(PlanId).Document!;
+        Assert.Equal(5, source.SchemaVersion);
+        Assert.Equal(defaults, source.ToDraft().Sidecar.ReportPlotPolicy);
+        source.SchemaVersion = 4;
+        _ = Assert.Throws<InvalidDataException>(source.ToDraft);
+        var result = BenchProgramExporter.Export(workspace, PlanId, _destination);
+        Assert.Equal("report-plots-v1", result.Receipt.RequiredOperatorCapability);
+        Assert.Equal(defaults, ProgramCatalog.FromFile(result.PlanPath).ReportPlotPolicy);
+        Assert.Equal(result.Receipt, BenchProgramHandoff.ValidateProgram(result.PlanPath));
     }
 
     [Theory]
@@ -104,10 +121,11 @@ public sealed class BenchProgramExporterTests : IDisposable
 
     private string PlanPath => Path.Combine(_root, PlanId + ".TapPlan");
 
-    private AuthoringWorkspace SavedProgram(string title = "Joined voltage review")
+    private AuthoringWorkspace SavedProgram(string title = "Joined voltage review", ReportPlotDefaults? plots = null)
     {
         var draft = AuthoringRecipeCatalog.Apply(MockDmmDraftFixture.Create(PlanId), AuthoringRecipeIds.Acquire);
         draft.Sidecar.DisplayName = title;
+        draft.Sidecar.ReportPlotPolicy = plots;
         new PlanCompiler().Save(draft, PlanPath);
         new AuthoringDocumentStore(_root).Save(AuthoringDocumentDto.FromDraft(draft, revision: 7,
             compiledPlanHash: AuthoringDocumentStore.ComputeHash(PlanPath),

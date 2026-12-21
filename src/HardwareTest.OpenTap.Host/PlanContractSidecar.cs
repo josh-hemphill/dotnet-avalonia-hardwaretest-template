@@ -28,6 +28,7 @@ internal static class PlanContractSidecar
         "sessionFields",
         "reportKinds",
         "reportTemplates",
+        "reportPlotPolicy",
         "defaultReportKind",
         "selectionIncludesCleanup",
         "includeSafeShutdown",

@@ -749,7 +749,7 @@ public sealed class RunTestViewModelTests
             var planPath = Path.Combine(directory.FullName, "program-identity.TapPlan");
             var sidecarPath = Path.ChangeExtension(planPath, ".program.json");
             await File.WriteAllTextAsync(planPath, "plan revision one");
-            await File.WriteAllTextAsync(sidecarPath, "{}");
+            await File.WriteAllTextAsync(sidecarPath, """{"reportPlotPolicy":{"typedCap":8,"logFrequency":true}}""");
             var planSha256 = BenchProgramHandoff.Hash(await File.ReadAllBytesAsync(planPath));
             var sidecarSha256 = BenchProgramHandoff.Hash(await File.ReadAllBytesAsync(sidecarPath));
             using var store = new FakeRunStore();
@@ -760,11 +760,14 @@ public sealed class RunTestViewModelTests
                 _ = reachedTerminalSave.TrySetResult();
                 return releaseTerminalSave.Task;
             };
+            var settings = new AppSettings { IsEngineerDebugMode = true, UseMockVisa = true, ReportLogFrequency = false };
+            var expectedPolicy = new ReportPlotPolicy(true, 8, false, false);
             var sourcesChanged = false;
             void ChangeSources()
             {
                 if (sourcesChanged) return;
                 sourcesChanged = true;
+                settings.ReportTypedPlotCap = 1;
                 File.WriteAllText(planPath, "plan revision two");
                 File.WriteAllText(sidecarPath, "{\"displayName\":\"revision two\"}");
             }
@@ -785,7 +788,6 @@ public sealed class RunTestViewModelTests
                     throw new IOException("Worker failed after admission.");
                 };
             }
-            var settings = new AppSettings { IsEngineerDebugMode = true, UseMockVisa = true };
             var vm = CreateVm(tap, settings: settings, store: store);
             vm.IsEngineerDebugMode = true;
             vm.UiScheduler = action => action();
@@ -808,6 +810,7 @@ public sealed class RunTestViewModelTests
                 Assert.True(provisional.IsInProgress);
                 Assert.Equal(planSha256, provisional.PlanSha256);
                 Assert.Equal(sidecarSha256, provisional.ProgramSidecarSha256);
+                Assert.Equal(expectedPolicy, provisional.InitialPlotPolicy);
                 Assert.Equal(selected ? RunExecutionScopes.SelectedStep : RunExecutionScopes.FullSuite,
                     provisional.ExecutionScope);
             }
@@ -822,6 +825,7 @@ public sealed class RunTestViewModelTests
             Assert.Equal(expectedResult, terminal.Result);
             Assert.Equal(planSha256, terminal.PlanSha256);
             Assert.Equal(sidecarSha256, terminal.ProgramSidecarSha256);
+            Assert.Equal(expectedPolicy, terminal.InitialPlotPolicy);
             Assert.Equal(selected ? RunExecutionScopes.SelectedStep : RunExecutionScopes.FullSuite,
                 terminal.ExecutionScope);
             Assert.True(sourcesChanged);

@@ -45,6 +45,12 @@ public static class RunExecutionScopes
             return value is { Length: 64 } && value.All(char.IsAsciiHexDigit);
         }
 
+        if (run.InitialPlotPolicy is { } policy && (run.SchemaVersion < SchemaVersions.PlotDefaultsTestRunRecord
+            || policy.TypedCap is < 0 or > ReportPlotPolicy.MaximumTypedCap))
+        {
+            throw new InvalidDataException("An initial plot policy requires run schema 8 or later and a plot limit from 0 to 64.");
+        }
+
         if (run.Selection is { } mask && (run.SchemaVersion <= SchemaVersions.PreDiagnosticTestRunRecord
             || mask.ExecutionScope is not (FullSuite or SelectedStep or DiagnosticSelection or ReferenceAcquisition)
             || mask.ExecutionScope != run.ExecutionScope || mask.StepPath != run.SelectedStepPath
@@ -176,6 +182,8 @@ public sealed class TestRunRecord
     public List<string> RequestedReportKinds { get; set; } = [];
     public string? DefaultReportKind { get; set; }
     public Dictionary<string, ReportTemplateIdentity> ReportTemplates { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    /// Effective station and program settings captured before the first working report.
+    public ReportPlotPolicy? InitialPlotPolicy { get; set; }
     public List<RunReportArtifact> Reports { get; set; } = [];
     public List<string> PlotImagePaths { get; set; } = [];
 

@@ -3,6 +3,7 @@ using System.Text.Json.Serialization;
 using HardwareTest.Core.BenchReferences;
 using HardwareTest.Core.Reporting;
 using HardwareTest.Core.Runs;
+using HardwareTest.Core.Settings;
 using HardwareTest.Core.Spectra;
 using HardwareTest.Core.StationHealth;
 
@@ -34,6 +35,7 @@ public sealed class ProgramCatalogEntry
     /// Kind opened by Results double-click / primary open (default status).
     public string DefaultReportKind { get; init; } = HardwareTest.Core.Runs.ReportKinds.Status;
     public IReadOnlyDictionary<string, string> ReportTemplates { get; init; } = new Dictionary<string, string>();
+    public ReportPlotDefaults? ReportPlotPolicy { get; init; }
     public string? ReportDeclarationError { get; init; }
     /// When true (default), Run Selected keeps SafeShutdown enabled. Set false only for software-only selection scopes.
     public bool SelectionIncludesCleanup { get; init; } = true;
@@ -65,6 +67,21 @@ public sealed class ProgramSidecar
     public ProgramSessionField[]? SessionFields { get; set; }
     public string[]? ReportKinds { get; set; }
     public string? DefaultReportKind { get; set; }
+    public ReportPlotDefaults? ReportPlotPolicy
+    {
+        get;
+        set
+        {
+            if (value is not null && (value == new ReportPlotDefaults() || value.TypedCap is < 0 or > ProgramReportContract.MaximumTypedCap))
+                throw new InvalidDataException("Supply reportPlotPolicy settings with an optional typedCap from 0 to 64.");
+            field = value;
+        }
+    }
+
+    [JsonIgnore]
+    public string RequiredOperatorCapability => ProgramReportContract.Capability(
+        ReferenceRules is { Count: > 0 }, ReportPlotPolicy is not null);
+
     public Dictionary<string, string>? ReportTemplates { get; set; }
     /// When false, Run Selected excludes SafeShutdownStep (suite-scoped cleanup only). Default true.
     public bool? SelectionIncludesCleanup { get; set; }
@@ -89,6 +106,7 @@ public sealed class ProgramSidecar
         using var document = JsonDocument.Parse(json);
         ProgramReferenceDeclarations.RequireSupportedJson(document.RootElement);
         ProgramSpectrumDeclarations.RequireSupportedJson(document.RootElement);
+        _ = ProgramReportContract.RequiredCapability(document.RootElement);
     }
 
     public static string? SpectrumDeclarationError(IReadOnlyList<SpectrumEnvelope>? envelopes, IReadOnlyList<ProgramSessionField>? fields)
@@ -202,9 +220,10 @@ public static class ProgramCatalog
 
                 try
                 {
-                    var parsed = JsonSerializer.Deserialize(
-                        File.ReadAllText(sidecarPath),
-                        ProgramCatalogJsonContext.Default.ProgramSidecar);
+                    _ = BenchProgramHandoff.ValidateProgram(file);
+                    var raw = File.ReadAllText(sidecarPath);
+                    ProgramSidecar.RequireSupportedJson(raw);
+                    var parsed = JsonSerializer.Deserialize(raw, ProgramCatalogJsonContext.Default.ProgramSidecar);
                     if (parsed is null)
                     {
                         warnings.Add($"Empty sidecar {id}.program.json");
@@ -397,6 +416,7 @@ public static class ProgramCatalog
             ReportKinds = kinds,
             DefaultReportKind = defaultKind,
             ReportTemplates = sidecar?.ReportTemplates ?? [],
+            ReportPlotPolicy = sidecar?.ReportPlotPolicy,
             ReportDeclarationError = sidecar is null ? null : PlanContractSidecar.ReportDeclarationError(sidecar),
             SelectionIncludesCleanup = sidecar?.SelectionIncludesCleanup ?? true,
             ProgramKind = ResolveProgramKind(sidecar),
@@ -439,12 +459,18 @@ public static class ProgramCatalog
             ProgramSidecar.RequireSupportedJson(raw);
             var sidecar = JsonSerializer.Deserialize(raw, ProgramCatalogJsonContext.Default.ProgramSidecar)
                 ?? throw new InvalidDataException("The program sidecar is empty.");
+            if (BenchProgramHandoff.ReadReceipt(tapPlanPath) is { } receipt
+                && receipt.RequiredOperatorCapability != sidecar.RequiredOperatorCapability)
+            {
+                throw new InvalidDataException("The bench receipt does not declare the required Operator features.");
+            }
+
             var errors = BenchReferenceEvaluator.ValidateRules(sidecar.ReferenceRules ?? []);
             if (errors.Count > 0)
                 declarationError = "This program has invalid reference requirements: " + string.Join(" ", errors);
             return sidecar;
         }
-        catch (Exception error) when (error is JsonException or IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
+        catch (Exception error) when (error is JsonException or IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
         {
             declarationError = $"Cannot read this program's sidecar: {error.Message} Restore its supported compiled sidecar and reload programs.";
             return null;
