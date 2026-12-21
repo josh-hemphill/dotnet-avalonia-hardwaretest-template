@@ -1144,18 +1144,24 @@ public sealed partial class InlineProcedureEditorTests
             Assert.False(session.HasChanges);
             Assert.Equal(initialJson, File.ReadAllText(Path.Combine(fixture.WorkspaceRoot, path)));
 
-            // 3. Single-row SetFields rejects empty segments on both unrestricted and referenced lists.
+            // 3. Single-row SetFields rejects empty segments on unrestricted, referenced, and numeric lists.
             _ = Assert.Throws<InvalidDataException>(() => session.SetFields(first,
                 new Dictionary<string, string> { ["tags"] = "Alpha,,Beta" }));
             _ = Assert.Throws<InvalidDataException>(() => session.SetFields(first,
                 new Dictionary<string, string> { ["order"] = "A, ,B" }));
+            _ = Assert.Throws<InvalidDataException>(() => session.SetFields(first,
+                new Dictionary<string, string> { ["levels"] = "1,,2" }));
+            _ = Assert.Throws<InvalidDataException>(() => session.SetFields(first,
+                new Dictionary<string, string> { ["levels"] = "1, 2," }));
             Assert.False(session.HasChanges);
 
-            // 4. AddData rejects empty segments on both unrestricted and referenced lists.
+            // 4. AddData rejects empty segments on unrestricted, referenced, and numeric lists.
             _ = Assert.Throws<InvalidDataException>(() => session.AddData(table.Item,
                 new Dictionary<string, string> { ["rack"] = "R", ["slot"] = "2", ["route"] = "B", ["count"] = "1", ["tags"] = "Alpha,,Beta", ["order"] = "A, B" }));
             _ = Assert.Throws<InvalidDataException>(() => session.AddData(table.Item,
                 new Dictionary<string, string> { ["rack"] = "R", ["slot"] = "2", ["route"] = "B", ["count"] = "1", ["tags"] = "Alpha", ["order"] = "A, ,B" }));
+            _ = Assert.Throws<InvalidDataException>(() => session.AddData(table.Item,
+                new Dictionary<string, string> { ["rack"] = "R", ["slot"] = "2", ["route"] = "B", ["count"] = "1", ["tags"] = "Alpha", ["levels"] = "1,,2" }));
             Assert.False(session.HasChanges);
             Assert.Equal(initialJson, File.ReadAllText(Path.Combine(fixture.WorkspaceRoot, path)));
 
@@ -1245,6 +1251,137 @@ public sealed partial class InlineProcedureEditorTests
             workspace.ApplyProcedureEdit(workspace.SelectedProgram!, applied);
             Assert.True(workspace.SaveAll().Succeeded);
             Assert.Null(JsonNode.Parse(File.ReadAllText(Path.Combine(fixture.WorkspaceRoot, path)))!["jobs"]![0]!["route"]);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public void Optional_reference_session_preserves_whitespace_only_id_distinct_from_clear()
+    {
+        using var fixture = new AuthoringUiFixture();
+        InstallFixture(fixture.WorkspaceRoot);
+        var plan = new global::OpenTap.TestPlan();
+        var root = new GenericListAndOptionalRefFixtureStep { Name = "Session whitespace reference fixture" };
+        root.ChildTestSteps.Add(new IndexedSuiteStep { Name = "Suite" });
+        plan.ChildTestSteps.Add(root);
+        plan.Save(Path.Combine(fixture.WorkspaceRoot, "inline-fixture.TapPlan"));
+        const string path = "tables/routes.json";
+        File.WriteAllText(Path.Combine(fixture.WorkspaceRoot, path),
+            """{"routes":[{"id":" "},{"id":"B"}],"jobs":[{"rack":"R","slot":1,"route":"B","count":1,"tags":["Alpha"],"order":["B"]}]}""");
+        var workspace = fixture.ViewModel;
+        workspace.Open(fixture.WorkspaceRoot);
+
+        var session = workspace.OpenProcedureEditor();
+        var table = session.Items(true, "").Single(item => item.Name == "Jobs");
+        var first = session.TableRows(table)[0];
+        session.SetTableFields(table, new Dictionary<(string, string), string> { [(first.Id, "route")] = " " });
+        workspace.ApplyProcedureEdit(workspace.SelectedProgram!, session.Complete());
+        Assert.True(workspace.SaveAll().Succeeded);
+        Assert.Equal(" ", JsonNode.Parse(File.ReadAllText(Path.Combine(fixture.WorkspaceRoot, path)))!["jobs"]![0]!["route"]?.GetValue<string>());
+
+        workspace.Open(fixture.WorkspaceRoot);
+        var reopened = workspace.OpenProcedureEditor();
+        var reopenedTable = reopened.Items(true, "").Single(item => item.Name == "Jobs");
+        var reopenedFirst = reopened.TableRows(reopenedTable)[0];
+        Assert.Equal(" ", reopened.Fields(reopenedFirst).Single(field => field.Definition.Key == "route").Value);
+        reopened.SetTableFields(reopenedTable, new Dictionary<(string, string), string> { [(reopenedFirst.Id, "route")] = "" });
+        workspace.ApplyProcedureEdit(workspace.SelectedProgram!, reopened.Complete());
+        Assert.True(workspace.SaveAll().Succeeded);
+        Assert.Null(JsonNode.Parse(File.ReadAllText(Path.Combine(fixture.WorkspaceRoot, path)))!["jobs"]![0]!["route"]);
+    }
+
+    [AvaloniaFact]
+    public void Add_row_preserves_exact_reference_identity_for_indexed_calibrations()
+    {
+        using var fixture = new AuthoringUiFixture();
+        InstallFixture(fixture.WorkspaceRoot);
+        var plan = new global::OpenTap.TestPlan();
+        var root = new IndexedProcedureStep { Name = "Indexed calibration identity fixture" };
+        root.ChildTestSteps.Add(new IndexedSuiteStep { Name = "Suite", CaseId = "c1" });
+        plan.ChildTestSteps.Add(root);
+        plan.Save(Path.Combine(fixture.WorkspaceRoot, "inline-fixture.TapPlan"));
+        const string path = "tables/routes.json";
+        File.WriteAllText(Path.Combine(fixture.WorkspaceRoot, path),
+            """{"routes":[{"id":"A"},{"id":"A "}],"calibrations":[{"route":"A","ohms":50}],"cases":[{"id":"c1","routes":["A"],"criteria":[{"id":"k1","low":0,"high":1,"unit":"V"}]}]}""");
+        var workspace = fixture.ViewModel;
+        workspace.Open(fixture.WorkspaceRoot);
+        var session = workspace.OpenProcedureEditor();
+        ProgramDraft? applied = null;
+        var editor = new ProcedureEditorView(draft => applied = draft, () => { });
+        editor.LoadSession(session, null, true);
+        var window = new Window { Content = editor, Width = 920, Height = 580 };
+        window.Show();
+        try
+        {
+            editor.FindControl<TabStrip>("ProcedureMode")!.SelectedIndex = 1;
+            var tree = editor.FindControl<ListBox>("ProcedureEntries")!;
+            tree.SelectedItem = tree.Items.Cast<ProcedureTreeRow>().Single(row => row.Item.Name == "Corrections");
+            AuthoringUiFixture.Drain();
+
+            // Select trailing-space route 'A ' and add calibration at unused impedance 75.
+            AuthoringUiFixture.Click(editor.FindControl<Button>("AddItem")!);
+            var form = editor.FindControl<StackPanel>("StructureForm")!;
+            var formFields = editor.FindControl<StackPanel>("StructureFields")!;
+            var formError = editor.FindControl<TextBlock>("StructureError")!;
+            var confirm = editor.FindControl<Button>("ConfirmStructure")!;
+            SelectRoute("'A '");
+            OhmsBox().Text = "75";
+            AuthoringUiFixture.Click(confirm);
+            Assert.False(form.IsVisible);
+
+            // Re-adding ('A ', 75) must be rejected as a duplicate.
+            tree.SelectedItem = tree.Items.Cast<ProcedureTreeRow>().Single(row => row.Item.Name == "Corrections");
+            AuthoringUiFixture.Drain();
+            AuthoringUiFixture.Click(editor.FindControl<Button>("AddItem")!);
+            SelectRoute("'A '");
+            OhmsBox().Text = "75";
+            AuthoringUiFixture.Click(confirm);
+            Assert.True(form.IsVisible);
+            Assert.True(formError.IsVisible);
+            Assert.Contains("already contains a row with that identity", formError.Text, StringComparison.Ordinal);
+
+            // Adding distinct route "A" at the same impedance 75 must succeed.
+            SelectRoute("A");
+            AuthoringUiFixture.Click(confirm);
+            Assert.False(form.IsVisible);
+
+            AuthoringUiFixture.Click(editor.FindControl<Button>("ApplyProcedure")!);
+            Assert.NotNull(applied);
+            workspace.ApplyProcedureEdit(workspace.SelectedProgram!, applied);
+            Assert.True(workspace.SaveAll().Succeeded);
+
+            var savedCalibrations = JsonNode.Parse(File.ReadAllText(Path.Combine(fixture.WorkspaceRoot, path)))!["calibrations"]!.AsArray();
+            Assert.Equal(3, savedCalibrations.Count);
+            Assert.Equal("A ", savedCalibrations[1]!["route"]!.GetValue<string>());
+            Assert.Equal(75, savedCalibrations[1]!["ohms"]!.GetValue<int>());
+            Assert.Equal("A", savedCalibrations[2]!["route"]!.GetValue<string>());
+            Assert.Equal(75, savedCalibrations[2]!["ohms"]!.GetValue<int>());
+
+            workspace.Open(fixture.WorkspaceRoot);
+            var reopened = workspace.OpenProcedureEditor();
+            var routeRows = reopened.TableRows(reopened.Items(true, "").Single(item => item.Name == "Routes"));
+            var routeA = routeRows.Single(row => row.Name == "A");
+            var routeASpace = routeRows.Single(row => row.Name == "A ");
+            var relatedA = reopened.Related(routeA).Select(item => item.Name).ToArray();
+            var relatedASpace = reopened.Related(routeASpace).Select(item => item.Name).ToArray();
+            Assert.Contains("A / 50", relatedA);
+            Assert.Contains("A / 75", relatedA);
+            Assert.DoesNotContain("A  / 75", relatedA);
+            Assert.Contains("A  / 75", relatedASpace);
+            Assert.DoesNotContain("A / 75", relatedASpace);
+
+            void SelectRoute(string label)
+            {
+                var picker = formFields.GetVisualDescendants().OfType<ComboBox>()
+                    .Single(box => string.Equals(AutomationProperties.GetName(box), "Route", StringComparison.Ordinal));
+                picker.SelectedItem = picker.Items.Cast<object>().Single(option => option.ToString() == label);
+            }
+
+            TextBox OhmsBox()
+            {
+                return formFields.GetVisualDescendants().OfType<TextBox>()
+                    .Single(box => string.Equals(AutomationProperties.GetName(box), "Ohms", StringComparison.Ordinal));
+            }
         }
         finally { window.Close(); }
     }
@@ -1346,7 +1483,8 @@ public sealed class GenericListAndOptionalRefFixtureStep : global::OpenTap.TestS
                 new("route", "Route", ProcedureFieldKind.Text, "routes", Optional: true),
                 new("count", "Count", ProcedureFieldKind.Integer),
                 new("tags", "Tags", ProcedureFieldKind.TextList),
-                new("order", "Order", ProcedureFieldKind.TextList, "routes", Optional: true)
+                new("order", "Order", ProcedureFieldKind.TextList, "routes", Optional: true),
+                new("levels", "Levels", ProcedureFieldKind.NumberList, Optional: true)
             ])], [])]);
 
     public void ValidateAuthoring() { }

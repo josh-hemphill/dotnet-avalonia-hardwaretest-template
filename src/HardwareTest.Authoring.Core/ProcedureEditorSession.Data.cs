@@ -131,7 +131,7 @@ public sealed partial class ProcedureEditorSession
             var value = values.GetValueOrDefault(field.Definition.Key) ?? field.Value;
             var identity = schema.IdentityFields.Contains(field.Definition.Key);
             if (value.Length == 0 && field.Definition.Optional && field.Definition.Kind != ProcedureFieldKind.Text && !identity) continue;
-            var raw = identity ? value.Trim() : value;
+            var raw = identity && field.Definition.ReferenceTable is null ? value.Trim() : value;
             var parsed = Parse(field.Definition, raw);
             EnsureLosslessReferenceChoices(field, parsed);
             node[field.Definition.Key] = parsed;
