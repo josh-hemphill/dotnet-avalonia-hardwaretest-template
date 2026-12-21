@@ -334,7 +334,7 @@ public partial class InstrumentsViewModel : ReactiveObject
 
         if (!supports)
         {
-            Status = $"Skipping *IDN? for '{address}' (interface not typically message-based). Narrow with hints, then pick USB/TCPIP/GPIB/ASRL/MOCK.";
+            Status = $"Skipping *IDN? for '{address}' (interface not typically message-based). Verify the model and asset label manually.";
             return;
         }
 

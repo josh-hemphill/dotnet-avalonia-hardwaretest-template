@@ -105,7 +105,8 @@ public partial class RunTestViewModel
             var beforeArtifacts = ReadReferenceArtifactHashes(program);
             // A host may already own the exact initial plan (for example restored replay
             // evidence). Adopt it once; a later failed/changed selection must load again.
-            var canAdoptInitialHostPlan = !_hasAttemptedProgramLoad && version == 1 && assignments.Length == 0;
+            var canAdoptInitialHostPlan = !_hasAttemptedProgramLoad && version == 1 && assignments.Length == 0
+                && !_referenceStation.InstrumentSlots.Any(slot => slot.ProjectedOverride is not null);
             _hasAttemptedProgramLoad = true;
             await RunOnUiAsync(() =>
             {

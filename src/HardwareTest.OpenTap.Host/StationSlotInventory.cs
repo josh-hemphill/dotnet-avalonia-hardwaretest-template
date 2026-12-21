@@ -1,3 +1,4 @@
+using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Settings;
 using OpenTap;
 
@@ -87,8 +88,12 @@ public sealed class StationSlotInventory
         try
         {
             var resolved = _discovery.Resolve(_discovery.PlanId, "discovery", new("", address));
+            // The discovery spelling may describe a different interface from
+            // the approved target. Only the latter reaches the session factory.
+            var target = VisaResourceParser.Parse(resolved.Address);
+            if (!target.SupportsMessageQuery || (!_useMockVisa && target.Interface == "MOCK")) return null;
             return _discovery.Capabilities(resolved.Address) is null
-                && (!_scripted || resolved.Address.StartsWith("MOCK::", StringComparison.OrdinalIgnoreCase))
+                && (!_scripted || MockResourceGuard.LooksLikeMockResource(resolved.Address))
                 ? resolved.Address : null;
         }
         catch (ArgumentException) { return null; }

@@ -35,6 +35,69 @@ public sealed class OperatorSavedBindingTests
         HostBusOwnership.RegisterAlias(DemoAlias, Demo);
     }
 
+    [AvaloniaFact]
+    public async Task Full_run_rechecks_the_unbound_authored_slot_after_a_temporary_debug_binding()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        var session = new OperatorSession();
+        try
+        {
+            const string id = "temporary-binding";
+            var path = Path.Combine(root.FullName, id + ".TapPlan");
+            var plan = new TestPlan();
+            var acquire = new AcquireVoltageStep
+            {
+                Name = "Acquire",
+                Instrument = new MockDmmInstrument { Name = "Meter", ResourceName = string.Empty },
+            };
+            plan.ChildTestSteps.Add(acquire);
+            plan.ChildTestSteps.Add(new SafeShutdownStep());
+            plan.Save(path);
+
+            var settings = new AppSettings { DataDirectory = root.FullName, UseMockVisa = true, IsEngineerDebugMode = true };
+            var host = new OpenTapSession(settings);
+            var execution = new RecordingExecution(host);
+            var runs = new FileRunStore(Path.Combine(root.FullName, "runs"));
+            using var reports = new TypstReportService(runs, settings);
+            var board = new RunTestViewModel(host, execution, host, session, new RunControl(new VisaSessionGate()),
+                reports, runs, settings);
+            board.ProgramSelection.RequestPlanFilePath = _ => Task.FromResult<string?>(path);
+            await board.ProgramSelection.OpenPlanFileCommand.ExecuteAsync();
+            Assert.True(board.IsSelectedProgramReady, board.ProgramDetailsText);
+            Assert.Empty(Assert.Single(host.InstrumentSlots).ResourceName);
+
+            board.ApplySelectionFromInspect(Assert.Single(host.StepTree, step => step.Id == acquire.Id.ToString()).Path);
+            board.StationOverrides.DebugSlotName = "Meter";
+            board.StationOverrides.DebugResource = "MOCK::TEMPORARY";
+            await board.StationOverrides.ApplyDebugPatchCommand.ExecuteAsync();
+            var temporary = Assert.Single(host.InstrumentSlots);
+            Assert.Equal("MOCK::TEMPORARY", temporary.ProjectedOverride);
+            Assert.Equal("MOCK::TEMPORARY", temporary.ResourceName);
+            Assert.Empty(board.StationOverrides.BuildStationProfile().SlotToResource);
+
+            var requests = new List<StationBindRequestedEventArgs>();
+            board.NavigateToInstrumentsRequested += (_, request) => requests.Add(request);
+            board.SessionPanel.DutSerialInput = "BINDING-TEST";
+            board.SessionPanel.OperatorInput = "Fixture operator";
+            await board.SessionPanel.ConfirmSessionCommand.ExecuteAsync();
+            Assert.True(board.CanStartRun, board.CanStartRunTip);
+            await board.Run.RunCommand.ExecuteAsync();
+
+            Assert.Contains("unbound", board.Status, StringComparison.OrdinalIgnoreCase);
+            var request = Assert.Single(requests);
+            Assert.Equal(id, request.PlanId);
+            Assert.Equal("Meter", Assert.Single(request.SlotNames));
+            Assert.Empty(execution.Resources);
+            Assert.Null(board.LastRunId);
+            Assert.Empty(await runs.ListAsync());
+        }
+        finally
+        {
+            session.ChangeSession();
+            root.Delete(recursive: true);
+        }
+    }
+
     [AvaloniaTheory]
     [InlineData(Alternate, DemoAlias, Authored)]
     [InlineData(Conflict, AlternateAlias, Authored)]

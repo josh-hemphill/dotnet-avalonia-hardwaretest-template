@@ -33,7 +33,7 @@ Use a canonical `GPIB<n>::<primary>::INSTR` or `GPIB<n>::<primary>::<secondary>:
 
 Two slots using the same model can use different addresses. If enabled registered slots share an address, compare their driver, channels, outputs, commissioning, execution policy and effective I/O timeouts. A mismatch warns on both rows. Match the declarations or assign separate devices before running them together. Run evaluates the steps that will participate, including required cleanup. Verify the resulting equipment before operating it.
 
-Saving a changed address in Instruments reloads the selected idle program in Run. After a change, check its bindings and reselect any temporary diagnostic settings. Other programs retain their assignments. Use the same approved aliases in Operator and each Worker. Alias registration is local to each process. For portable programs use explicit device addresses when the installations differ.
+Saving a changed address in Instruments reloads the selected idle program in Run. After a change, check its bindings and reselect any temporary diagnostic settings. Other programs retain their assignments. Before a full run, Operator replaces temporary debug bindings with the saved assignments or authored defaults and checks readiness again. Use the same approved aliases in Operator and each Worker. Alias registration is local to each process. For portable programs use explicit device addresses when the installations differ.
 
 #### Upgrade an existing station
 
@@ -43,7 +43,7 @@ Use up to 1,024 distinct overrides per program. Each slot name and address must 
 
 Operator displays a saved identity only when its exact resolved address and mock or physical mode match. Earlier records without a mode stay in `station-idn.json` until replaced. Query again on a supported connection. Discovery checks all programs sharing the address even when the program list is filtered. Run checks the resolved address for a saved alias and uses it for bench reference comparisons. Review and reacquire affected references after upgrading or changing an alias target, even if its name stays the same. For rollback, restore the paired binaries and the matching settings and identity history backup. Retain newer run evidence separately.
 
-This inspection opens no equipment. Ordinary mock VISA ignores physical route defaults. An approved scripted native simulation uses its configured routes and mock serial mappings. A ready slot describes the installation settings only. Run still checks the selected steps and station policy. Changes to the station connection invalidate pending identity replies. Refresh the slots before trying again. Generic VISA identity queries are unavailable on native boards. Verify the model and asset label manually using the device procedure.
+This inspection opens no equipment. Ordinary mock VISA ignores physical route defaults. An approved scripted native simulation uses its configured routes and mock serial mappings. A ready slot describes the installation settings only. Run still checks the selected steps and station policy. Changes to the station connection invalidate pending identity replies. Refresh the slots before trying again. Generic VISA identity queries are unavailable on native boards or for mock targets in physical mode. The resolved address must support message queries even when the discovery list shows a USB or other message-based alias. Verify the model and asset label manually using the device procedure.
 
 ### Set a transfer timeout
 

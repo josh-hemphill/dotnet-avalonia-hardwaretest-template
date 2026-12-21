@@ -14,6 +14,10 @@ public sealed class InstrumentsStationBindingsTests
     private const string Alias = "bench-meter-234";
     private const string UsbAlias = "USB-meter";
     private const string UsbTarget = "USB0::0x1234::0x5678::SerialAbC::INSTR";
+    private const string DemoAlias = "station-demo-meter-236";
+    private const string DemoTarget = "MOCK::REFERENCE-METER-236";
+    private const string PxiAlias = "USB-meter-236";
+    private const string PxiTarget = "PXI0::236::INSTR";
 
     // The first session seals aliases for this test process. Register the
     // fixture before any other test can create a Worker or open a session.
@@ -22,6 +26,8 @@ public sealed class InstrumentsStationBindingsTests
     {
         HostBusOwnership.RegisterAlias(Alias, Canonical);
         HostBusOwnership.RegisterAlias(UsbAlias, UsbTarget);
+        HostBusOwnership.RegisterAlias(DemoAlias, DemoTarget);
+        HostBusOwnership.RegisterAlias(PxiAlias, PxiTarget);
     }
 
     private static string WriteMeterPlan(string id, string driverId = "")
@@ -248,6 +254,65 @@ public sealed class InstrumentsStationBindingsTests
         store.LastPersistenceError = null;
         await vm.RemoveInvalidCommand.ExecuteAsync();
         Assert.Equal("MOCK::draft", Assert.Single(store.AppSettings.PlanSlotOverrides).Resource);
+    }
+
+    [Theory]
+    [InlineData(DemoAlias, DemoTarget, "slot")]
+    [InlineData(DemoTarget, DemoTarget, "slot")]
+    [InlineData(DemoTarget, DemoTarget, "visa")]
+    [InlineData(DemoAlias, DemoTarget, "opentap")]
+    [InlineData(PxiAlias, PxiTarget, "slot")]
+    [InlineData(PxiAlias, PxiTarget, "visa")]
+    [InlineData(PxiAlias, PxiTarget, "opentap")]
+    [InlineData(PxiTarget, PxiTarget, "visa")]
+    public async Task Physical_identity_also_requires_a_supported_resolved_target(string address, string target, string source)
+    {
+        var store = new FakeSettingsStore();
+        store.AppSettings.UseMockVisa = false;
+        store.AppSettings.PlanSlotOverrides = [new() { PlanId = "sample", SlotName = "DMM", Resource = address }];
+        var sessions = new RefusingVisa();
+        var vm = new InstrumentsViewModel(store, new FakeVisaDiscovery(), new FakeOpenTapSession(), sessions);
+        vm.FocusProgram("sample", "DMM");
+        var meter = Assert.IsType<SlotOverrideItemViewModel>(vm.SelectedSlot);
+        Assert.Equal(target, meter.EffectiveResource);
+        if (source != "slot") vm.SelectedSlot = null;
+        if (source == "visa")
+        {
+            vm.SelectedVisa = new() { Resource = address, Description = "Meter", SupportsMessageQuery = true };
+        }
+        if (source == "opentap")
+        {
+            vm.SelectedOpenTap = new() { Address = address, Source = "OpenTAP", Kind = "VisaAddress", SupportsMessageQuery = true };
+        }
+
+        await vm.QuerySelectedIdnCommand.ExecuteAsync();
+
+        Assert.Equal(0, sessions.Opens);
+        Assert.False(meter.HasLastIdn);
+        Assert.False(vm.SelectedVisa?.HasIdn ?? false);
+        Assert.False(vm.SelectedOpenTap?.HasIdn ?? false);
+        Assert.Contains("manually", vm.Status, StringComparison.Ordinal);
+        Assert.DoesNotContain("Query *IDN?", vm.CommissionTitle, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Demo_alias_can_still_be_queried_in_mock_mode()
+    {
+        var store = new FakeSettingsStore();
+        store.AppSettings.UseMockVisa = true;
+        store.AppSettings.PlanSlotOverrides = [new() { PlanId = "sample", SlotName = "DMM", Resource = DemoAlias }];
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var history = new FileStationIdnStore(folder.FullName);
+            var vm = new InstrumentsViewModel(store, new FakeVisaDiscovery(), new FakeOpenTapSession(),
+                new MockVisaSessionFactory(new VisaSessionGate()), idnStore: history);
+            vm.FocusProgram("sample", "DMM");
+            await vm.QuerySelectedIdnCommand.ExecuteAsync();
+            Assert.True(vm.SelectedSlot!.HasLastIdn, vm.Status);
+            Assert.Equal(DemoTarget, Assert.Single(history.List()).Resource);
+        }
+        finally { folder.Delete(recursive: true); }
     }
 
     [Fact]
