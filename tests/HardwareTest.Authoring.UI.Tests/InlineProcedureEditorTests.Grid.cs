@@ -612,6 +612,110 @@ public sealed partial class InlineProcedureEditorTests
         }
         finally { window.Close(); }
     }
+
+    [AvaloniaFact]
+    public void Grid_rejects_ambiguous_reference_list_edits_while_preserving_ordinary_edits_through_review_apply_and_save()
+    {
+        using var fixture = new AuthoringUiFixture();
+        InstallFixture(fixture.WorkspaceRoot);
+        var plan = new global::OpenTap.TestPlan();
+        var root = new GridFixtureStep { Name = "Ambiguous reference list fixture" };
+        root.ChildTestSteps.Add(new IndexedSuiteStep { Name = "Suite" });
+        plan.ChildTestSteps.Add(root);
+        plan.Save(Path.Combine(fixture.WorkspaceRoot, "inline-fixture.TapPlan"));
+        const string path = "tables/routes.json";
+        var initialJson = """{"routes":[{"id":"A"},{"id":"A "},{"id":"B"},{"id":"C"},{"id":"D,E"}],"jobs":[{"rack":"R","slot":1,"route":"B","enabled":true,"count":4,"levels":[1],"order":["A ","B"]},{"rack":"R","slot":2,"route":"B","enabled":true,"count":2,"levels":[1],"order":["D,E","B"]},{"rack":"R","slot":3,"route":"B","enabled":true,"count":1,"levels":[1],"order":["B","C"]}]}""";
+        File.WriteAllText(Path.Combine(fixture.WorkspaceRoot, path), initialJson);
+        var workspace = fixture.ViewModel;
+        workspace.Open(fixture.WorkspaceRoot);
+        var session = workspace.OpenProcedureEditor();
+        ProgramDraft? applied = null;
+        var editor = new ProcedureEditorView(draft => applied = draft, () => { });
+        editor.LoadSession(session, null, true);
+        var window = new Window { Content = editor, Width = 920, Height = 580 };
+        window.Show();
+        try
+        {
+            editor.FindControl<TabStrip>("ProcedureMode")!.SelectedIndex = 1;
+            var tree = editor.FindControl<ListBox>("ProcedureEntries")!;
+            var table = tree.Items.Cast<ProcedureTreeRow>().Single(row => row.Item.Name == "Jobs");
+            tree.SelectedItem = table;
+            AuthoringUiFixture.Drain();
+            var rows = editor.FindControl<ListBox>("TableRows")!;
+            var review = editor.FindControl<Button>("ReviewDraft")!;
+            var apply = editor.FindControl<Button>("ApplyProcedure")!;
+            var status = editor.FindControl<TextBlock>("ProcedureStatus")!;
+            var tableRows = session.TableRows(table.Item);
+
+            // Stage a second valid pending edit on row 3 alongside an ambiguous trailing-whitespace reference edit on row 1.
+            RowBox(2, "Count").Text = "7";
+            RowBox(0, "Order").Text = "A , C";
+            Assert.True(editor.HasLocalEdits);
+            AuthoringUiFixture.Click(review);
+            Assert.Contains("leading/trailing whitespace", status.Text, StringComparison.Ordinal);
+            Assert.True(RowBox(0, "Order").IsFocused);
+            Assert.False(session.HasChanges);
+            Assert.True(editor.HasLocalEdits);
+            Assert.Equal("1", session.Fields(tableRows[2]).Single(field => field.Definition.Key == "count").Value);
+            Assert.Equal(1, session.IndexBuildCount);
+
+            AuthoringUiFixture.Click(apply);
+            Assert.Contains("leading/trailing whitespace", status.Text, StringComparison.Ordinal);
+            Assert.Null(applied);
+            Assert.False(session.HasChanges);
+            Assert.Equal(initialJson, File.ReadAllText(Path.Combine(fixture.WorkspaceRoot, path)));
+            RowBox(0, "Order").Text = "A , B";
+
+            // Embedded comma in an existing reference ID must also be rejected atomically without losing row 3's pending edit.
+            RowBox(1, "Order").Text = "D,E, C";
+            AuthoringUiFixture.Click(apply);
+            Assert.Contains("comma or leading/trailing whitespace", status.Text, StringComparison.Ordinal);
+            Assert.True(RowBox(1, "Order").IsFocused);
+            Assert.Null(applied);
+            Assert.False(session.HasChanges);
+            Assert.Equal("7", RowBox(2, "Count").Text);
+            RowBox(1, "Order").Text = "D,E, B";
+
+            // Entering a target whose trimmed form collides with a whitespace-padded ID in the reference table must also fail closed.
+            RowBox(2, "Order").Text = "A, C";
+            AuthoringUiFixture.Click(apply);
+            Assert.Contains("'A '", status.Text, StringComparison.Ordinal);
+            Assert.True(RowBox(2, "Order").IsFocused);
+            Assert.Null(applied);
+            Assert.False(session.HasChanges);
+
+            // Ordinary unambiguous reference edits + the second valid pending edit succeed through Review, Apply, Save, and reopen.
+            RowBox(2, "Order").Text = "C, B";
+            AuthoringUiFixture.Click(review);
+            Assert.True(session.HasChanges);
+            AuthoringUiFixture.Click(apply);
+            Assert.NotNull(applied);
+            workspace.ApplyProcedureEdit(workspace.SelectedProgram!, applied);
+            Assert.True(workspace.SaveAll().Succeeded);
+
+            var savedText = File.ReadAllText(Path.Combine(fixture.WorkspaceRoot, path));
+            var savedJobs = JsonNode.Parse(savedText)!["jobs"]!;
+            Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""["A ","B"]"""), savedJobs[0]!["order"]));
+            Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""["D,E","B"]"""), savedJobs[1]!["order"]));
+            Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""["C","B"]"""), savedJobs[2]!["order"]));
+            Assert.Equal(7, (int)savedJobs[2]!["count"]!);
+
+            workspace.Open(fixture.WorkspaceRoot);
+            var reopened = workspace.OpenProcedureEditor();
+            var reopenedJobs = reopened.TableRows(reopened.Items(true, "").Single(item => item.Name == "Jobs"));
+            Assert.Equal("A , B", reopened.Fields(reopenedJobs[0]).Single(field => field.Definition.Key == "order").Value);
+            Assert.Equal("D,E, B", reopened.Fields(reopenedJobs[1]).Single(field => field.Definition.Key == "order").Value);
+            Assert.Equal("C, B", reopened.Fields(reopenedJobs[2]).Single(field => field.Definition.Key == "order").Value);
+            Assert.Equal("7", reopened.Fields(reopenedJobs[2]).Single(field => field.Definition.Key == "count").Value);
+
+            TextBox RowBox(int rowIndex, string label)
+            {
+                return rows.ContainerFromIndex(rowIndex)!.GetVisualDescendants().OfType<TextBox>()
+                    .Single(box => AutomationProperties.GetName(box)?.StartsWith($"{label}, row {rowIndex + 1}, R / {rowIndex + 1}", StringComparison.Ordinal) == true);
+            }
+        }
+        finally { window.Close(); }
+    }
 }
 
 [global::OpenTap.AllowAnyChild]

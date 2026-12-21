@@ -137,8 +137,15 @@ public sealed partial class ProcedureEditorSession
     public void SetFields(ProcedureEditorItem item, IReadOnlyDictionary<string, string> values)
     {
         EnsureEditable();
+        var current = item.IsStep ? null : FindData(item.Id);
         var changes = Fields(item).Where(field => !field.ReadOnly && values.TryGetValue(field.Definition.Key, out var value) && value != field.Value)
-            .Select(field => (field.Definition, Value: Parse(field.Definition, values[field.Definition.Key]))).ToArray();
+            .Select(field =>
+            {
+                var raw = values[field.Definition.Key];
+                var parsed = Parse(field.Definition, raw);
+                if (current is not null) EnsureLosslessReferenceList(field, current.Node[field.Definition.Key], parsed, raw);
+                return (field.Definition, Value: parsed);
+            }).ToArray();
         if (changes.Length == 0) return;
         if (item.IsStep)
         {
