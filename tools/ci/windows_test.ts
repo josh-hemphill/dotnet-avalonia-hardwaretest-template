@@ -13,7 +13,7 @@ test("Windows partitions include core and blocking E2E on both profiles", async 
     ]);
     const parent = await readFile(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
     const suite = await readFile(new URL("../../.github/workflows/ci-suite.yml", import.meta.url), "utf8");
-    assert.match(parent, /windows:\s+needs: policy\s+strategy:\s+fail-fast: false\s+matrix:\s+suite: .*fromJSON\(needs.policy.outputs.windows_suites\)/);
+    assert.match(parent, /windows:\s+needs: policy\s+if: needs\.policy\.outputs\.heavy == 'true'\s+strategy:\s+fail-fast: false\s+matrix:\s+suite: .*fromJSON\(needs\.policy\.outputs\.windows_suites\)/);
     assert.match(parent, /needs: \[policy, windows, publish-win\]/);
     assert.match(suite, /windows-e2e\)\s+pnpm exec node tools\/ci\/main.ts test:e2e --rid "\$CI_RID"\s+;;/);
     assert.match(suite, /windows-smoke\)\s+.*test:host .*--profile windows-smoke --host-part smoke\s+.*test:authoring-ui .*--profile windows-smoke/);

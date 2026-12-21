@@ -53,9 +53,26 @@ The root `package.json` owns the pnpm and Node pins. Run scripts through `pnpm` 
 | `test:e2e` (Avalonia headless) | Required | **Advisory** (`E2E smoke (advisory on Linux)` + `continue-on-error`) |
 | Event Log sink, `win-x64` TypstInterop, WinExe | Covered | Not testable |
 
-## CI image (`Containerfile.ci`)
+## CI image (`Containerfile.ci`) and `tools/local-ci.py`
 
-Base: .NET 10.0.302 SDK (noble amd64), **pinned by digest**. Adds Node.js, fontconfig/Skia-ish deps for headless Avalonia, non-root `ciuser`, NuGet cache under `/home/ciuser/.nuget/packages`.
+Base: .NET 10.0.302 SDK (noble amd64), **pinned by digest**. Adds Node.js, pnpm, Python 3, `libssl-dev`, and fontconfig/Skia-ish deps for headless Avalonia, non-root `ciuser`, NuGet cache under `/home/ciuser/.nuget/packages`.
+
+You can run any Linux CI suite locally inside that OCI container via [`tools/local-ci.py`](../tools/local-ci.py) (auto-detects Podman or Docker, handles git worktrees, and persists NuGet/pnpm caches in the `hardwaretest-ci-cache` volume):
+
+```bash
+python3 tools/local-ci.py --list
+python3 tools/local-ci.py pr            # all 4 Linux PR suites (quality, vm, ui, host)
+python3 tools/local-ci.py host          # Authoring.Tests + native Linux worker-supervisor
+python3 tools/local-ci.py vm            # ViewModels, core host, and architecture tests
+python3 tools/local-ci.py ui            # Authoring UI + advisory Linux E2E
+python3 tools/local-ci.py quality       # format, audit, coverage, tools/ci and local-ci tests
+python3 tools/local-ci.py publish       # linux-x64 publish + verify
+python3 tools/local-ci.py report-worker # PDF report worker verification + report tests
+python3 tools/local-ci.py release       # linux-x64 release bundle verification
+python3 tools/local-ci.py shell         # interactive bash shell in the CI container
+```
+
+Direct `podman run` invocation remains supported:
 
 ```bash
 podman build -t localhost/hardwaretest-ci:latest -f Containerfile.ci .
@@ -68,6 +85,23 @@ podman run --rm \
 ```
 
 `verify` inside that run asserts `--version` and `--print-config` (DataDirectory overlay provenance) against the published `linux-x64` binary.
+
+### Local Windows CI via dedicated `ghcr.io/dockur/windows` KVM container
+
+On Linux hosts with `/dev/kvm`, [`tools/local-ci.py`](../tools/local-ci.py) can run the Windows CI suites inside a dedicated, project-isolated `ghcr.io/dockur/windows` container (`hardwaretest-ci-windows`, storage volume `hardwaretest-ci-windows-storage`, ports `2223`/`8008`/`3391` so it does not collide with `WinApps` or other project VMs):
+
+```bash
+python3 tools/local-ci.py win-up                                         # boots dedicated VM & auto-provisions toolchain via /oem
+python3 tools/local-ci.py win-status                                     # inspect container state
+python3 tools/local-ci.py --target windows windows                       # core build, VM, core host, arch, native-windows MSVC check
+python3 tools/local-ci.py --target windows windows-e2e                   # blocking Windows E2E tests
+python3 tools/local-ci.py --target windows windows-ui                    # Windows Authoring UI tests
+python3 tools/local-ci.py --target windows windows-authoring --authoring-group workflows
+python3 tools/local-ci.py --target windows publish                       # win-x64 publish + verify
+python3 tools/local-ci.py --target windows report-worker                 # win-x64 PDF report worker + report tests
+python3 tools/local-ci.py --target windows release                       # win-x64 release bundle verification
+python3 tools/local-ci.py win-down                                       # stops container (preserves storage volume)
+```
 
 ## NuGet lockfiles
 
@@ -116,11 +150,16 @@ podman run --rm localhost/hardwaretest-appliance:stub
 
 Product layout and publish flags: [appliance-linux.md](appliance-linux.md). No `session/` resume file exists — operator session state is in-process only.
 
-## GitHub Actions
+## GitHub Actions and `staging` → `latest` promotion
 
-[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) is a thin runner over the Node.js tasks:
+[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) is a thin runner over the Node.js tasks, split into two PR tiers so rapid iteration is not blocked by Windows/macOS runner queues:
 
-- **windows-latest** — primary shipping matrix (`win-x64`), including required E2E and coverage.
+- **Development PRs targeting `staging`:** run the four Linux suites (`host`, `ui`, `vm`, `quality`) and cancel superseded in-progress runs automatically. The heavier Windows matrix (`windows`, `windows-e2e`, `windows-ui`, `windows-authoring-*`, `native-windows`), `publish-win`/`publish-linux`, `report-worker` (3 OSes), and [`release.yml`](../.github/workflows/release.yml) are deferred.
+- **Promotion PRs targeting `latest`** (e.g., `staging` → `latest`), **`push` to `latest`**, nightly **`schedule`**, and **`workflow_dispatch`** automatically run the full cross-OS matrix, publish verification, `report-worker`, and release bundle workflows.
+- Add the **`ci-full`** label to any PR targeting `staging` to opt into the full matrix early before promotion.
+
+Workflow invariants:
+- **windows-latest** — primary shipping matrix (`win-x64`), including required E2E and coverage on full runs.
 - **ubuntu-latest** — `linux-x64` build / host / VM / arch / coverage / publish / verify; E2E is **advisory** (step name says so; `continue-on-error`).
 - Actions are pinned by commit SHA. Workflow default token is `contents: read`; artifact-upload jobs add `actions: write`. Jobs have `timeout-minutes` and PR concurrency cancel-in-progress.
 - Publish artifacts retain self-contained outputs for demo pulls.
