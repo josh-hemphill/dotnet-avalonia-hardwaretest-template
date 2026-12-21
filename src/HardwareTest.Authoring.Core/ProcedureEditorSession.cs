@@ -142,8 +142,9 @@ public sealed partial class ProcedureEditorSession
             .Select(field =>
             {
                 var raw = values[field.Definition.Key];
+                if (current is not null) EnsureEditableTextList(field.Definition, current.Node[field.Definition.Key]);
                 var parsed = Parse(field.Definition, raw);
-                if (current is not null) EnsureLosslessTextList(field, current.Node[field.Definition.Key], parsed, raw);
+                if (current is not null) EnsureLosslessReferenceChoices(field, parsed);
                 return (field.Definition, Value: parsed);
             }).ToArray();
         if (changes.Length == 0) return;
@@ -239,19 +240,36 @@ public sealed partial class ProcedureEditorSession
     private static JsonNode? Parse(ProcedureField field, string value)
     {
         var text = value.Trim();
-        if (text.Length == 0 && field.Optional && field.Kind == ProcedureFieldKind.Text) return null;
+        if (field.Optional && field.Kind == ProcedureFieldKind.Text
+            && (value.Length == 0 || (text.Length == 0 && field.ReferenceTable is null)))
+        {
+            return null;
+        }
+        if (field.Kind == ProcedureFieldKind.Text && field.ReferenceTable is not null && value.Length > 0)
+            return JsonValue.Create(value);
         if (text.Length == 0 && !field.Optional) throw new InvalidDataException($"Enter {field.Label}.");
-        var parts = text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        if (parts.Length == 0 && !field.Optional && field.Kind is ProcedureFieldKind.TextList or ProcedureFieldKind.NumberList)
-            throw new InvalidDataException($"Enter {field.Label}.");
+        if (field.Kind is ProcedureFieldKind.TextList or ProcedureFieldKind.NumberList)
+        {
+            if (text.Length == 0) return new JsonArray();
+            var rawSegments = value.Split(',');
+            var parts = new string[rawSegments.Length];
+            for (var i = 0; i < rawSegments.Length; i++)
+            {
+                var segment = rawSegments[i].Trim();
+                if (segment.Length == 0)
+                    throw new InvalidDataException($"Enter {field.Label} without empty items between commas.");
+                parts[i] = segment;
+            }
+            return field.Kind == ProcedureFieldKind.TextList
+                ? new JsonArray([.. parts.Select(part => (JsonNode?)JsonValue.Create(part))])
+                : new JsonArray([.. parts.Select(part => (JsonNode?)JsonValue.Create(Number(field, part)))]);
+        }
         return field.Kind switch
         {
             ProcedureFieldKind.Text or ProcedureFieldKind.Instrument => JsonValue.Create(value),
             ProcedureFieldKind.Boolean when bool.TryParse(text, out var flag) => JsonValue.Create(flag),
             ProcedureFieldKind.Integer when int.TryParse(text, CultureInfo.InvariantCulture, out var integer) => JsonValue.Create(integer),
             ProcedureFieldKind.Number => JsonValue.Create(Number(field, text)),
-            ProcedureFieldKind.TextList => new JsonArray([.. parts.Select(part => (JsonNode?)JsonValue.Create(part))]),
-            ProcedureFieldKind.NumberList => new JsonArray([.. parts.Select(part => (JsonNode?)JsonValue.Create(Number(field, part)))]),
             _ => throw new InvalidDataException($"Enter {field.Label} as {field.Kind.ToString().ToLowerInvariant()}.")
         };
     }

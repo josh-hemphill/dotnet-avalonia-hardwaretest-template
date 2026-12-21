@@ -133,7 +133,7 @@ public sealed partial class ProcedureEditorSession
             if (value.Length == 0 && field.Definition.Optional && field.Definition.Kind != ProcedureFieldKind.Text && !identity) continue;
             var raw = identity ? value.Trim() : value;
             var parsed = Parse(field.Definition, raw);
-            EnsureLosslessTextList(field, null, parsed, raw);
+            EnsureLosslessReferenceChoices(field, parsed);
             node[field.Definition.Key] = parsed;
         }
         foreach (var child in schema.Children ?? []) node[child.Key] = new JsonArray();

@@ -51,8 +51,9 @@ public sealed partial class ProcedureEditorSession
             {
                 if (value.IndexOfAny(['\r', '\n', '\t']) >= 0)
                     throw new InvalidDataException($"Enter one cell for {field.Label} without line breaks or tabs (use the single-row form for multi-line values).");
+                EnsureEditableTextList(field, row.Node[key]);
                 var parsed = Parse(field, value);
-                EnsureLosslessTextList(column, row.Node[key], parsed, value);
+                EnsureLosslessReferenceChoices(column, parsed);
                 if (field.ReferenceTable is not null && parsed is not null)
                 {
                     IEnumerable<string> tokens = parsed is JsonArray list ? list.Select(Display) : [Display(parsed)];
@@ -94,28 +95,30 @@ public sealed partial class ProcedureEditorSession
         return false;
     }
 
-    private static void EnsureLosslessTextList(ProcedureEditorField column, JsonNode? currentValue, JsonNode? parsed, string rawValue)
+    private static void EnsureEditableTextList(ProcedureField field, JsonNode? currentValue)
     {
-        var field = column.Definition;
         if (field.Kind != ProcedureFieldKind.TextList) return;
         if (currentValue is JsonArray existing && existing.Select(Display).Any(HasListDelimiterOrEdgeWhitespace))
         {
             throw new InvalidDataException(
                 $"Cannot edit {field.Label} as a comma-separated list because an existing item is empty or contains a comma or leading/trailing whitespace. Edit the JSON file directly.");
         }
-        if (field.ReferenceTable is null || parsed is not JsonArray list) return;
+    }
+
+    private static void EnsureLosslessReferenceChoices(ProcedureEditorField column, JsonNode? parsed)
+    {
+        var field = column.Definition;
+        if (field.Kind != ProcedureFieldKind.TextList || field.ReferenceTable is null || parsed is not JsonArray list) return;
         var tokens = list.Select(Display).ToArray();
-        var hasEmptySegment = rawValue.Split(',').Any(string.IsNullOrWhiteSpace);
         foreach (var choice in column.Choices)
         {
             if (!HasListDelimiterOrEdgeWhitespace(choice)) continue;
             var parts = choice.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            var conflicts = parts.Length == 0
-                ? hasEmptySegment
-                : parts.Length == 1
-                    ? tokens.Contains(parts[0], StringComparer.Ordinal)
-                    : ContainsSubsequence(tokens, parts)
-                        || parts.Any(part => tokens.Contains(part, StringComparer.Ordinal) && !column.Choices.Contains(part));
+            if (parts.Length == 0) continue;
+            var conflicts = parts.Length == 1
+                ? tokens.Contains(parts[0], StringComparer.Ordinal)
+                : ContainsSubsequence(tokens, parts)
+                    || parts.Any(part => tokens.Contains(part, StringComparer.Ordinal) && !column.Choices.Contains(part));
             if (conflicts)
             {
                 throw new InvalidDataException(

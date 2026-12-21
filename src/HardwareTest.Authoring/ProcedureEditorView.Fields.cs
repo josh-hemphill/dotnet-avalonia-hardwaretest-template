@@ -64,7 +64,7 @@ public partial class ProcedureEditorView
             AutomationProperties.SetName(box, field.Definition.Label);
             row.Children.Add(box);
             if (field.Definition.Kind is ProcedureFieldKind.TextList or ProcedureFieldKind.NumberList)
-                row.Children.Add(new TextBlock { Text = field.Choices.Count == 0 ? "Separate values with commas." : $"Enter IDs in input order. Available: {string.Join(", ", field.Choices)}", TextWrapping = Avalonia.Media.TextWrapping.Wrap });
+                row.Children.Add(new TextBlock { Text = field.Choices.Count == 0 ? "Separate values with commas." : ReferenceListHint(field.Choices), TextWrapping = Avalonia.Media.TextWrapping.Wrap });
             inputs[field.Definition.Key] = () => box.Text ?? "";
         }
     }
@@ -73,12 +73,14 @@ public partial class ProcedureEditorView
     {
         var values = field.Choices.Append(field.Value);
         if (allowClear && field.Definition.Kind == ProcedureFieldKind.Text) values = values.Append("");
+        var distinct = values.Distinct(StringComparer.Ordinal).ToArray();
         var clearLabel = allowClear ? "(Clear — none)" : "(Unset)";
-        while (field.Choices.Contains(clearLabel, StringComparer.Ordinal) || string.Equals(field.Value, clearLabel, StringComparison.Ordinal))
+        while (distinct.Contains(clearLabel, StringComparer.Ordinal))
             clearLabel = $"({clearLabel.Trim('(', ')')} · empty)";
-        var options = values.Distinct(StringComparer.Ordinal).Select(value => new FieldChoice(value,
+        var options = distinct.Select(value => new FieldChoice(value,
             field.Definition.Kind == ProcedureFieldKind.Instrument ? _session.ChoiceLabel(field, value)
-                : value.Length == 0 ? clearLabel : value)).ToArray();
+                : value.Length == 0 ? clearLabel
+                : FormatPickerChoice(value))).ToArray();
         return new ComboBox
         {
             ItemsSource = options,
@@ -86,6 +88,13 @@ public partial class ProcedureEditorView
             IsEnabled = editable,
             HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch
         };
+
+        static string FormatPickerChoice(string value)
+        {
+            return value.Length != value.Trim().Length || value.Contains('\'', StringComparison.Ordinal)
+                ? $"'{value.Replace("'", "''", StringComparison.Ordinal)}'"
+                : value;
+        }
     }
 
     private sealed record FieldChoice(string Value, string Label) { public override string ToString() => Label; }

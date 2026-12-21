@@ -209,8 +209,9 @@ public partial class ProcedureEditorView
 
         static string FormatChoiceHint(string choice)
         {
-            return choice.Length == 0 || choice.Contains(',', StringComparison.Ordinal) || choice.Length != choice.Trim().Length
-                ? $"'{choice}'"
+            return choice.Length == 0 || choice.Contains(',', StringComparison.Ordinal)
+                || choice.Length != choice.Trim().Length || choice.Contains('\'', StringComparison.Ordinal)
+                ? $"'{choice.Replace("'", "''", StringComparison.Ordinal)}'"
                 : choice;
         }
     }
