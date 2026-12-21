@@ -151,6 +151,7 @@ jobs:
               pnpm exec node tools/ci/main.ts audit
               pnpm exec node tools/ci/main.ts coverage --rid "$CI_RID"
               pnpm --dir tools/ci test
+              python tools/test-local-ci.py
               ;;
             windows)
               pnpm exec node tools/ci/main.ts test:host --rid "$CI_RID" --host-part core

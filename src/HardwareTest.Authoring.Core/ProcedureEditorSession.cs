@@ -137,8 +137,16 @@ public sealed partial class ProcedureEditorSession
     public void SetFields(ProcedureEditorItem item, IReadOnlyDictionary<string, string> values)
     {
         EnsureEditable();
+        var current = item.IsStep ? null : FindData(item.Id);
         var changes = Fields(item).Where(field => !field.ReadOnly && values.TryGetValue(field.Definition.Key, out var value) && value != field.Value)
-            .Select(field => (field.Definition, Value: Parse(field.Definition, values[field.Definition.Key]))).ToArray();
+            .Select(field =>
+            {
+                var raw = values[field.Definition.Key];
+                if (current is not null) EnsureEditableTextList(field.Definition, current.Node[field.Definition.Key]);
+                var parsed = Parse(field.Definition, raw);
+                if (current is not null) EnsureLosslessReferenceChoices(field, parsed);
+                return (field.Definition, Value: parsed);
+            }).ToArray();
         if (changes.Length == 0) return;
         if (item.IsStep)
         {
@@ -159,8 +167,7 @@ public sealed partial class ProcedureEditorSession
         else
         {
             var entry = FindData(item.Id);
-            foreach (var (definition, value) in changes) entry.Node[definition.Key] = value;
-            DataChanged(entry.Path);
+            WriteDataFields(entry.Path, changes.Select(change => (entry, change.Definition, change.Value)));
         }
     }
 
@@ -233,17 +240,38 @@ public sealed partial class ProcedureEditorSession
     private static JsonNode? Parse(ProcedureField field, string value)
     {
         var text = value.Trim();
-        if (text.Length == 0 && field.Optional && field.Kind == ProcedureFieldKind.Text) return null;
+        if (field.Optional && field.Kind == ProcedureFieldKind.Text
+            && (value.Length == 0 || (text.Length == 0 && field.ReferenceTable is null)))
+        {
+            return null;
+        }
+        if (field.Kind == ProcedureFieldKind.Text && field.ReferenceTable is not null && value.Length > 0)
+            return JsonValue.Create(value);
         if (text.Length == 0 && !field.Optional) throw new InvalidDataException($"Enter {field.Label}.");
-        var parts = text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (field.Kind is ProcedureFieldKind.TextList or ProcedureFieldKind.NumberList)
+        {
+            if (value.Length == 0) return new JsonArray();
+            if (text.Length == 0)
+                throw new InvalidDataException($"Enter {field.Label} without empty items between commas, or leave it blank to clear.");
+            var rawSegments = value.Split(',');
+            var parts = new string[rawSegments.Length];
+            for (var i = 0; i < rawSegments.Length; i++)
+            {
+                var segment = rawSegments[i].Trim();
+                if (segment.Length == 0)
+                    throw new InvalidDataException($"Enter {field.Label} without empty items between commas.");
+                parts[i] = segment;
+            }
+            return field.Kind == ProcedureFieldKind.TextList
+                ? new JsonArray([.. parts.Select(part => (JsonNode?)JsonValue.Create(part))])
+                : new JsonArray([.. parts.Select(part => (JsonNode?)JsonValue.Create(Number(field, part)))]);
+        }
         return field.Kind switch
         {
             ProcedureFieldKind.Text or ProcedureFieldKind.Instrument => JsonValue.Create(value),
             ProcedureFieldKind.Boolean when bool.TryParse(text, out var flag) => JsonValue.Create(flag),
             ProcedureFieldKind.Integer when int.TryParse(text, CultureInfo.InvariantCulture, out var integer) => JsonValue.Create(integer),
             ProcedureFieldKind.Number => JsonValue.Create(Number(field, text)),
-            ProcedureFieldKind.TextList => new JsonArray([.. parts.Select(part => (JsonNode?)JsonValue.Create(part))]),
-            ProcedureFieldKind.NumberList => new JsonArray([.. parts.Select(part => (JsonNode?)JsonValue.Create(Number(field, part)))]),
             _ => throw new InvalidDataException($"Enter {field.Label} as {field.Kind.ToString().ToLowerInvariant()}.")
         };
     }

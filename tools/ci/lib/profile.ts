@@ -27,6 +27,21 @@ export function eventProfile(
   return event === "pull_request" && paths ? classifyPaths(paths) : "full";
 }
 
+/**
+ * Heavy cross-OS, publish, report-worker, and release jobs run on non-PR
+ * events, promotion PRs targeting non-staging branches (e.g. staging -> latest),
+ * or staging PRs explicitly opted in via the `ci-full` label.
+ */
+export function runsHeavySuites(
+  event: string,
+  baseRef?: string,
+  hasFullLabel = false,
+): boolean {
+  if (event !== "pull_request") return true;
+  if (hasFullLabel) return true;
+  return baseRef !== "staging";
+}
+
 export function aggregatePassed(
   results: Readonly<Record<string, string>>,
   required: readonly string[],

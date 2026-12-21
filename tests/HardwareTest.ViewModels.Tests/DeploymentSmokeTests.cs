@@ -1,4 +1,6 @@
 using System.Text.Json;
+using HardwareTest.Core.Runs;
+using HardwareTest.Core.Settings;
 using HardwareTest.Deployment;
 using HardwareTest.Features.RunTest;
 using HardwareTest.OpenTap.Host;
@@ -106,7 +108,68 @@ public sealed class DeploymentSmokeTests : IDisposable
         _ = Assert.Throws<InvalidOperationException>(() => DeploymentSmokeCommand.ResolveInstalledProgram(_app.FullName, builtIn));
     }
 
-    private string WriteProgram(string sidecar)
+    [Fact]
+    public void Smoke_matches_the_plot_capability_to_the_program()
+    {
+        const string sidecar = """{"reportPlotPolicy":{"typedCap":8}}""";
+        var plan = WriteProgram(sidecar);
+        _ = Assert.Throws<InvalidDataException>(() => DeploymentSmokeCommand.ResolveInstalledProgram(_app.FullName, plan));
+        plan = WriteProgram(sidecar, "report-plots-v1");
+        Assert.Equal(8, DeploymentSmokeCommand.ResolveInstalledProgram(_app.FullName, plan).ReportPlotPolicy?.TypedCap);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Smoke_record_keeps_the_admission_and_plot_policy_on_worker_loss(bool scripted)
+    {
+        var path = WriteProgram("""{"reportPlotPolicy":{"typedCap":8,"logFrequency":true}}""", "report-plots-v1");
+        var program = DeploymentSmokeCommand.ResolveInstalledProgram(_app.FullName, path);
+        var identity = new OpenTapProgramArtifactIdentity(program.PlanSha256!, program.SidecarSha256);
+        var selection = new RunSelectionEvidence(identity.PlanSha256, identity.ProgramSidecarSha256!,
+            new string('a', 64), "", RunExecutionScopes.FullSuite, null, null, true);
+        var loss = new WorkerLossDiagnostics
+        {
+            RunId = "interrupted",
+            Generation = 1,
+            Attempt = 1,
+            Version = WorkerLossDiagnostics.CurrentVersion,
+            MissingTerminalSummary = true,
+            SawTerminalProgress = false,
+            ReceivedFrames = 0,
+            ReceivedSamples = 0,
+            LimitReached = false,
+            SpoolFailed = false,
+            ProjectionFailed = false,
+            Truncated = false,
+            Frames = [],
+        };
+        var summary = new OpenTapRunSummary
+        {
+            RunId = loss.RunId,
+            PlanName = "Smoke",
+            Result = RunResult.Cancelled,
+            WorkerLoss = loss,
+            StartedAt = DateTimeOffset.UnixEpoch,
+            CompletedAt = DateTimeOffset.UnixEpoch.AddSeconds(1),
+            Selection = selection,
+            Simulation = scripted ? new("native-gpib", "digest", "training") : null,
+        };
+        var settings = new AppSettings { DataDirectory = _app.FullName, ReportTypedPlotCap = 2 };
+        var smoke = new StationSmoke { UseApprovedNativeGpibSimulation = scripted };
+        var receipt = await DeploymentSmokeCommand.SaveAsync(program, identity, new DutIdentity("fixture"),
+            summary, settings, settings, smoke, default);
+        Assert.Empty(receipt.Reports);
+        var store = new FileRunStore(RunSimulationEvidence.RunsDirectory(_app.FullName, scripted), scripted);
+        var saved = Assert.IsType<TestRunRecord>(await store.LoadAsync(loss.RunId));
+        Assert.True(saved.HasWorkerLoss);
+        Assert.Empty(saved.Reports);
+        Assert.Equal(selection, saved.Selection);
+        Assert.Equal(summary.Simulation, saved.Simulation);
+        Assert.Equal(new ReportPlotPolicy(true, 2, true, false), saved.InitialPlotPolicy);
+    }
+
+    private string WriteProgram(string sidecar, string capability = "")
     {
         var folder = Directory.CreateDirectory(Path.Combine(Programs, Id, "nested")).FullName;
         var plan = Path.Combine(folder, Id + ".TapPlan");
@@ -117,6 +180,7 @@ public sealed class DeploymentSmokeTests : IDisposable
         {
             PlanId = Id,
             ExportId = "smoke-test",
+            RequiredOperatorCapability = capability,
             ExportedAt = DateTimeOffset.UtcNow,
             PlanSha256 = BenchProgramHandoff.Hash(File.ReadAllBytes(plan)),
             SidecarSha256 = BenchProgramHandoff.Hash(File.ReadAllBytes(settings)),

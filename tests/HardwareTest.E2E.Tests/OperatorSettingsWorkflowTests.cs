@@ -24,6 +24,46 @@ namespace HardwareTest.E2E.Tests;
 [Collection("E2E")]
 public sealed class OperatorSettingsWorkflowTests
 {
+    [AvaloniaTheory]
+    [InlineData(14)]
+    [InlineData(20)]
+    public async Task Station_can_restore_per_program_plot_limits_from_Settings(int font)
+    {
+        using var shown = E2EHarness.ShowMainWindow();
+        var window = shown.Window;
+        window.Width = 900;
+        window.Height = 600;
+        window.FontSize = font;
+        shown.Main.IsNavPaneOpen = false;
+        shown.Main.NavigateToPageId("Settings");
+        await E2EHarness.PumpUiAsync();
+        var view = Assert.Single(window.GetVisualDescendants().OfType<SettingsView>());
+        var settings = Assert.IsType<SettingsViewModel>(view.DataContext);
+        var store = E2EHarness.RequireApp().Services.GetRequiredService<ISettingsStore>();
+        await ExpandAsync(view, "Report plot settings");
+        var cap = Field(view, "Report plot limit");
+        var inherit = Assert.Single(view.GetVisualDescendants().OfType<CheckBox>(),
+            box => Avalonia.Automation.AutomationProperties.GetName(box) == "Use program plot limit");
+        inherit.BringIntoView();
+        await E2EHarness.PumpUiAsync();
+        Assert.True(inherit.Focus());
+        Assert.True(inherit.IsChecked);
+        Assert.False(cap.IsEffectivelyEnabled);
+        inherit.IsChecked = false;
+        Assert.True(cap.Focus());
+        cap.Text = "2";
+        await settings.SaveCommand.ExecuteAsync();
+        Assert.Equal(2, store.AppSettings.PlotOverrides.TypedCap);
+
+        inherit.IsChecked = true;
+        Assert.False(cap.IsEffectivelyEnabled);
+        await settings.SaveCommand.ExecuteAsync();
+        var reopened = new SettingsStore(store.RootDirectory, store.SettingsPath);
+        await reopened.LoadAsync();
+        Assert.Null(reopened.AppSettings.PlotOverrides.TypedCap);
+        Assert.Equal(8, ReportPlotPolicy.FromSettings(reopened.AppSettings, new(TypedCap: 8)).TypedCap);
+    }
+
     [AvaloniaFact]
     public async Task Actual_async_settings_save_publishes_engineer_navigation_and_feedback_on_the_UI_thread()
     {

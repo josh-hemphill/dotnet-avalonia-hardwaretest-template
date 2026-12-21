@@ -85,13 +85,34 @@
             <TextBlock x:Name="ThemeLabel" Text="Theme" VerticalAlignment="Center" TextWrapping="Wrap"/>
             <ComboBox Grid.Column="1" ItemsSource="{Binding ThemeOptions}" SelectedItem="{Binding ThemePreference}" IsEnabled="{Binding !ThemePreferenceReadOnly}" MinWidth="160" AutomationProperties.LabeledBy="{Binding #ThemeLabel}" AutomationProperties.Name="Theme" MinHeight="40"/>
           </Grid>
-          <CheckBox Content="Embed plots in report" IsChecked="{Binding EmbedPlotsInReport}" IsEnabled="{Binding !EmbedPlotsInReportReadOnly}" MinHeight="40"/>
           <Expander Header="Report plot settings" HorizontalContentAlignment="Stretch">
-            <StackPanel Spacing="6" Margin="8,6">
-              <TextBlock Text="Plot limit per report (0–64)" TextWrapping="Wrap"/>
-              <TextBox Text="{Binding ReportTypedPlotCap}" IsEnabled="{Binding CanEditReportTypedPlotCap}" AutomationProperties.Name="Report plot limit"/>
-              <CheckBox Content="Use a logarithmic frequency axis when supported" IsChecked="{Binding ReportLogFrequency}" IsEnabled="{Binding CanEditReportLogFrequency}"/>
-              <CheckBox Content="Prioritize spectrum acceptance captures" IsChecked="{Binding PrioritizeAcceptanceReportPlots}" IsEnabled="{Binding CanEditAcceptancePlotPriority}"/>
+            <StackPanel Spacing="8" Margin="8,6" IsEnabled="{Binding !IsBusy}">
+              <TextBlock Text="Choose Use program to follow the selected program’s defaults on new runs. Otherwise the station value applies. Select Save all settings to keep your choices." TextWrapping="Wrap"/>
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" IsEnabled="{Binding !EmbedPlotsInReportReadOnly}">
+                <CheckBox IsChecked="{Binding EmbedPlotsInReport}" IsEnabled="{Binding !UseProgramEmbedding}" MinHeight="40" AutomationProperties.Name="Embed plots in report">
+                  <TextBlock Text="Embed plots in report" TextWrapping="Wrap"/>
+                </CheckBox>
+                <CheckBox Grid.Column="1" Content="Use program" AutomationProperties.Name="Use program plot embedding" IsChecked="{Binding UseProgramEmbedding}" MinHeight="40"/>
+              </Grid>
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" IsEnabled="{Binding CanEditReportTypedPlotCap}">
+                <StackPanel>
+                  <TextBlock Text="Plot limit per report (0–64)" TextWrapping="Wrap"/>
+                  <TextBox Text="{Binding ReportTypedPlotCap}" IsEnabled="{Binding !UseProgramPlotCap}" AutomationProperties.Name="Report plot limit"/>
+                </StackPanel>
+                <CheckBox Grid.Column="1" Content="Use program" AutomationProperties.Name="Use program plot limit" IsChecked="{Binding UseProgramPlotCap}" MinHeight="40"/>
+              </Grid>
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" IsEnabled="{Binding CanEditReportLogFrequency}">
+                <CheckBox IsChecked="{Binding ReportLogFrequency}" IsEnabled="{Binding !UseProgramLogFrequency}" MinHeight="40" AutomationProperties.Name="Use a logarithmic frequency axis when supported">
+                  <TextBlock Text="Use a logarithmic frequency axis when supported" TextWrapping="Wrap"/>
+                </CheckBox>
+                <CheckBox Grid.Column="1" Content="Use program" AutomationProperties.Name="Use program frequency axis" IsChecked="{Binding UseProgramLogFrequency}" MinHeight="40"/>
+              </Grid>
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" IsEnabled="{Binding CanEditAcceptancePlotPriority}">
+                <CheckBox IsChecked="{Binding PrioritizeAcceptanceReportPlots}" IsEnabled="{Binding !UseProgramAcceptancePriority}" MinHeight="40" AutomationProperties.Name="Prioritize spectrum acceptance captures">
+                  <TextBlock Text="Prioritize spectrum acceptance captures" TextWrapping="Wrap"/>
+                </CheckBox>
+                <CheckBox Grid.Column="1" Content="Use program" AutomationProperties.Name="Use program plot priority" IsChecked="{Binding UseProgramAcceptancePriority}" MinHeight="40"/>
+              </Grid>
             </StackPanel>
           </Expander>
           <CheckBox Content="DUT history on Run board" IsChecked="{Binding ShowDutHistoryOnRun}" IsEnabled="{Binding !ShowDutHistoryOnRunReadOnly}" ToolTip.Tip="When off (default), history appears only on Results. When on, show a summary banner on Run after Pass/Fail." MinHeight="40"/>

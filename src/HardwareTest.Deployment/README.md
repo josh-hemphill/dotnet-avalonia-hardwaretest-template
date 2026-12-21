@@ -81,7 +81,17 @@ For HP 3585B, the optional `sweepTimeoutMilliseconds` and `ungatedZeroSpanNormal
 
 For physical safety-stop qualification on a dedicated GPIB board, set `enableInterfaceClearOnSafetyStop` consistently across the board's routes. [Bench qualification procedure](../../docs/advanced-instrument-workflows.md#qualify-native-gpib-safety-stop-on-a-bench)
 
-Use `serialEndpoints` to supply each logical `slot`, physical `address`, `baudRate` and `timeoutMilliseconds` in the recipe. An omitted list inherits the seed's mappings. An empty list clears them. Assembly checks that the program's enabled serial resources resolve to the staged mappings. Automated smoke execution uses a simulation plan with mock endpoints. `reportPlotPolicy` sets `embedPlots`, `typedCap`, `logFrequency` and `prioritizeAcceptance` together. An omitted policy inherits the seed. The `typedCap` key applies to all capture plots and accepts 0–64. [Operator settings and recovery](../../docs/advanced-instrument-workflows.md)
+Use `serialEndpoints` to supply each logical `slot`, physical `address`, `baudRate` and `timeoutMilliseconds` in the recipe. An omitted list inherits the seed's mappings. An empty list clears them. Assembly checks that the program's enabled serial resources resolve to the staged mappings. Automated smoke execution uses a simulation plan with mock endpoints. [Operator settings and recovery](../../docs/advanced-instrument-workflows.md)
+
+To set only the capture plot cap in a v1 or v2 recipe, omit `reportPlotPolicy` and add `"stationSettings": "station-settings.json"` at the recipe root. Save this seed beside the recipe in `station-settings.json`.
+
+```json
+{ "schemaVersion": 1, "reportTypedPlotCap": 2 }
+```
+
+Each program keeps its own [plot defaults](../../docs/session-fields-and-reports.md#set-plot-defaults-for-one-program) for embedding, log frequency and acceptance priority. Omit a seed key to inherit it. An explicit value wins even when it matches the built-in default. The cap accepts integers from 0 through 64.
+
+Use the recipe's `reportPlotPolicy` object to replace all four station settings together. Even `"reportPlotPolicy": { "typedCap": 2 }` sets `embedPlots` to `true`, `logFrequency` to `false` and `prioritizeAcceptance` to `false`. An omitted `typedCap` in that object defaults to 4. A null field is invalid. Ship a matching Operator for programs that require `report-plots-v1`, including when combined with reference acceptance.
 
 For a station-provided Typst template, put the files under `reports/` beside the recipe. List each file relative to that directory in `reportAssets` and map each requested kind to its entry point in the `reportTemplates` object of the `stationSettings` seed. Program-scoped templates travel through `programAssets`. A smoke run supplies custom Operator inputs through `smoke.sessionFields`. [Session fields and reports](../../docs/session-fields-and-reports.md)
 

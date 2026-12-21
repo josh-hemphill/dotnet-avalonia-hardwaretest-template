@@ -304,9 +304,17 @@ public sealed class SettingsStore : ISettingsStore
             RuleId = choice.RuleId,
             ReferenceId = choice.ReferenceId,
         });
+        var plots = from.PlotOverrides;
+        var baseline = to.PlotOverrides;
+        to.PlotOverrides = new(
+            IsOverridden(nameof(AppSettings.EmbedPlotsInReport)) ? baseline.EmbedPlots : plots.EmbedPlots,
+            IsOverridden(nameof(AppSettings.ReportTypedPlotCap)) ? baseline.TypedCap
+                : plots.TypedCap is { } cap ? ReportPlotPolicy.ClampTypedCap(cap) : null,
+            IsOverridden(nameof(AppSettings.ReportLogFrequency)) ? baseline.LogFrequency : plots.LogFrequency,
+            IsOverridden(nameof(AppSettings.PrioritizeAcceptanceReportPlots)) ? baseline.PrioritizeAcceptance : plots.PrioritizeAcceptance);
         foreach (var binding in AppSettingsEnvironmentBinder.Bindings)
         {
-            if (IsOverridden(binding.Key))
+            if (IsOverridden(binding.Key) || plots.IsExplicit(binding.Key) is not null)
             {
                 continue;
             }
@@ -380,7 +388,7 @@ public sealed class SettingsStore : ISettingsStore
             var effective = binding.Format(file);
             var defaults = CreateDefaultAppSettings(RootDirectory);
             var defaultValue = binding.Format(defaults);
-            if (string.Equals(effective, defaultValue, StringComparison.Ordinal))
+            if (string.Equals(effective, defaultValue, StringComparison.Ordinal) && file.PlotOverrides.IsExplicit(binding.Key) is not true)
             {
                 continue;
             }
@@ -420,7 +428,6 @@ public sealed class SettingsStore : ISettingsStore
             DataDirectory = root,
             UseMockVisa = true,
             ThemePreference = "System",
-            EmbedPlotsInReport = true,
         };
     }
 
@@ -459,10 +466,7 @@ public sealed class SettingsStore : ISettingsStore
         target.SyslogPort = source.SyslogPort;
         target.PlotRefreshHz = source.PlotRefreshHz;
         target.ThemePreference = source.ThemePreference;
-        target.EmbedPlotsInReport = source.EmbedPlotsInReport;
-        target.ReportTypedPlotCap = source.ReportTypedPlotCap;
-        target.ReportLogFrequency = source.ReportLogFrequency;
-        target.PrioritizeAcceptanceReportPlots = source.PrioritizeAcceptanceReportPlots;
+        target.PlotOverrides = source.PlotOverrides;
         target.ExportOpenTapResults = source.ExportOpenTapResults;
         target.ShowDutHistoryOnRun = source.ShowDutHistoryOnRun;
         target.OperatorSessionIdleMinutes = source.OperatorSessionIdleMinutes;

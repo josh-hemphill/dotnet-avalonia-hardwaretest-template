@@ -57,14 +57,17 @@ public sealed class BenchReferenceEvaluatorTests
         Timestamp = Now.AddSeconds(-90),
     };
 
-    [Fact]
-    public void Diagnostic_runs_cannot_qualify_but_existing_reference_acquisitions_remain_eligible()
+    [Theory]
+    [InlineData(5)]
+    [InlineData(6)]
+    [InlineData(7)]
+    public void Diagnostic_runs_cannot_qualify_but_existing_reference_acquisitions_remain_eligible(int version)
     {
         var source = Source();
         source.ExecutionScope = RunExecutionScopes.DiagnosticSelection;
         _ = Assert.Throws<InvalidOperationException>(() => BenchReferenceEvaluator.Capture("Diagnostic", source, [Rule()], Now));
         var older = Source();
-        older.SchemaVersion = 5;
+        older.SchemaVersion = version;
         var profile = BenchReferenceEvaluator.Capture("Existing acquisition", older, [Rule()], Now);
         Assert.Equal(RunExecutionScopes.ReferenceAcquisition, profile.SourceScope);
     }

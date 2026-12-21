@@ -109,7 +109,7 @@ public sealed class WorkerLossTests
         var reopened = new FileRunStore(temp.RunsDirectory);
         var summary = Assert.Single(await reopened.ListAsync());
         Assert.True(summary.HasWorkerLoss);
-        Assert.Equal(SchemaVersions.WorkerLossTestRunRecord, summary.SchemaVersion);
+        Assert.Equal(SchemaVersions.TestRunRecord, summary.SchemaVersion);
         Assert.Same(summary, Assert.Single(await reopened.ListAsync()));
         var record = Assert.IsType<TestRunRecord>(await reopened.LoadAsync(scenario));
         Assert.Equal(admission.Evidence, record.Selection);
@@ -485,8 +485,10 @@ public sealed class WorkerLossTests
         Assert.InRange(loss.Frames.Length, 1, 255);
     }
 
-    [Fact]
-    public async Task Version_and_evidence_guards_reject_mixed_rewritten_reportable_or_promoted_loss()
+    [Theory]
+    [InlineData(SchemaVersions.WorkerLossTestRunRecord)]
+    [InlineData(SchemaVersions.TestRunRecord)]
+    public async Task Version_and_evidence_guards_reject_mixed_rewritten_reportable_or_promoted_loss(int version)
     {
         using var temp = new TempDataDirectory();
         var store = new FileRunStore(temp.RunsDirectory);
@@ -502,8 +504,14 @@ public sealed class WorkerLossTests
             WorkerLoss = loss,
             ExecutionScope = selection.ExecutionScope,
             Selection = selection,
+            SchemaVersion = version,
+            InitialPlotPolicy = version == SchemaVersions.TestRunRecord ? ReportPlotPolicy.Default : null,
         };
         await store.SaveAsync(run);
+        var reopened = Assert.IsType<TestRunRecord>(await store.LoadAsync(run.RunId));
+        Assert.True(reopened.HasWorkerLoss);
+        Assert.Equal(run.InitialPlotPolicy, reopened.InitialPlotPolicy);
+        Assert.Equal(version, Assert.Single(await store.ListAsync()).SchemaVersion);
         var path = Path.Combine(store.GetRunDirectory(run.RunId), "run.json");
         var bytes = await File.ReadAllBytesAsync(path);
         _ = Assert.Throws<SchemaReadOnlyException>(() => DocumentSchemaGate.RequireCurrentHeader(bytes, SchemaDocumentTypes.TestRunRecord, 6));
@@ -519,7 +527,7 @@ public sealed class WorkerLossTests
         run.WorkerLoss = loss;
         run.SchemaVersion = 6;
         _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.SaveAsync(run));
-        run.SchemaVersion = SchemaVersions.TestRunRecord;
+        run.SchemaVersion = version;
         run.Samples.Add(new StoredSample { Channel = "faked" });
         _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.SaveAsync(run));
         run.Samples.Clear();

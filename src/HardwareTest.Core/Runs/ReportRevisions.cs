@@ -144,6 +144,8 @@ public static class ReportRevisions
             throw new InvalidOperationException("Partial worker diagnostics are immutable and can only finish their original attempt.");
         }
 
+        if (run.InitialPlotPolicy != committed.InitialPlotPolicy)
+            throw new InvalidOperationException("The saved initial plot policy cannot be changed. Reload the original run.");
         if (run.Selection != committed.Selection)
             throw new InvalidOperationException("The saved step selection cannot be changed.");
         if (run.IsDiagnosticSelection != committed.IsDiagnosticSelection)
@@ -182,6 +184,7 @@ public static class ReportRevisions
             return;
         }
 
+        destination.InitialPlotPolicy = source.InitialPlotPolicy;
         destination.Reports = source.Reports;
         destination.Attestations = source.Attestations;
         destination.OperatorName = source.OperatorName;
@@ -190,7 +193,12 @@ public static class ReportRevisions
         destination.EvidenceDirectory = source.EvidenceDirectory;
     }
 
-    public static RunReportArtifact? Latest(TestRunRecord run, string kind) => run.Reports
+    public static RunReportArtifact? Latest(TestRunRecord run, string kind) => LatestIssued(run.Reports, kind);
+
+    public static RunReportArtifact? LatestWithPlotPolicy(TestRunRecord run, string kind)
+        => LatestIssued(run.Reports.Where(report => report.PlotPolicy is not null), kind);
+
+    private static RunReportArtifact? LatestIssued(IEnumerable<RunReportArtifact> reports, string kind) => reports
         .Select((artifact, index) => (artifact, index))
         .Where(item => ReportArtifactRoles.IsIssued(item.artifact.Role)
             && string.Equals(item.artifact.Kind, kind, StringComparison.OrdinalIgnoreCase))

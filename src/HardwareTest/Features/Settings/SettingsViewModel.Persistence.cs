@@ -15,7 +15,7 @@ public partial class SettingsViewModel
     {
         var started = false;
         List<NativeGpibEndpoint>? nativeEndpoints = null;
-        ReportPlotPolicy? plotPolicy = null;
+        ReportPlotDefaults? plotPolicy = null;
         List<StationSerialEndpoint>? serial = null;
         await UiDispatch.RunAsync(() =>
         {
@@ -52,16 +52,12 @@ public partial class SettingsViewModel
             }
             if (saveNativeGpibEndpoints && _settingsStore.SettingsSchemaWarning is null)
             {
-                var settings = _settingsStore.AppSettings;
-                var plotCap = settings.ReportTypedPlotCap;
-                if (CanEditReportTypedPlotCap && !TryReadTypedPlotCap(out plotCap))
+                plotPolicy = ReadPlotOverrides(_settingsStore.AppSettings.PlotOverrides);
+                if (plotPolicy is null)
                 {
                     Status = $"Enter a report plot limit between 0 and {ReportPlotPolicy.MaximumTypedCap}.";
                     return;
                 }
-                plotPolicy = new(EmbedPlotsInReportReadOnly ? settings.EmbedPlotsInReport : EmbedPlotsInReport, plotCap,
-                    CanEditReportLogFrequency ? ReportLogFrequency : settings.ReportLogFrequency,
-                    CanEditAcceptancePlotPriority ? PrioritizeAcceptanceReportPlots : settings.PrioritizeAcceptanceReportPlots);
             }
             IsBusy = true;
             started = true;
@@ -77,7 +73,7 @@ public partial class SettingsViewModel
         }
     }
 
-    private async Task SaveCoreAsync(List<NativeGpibEndpoint>? nativeEndpoints, ReportPlotPolicy? plotPolicy, List<StationSerialEndpoint>? serial)
+    private async Task SaveCoreAsync(List<NativeGpibEndpoint>? nativeEndpoints, ReportPlotDefaults? plotPolicy, List<StationSerialEndpoint>? serial)
     {
         var s = _settingsStore.AppSettings;
         string? visaApplyStatus = null;
@@ -144,7 +140,7 @@ public partial class SettingsViewModel
                 s.ThemePreference = ThemePreference;
             }
 
-            if (plotPolicy is null && !EmbedPlotsInReportReadOnly)
+            if (plotPolicy is null && !UseProgramEmbedding && !EmbedPlotsInReportReadOnly && s.EmbedPlotsInReport != EmbedPlotsInReport)
             {
                 s.EmbedPlotsInReport = EmbedPlotsInReport;
             }
@@ -232,8 +228,8 @@ public partial class SettingsViewModel
         var previousEndpoints = s.NativeGpibEndpoints;
         var previousSerial = s.SerialEndpoints;
         if (serial is not null) s.SerialEndpoints = serial;
-        var previousPlotPolicy = ReportPlotPolicy.FromSettings(s);
-        if (plotPolicy is not null) ApplyReportPlotPolicy(s, plotPolicy);
+        var previousPlotPolicy = s.PlotOverrides;
+        if (plotPolicy is not null) s.PlotOverrides = plotPolicy;
         if (nativeEndpoints is not null) s.NativeGpibEndpoints = nativeEndpoints;
         var persisted = false;
         try
@@ -245,7 +241,7 @@ public partial class SettingsViewModel
         {
             if (nativeEndpoints is not null && !persisted) s.NativeGpibEndpoints = previousEndpoints;
             if (serial is not null && !persisted) s.SerialEndpoints = previousSerial;
-            if (plotPolicy is not null && !persisted) ApplyReportPlotPolicy(s, previousPlotPolicy);
+            if (plotPolicy is not null && !persisted) s.PlotOverrides = previousPlotPolicy;
         }
         await UiDispatch.RunAsync(() =>
         {
@@ -265,14 +261,6 @@ public partial class SettingsViewModel
                     : $"Saved at {FormatSavedAt()}. Restart may be required for logging sink changes.";
             if (nativeEndpoints is not null || serial is not null) Status += " Restart Operator to apply station endpoint changes.";
         }, UiScheduler).ConfigureAwait(false);
-    }
-
-    private static void ApplyReportPlotPolicy(AppSettings settings, ReportPlotPolicy policy)
-    {
-        settings.EmbedPlotsInReport = policy.EmbedPlots;
-        settings.ReportTypedPlotCap = policy.TypedCap;
-        settings.ReportLogFrequency = policy.LogFrequency;
-        settings.PrioritizeAcceptanceReportPlots = policy.PrioritizeAcceptance;
     }
 
     /// Whole seconds only — culture `T` can include fractional seconds and reflow the sticky Save row.

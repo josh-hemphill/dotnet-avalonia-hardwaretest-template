@@ -18,7 +18,7 @@ public static partial class OfflineBenchBundle
         => CaptureCore(root, targetOS, targetArchitecture, cancellationToken,
             requireDeploymentApproval: true, approvalPolicy: null).Manifest;
 
-    internal static OfflineBenchBundleManifest Validate(string root, HardwareTest.MachinePolicy.MachinePolicySnapshot approvalPolicy,
+    internal static OfflineBenchBundleManifest Validate(string root, MachinePolicy.MachinePolicySnapshot approvalPolicy,
         string? targetOS = null, string? targetArchitecture = null, CancellationToken cancellationToken = default)
         => CaptureCore(root, targetOS, targetArchitecture, cancellationToken,
             requireDeploymentApproval: true, approvalPolicy: approvalPolicy).Manifest;
@@ -54,19 +54,19 @@ public static partial class OfflineBenchBundle
             requireDeploymentApproval: true, approvalPolicy: null);
 
     internal static OfflineBenchSnapshot Capture(string root, string? targetOS, string? targetArchitecture,
-        CancellationToken cancellationToken, HardwareTest.MachinePolicy.MachinePolicySnapshot approvalPolicy)
+        CancellationToken cancellationToken, MachinePolicy.MachinePolicySnapshot approvalPolicy)
         => CaptureCore(root, targetOS, targetArchitecture, cancellationToken,
             requireDeploymentApproval: true, approvalPolicy: approvalPolicy);
 
     private static OfflineBenchSnapshot CaptureCore(string root, string? targetOS, string? targetArchitecture,
         CancellationToken cancellationToken, bool requireDeploymentApproval,
-        HardwareTest.MachinePolicy.MachinePolicySnapshot? approvalPolicy)
+        MachinePolicy.MachinePolicySnapshot? approvalPolicy)
     {
         root = Path.GetFullPath(root);
         var tree = OfflineBenchPaths.Tree(root);
         if (!tree.TryGetValue(ManifestFileName, out var manifestPath)) throw new InvalidDataException("Select a complete offline bench bundle containing offline-bench.json.");
         var manifestBytes = ReadOwned(manifestPath, 4 * 1024 * 1024, cancellationToken);
-        HardwareTest.MachinePolicy.MachineOfflineBundlePin? deploymentApproval = null;
+        MachinePolicy.MachineOfflineBundlePin? deploymentApproval = null;
         if (requireDeploymentApproval)
         {
             deploymentApproval = approvalPolicy is null
@@ -205,8 +205,9 @@ public static partial class OfflineBenchBundle
         var guards = plan.Descendants().Where(element => element.Name.LocalName == "TestStep"
             && ((string?)element.Attribute("type") ?? string.Empty).Replace("emb:", string.Empty, StringComparison.Ordinal)
                 .Split(',')[0].Trim() == typeof(Plugins.Basic.RequireOperatorReferenceAcceptanceStep).FullName).ToArray();
-        if ((rules.Count > 0 && (receipt.RequiredOperatorCapability != "bench-references-v1" || guards.Length != 1))
-            || (rules.Count == 0 && (receipt.RequiredOperatorCapability != string.Empty || guards.Length != 0)))
+        if (receipt.RequiredOperatorCapability != sidecar.RequiredOperatorCapability)
+            throw new InvalidDataException("Offline program receipt does not match required Operator features.");
+        if (guards.Length != (rules.Count > 0 ? 1 : 0))
         {
             throw new InvalidDataException("Offline reference criteria and runtime compatibility guard do not match. Compile and prepare the complete program again.");
         }
