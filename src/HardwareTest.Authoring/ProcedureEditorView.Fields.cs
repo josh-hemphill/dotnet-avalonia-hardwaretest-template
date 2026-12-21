@@ -73,9 +73,12 @@ public partial class ProcedureEditorView
     {
         var values = field.Choices.Append(field.Value);
         if (allowClear && field.Definition.Kind == ProcedureFieldKind.Text) values = values.Append("");
+        var clearLabel = allowClear ? "(Clear — none)" : "(Unset)";
+        while (field.Choices.Contains(clearLabel, StringComparer.Ordinal) || string.Equals(field.Value, clearLabel, StringComparison.Ordinal))
+            clearLabel = $"({clearLabel.Trim('(', ')')} · empty)";
         var options = values.Distinct(StringComparer.Ordinal).Select(value => new FieldChoice(value,
             field.Definition.Kind == ProcedureFieldKind.Instrument ? _session.ChoiceLabel(field, value)
-                : value.Length == 0 ? "None" : value)).ToArray();
+                : value.Length == 0 ? clearLabel : value)).ToArray();
         return new ComboBox
         {
             ItemsSource = options,

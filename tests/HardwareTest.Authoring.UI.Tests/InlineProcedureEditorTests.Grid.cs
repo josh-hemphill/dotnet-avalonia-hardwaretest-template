@@ -716,6 +716,376 @@ public sealed partial class InlineProcedureEditorTests
         }
         finally { window.Close(); }
     }
+
+    [AvaloniaFact]
+    public void Grid_rejects_ambiguous_multipart_comma_choice_while_allowing_reversed_order()
+    {
+        using var fixture = new AuthoringUiFixture();
+        InstallFixture(fixture.WorkspaceRoot);
+        var plan = new global::OpenTap.TestPlan();
+        var root = new GridFixtureStep { Name = "Multipart comma choice fixture" };
+        root.ChildTestSteps.Add(new IndexedSuiteStep { Name = "Suite" });
+        plan.ChildTestSteps.Add(root);
+        plan.Save(Path.Combine(fixture.WorkspaceRoot, "inline-fixture.TapPlan"));
+        const string path = "tables/routes.json";
+        var initialJson = """{"routes":[{"id":"A"},{"id":"B"},{"id":"D"},{"id":"E"},{"id":"D,E"}],"jobs":[{"rack":"R","slot":1,"route":"B","enabled":true,"count":1,"levels":[1],"order":["A","B"]}]}""";
+        File.WriteAllText(Path.Combine(fixture.WorkspaceRoot, path), initialJson);
+        var workspace = fixture.ViewModel;
+        workspace.Open(fixture.WorkspaceRoot);
+        var session = workspace.OpenProcedureEditor();
+        ProgramDraft? applied = null;
+        var editor = new ProcedureEditorView(draft => applied = draft, () => { });
+        editor.LoadSession(session, null, true);
+        var window = new Window { Content = editor, Width = 920, Height = 580 };
+        window.Show();
+        try
+        {
+            editor.FindControl<TabStrip>("ProcedureMode")!.SelectedIndex = 1;
+            var tree = editor.FindControl<ListBox>("ProcedureEntries")!;
+            tree.SelectedItem = tree.Items.Cast<ProcedureTreeRow>().Single(row => row.Item.Name == "Jobs");
+            AuthoringUiFixture.Drain();
+            var rows = editor.FindControl<ListBox>("TableRows")!;
+            var apply = editor.FindControl<Button>("ApplyProcedure")!;
+            var status = editor.FindControl<TextBlock>("ProcedureStatus")!;
+            var order = rows.ContainerFromIndex(0)!.GetVisualDescendants().OfType<TextBox>()
+                .Single(box => AutomationProperties.GetName(box)?.StartsWith("Order, row 1, R / 1", StringComparison.Ordinal) == true);
+
+            order.Text = "D, E";
+            AuthoringUiFixture.Click(apply);
+            Assert.Contains("'D,E'", status.Text, StringComparison.Ordinal);
+            Assert.True(order.IsFocused);
+            Assert.Null(applied);
+            Assert.False(session.HasChanges);
+            Assert.Equal(initialJson, File.ReadAllText(Path.Combine(fixture.WorkspaceRoot, path)));
+
+            order.Text = "E, D";
+            AuthoringUiFixture.Click(apply);
+            Assert.NotNull(applied);
+            var savedOrder = JsonNode.Parse(applied.ImportedData[path])!["jobs"]![0]!["order"]!;
+            Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""["E","D"]"""), savedOrder));
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public void Grid_rejects_whitespace_only_reference_choice_on_empty_segment()
+    {
+        using var fixture = new AuthoringUiFixture();
+        InstallFixture(fixture.WorkspaceRoot);
+        var plan = new global::OpenTap.TestPlan();
+        var root = new GridFixtureStep { Name = "Whitespace choice fixture" };
+        root.ChildTestSteps.Add(new IndexedSuiteStep { Name = "Suite" });
+        plan.ChildTestSteps.Add(root);
+        plan.Save(Path.Combine(fixture.WorkspaceRoot, "inline-fixture.TapPlan"));
+        const string path = "tables/routes.json";
+        var initialJson = """{"routes":[{"id":"A"},{"id":"B"},{"id":" "}],"jobs":[{"rack":"R","slot":1,"route":"B","enabled":true,"count":1,"levels":[1],"order":["A","B"]}]}""";
+        File.WriteAllText(Path.Combine(fixture.WorkspaceRoot, path), initialJson);
+        var workspace = fixture.ViewModel;
+        workspace.Open(fixture.WorkspaceRoot);
+        var session = workspace.OpenProcedureEditor();
+        var table = session.Items(true, "").Single(item => item.Name == "Jobs");
+        var first = session.TableRows(table)[0];
+
+        var error = Assert.Throws<ProcedureCellException>(() => session.SetTableFields(table,
+            new Dictionary<(string, string), string> { [(first.Id, "order")] = "A, , B" }));
+        Assert.Contains("' '", error.Message, StringComparison.Ordinal);
+        Assert.False(session.HasChanges);
+        Assert.Equal(initialJson, File.ReadAllText(Path.Combine(fixture.WorkspaceRoot, path)));
+    }
+
+    [AvaloniaFact]
+    public void Single_row_form_rejects_ambiguous_reference_list_edits()
+    {
+        using var fixture = new AuthoringUiFixture();
+        InstallFixture(fixture.WorkspaceRoot);
+        var plan = new global::OpenTap.TestPlan();
+        var root = new GridFixtureStep { Name = "Single row reference list fixture" };
+        root.ChildTestSteps.Add(new IndexedSuiteStep { Name = "Suite" });
+        plan.ChildTestSteps.Add(root);
+        plan.Save(Path.Combine(fixture.WorkspaceRoot, "inline-fixture.TapPlan"));
+        const string path = "tables/routes.json";
+        var initialJson = """{"routes":[{"id":"A"},{"id":"A "},{"id":"B"},{"id":"C"}],"jobs":[{"rack":"R","slot":1,"route":"B","enabled":true,"count":4,"levels":[1],"order":["A ","B"]}]}""";
+        File.WriteAllText(Path.Combine(fixture.WorkspaceRoot, path), initialJson);
+        var workspace = fixture.ViewModel;
+        workspace.Open(fixture.WorkspaceRoot);
+        var session = workspace.OpenProcedureEditor();
+        var table = session.Items(true, "").Single(item => item.Name == "Jobs");
+        var first = session.TableRows(table)[0];
+
+        var error = Assert.Throws<InvalidDataException>(() => session.SetFields(first,
+            new Dictionary<string, string> { ["order"] = "A , C" }));
+        Assert.Contains("comma or leading/trailing whitespace", error.Message, StringComparison.Ordinal);
+        Assert.False(session.HasChanges);
+        Assert.Equal("A , B", session.Fields(first).Single(field => field.Definition.Key == "order").Value);
+        Assert.Equal(initialJson, File.ReadAllText(Path.Combine(fixture.WorkspaceRoot, path)));
+    }
+
+    [AvaloniaFact]
+    public void Grid_quotes_special_ids_in_reference_list_hint()
+    {
+        using var fixture = new AuthoringUiFixture();
+        InstallFixture(fixture.WorkspaceRoot);
+        var plan = new global::OpenTap.TestPlan();
+        var root = new GridFixtureStep { Name = "Quoted hint fixture" };
+        root.ChildTestSteps.Add(new IndexedSuiteStep { Name = "Suite" });
+        plan.ChildTestSteps.Add(root);
+        plan.Save(Path.Combine(fixture.WorkspaceRoot, "inline-fixture.TapPlan"));
+        const string path = "tables/routes.json";
+        File.WriteAllText(Path.Combine(fixture.WorkspaceRoot, path),
+            """{"routes":[{"id":"A"},{"id":"A "},{"id":"D,E"}],"jobs":[{"rack":"R","slot":1,"route":"A","enabled":true,"count":1,"levels":[1],"order":["A"]}]}""");
+        var workspace = fixture.ViewModel;
+        workspace.Open(fixture.WorkspaceRoot);
+        var session = workspace.OpenProcedureEditor();
+        var editor = new ProcedureEditorView(_ => { }, () => { });
+        editor.LoadSession(session, null, true);
+        var window = new Window { Content = editor, Width = 920, Height = 580 };
+        window.Show();
+        try
+        {
+            editor.FindControl<TabStrip>("ProcedureMode")!.SelectedIndex = 1;
+            var tree = editor.FindControl<ListBox>("ProcedureEntries")!;
+            tree.SelectedItem = tree.Items.Cast<ProcedureTreeRow>().Single(row => row.Item.Name == "Jobs");
+            AuthoringUiFixture.Drain();
+            var rows = editor.FindControl<ListBox>("TableRows")!;
+            var order = rows.ContainerFromIndex(0)!.GetVisualDescendants().OfType<TextBox>()
+                .Single(box => AutomationProperties.GetName(box)?.StartsWith("Order, row 1, R / 1", StringComparison.Ordinal) == true);
+            var help = AutomationProperties.GetHelpText(order) ?? "";
+            Assert.Contains("'A '", help, StringComparison.Ordinal);
+            Assert.Contains("'D,E'", help, StringComparison.Ordinal);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public void Add_row_rejects_ambiguous_reference_list_inputs_and_preserves_form()
+    {
+        using var fixture = new AuthoringUiFixture();
+        InstallFixture(fixture.WorkspaceRoot);
+        var plan = new global::OpenTap.TestPlan();
+        var root = new GridFixtureStep { Name = "Add row reference list fixture" };
+        root.ChildTestSteps.Add(new IndexedSuiteStep { Name = "Suite" });
+        plan.ChildTestSteps.Add(root);
+        plan.Save(Path.Combine(fixture.WorkspaceRoot, "inline-fixture.TapPlan"));
+        const string path = "tables/routes.json";
+        var initialJson = """{"routes":[{"id":"A"},{"id":"A "},{"id":"B"},{"id":"D"},{"id":"E"},{"id":"D,E"}],"jobs":[{"rack":"R","slot":1,"route":"B","enabled":true,"count":4,"levels":[1],"order":["B"]}]}""";
+        File.WriteAllText(Path.Combine(fixture.WorkspaceRoot, path), initialJson);
+        var workspace = fixture.ViewModel;
+        workspace.Open(fixture.WorkspaceRoot);
+        var originalDraft = workspace.SelectedProgram;
+        var session = workspace.OpenProcedureEditor();
+        ProgramDraft? applied = null;
+        var editor = new ProcedureEditorView(draft => applied = draft, () => { });
+        editor.LoadSession(session, null, true);
+        var window = new Window { Content = editor, Width = 920, Height = 580 };
+        window.Show();
+        try
+        {
+            editor.FindControl<TabStrip>("ProcedureMode")!.SelectedIndex = 1;
+            var tree = editor.FindControl<ListBox>("ProcedureEntries")!;
+            var table = tree.Items.Cast<ProcedureTreeRow>().Single(row => row.Item.Name == "Jobs");
+            tree.SelectedItem = table;
+            AuthoringUiFixture.Drain();
+
+            AuthoringUiFixture.Click(editor.FindControl<Button>("AddItem")!);
+            var form = editor.FindControl<StackPanel>("StructureForm")!;
+            var formFields = editor.FindControl<StackPanel>("StructureFields")!;
+            var formError = editor.FindControl<TextBlock>("StructureError")!;
+            var confirm = editor.FindControl<Button>("ConfirmStructure")!;
+            Assert.True(form.IsVisible);
+
+            var routePicker = formFields.GetVisualDescendants().OfType<ComboBox>()
+                .Single(box => string.Equals(AutomationProperties.GetName(box), "Route", StringComparison.Ordinal));
+            routePicker.SelectedItem = routePicker.Items.Cast<object>().Single(option => option.ToString() == "B");
+            FieldBox("rack").Text = "R";
+            FieldBox("Slot").Text = "9";
+            FieldBox("Count").Text = "3";
+            FieldBox("Levels").Text = "1";
+            FieldBox("Order").Text = "A , B";
+            AuthoringUiFixture.Click(confirm);
+            Assert.True(form.IsVisible);
+            Assert.True(formError.IsVisible);
+            Assert.Contains("'A '", formError.Text, StringComparison.Ordinal);
+            Assert.Equal("R", FieldBox("rack").Text);
+            Assert.Equal("A , B", FieldBox("Order").Text);
+            Assert.False(session.HasChanges);
+            Assert.Same(originalDraft, workspace.SelectedProgram);
+            Assert.Equal(initialJson, File.ReadAllText(Path.Combine(fixture.WorkspaceRoot, path)));
+
+            FieldBox("Order").Text = "D, E";
+            AuthoringUiFixture.Click(confirm);
+            Assert.True(form.IsVisible);
+            Assert.Contains("'D,E'", formError.Text, StringComparison.Ordinal);
+            Assert.False(session.HasChanges);
+            Assert.Equal(initialJson, File.ReadAllText(Path.Combine(fixture.WorkspaceRoot, path)));
+
+            FieldBox("Order").Text = "B";
+            AuthoringUiFixture.Click(confirm);
+            Assert.False(form.IsVisible);
+            Assert.True(session.HasChanges);
+            AuthoringUiFixture.Click(editor.FindControl<Button>("ApplyProcedure")!);
+            Assert.NotNull(applied);
+            workspace.ApplyProcedureEdit(workspace.SelectedProgram!, applied);
+            Assert.True(workspace.SaveAll().Succeeded);
+
+            workspace.Open(fixture.WorkspaceRoot);
+            var reopened = workspace.OpenProcedureEditor();
+            var reopenedJobs = reopened.TableRows(reopened.Items(true, "").Single(item => item.Name == "Jobs"));
+            Assert.Equal(2, reopenedJobs.Count);
+            Assert.Equal("B", reopened.Fields(reopenedJobs[1]).Single(field => field.Definition.Key == "order").Value);
+
+            TextBox FieldBox(string name)
+            {
+                return formFields.GetVisualDescendants().OfType<TextBox>()
+                    .Single(box => string.Equals(AutomationProperties.GetName(box), name, StringComparison.Ordinal));
+            }
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public void Grid_rejects_lossy_unrestricted_text_list_edits()
+    {
+        using var fixture = new AuthoringUiFixture();
+        InstallFixture(fixture.WorkspaceRoot);
+        var plan = new global::OpenTap.TestPlan();
+        var root = new GenericListAndOptionalRefFixtureStep { Name = "Unrestricted TextList fixture" };
+        root.ChildTestSteps.Add(new IndexedSuiteStep { Name = "Suite" });
+        plan.ChildTestSteps.Add(root);
+        plan.Save(Path.Combine(fixture.WorkspaceRoot, "inline-fixture.TapPlan"));
+        const string path = "tables/routes.json";
+        var initialJson = """{"routes":[{"id":"B"}],"jobs":[{"rack":"R","slot":1,"route":"B","count":4,"tags":["North, West","X"]},{"rack":"R","slot":2,"route":"B","count":2,"tags":["","X"]},{"rack":"R","slot":3,"route":"B","count":1,"tags":["Alpha","Beta"]}]}""";
+        File.WriteAllText(Path.Combine(fixture.WorkspaceRoot, path), initialJson);
+        var workspace = fixture.ViewModel;
+        workspace.Open(fixture.WorkspaceRoot);
+        var session = workspace.OpenProcedureEditor();
+        ProgramDraft? applied = null;
+        var editor = new ProcedureEditorView(draft => applied = draft, () => { });
+        editor.LoadSession(session, null, true);
+        var window = new Window { Content = editor, Width = 920, Height = 580 };
+        window.Show();
+        try
+        {
+            editor.FindControl<TabStrip>("ProcedureMode")!.SelectedIndex = 1;
+            var tree = editor.FindControl<ListBox>("ProcedureEntries")!;
+            tree.SelectedItem = tree.Items.Cast<ProcedureTreeRow>().Single(row => row.Item.Name == "Jobs");
+            AuthoringUiFixture.Drain();
+            var rows = editor.FindControl<ListBox>("TableRows")!;
+            var apply = editor.FindControl<Button>("ApplyProcedure")!;
+            var status = editor.FindControl<TextBlock>("ProcedureStatus")!;
+
+            RowBox(2, "Count").Text = "9";
+            RowBox(0, "Tags").Text = "North, West, Y";
+            AuthoringUiFixture.Click(apply);
+            Assert.Contains("empty or contains a comma", status.Text, StringComparison.Ordinal);
+            Assert.True(RowBox(0, "Tags").IsFocused);
+            Assert.Null(applied);
+            Assert.False(session.HasChanges);
+            Assert.Equal(initialJson, File.ReadAllText(Path.Combine(fixture.WorkspaceRoot, path)));
+            RowBox(0, "Tags").Text = "North, West, X";
+
+            RowBox(1, "Tags").Text = ", Y";
+            AuthoringUiFixture.Click(apply);
+            Assert.Contains("empty or contains a comma", status.Text, StringComparison.Ordinal);
+            Assert.True(RowBox(1, "Tags").IsFocused);
+            Assert.Null(applied);
+            Assert.False(session.HasChanges);
+            Assert.Equal("9", RowBox(2, "Count").Text);
+            RowBox(1, "Tags").Text = ", X";
+
+            RowBox(2, "Tags").Text = "Gamma, Beta";
+            AuthoringUiFixture.Click(apply);
+            Assert.NotNull(applied);
+            workspace.ApplyProcedureEdit(workspace.SelectedProgram!, applied);
+            Assert.True(workspace.SaveAll().Succeeded);
+
+            var savedJobs = JsonNode.Parse(File.ReadAllText(Path.Combine(fixture.WorkspaceRoot, path)))!["jobs"]!;
+            Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""["North, West","X"]"""), savedJobs[0]!["tags"]));
+            Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""["","X"]"""), savedJobs[1]!["tags"]));
+            Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""["Gamma","Beta"]"""), savedJobs[2]!["tags"]));
+            Assert.Equal(9, (int)savedJobs[2]!["count"]!);
+
+            TextBox RowBox(int rowIndex, string label)
+            {
+                return rows.ContainerFromIndex(rowIndex)!.GetVisualDescendants().OfType<TextBox>()
+                    .Single(box => AutomationProperties.GetName(box)?.StartsWith($"{label}, row {rowIndex + 1}, R / {rowIndex + 1}", StringComparison.Ordinal) == true);
+            }
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public void Optional_reference_picker_distinguishes_clear_from_literal_None_id()
+    {
+        using var fixture = new AuthoringUiFixture();
+        InstallFixture(fixture.WorkspaceRoot);
+        var plan = new global::OpenTap.TestPlan();
+        var root = new GenericListAndOptionalRefFixtureStep { Name = "Optional None reference fixture" };
+        root.ChildTestSteps.Add(new IndexedSuiteStep { Name = "Suite" });
+        plan.ChildTestSteps.Add(root);
+        plan.Save(Path.Combine(fixture.WorkspaceRoot, "inline-fixture.TapPlan"));
+        const string path = "tables/routes.json";
+        File.WriteAllText(Path.Combine(fixture.WorkspaceRoot, path),
+            """{"routes":[{"id":"None"},{"id":"B"}],"jobs":[{"rack":"R","slot":1,"route":"B","count":1,"tags":["Alpha"]}]}""");
+        var workspace = fixture.ViewModel;
+        workspace.Open(fixture.WorkspaceRoot);
+        var session = workspace.OpenProcedureEditor();
+        ProgramDraft? applied = null;
+        var editor = new ProcedureEditorView(draft => applied = draft, () => { });
+        editor.LoadSession(session, null, true);
+        var window = new Window { Content = editor, Width = 920, Height = 580 };
+        window.Show();
+        try
+        {
+            editor.FindControl<TabStrip>("ProcedureMode")!.SelectedIndex = 1;
+            var tree = editor.FindControl<ListBox>("ProcedureEntries")!;
+            tree.SelectedItem = tree.Items.Cast<ProcedureTreeRow>().Single(row => row.Item.Name == "Jobs");
+            AuthoringUiFixture.Drain();
+            var rows = editor.FindControl<ListBox>("TableRows")!;
+            var picker = rows.ContainerFromIndex(0)!.GetVisualDescendants().OfType<ComboBox>()
+                .Single(box => AutomationProperties.GetName(box)?.StartsWith("Route, row 1, R / 1", StringComparison.Ordinal) == true);
+            var options = picker.Items.Cast<object>().ToArray();
+            var labels = options.Select(option => option.ToString()!).ToArray();
+            Assert.Equal(labels.Length, labels.Distinct(StringComparer.Ordinal).Count());
+            Assert.Contains("None", labels);
+            Assert.Contains("(Clear — none)", labels);
+
+            picker.SelectedItem = options.Single(option => option.ToString() == "None");
+            AuthoringUiFixture.Drain();
+            AuthoringUiFixture.Click(editor.FindControl<Button>("ApplyProcedure")!);
+            Assert.NotNull(applied);
+            workspace.ApplyProcedureEdit(workspace.SelectedProgram!, applied);
+            Assert.True(workspace.SaveAll().Succeeded);
+            var afterLiteral = JsonNode.Parse(File.ReadAllText(Path.Combine(fixture.WorkspaceRoot, path)))!["jobs"]![0]!["route"];
+            Assert.Equal("None", afterLiteral?.GetValue<string>());
+
+            workspace.Open(fixture.WorkspaceRoot);
+            var reopened = workspace.OpenProcedureEditor();
+            applied = null;
+            editor.LoadSession(reopened, null, true);
+            AuthoringUiFixture.Drain();
+            editor.FindControl<TabStrip>("ProcedureMode")!.SelectedIndex = 1;
+            tree.SelectedItem = tree.Items.Cast<ProcedureTreeRow>().Single(row => row.Item.Name == "Jobs");
+            AuthoringUiFixture.Drain();
+            picker = rows.ContainerFromIndex(0)!.GetVisualDescendants().OfType<ComboBox>()
+                .Single(box => AutomationProperties.GetName(box)?.StartsWith("Route, row 1, R / 1", StringComparison.Ordinal) == true);
+            Assert.Equal("None", picker.SelectedItem?.ToString());
+            options = [.. picker.Items.Cast<object>()];
+            picker.SelectedItem = options.Single(option => option.ToString() == "(Clear — none)");
+            AuthoringUiFixture.Drain();
+            AuthoringUiFixture.Click(editor.FindControl<Button>("ApplyProcedure")!);
+            Assert.NotNull(applied);
+            workspace.ApplyProcedureEdit(workspace.SelectedProgram!, applied);
+            Assert.True(workspace.SaveAll().Succeeded);
+            var afterClear = JsonNode.Parse(File.ReadAllText(Path.Combine(fixture.WorkspaceRoot, path)))!["jobs"]![0]!["route"];
+            Assert.Null(afterClear);
+
+            workspace.Open(fixture.WorkspaceRoot);
+            var reopenedCleared = workspace.OpenProcedureEditor();
+            var clearedRow = reopenedCleared.TableRows(reopenedCleared.Items(true, "").Single(item => item.Name == "Jobs"))[0];
+            Assert.Equal("", reopenedCleared.Fields(clearedRow).Single(field => field.Definition.Key == "route").Value);
+        }
+        finally { window.Close(); }
+    }
 }
 
 [global::OpenTap.AllowAnyChild]
@@ -797,6 +1167,23 @@ public sealed class GridFixtureStep : global::OpenTap.TestStep, IProcedureAuthor
                 new("slot", "Slot", ProcedureFieldKind.Integer), new("route", "Route", ReferenceTable: "routes"),
                 new("enabled", "Enabled", ProcedureFieldKind.Boolean), new("count", "Count", ProcedureFieldKind.Integer),
                 new("levels", "Levels", ProcedureFieldKind.NumberList), new("order", "Order", ProcedureFieldKind.TextList, "routes")
+            ])], [])]);
+
+    public void ValidateAuthoring() { }
+    public override void Run() { }
+}
+
+[global::OpenTap.AllowAnyChild]
+public sealed class GenericListAndOptionalRefFixtureStep : global::OpenTap.TestStep, IProcedureAuthoring
+{
+    ProcedureEditorProfile IProcedureAuthoring.EditorProfile => new(1, [new(typeof(GenericListAndOptionalRefFixtureStep).FullName!, "Fixture", [], [])],
+        [new("tables/routes.json", "Configuration", [
+            new("routes", "Routes", ["id"], []),
+            new("jobs", "Jobs", ["rack", "slot"], [
+                new("slot", "Slot", ProcedureFieldKind.Integer),
+                new("route", "Route", ProcedureFieldKind.Text, "routes", Optional: true),
+                new("count", "Count", ProcedureFieldKind.Integer),
+                new("tags", "Tags", ProcedureFieldKind.TextList)
             ])], [])]);
 
     public void ValidateAuthoring() { }

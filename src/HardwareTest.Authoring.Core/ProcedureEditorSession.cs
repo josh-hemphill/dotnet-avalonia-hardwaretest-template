@@ -143,7 +143,7 @@ public sealed partial class ProcedureEditorSession
             {
                 var raw = values[field.Definition.Key];
                 var parsed = Parse(field.Definition, raw);
-                if (current is not null) EnsureLosslessReferenceList(field, current.Node[field.Definition.Key], parsed, raw);
+                if (current is not null) EnsureLosslessTextList(field, current.Node[field.Definition.Key], parsed, raw);
                 return (field.Definition, Value: parsed);
             }).ToArray();
         if (changes.Length == 0) return;

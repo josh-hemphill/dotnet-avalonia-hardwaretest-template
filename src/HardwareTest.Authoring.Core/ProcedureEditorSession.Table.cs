@@ -52,7 +52,7 @@ public sealed partial class ProcedureEditorSession
                 if (value.IndexOfAny(['\r', '\n', '\t']) >= 0)
                     throw new InvalidDataException($"Enter one cell for {field.Label} without line breaks or tabs (use the single-row form for multi-line values).");
                 var parsed = Parse(field, value);
-                EnsureLosslessReferenceList(column, row.Node[key], parsed, value);
+                EnsureLosslessTextList(column, row.Node[key], parsed, value);
                 if (field.ReferenceTable is not null && parsed is not null)
                 {
                     IEnumerable<string> tokens = parsed is JsonArray list ? list.Select(Display) : [Display(parsed)];
@@ -73,7 +73,7 @@ public sealed partial class ProcedureEditorSession
     }
 
     private static bool HasListDelimiterOrEdgeWhitespace(string token)
-        => token.Contains(',', StringComparison.Ordinal) || token.Length != token.Trim().Length;
+        => token.Length == 0 || token.Contains(',', StringComparison.Ordinal) || token.Length != token.Trim().Length;
 
     private static bool ContainsSubsequence(IReadOnlyList<string> tokens, string[] parts)
     {
@@ -94,16 +94,16 @@ public sealed partial class ProcedureEditorSession
         return false;
     }
 
-    private static void EnsureLosslessReferenceList(ProcedureEditorField column, JsonNode? currentValue, JsonNode? parsed, string rawValue)
+    private static void EnsureLosslessTextList(ProcedureEditorField column, JsonNode? currentValue, JsonNode? parsed, string rawValue)
     {
         var field = column.Definition;
-        if (field.Kind != ProcedureFieldKind.TextList || field.ReferenceTable is null) return;
+        if (field.Kind != ProcedureFieldKind.TextList) return;
         if (currentValue is JsonArray existing && existing.Select(Display).Any(HasListDelimiterOrEdgeWhitespace))
         {
             throw new InvalidDataException(
-                $"Cannot edit {field.Label} as a comma-separated list because an existing reference ID contains a comma or leading/trailing whitespace. Rename the reference ID or edit the JSON file directly.");
+                $"Cannot edit {field.Label} as a comma-separated list because an existing item is empty or contains a comma or leading/trailing whitespace. Edit the JSON file directly.");
         }
-        if (parsed is not JsonArray list) return;
+        if (field.ReferenceTable is null || parsed is not JsonArray list) return;
         var tokens = list.Select(Display).ToArray();
         var hasEmptySegment = rawValue.Split(',').Any(string.IsNullOrWhiteSpace);
         foreach (var choice in column.Choices)
@@ -119,7 +119,7 @@ public sealed partial class ProcedureEditorSession
             if (conflicts)
             {
                 throw new InvalidDataException(
-                    $"Cannot edit {field.Label} as a comma-separated list because reference ID '{choice}' in '{field.ReferenceTable}' contains a comma or leading/trailing whitespace. Rename the reference ID or edit the JSON file directly.");
+                    $"Cannot edit {field.Label} as a comma-separated list because reference ID '{choice}' in '{field.ReferenceTable}' is empty or contains a comma or leading/trailing whitespace. Rename the reference ID or edit the JSON file directly.");
             }
         }
     }

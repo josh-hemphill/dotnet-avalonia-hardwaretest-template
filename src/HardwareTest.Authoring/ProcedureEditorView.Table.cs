@@ -201,11 +201,18 @@ public partial class ProcedureEditorView
     private static string ReferenceListHint(IReadOnlyList<string> choices)
     {
         const int MaxShown = 20;
-        var shown = string.Join(", ", choices.Take(MaxShown));
+        var shown = string.Join(", ", choices.Take(MaxShown).Select(FormatChoiceHint));
         var extra = choices.Count - MaxShown;
         return extra > 0
             ? $"IDs in order, separated by commas. Available ({choices.Count}): {shown}, +{extra} more"
             : "IDs in order, separated by commas. Available: " + shown;
+
+        static string FormatChoiceHint(string choice)
+        {
+            return choice.Length == 0 || choice.Contains(',', StringComparison.Ordinal) || choice.Length != choice.Trim().Length
+                ? $"'{choice}'"
+                : choice;
+        }
     }
 
     private void CommitTable()
