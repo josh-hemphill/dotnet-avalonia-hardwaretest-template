@@ -1,6 +1,6 @@
 import { windowsSuites } from "./lib/windows.ts";
 import { writeTextFile } from "./lib/fs.ts";
-import { aggregatePassed, eventProfile } from "./lib/profile.ts";
+import { aggregatePassed, eventProfile, runsHeavySuites } from "./lib/profile.ts";
 import { runCapture } from "./lib/run.ts";
 
 if (process.argv.slice(2)[0] === "aggregate") {
@@ -50,15 +50,19 @@ if (process.argv.slice(2)[0] === "aggregate") {
       console.warn(`Diff unavailable; selecting full validation: ${error}`);
     }
   }
-  const profile = eventProfile(process.env["GITHUB_EVENT_NAME"] ?? "", paths);
+  const eventName = process.env["GITHUB_EVENT_NAME"] ?? "";
+  const profile = eventProfile(eventName, paths);
+  const baseRef = process.env["CI_BASE_REF"];
+  const hasFullLabel = process.env["CI_FULL_LABEL"] === "true";
+  const heavy = runsHeavySuites(eventName, baseRef, hasFullLabel);
   console.log(
-    `CI profile=${profile}; changed paths=${paths?.length ?? "unknown"}`,
+    `CI profile=${profile}; heavy=${heavy}; baseRef=${baseRef ?? ""}; ciFull=${hasFullLabel}; changed paths=${paths?.length ?? "unknown"}`,
   );
   const output = process.env["GITHUB_OUTPUT"];
   if (output) {
     await writeTextFile(
       output,
-      `profile=${profile}\nfull=${profile === "full"}\nwindows_suites=${JSON.stringify(windowsSuites(profile))}\n`,
+      `profile=${profile}\nfull=${profile === "full"}\nheavy=${heavy}\nwindows_suites=${JSON.stringify(windowsSuites(profile))}\n`,
       {
         append: true,
       },

@@ -4,6 +4,8 @@ on:
   push:
     branches: [latest, main, master]
   pull_request:
+    branches: [latest, staging, main, master]
+    types: [opened, synchronize, reopened, labeled]
   schedule:
     - cron: '17 3 * * *'
   # Manual dispatch always runs full and uploads both publish artifacts.
@@ -19,10 +21,15 @@ concurrency:
 
 jobs:
   policy:
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.action != 'labeled' ||
+      github.event.label.name == 'ci-full'
     runs-on: ubuntu-latest
     outputs:
       profile: ${{ steps.profile.outputs.profile }}
       full: ${{ steps.profile.outputs.full }}
+      heavy: ${{ steps.profile.outputs.heavy }}
       windows_suites: ${{ steps.profile.outputs.windows_suites }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -36,6 +43,8 @@ jobs:
         env:
           CI_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           CI_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CI_BASE_REF: ${{ github.base_ref }}
+          CI_FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci-full') }}
         run: pnpm exec node tools/ci/profile.ts
 
   linux:
@@ -52,6 +61,7 @@ jobs:
 
   windows:
     needs: policy
+    if: needs.policy.outputs.heavy == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -64,7 +74,7 @@ jobs:
 
   publish-win:
     needs: policy
-    if: needs.policy.outputs.full == 'true'
+    if: needs.policy.outputs.heavy == 'true' && needs.policy.outputs.full == 'true'
     uses: ./.github/workflows/ci-suite.yml
     with:
       rid: win-x64
@@ -73,7 +83,7 @@ jobs:
 
   publish-linux:
     needs: policy
-    if: needs.policy.outputs.full == 'true'
+    if: needs.policy.outputs.heavy == 'true' && needs.policy.outputs.full == 'true'
     uses: ./.github/workflows/ci-suite.yml
     with:
       rid: linux-x64
@@ -82,6 +92,7 @@ jobs:
 
   report-worker:
     needs: policy
+    if: needs.policy.outputs.heavy == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -95,7 +106,7 @@ jobs:
   # Preserve required check identities. Never turn a failed/missing required
   # child into a successful aggregate through GitHub's implicit skip handling.
   test:
-    if: always()
+    if: always() && (github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'ci-full')
     needs: [policy, windows, publish-win]
     runs-on: ubuntu-latest
     steps:
@@ -106,12 +117,12 @@ jobs:
       - name: Require successful Windows children
         env:
           CI_NEEDS: ${{ toJSON(needs) }}
-          CI_REQUIRED: ${{ needs.policy.outputs.full == 'true' && 'policy,windows,publish-win' || 'policy,windows' }}
-          CI_OPTIONAL: ${{ needs.policy.outputs.full != 'true' && 'publish-win' || '' }}
+          CI_REQUIRED: ${{ needs.policy.outputs.heavy != 'true' && 'policy' || (needs.policy.outputs.full == 'true' && 'policy,windows,publish-win' || 'policy,windows') }}
+          CI_OPTIONAL: ${{ needs.policy.outputs.heavy != 'true' && 'windows,publish-win' || (needs.policy.outputs.full != 'true' && 'publish-win' || '') }}
         run: pnpm exec node tools/ci/profile.ts aggregate
 
   test-linux:
-    if: always()
+    if: always() && (github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'ci-full')
     needs: [policy, linux, publish-linux]
     runs-on: ubuntu-latest
     steps:
@@ -122,6 +133,6 @@ jobs:
       - name: Require successful Linux children
         env:
           CI_NEEDS: ${{ toJSON(needs) }}
-          CI_REQUIRED: ${{ needs.policy.outputs.full == 'true' && 'policy,linux,publish-linux' || 'policy,linux' }}
-          CI_OPTIONAL: ${{ needs.policy.outputs.full != 'true' && 'publish-linux' || '' }}
+          CI_REQUIRED: ${{ needs.policy.outputs.heavy == 'true' && needs.policy.outputs.full == 'true' && 'policy,linux,publish-linux' || 'policy,linux' }}
+          CI_OPTIONAL: ${{ (needs.policy.outputs.heavy != 'true' || needs.policy.outputs.full != 'true') && 'publish-linux' || '' }}
         run: pnpm exec node tools/ci/profile.ts aggregate
