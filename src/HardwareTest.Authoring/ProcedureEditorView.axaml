@@ -2,6 +2,26 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:HardwareTest.Authoring"
         x:Class="HardwareTest.Authoring.ProcedureEditorView">
+  <UserControl.Resources>
+    <!-- Grid cells use ProcedureStatus for validation and need no placeholder or adorners.
+         Keep native TextBox scrolling, selection, caret and focus styling. -->
+    <ControlTemplate x:Key="ProcedureCellTemplate" TargetType="TextBox">
+      <Border x:Name="PART_BorderElement" Background="{TemplateBinding Background}"
+              BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+              CornerRadius="{TemplateBinding CornerRadius}" Padding="{TemplateBinding Padding}">
+        <ScrollViewer x:Name="PART_ScrollViewer" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
+          <TextPresenter x:Name="PART_TextPresenter" Text="{TemplateBinding Text}"
+                         CaretIndex="{TemplateBinding CaretIndex}" CaretBrush="{TemplateBinding CaretBrush}"
+                         CaretBlinkInterval="{TemplateBinding CaretBlinkInterval}"
+                         SelectionStart="{TemplateBinding SelectionStart}" SelectionEnd="{TemplateBinding SelectionEnd}"
+                         SelectionBrush="{TemplateBinding SelectionBrush}"
+                         SelectionForegroundBrush="{TemplateBinding SelectionForegroundBrush}"
+                         TextAlignment="{TemplateBinding TextAlignment}" TextWrapping="{TemplateBinding TextWrapping}"
+                         VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
+        </ScrollViewer>
+      </Border>
+    </ControlTemplate>
+  </UserControl.Resources>
   <Grid RowDefinitions="Auto,*,Auto" RowSpacing="12">
     <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
       <TabStrip x:Name="ProcedureMode" SelectedIndex="0" SelectionChanged="OnModeChanged" AutomationProperties.Name="Procedure editor views">
@@ -67,6 +87,41 @@
             <TextBlock x:Name="ItemTitle" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap" AutomationProperties.HeadingLevel="2"/>
           </StackPanel>
         </Border>
+        <Grid Grid.Row="1" x:Name="TablePanel" IsVisible="False" RowDefinitions="Auto,*" RowSpacing="6">
+          <TextBlock x:Name="TableSummary" FontSize="12" Foreground="{DynamicResource AuthoringMuted}" TextWrapping="Wrap"/>
+          <!-- Only the horizontal axis is shared. The list keeps a finite vertical viewport. -->
+          <ScrollViewer x:Name="TableScroll" SizeChanged="OnTableScrollResized" Grid.Row="1" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+            <Grid RowDefinitions="Auto,*">
+              <Border Padding="0,4,0,6" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource AuthoringLine}">
+                <StackPanel x:Name="TableHeader" Margin="0,0,12,0" Orientation="Horizontal" Spacing="6"/>
+              </Border>
+              <ListBox x:Name="TableRows" SizeChanged="OnTableRowsResized" Grid.Row="1" BorderThickness="0" Padding="0" Margin="0,3,0,0"
+                       ScrollViewer.HorizontalScrollBarVisibility="Disabled" KeyboardNavigation.TabNavigation="Once">
+                <ListBox.Styles>
+                  <!-- A cell scrolls the caret, but needs no scroll bar controls of its own. -->
+                  <Style Selector="TextBox /template/ ScrollViewer#PART_ScrollViewer">
+                    <Setter Property="Template">
+                      <ControlTemplate>
+                        <ScrollContentPresenter Name="PART_ContentPresenter"
+                                                Background="Transparent"
+                                                Content="{TemplateBinding Content}"
+                                                ContentTemplate="{TemplateBinding ContentTemplate}"
+                                                Padding="{TemplateBinding Padding}"
+                                                HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                                VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"/>
+                      </ControlTemplate>
+                    </Setter>
+                  </Style>
+                  <Style Selector="ListBoxItem">
+                    <Setter Property="Padding" Value="0,2"/>
+                    <Setter Property="Margin" Value="0"/>
+                    <Setter Property="HorizontalContentAlignment" Value="Left"/>
+                  </Style>
+                </ListBox.Styles>
+              </ListBox>
+            </Grid>
+          </ScrollViewer>
+        </Grid>
         <ScrollViewer Grid.Row="1" x:Name="DetailsScroll" HorizontalScrollBarVisibility="Disabled">
           <StackPanel Margin="0,4,8,8" Spacing="10">
             <StackPanel x:Name="StructureForm" IsVisible="False" Spacing="8">
