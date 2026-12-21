@@ -31,6 +31,24 @@ public sealed partial class ProcedureEditorSession
                     throw new AuthoringWorkspaceException(
                         $"Duplicate table key '{table.Key}' in the editor profile for '{file.Path}'. Correct the plugin and reopen the workspace.");
                 }
+                var identities = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var identity in table.IdentityFields)
+                {
+                    if (!identities.Add(identity))
+                    {
+                        throw new AuthoringWorkspaceException(
+                            $"Duplicate identity key '{identity}' in table '{table.Key}' of the editor profile for '{file.Path}'. Correct the plugin and reopen the workspace.");
+                    }
+                }
+                var fields = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var field in table.Fields)
+                {
+                    if (!fields.Add(field.Key))
+                    {
+                        throw new AuthoringWorkspaceException(
+                            $"Duplicate field key '{field.Key}' in table '{table.Key}' of the editor profile for '{file.Path}'. Correct the plugin and reopen the workspace.");
+                    }
+                }
                 if (table.Children is { Count: > 0 } children) pending.Push(children);
             }
         }

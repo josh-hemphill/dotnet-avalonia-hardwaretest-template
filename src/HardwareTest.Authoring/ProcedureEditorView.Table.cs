@@ -188,7 +188,7 @@ public partial class ProcedureEditorView
             ProcedureFieldKind.Number => "Finite number, using a decimal point",
             ProcedureFieldKind.Integer => "Whole number",
             ProcedureFieldKind.NumberList => "Numbers separated by commas",
-            ProcedureFieldKind.TextList when field.Choices.Count > 0 => "IDs in order, separated by commas. Available: " + string.Join(", ", field.Choices),
+            ProcedureFieldKind.TextList when field.Choices.Count > 0 => ReferenceListHint(field.Choices),
             ProcedureFieldKind.TextList => "Values separated by commas",
             _ => definition.Label
         };
@@ -196,6 +196,16 @@ public partial class ProcedureEditorView
         ToolTip.SetTip(box, hint);
         box.TextChanging += (_, _) => change(box.Text ?? "");
         return box;
+    }
+
+    private static string ReferenceListHint(IReadOnlyList<string> choices)
+    {
+        const int MaxShown = 20;
+        var shown = string.Join(", ", choices.Take(MaxShown));
+        var extra = choices.Count - MaxShown;
+        return extra > 0
+            ? $"IDs in order, separated by commas. Available ({choices.Count}): {shown}, +{extra} more"
+            : "IDs in order, separated by commas. Available: " + shown;
     }
 
     private void CommitTable()
@@ -224,7 +234,14 @@ public partial class ProcedureEditorView
         }
         else if (e.KeyModifiers is KeyModifiers.None or KeyModifiers.Shift && e.Key == Key.Tab)
         {
-            column += delta;
+            if (delta > 0 && column < _firstColumn)
+            {
+                column = _firstColumn;
+            }
+            else
+            {
+                column += delta;
+            }
             if (column == _columns.Count) { column = _firstColumn; row++; }
             if (column < _firstColumn) { column = _columns.Count - 1; row--; }
             if (row < 0 || row >= TableRows.ItemCount) return;

@@ -266,14 +266,38 @@ public sealed partial class InlineProcedureEditorTests
             var second = session.TableRows(table.Item)[1];
             var route = session.Items(true, "").Single(row => row.Name == "A");
             Assert.Equal(2, rows.ItemCount);
-            Assert.Equal("R", fixture.Control<SelectableTextBlock>("rack, row 1, R / 1, read-only ID", rows).Text);
+            var row1Rack = fixture.Control<SelectableTextBlock>("rack, row 1, R / 1, read-only ID", rows);
+            var row2Rack = fixture.Control<SelectableTextBlock>("rack, row 2, R / 2, read-only ID", rows);
+            Assert.Equal("R", row1Rack.Text);
             Assert.Equal("1", fixture.Control<SelectableTextBlock>("Slot, row 1, R / 1, read-only ID", rows).Text);
             Assert.False(editor.HasLocalEdits);
+            // Forward Tab from a focused composite identity cell must enter the same row's first editable column;
+            // Shift+Tab must move backward to the previous row's last editable column.
+            var pick = fixture.Control<ComboBox>("Route, row 1, R / 1", editor);
+            var row2Pick = fixture.Control<ComboBox>("Route, row 2, R / 2", editor);
+            Assert.True(row1Rack.Focus());
+            AuthoringUiFixture.Drain();
+            window.KeyPress(Key.Tab, RawInputModifiers.None, PhysicalKey.Tab, null);
+            window.KeyRelease(Key.Tab, RawInputModifiers.None, PhysicalKey.Tab, null);
+            AuthoringUiFixture.Drain();
+            Assert.True(pick.IsFocused);
+            Assert.True(row2Rack.Focus());
+            AuthoringUiFixture.Drain();
+            window.KeyPress(Key.Tab, RawInputModifiers.None, PhysicalKey.Tab, null);
+            window.KeyRelease(Key.Tab, RawInputModifiers.None, PhysicalKey.Tab, null);
+            AuthoringUiFixture.Drain();
+            Assert.True(row2Pick.IsFocused);
+            Assert.True(row2Rack.Focus());
+            AuthoringUiFixture.Drain();
+            window.KeyPress(Key.Tab, RawInputModifiers.Shift, PhysicalKey.Tab, null);
+            window.KeyRelease(Key.Tab, RawInputModifiers.Shift, PhysicalKey.Tab, null);
+            AuthoringUiFixture.Drain();
+            Assert.True(Box("Order").IsFocused);
+
             _ = Assert.Throws<InvalidDataException>(() => session.SetTableFields(table.Item,
                 new Dictionary<(string, string), string> { [(first.Id, "slot")] = "2" }));
             _ = Assert.Throws<InvalidDataException>(() => session.SetTableFields(table.Item,
                 new Dictionary<(string, string), string> { [(route.Id, "count")] = "22" }));
-            var pick = fixture.Control<ComboBox>("Route, row 1, R / 1", editor);
             Assert.Equal(["A", "B"], pick.Items.Cast<object>().Select(option => option.ToString()));
             pick.SelectedIndex = 1;
             fixture.Control<CheckBox>("Enabled, row 1, R / 1", editor).IsChecked = false;
@@ -355,6 +379,117 @@ public sealed partial class InlineProcedureEditorTests
         }
         finally { window.Close(); }
     }
+
+    [AvaloniaTheory]
+    [InlineData("root-field", "jobs", "count")]
+    [InlineData("root-identity", "jobs", "slot")]
+    [InlineData("nested-field", "steps", "limit")]
+    [InlineData("nested-identity", "steps", "index")]
+    public void Duplicate_table_field_or_identity_keys_fall_back_to_inspection(string kind, string expectedTable, string expectedKey)
+    {
+        using var fixture = new AuthoringUiFixture();
+        InstallFixture(fixture.WorkspaceRoot);
+        var plan = new global::OpenTap.TestPlan();
+        var root = new DuplicateSchemaKeyFixtureStep { Name = "Duplicate schema fixture", Variant = kind };
+        root.ChildTestSteps.Add(new IndexedSuiteStep { Name = "Suite" });
+        plan.ChildTestSteps.Add(root);
+        plan.Save(Path.Combine(fixture.WorkspaceRoot, "inline-fixture.TapPlan"));
+        const string path = "tables/routes.json";
+        var initialJson = """{"jobs":[{"rack":"R","slot":1,"count":4,"steps":[{"index":1,"limit":2.5}]}]}""";
+        File.WriteAllText(Path.Combine(fixture.WorkspaceRoot, path), initialJson);
+        var workspace = fixture.ViewModel;
+        workspace.Open(fixture.WorkspaceRoot);
+        var originalDraft = workspace.SelectedProgram;
+
+        var session = workspace.OpenProcedureEditor();
+        Assert.False(session.CanEdit);
+        Assert.NotNull(session.InspectionReason);
+        Assert.Contains(expectedTable, session.InspectionReason, StringComparison.Ordinal);
+        Assert.Contains(expectedKey, session.InspectionReason, StringComparison.Ordinal);
+        Assert.NotEmpty(session.Steps());
+        Assert.False(session.HasChanges);
+        Assert.Same(originalDraft, workspace.SelectedProgram);
+        Assert.Equal(initialJson, File.ReadAllText(Path.Combine(fixture.WorkspaceRoot, path)));
+    }
+
+    [AvaloniaFact]
+    public void Grid_bounds_reference_list_help_text_for_large_reference_tables()
+    {
+        using var fixture = new AuthoringUiFixture();
+        InstallFixture(fixture.WorkspaceRoot);
+        var plan = new global::OpenTap.TestPlan();
+        var root = new GridFixtureStep { Name = "Large reference fixture" };
+        root.ChildTestSteps.Add(new IndexedSuiteStep { Name = "Suite" });
+        plan.ChildTestSteps.Add(root);
+        plan.Save(Path.Combine(fixture.WorkspaceRoot, "inline-fixture.TapPlan"));
+        const string path = "tables/routes.json";
+        var routeItems = string.Join(",", Enumerable.Range(0, 60).Select(i => $$"""{"id":"R{{i}}"}"""));
+        File.WriteAllText(Path.Combine(fixture.WorkspaceRoot, path), $$"""
+            {
+              "routes":[{{routeItems}}],
+              "jobs":[{"rack":"R","slot":1,"route":"R0","enabled":true,"count":1,"levels":[0],"order":["R0"]}]
+            }
+            """);
+        var workspace = fixture.ViewModel;
+        workspace.Open(fixture.WorkspaceRoot);
+        var session = workspace.OpenProcedureEditor();
+        var editor = new ProcedureEditorView(_ => { }, () => { });
+        editor.LoadSession(session, null, true);
+        var window = new Window { Content = editor, Width = 920, Height = 580 };
+        window.Show();
+        try
+        {
+            editor.FindControl<TabStrip>("ProcedureMode")!.SelectedIndex = 1;
+            var tree = editor.FindControl<ListBox>("ProcedureEntries")!;
+            tree.SelectedItem = tree.Items.Cast<ProcedureTreeRow>().Single(row => row.Item.Name == "Jobs");
+            AuthoringUiFixture.Drain();
+            var rows = editor.FindControl<ListBox>("TableRows")!;
+            var order = rows.ContainerFromIndex(0)!.GetVisualDescendants().OfType<TextBox>()
+                .Single(box => AutomationProperties.GetName(box)?.StartsWith("Order, row 1, R / 1", StringComparison.Ordinal) == true);
+            var help = AutomationProperties.GetHelpText(order) ?? "";
+            Assert.Contains("Available (60):", help, StringComparison.Ordinal);
+            Assert.Contains("+40 more", help, StringComparison.Ordinal);
+            Assert.DoesNotContain("R59", help, StringComparison.Ordinal);
+        }
+        finally { window.Close(); }
+    }
+}
+
+[global::OpenTap.AllowAnyChild]
+public sealed class DuplicateSchemaKeyFixtureStep : global::OpenTap.TestStep, IProcedureAuthoring
+{
+    public string Variant { get; set; } = "root-field";
+
+    ProcedureEditorProfile IProcedureAuthoring.EditorProfile => Variant switch
+    {
+        "root-field" => new(1, [new(typeof(DuplicateSchemaKeyFixtureStep).FullName!, "Fixture", [], [])],
+            [new("tables/routes.json", "Configuration", [
+                new("jobs", "Jobs", ["rack", "slot"], [
+                    new("count", "Count", ProcedureFieldKind.Integer),
+                    new("count", "Duplicate Count", ProcedureFieldKind.Integer)
+                ])], [])]),
+        "root-identity" => new(1, [new(typeof(DuplicateSchemaKeyFixtureStep).FullName!, "Fixture", [], [])],
+            [new("tables/routes.json", "Configuration", [
+                new("jobs", "Jobs", ["slot", "slot"], [
+                    new("count", "Count", ProcedureFieldKind.Integer)
+                ])], [])]),
+        "nested-field" => new(1, [new(typeof(DuplicateSchemaKeyFixtureStep).FullName!, "Fixture", [], [])],
+            [new("tables/routes.json", "Configuration", [
+                new("jobs", "Jobs", ["rack", "slot"], [new("count", "Count", ProcedureFieldKind.Integer)], [
+                    new("steps", "Steps", ["index"], [
+                        new("limit", "Limit", ProcedureFieldKind.Number),
+                        new("limit", "Duplicate Limit", ProcedureFieldKind.Number)
+                    ])
+                ])], [])]),
+        _ => new(1, [new(typeof(DuplicateSchemaKeyFixtureStep).FullName!, "Fixture", [], [])],
+            [new("tables/routes.json", "Configuration", [
+                new("jobs", "Jobs", ["rack", "slot"], [new("count", "Count", ProcedureFieldKind.Integer)], [
+                    new("steps", "Steps", ["index", "index"], [new("limit", "Limit", ProcedureFieldKind.Number)])
+                ])], [])]),
+    };
+
+    public void ValidateAuthoring() { }
+    public override void Run() { }
 }
 
 [global::OpenTap.AllowAnyChild]

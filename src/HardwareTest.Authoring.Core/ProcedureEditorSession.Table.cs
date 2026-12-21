@@ -50,7 +50,7 @@ public sealed partial class ProcedureEditorSession
             try
             {
                 if (value.IndexOfAny(['\r', '\n', '\t']) >= 0)
-                    throw new InvalidDataException($"Enter one cell for {field.Label} without line breaks or tabs.");
+                    throw new InvalidDataException($"Enter one cell for {field.Label} without line breaks or tabs (use the single-row form for multi-line values).");
                 var parsed = Parse(field, value);
                 if (field.ReferenceTable is not null && parsed is not null)
                 {
