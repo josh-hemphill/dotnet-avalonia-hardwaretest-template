@@ -293,6 +293,27 @@ public sealed partial class InlineProcedureEditorTests
             window.KeyRelease(Key.Tab, RawInputModifiers.Shift, PhysicalKey.Tab, null);
             AuthoringUiFixture.Drain();
             Assert.True(Box("Order").IsFocused);
+            // Shift+Tab from row 0 (identity cell or first editable cell) and Tab from the last editable cell exit the grid cleanly.
+            Assert.True(row1Rack.Focus());
+            AuthoringUiFixture.Drain();
+            window.KeyPress(Key.Tab, RawInputModifiers.Shift, PhysicalKey.Tab, null);
+            window.KeyRelease(Key.Tab, RawInputModifiers.Shift, PhysicalKey.Tab, null);
+            AuthoringUiFixture.Drain();
+            Assert.False(rows.IsKeyboardFocusWithin);
+            Assert.True(pick.Focus());
+            AuthoringUiFixture.Drain();
+            window.KeyPress(Key.Tab, RawInputModifiers.Shift, PhysicalKey.Tab, null);
+            window.KeyRelease(Key.Tab, RawInputModifiers.Shift, PhysicalKey.Tab, null);
+            AuthoringUiFixture.Drain();
+            Assert.False(rows.IsKeyboardFocusWithin);
+            var row2Order = rows.ContainerFromIndex(1)!.GetVisualDescendants().OfType<TextBox>()
+                .Single(box => AutomationProperties.GetName(box)?.StartsWith("Order, row 2, R / 2", StringComparison.Ordinal) == true);
+            Assert.True(row2Order.Focus());
+            AuthoringUiFixture.Drain();
+            window.KeyPress(Key.Tab, RawInputModifiers.None, PhysicalKey.Tab, null);
+            window.KeyRelease(Key.Tab, RawInputModifiers.None, PhysicalKey.Tab, null);
+            AuthoringUiFixture.Drain();
+            Assert.False(rows.IsKeyboardFocusWithin);
 
             _ = Assert.Throws<InvalidDataException>(() => session.SetTableFields(table.Item,
                 new Dictionary<(string, string), string> { [(first.Id, "slot")] = "2" }));
@@ -385,6 +406,8 @@ public sealed partial class InlineProcedureEditorTests
     [InlineData("root-identity", "jobs", "slot")]
     [InlineData("nested-field", "steps", "limit")]
     [InlineData("nested-identity", "steps", "index")]
+    [InlineData("child-field", "jobs", "steps")]
+    [InlineData("child-identity", "jobs", "steps")]
     public void Duplicate_table_field_or_identity_keys_fall_back_to_inspection(string kind, string expectedTable, string expectedKey)
     {
         using var fixture = new AuthoringUiFixture();
@@ -453,6 +476,81 @@ public sealed partial class InlineProcedureEditorTests
         }
         finally { window.Close(); }
     }
+
+    [AvaloniaFact]
+    public void Grid_rejects_separator_only_input_for_required_lists()
+    {
+        using var fixture = new AuthoringUiFixture();
+        InstallFixture(fixture.WorkspaceRoot);
+        var plan = new global::OpenTap.TestPlan();
+        var root = new GridFixtureStep { Name = "Required list fixture" };
+        root.ChildTestSteps.Add(new IndexedSuiteStep { Name = "Suite" });
+        plan.ChildTestSteps.Add(root);
+        plan.Save(Path.Combine(fixture.WorkspaceRoot, "inline-fixture.TapPlan"));
+        const string path = "tables/routes.json";
+        var initialJson = """{"routes":[{"id":"A"},{"id":"B"}],"jobs":[{"rack":"R","slot":1,"route":"A","enabled":true,"count":4,"levels":[1],"order":["A"]}]}""";
+        File.WriteAllText(Path.Combine(fixture.WorkspaceRoot, path), initialJson);
+        var workspace = fixture.ViewModel;
+        workspace.Open(fixture.WorkspaceRoot);
+        var session = workspace.OpenProcedureEditor();
+        ProgramDraft? applied = null;
+        var editor = new ProcedureEditorView(draft => applied = draft, () => { });
+        editor.LoadSession(session, null, true);
+        var window = new Window { Content = editor, Width = 920, Height = 580 };
+        window.Show();
+        try
+        {
+            editor.FindControl<TabStrip>("ProcedureMode")!.SelectedIndex = 1;
+            var tree = editor.FindControl<ListBox>("ProcedureEntries")!;
+            var table = tree.Items.Cast<ProcedureTreeRow>().Single(row => row.Item.Name == "Jobs");
+            tree.SelectedItem = table;
+            AuthoringUiFixture.Drain();
+            var rows = editor.FindControl<ListBox>("TableRows")!;
+            var apply = editor.FindControl<Button>("ApplyProcedure")!;
+            var status = editor.FindControl<TextBlock>("ProcedureStatus")!;
+            var first = session.TableRows(table.Item)[0];
+
+            Box("Count").Text = "7";
+            Box("Order").Text = ", ,";
+            Assert.True(editor.HasLocalEdits);
+            AuthoringUiFixture.Click(apply);
+            Assert.Contains("Enter Order", status.Text, StringComparison.Ordinal);
+            Assert.True(Box("Order").IsFocused);
+            Assert.Null(applied);
+            Assert.False(session.HasChanges);
+            Assert.True(editor.HasLocalEdits);
+            Assert.Equal("4", session.Fields(first).Single(field => field.Definition.Key == "count").Value);
+            Assert.Equal("A", session.Fields(first).Single(field => field.Definition.Key == "order").Value);
+            Assert.Equal(1, session.IndexBuildCount);
+            Assert.Equal(initialJson, File.ReadAllText(Path.Combine(fixture.WorkspaceRoot, path)));
+
+            Box("Order").Text = "B";
+            Box("Levels").Text = ", ,";
+            AuthoringUiFixture.Click(apply);
+            Assert.Contains("Enter Levels", status.Text, StringComparison.Ordinal);
+            Assert.True(Box("Levels").IsFocused);
+            Assert.Null(applied);
+            Assert.False(session.HasChanges);
+            Assert.True(editor.HasLocalEdits);
+            Assert.Equal(1, session.IndexBuildCount);
+            Assert.Equal(initialJson, File.ReadAllText(Path.Combine(fixture.WorkspaceRoot, path)));
+
+            Box("Levels").Text = "1.5, 2.5";
+            AuthoringUiFixture.Click(apply);
+            Assert.NotNull(applied);
+            var row = JsonNode.Parse(applied.ImportedData[path])!["jobs"]![0]!;
+            Assert.Equal(7, (int)row["count"]!);
+            Assert.True(JsonNode.DeepEquals(JsonNode.Parse("[1.5, 2.5]"), row["levels"]));
+            Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""["B"]"""), row["order"]));
+
+            TextBox Box(string label)
+            {
+                return rows.ContainerFromIndex(0)!.GetVisualDescendants().OfType<TextBox>()
+                    .Single(box => AutomationProperties.GetName(box)?.StartsWith($"{label}, row 1, R / 1", StringComparison.Ordinal) == true);
+            }
+        }
+        finally { window.Close(); }
+    }
 }
 
 [global::OpenTap.AllowAnyChild]
@@ -480,6 +578,19 @@ public sealed class DuplicateSchemaKeyFixtureStep : global::OpenTap.TestStep, IP
                         new("limit", "Limit", ProcedureFieldKind.Number),
                         new("limit", "Duplicate Limit", ProcedureFieldKind.Number)
                     ])
+                ])], [])]),
+        "child-field" => new(1, [new(typeof(DuplicateSchemaKeyFixtureStep).FullName!, "Fixture", [], [])],
+            [new("tables/routes.json", "Configuration", [
+                new("jobs", "Jobs", ["rack", "slot"], [
+                    new("count", "Count", ProcedureFieldKind.Integer),
+                    new("steps", "Steps", ProcedureFieldKind.Text)
+                ], [
+                    new("steps", "Steps", ["index"], [new("limit", "Limit", ProcedureFieldKind.Number)])
+                ])], [])]),
+        "child-identity" => new(1, [new(typeof(DuplicateSchemaKeyFixtureStep).FullName!, "Fixture", [], [])],
+            [new("tables/routes.json", "Configuration", [
+                new("jobs", "Jobs", ["rack", "steps"], [new("count", "Count", ProcedureFieldKind.Integer)], [
+                    new("steps", "Steps", ["index"], [new("limit", "Limit", ProcedureFieldKind.Number)])
                 ])], [])]),
         _ => new(1, [new(typeof(DuplicateSchemaKeyFixtureStep).FullName!, "Fixture", [], [])],
             [new("tables/routes.json", "Configuration", [

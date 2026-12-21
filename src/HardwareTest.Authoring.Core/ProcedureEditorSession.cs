@@ -235,6 +235,8 @@ public sealed partial class ProcedureEditorSession
         if (text.Length == 0 && field.Optional && field.Kind == ProcedureFieldKind.Text) return null;
         if (text.Length == 0 && !field.Optional) throw new InvalidDataException($"Enter {field.Label}.");
         var parts = text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (parts.Length == 0 && !field.Optional && field.Kind is ProcedureFieldKind.TextList or ProcedureFieldKind.NumberList)
+            throw new InvalidDataException($"Enter {field.Label}.");
         return field.Kind switch
         {
             ProcedureFieldKind.Text or ProcedureFieldKind.Instrument => JsonValue.Create(value),

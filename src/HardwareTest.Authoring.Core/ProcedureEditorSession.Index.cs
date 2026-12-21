@@ -49,7 +49,18 @@ public sealed partial class ProcedureEditorSession
                             $"Duplicate field key '{field.Key}' in table '{table.Key}' of the editor profile for '{file.Path}'. Correct the plugin and reopen the workspace.");
                     }
                 }
-                if (table.Children is { Count: > 0 } children) pending.Push(children);
+                if (table.Children is { Count: > 0 } children)
+                {
+                    foreach (var child in children)
+                    {
+                        if (fields.Contains(child.Key) || identities.Contains(child.Key))
+                        {
+                            throw new AuthoringWorkspaceException(
+                                $"Child table key '{child.Key}' conflicts with a field or identity key in table '{table.Key}' of the editor profile for '{file.Path}'. Correct the plugin and reopen the workspace.");
+                        }
+                    }
+                    pending.Push(children);
+                }
             }
         }
     }
