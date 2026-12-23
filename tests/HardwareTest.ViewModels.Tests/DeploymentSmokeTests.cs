@@ -123,9 +123,10 @@ public sealed class DeploymentSmokeTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Smoke_record_keeps_the_admission_and_plot_policy_on_worker_loss(bool scripted)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Smoke_record_keeps_the_admission_and_plot_policy_on_worker_loss(bool scripted, bool mapped)
     {
         var path = WriteProgram("""{"reportPlotPolicy":{"typedCap":8,"logFrequency":true}}""", "report-plots-v1");
         var program = DeploymentSmokeCommand.ResolveInstalledProgram(_app.FullName, path);
@@ -157,12 +158,15 @@ public sealed class DeploymentSmokeTests : IDisposable
             StartedAt = DateTimeOffset.UnixEpoch,
             CompletedAt = DateTimeOffset.UnixEpoch.AddSeconds(1),
             Selection = selection,
-            Simulation = scripted ? new("native-gpib", "digest", "training") : null,
+            Simulation = scripted ? new("native-gpib", new string('b', 64), "training") : null,
         };
         var settings = new AppSettings { DataDirectory = _app.FullName, ReportTypedPlotCap = 2 };
         var smoke = new StationSmoke { UseApprovedNativeGpibSimulation = scripted };
+        if (mapped)
+            settings.NativeGpibSimulation = new() { Version = 2, Scenarios = [new(program.Id, "training", summary.Simulation!.Digest)] };
         var receipt = await DeploymentSmokeCommand.SaveAsync(program, identity, new DutIdentity("fixture"),
             summary, settings, settings, smoke, default);
+        Assert.Equal(mapped ? new StationScenario(program.Id, "training", summary.Simulation!.Digest) : null, receipt.Simulation);
         Assert.Empty(receipt.Reports);
         var store = new FileRunStore(RunSimulationEvidence.RunsDirectory(_app.FullName, scripted), scripted);
         var saved = Assert.IsType<TestRunRecord>(await store.LoadAsync(loss.RunId));
@@ -174,9 +178,10 @@ public sealed class DeploymentSmokeTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Smoke_keeps_a_skipped_result_out_of_certification_and_evaluated_counts(bool scripted)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Smoke_keeps_a_skipped_result_out_of_certification_and_evaluated_counts(bool scripted, bool mapped)
     {
         var path = WriteProgram("{}");
         var program = DeploymentSmokeCommand.ResolveInstalledProgram(_app.FullName, path);
@@ -190,13 +195,16 @@ public sealed class DeploymentSmokeTests : IDisposable
             CompletedAt = DateTimeOffset.UnixEpoch.AddSeconds(1),
             Selection = new(identity.PlanSha256, identity.ProgramSidecarSha256!, new string('a', 64), "",
                 RunExecutionScopes.FullSuite, null, null, true),
-            Simulation = scripted ? new("native-gpib", "digest", "training") : null,
+            Simulation = scripted ? new("native-gpib", new string('b', 64), "training") : null,
             Samples = [new() { MetricKey = "12.4", RowVerdict = "Skipped", SkipReason = "No fixture", Value = double.NaN }],
         };
         var settings = new AppSettings { DataDirectory = _app.FullName };
         var smoke = new StationSmoke { UseApprovedNativeGpibSimulation = scripted, Reports = [ReportKinds.Certification] };
+        if (mapped)
+            settings.NativeGpibSimulation = new() { Version = 2, Scenarios = [new(program.Id, "training", summary.Simulation!.Digest)] };
         var receipt = await DeploymentSmokeCommand.SaveAsync(program, identity, new DutIdentity("fixture"),
             summary, settings, settings, smoke, default);
+        Assert.Equal(mapped ? new StationScenario(program.Id, "training", summary.Simulation!.Digest) : null, receipt.Simulation);
         Assert.Equal("Skipped", receipt.Result);
         Assert.Equal(1, receipt.Samples);
         Assert.Equal(0, receipt.EvaluatedRows);
@@ -206,6 +214,12 @@ public sealed class DeploymentSmokeTests : IDisposable
         Assert.Equal(summary.Selection, saved.Selection);
         Assert.Equal(summary.Simulation, saved.Simulation);
         Assert.Equal("No fixture", Assert.Single(saved.Samples).SkipReason);
+        if (scripted)
+        {
+            var build = Core.Diagnostics.BuildInfo.FromAssembly(typeof(RunTestViewModel).Assembly);
+            Assert.Equal(build.InformationalVersion, saved.AppVersion);
+            Assert.Equal(build.CommitSha, saved.AppCommitSha);
+        }
     }
 
     [Theory]

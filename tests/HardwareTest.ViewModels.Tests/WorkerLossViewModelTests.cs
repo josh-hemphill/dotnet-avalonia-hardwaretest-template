@@ -55,6 +55,8 @@ public sealed class WorkerLossViewModelTests
 
     [Theory]
     [InlineData("partial")]
+    [InlineData("mapped")]
+    [InlineData("mapped-wrong")]
     [InlineData("diagnostic")]
     [InlineData("delivery")]
     [InlineData("failed-delivery")]
@@ -83,12 +85,15 @@ public sealed class WorkerLossViewModelTests
         settings.RequireDutConfirmEveryRun = mode is "delivery" or "failed-delivery" or "inconclusive";
         var backendResult = mode switch
         {
-            "partial" or "diagnostic" or "startup" => RunResult.Cancelled,
+            "partial" or "mapped" or "mapped-wrong" or "diagnostic" or "startup" => RunResult.Cancelled,
             "inconclusive" => RunResult.Unknown,
             "failed-delivery" => RunResult.Failed,
             _ => RunResult.Passed,
         };
-        var partial = mode is "partial" or "diagnostic";
+        var mapped = mode is "mapped" or "mapped-wrong";
+        if (mapped)
+            settings.NativeGpibSimulation = new() { Version = 2, Scenarios = [new(first.PlanId!, "scripted", digest)] };
+        var partial = mapped || mode is "partial" or "diagnostic";
         if (mode == "diagnostic")
         {
             vm.IsEngineerDebugMode = true;
@@ -103,7 +108,7 @@ public sealed class WorkerLossViewModelTests
                 RunId = mode == "foreign" ? first.RunId : id,
                 PlanName = "Loss",
                 Selection = provisional.Selection,
-                Simulation = new RunSimulationEvidence("native-gpib", digest, partial ? null : "scripted"),
+                Simulation = new RunSimulationEvidence("native-gpib", digest, mode == "mapped-wrong" ? "wrong" : partial && !mapped ? null : "scripted"),
                 StartedAt = provisional.StartedAt,
                 CompletedAt = mode == "unfinished" ? default : provisional.StartedAt.AddSeconds(1),
                 Result = backendResult,
@@ -158,6 +163,13 @@ public sealed class WorkerLossViewModelTests
             Assert.Equal(first.Selection, saved.Selection);
         }
 
+        if (mapped) Assert.Equal("scripted", saved.Simulation?.Scenario);
+        if (mode == "mapped-wrong")
+        {
+            Assert.Equal(RunResult.Error, saved.Result);
+            Assert.Null(saved.WorkerLoss);
+            return;
+        }
         if (mode is "delivery" or "failed-delivery" or "inconclusive")
         {
             Assert.Equal(backendResult == RunResult.Passed ? RunResult.Error : backendResult, saved.Result);

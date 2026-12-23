@@ -62,6 +62,17 @@ public sealed partial class StationDeployment
             throw new InvalidDataException("A version 2 station needs a nonempty programs array and valid shared inputs.");
         }
 
+        if (root.TryGetProperty("nativeGpibSimulations", out _))
+        {
+            if (root.TryGetProperty("nativeGpibSimulation", out _) || shared.NativeGpibSimulations is not { Length: > 0 } mappings
+                || mappings.Any(item => item is null) || mappings.Length != shared.Programs.Length)
+            {
+                throw new InvalidDataException("Supply one native GPIB scenario per program, without a single profile.");
+            }
+            Core.Settings.NativeGpibSimulationContract.ValidateMappings(mappings.Select(item => (item.ProgramId, item.Scenario, item.Sha256)));
+            foreach (var item in mappings) _ = DeploymentFiles.Under(".", item.Source);
+        }
+
         var paths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var plugin in shared.PluginFiles.Where(file => file.Rid is null || file.Rid == CurrentRid))
             ReservePath(paths, "seed/plugins/" + plugin.Destination);
@@ -94,6 +105,7 @@ public sealed partial class StationDeployment
                 ProductPlugin = shared.ProductPlugin,
                 NativeGpibEndpoints = shared.NativeGpibEndpoints,
                 NativeGpibSimulation = shared.NativeGpibSimulation,
+                ScenarioSources = shared.NativeGpibSimulations,
                 SerialEndpoints = shared.SerialEndpoints,
                 StationSettings = shared.StationSettings,
                 ReportPlotPolicy = shared.ReportPlotPolicy,

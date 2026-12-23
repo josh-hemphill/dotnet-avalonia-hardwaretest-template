@@ -72,7 +72,8 @@ public sealed partial class StationDeployment
         var receipt = await VerifyAsync(payload, token).ConfigureAwait(false);
         var (version, programs) = ReadPrograms(_recipePath);
         if (receipt.SchemaVersion != version || (version == 2 && !programs.Select(item => item.ProgramId)
-                .SequenceEqual(receipt.Programs.Select(item => item.Id), StringComparer.Ordinal)))
+                .SequenceEqual(receipt.Programs.Select(item => item.Id), StringComparer.Ordinal))
+            || !programs.Select(item => item.SimulationApproval).SequenceEqual(receipt.Programs.Select(item => item.Simulation)))
         {
             throw new InvalidDataException("The staged programs differ from the selected station recipe.");
         }

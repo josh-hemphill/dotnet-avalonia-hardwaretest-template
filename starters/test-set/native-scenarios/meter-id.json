@@ -1,0 +1,57 @@
+{
+  "version": 2,
+  "scenario": "meter-id",
+  "routes": [
+    {
+      "address": "GPIB247::1::INSTR",
+      "unused": true,
+      "operations": []
+    },
+    {
+      "address": "GPIB247::2::INSTR",
+      "unused": true,
+      "operations": []
+    },
+    {
+      "address": "GPIB247::3::INSTR",
+      "unused": true,
+      "operations": []
+    },
+    {
+      "address": "GPIB247::4::INSTR",
+      "unused": true,
+      "operations": []
+    },
+    {
+      "address": "GPIB247::5::INSTR",
+      "unused": true,
+      "operations": []
+    },
+    {
+      "address": "GPIB247::6::INSTR",
+      "operations": [
+        {
+          "kind": "open"
+        },
+        {
+          "kind": "query",
+          "request": "KklETj8=",
+          "reply": "S0VZU0lHSFQgVEVDSE5PTE9HSUVTLDM0NDYxQSxNWTAwMDAsMS4w"
+        },
+        {
+          "kind": "close"
+        }
+      ]
+    },
+    {
+      "address": "GPIB247::7::INSTR",
+      "unused": true,
+      "operations": []
+    },
+    {
+      "address": "GPIB247::8::INSTR",
+      "unused": true,
+      "operations": []
+    }
+  ]
+}

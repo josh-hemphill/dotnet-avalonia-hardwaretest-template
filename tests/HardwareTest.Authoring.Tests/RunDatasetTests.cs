@@ -241,7 +241,7 @@ public sealed class RunDatasetTests
         Assert.Equal(before, File.ReadAllBytes(path));
     }
 
-    internal static TestRunRecord WorkerFailure(bool deliveryFailed)
+    internal static TestRunRecord WorkerFailure(bool deliveryFailed, bool skipped = false)
     {
         var selection = OpenTapRunAdmission.Capture(Guid.NewGuid(), null, [], false, null, true).Evidence;
         var run = new TestRunRecord
@@ -252,21 +252,68 @@ public sealed class RunDatasetTests
             Selection = selection,
             StartedAt = DateTimeOffset.UnixEpoch,
             CompletedAt = DateTimeOffset.UnixEpoch.AddSeconds(1),
-            Result = RunResult.Error,
+            Result = deliveryFailed && skipped ? RunResult.Skipped : RunResult.Error,
         };
+        var sample = skipped
+            ? new StoredSample { Channel = "VDC", RowVerdict = "Skipped", Value = double.NaN, SkipReason = "No adapter" }
+            : new StoredSample { Channel = "VDC", Value = 10 };
+        sample.Timestamp = run.StartedAt;
         if (deliveryFailed)
         {
-            run.WorkerDeliveryResult = RunResult.Passed;
+            run.WorkerDeliveryResult = skipped ? RunResult.Skipped : RunResult.Passed;
             run.ErrorMessage = "Worker delivery failed.";
-            run.Samples = [new StoredSample { Channel = "VDC", Value = 10 }];
+            run.Samples = [sample];
         }
         else
         {
             using var recovery = new WorkerProgressRecovery(run.RunId, 1, 1, () => new MemoryStream());
-            recovery.Receive(new() { Message = "Reading", Sample = new("VDC", 0, 10, run.StartedAt) });
+            recovery.Receive(new() { Message = "Reading", Sample = MeasurementSampleEvent.FromStored(sample) });
             run.WorkerLoss = recovery.Recover();
         }
         return run;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Skipped_simulation_evidence_survives_worker_failure_without_becoming_a_recording(bool deliveryFailed)
+    {
+        var root = CopyTemplateWorkspace();
+        try
+        {
+            var workspace = AuthoringWorkspaceLoader.Load(root);
+            var directory = Directory.CreateDirectory(Path.Combine(RunDatasetCatalog.ResolveRecordingsRoot(workspace), "attempt"));
+            var path = Path.Combine(directory.FullName, "run.json");
+            var run = WorkerFailure(deliveryFailed, skipped: true);
+            run.SchemaVersion = SchemaVersions.SkippedObservations;
+            run.Simulation = new("native-gpib", new string('a', 64), "meter-id");
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(run, AppJsonContext.Default.TestRunRecord);
+            File.WriteAllBytes(path, bytes);
+            var loaded = RunDatasetCatalog.Load(path).Run;
+            Assert.Equal(run.Simulation, loaded.Simulation);
+            if (deliveryFailed)
+            {
+                Assert.Equal(RunResult.Skipped, loaded.WorkerDeliveryResult);
+                var line = Assert.Single(loaded.Samples).ToDisplayLine();
+                Assert.Contains("VDC — Skipped (No adapter)", line);
+                Assert.DoesNotContain("NaN", line);
+            }
+            else
+            {
+                Assert.Empty(loaded.Samples);
+                var recovered = Assert.Single(loaded.WorkerLoss!.Frames).Sample!;
+                Assert.True(recovered.Skipped);
+                Assert.Equal("No adapter", recovered.SkipReason);
+            }
+
+            Assert.Empty(RunDatasetCatalog.List(workspace));
+            var error = Assert.Throws<AuthoringWorkspaceException>(() => RunDatasetCatalog.Import(workspace, path, "captured", "sample"));
+            Assert.Contains("worker failure", error.Message, StringComparison.OrdinalIgnoreCase);
+            _ = Assert.Throws<AuthoringWorkspaceException>(() => RunDatasetBinder.SeriesByMetric(loaded));
+            _ = Assert.Throws<AuthoringWorkspaceException>(() => RunDatasetBinder.SeriesForProducer(loaded, "VDC", Guid.NewGuid()));
+            Assert.Equal(bytes, File.ReadAllBytes(path));
+        }
+        finally { Directory.Delete(root, recursive: true); }
     }
 
     [Theory]

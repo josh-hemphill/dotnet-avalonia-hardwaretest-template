@@ -156,6 +156,7 @@ public sealed class SettingsStore : ISettingsStore
             SettingSource.CommandLine,
             _commandLineOverlays,
             warn);
+        NativeGpibSimulationProfile.ValidateStation(next);
         OperatorSessionIdle.Normalize(next);
         CopyOnto(next, AppSettings);
         MachineSigningPolicyProjection.Apply(AppSettings, _machinePolicy);
@@ -221,6 +222,7 @@ public sealed class SettingsStore : ISettingsStore
 
         try
         {
+            NativeGpibSimulationProfile.ValidateStation(toWrite);
             DocumentSchemaGate.RequireWritable(SchemaDocumentTypes.AppSettings, AppSettings.SchemaVersion, SchemaVersions.AppSettings, SettingsPath);
             var directory = Path.GetDirectoryName(SettingsPath);
             if (!string.IsNullOrWhiteSpace(directory))
@@ -290,6 +292,7 @@ public sealed class SettingsStore : ISettingsStore
             provenance,
             SettingSource.CommandLine,
             _commandLineOverlays);
+        NativeGpibSimulationProfile.ValidateStation(next);
         OperatorSessionIdle.Normalize(next);
         CopyOnto(next, AppSettings);
         MachineSigningPolicyProjection.Apply(AppSettings, _machinePolicy);

@@ -70,6 +70,15 @@ internal sealed class PlanExecutionAdmission
         return (plan, sidecar);
     }
 
+    internal static string ReadSidecar(string planPath)
+    {
+        var path = Path.ChangeExtension(Path.GetFullPath(planPath), ".program.json");
+        RejectLinks(path);
+        using var stream = new MemoryStream(ReadStable(path), writable: false);
+        using var reader = new StreamReader(stream, new UTF8Encoding(false, true), detectEncodingFromByteOrderMarks: true);
+        return reader.ReadToEnd();
+    }
+
     private static byte[] ReadStable(string path)
     {
         var before = new FileInfo(path);
@@ -83,7 +92,10 @@ internal sealed class PlanExecutionAdmission
         var after = new FileInfo(path);
         if (!after.Exists || before.Length != after.Length || before.LastWriteTimeUtc != after.LastWriteTimeUtc
             || after.Length != bytes.LongLength)
+        {
             throw new InvalidDataException("Plan artifact changed while it was being loaded.");
+        }
+
         RejectLinks(path);
         return bytes;
     }
@@ -103,7 +115,7 @@ internal sealed class PlanExecutionAdmission
 
     internal void BindGeneration(TestPlan plan, long generation)
     {
-        if (_loadedGeneration >= 0 || _loadedPlan is not null && !ReferenceEquals(_loadedPlan, plan))
+        if (_loadedGeneration >= 0 || (_loadedPlan is not null && !ReferenceEquals(_loadedPlan, plan)))
             throw new InvalidOperationException("Plan admission can bind only its exact loaded plan instance once.");
         _loadedGeneration = generation;
     }
@@ -127,8 +139,10 @@ internal sealed class PlanExecutionAdmission
         ArgumentNullException.ThrowIfNull(plan);
         ArgumentNullException.ThrowIfNull(settings);
         if (!RequiresPhysicalAdmission(settings))
+        {
             return new FinalPlanAdmission(ProgramId, "mock", planGeneration, stationGeneration, selectionDigest,
                 PlanSha256, SidecarSha256, TrustedBuiltIn);
+        }
 
         if (_loadedPlan is not null && (!ReferenceEquals(_loadedPlan, plan) || _loadedGeneration != planGeneration))
             throw new InvalidOperationException("The loaded plan was edited or replaced after artifact approval; reload its exact approved bytes.");
@@ -136,8 +150,10 @@ internal sealed class PlanExecutionAdmission
         RequireIdentity(identity);
         var findings = PlanContractValidator.ValidateExecution(plan, Sidecar);
         if (findings.Count > 0)
+        {
             throw new InvalidOperationException("Physical plan admission failed: "
                 + string.Join("; ", findings.Select(finding => $"{finding.Code}: {finding.Message}")));
+        }
 
         string policyDigest;
         if (TrustedBuiltIn)
@@ -166,9 +182,9 @@ internal sealed class PlanExecutionAdmission
         if (ProgramSessionField.DeclarationError(Requirements.SessionFields) is { } declarationError)
             throw new InvalidOperationException("Physical execution has invalid typed session-field requirements: " + declarationError);
         if (Sidecar?.RequiredFields is { } requiredFields && requiredFields.Any(raw =>
-                string.IsNullOrWhiteSpace(raw) || !RequiredFieldIds.IsKnown(raw)
+                string.IsNullOrWhiteSpace(raw) || (!RequiredFieldIds.IsKnown(raw)
                 && !Requirements.SessionFields.Any(field => field.Required
-                    && string.Equals(field.Id, raw.Trim(), StringComparison.OrdinalIgnoreCase))))
+                    && string.Equals(field.Id, raw.Trim(), StringComparison.OrdinalIgnoreCase)))))
         {
             throw new InvalidOperationException("Physical execution has an unsupported requiredFields declaration; define custom required evidence as typed sessionFields.");
         }
@@ -196,7 +212,7 @@ internal sealed class PlanExecutionAdmission
             var valid = field.Kind == ProgramSessionField.Boolean
                 ? value.ValueKind is JsonValueKind.True or JsonValueKind.False
                 : value.ValueKind == expected;
-            if (!valid || field.Kind == ProgramSessionField.Text && string.IsNullOrWhiteSpace(value.GetString()))
+            if (!valid || (field.Kind == ProgramSessionField.Text && string.IsNullOrWhiteSpace(value.GetString())))
                 missing.Add($"typed session field '{field.Id}'");
         }
         if (missing.Count > 0)

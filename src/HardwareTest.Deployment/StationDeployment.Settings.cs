@@ -35,7 +35,7 @@ public sealed partial class StationDeployment
     {
         var destination = StagedSettingsPath(stage);
         var source = recipe.StationSettings is { } seed ? Resolve(input, seed) : null;
-        var overrides = recipe.NativeGpibEndpoints is not null || recipe.NativeGpibSimulation is not null
+        var overrides = recipe.NativeGpibEndpoints is not null || recipe.NativeGpibSimulation is not null || recipe.ScenarioSources is not null
             || recipe.SerialEndpoints is not null || recipe.ReportPlotPolicy is not null;
         if (source is null && !overrides) return;
 
@@ -52,9 +52,14 @@ public sealed partial class StationDeployment
                 throw new InvalidDataException($"Recipe settings overrides require station settings schema {StationSettingsSchemaVersion}.");
             }
         }
+        if (settings.ContainsKey("nativeGpibSimulations") || (settings["nativeGpibSimulation"] is JsonObject profile
+            && (profile.ContainsKey("scenarios") || profile.ContainsKey("version"))))
+        {
+            throw new InvalidDataException("Supply native GPIB scenarios in the version 2 station recipe.");
+        }
         var serial = recipe.SerialEndpoints
             ?? settings["serialEndpoints"]?.Deserialize(StationDeploymentJson.Default.StationSerialEndpointMappingArray);
-        var allowMock = recipe.NativeGpibSimulation is not null || (settings["nativeGpibSimulation"] is not null
+        var allowMock = recipe.NativeGpibSimulation is not null || recipe.ScenarioSources is not null || (settings["nativeGpibSimulation"] is not null
             && settings["useMockVisa"] is JsonValue mockMode && mockMode.TryGetValue<bool>(out var mock) && mock);
         var canonical = serial is null ? null : ValidateSerialMappings(serial, allowMock);
         if (recipe.NativeGpibEndpoints is { } endpoints)
@@ -78,7 +83,34 @@ public sealed partial class StationDeployment
             settings["prioritizeAcceptanceReportPlots"] = plot.PrioritizeAcceptance;
         }
 
-        if (recipe.NativeGpibSimulation is { } simulation)
+        if (recipe.ScenarioSources is { } scenarios)
+        {
+            if (recipe.NativeGpibSimulation is not null || settings["nativeGpibSimulation"] is not null
+                || (settings["useMockVisa"] is { } mode && !JsonNode.DeepEquals(mode, JsonValue.Create(true)))
+                || canonical?.Any(item => !SerialEndpointAddress.IsMock(item.Address)) == true
+                || (settings["dataDirectory"] is JsonValue directory && directory.GetValue<string>().Length != 0))
+            {
+                throw new InvalidDataException("Native GPIB scenarios require station-local data, mock-only endpoints and no other profile.");
+            }
+            foreach (var item in scenarios)
+            {
+                var sourcePath = DeploymentFiles.Under(input, item.Source);
+                var staged = Path.Combine(stage, "seed", item.Approval.FileName);
+                DeploymentFiles.RequireRegular(sourcePath);
+                if (new FileInfo(sourcePath).Length is <= 0 or > NativeGpibSimulationContract.MaximumScenarioBytes)
+                    throw new InvalidDataException("Invalid native GPIB scenario size.");
+                DeploymentFiles.Copy(sourcePath, staged);
+                if (new FileInfo(staged).Length > NativeGpibSimulationContract.MaximumScenarioBytes
+                    || await DeploymentFiles.HashAsync(staged, cancellationToken).ConfigureAwait(false) != item.Approval.Sha256)
+                {
+                    throw new InvalidDataException($"The staged native GPIB transcript for '{item.ProgramId}' differs from its digest.");
+                }
+            }
+            settings["useMockVisa"] = true;
+            settings["nativeGpibSimulation"] = JsonSerializer.SerializeToNode(
+                new ScenarioMap(2, [.. scenarios.Select(item => item.Approval)]), ScenarioSettingsJson.Default.ScenarioMap);
+        }
+        else if (recipe.NativeGpibSimulation is { } simulation)
         {
             if (recipe.NativeGpibEndpoints is not { Length: > 0 } routes || routes.Any(endpoint => endpoint.EnableInterfaceClearOnSafetyStop)
                 || settings["nativeGpibSimulation"] is not null

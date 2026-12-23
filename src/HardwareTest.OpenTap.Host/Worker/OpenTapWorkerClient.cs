@@ -49,8 +49,9 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
     private Task _killTask = Task.CompletedTask;
     private bool _killEligible;
     [ThreadStatic] private static OpenTapWorkerClient? _retirementCallbackOwner;
-    private string? _workerConfigurationIdentity;
     private long _currentGeneration;
+    private WorkerStartupConfiguration? _generationStartup;
+    private RunSimulationEvidence? _generationSimulation;
     private long _runGeneration;
     private bool _startupStopRequested;
     private string? _runAttempt;
@@ -524,7 +525,7 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
         System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> typeInfo, CancellationToken cancellationToken)
     {
         var envelope = await RequestIdleAsync((generation, stop) => _process.RequestGeneration(generation, method, payload, typeInfo, stop),
-            ReadSnapshot, cancellationToken).ConfigureAwait(false);
+            ReadSnapshot, cancellationToken, payload is WorkerPlanLoadRequest load ? load.Path : null).ConfigureAwait(false);
         ThrowIfFailed(envelope);
     }
 
@@ -532,9 +533,9 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
         => WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerSnapshot);
 
     private async Task<WorkerEnvelope> RequestIdleAsync(Func<long, CancellationToken, Task<WorkerEnvelope>> request,
-        Func<WorkerEnvelope, WorkerSnapshot?>? readSnapshot, CancellationToken cancellationToken)
+        Func<WorkerEnvelope, WorkerSnapshot?>? readSnapshot, CancellationToken cancellationToken, string? loadPath = null)
     {
-        var generation = await EnsureStartedAsync(cancellationToken).ConfigureAwait(false);
+        var generation = await EnsureStartedAsync(cancellationToken, loadPath).ConfigureAwait(false);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdownToken);
         await _idleRequestGate.WaitAsync(stop.Token).ConfigureAwait(false);
         Task<WorkerEnvelope>? pending = null;
@@ -723,8 +724,11 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
             WorkerRunSelectionRequest selected => selected.Admission?.Evidence,
             _ => null,
         };
-        var profile = _settings.NativeGpibSimulation;
-        using var recovery = new WorkerProgressRecovery(runId, _runGeneration, _runVersion, () => OpenRecoverySpool(runId, profile is not null));
+        // The admitted generation owns the simulation. The editable settings can name
+        // several scripts or change after dispatch, including while retiring a lost Worker.
+        var generationStartup = _generationStartup ?? throw new InvalidOperationException("Missing Worker startup configuration.");
+        var simulation = _generationSimulation;
+        using var recovery = new WorkerProgressRecovery(runId, _runGeneration, _runVersion, () => OpenRecoverySpool(runId, simulation is not null));
         OpenTapRunSummary? outcome = null;
         var dispatched = false;
         var receivedEnvelope = false;
@@ -859,12 +863,7 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
                     ApplySnapshot(result.Snapshot, expectedGeneration: _runGeneration);
                 }
 
-                if (profile is not null && (result.Summary.Simulation is not
-                    { Mode: "native-gpib", Scenario.Length: > 0 } simulation
-                    || !string.Equals(simulation.Digest, profile.Sha256, StringComparison.OrdinalIgnoreCase)))
-                {
-                    throw new InvalidOperationException("The Worker did not return verified native GPIB simulation evidence.");
-                }
+                generationStartup.RequireSimulationEvidence(result.Summary.Simulation, simulation?.Scenario);
 
                 var summary = result.Summary;
                 if (!envelope.Ok && physicalLease is not null)
@@ -931,7 +930,7 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
                 outcome = CancelledSummary(runId, planName, startedAt, reason + " " + ex.Message) with
                 {
                     Selection = evidence,
-                    Simulation = profile is null ? null : new RunSimulationEvidence("native-gpib", profile.Sha256),
+                    Simulation = simulation,
                     WorkerLoss = recovery.Recover(),
                     Result = physicalLease is null ? RunResult.Cancelled : RunResult.Error,
                     Verdict = physicalLease is null ? "Aborted" : "Error",
@@ -1238,13 +1237,13 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
         }
     }
 
-    private async Task<long> EnsureStartedAsync(CancellationToken cancellationToken)
+    private async Task<long> EnsureStartedAsync(CancellationToken cancellationToken, string? loadPath)
     {
         using var startup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdownToken);
         await _startupGate.WaitAsync(startup.Token).ConfigureAwait(false);
         long generation;
         var previousGeneration = Interlocked.Read(ref _currentGeneration);
-        try { generation = await EnsureStartedUnderGateAsync(startup.Token, forRun: false).ConfigureAwait(false); }
+        try { generation = await EnsureStartedUnderGateAsync(startup.Token, forRun: false, loadPath).ConfigureAwait(false); }
         finally
         {
             _ = _startupGate.Release();
@@ -1255,7 +1254,7 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
 
     // The gate reserves startup before run admission. Once admitted, even a dead
     // generation stays pinned until that run has consumed terminal cleanup.
-    private async Task<long> EnsureStartedUnderGateAsync(CancellationToken stop, bool forRun)
+    private async Task<long> EnsureStartedUnderGateAsync(CancellationToken stop, bool forRun, string? loadPath = null)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         _process.RequireRetirementComplete();
@@ -1265,12 +1264,13 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
                 throw new OpenTapWorkerProcessException("The admitted Worker generation is unavailable; wait for run cleanup.");
             return _currentGeneration;
         }
-        var prepared = WorkerStartupConfiguration.Prepare(_settings, TestMachinePolicy);
-        if (_process.IsAlive && _workerConfigurationIdentity == prepared.Identity && _currentGeneration == _process.Generation)
+        var prepared = WorkerStartupConfiguration.PrepareForPlan(_settings, TestMachinePolicy,
+            loadPath ?? LoadedPlanPath, verifyFile: forRun || loadPath is not null);
+        if (_process.IsAlive && _generationStartup?.Identity == prepared.Identity && _currentGeneration == _process.Generation)
             return _currentGeneration;
         stop.ThrowIfCancellationRequested();
         _ = OpenTapWorkerProcess.ResolveExecutablePath(_process.ExecutablePath);
-        await _process.StartPreparedAsync(prepared, stop, () =>
+        var confirmed = await _process.StartPreparedAsync(prepared, stop, () =>
         {
             lock (_interactionSync)
             {
@@ -1284,7 +1284,9 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
         }).ConfigureAwait(false);
         lock (_interactionSync)
         {
-            _workerConfigurationIdentity = prepared.Identity;
+            _generationStartup = prepared;
+            _generationSimulation = prepared.SimulationDigest is { } digest
+                ? new RunSimulationEvidence("native-gpib", digest, confirmed.EffectiveNativeGpibSimulationScenario) : null;
             _currentGeneration = _process.Generation;
             return _currentGeneration;
         }
@@ -1833,7 +1835,7 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
             Verdict = "Aborted",
         };
 
-    internal static void ThrowIfFailed(WorkerEnvelope envelope)
+    internal static void ThrowIfFailed(WorkerEnvelope envelope, WorkerStartupConfiguration? startup = null)
     {
         if (!envelope.Ok)
         {
@@ -1841,6 +1843,7 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
             if (envelope.Method is WorkerProtocol.Run or WorkerProtocol.RunSelection && envelope.Payload is not null
                 && WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerRunResult) is { } result)
             {
+                startup?.RequireSimulationEvidence(result.Summary.Simulation);
                 throw new OpenTapWorkerRunException(result.Summary, failure);
             }
 

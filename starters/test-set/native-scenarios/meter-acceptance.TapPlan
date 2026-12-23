@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TestPlan type="OpenTap.TestPlan">
+  <Steps>
+    <TestStep type="HardwareTest.OpenTap.Plugins.Basic.TestGroupStep" Id="1e312ce3-f2be-4a77-b099-82dbf2f62044">
+      <Name Metadata="Step Name">Setup</Name>
+      <ChildTestSteps>
+        <TestStep type="HardwareTest.OpenTap.Plugins.Instruments.DeviceOperationStep" Id="8354be8f-d922-4026-a23e-11389dde1c96">
+          <Instrument type="HardwareTest.OpenTap.Plugins.Instruments.RegisteredInstrument">
+            <DriverId>keysight.34461a</DriverId>
+            <VisaAddress>GPIB247::6::INSTR</VisaAddress>
+            <Name>Identity meter</Name>
+          </Instrument>
+          <Operation>QueryIdentity</Operation>
+          <Name Metadata="Step Name">Check meter identity</Name>
+          <ChildTestSteps />
+        </TestStep>
+      </ChildTestSteps>
+    </TestStep>
+    <TestStep type="HardwareTest.OpenTap.Plugins.Instruments.DeviceOperationStep" Id="37442417-9cc5-45a3-9a52-1e826ee76afb">
+      <Instrument type="HardwareTest.OpenTap.Plugins.Instruments.RegisteredInstrument">
+        <DriverId>keysight.34401a</DriverId>
+        <VisaAddress>GPIB247::7::INSTR</VisaAddress>
+        <Commissioning>GpibScpiRevision2Confirmed</Commissioning>
+        <Name>Scripted meter</Name>
+      </Instrument>
+      <Operation>DmmConfigureVoltageDcIntegration</Operation>
+      <Arguments>range=10
+nplc=0.02</Arguments>
+      <PublicationPolicy>TypedV1</PublicationPolicy>
+      <Channel>measure-voltage</Channel>
+      <Name Metadata="Step Name">Configure the scripted meter</Name>
+      <ChildTestSteps />
+    </TestStep>
+    <TestStep type="HardwareTest.OpenTap.Plugins.Instruments.DeviceOperationStep" Id="4d96da7d-6a3e-4241-9e11-642c2c421c74">
+      <Instrument type="HardwareTest.OpenTap.Plugins.Instruments.RegisteredInstrument">
+        <DriverId>keysight.34401a</DriverId>
+        <VisaAddress>GPIB247::7::INSTR</VisaAddress>
+        <Commissioning>GpibScpiRevision2Confirmed</Commissioning>
+        <Name>Scripted meter</Name>
+      </Instrument>
+      <Operation>DmmRead</Operation>
+      <PublicationPolicy>TypedV1</PublicationPolicy>
+      <Channel>measure-voltage</Channel>
+      <LimitLow>-0.11</LimitLow>
+      <LimitHigh>-0.09</LimitHigh>
+      <Name Metadata="Step Name">Read the scripted voltage</Name>
+      <ChildTestSteps />
+    </TestStep>
+  </Steps>
+</TestPlan>

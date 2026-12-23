@@ -177,7 +177,8 @@ public sealed class WorkerConfigurationTests
     [InlineData("{\"protocolVersion\":6}")]
     [InlineData("{\"protocolVersion\":7}")]
     [InlineData("{\"protocolVersion\":8}")]
-    [InlineData("{\"protocolVersion\":10}")]
+    [InlineData("{\"protocolVersion\":9}")]
+    [InlineData("{\"protocolVersion\":11}")]
     public async Task Init_refuses_unversioned_or_mismatched_parents_before_composing_transports(string? payload)
     {
         var calls = 0;
@@ -226,7 +227,7 @@ public sealed class WorkerConfigurationTests
         var snapshot = WorkerProtocol.ReadPayload(reply, WorkerJsonContext.Default.WorkerSnapshot)!;
         Assert.Null(snapshot.IsolatedWatchdogVersion);
         _ = Assert.Throws<InvalidOperationException>(() => OpenTapWorkerProcess.RequireIsolatedWatchdog(reply));
-        foreach (var version in new[] { 4, 5, 6, 7, 8, WorkerProtocol.SchemaVersion + 1 })
+        foreach (var version in new[] { 4, 5, 6, 7, 8, 9, WorkerProtocol.SchemaVersion + 1 })
         {
             snapshot.IsolatedWatchdogVersion = version;
             reply.Payload = WorkerProtocol.SerializePayload(snapshot, WorkerJsonContext.Default.WorkerSnapshot);

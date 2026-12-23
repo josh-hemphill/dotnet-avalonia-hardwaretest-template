@@ -1,0 +1,13 @@
+{
+  "displayName": "Check meter identity",
+  "programKind": "stationHealth",
+  "requireSerial": false,
+  "requireOperator": true,
+  "selectionIncludesCleanup": false,
+  "nativeGpibSimulationScenario": "meter-id",
+  "reportKinds": [
+    "status"
+  ],
+  "defaultReportKind": "status",
+  "stationHealthProfileId": "meter-demo"
+}

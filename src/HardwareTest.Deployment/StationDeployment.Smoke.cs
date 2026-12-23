@@ -63,7 +63,9 @@ public sealed partial class StationDeployment
             try
             {
                 var child = await run(entry, folder).ConfigureAwait(false);
-                runId = ChildRunId(child);
+                runId = ChildRunId(child, entry.Simulation);
+                if (child.Simulation != entry.Simulation)
+                    throw new InvalidDataException("The smoke result does not match the approved program, scenario and digest.");
                 if (child.Result != "Passed" || runId is null || child.Reports is null || child.Reports.Any(string.IsNullOrWhiteSpace)
                     || child.Samples < 0 || child.EvaluatedRows < 0)
                 {
@@ -78,14 +80,15 @@ public sealed partial class StationDeployment
                 reports.AddRange(paths.Select(file => DeploymentFiles.Relative(directory, file)));
                 samples = checked(samples + child.Samples);
                 rows = checked(rows + child.EvaluatedRows);
-                outcomes.Add(new(entry.Id, "Passed", runId, null));
+                outcomes.Add(new(entry.Id, "Passed", runId, null) { Simulation = child.Simulation });
             }
             catch (Exception error) when (!token.IsCancellationRequested
                 && error is IOException or InvalidDataException or JsonException or UnauthorizedAccessException or OperationCanceledException or Win32Exception)
             {
                 var message = error is OperationCanceledException ? "Smoke timed out." : error.Message;
                 if (message.Length > 1024) message = message[..1023] + "…";
-                outcomes.Add(new(entry.Id, "Failed", runId ?? SavedRunId(folder), message));
+                runId ??= SavedRunId(folder, entry.Simulation);
+                outcomes.Add(new(entry.Id, "Failed", runId, message) { Simulation = runId is null ? null : entry.Simulation });
             }
         }
 
@@ -99,8 +102,9 @@ public sealed partial class StationDeployment
         return batch;
     }
 
-    private static string? ChildRunId(StationSmokeReceipt child)
-        => child.Programs is null && StationSmokeOutcome.ValidRunId(child.RunId) ? child.RunId : null;
+    private static string? ChildRunId(StationSmokeReceipt child, StationScenario? expected)
+        => child.Programs is null && child.Simulation == expected && StationSmokeOutcome.ValidRunId(child.RunId)
+            ? child.RunId : null;
 
     private static StationSmokeReceipt ReadChildReceipt(string folder)
     {
@@ -110,11 +114,11 @@ public sealed partial class StationDeployment
     }
 
     // The Operator can save a failed measurement and its receipt before exiting nonzero.
-    private static string? SavedRunId(string folder)
+    private static string? SavedRunId(string folder, StationScenario? expected)
     {
         try
         {
-            return ChildRunId(ReadChildReceipt(folder));
+            return ChildRunId(ReadChildReceipt(folder), expected);
         }
         catch (Exception error) when (error is IOException or InvalidDataException or JsonException or UnauthorizedAccessException)
         {
@@ -131,7 +135,7 @@ public sealed partial class StationDeployment
         if (!Directory.Exists(data)) throw new DirectoryNotFoundException("Install the station payload before smoke testing.");
         if (smoke.UseApprovedNativeGpibSimulation)
         {
-            foreach (var name in new[] { "settings.json", NativeGpibSimulationContract.StagedFileName })
+            foreach (var name in new[] { "settings.json", entry.Simulation?.FileName ?? NativeGpibSimulationContract.StagedFileName })
             {
                 var expected = receipt.Files.SingleOrDefault(file => file.Path == "seed/" + name)
                     ?? throw new InvalidDataException($"The station receipt does not contain the approved smoke input '{name}'.");
@@ -144,7 +148,8 @@ public sealed partial class StationDeployment
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(smoke.TimeoutSeconds + 15));
         var request = new StationSmokeRequest(DeploymentFiles.Under(installation, entry.Plan), evidenceDirectory,
-            [.. receipt.PluginDirectories.Select(path => DeploymentFiles.Under(data, path))], smoke);
+            [.. receipt.PluginDirectories.Select(path => DeploymentFiles.Under(data, path))], smoke)
+        { Simulation = entry.Simulation };
         DeploymentFiles.RequireRegular(evidenceDirectory);
         _ = Directory.CreateDirectory(evidence);
         var requestPath = Path.Combine(evidence, $".smoke-{Guid.NewGuid():N}.json");
