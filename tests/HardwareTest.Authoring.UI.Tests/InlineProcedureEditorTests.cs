@@ -98,6 +98,33 @@ public sealed partial class InlineProcedureEditorTests
         Assert.Equal(0.8, envelope.FrequencyBinding?.ReferenceMultiplier);
         Assert.Equal(fixture.ViewModel.SpectrumEnvelopes[0].EditedAt, envelope.EditedAt);
 
+        AuthoringUiFixture.Click(fixture.Control<Button>("Open envelope"));
+        fixture.Control<TextBox>("Spectrum envelope editor").Text = "Test engineer";
+        fixture.Control<TextBox>("Spectrum envelope change reason").Text = "Track harmonics";
+        fixture.Control<Expander>("Spectrum frequency input").IsExpanded = true;
+        AuthoringUiFixture.Drain();
+        var mode = fixture.Control<ComboBox>("Frequency mode");
+        Assert.Equal("offset", mode.SelectedItem);
+        mode.SelectedItem = "proportional";
+        fixture.Control<TextBox>("Example frequency input").Text = "150";
+        AuthoringUiFixture.Drain();
+        AuthoringUiFixture.Click(fixture.Control<Button>("Preview resolved bands"));
+        Assert.Contains("scale and reference multiplier both 1", fixture.ViewModel.SpectrumEnvelopeFeedback);
+        fixture.Control<TextBox>("Frequency reference multiplier").Text = "";
+        AuthoringUiFixture.Drain();
+        AuthoringUiFixture.Click(fixture.Control<Button>("Preview resolved bands"));
+        Assert.Contains("Carrier: 150–300 Hz · maximum gap 75 Hz", fixture.ViewModel.SpectrumEnvelopeFeedback);
+        AuthoringUiFixture.Click(fixture.Control<Button>("Apply envelope"));
+        AuthoringUiFixture.Click(fixture.Control<Button>("Save all"));
+        var proportional = Assert.Single(new PlanCompiler().Load(path).Sidecar.SpectrumEnvelopes!);
+        Assert.Equal("proportional", proportional.FrequencyBinding!.Mode);
+        Assert.Equal(3, proportional.Revision);
+        AuthoringUiFixture.Click(fixture.Control<Button>("Open envelope"));
+        fixture.Control<Expander>("Spectrum frequency input").IsExpanded = true;
+        AuthoringUiFixture.Drain();
+        Assert.Equal("proportional", fixture.Control<ComboBox>("Frequency mode").SelectedItem);
+        AuthoringUiFixture.Click(fixture.Control<Button>("Close editor"));
+
         var remove = fixture.Control<Button>("Remove envelope…");
         AuthoringUiFixture.Click(remove);
         var dialog = Assert.Single(window.OwnedWindows);

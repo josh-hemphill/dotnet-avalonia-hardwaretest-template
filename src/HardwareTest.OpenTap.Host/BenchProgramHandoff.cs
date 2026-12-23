@@ -92,13 +92,8 @@ public static class BenchProgramHandoff
             ?? throw new InvalidOperationException("The bench handoff receipt is empty. Prepare and copy the complete program again.");
         if (receipt.SchemaVersion != 1)
             throw new InvalidOperationException("This bench handoff receipt uses an unsupported version. Prepare the program with a supported authoring app.");
-        if (receipt.RequiredOperatorCapability is not ("" or ProgramReportContract.References or ProgramReportContract.Plots
-            or ProgramReportContract.Both or ProgramSessionFormat.Extended or ProgramSessionFormat.Both
-            or ProgramReportContract.PlotsAndFields or ProgramReportContract.All))
-        {
+        if (!ProgramReportContract.IsSupported(receipt.RequiredOperatorCapability))
             throw new InvalidOperationException("This program requires operator features that this app does not support. Use the matching operator app and authoring build.");
-        }
-
         RequireCustomPlanId(receipt.PlanId);
         if (receipt.PlanId != Path.GetFileNameWithoutExtension(planPath)
             || string.IsNullOrWhiteSpace(receipt.ExportId))
@@ -125,8 +120,7 @@ public static class BenchProgramHandoff
         if (RequiredCapability(sidecarBytes) != receipt.RequiredOperatorCapability)
             throw new InvalidOperationException("The bench receipt does not declare the required Operator features. Prepare the complete program again.");
 
-        if (receipt.RequiredOperatorCapability is ProgramReportContract.References or ProgramReportContract.Both
-            or ProgramSessionFormat.Both or ProgramReportContract.All)
+        if (receipt.RequiredOperatorCapability.Split('+').Contains(ProgramReportContract.References))
         {
             var guard = typeof(Plugins.Basic.RequireOperatorReferenceAcceptanceStep).FullName;
             var hasGuard = XDocument.Load(planPath).Descendants().Attributes()
@@ -138,18 +132,16 @@ public static class BenchProgramHandoff
         return receipt;
     }
 
-    private static string DescribeCapability(string capability) => capability switch
-    {
-        ProgramReportContract.References => "Golden-reference acceptance",
-        ProgramReportContract.Plots => "Program report plot defaults",
-        ProgramReportContract.Both => "Golden-reference acceptance and program report plot defaults",
-        ProgramSessionFormat.Extended => "Constrained session fields (v2)",
-        ProgramSessionFormat.Both => "Golden-reference acceptance and constrained session fields (v2)",
-        ProgramReportContract.PlotsAndFields => "Program report plot defaults and constrained session fields (v2)",
-        ProgramReportContract.All => "Golden-reference acceptance, program report plot defaults and constrained session fields (v2)",
-        "" => "Standard program execution",
-        _ => "Unsupported Operator feature",
-    };
+    private static string DescribeCapability(string capability)
+        => string.Join(" and ", capability.Split('+').Select(feature => feature switch
+        {
+            ProgramReportContract.References => "Golden-reference acceptance",
+            ProgramReportContract.Plots => "Program report plot defaults",
+            ProgramSessionFormat.Extended => "Constrained session fields (v2)",
+            ProgramSessionFormat.Frequency => "Spectrum frequency modes (v2)",
+            "" => "Standard program execution",
+            _ => "Unsupported",
+        }));
 
     public static string Describe(BenchProgramReceipt receipt)
         => $"Program: {receipt.PlanId}\nExport: {receipt.ExportId}\nPrepared: {receipt.ExportedAt:O}\n"

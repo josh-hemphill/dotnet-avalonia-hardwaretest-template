@@ -56,15 +56,19 @@ public sealed partial class AuthoringWorkspaceViewModel
         try
         {
             var envelope = draft.ToEnvelope(DateTimeOffset.UtcNow);
+            double? confirmed = null;
             if (envelope.FrequencyBinding is { ProducerStepId: null } binding)
             {
                 if (ProgramSidecar.SpectrumDeclarationError([envelope], SessionFields) is { } issue)
                     throw new AuthoringWorkspaceException(issue);
                 var field = SessionFields.Single(entry => entry.Id.Equals(binding.Key, StringComparison.OrdinalIgnoreCase));
-                if (!field.TryParse(draft.FrequencyPreviewValue, out _, out var error))
+                if (!field.TryParse(draft.FrequencyPreviewValue, out var value, out var error))
                     throw new AuthoringWorkspaceException(error!);
+                if (value.ValueKind != System.Text.Json.JsonValueKind.Number)
+                    throw new AuthoringWorkspaceException("Enter a numeric frequency example.");
+                confirmed = value.GetDouble();
             }
-            var preview = draft.PreviewFrequency(envelope);
+            var preview = draft.PreviewFrequency(envelope, confirmed);
             SpectrumEnvelopeFeedback = ProducerError([envelope]) ?? preview;
         }
         catch (Exception error) when (error is AuthoringWorkspaceException or InvalidDataException or FormatException or OverflowException)

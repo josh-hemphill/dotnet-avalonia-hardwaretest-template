@@ -172,6 +172,7 @@
             "required": ["key", "unit", "minimum", "maximum", "anchorHz"],
             "properties": {
               "key": { "type": "string", "minLength": 1 },
+              "mode": { "enum": ["offset", "proportional"], "default": "offset", "description": "Proportional multiplies knots, band edges and maximum gaps by the positive input in Hz divided by anchorHz." },
               "unit": { "enum": ["Hz", "kHz", "MHz", "GHz"] },
               "minimum": { "type": "number", "minimum": 0 },
               "maximum": { "type": "number", "minimum": 0 },
@@ -179,6 +180,15 @@
               "scale": { "type": "number", "exclusiveMinimum": 0, "default": 1 },
               "referenceMultiplier": { "type": "number", "exclusiveMinimum": 0, "default": 1 },
               "producerStepId": { "type": "string", "format": "uuid" }
+            },
+            "if": { "required": ["mode"], "properties": { "mode": { "const": "proportional" } } },
+            "then": {
+              "properties": {
+                "anchorHz": { "exclusiveMinimum": 0 },
+                "maximum": { "exclusiveMinimum": 0 },
+                "scale": { "const": 1 },
+                "referenceMultiplier": { "const": 1 }
+              }
             }
           },
           "knots": {

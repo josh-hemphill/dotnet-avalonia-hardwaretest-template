@@ -7,24 +7,25 @@ namespace HardwareTest.Core.Settings;
 /// and must fail to deserialize a v2 declaration even when a loose plan has no receipt.
 internal static class ProgramSessionFormat
 {
-    internal const string References = "bench-references-v1";
     internal const string Extended = "session-fields-v2";
-    internal const string Both = References + "+" + Extended;
+    internal const string Frequency = "spectrum-frequency-v2";
 
-    internal static string Capability(JsonElement root)
+    internal static (bool Extended, bool Frequency) Requirements(JsonElement root)
     {
         if (root.ValueKind != JsonValueKind.Object) throw new InvalidDataException("Expected a program sidecar object.");
-        var references = false;
         var extended = false;
+        var explicitFrequencyMode = false;
+        var hasSpectrum = false;
         var found = false;
         foreach (var property in root.EnumerateObject())
         {
-            if (property.Name.Equals("referenceRules", StringComparison.OrdinalIgnoreCase)
-                && property.Value.ValueKind == JsonValueKind.Array && property.Value.GetArrayLength() > 0)
+            if (property.Name.Equals("spectrumEnvelopes", StringComparison.OrdinalIgnoreCase))
             {
-                references = true;
+                if (hasSpectrum || property.Name != "spectrumEnvelopes")
+                    throw new InvalidDataException("Duplicate or incorrectly named spectrumEnvelopes declaration.");
+                hasSpectrum = true;
+                explicitFrequencyMode = HasFrequencyMode(property.Value);
             }
-
             if (!property.Name.Equals("sessionFields", StringComparison.OrdinalIgnoreCase)) continue;
             if (found || property.Name != "sessionFields")
                 throw new InvalidDataException("Duplicate or incorrectly named sessionFields declaration.");
@@ -33,8 +34,43 @@ internal static class ProgramSessionFormat
             _ = ReadFields(property.Value);
             extended = property.Value.ValueKind == JsonValueKind.Object;
         }
-        if (extended) return references ? Both : Extended;
-        return references ? References : string.Empty;
+        return (extended, explicitFrequencyMode);
+    }
+
+    // Both spellings of an explicit mode need a reader that understands the new member.
+    // An omitted mode keeps the old handoff capability and the original offset semantics.
+    private static bool HasFrequencyMode(JsonElement envelopes)
+    {
+        if (envelopes.ValueKind == JsonValueKind.Null) return false;
+        if (envelopes.ValueKind != JsonValueKind.Array)
+            throw new InvalidDataException("Expected an array of spectrumEnvelopes.");
+        var found = false;
+        foreach (var envelope in envelopes.EnumerateArray())
+        {
+            var binding = Member(envelope, "frequencyBinding");
+            if (binding.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined) continue;
+            var mode = Member(binding, "mode");
+            if (mode.ValueKind == JsonValueKind.Undefined) continue;
+            if (mode.ValueKind != JsonValueKind.String || mode.GetString() is not ("offset" or "proportional"))
+                throw new InvalidDataException("Unsupported spectrum frequency mode. Use offset or proportional.");
+            found = true;
+        }
+        return found;
+
+        static JsonElement Member(JsonElement parent, string name)
+        {
+            if (parent.ValueKind != JsonValueKind.Object)
+                throw new InvalidDataException($"Expected a spectrum object for '{name}'.");
+            JsonElement value = default;
+            foreach (var property in parent.EnumerateObject())
+            {
+                if (!property.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) continue;
+                if (property.Name != name || value.ValueKind != JsonValueKind.Undefined)
+                    throw new InvalidDataException($"Duplicate or incorrectly named spectrum field '{name}'.");
+                value = property.Value;
+            }
+            return value;
+        }
     }
 
     internal static JsonElement ReadFields(JsonElement declaration)

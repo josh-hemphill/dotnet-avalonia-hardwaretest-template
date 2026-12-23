@@ -71,14 +71,51 @@ public sealed class SpectrumFrequencySessionTests
         Assert.Contains("Expected a dBV spectrum", Assert.Single(restored.SpectrumEnvelopeResults).Detail);
     }
 
+    [Fact]
+    public async Task Direct_launch_refuses_zero_even_when_the_field_range_permits_it_before_opening_resources()
+    {
+        using var root = new TempDataDirectory();
+        var path = Path.Combine(root.Path, "positive-reference.TapPlan");
+        var plan = new TestPlan();
+        plan.ChildTestSteps.Add(new PlanDeviceAdmissionTests.ReentrantStep());
+        plan.Save(path);
+        var profile = new SpectrumEnvelope("harmonic", 1, "trace", "dBV", "Tests", DateTimeOffset.UnixEpoch,
+            "Positive inputs only", [new(100, 0, -1, 1), new(200, 0, -1, 1)], [new("Band", 100, 200, 1, 2)])
+        {
+            FrequencyBinding = new("f_ref", "Hz", 0, 500, 100) { Mode = "proportional" },
+        };
+        var sidecar = new ProgramSidecar
+        {
+            SpectrumEnvelopes = [profile],
+            SessionFields = [new("f_ref", "Reference", ProgramSessionField.Integer, true) { Minimum = 0, Unit = "Hz" }],
+        };
+        await File.WriteAllTextAsync(Path.ChangeExtension(path, ".program.json"),
+            JsonSerializer.Serialize(sidecar, ProgramCatalogJsonContext.Default.ProgramSidecar));
+        var tracked = new PlanDeviceAdmissionTests.ReadOnlyResourceStep();
+        var session = new OpenTapSession(new AppSettings { UseMockVisa = true, DataDirectory = root.Path },
+            null, null, null, false, null, null, bindFixtureDevices: loaded => loaded.ChildTestSteps.Add(tracked));
+        await session.LoadPlanAsync(path);
+        await session.ApplyStationAndDutAsync(new StationProfile(new Dictionary<string, string>()), new DutIdentity("DUT-42")
+        {
+            SessionFields = new Dictionary<string, JsonElement> { ["f_ref"] = JsonSerializer.SerializeToElement(0) },
+        });
+        var result = await session.RunAsync();
+        Assert.Equal(RunResult.Error, result.Result);
+        Assert.Contains("positive finite reference", result.ErrorMessage);
+        Assert.Empty(tracked.Resource.OpenedAddresses);
+        Assert.Empty(result.Steps);
+    }
+
     [Theory]
     [InlineData(false, "carrier", "kHz", true)]
     [InlineData(false, "f_ref", "kHz", true)]
     [InlineData(true, "carrier", "kHz", true)]
     [InlineData(true, "carrier", "Hz", false)]
     [InlineData(true, "different.metric", "kHz", false)]
+    [InlineData(false, "f_ref", "Hz", true, true)]
+    [InlineData(true, "carrier", "kHz", true, true)]
     public async Task Host_resolves_frequency_from_a_confirmed_field_or_the_actual_scalar_publication(
-        bool relative, string sourceKey, string sourceUnit, bool acceptedInput)
+        bool relative, string sourceKey, string sourceUnit, bool acceptedInput, bool proportional = false)
     {
         using var root = new TempDataDirectory();
         var integer = sourceKey == "f_ref";
@@ -111,6 +148,20 @@ public sealed class SpectrumFrequencySessionTests
                     ReferenceMultiplier = 0.95,
                 },
         };
+        if (proportional)
+        {
+            profile = profile with
+            {
+                Knots = [new(4750, -30, -100, 100), new(5250, -30, -100, 100)],
+                Bands = [new("Sweep", 4750, 5250, 100, 5)],
+                FrequencyBinding = profile.FrequencyBinding! with
+                {
+                    Mode = "proportional",
+                    AnchorHz = integer ? 125 : 5000,
+                    ReferenceMultiplier = null,
+                },
+            };
+        }
         ProgramSessionField field = integer
             ? new("f_ref", "Reference frequency", ProgramSessionField.Integer, true) { Minimum = 50, Maximum = 500, Unit = "Hz" }
             : new("carrier", "Carrier (kHz)", ProgramSessionField.Number);
@@ -139,6 +190,8 @@ public sealed class SpectrumFrequencySessionTests
         Assert.Equal("Pass", accepted.Verdict);
         var geometry = Assert.IsType<SpectrumResolvedFrequency>(accepted.ResolvedFrequency);
         Assert.Equal(integer ? 250 : 10_000, geometry.ReferenceHz);
+        Assert.Equal(proportional ? "proportional" : null, geometry.Mode);
+        Assert.Equal(10, geometry.Bands[0].MaximumGapHz);
         Assert.Equal(9500, geometry.Knots[0].Hz);
         Assert.Equal(10_500, geometry.Knots[^1].Hz);
         Assert.Equal(relative ? Assert.Single(result.Samples, row => row.EffectiveMetricKey == "carrier").StepRunId : null,
@@ -334,6 +387,9 @@ public sealed class SpectrumFrequencySessionTests
 
     [Theory]
     [InlineData("\"spectrumenvelopes\": []", "spectrumEnvelopes")]
+    [InlineData("\"spectrumEnvelopes\":[{\"frequencyBinding\":{\"mode\":null}}]", "mode")]
+    [InlineData("\"spectrumEnvelopes\":[{\"frequencyBinding\":{\"mode\":\"invalid\"}}]", "mode")]
+    [InlineData("\"spectrumEnvelopes\":[{\"frequencyBinding\":{\"mode\":\"offset\",\"mode\":\"proportional\"}}]", "mode")]
     [InlineData("\"nativeGpibSimulationscenario\": \"training\"", "nativeGpibSimulationScenario")]
     [InlineData("\"spectrumEnvelopes\": [{\"bands\":[{\"maximumPeakExcursionDB\":1}]}]", "maximumPeakExcursionDB")]
     [InlineData("\"spectrumEnvelopes\": [{\"bands\":[{\"maximumPeakExcursionDb\":1,\"maximumPeakExcursionDb\":2}]}]", "maximumPeakExcursionDb")]

@@ -29,7 +29,7 @@ Use `schemaVersion` 1 for the original single-program recipe or 2 for an ordered
 
 ### Scripted native GPIB profiles
 
-To replay different scenarios on one mock station, use [the two-digest recipe](../../starters/test-set/native-scenarios/station.json). Schema 2 accepts either the legacy `nativeGpibSimulation` or `nativeGpibSimulations` with one unique program ID, scenario and digest per program. The plural form requires a relative source file inside the recipe directory and explicit scripted smoke for every program. Use a matched kit that confirms native GPIB v2 during validation and Worker protocol 11 during startup.
+To replay different scenarios on one mock station, use [the two-digest recipe](../../starters/test-set/native-scenarios/station.json). Schema 2 accepts either the legacy `nativeGpibSimulation` or `nativeGpibSimulations` with one unique program ID, scenario and digest per program. The plural form requires a relative source file inside the recipe directory and explicit scripted smoke for every program. Use a matched kit that confirms native GPIB v2 during validation and Worker protocol 12 during startup.
 
 Assembly writes a version 2 map under the existing `nativeGpibSimulation` settings key and stores each transcript as `native-gpib-<lowercase sha256>.json` in the seed. The per-program receipt records `simulation.programId`, `scenario` and `sha256`. Verification checks the inventory and installed scripts. Smoke checks the installed settings against the seed and retains a copy of the selected input beside isolated training evidence. A failed program keeps its saved run ID and simulation details in the batch receipt only when its child receipt matches the approved program, scenario and digest. [Limits, idle routes and diagnostics](../../docs/advanced-instrument-workflows.md#use-a-different-script-for-each-program)
 
@@ -136,6 +136,8 @@ The `smoke` object uses the selected program's Operator session rules. Supply re
 For a program with [version 2 session fields](../../docs/session-fields-and-reports.md#keep-the-station-fixture-and-dut-separate), keep the same string map in the smoke recipe. For example, use `"sessionFields": { "fixtureId": "FX-007", "workOrder": "WO-00042", "f_ref": "250" }`. Omit optional station and lot values when they do not apply. The real DUT serial belongs in `dutSerial`. Smoke confirmation converts the integer to a JSON number and rejects out-of-range or incorrectly formatted entries before execution.
 
 Use matching Deployment, Authoring and Operator/Worker builds for version 2. A receipt with `session-fields-v2` (or `bench-references-v1+session-fields-v2` for a reference program) is required for the staged pair. An existing receipt with a different capability stops assembly. Prepare the program again to upgrade. Existing basic arrays and their receipts remain valid.
+
+Programs with [explicit spectrum frequency modes](../../docs/advanced-instrument-workflows.md#frequency-dependent-spectrum-acceptance) require `spectrum-frequency-v2`. This feature comes last in a combined receipt, for example `bench-references-v1+report-plots-v1+session-fields-v2+spectrum-frequency-v2`. An omitted mode keeps the original offset calculation and needs no new capability. Deploy a matched release with Worker protocol 12 and run schema 10. Rebuild the complete folder and run smoke with a valid reference before deployment.
 
 ### Approved OpenTAP dependencies
 

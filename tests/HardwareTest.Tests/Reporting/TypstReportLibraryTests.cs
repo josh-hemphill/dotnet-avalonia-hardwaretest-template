@@ -414,8 +414,10 @@ public sealed class TypstReportLibraryTests
         Assert.Contains("Capture continuity verified", ReadText(await reports.CompileTemplateAsync(Run())), StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task Built_in_plot_policy_prioritizes_exact_acceptance_and_reports_omissions()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Built_in_plot_policy_prioritizes_exact_acceptance_and_reports_omissions(bool proportional)
     {
         using var temp = new TempDataDirectory();
         var run = Run();
@@ -426,12 +428,24 @@ public sealed class TypstReportLibraryTests
         {
             FrequencyBinding = new("carrier", "Hz", 1, 100, 10) { ReferenceMultiplier = 0.5 },
         };
+        if (proportional)
+        {
+            profile = profile with
+            {
+                FrequencyBinding = new("carrier", "Hz", 1, 100, 10) { Mode = "proportional" },
+                Knots = [new(5, -10, -11, -9), new(500, -5, -6, -4)],
+                Bands = [new("band", 5, 500, 1, 500)],
+            };
+        }
+
+        if (proportional) run.SessionFields["carrier"] = System.Text.Json.JsonSerializer.SerializeToElement(20);
         run.SpectrumEnvelopes = [new("plan", profile, "digest", DateTimeOffset.UnixEpoch)];
         run.SpectrumEnvelopeResults =
         [
             new(profile.Id, 1, profile.MetricKey, profile.Unit, "capture-4", execution, [], "Pass", "Qualified capture")
             {
-                ResolvedFrequency = new(20, 20, execution, Guid.NewGuid(), DateTimeOffset.UnixEpoch, profile.Knots, profile.Bands, 3),
+                ResolvedFrequency = proportional ? SpectrumEnvelopeEvaluator.PreviewFrequency(profile, 20)
+                    : new(20, 20, execution, Guid.NewGuid(), DateTimeOffset.UnixEpoch, profile.Knots, profile.Bands, 3),
             },
         ];
         var executions = Enumerable.Range(0, 4).Select(_ => Guid.NewGuid()).Append(execution).ToArray();
@@ -481,8 +495,16 @@ public sealed class TypstReportLibraryTests
             Assert.Contains("series unavailable", text, StringComparison.Ordinal);
             Assert.Contains("incomplete", text, StringComparison.Ordinal);
             Assert.Contains("Input carrier", text, StringComparison.Ordinal);
-            Assert.Contains("Applied reference multiplier 0.5", text, StringComparison.Ordinal);
-            Assert.Contains("iteration 3", text, StringComparison.Ordinal);
+            if (proportional)
+            {
+                Assert.Contains("Proportional scaling", text, StringComparison.Ordinal);
+                Assert.Matches(@"band\s*·\s*10–1000\s*Hz\s*·\s*maximum gap\s*1000\s*Hz", text);
+            }
+            else
+            {
+                Assert.Contains("Applied reference multiplier 0.5", text, StringComparison.Ordinal);
+                Assert.Contains("iteration 3", text, StringComparison.Ordinal);
+            }
         }
 
         StoredSample Sample(int index, double hz)

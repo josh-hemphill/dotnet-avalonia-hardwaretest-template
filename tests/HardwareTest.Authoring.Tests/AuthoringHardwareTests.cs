@@ -51,8 +51,10 @@ public sealed class AuthoringHardwareTests : IDisposable
         Assert.Equal(0.5, Assert.Single(reopened.Bands).MaximumPeakExcursionDb);
     }
 
-    [Fact]
-    public void Frequency_preview_and_export_require_a_numeric_field_and_enforce_its_constraints()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Frequency_preview_and_export_require_a_numeric_field_and_enforce_its_constraints(bool proportional)
     {
         _vm.BeginSessionField(create: true);
         var field = Assert.IsType<SessionFieldDraft>(_vm.SessionDraft);
@@ -73,6 +75,7 @@ public sealed class AuthoringHardwareTests : IDisposable
         draft.Knots = "100,0,-1,1\n120,0,-1,1";
         draft.Bands = "Carrier,100,120,2,10,3";
         draft.FrequencyKey = "f_ref";
+        if (proportional) draft.FrequencyMode = "proportional";
         draft.FrequencyMaximum = "1000";
         draft.FrequencyAnchor = "100";
         draft.FrequencyPreviewValue = "100";
@@ -102,13 +105,17 @@ public sealed class AuthoringHardwareTests : IDisposable
         }
         draft.FrequencyPreviewValue = "150";
         _vm.PreviewSpectrumFrequency();
-        Assert.Contains("Carrier: 150–170 Hz", _vm.SpectrumEnvelopeFeedback);
+        Assert.Contains(proportional ? "Carrier: 150–180 Hz · maximum gap 15 Hz" : "Carrier: 150–170 Hz", _vm.SpectrumEnvelopeFeedback);
         _vm.ApplySpectrumEnvelope();
         _ = Assert.Single(_vm.SpectrumEnvelopes);
         _vm.RemoveSessionField(Assert.Single(_vm.SessionFields));
         Assert.Contains("numeric session field", _vm.SessionFieldFeedback);
         Assert.True(_vm.SaveAll().Succeeded);
         var result = BenchProgramExporter.Export(_vm.Workspace!, "one", Path.Combine(_root, "export"));
+        Assert.Equal(proportional ? "session-fields-v2+spectrum-frequency-v2" : "session-fields-v2",
+            BenchProgramHandoff.ValidateProgram(result.PlanPath)!.RequiredOperatorCapability);
+        var reopened = new PlanCompiler().Load(result.PlanPath);
+        Assert.Equal(proportional ? "proportional" : null, Assert.Single(reopened.Sidecar.SpectrumEnvelopes!).FrequencyBinding!.Mode);
         var program = ProgramCatalog.FromFile(result.PlanPath);
         Assert.Null(program.SessionFieldDeclarationError);
         Assert.Equal(ProgramSessionField.Integer, Assert.Single(program.Requirements.SessionFields).Kind);

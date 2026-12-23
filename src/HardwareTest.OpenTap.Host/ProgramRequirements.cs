@@ -1,3 +1,5 @@
+using HardwareTest.Core.Spectra;
+
 namespace HardwareTest.OpenTap.Host;
 
 /// Declares which Operator Session fields a program requires before Run.
@@ -8,6 +10,7 @@ public sealed class ProgramRequirements
     public bool RequireRevision { get; init; }
     public bool RequireOperator { get; init; }
     public IReadOnlyList<ProgramSessionField> SessionFields { get; init; } = [];
+    internal IReadOnlyList<SpectrumEnvelope> ProportionalSessionEnvelopes { get; init; } = [];
 
     /// Sample / demo programs require serial + technician.
     public static ProgramRequirements Sample { get; } = new()
@@ -45,6 +48,8 @@ public sealed class ProgramRequirements
             RequireOperator = baseline.RequireOperator || sidecar.RequireOperator == true
                 || RequiredFieldIds.Contains(fields, RequiredFieldIds.Operator),
             SessionFields = sidecar.SessionFields ?? [],
+            ProportionalSessionEnvelopes = sidecar.SpectrumEnvelopes?.Where(envelope => envelope?.FrequencyBinding
+                is { ProducerStepId: null, Mode: SpectrumFrequencyBinding.Proportional }).ToArray() ?? [],
         };
     }
 
@@ -57,6 +62,7 @@ public sealed class ProgramRequirements
             RequireRevision = RequireRevision || hasRevisionField,
             RequireOperator = RequireOperator,
             SessionFields = SessionFields,
+            ProportionalSessionEnvelopes = ProportionalSessionEnvelopes,
         };
 }
 

@@ -400,10 +400,12 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
         Assert.Contains("size limit", Assert.Throws<AuthoringWorkspaceException>(() => inventory.Capture(path)).Message);
     }
 
-    [Fact]
-    public void Successful_bundle_has_checked_program_exact_archives_and_independent_host_validation()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Successful_bundle_has_checked_program_exact_archives_and_independent_host_validation(bool proportional)
     {
-        var workspace = SavedProgram(constrained: true);
+        var workspace = SavedProgram(constrained: true, proportional: proportional);
         var archive = Archive("Device", "1.0.0", dependencies: [("Support", "^1.0.0")]);
         _ = Archive("Support", "1.0.0"); _ = Archive("Unrelated", "1.0.0");
         var result = ExportApproved(workspace, "offline-device", _output, Linux with { PackageDirectory = _archives });
@@ -418,7 +420,7 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
         var plan = Path.Combine(result.Directory, OfflineBenchBundle.ProgramDirectory("offline-device"), "offline-device.TapPlan");
         var receipt = BenchProgramHandoff.ValidateProgram(plan)!;
         Assert.Equal("offline-device", receipt.PlanId);
-        Assert.Equal("session-fields-v2", receipt.RequiredOperatorCapability);
+        Assert.Equal(proportional ? "session-fields-v2+spectrum-frequency-v2" : "session-fields-v2", receipt.RequiredOperatorCapability);
         Assert.Contains("fresh", File.ReadAllText(Path.Combine(result.Directory, "README.txt")), StringComparison.OrdinalIgnoreCase);
         Assert.False(Directory.Exists(Path.Combine(workspace.Root, ".authoring", "opentap")));
     }
@@ -677,13 +679,22 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
         Assert.Equal(8, ProgramCatalog.FromFile(path).ReportPlotPolicy?.TypedCap);
     }
 
-    private AuthoringWorkspace SavedProgram(bool includeEmbeddedArchives = true, bool plots = false, bool constrained = false)
+    private AuthoringWorkspace SavedProgram(bool includeEmbeddedArchives = true, bool plots = false, bool constrained = false, bool proportional = false)
     {
         var root = AuthoringBuildSnapshotTests.Workspace();
         var path = Path.Combine(root, "offline-device.TapPlan");
         var draft = AuthoringRecipeCatalog.Apply(MockDmmDraftFixture.Create("offline-device"), AuthoringRecipeIds.Acquire);
         if (plots) draft.Sidecar.ReportPlotPolicy = new(TypedCap: 8);
         if (constrained) draft.Sidecar.SessionFields = [new("fixtureId", "Fixture", "string") { Pattern = "F-[0-9]+" }];
+        if (proportional)
+        {
+            draft.Sidecar.SessionFields = [new("f_ref", "Reference", "integer", true) { Unit = "Hz" }];
+            draft.Sidecar.SpectrumEnvelopes = [new("harmonic", 1, "trace", "dBV", "Test", DateTimeOffset.UnixEpoch,
+                "Track reference", [new(100, 0, -1, 1), new(200, 0, -1, 1)], [new("Band", 100, 200, 1, 2)])
+            {
+                FrequencyBinding = new("f_ref", "Hz", 50, 500, 100) { Mode = "proportional" },
+            }];
+        }
         new PlanCompiler().Save(draft, path);
         // This fixture tests closure from a compiled requirement absent from the
         // workspace manifest. OpenTAP's ambient plugin search depends on test order.
