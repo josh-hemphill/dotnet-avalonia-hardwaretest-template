@@ -198,6 +198,7 @@ public static partial class OfflineBenchBundle
         ProgramSidecar.RequireSupportedJson(Encoding.UTF8.GetString(sidecarBytes));
         var sidecar = JsonSerializer.Deserialize(sidecarBytes, ProgramCatalogJsonContext.Default.ProgramSidecar)
             ?? throw new InvalidDataException("Offline program sidecar is empty.");
+        if (sidecar.SessionDeclarationError() is { } sessionError) throw new InvalidDataException(sessionError);
         var rules = sidecar.ReferenceRules ?? [];
         var errors = BenchReferenceEvaluator.ValidateRules(rules);
         if (errors.Count > 0) throw new InvalidDataException(string.Join(" ", errors));
@@ -205,7 +206,7 @@ public static partial class OfflineBenchBundle
         var guards = plan.Descendants().Where(element => element.Name.LocalName == "TestStep"
             && ((string?)element.Attribute("type") ?? string.Empty).Replace("emb:", string.Empty, StringComparison.Ordinal)
                 .Split(',')[0].Trim() == typeof(Plugins.Basic.RequireOperatorReferenceAcceptanceStep).FullName).ToArray();
-        if (receipt.RequiredOperatorCapability != sidecar.RequiredOperatorCapability)
+        if (receipt.RequiredOperatorCapability != BenchProgramHandoff.RequiredCapability(sidecarBytes))
             throw new InvalidDataException("Offline program receipt does not match required Operator features.");
         if (guards.Length != (rules.Count > 0 ? 1 : 0))
         {

@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using ReactiveUI;
 
 namespace HardwareTest.Features.RunTest;
@@ -69,7 +70,18 @@ public partial class OperatorSessionPanelViewModel
                 field = SessionFieldCredential;
                 message = pendingCredentialError;
             }
-            if (field is not null) ApplyFieldError(message, field);
+            if (field?.StartsWith(CustomFieldPrefix, StringComparison.Ordinal) == true)
+            {
+                var id = field[CustomFieldPrefix.Length..];
+                var definition = req.SessionFields.FirstOrDefault(item => item.Id == id);
+                if (definition is not null) message = $"{definition.Label} is required.";
+                ShowCustomSessionFieldError(id, message);
+            }
+            else if (field is not null)
+            {
+                ApplyFieldError(message, field);
+            }
+
             _setStatus(message);
             SessionBlocked = true;
             ShowSessionForm = true;

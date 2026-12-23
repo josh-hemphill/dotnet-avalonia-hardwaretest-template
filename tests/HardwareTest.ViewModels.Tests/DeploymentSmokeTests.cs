@@ -66,6 +66,52 @@ public sealed class DeploymentSmokeTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData("dut", "DUT-42")]
+    [InlineData("stationHealth", "")]
+    public void Smoke_uses_program_scoped_station_fixture_and_dut_values_without_substituting_identity(string kind, string serial)
+    {
+        var plan = WriteProgram("""
+            {"programKind":"KIND","sessionFields":{"version":2,"fields":[
+              {"id":"stationId","label":"Station","kind":"string","choices":["A","B"]},
+              {"id":"fixtureId","label":"Fixture","kind":"string","pattern":"F-[0-9]+"},
+              {"id":"dutLot","label":"DUT lot","kind":"string"},
+              {"id":"f_ref","label":"Frequency","kind":"integer","minimum":50,"maximum":500,"unit":"Hz","required":true}
+            ]}}
+            """.Replace("KIND", kind, StringComparison.Ordinal), "session-fields-v2");
+        var program = DeploymentSmokeCommand.ResolveInstalledProgram(_app.FullName, plan);
+        var smoke = new StationSmoke { DutSerial = serial, SessionFields = new() { ["f_ref"] = "50" } };
+        var minimal = DeploymentSmokeCommand.ConfirmSmokeSession(program, smoke);
+        Assert.Equal(50, Assert.Single(minimal.SessionFields).Value.GetInt32());
+        smoke.SessionFields["stationId"] = "B";
+        smoke.SessionFields["fixtureId"] = "F-007";
+        if (serial.Length > 0) smoke.SessionFields["dutLot"] = "0007";
+        var identity = DeploymentSmokeCommand.ConfirmSmokeSession(program, smoke);
+        Assert.Equal(serial, identity.Serial);
+        Assert.True(string.IsNullOrEmpty(identity.PartNumber));
+        Assert.True(string.IsNullOrEmpty(identity.Revision));
+        Assert.Equal("B", identity.SessionFields["stationId"].GetString());
+        Assert.Equal("F-007", identity.SessionFields["fixtureId"].GetString());
+        if (serial.Length > 0)
+        {
+            Assert.Equal("0007", identity.SessionFields["dutLot"].GetString());
+            _ = Assert.Throws<InvalidDataException>(() => DeploymentSmokeCommand.ConfirmSmokeSession(program, smoke with { DutSerial = "" }));
+        }
+        else
+        {
+            Assert.False(identity.SessionFields.ContainsKey("dutLot"));
+        }
+
+        foreach (var (id, bad) in new[] { ("stationId", "C"), ("fixtureId", "F-007x"), ("f_ref", "501"), ("f_ref", "100.5") })
+        {
+            var attempted = smoke with { SessionFields = new(smoke.SessionFields) { [id] = bad } };
+            _ = Assert.Throws<InvalidDataException>(() => DeploymentSmokeCommand.ConfirmSmokeSession(program, attempted));
+        }
+        var external = ProgramCatalog.FromFile(plan).Requirements;
+        Assert.True(external.RequireSerial);
+        Assert.True(external.RequireOperator);
+    }
+
     [Fact]
     public void Required_scanner_values_use_the_same_suffix_handling_as_operator()
     {
@@ -110,6 +156,24 @@ public sealed class DeploymentSmokeTests : IDisposable
         var builtIn = Path.Combine(Programs, "sample.TapPlan");
         File.Copy(plan, builtIn);
         _ = Assert.Throws<InvalidOperationException>(() => DeploymentSmokeCommand.ResolveInstalledProgram(_app.FullName, builtIn));
+    }
+
+    [Fact]
+    public void Smoke_requires_both_the_plot_and_session_capabilities_even_for_a_simple_field_in_a_version_two_wrapper()
+    {
+        const string sidecar = """
+            {"reportPlotPolicy":{"typedCap":8},
+             "sessionFields":{"version":2,"fields":[{"id":"fixtureId","label":"Fixture","kind":"string"}]}}
+            """;
+        foreach (var missing in new[] { "report-plots-v1", "session-fields-v2" })
+        {
+            var incomplete = WriteProgram(sidecar, missing);
+            _ = Assert.Throws<InvalidDataException>(() => DeploymentSmokeCommand.ResolveInstalledProgram(_app.FullName, incomplete));
+        }
+        var plan = WriteProgram(sidecar, "report-plots-v1+session-fields-v2");
+        var program = DeploymentSmokeCommand.ResolveInstalledProgram(_app.FullName, plan);
+        Assert.Equal(8, program.ReportPlotPolicy?.TypedCap);
+        Assert.Equal("fixtureId", Assert.Single(program.Requirements.SessionFields).Id);
     }
 
     [Fact]

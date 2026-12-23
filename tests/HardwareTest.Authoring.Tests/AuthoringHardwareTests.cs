@@ -1,4 +1,5 @@
 using HardwareTest.Authoring;
+using HardwareTest.OpenTap.Host;
 using Xunit;
 
 namespace HardwareTest.Authoring.Tests;
@@ -48,6 +49,73 @@ public sealed class AuthoringHardwareTests : IDisposable
         Assert.Equal(producer, reopened.FrequencyBinding?.ProducerStepId);
         Assert.Equal(0.25, Assert.Single(reopened.Bands).MaximumMeanExcursionDb);
         Assert.Equal(0.5, Assert.Single(reopened.Bands).MaximumPeakExcursionDb);
+    }
+
+    [Fact]
+    public void Frequency_preview_and_export_require_a_numeric_field_and_enforce_its_constraints()
+    {
+        _vm.BeginSessionField(create: true);
+        var field = Assert.IsType<SessionFieldDraft>(_vm.SessionDraft);
+        field.Id = "f_ref";
+        field.Label = "Reference frequency";
+        field.Pattern = "[0-9]+";
+        field.Example = "100";
+        _vm.ApplySessionField(preview: true);
+        Assert.Contains("\"100\"", _vm.SessionFieldFeedback);
+        _vm.ApplySessionField();
+
+        _vm.BeginSpectrumEnvelope(create: true);
+        var draft = Assert.IsType<SpectrumEnvelopeDraft>(_vm.SpectrumDraft);
+        draft.Id = "tracking";
+        draft.MetricKey = "trace";
+        draft.EditedBy = "Author";
+        draft.ChangeReason = "Track the DUT reference";
+        draft.Knots = "100,0,-1,1\n120,0,-1,1";
+        draft.Bands = "Carrier,100,120,2,10,3";
+        draft.FrequencyKey = "f_ref";
+        draft.FrequencyMaximum = "1000";
+        draft.FrequencyAnchor = "100";
+        draft.FrequencyPreviewValue = "100";
+        _vm.PreviewSpectrumFrequency();
+        Assert.Contains("numeric session field", _vm.SpectrumEnvelopeFeedback);
+        _vm.ApplySpectrumEnvelope();
+        Assert.Empty(_vm.SpectrumEnvelopes);
+
+        _vm.BeginSessionField(create: false);
+        field = Assert.IsType<SessionFieldDraft>(_vm.SessionDraft);
+        field.Kind = ProgramSessionField.Integer;
+        field.Pattern = "";
+        field.Minimum = "50";
+        field.Maximum = "500";
+        field.Unit = "kHz";
+        _vm.ApplySessionField();
+        _vm.PreviewSpectrumFrequency();
+        Assert.Contains("same frequency unit", _vm.SpectrumEnvelopeFeedback);
+        _vm.BeginSessionField(create: false);
+        _vm.SessionDraft!.Unit = "Hz";
+        _vm.ApplySessionField();
+        foreach (var example in new[] { "49", "100.5", "501" })
+        {
+            draft.FrequencyPreviewValue = example;
+            _vm.PreviewSpectrumFrequency();
+            Assert.Contains("whole number", _vm.SpectrumEnvelopeFeedback);
+        }
+        draft.FrequencyPreviewValue = "150";
+        _vm.PreviewSpectrumFrequency();
+        Assert.Contains("Carrier: 150–170 Hz", _vm.SpectrumEnvelopeFeedback);
+        _vm.ApplySpectrumEnvelope();
+        _ = Assert.Single(_vm.SpectrumEnvelopes);
+        _vm.RemoveSessionField(Assert.Single(_vm.SessionFields));
+        Assert.Contains("numeric session field", _vm.SessionFieldFeedback);
+        Assert.True(_vm.SaveAll().Succeeded);
+        var result = BenchProgramExporter.Export(_vm.Workspace!, "one", Path.Combine(_root, "export"));
+        var program = ProgramCatalog.FromFile(result.PlanPath);
+        Assert.Null(program.SessionFieldDeclarationError);
+        Assert.Equal(ProgramSessionField.Integer, Assert.Single(program.Requirements.SessionFields).Kind);
+        _vm.BeginSessionField(create: false);
+        _vm.SelectProgram("two");
+        Assert.Null(_vm.SessionDraft);
+        Assert.Empty(_vm.SessionFields);
     }
 
     [Fact]

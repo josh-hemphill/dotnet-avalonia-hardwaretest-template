@@ -1,0 +1,69 @@
+<UserControl xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:HardwareTest.Authoring" xmlns:host="using:HardwareTest.OpenTap.Host"
+             x:Class="HardwareTest.Authoring.SessionFieldsView" x:DataType="vm:AuthoringWorkspaceViewModel">
+  <Expander Header="Session fields" Classes="inspectorSection" HorizontalContentAlignment="Stretch" AutomationProperties.Name="Session fields">
+    <StackPanel Spacing="10" Margin="0,8,8,0">
+      <TextBlock Text="Collect values for this program before Run. Use separate IDs for station, fixture and DUT details. Configure DUT identity in Operator &amp; reports." TextWrapping="Wrap"/>
+      <StackPanel Spacing="6" IsEnabled="{Binding !HasSessionDraft}">
+        <ComboBox ItemsSource="{Binding SessionFields}" SelectedItem="{Binding SelectedSessionField, Mode=TwoWay}"
+                  PlaceholderText="Select a field" AutomationProperties.Name="Select session field">
+          <ComboBox.ItemTemplate>
+            <DataTemplate x:DataType="host:ProgramSessionField">
+              <TextBlock TextWrapping="Wrap">
+                <Run Text="{Binding Id}"/><Run Text=" · "/><Run Text="{Binding Label}"/><Run Text=" · "/><Run Text="{Binding Kind}"/>
+              </TextBlock>
+            </DataTemplate>
+          </ComboBox.ItemTemplate>
+        </ComboBox>
+        <WrapPanel>
+          <Button Content="Add field" AutomationProperties.Name="Add session field" Click="OnAdd" Classes="authoringAction" Margin="0,0,8,4"/>
+          <Button Content="Edit field" AutomationProperties.Name="Edit session field" Click="OnEdit" IsEnabled="{Binding HasSelectedSessionField}" Classes="authoringAction" Margin="0,0,8,4"/>
+          <Button Content="Remove field…" AutomationProperties.Name="Remove session field" Click="OnRemove" IsEnabled="{Binding HasSelectedSessionField}" Classes="authoringAction" Margin="0,0,8,4"/>
+        </WrapPanel>
+      </StackPanel>
+      <ContentControl Content="{Binding SessionDraft}" IsVisible="{Binding HasSessionDraft}">
+        <ContentControl.ContentTemplate>
+          <DataTemplate x:DataType="vm:SessionFieldDraft">
+            <StackPanel Spacing="6">
+              <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="10">
+                <TextBlock Text="Field ID"/>
+                <TextBox Grid.Row="1" Text="{Binding Id}" IsReadOnly="{Binding IsExisting}" AutomationProperties.Name="Session field ID"/>
+                <TextBlock Grid.Column="1" Text="Operator label"/>
+                <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding Label}" AutomationProperties.Name="Session field label"/>
+              </Grid>
+              <TextBlock Text="Value type"/>
+              <WrapPanel>
+                <ComboBox ItemsSource="{Binding Kinds}" SelectedItem="{Binding Kind, Mode=TwoWay}" MinWidth="130" AutomationProperties.Name="Session field type"/>
+                <CheckBox Content="Required" IsChecked="{Binding Required}" Margin="16,0,0,0" AutomationProperties.Name="Session field required"/>
+              </WrapPanel>
+              <TextBlock Text="Operator hint (optional)"/>
+              <TextBox Text="{Binding Hint}" AutomationProperties.Name="Session field hint"/>
+              <TextBlock Text="Number and integer limits are inclusive. Use a decimal point for fractions." TextWrapping="Wrap"/>
+              <Grid ColumnDefinitions="*,*,*" RowDefinitions="Auto,Auto" ColumnSpacing="10">
+                <TextBlock Text="Minimum"/>
+                <TextBox Grid.Row="1" Text="{Binding Minimum}" AutomationProperties.Name="Session field minimum"/>
+                <TextBlock Grid.Column="1" Text="Maximum"/>
+                <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding Maximum}" AutomationProperties.Name="Session field maximum"/>
+                <TextBlock Grid.Column="2" Text="Unit"/>
+                <TextBox Grid.Row="1" Grid.Column="2" Text="{Binding Unit}" AutomationProperties.Name="Session field unit"/>
+              </Grid>
+              <TextBlock Text="Strings can use a pattern that matches the entire value or a list of choices." TextWrapping="Wrap"/>
+              <TextBlock Text="Pattern"/>
+              <TextBox Text="{Binding Pattern}" AutomationProperties.Name="Session field pattern"/>
+              <TextBlock Text="Choices (one per line)"/>
+              <TextBox Text="{Binding Choices}" AcceptsReturn="True" MinHeight="70" MaxHeight="180" AutomationProperties.Name="Session field choices"/>
+              <TextBlock Text="Example input for preview only"/>
+              <TextBox Text="{Binding Example}" AutomationProperties.Name="Session field example"/>
+              <WrapPanel>
+                <Button Content="Check example" Click="OnPreview" AutomationProperties.Name="Check session field example" Classes="authoringAction" Margin="0,0,8,4"/>
+                <Button Content="Apply field" Click="OnApply" AutomationProperties.Name="Apply session field" Classes="authoringAction primaryAction" Margin="0,0,8,4"/>
+                <Button Content="Cancel" Click="OnCancel" AutomationProperties.Name="Cancel session field" Classes="authoringAction" Margin="0,0,8,4"/>
+              </WrapPanel>
+            </StackPanel>
+          </DataTemplate>
+        </ContentControl.ContentTemplate>
+      </ContentControl>
+      <TextBlock Text="{Binding SessionFieldFeedback}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" AutomationProperties.Name="Session field feedback"/>
+    </StackPanel>
+  </Expander>
+</UserControl>

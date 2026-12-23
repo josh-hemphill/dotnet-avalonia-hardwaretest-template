@@ -50,17 +50,29 @@ public partial class InstrumentsViewModel
         var openTap = SelectedOpenTap;
         var session = _operatorSession;
         var sessionId = session?.SessionId;
-        var dut = !slot.UseMockVisa ? session?.ToDutIdentity() : new DutIdentity("");
+        var fields = program.Requirements.SessionFields;
+        bool MatchingSession()
+        {
+            return session is { CanRun: true } && session.ProgramId == program.Id
+                && session.ProgramPath == program.Path && session.SessionId == sessionId
+                && fields.SequenceEqual(session.Requirements.SessionFields);
+        }
+
+        // A script may require typed inputs even when its exchange needs no DUT identity.
+        // Never borrow inputs from another program or infer a DUT serial from a station field.
+        var useSession = !slot.UseMockVisa || fields.Any(field => field.Required) || (fields.Count > 0 && MatchingSession());
+        var dut = useSession ? session?.ToDutIdentity() : new DutIdentity("");
         bool CurrentSession()
         {
-            return slot.UseMockVisa || (session is { CanRun: true } && session.ProgramId == program.Id
-                && session.ProgramPath == program.Path && session.SessionId == sessionId && session.ToDutIdentity() == dut
-                && !string.IsNullOrWhiteSpace(dut?.Serial) && !string.IsNullOrWhiteSpace(dut.OperatorName));
+            return !useSession || (MatchingSession() && session?.ToDutIdentity() == dut
+                && (slot.UseMockVisa || (!string.IsNullOrWhiteSpace(dut?.Serial) && !string.IsNullOrWhiteSpace(dut.OperatorName))));
         }
 
         if (dut is null || !CurrentSession())
         {
-            Status = "Select this program in Run and confirm DUT serial, operator and required program inputs first. " + manual;
+            Status = slot.UseMockVisa
+                ? "Select this program in Run and confirm the required program inputs first. " + manual
+                : "Select this program in Run and confirm DUT serial, operator and required program inputs first. " + manual;
             return;
         }
 

@@ -58,6 +58,7 @@ public sealed partial class PlanCompiler : IPlanCompiler
 
         if (_stationContext is not null && !StringComparer.Ordinal.Equals(_stationContext.PlanId, draft.PlanId))
             throw new AuthoringWorkspaceException("Selected station context belongs to another plan.");
+        if (draft.Sidecar.SessionDeclarationError() is { } sessionError) throw new AuthoringWorkspaceException(sessionError);
         if (draft.ImportedPlanXml is { } imported)
         {
             SaveImported(draft, imported, tapPlanPath, preparePeers);
@@ -126,6 +127,7 @@ public sealed partial class PlanCompiler : IPlanCompiler
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tapPlanPath);
         ArgumentNullException.ThrowIfNull(sidecar);
+        if (sidecar.SessionDeclarationError() is { } sessionError) throw new AuthoringWorkspaceException(sessionError);
         if (HasCompiledReferenceGuard(tapPlanPath) != (sidecar.ReferenceRules is { Count: > 0 }))
             throw new AuthoringWorkspaceException("REFERENCE_GUARD: Save draft / compile the whole plan when adding or removing golden-reference requirements. The previous compiled files were preserved.");
         if (sidecar.ReferenceRules is { Count: > 0 })
@@ -166,8 +168,10 @@ public sealed partial class PlanCompiler : IPlanCompiler
         }
 
         ProgramSidecar.RequireSupportedJson(raw);
-        return JsonSerializer.Deserialize(raw, ProgramCatalogJsonContext.Default.ProgramSidecar)
+        var sidecar = JsonSerializer.Deserialize(raw, ProgramCatalogJsonContext.Default.ProgramSidecar)
                ?? new ProgramSidecar();
+        if (sidecar.SessionDeclarationError() is { } error) throw new AuthoringWorkspaceException(error);
+        return sidecar;
     }
 
     private static void EnsureUniqueChannelKeys(IReadOnlyList<MeasureNode> nodes)

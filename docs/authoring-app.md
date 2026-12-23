@@ -101,6 +101,12 @@ Workspace catalog transactions capture the manifest and affected program content
 
 `AuthoringDependencyIndex` projects nested channel/instrument references with stable node targets and preserves uncertainty for raw content and unresolved legacy bindings. `AuthoringIssueService` supplies editing findings separately from saved-plan contract findings. This package does not change legacy algorithm execution, the compiled-save format, or the build pipeline; durable authoring JSON and recovery remain package 06.
 
+### Program session fields
+
+Open **Instruments → Session fields** for a regular or imported procedure. Use **Add field** or select a field and choose **Edit field**. For example, add an optional string named `fixtureId` with the pattern `FX-[0-9]{3}` and check `FX-007`. Choose **Apply field** before **Save all** or exporting. Existing field IDs stay fixed. Remove dependent spectrum bindings before removing a field. Configure the built-in DUT and operator requirements separately in **Operator & reports**.
+
+Basic declarations keep the original sidecar array format. Integer fields, limits, units, hints, choices and patterns require version 2 support in the matched bench software. See [session examples, migration and receipt compatibility](session-fields-and-reports.md#choose-constraints-and-migrate-existing-programs).
+
 ### Isolated OpenTAP home
 
 Not the operator publish tree and not a machine-global `tap` install the engineer already uses for other products.

@@ -22,19 +22,69 @@
       "description": "Built-in session requirements. serial, partNumber, revision and operator map to the require* flags. Define custom fields under sessionFields."
     },
     "sessionFields": {
-      "type": "array",
-      "description": "Typed inputs shown at Operator session confirmation and persisted as JSON scalars.",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["id", "label", "kind"],
-        "properties": {
-          "id": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$" },
-          "label": { "type": "string", "minLength": 1, "maxLength": 120 },
-          "kind": { "enum": ["string", "number", "boolean"] },
-          "required": { "type": "boolean", "default": false }
+      "description": "Program-specific inputs frozen as JSON scalars. Basic declarations use the original array. Integer or constrained fields require the version 2 object and a compatible Operator.",
+      "oneOf": [
+        {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "label", "kind"],
+            "properties": {
+              "id": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$" },
+              "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+              "kind": { "enum": ["string", "number", "boolean"] },
+              "required": { "type": "boolean", "default": false }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["version", "fields"],
+          "properties": {
+            "version": { "const": 2 },
+            "fields": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["id", "label", "kind"],
+                "properties": {
+                  "id": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$" },
+                  "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+                  "kind": { "enum": ["string", "number", "integer", "boolean"] },
+                  "required": { "type": "boolean", "default": false },
+                  "minimum": { "type": "number", "description": "Inclusive lower limit." },
+                  "maximum": { "type": "number", "description": "Inclusive upper limit." },
+                  "unit": { "type": "string", "minLength": 1, "maxLength": 32 },
+                  "hint": { "type": "string", "minLength": 1, "maxLength": 240 },
+                  "pattern": { "type": "string", "minLength": 1, "maxLength": 256, "description": "Full match using the .NET non-backtracking engine." },
+                  "choices": {
+                    "type": "array", "uniqueItems": true, "minItems": 1, "maxItems": 64,
+                    "items": { "type": "string", "minLength": 1, "maxLength": 120 }
+                  }
+                },
+                "allOf": [
+                  {
+                    "if": { "properties": { "kind": { "const": "integer" } } },
+                    "then": { "properties": { "minimum": { "type": "integer" }, "maximum": { "type": "integer" } } }
+                  },
+                  {
+                    "if": { "properties": { "kind": { "enum": ["number", "integer"] } } },
+                    "else": { "properties": { "minimum": false, "maximum": false, "unit": false } }
+                  },
+                  {
+                    "if": { "properties": { "kind": { "const": "string" } } },
+                    "then": { "not": { "required": ["choices", "pattern"] } },
+                    "else": { "properties": { "choices": false, "pattern": false } }
+                  }
+                ]
+              }
+            }
+          }
         }
-      }
+      ]
     },
     "reportKinds": {
       "type": "array",

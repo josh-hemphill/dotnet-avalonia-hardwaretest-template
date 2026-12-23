@@ -1,6 +1,5 @@
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
 using HardwareTest.Core.Settings;
 using HardwareTest.MachinePolicy;
 using OpenTap;
@@ -138,8 +137,14 @@ internal sealed class PlanExecutionAdmission
     {
         ArgumentNullException.ThrowIfNull(plan);
         ArgumentNullException.ThrowIfNull(settings);
+        if (ProgramSessionField.DeclarationError(Requirements.SessionFields) is { } declarationError)
+            throw new InvalidOperationException("Invalid typed session-field requirements: " + declarationError);
         if (!RequiresPhysicalAdmission(settings))
         {
+            var errors = new List<string>();
+            CheckSessionFields(identity, errors);
+            if (errors.Count > 0)
+                throw new InvalidOperationException("Execution requires confirmed " + string.Join(", ", errors) + ".");
             return new FinalPlanAdmission(ProgramId, "mock", planGeneration, stationGeneration, selectionDigest,
                 PlanSha256, SidecarSha256, TrustedBuiltIn);
         }
@@ -179,8 +184,6 @@ internal sealed class PlanExecutionAdmission
 
     private void RequireIdentity(DutIdentity? identity)
     {
-        if (ProgramSessionField.DeclarationError(Requirements.SessionFields) is { } declarationError)
-            throw new InvalidOperationException("Physical execution has invalid typed session-field requirements: " + declarationError);
         if (Sidecar?.RequiredFields is { } requiredFields && requiredFields.Any(raw =>
                 string.IsNullOrWhiteSpace(raw) || (!RequiredFieldIds.IsKnown(raw)
                 && !Requirements.SessionFields.Any(field => field.Required
@@ -195,28 +198,22 @@ internal sealed class PlanExecutionAdmission
         if (Requirements.RequirePartNumber && string.IsNullOrWhiteSpace(identity.PartNumber)) missing.Add("DUT part number");
         if (Requirements.RequireRevision && string.IsNullOrWhiteSpace(identity.Revision)) missing.Add("DUT revision");
         if ((!TrustedBuiltIn || Requirements.RequireOperator) && string.IsNullOrWhiteSpace(identity.OperatorName)) missing.Add("operator name");
+        CheckSessionFields(identity, missing);
+        if (missing.Count > 0)
+            throw new InvalidOperationException("Physical execution requires confirmed " + string.Join(", ", missing) + ".");
+    }
+
+    private void CheckSessionFields(DutIdentity? identity, List<string> missing)
+    {
         foreach (var field in Requirements.SessionFields)
         {
-            if (!identity.SessionFields.TryGetValue(field.Id, out var value))
+            if (identity is null || !identity.SessionFields.TryGetValue(field.Id, out var value))
             {
                 if (field.Required) missing.Add($"session field '{field.Id}'");
                 continue;
             }
-            var expected = field.Kind switch
-            {
-                ProgramSessionField.Text => JsonValueKind.String,
-                ProgramSessionField.Number => JsonValueKind.Number,
-                ProgramSessionField.Boolean => JsonValueKind.True,
-                _ => JsonValueKind.Undefined,
-            };
-            var valid = field.Kind == ProgramSessionField.Boolean
-                ? value.ValueKind is JsonValueKind.True or JsonValueKind.False
-                : value.ValueKind == expected;
-            if (!valid || (field.Kind == ProgramSessionField.Text && string.IsNullOrWhiteSpace(value.GetString())))
-                missing.Add($"typed session field '{field.Id}'");
+            if (!field.Accepts(value)) missing.Add($"typed session field '{field.Id}'");
         }
-        if (missing.Count > 0)
-            throw new InvalidOperationException("Physical execution requires confirmed " + string.Join(", ", missing) + ".");
     }
 
     internal static string SelectionDigest(TestPlan plan, Func<ITestStep, bool>? enabled = null)

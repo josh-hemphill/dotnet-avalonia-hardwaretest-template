@@ -3,7 +3,7 @@ using System.Text.Json;
 namespace HardwareTest.Core.Settings;
 
 // Also compiled into Deployment, which cannot load the Operator or OpenTAP.
-// Keep the v1 receipt's single feature token. Older readers reject both new tokens.
+// One receipt token in canonical order. Preserve the spelling of every earlier subset.
 internal static class ProgramReportContract
 {
     internal const int MaximumTypedCap = 64;
@@ -11,14 +11,21 @@ internal static class ProgramReportContract
     internal const string Plots = "report-plots-v1";
     internal const string Both = References + "+" + Plots;
 
-    internal static string Capability(bool references, bool plots)
-        => (references, plots) switch
+    internal const string PlotsAndFields = Plots + "+" + ProgramSessionFormat.Extended;
+    internal const string All = References + "+" + PlotsAndFields;
+
+    internal static string Capability(bool references, bool plots, bool extended = false)
+    {
+        var features = (references, plots) switch
         {
             (true, true) => Both,
             (true, false) => References,
             (false, true) => Plots,
             _ => string.Empty,
         };
+        if (!extended) return features;
+        return features.Length == 0 ? ProgramSessionFormat.Extended : features + "+" + ProgramSessionFormat.Extended;
+    }
 
     internal static string RequiredCapability(JsonElement root)
     {
@@ -51,6 +58,7 @@ internal static class ProgramReportContract
             if (seen.Count == 0)
                 throw new InvalidDataException("Supply at least one reportPlotPolicy setting or omit the object.");
         }
-        return Capability(references, plots);
+        var fields = ProgramSessionFormat.Capability(root);
+        return Capability(references, plots, fields is ProgramSessionFormat.Extended or ProgramSessionFormat.Both);
     }
 }

@@ -14,6 +14,117 @@ namespace HardwareTest.E2E.Tests;
 [Collection("E2E")]
 public sealed class OperatorStationHealthJourneyTests
 {
+    [AvaloniaFact]
+    public async Task External_training_switches_replace_units_and_choices_without_carrying_over_answers()
+    {
+        var app = E2EHarness.RequireApp();
+        Assert.True(app.SettingsStore.AppSettings.UseMockVisa);
+        Assert.Null(app.SettingsStore.AppSettings.NativeGpibSimulation);
+        using var health = Program(true);
+        using var dut = Program(false);
+        using var shown = E2EHarness.ShowMainWindow();
+        shown.Main.NavigateToPageId("RunTest");
+        var run = shown.Main.RunTest;
+        var panel = run.SessionPanel;
+        await run.ProgramSelection.RefreshProgramsAsync();
+        var checkId = await ExecuteAsync(health, "REF-9", "Morgan", "100", "A");
+        var sweepId = await ExecuteAsync(dut, "DUT-42", "Riley", "2", "B");
+        await SelectAsync(health);
+
+        var runs = app.Services.GetRequiredService<IRunStore>();
+        var check = Assert.IsType<TestRunRecord>(await runs.LoadAsync(checkId));
+        var sweep = Assert.IsType<TestRunRecord>(await runs.LoadAsync(sweepId));
+        Assert.Equal(checkId, sweep.StationHealth?.RunId);
+        Assert.True(sweep.StationHealth?.Training);
+        Assert.Equal("0042", check.SessionFields["lot"].GetString());
+        Assert.DoesNotContain("lot", sweep.SessionFields.Keys);
+        AssertSaved(check, health.Id, "REF-9", "Morgan", 100, "Reference", "A");
+        AssertSaved(sweep, dut.Id, "DUT-42", "Riley", 2, "Sweep", "B");
+
+        static MockProgram Program(bool reference)
+        {
+            return new(reference ? ProgramKinds.StationHealth : ProgramKinds.Dut,
+            "typed-training", fields:
+            [
+                new("stationId", "Station ID", ProgramSessionField.Text, true),
+                new("fixtureId", "Fixture ID", ProgramSessionField.Text, true),
+                new("delay", "Delay", ProgramSessionField.Integer, true)
+                    { Minimum = reference ? 50 : 1, Maximum = reference ? 500 : 5, Unit = reference ? "ms" : "s" },
+                new("mode", "Mode", ProgramSessionField.Text, true)
+                    { Choices = reference ? ["Zero", "Reference"] : ["Quick", "Sweep"] },
+                new("lot", "Lot", ProgramSessionField.Text),
+            ]);
+        }
+
+        IEnumerable<T> Visible<T>() where T : Control
+        {
+            return shown.Window.GetVisualDescendants().OfType<T>().Where(control => control.IsEffectivelyVisible);
+        }
+
+        TextBox Input(string id)
+        {
+            return Assert.Single(Visible<TextBox>(), box => box.Name == id || Equals(box.Tag, id));
+        }
+
+        ComboBox Mode()
+        {
+            return Assert.Single(Visible<ComboBox>(), box => Equals(box.Tag, "mode"));
+        }
+
+        async Task SelectAsync(MockProgram program)
+        {
+            var selector = Assert.Single(Visible<ComboBox>(), box => ReferenceEquals(box.ItemsSource, run.ProgramSelection.Programs));
+            selector.SelectedItem = Assert.Single(run.ProgramSelection.Programs, item => item.Id == program.Id);
+            await E2EHarness.WaitUntilAsync(() => run.IsSelectedProgramReady && run.Session.ProgramId == program.Id);
+            shown.Window.Dispatcher.RunJobs();
+            Assert.True(panel.RequireSerial && panel.RequireOperator && panel.SessionBlocked);
+            Assert.Empty(run.Session.SessionFields);
+            Assert.All(panel.CustomSessionFields, field => Assert.Empty(field.ToResponseValue()));
+            Assert.Null(Mode().SelectedItem);
+            string[] choices = program == health ? ["Zero", "Reference"] : ["Quick", "Sweep"];
+            Assert.Equal(choices, Mode().Items.Cast<string>());
+            var units = program == health ? "50 to 500 ms" : "1 to 5 s";
+            Assert.Contains(Visible<TextBlock>(), item => item.Text?.Contains(units, StringComparison.Ordinal) == true);
+        }
+
+        async Task<string> ExecuteAsync(MockProgram program, string serial, string technician, string delay, string asset)
+        {
+            await SelectAsync(program);
+            Input("DutSerialBox").Text = serial;
+            Input("TechnicianBox").Text = technician;
+            Input("stationId").Text = "Station-" + asset;
+            Input("fixtureId").Text = "Fixture-" + asset;
+            if (program == health) Input("lot").Text = "0042";
+            Mode().SelectedIndex = 1;
+            if (program == dut)
+            {
+                Input("delay").Text = "100"; // Valid in milliseconds for the preceding health program only.
+                await panel.ConfirmSessionCommand.ExecuteAsync();
+                Assert.False(run.CanStartRun);
+                Assert.Contains("1 to 5 s", panel.CustomSessionFields.Single(field => field.Id == "delay").ValidationError);
+            }
+            Input("delay").Text = delay;
+            await panel.ConfirmSessionCommand.ExecuteAsync();
+            Assert.True(run.CanStartRun, run.CanStartRunTip);
+            var execution = run.Run.RunCommand.ExecuteAsync();
+            await E2EHarness.WaitUntilAsync(() => execution.IsCompleted);
+            await execution;
+            return Assert.IsType<string>(run.LastRunId);
+        }
+
+        static void AssertSaved(TestRunRecord record, string id, string serial, string technician, int delay, string mode, string asset)
+        {
+            Assert.Equal(RunResult.Passed, record.Result);
+            Assert.Equal(id, record.PlanId);
+            Assert.Equal(serial, record.DutSerial);
+            Assert.Equal(technician, record.OperatorName);
+            Assert.Equal(delay, record.SessionFields["delay"].GetInt32());
+            Assert.Equal(mode, record.SessionFields["mode"].GetString());
+            Assert.Equal("Station-" + asset, record.SessionFields["stationId"].GetString());
+            Assert.Equal("Fixture-" + asset, record.SessionFields["fixtureId"].GetString());
+        }
+    }
+
     [AvaloniaTheory]
     [InlineData(false, true)]
     [InlineData(true, true)]
@@ -104,7 +215,7 @@ public sealed class OperatorStationHealthJourneyTests
         {
             Assert.Equal("CAL-REF-9", check.DutSerial);
             AssertAssets(check, "Morgan");
-            Assert.Equal(50m, check.SessionFields["f_ref"].GetDecimal());
+            Assert.Equal(50, check.SessionFields["f_ref"].GetInt32());
             Assert.False(check.SessionFields["adapter"].GetBoolean());
             Assert.DoesNotContain("ambientC", check.SessionFields.Keys);
         }
@@ -225,7 +336,7 @@ public sealed class OperatorStationHealthJourneyTests
         private readonly string _sidecar;
         public string Id { get; }
 
-        public MockProgram(string kind, string profile, bool requireAssetIds = true)
+        public MockProgram(string kind, string profile, bool requireAssetIds = true, ProgramSessionField[]? fields = null)
         {
             Id = kind + "-" + Guid.NewGuid().ToString("N");
             var directory = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, "Programs"));
@@ -243,13 +354,13 @@ public sealed class OperatorStationHealthJourneyTests
                     RequireStationHealth = !health,
                     StationHealthGate = health ? null : StationHealthGates.Block,
                     StationHealthMaxAgeHours = health ? null : 1,
-                    SessionFields =
+                    SessionFields = fields ??
                     [
                         new("stationId", "Station ID", ProgramSessionField.Text, requireAssetIds),
                         new("fixtureId", "Fixture ID", ProgramSessionField.Text, requireAssetIds),
-                        new("f_ref", "Reference frequency", ProgramSessionField.Number),
+                        new("f_ref", "Reference frequency", ProgramSessionField.Integer) { Minimum = 50, Maximum = 500, Unit = "Hz" },
                         new("adapter", "Adapter fitted", ProgramSessionField.Boolean),
-                        new("ambientC", "Ambient temperature", ProgramSessionField.Number),
+                        new("ambientC", "Ambient temperature", ProgramSessionField.Number) { Minimum = 15, Maximum = 30, Unit = "°C" },
                     ],
                 }, ProgramCatalogJsonContext.Default.ProgramSidecar));
             }

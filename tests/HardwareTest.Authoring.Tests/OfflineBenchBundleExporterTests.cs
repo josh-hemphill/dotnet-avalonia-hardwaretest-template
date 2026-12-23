@@ -403,7 +403,7 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
     [Fact]
     public void Successful_bundle_has_checked_program_exact_archives_and_independent_host_validation()
     {
-        var workspace = SavedProgram();
+        var workspace = SavedProgram(constrained: true);
         var archive = Archive("Device", "1.0.0", dependencies: [("Support", "^1.0.0")]);
         _ = Archive("Support", "1.0.0"); _ = Archive("Unrelated", "1.0.0");
         var result = ExportApproved(workspace, "offline-device", _output, Linux with { PackageDirectory = _archives });
@@ -416,7 +416,9 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
         Assert.DoesNotContain(verified.Packages, package => package.Name == "Unrelated");
         Assert.Equal(File.ReadAllBytes(archive), File.ReadAllBytes(Path.Combine(result.Directory, verified.Packages.Single(package => package.Name == "Device").Path)));
         var plan = Path.Combine(result.Directory, OfflineBenchBundle.ProgramDirectory("offline-device"), "offline-device.TapPlan");
-        Assert.Equal("offline-device", BenchProgramHandoff.ValidateProgram(plan)!.PlanId);
+        var receipt = BenchProgramHandoff.ValidateProgram(plan)!;
+        Assert.Equal("offline-device", receipt.PlanId);
+        Assert.Equal("session-fields-v2", receipt.RequiredOperatorCapability);
         Assert.Contains("fresh", File.ReadAllText(Path.Combine(result.Directory, "README.txt")), StringComparison.OrdinalIgnoreCase);
         Assert.False(Directory.Exists(Path.Combine(workspace.Root, ".authoring", "opentap")));
     }
@@ -661,24 +663,27 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
     private static AuthoringManifest Manifest(params (string Name, string Range)[] requirements)
         => new() { Dependencies = [.. requirements.Select(requirement => new AuthoringPackageDependency { Package = requirement.Name, Version = requirement.Range })] };
 
-    [Fact]
-    public void Offline_export_preserves_the_plot_policy_requirement()
+    [Theory]
+    [InlineData(false, "report-plots-v1")]
+    [InlineData(true, "report-plots-v1+session-fields-v2")]
+    public void Offline_export_preserves_the_plot_policy_requirement(bool constrained, string required)
     {
-        var workspace = SavedProgram(plots: true);
+        var workspace = SavedProgram(plots: true, constrained: constrained);
         _ = Archive("Device", "1.0.0");
         var result = ExportApproved(workspace, "offline-device", _output, Linux with { PackageDirectory = _archives });
         var manifest = OfflineBenchBundle.ValidateForExport(result.Directory, "Linux", "x64");
         var path = Path.Combine(result.Directory, OfflineBenchBundle.ProgramDirectory(manifest.PlanId), manifest.PlanId + ".TapPlan");
-        Assert.Equal("report-plots-v1", BenchProgramHandoff.ValidateProgram(path)!.RequiredOperatorCapability);
+        Assert.Equal(required, BenchProgramHandoff.ValidateProgram(path)!.RequiredOperatorCapability);
         Assert.Equal(8, ProgramCatalog.FromFile(path).ReportPlotPolicy?.TypedCap);
     }
 
-    private AuthoringWorkspace SavedProgram(bool includeEmbeddedArchives = true, bool plots = false)
+    private AuthoringWorkspace SavedProgram(bool includeEmbeddedArchives = true, bool plots = false, bool constrained = false)
     {
         var root = AuthoringBuildSnapshotTests.Workspace();
         var path = Path.Combine(root, "offline-device.TapPlan");
         var draft = AuthoringRecipeCatalog.Apply(MockDmmDraftFixture.Create("offline-device"), AuthoringRecipeIds.Acquire);
         if (plots) draft.Sidecar.ReportPlotPolicy = new(TypedCap: 8);
+        if (constrained) draft.Sidecar.SessionFields = [new("fixtureId", "Fixture", "string") { Pattern = "F-[0-9]+" }];
         new PlanCompiler().Save(draft, path);
         // This fixture tests closure from a compiled requirement absent from the
         // workspace manifest. OpenTAP's ambient plugin search depends on test order.

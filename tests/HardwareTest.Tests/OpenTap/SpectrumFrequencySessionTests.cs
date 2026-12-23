@@ -73,6 +73,7 @@ public sealed class SpectrumFrequencySessionTests
 
     [Theory]
     [InlineData(false, "carrier", "kHz", true)]
+    [InlineData(false, "f_ref", "kHz", true)]
     [InlineData(true, "carrier", "kHz", true)]
     [InlineData(true, "carrier", "Hz", false)]
     [InlineData(true, "different.metric", "kHz", false)]
@@ -80,6 +81,7 @@ public sealed class SpectrumFrequencySessionTests
         bool relative, string sourceKey, string sourceUnit, bool acceptedInput)
     {
         using var root = new TempDataDirectory();
+        var integer = sourceKey == "f_ref";
         var producer = new PublishBandScalarStep { MetricName = sourceKey, Value = 10, Unit = sourceUnit };
         var plan = new TestPlan();
         var suite = new TestGroupStep { Name = "Spectrum suite" };
@@ -102,22 +104,25 @@ public sealed class SpectrumFrequencySessionTests
         {
             CaptureProducerStepId = captureStep.Id,
             ScoringBasis = SpectrumEnvelope.PublishedPeakBins,
-            FrequencyBinding = new("carrier", "kHz", 9, 10, 8000, ProducerStepId: relative ? producer.Id : null)
-            {
-                ReferenceMultiplier = 0.95,
-            },
+            FrequencyBinding = integer
+                ? new("f_ref", "Hz", 50, 500, 8000) { ReferenceMultiplier = 38 }
+                : new("carrier", "kHz", 9, 10, 8000, ProducerStepId: relative ? producer.Id : null)
+                {
+                    ReferenceMultiplier = 0.95,
+                },
         };
-        await File.WriteAllTextAsync(Path.ChangeExtension(path, ".program.json"), JsonSerializer.Serialize(new ProgramSidecar
-        {
-            SessionFields = [new ProgramSessionField("carrier", "Carrier (kHz)", ProgramSessionField.Number)],
-            SpectrumEnvelopes = [profile],
-        }, ProgramCatalogJsonContext.Default.ProgramSidecar));
+        ProgramSessionField field = integer
+            ? new("f_ref", "Reference frequency", ProgramSessionField.Integer, true) { Minimum = 50, Maximum = 500, Unit = "Hz" }
+            : new("carrier", "Carrier (kHz)", ProgramSessionField.Number);
+        var sidecar = new ProgramSidecar { SessionFields = [field], SpectrumEnvelopes = [profile] };
+        await File.WriteAllTextAsync(Path.ChangeExtension(path, ".program.json"),
+            JsonSerializer.Serialize(sidecar, ProgramCatalogJsonContext.Default.ProgramSidecar));
         await session.LoadPlanAsync(path);
-        using var value = JsonDocument.Parse("10");
-        await session.ApplyStationAndDutAsync(new StationProfile(new Dictionary<string, string>()), new DutIdentity("fixture")
-        {
-            SessionFields = new Dictionary<string, JsonElement> { ["carrier"] = value.RootElement },
-        });
+        var confirmed = new OperatorSession();
+        Assert.True(confirmed.TryConfirm(ProgramRequirements.FromSidecar(sidecar, "board"), "DUT-42", null, null, "Kim", "board",
+            new Dictionary<string, string> { [field.Id] = integer ? "250" : "10" }, out var error, out _), error);
+        Assert.Equal(JsonValueKind.Number, confirmed.SessionFields[field.Id].ValueKind);
+        await session.ApplyStationAndDutAsync(new StationProfile(new Dictionary<string, string>()), confirmed.ToDutIdentity());
 
         var result = await session.RunAsync();
         if (!acceptedInput)
@@ -133,7 +138,7 @@ public sealed class SpectrumFrequencySessionTests
         var accepted = Assert.Single(result.SpectrumEnvelopeResults);
         Assert.Equal("Pass", accepted.Verdict);
         var geometry = Assert.IsType<SpectrumResolvedFrequency>(accepted.ResolvedFrequency);
-        Assert.Equal(10_000, geometry.ReferenceHz);
+        Assert.Equal(integer ? 250 : 10_000, geometry.ReferenceHz);
         Assert.Equal(9500, geometry.Knots[0].Hz);
         Assert.Equal(10_500, geometry.Knots[^1].Hz);
         Assert.Equal(relative ? Assert.Single(result.Samples, row => row.EffectiveMetricKey == "carrier").StepRunId : null,
