@@ -11,6 +11,7 @@ public sealed class StationSlotInventory
     private readonly IReadOnlyDictionary<string, StationSerialEndpoint> _serial;
     private readonly bool _useMockVisa;
     private readonly bool _scripted;
+    private readonly NativeGpibSimulationProfile? _profile;
     private readonly StationDeviceContext _discovery;
     private bool _fileMetadataReady;
 
@@ -18,6 +19,8 @@ public sealed class StationSlotInventory
     {
         _useMockVisa = useMockVisa;
         _scripted = useMockVisa && settings.NativeGpibSimulation is not null;
+        if (_scripted && settings.NativeGpibSimulation is { } profile)
+            _profile = profile with { Scenarios = profile.Scenarios?.ToArray() };
         // The Worker installs native routes only for physical or scripted VISA.
         _routes = useMockVisa && !_scripted ? [] : Worker.WorkerStartupConfiguration.CanonicalRoutes(settings.NativeGpibEndpoints);
         _serial = StationSerialEndpoint.Canonicalize(settings.SerialEndpoints, allowMock: _scripted)
@@ -63,6 +66,11 @@ public sealed class StationSlotInventory
         InstrumentSlotCollector.UpdateSharedDeviceWarnings(saved);
         return entries;
     }
+
+    public NativeGpibEndpoint? NativeRoute(string address) => _routes.SingleOrDefault(route => route.Address == address);
+
+    public string? SimulationDigest(string planId) => _profile is { IsMapped: true }
+        ? _profile.Scenarios?.FirstOrDefault(item => item.ProgramId == planId)?.Sha256 : _profile?.Sha256;
 
     // Discovery may outlive a settings edit. Recheck against a fresh alias and
     // route snapshot before opening and before publishing an identity reply.

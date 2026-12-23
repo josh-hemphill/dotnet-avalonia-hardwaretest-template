@@ -11,7 +11,7 @@ public static class WorkerProtocol
 {
     // Both ends must preserve the optional station I/O timeout through Init and ApplySettings
     // and carry fresh saved slot overrides on explicit plan loads.
-    public const int SchemaVersion = 10;
+    public const int SchemaVersion = 11;
     internal const long MaxWatchdogTicks = (uint.MaxValue - 1L) * TimeSpan.TicksPerMillisecond;
 
     public const string Init = "init";
@@ -31,6 +31,7 @@ public static class WorkerProtocol
     public const string TryGetStepConditionSummary = "tryGetStepConditionSummary";
     public const string VerifyRunSelection = "verifyRunSelection";
     public const string Run = "run";
+    public const string QueryStationIdentity = "queryStationIdentity";
     public const string RunSelection = "runSelection";
     public const string PrepareRun = "prepareRun";
     public const string Pause = "pause";
@@ -199,6 +200,7 @@ public sealed class WorkerFixtureRequest
 
 public sealed class WorkerRunRequest
 {
+    public StationIdentityTarget? IdentityTarget { get; set; }
     public OpenTapRunAdmission? Admission { get; set; }
     public string? RunId { get; set; }
     public WorkerRunPermit? Permit { get; set; }

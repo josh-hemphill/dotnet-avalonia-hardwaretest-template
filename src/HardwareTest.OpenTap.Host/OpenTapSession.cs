@@ -518,15 +518,15 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
 
     internal Task<OpenTapRunSummary> RunWorkerAsync(IProgress<OpenTapProgress> progress, OpenTapRunControlState control,
         string? runId, string? selectionPath = null, bool includeCleanup = true, Worker.WorkerRunPermit? permit = null,
-        OpenTapRunAdmission? expected = null, IReadOnlyList<string>? stepPaths = null)
-        => RunAsyncCore(progress, control.Token, runId, selectionPath, includeCleanup, control, permit, expected, stepPaths);
+        OpenTapRunAdmission? expected = null, IReadOnlyList<string>? stepPaths = null, StationIdentityTarget? identity = null)
+        => RunAsyncCore(progress, control.Token, runId, selectionPath, includeCleanup, control, permit, expected, stepPaths, identity);
 
     private async Task<OpenTapRunSummary> RunAsyncCore(
         IProgress<OpenTapProgress>? progress,
         CancellationToken cancellationToken,
         string? runId = null, string? selectionPath = null, bool includeCleanup = true,
         OpenTapRunControlState? workerControl = null, Worker.WorkerRunPermit? permit = null,
-        OpenTapRunAdmission? expected = null, IReadOnlyList<string>? stepPaths = null)
+        OpenTapRunAdmission? expected = null, IReadOnlyList<string>? stepPaths = null, StationIdentityTarget? identity = null)
     {
         IDisposable? benchLease = null;
         if (_bench is not null && !_bench.TryEnter(BenchOperation.Run, out benchLease, out var busy))
@@ -570,7 +570,14 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
 
                 Raise(nameof(IsExecuting));
                 RequireSelectionMode(admission.Evidence);
-                if (selectionPath is not null || diagnostic is not null)
+                if (identity is not null)
+                {
+                    if (selectionPath is not null || diagnostic is not null)
+                        throw new InvalidOperationException("An identity query cannot execute a step or diagnostic list.");
+                    summary = await QueryIdentityUnderGateAsync(identity, runId ?? string.Empty, acceptedStop.Token,
+                        permit, admission.Evidence).ConfigureAwait(false);
+                }
+                else if (selectionPath is not null || diagnostic is not null)
                 {
                     summary = await RunSelectionUnderGateAsync(restoration, admission.Evidence, diagnostic, progress, acceptedStop.Token,
                         runId, workerControl, permit).ConfigureAwait(false);

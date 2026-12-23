@@ -687,6 +687,154 @@ public sealed class InstrumentsStationBindingsTests
         finally { folder.Delete(recursive: true); }
     }
 
+    [Theory]
+    [InlineData("valid")]
+    [InlineData("edit")]
+    [InlineData("mode")]
+    [InlineData("plan")]
+    [InlineData("route")]
+    [InlineData("key")]
+    [InlineData("ambiguous")]
+    [InlineData("physical-session-required")]
+    [InlineData("physical-session-stale")]
+    [InlineData("physical-session-confirmed")]
+    public async Task Native_identity_is_explicit_and_is_published_only_for_the_same_binding(string change)
+    {
+        var id = "identity-" + Guid.NewGuid().ToString("N");
+        var path = Path.Combine(AppContext.BaseDirectory, "Programs", id + ".TapPlan");
+        _ = Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            File.WriteAllText(path, """
+                <TestPlan type="OpenTap.TestPlan">
+                  <Steps>
+                    <TestStep type="emb:HardwareTest.OpenTap.Plugins.Instruments.DeviceOperationStep" Id="6335fab0-3bc2-48d2-8724-639f6f977851">
+                      <Instrument type="HardwareTest.OpenTap.Plugins.Instruments.RegisteredInstrument">
+                        <Name>Meter</Name>
+                        <VisaAddress></VisaAddress>
+                        <DriverId>keysight.34461a</DriverId>
+                      </Instrument>
+                      <Operation>DmmRead</Operation>
+                      <Name>Voltage</Name>
+                    </TestStep>
+                  </Steps>
+                </TestPlan>
+                """);
+            var store = new FakeSettingsStore();
+            var settings = store.AppSettings;
+            settings.UseMockVisa = !change.StartsWith("physical-", StringComparison.Ordinal);
+            if (settings.UseMockVisa) settings.NativeGpibSimulation = new("script", new string('a', 64));
+            settings.NativeGpibEndpoints = [new(Canonical, DriverId: "keysight.34461a")];
+            var sessions = new RefusingVisa();
+            var records = new FileStationIdnStore(folder.FullName);
+            var worker = new IdentityWorker();
+            var session = new OperatorSession();
+            if (change is "physical-session-confirmed" or "physical-session-stale")
+            {
+                session.SelectProgram(id, path, "Meter");
+                Assert.True(session.TryConfirm(ProgramRequirements.Sample, "TEST-DUT", null, null, "Test operator", "generic", out var error), error);
+            }
+            var vm = new InstrumentsViewModel(store, new FakeVisaDiscovery(), worker, sessions, session, idnStore: records);
+            vm.FocusProgram(id, "Meter");
+            var meter = Assert.IsType<SlotOverrideItemViewModel>(vm.SelectedSlot);
+            meter.OverrideResource = Alias;
+            Assert.Equal(Canonical, meter.EffectiveResource);
+            Assert.Equal("Query identity", vm.IdentityAction);
+            Assert.Equal(0, worker.Queries);
+            if (change == "ambiguous") vm.SlotOverrides.Add(meter);
+            worker.BeforeReply = request =>
+            {
+                Assert.Equal(id, request.PlanId);
+                Assert.Equal(Canonical, request.Route.Address);
+                Assert.Equal(Alias, request.EditedOverride);
+                switch (change)
+                {
+                    case "edit": meter.OverrideResource = string.Empty; meter.OverrideResource = Alias; break;
+                    case "mode": settings.UseMockVisa = false; break;
+                    case "physical-session-stale": session.MarkStale(); break;
+                    case "route": settings.NativeGpibEndpoints = [settings.NativeGpibEndpoints[0] with { AppendLineFeed = true }]; break;
+                    case "plan": File.AppendAllText(path, " "); break;
+                    case "key": return request with { SlotName = "Another meter" };
+                }
+                return request;
+            };
+            await vm.QuerySelectedIdnCommand.ExecuteAsync();
+            Assert.Equal(0, sessions.Opens);
+            Assert.Equal(change is "ambiguous" or "physical-session-required" ? 0 : 1, worker.Queries);
+            if (change is "valid" or "physical-session-confirmed")
+            {
+                Assert.True(meter.HasLastIdn, vm.Status);
+                var record = Assert.Single(records.List());
+                Assert.Equal("Meter", record.SlotName);
+                Assert.Equal(Canonical, record.Resource);
+                Assert.Equal(settings.NativeGpibSimulation?.Sha256, record.SimulationDigest);
+                if (change == "physical-session-confirmed")
+                {
+                    Assert.Equal("Test operator", worker.Dut?.OperatorName);
+                    Assert.Equal("TEST-DUT", worker.Dut?.Serial);
+                    return;
+                }
+                await vm.SaveCommand.ExecuteAsync();
+                await vm.RefreshSlotsCommand.ExecuteAsync();
+                Assert.True(vm.SelectedSlot!.HasLastIdn);
+                settings.UseMockVisa = false;
+                settings.NativeGpibSimulation = null;
+                await vm.RefreshSlotsCommand.ExecuteAsync();
+                Assert.False(vm.SelectedSlot!.HasLastIdn);
+            }
+            else
+            {
+                Assert.Empty(records.List());
+                Assert.False(meter.HasLastIdn);
+                Assert.Contains("manually", vm.Status, StringComparison.Ordinal);
+            }
+        }
+        finally { File.Delete(path); folder.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void Identity_action_notifies_after_switching_discovery_sources()
+    {
+        var store = new FakeSettingsStore();
+        store.AppSettings.UseMockVisa = true;
+        store.AppSettings.NativeGpibSimulation = new("script", new string('a', 64));
+        store.AppSettings.NativeGpibEndpoints = [new(Canonical, DriverId: "keysight.34461a")];
+        var vm = new InstrumentsViewModel(store, new FakeVisaDiscovery(), new IdentityWorker(), new RefusingVisa());
+        string? label = null;
+        vm.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(vm.IdentityAction)) label = vm.IdentityAction;
+        };
+
+        vm.SelectedVisa = new() { Resource = "MOCK::DMM", Description = "Bench meter" };
+        Assert.Equal("Query *IDN?", label);
+        vm.SelectedOpenTap = new() { Address = Canonical, Source = "fixture", Kind = "GPIB" };
+        Assert.Null(vm.SelectedVisa);
+        Assert.Equal("Query identity", label);
+        vm.SelectedVisa = new() { Resource = "MOCK::DMM", Description = "Bench meter" };
+        Assert.Null(vm.SelectedOpenTap);
+        Assert.Equal("Query *IDN?", label);
+    }
+
+    private sealed class IdentityWorker : IOpenTapHostCatalog, IOpenTapStationIdentity
+    {
+        public int Queries { get; private set; }
+        public DutIdentity? Dut { get; private set; }
+        public Func<StationIdentityTarget, StationIdentityTarget> BeforeReply { get; set; } = request => request;
+        public Task QueryStationIdentityAsync(StationIdentityTarget target, DutIdentity dut,
+            Func<StationIdentityReply, Task> publish, CancellationToken cancellationToken)
+        {
+            Dut = dut;
+            Queries++;
+            return publish(new(BeforeReply(target), "Keysight,34461A,TEST,1.0"));
+        }
+
+        public IReadOnlyList<OpenTapPluginDirectoryInfo> ListPluginDirectories() => [];
+        public IReadOnlyList<OpenTapPackageInfo> ListInstalledPackages() => [];
+        public IReadOnlyList<OpenTapDiscoveredAddress> ListDiscoveredDeviceAddresses() => [];
+    }
+
     private sealed class ChangeModeOnOpen(FakeSettingsStore store) : IVisaSessionFactory
     {
         public Task<IVisaSession> OpenAsync(string resourceName, CancellationToken cancellationToken = default)

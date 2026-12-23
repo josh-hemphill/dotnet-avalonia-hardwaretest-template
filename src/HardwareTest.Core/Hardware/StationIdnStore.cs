@@ -4,7 +4,7 @@ using Serilog;
 
 namespace HardwareTest.Core.Hardware;
 
-/// Last successful *IDN? for a plan slot on this station (not AppSettings).
+/// Last successful instrument identity for a plan slot on this station (not AppSettings).
 public sealed class StationIdnRecord
 {
     public string PlanId { get; set; } = string.Empty;
@@ -12,6 +12,10 @@ public sealed class StationIdnRecord
     public string Resource { get; set; } = string.Empty;
     /// Null on older records, which lack evidence of the station connection mode.
     public bool? UseMockVisa { get; set; }
+    public Settings.NativeGpibEndpoint? NativeRoute { get; set; }
+    public string? NativePlanSha256 { get; set; }
+    public string? NativeSidecarSha256 { get; set; }
+    public string? SimulationDigest { get; set; }
     public string IdnRaw { get; set; } = string.Empty;
     public string IdnSummary { get; set; } = string.Empty;
     public DateTimeOffset QueriedAt { get; set; }

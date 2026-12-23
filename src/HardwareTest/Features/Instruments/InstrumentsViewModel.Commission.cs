@@ -105,7 +105,7 @@ public partial class InstrumentsViewModel
         RefreshCommission();
     }
 
-    private bool PersistIdn(SlotOverrideItemViewModel? slot, string resource, string raw, string summary)
+    private bool PersistIdn(SlotOverrideItemViewModel? slot, string resource, string raw, string summary, StationIdentityTarget? target = null)
     {
         // A shared address is not a plan/slot identity. Only stamp the target captured
         // when the query started, and only while that exact binding still exists.
@@ -122,6 +122,10 @@ public partial class InstrumentsViewModel
             SlotName = slot.SlotName,
             Resource = resource,
             UseMockVisa = slot.UseMockVisa,
+            NativeRoute = target?.Route,
+            NativePlanSha256 = target?.Artifacts.PlanSha256,
+            NativeSidecarSha256 = target?.Artifacts.ProgramSidecarSha256,
+            SimulationDigest = target?.SimulationDigest,
             IdnRaw = raw,
             IdnSummary = summary,
             QueriedAt = DateTimeOffset.UtcNow,
@@ -186,7 +190,9 @@ public partial class InstrumentsViewModel
         bool AllowsQuery(SlotOverrideItemViewModel slot)
         {
             return slot.SupportsIdentityQuery != false
-                && _inventory?.AllowsManagedQuery(slot.EffectiveResource) == true;
+                && (_inventory?.AllowsManagedQuery(slot.EffectiveResource) == true
+                    || (_hostCatalog is IOpenTapStationIdentity && slot.SupportsIdentityQuery == true
+                        && _inventory?.NativeRoute(slot.EffectiveResource) is not null));
         }
         const string manual = "Identity query is unavailable over the station connection for some devices. Verify their model and asset labels using the device procedure.";
         if (BindingsReadOnly)
@@ -225,6 +231,13 @@ public partial class InstrumentsViewModel
         if (needsIdn is not null)
         {
             CommissionStepIndex = 2;
+            if (_inventory?.NativeRoute(needsIdn.EffectiveResource) is not null)
+            {
+                CommissionTitle = "3 · Query identity";
+                CommissionHint = $"Select {needsIdn.SlotName} and query identity through its registered driver. Rebinding requires a new query.";
+                ShowCommissionStrip = true;
+                return;
+            }
             CommissionTitle = "3 · Query *IDN?";
             CommissionHint = $"{needsIdn.SlotName} is bound — Query *IDN? to record identity for this address. Rebinding requires a new query.";
             ShowCommissionStrip = true;

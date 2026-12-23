@@ -1,7 +1,6 @@
 using System;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
-using System.Threading;
 using System.Threading.Tasks;
 using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Settings;
@@ -14,7 +13,6 @@ namespace HardwareTest.Features.Instruments;
 
 public partial class InstrumentsViewModel : ReactiveObject
 {
-    private static readonly TimeSpan IdnTimeout = TimeSpan.FromSeconds(5);
 
     private readonly ISettingsStore _settingsStore;
     private readonly IVisaResourceDiscovery _discovery;
@@ -108,6 +106,10 @@ public partial class InstrumentsViewModel : ReactiveObject
                 SelectedVisa = null;
                 _suppressSelectionSync = false;
             }
+
+            // Read the active address only after clearing the other discovery source.
+            if (args.PropertyName is nameof(SelectedSlot) or nameof(SelectedVisa) or nameof(SelectedOpenTap))
+                this.RaisePropertyChanged(nameof(IdentityAction));
         };
 
         _ = RefreshSlotsAsync();
@@ -142,6 +144,7 @@ public partial class InstrumentsViewModel : ReactiveObject
         if (args.PropertyName is nameof(SlotOverrideItemViewModel.OverrideResource)
             or nameof(SlotOverrideItemViewModel.LastIdnSummary))
         {
+            this.RaisePropertyChanged(nameof(IdentityAction));
             RefreshCommission();
         }
     }
@@ -226,7 +229,7 @@ public partial class InstrumentsViewModel : ReactiveObject
                 {
                     try
                     {
-                        AddSlotsFromPlan(entry.Id, entry.DisplayName, _inventory.Describe(entry, saved), useMockVisa);
+                        AddSlotsFromPlan(entry, _inventory.Describe(entry, saved), useMockVisa);
                     }
                     catch (Exception ex)
                     {
@@ -262,8 +265,7 @@ public partial class InstrumentsViewModel : ReactiveObject
     }
 
     private void AddSlotsFromPlan(
-        string planId,
-        string displayName,
+        ProgramCatalogEntry program,
         IReadOnlyList<EditableInstrumentSlot> slots,
         bool useMockVisa)
     {
@@ -272,18 +274,19 @@ public partial class InstrumentsViewModel : ReactiveObject
         foreach (var entry in slots.DistinctBy(item => (item.Effective.Name, item.Effective.TypeName, item.PlanDefaultResource, item.Effective.RoleHint)))
         {
             var slot = entry.Effective;
-            var identity = string.IsNullOrEmpty(slot.StationSerialSlot) ? _idnStore?.Find(planId, slot.Name) : null;
+            var identity = string.IsNullOrEmpty(slot.StationSerialSlot) ? _idnStore?.Find(program.Id, slot.Name) : null;
             var item = new SlotOverrideItemViewModel(
-                planId,
-                displayName,
+                program.Id,
+                program.DisplayName,
                 slot,
                 entry.OverrideResource,
                 useMockVisa,
-                identity?.UseMockVisa == useMockVisa && string.Equals(identity.Resource, slot.ResourceName, StringComparison.Ordinal)
+                identity?.UseMockVisa == useMockVisa && MatchesIdentity(identity, program, slot.ResourceName)
                     && string.IsNullOrEmpty(slot.ConfigurationIssue) && string.IsNullOrEmpty(slot.ConfigurationWarning)
                     ? identity.IdnSummary : null,
                 entry.PlanDefaultResource,
-                entry.Preview);
+                entry.Preview)
+            { Program = program };
             SlotOverrides.Add(item);
         }
     }
@@ -321,127 +324,6 @@ public partial class InstrumentsViewModel : ReactiveObject
         SelectedSlot.OverrideResource = resource;
         Status = $"Override {SelectedSlot.SlotName} → {resource} ({source}; save to persist).";
         RefreshCommission();
-    }
-
-    private async Task QuerySelectedIdnAsync()
-    {
-        var queriedVisa = SelectedVisa;
-        var queriedOpenTap = SelectedOpenTap;
-        var address = queriedVisa?.Resource ?? queriedOpenTap?.Address;
-        var supports = queriedVisa?.SupportsMessageQuery ?? queriedOpenTap?.SupportsMessageQuery ?? false;
-        if (string.IsNullOrWhiteSpace(address) && SelectedSlot is not null)
-        {
-            if (SelectedSlot.IsStationSerial)
-            {
-                Status = SelectedSlot.StationSerialHint;
-                return;
-            }
-            address = SelectedSlot.EffectiveResource;
-            supports = VisaResourceParser.Parse(address).SupportsMessageQuery;
-        }
-
-        if (string.IsNullOrWhiteSpace(address))
-        {
-            Status = "Select a VISA or OpenTAP resource, or a bound slot, to query.";
-            return;
-        }
-
-        if (!supports)
-        {
-            Status = $"Skipping *IDN? for '{address}' (interface not typically message-based). Verify the model and asset label manually.";
-            return;
-        }
-
-        // An explicitly selected matching slot identifies the diagnostic target.
-        // Discovery alone must account for every matching declaration, rather
-        // than depend on the display ordering of shared-address slots.
-        var inventory = _inventory;
-        var target = inventory?.ResolveManagedQueryAddress(address);
-        var boundSlots = SlotsForIdentityQuery(address, target, out var queriedSlot);
-        if (boundSlots.Any(slot => !string.IsNullOrWhiteSpace(slot.ConfigurationIssue)
-            || !string.IsNullOrWhiteSpace(slot.ConfigurationWarning)))
-        {
-            Status = "Resolve device configuration and station commissioning for the matching plan slot(s) before querying identity: "
-                + string.Join(", ", boundSlots.Where(slot => !string.IsNullOrWhiteSpace(slot.ConfigurationIssue)
-                    || !string.IsNullOrWhiteSpace(slot.ConfigurationWarning)).Select(slot => slot.PlanId + "/" + slot.SlotName))
-                + ". Verify the model and asset label manually.";
-            return;
-        }
-        bool CurrentConnection()
-        {
-            return ReferenceEquals(_inventory, inventory)
-                && inventory?.StillAllowsManagedQuery(address, _settingsStore.AppSettings,
-                    _visaModeController?.EffectiveUseMockVisa ?? _settingsStore.AppSettings.UseMockVisa) == true;
-        }
-        if (target is null || boundSlots.Any(slot => slot.SupportsIdentityQuery == false) || !CurrentConnection())
-        {
-            Status = "Identity query is unavailable for this device on the station connection. Verify the model and asset label manually.";
-            return;
-        }
-
-        IDisposable? lease = null;
-        if (_bench is not null && !_bench.TryEnter(BenchOperation.IdQuery, out lease, out var busy))
-        {
-            Status = busy;
-            return;
-        }
-
-        try
-        {
-            Status = $"Querying *IDN? on {address}…";
-            using var cts = new CancellationTokenSource(IdnTimeout);
-            try
-            {
-                await RunOnUiAsync(() => IsBusy = true).ConfigureAwait(false);
-                await using var session = await _visaSessions.OpenAsync(target, cts.Token).ConfigureAwait(false);
-                var raw = await session.QueryAsync("*IDN?", cts.Token).ConfigureAwait(false);
-                var (_, _, _, _, summary) = VisaResourceParser.FormatIdn(raw);
-                await RunOnUiAsync(() =>
-                {
-                    if (!CurrentConnection())
-                    {
-                        Status = "The station connection changed. Refresh slots and query again.";
-                        return;
-                    }
-                    if (queriedVisa is not null)
-                    {
-                        queriedVisa.IdnRaw = raw;
-                        queriedVisa.IdnSummary = summary;
-                        queriedVisa.RaisePropertyChanged(nameof(DiscoveredResourceItem.HasIdn));
-                    }
-                    else if (queriedOpenTap is not null)
-                    {
-                        queriedOpenTap.IdnRaw = raw;
-                        queriedOpenTap.IdnSummary = summary;
-                        queriedOpenTap.RaisePropertyChanged(nameof(OpenTapDiscoveredResourceItem.HasIdn));
-                    }
-
-                    var recorded = PersistIdn(queriedSlot, target, raw, summary);
-                    Status = string.IsNullOrWhiteSpace(summary)
-                        ? $"*IDN? returned empty for {address}."
-                        : recorded
-                            ? $"IDN {address}: {summary}. Recorded for {queriedSlot!.PlanDisplayName} / {queriedSlot.SlotName}."
-                            : $"IDN {address}: {summary}. Not recorded to a program slot; select its bound slot and query again.";
-                    RefreshCommission();
-                }).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                await RunOnUiAsync(() => Status = $"*IDN? timed out for {address}.").ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                await RunOnUiAsync(() => Status = $"*IDN? failed for {address}: {ex.Message}").ConfigureAwait(false);
-            }
-            finally
-            {
-                await RunOnUiAsync(() => IsBusy = false).ConfigureAwait(false);
-            }
-        }
-        finally
-        {
-            lease?.Dispose();
-        }
     }
 
     private void ClearOverride()
@@ -516,6 +398,8 @@ public partial class InstrumentsViewModel : ReactiveObject
                     return;
                 }
                 ReviewSavedEntries(_settingsStore.AppSettings.PlanSlotOverrides);
+                foreach (var slot in SlotOverrides)
+                    slot.SavedOverride = slot.IsOverridden ? slot.OverrideResource.Trim() : null;
                 Status = $"Saved {_settingsStore.AppSettings.PlanSlotOverrides.Count} slot override(s)."
                     + (HasDuplicateOverrides ? " Repeated entries remain unchanged." : string.Empty);
                 RefreshCommission();

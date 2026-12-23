@@ -106,11 +106,13 @@ public partial class SlotOverrideItemViewModel : ReactiveObject
         StationSerialSlot = slot.StationSerialSlot;
         UseMockVisa = useMockVisa;
         LastIdnSummary = lastIdnSummary ?? string.Empty;
+        SavedOverride = overrideResource;
         OverrideResource = overrideResource ?? string.Empty;
         PropertyChanged += (_, args) =>
         {
             if (args.PropertyName == nameof(OverrideResource))
             {
+                BindingVersion++;
                 if (_preview is not null)
                 {
                     try
@@ -153,6 +155,9 @@ public partial class SlotOverrideItemViewModel : ReactiveObject
         }
     }
 
+    internal ProgramCatalogEntry? Program { get; init; }
+    internal string? SavedOverride { get; set; }
+    internal long BindingVersion { get; private set; }
     public string PlanId { get; }
     public string PlanDisplayName { get; }
     public string SlotName { get; }
