@@ -59,7 +59,7 @@ public partial class RunTestViewModel
                 _pendingStatus = progress.Message;
             }
 
-            if (progress.Sample is { } sample)
+            if (progress.Sample is { IsSkipped: false } sample)
             {
                 if (PresentationRoleMap.IsRunGaugeSample(sample))
                 {
@@ -74,7 +74,8 @@ public partial class RunTestViewModel
 
             if (progress.CaptureSamples is { Length: > 0 } capture)
             {
-                _pendingCaptureSamples.AddRange(capture);
+                foreach (var point in capture)
+                    if (!point.IsSkipped) _pendingCaptureSamples.Add(point);
             }
 
             if (progress.Event is { } mark)

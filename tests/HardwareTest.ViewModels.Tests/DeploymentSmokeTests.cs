@@ -2,8 +2,12 @@ using System.Text.Json;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Settings;
 using HardwareTest.Deployment;
+using HardwareTest.Features.Results;
 using HardwareTest.Features.RunTest;
 using HardwareTest.OpenTap.Host;
+using HardwareTest.ViewModels.Tests.Fakes;
+using MiPdf;
+using MiPdf.Text;
 using Xunit;
 
 namespace HardwareTest.ViewModels.Tests;
@@ -167,6 +171,91 @@ public sealed class DeploymentSmokeTests : IDisposable
         Assert.Equal(selection, saved.Selection);
         Assert.Equal(summary.Simulation, saved.Simulation);
         Assert.Equal(new ReportPlotPolicy(true, 2, true, false), saved.InitialPlotPolicy);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Smoke_keeps_a_skipped_result_out_of_certification_and_evaluated_counts(bool scripted)
+    {
+        var path = WriteProgram("{}");
+        var program = DeploymentSmokeCommand.ResolveInstalledProgram(_app.FullName, path);
+        var identity = new OpenTapProgramArtifactIdentity(program.PlanSha256!, program.SidecarSha256);
+        var summary = new OpenTapRunSummary
+        {
+            RunId = "skipped",
+            PlanName = "Smoke",
+            Result = RunResult.Skipped,
+            StartedAt = DateTimeOffset.UnixEpoch,
+            CompletedAt = DateTimeOffset.UnixEpoch.AddSeconds(1),
+            Selection = new(identity.PlanSha256, identity.ProgramSidecarSha256!, new string('a', 64), "",
+                RunExecutionScopes.FullSuite, null, null, true),
+            Simulation = scripted ? new("native-gpib", "digest", "training") : null,
+            Samples = [new() { MetricKey = "12.4", RowVerdict = "Skipped", SkipReason = "No fixture", Value = double.NaN }],
+        };
+        var settings = new AppSettings { DataDirectory = _app.FullName };
+        var smoke = new StationSmoke { UseApprovedNativeGpibSimulation = scripted, Reports = [ReportKinds.Certification] };
+        var receipt = await DeploymentSmokeCommand.SaveAsync(program, identity, new DutIdentity("fixture"),
+            summary, settings, settings, smoke, default);
+        Assert.Equal("Skipped", receipt.Result);
+        Assert.Equal(1, receipt.Samples);
+        Assert.Equal(0, receipt.EvaluatedRows);
+        var store = new FileRunStore(RunSimulationEvidence.RunsDirectory(_app.FullName, scripted), scripted);
+        var saved = Assert.IsType<TestRunRecord>(await store.LoadAsync(summary.RunId));
+        Assert.Equal(ReportKinds.Status, Assert.Single(saved.Reports).Kind);
+        Assert.Equal(summary.Selection, saved.Selection);
+        Assert.Equal(summary.Simulation, saved.Simulation);
+        Assert.Equal("No fixture", Assert.Single(saved.Samples).SkipReason);
+    }
+
+    [Theory]
+    [InlineData(RunResult.Error)]
+    [InlineData(RunResult.Cancelled)]
+    public async Task Smoke_keeps_a_skipped_row_separate_from_evaluated_and_blank_verdicts(RunResult result)
+    {
+        var program = DeploymentSmokeCommand.ResolveInstalledProgram(_app.FullName, WriteProgram("{}"));
+        var identity = new OpenTapProgramArtifactIdentity(program.PlanSha256!, program.SidecarSha256);
+        var summary = new OpenTapRunSummary
+        {
+            RunId = "mixed",
+            PlanName = "Smoke",
+            Result = result,
+            StartedAt = DateTimeOffset.UnixEpoch,
+            CompletedAt = DateTimeOffset.UnixEpoch.AddSeconds(1),
+            Samples =
+            [
+                new() { MetricKey = "12.4", RowVerdict = " N/A ", SkipReason = "No fixture", Value = double.NaN },
+                new() { MetricKey = "12.5", RowVerdict = result.ToString(), Value = 1 },
+                new() { MetricKey = "blank-row", RowVerdict = "  " },
+                new() { MetricKey = "empty-row", RowVerdict = "" },
+                new() { MetricKey = "raw-row" },
+            ],
+        };
+        // Raw readings may still appear in plot captions. Check only the observation table.
+        var settings = new AppSettings { DataDirectory = _app.FullName, EmbedPlotsInReport = false };
+        var smoke = new StationSmoke { Reports = [ReportKinds.Status] };
+        var receipt = await DeploymentSmokeCommand.SaveAsync(program, identity, new DutIdentity("fixture"),
+            summary, settings, settings, smoke, default);
+        Assert.Equal(result.ToString(), receipt.Result);
+        Assert.Equal(5, receipt.Samples);
+        Assert.Equal(1, receipt.EvaluatedRows);
+
+        var store = new FileRunStore(RunSimulationEvidence.RunsDirectory(_app.FullName, false), scriptedRuns: false);
+        var vm = new ResultsViewModel(store, new FakeReportService());
+        await vm.OpenRunByIdAsync(summary.RunId);
+        Assert.Equal(result, vm.OpenedRun?.Result);
+        Assert.Contains("1 evaluated. 1 skipped.", vm.EvaluatedSummary);
+        Assert.Equal(2, vm.EvaluatedRows.Count);
+        Assert.Equal("No fixture", Assert.Single(vm.EvaluatedRows, row => row.IsSkipped).Reason);
+        Assert.Equal(result.ToString(), Assert.Single(vm.EvaluatedRows, row => !row.IsSkipped).Verdict);
+
+        using var pdf = PdfDocument.Open(File.ReadAllBytes(Path.Combine(_app.FullName, Assert.Single(receipt.Reports))));
+        var text = PdfTextExtractor.ExtractText(pdf).Replace("\u200b", "").Replace("\u00ad", "");
+        Assert.Contains("1 evaluated rows / 1 steps marked N/A (Skipped)", text);
+        Assert.Contains("N/A (Skipped) · No fixture", text);
+        Assert.Contains("12.5", text);
+        Assert.DoesNotContain("blank-row", text);
+        Assert.DoesNotContain("empty-row", text);
     }
 
     private string WriteProgram(string sidecar, string capability = "")

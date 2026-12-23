@@ -232,6 +232,7 @@
                       </Border>
                       <StackPanel Grid.Row="1" Grid.ColumnSpan="2" Spacing="2" ToolTip.Tip="{Binding Timestamp}">
                         <TextBlock Text="{Binding Value}" IsVisible="{Binding !HasLimits}" FontWeight="SemiBold" />
+                        <TextBlock Text="{Binding Reason}" IsVisible="{Binding IsSkipped}" TextWrapping="Wrap" />
                         <widgetsPres:LimitReadoutView Reading="{Binding Reading}" />
                         <Expander IsVisible="{Binding HasTrace}" HorizontalAlignment="Stretch" AutomationProperties.Name="Evaluated row trace">
                           <Expander.Header><TextBlock Text="{Binding AttemptSummary}" FontSize="11" TextWrapping="Wrap" /></Expander.Header>

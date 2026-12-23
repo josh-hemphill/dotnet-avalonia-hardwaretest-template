@@ -19,6 +19,7 @@ public enum RunResult
     Failed = 2,
     Cancelled = 3,
     Error = 4,
+    Skipped = 5,
 }
 
 /// The selected root, effective mask and explicit changes from the authored plan.
@@ -69,6 +70,7 @@ public static class RunExecutionScopes
             throw new InvalidDataException("The run selection evidence does not match the execution scope.");
         }
 
+        ObservationVerdict.RequireConsistentEvidence(run);
         run.WorkerLoss?.Validate(run);
         // Validate the reference entries before deriving a failed-delivery verdict.
         // The store can then isolate an unreadable record from its healthy siblings.
@@ -328,6 +330,7 @@ public static class StepOutcome
     {
         "Cancelled" or "Canceled" or "Aborted" => "Cancelled",
         "Error" => "Error",
+        ObservationVerdict.Skipped => ObservationVerdict.Skipped,
         _ => passed ? "Pass" : "Fail"
     };
 }
@@ -344,13 +347,15 @@ public sealed class StepAttemptSummary
     public string? LatestMessage { get; set; }
     public List<StepResultRecord> Attempts { get; set; } = [];
     [JsonIgnore] public int MeasurementFailureCount => Attempts.Count > 0 ? Attempts.Count(attempt => attempt.OutcomeLabel == "Fail") : FailedCount;
+    [JsonIgnore] public int SkippedCount => Attempts.Count(attempt => attempt.OutcomeLabel == ObservationVerdict.Skipped);
     [JsonIgnore] public int ErrorCount => Attempts.Count(attempt => attempt.OutcomeLabel == "Error");
     [JsonIgnore] public int CancelledCount => Attempts.Count(attempt => attempt.OutcomeLabel == "Cancelled");
     [JsonIgnore] public string LatestOutcome => StepOutcome.Label(LatestPassed == true, LatestMessage);
 
     public string Display => AttemptCount == 0
         ? string.Empty
-        : $"{AttemptCount} ({MeasurementFailureCount}F/{PassedCount}P" + (ErrorCount > 0 ? $"/{ErrorCount}E" : "") + (CancelledCount > 0 ? $"/{CancelledCount}C" : "") + ")";
+        : $"{AttemptCount} ({MeasurementFailureCount}F/{PassedCount}P" + (ErrorCount > 0 ? $"/{ErrorCount}E" : "") + (CancelledCount > 0 ? $"/{CancelledCount}C" : "")
+            + (SkippedCount > 0 ? $"/{SkippedCount}S" : "") + ")";
 }
 
 public sealed class StoredSample
@@ -396,6 +401,9 @@ public sealed class StoredSample
     public WorkflowObservationProvenance? WorkflowObservation { get; set; }
     /// Producer verdict for an Evaluated row. Null for raw capture or legacy measurements.
     public string? RowVerdict { get; set; }
+    public string? SkipReason { get; set; }
+    [JsonIgnore] public bool IsSkipped => ObservationVerdict.IsSkipped(RowVerdict);
+    [JsonIgnore] public string SkipDescription => $"{EffectiveMetricKey} — Skipped ({(string.IsNullOrWhiteSpace(SkipReason) ? "reason not supplied" : SkipReason)})";
     public string? MetricDisplayName { get; set; }
     /// Innermost loop iteration when the sample was published (1-based); null if outside a loop.
     public int? IterationIndex { get; set; }
@@ -434,12 +442,13 @@ public sealed class StoredSample
         => string.IsNullOrWhiteSpace(MetricKey) ? Channel : MetricKey;
 
     public string? FormatInstrumentValue()
-        => InstrumentStatus == "Overload" ? "—"
+        => IsSkipped || InstrumentStatus == "Overload" ? "—"
             : InstrumentCount?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? InstrumentBoolean?.ToString();
 
     /// Operator-facing line for Results / detail (MetricKey, role, value, unit).
     public string ToDisplayLine()
     {
+        if (IsSkipped) return $"{SkipDescription} @ {Timestamp:O}";
         var key = EffectiveMetricKey;
         var role = string.IsNullOrWhiteSpace(DisplayRole) ? null : DisplayRole;
         var unit = string.IsNullOrWhiteSpace(Unit) ? null : Unit;

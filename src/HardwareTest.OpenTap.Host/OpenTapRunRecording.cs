@@ -57,6 +57,9 @@ public sealed class OpenTapProgressFrameDto
                 Channel = p.Sample.Channel,
                 Timestamp = p.Sample.Timestamp,
                 Value = p.Sample.Value,
+                RowVerdict = p.Sample.RowVerdict,
+                SkipReason = p.Sample.SkipReason,
+                MetricDisplayName = p.Sample.MetricDisplayName,
                 IsCapture = p.Sample.IsCapture,
                 SampleIndex = p.Sample.SampleIndex,
                 CaptureId = p.Sample.CaptureId,
@@ -105,6 +108,8 @@ public sealed class OpenTapProgressFrameDto
 public sealed class OpenTapRunSummaryDto
 {
     public RunSelectionEvidence? Selection { get; set; }
+    public RunSimulationEvidence? Simulation { get; set; }
+    public WorkerLossDiagnostics? WorkerLoss { get; set; }
     public string RunId { get; set; } = string.Empty;
     public string PlanName { get; set; } = string.Empty;
     public RunResult Result { get; set; }
@@ -126,6 +131,8 @@ public sealed class OpenTapRunSummaryDto
     public static OpenTapRunSummaryDto From(OpenTapRunSummary s) => new()
     {
         Selection = s.Selection,
+        Simulation = s.Simulation,
+        WorkerLoss = s.WorkerLoss,
         RunId = s.RunId,
         PlanName = s.PlanName,
         Result = s.Result,
@@ -148,6 +155,8 @@ public sealed class OpenTapRunSummaryDto
     public OpenTapRunSummary ToSummary() => new()
     {
         Selection = Selection,
+        Simulation = Simulation,
+        WorkerLoss = WorkerLoss,
         RunId = RunId,
         PlanName = PlanName,
         Result = Result,

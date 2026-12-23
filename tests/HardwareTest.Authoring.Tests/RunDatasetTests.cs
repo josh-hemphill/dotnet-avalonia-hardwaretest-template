@@ -14,6 +14,23 @@ namespace HardwareTest.Authoring.Tests;
 public sealed class RunDatasetTests
 {
     [Fact]
+    public void Recording_keeps_skips_but_never_binds_them_as_formula_inputs()
+    {
+        var producer = Guid.NewGuid();
+        var run = new TestRunRecord
+        {
+            Samples =
+            [
+                new() { ProducerStepId = producer, MetricKey = "rail", RowVerdict = "Skipped", Value = 99, SkipReason = "Optional" },
+                new() { ProducerStepId = producer, MetricKey = "rail", RowVerdict = "Pass", Value = 1 }
+            ],
+        };
+        Assert.Equal(1, Assert.Single(RunDatasetBinder.SeriesByMetric(run)["rail"]).Value);
+        Assert.Equal(1, Assert.Single(Assert.Single(RunDatasetBinder.SeriesForProducer(run, "rail", producer))).Value);
+        Assert.Equal(2, run.Samples.Count);
+    }
+
+    [Fact]
     public void Diagnostic_sample_preview_retains_its_original_scope_and_refuses_inconsistent_evidence()
     {
         var directory = NewTempDir();

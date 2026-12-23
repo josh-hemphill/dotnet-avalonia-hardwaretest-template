@@ -1,3 +1,5 @@
+using HardwareTest.Core.Runs;
+
 namespace HardwareTest.Features.RunTest;
 
 /// Maps step/stage status strings to chip labels.
@@ -9,6 +11,14 @@ public static class StatusChip
         if (string.IsNullOrWhiteSpace(raw))
         {
             return "Pending";
+        }
+
+        if (ObservationVerdict.IsSkipped(raw) || ObservationVerdict.IsSkipped(verdict))
+        {
+            var other = ObservationVerdict.IsSkipped(raw) ? verdict : statusText;
+            if (ObservationVerdict.IsSkipped(other)) return ObservationVerdict.Skipped;
+            var chip = FromStatus(other);
+            return NeedsAttention(chip) ? chip : ObservationVerdict.Skipped;
         }
 
         if (raw.Contains("Await", StringComparison.OrdinalIgnoreCase)
@@ -50,5 +60,5 @@ public static class StatusChip
     }
 
     public static bool NeedsAttention(string chip) => chip is "Fail" or "Error" or "Cancelled";
-    public static bool IsTerminal(string chip) => chip is "Pass" or "Fail" or "Error" or "Cancelled";
+    public static bool IsTerminal(string chip) => chip is "Pass" or "Skipped" or "Fail" or "Error" or "Cancelled";
 }

@@ -67,8 +67,8 @@ public sealed class RunComparisonService(IRunStore runStore) : IRunComparisonSer
         {
             cancellationToken.ThrowIfCancellationRequested();
             var previous = await _runStore.LoadAsync(candidate.RunId, cancellationToken).ConfigureAwait(false);
-            // A listed attempt can finish with a worker failure before loading.
-            if (previous is { HasWorkerLoss: true })
+            // A listed attempt can finish with a skip or worker failure before loading.
+            if (previous is { HasWorkerLoss: true } or { Result: RunResult.Skipped })
             {
                 continue;
             }
@@ -178,7 +178,8 @@ public sealed class RunComparisonService(IRunStore runStore) : IRunComparisonSer
     private static IEnumerable<TestRunSummary> PreviousCandidates(IReadOnlyList<TestRunSummary> summaries, TestRunRecord current)
         => summaries
             .Where(s =>
-                !s.HasWorkerLoss && !string.Equals(s.RunId, current.RunId, StringComparison.OrdinalIgnoreCase)
+                !s.HasWorkerLoss && s.Result != RunResult.Skipped
+                && !string.Equals(s.RunId, current.RunId, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(s.DutSerial, current.DutSerial, StringComparison.OrdinalIgnoreCase)
                 && s.IsDiagnosticSelection == current.IsDiagnosticSelection
                 && PlanMatches(s, current)
@@ -194,7 +195,7 @@ public sealed class RunComparisonService(IRunStore runStore) : IRunComparisonSer
 
     private static Dictionary<string, (double? Mean, string? Unit)> ChannelMeans(IEnumerable<StoredSample> samples)
         => samples
-            .Where(s => double.IsFinite(s.Value) && !string.IsNullOrWhiteSpace(s.EffectiveMetricKey))
+            .Where(s => !s.IsSkipped && double.IsFinite(s.Value) && !string.IsNullOrWhiteSpace(s.EffectiveMetricKey))
             .GroupBy(s => s.EffectiveMetricKey, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g =>
             {

@@ -125,6 +125,28 @@ internal sealed class OpenTapFileResultExporter(string outputDirectory, ILogger?
     private void WriteTable(Guid stepRunId, ResultTable result, string? publication = null, bool required = false)
     {
         var columns = publication is not null ? InstrumentResultTables.OrderedColumns(result) : result.Columns ?? [];
+        var observations = string.Equals(result.Name, "Evaluated", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(result.Name, "Scalar", StringComparison.OrdinalIgnoreCase);
+        var verdict = observations ? columns.FirstOrDefault(column => column.Name == "Verdict") : null;
+        var alternate = observations ? columns.FirstOrDefault(column => column.Name == "RowVerdict") : null;
+        static bool IsSkip(ResultColumn? column, int row)
+        {
+            return column is not null && row < column.Data.Length
+            && ObservationVerdict.IsSkipped(FormatCell(column.Data.GetValue(row)));
+        }
+
+        bool Skipped(int row)
+        {
+            return IsSkip(verdict, row) || IsSkip(alternate, row);
+        }
+
+        var observationCount = Math.Max(verdict?.Data.Length ?? 0, alternate?.Data.Length ?? 0);
+        if (observationCount > 0 && !columns.Any(column => column.Name == "Value")
+            && Enumerable.Range(0, observationCount).Any(Skipped))
+        {
+            columns = [.. columns, new ResultColumn("Value", new string[observationCount])];
+        }
+
         var workflow = WorkflowObservationTables.HasWorkflowFields(result);
         var exportName = workflow ? "Sample.Workflow.v1"
             : string.Equals(result.Name, "Sample.Workflow.v1", StringComparison.OrdinalIgnoreCase) ? "Custom.Sample.Workflow.v1" : result.Name;
@@ -166,9 +188,20 @@ internal sealed class OpenTapFileResultExporter(string outputDirectory, ILogger?
                 writer.Write(',');
                 writer.Write(Escape(publication));
             }
+            var skipped = Skipped(row);
             foreach (var column in columns)
             {
                 writer.Write(',');
+                if (skipped && column.Name is "Value" or "LimitLow" or "LimitHigh")
+                {
+                    writer.Write("—");
+                    continue;
+                }
+                if (skipped && (column == verdict || column == alternate) && IsSkip(column, row))
+                {
+                    writer.Write(ObservationVerdict.Skipped);
+                    continue;
+                }
                 var rawValue = column.Data is not null && row < column.Data.Length
                     ? column.Data.GetValue(row)
                     : null;

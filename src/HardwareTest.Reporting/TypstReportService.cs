@@ -553,6 +553,7 @@ public sealed class TypstReportService(
             .Select(a =>
                 $"- {a.StepName}: {a.AttemptCount} attempts ({a.MeasurementFailureCount} failed / {a.PassedCount} passed" +
                 (a.ErrorCount + a.CancelledCount > 0 ? $" / {a.ErrorCount} errors / {a.CancelledCount} cancelled" : "") +
+                (a.SkippedCount > 0 ? $" / {a.SkippedCount} skipped" : "") +
                 $"); latest={a.LatestOutcome.ToUpperInvariant()}");
         return string.Join("\n", lines);
     }

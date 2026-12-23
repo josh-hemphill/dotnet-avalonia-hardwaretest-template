@@ -1,6 +1,6 @@
 namespace HardwareTest.Features.RunTest;
 
-/// Computes all-leaves Pass rollup and progress for hierarchy / stage nodes.
+/// Computes terminal rollup and progress for hierarchy / stage nodes.
 public static class HierarchyRollup
 {
     public static void Apply(IEnumerable<HierarchyStepViewModel> roots)
@@ -15,11 +15,7 @@ public static class HierarchyRollup
         StageItemViewModel stage,
         IReadOnlyList<HierarchyStepViewModel> fullHierarchy)
     {
-        var leaves = stage.Step is null
-            ? EnumerateLeaves(fullHierarchy).ToList()
-            : [.. EnumerateLeaves([stage.Step])];
-
-        var (status, completed, total, failed) = SummarizeLeaves(leaves);
+        var (status, completed, total, failed) = Summarize(stage.Step is null ? fullHierarchy : [stage.Step]);
         stage.StatusText = status;
         stage.Verdict = status;
         stage.ChipText = StatusChip.FromStatus(status);
@@ -76,8 +72,7 @@ public static class HierarchyRollup
             RollupNode(child);
         }
 
-        var leaves = EnumerateLeaves([node]).ToList();
-        var (status, completed, total, failed) = SummarizeLeaves(leaves);
+        var (status, completed, total, failed) = Summarize([node]);
         node.StatusText = status;
         node.Verdict = status;
         node.ChipText = StatusChip.FromStatus(status);
@@ -90,9 +85,10 @@ public static class HierarchyRollup
         node.Node.Verdict = status;
     }
 
-    private static (string Status, int Completed, int Total, int Failed) SummarizeLeaves(
-        IReadOnlyList<HierarchyStepViewModel> leaves)
+    private static (string Status, int Completed, int Total, int Failed) Summarize(
+        IReadOnlyList<HierarchyStepViewModel> roots)
     {
+        var leaves = EnumerateLeaves(roots).ToList();
         var total = leaves.Count;
         if (total == 0)
         {
@@ -104,6 +100,12 @@ public static class HierarchyRollup
             .ToList();
         var completed = chips.Count(IsTerminalChip);
         var failed = chips.Count(c => c == "Fail");
+
+        // A container can fail independently of its children. Only a completed
+        // engine result can supply this override, never a previous derived chip.
+        // A mixed leaf can legitimately say Pass even when it contains a
+        // skipped row. The leaf chip alone cannot identify those groups.
+        chips.AddRange(StepHierarchy.Flatten(roots).Select(node => node.CompletedGroupFailure).OfType<string>());
 
         if (chips.Contains("Error")) return ("Error", completed, total, failed);
 
@@ -124,9 +126,9 @@ public static class HierarchyRollup
             return ("Running", completed, total, failed);
         }
 
-        if (chips.All(c => c == "Pass"))
+        if (completed == total)
         {
-            return ("Pass", completed, total, failed);
+            return (chips.Contains("Pass") ? "Pass" : "Skipped", completed, total, failed);
         }
 
         return ("Pending", completed, total, failed);

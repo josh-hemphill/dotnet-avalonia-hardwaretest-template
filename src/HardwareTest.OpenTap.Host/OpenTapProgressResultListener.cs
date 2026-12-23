@@ -101,6 +101,8 @@ internal sealed partial class ProgressResultListener : ResultListener
         _completedVerdicts.Clear();
         _measurementOutcomes.Clear();
         _completedSteps.Clear();
+        _observations.Clear();
+        _skipDetails.Clear();
         _lastSampleReportTimestamp = 0;
         _coalescedSample = null;
         _progress?.Report(new OpenTapProgress { Message = "Plan started", OverallPercent = 0 });
@@ -178,6 +180,8 @@ internal sealed partial class ProgressResultListener : ResultListener
         };
         _completedSteps[stepRun.Id] = completed;
         if (_measurementOutcomes.TryGetValue(stepRun.Id, out var outcomeDetail)) completed.OutcomeDetail = outcomeDetail;
+        ApplyObservations(stepRun.Id, completed, _observations.GetValueOrDefault(stepRun.Id));
+        verdict = completed.Message!;
         _steps.Add(completed);
         _updateNode(id, stepRun.TestStepName, verdict, verdict, null);
         if (OpenTapLoopProgress.FindStepById(_plan, stepRun.TestStepId)?.ChildTestSteps.Count == 0)
@@ -467,21 +471,51 @@ internal sealed partial class ProgressResultListener : ResultListener
         var timestampCol = result.Columns.FirstOrDefault(c => c.Name == "TimestampUtc");
         var expiresCol = result.Columns.FirstOrDefault(c => c.Name == "ExpiresAtUtc");
         var verdictCol = result.Columns.FirstOrDefault(c => c.Name == "Verdict");
-        var displayNameCol = evaluated ? result.Columns.FirstOrDefault(c => c.Name == "DisplayName") : null;
-        if (valueCol is null)
+        var rowVerdictCol = result.Columns.FirstOrDefault(c => c.Name == "RowVerdict");
+        var reasonCol = result.Columns.FirstOrDefault(c => c.Name == "SkipReason")
+            ?? result.Columns.FirstOrDefault(c => c.Name == "Reason");
+        var displayNameCol = result.Columns.FirstOrDefault(c => c.Name == "DisplayName");
+        static bool ContainsSkip(ResultColumn? column)
         {
-            return;
+            return column is not null && Enumerable.Range(0, column.Data.Length)
+            .Any(index => ObservationVerdict.IsSkipped(ReadText(column, index)));
         }
+
+        var hasSkips = ContainsSkip(verdictCol) || ContainsSkip(rowVerdictCol);
+        if (hasSkips && verdictCol is not null && rowVerdictCol is not null)
+            Observe(stepRunId, Observations.Error);
+        // An evaluated sibling may publish its own table before or after a
+        // skipped step. Resolve both verdict spellings on each publication.
+        if (evaluated || hasSkips) verdictCol ??= rowVerdictCol;
+        var rowCount = Math.Max(valueCol?.Data.Length ?? 0, verdictCol?.Data.Length ?? 0);
+        if (evaluated && ((valueCol is null && verdictCol is null) || (nameCol?.Data.Length ?? 0) > rowCount))
+            Observe(stepRunId, Observations.Error);
 
         var step = ExecutionStep(stepRunId);
         var hints = OpenTapPresentation.TryReadMixin(step);
         var markerY = step is Plugins.Instruments.IRegisteredDeviceOperationStep { Operation: "SpectrumAnalyzerMarkerY" };
         var markerPair = step?.GetType().FullName == "InstrumentComponents.OpenTap.SpectrumAnalyzerMarkerPeakStep";
         var stepPath = _resolvePath(producer.Id ?? string.Empty, producer.Name) ?? string.Empty;
-        for (var i = 0; i < valueCol.Data.Length; i++)
+        for (var i = 0; i < rowCount; i++)
         {
-            var cell = valueCol.Data.GetValue(i);
-            var value = cell is null or DBNull ? double.NaN : Convert.ToDouble(cell);
+            var verdict = ReadText(verdictCol, i);
+            var skipped = ObservationVerdict.IsSkipped(verdict) || ObservationVerdict.IsSkipped(ReadText(rowVerdictCol, i));
+            if (!skipped && (valueCol is null || i >= valueCol.Data.Length))
+            {
+                if (evaluated) Observe(stepRunId, Observations.Error);
+                continue;
+            }
+            var cell = valueCol is not null && i < valueCol.Data.Length ? valueCol.Data.GetValue(i) : null;
+            double value;
+            try { value = cell is null or DBNull ? double.NaN : Convert.ToDouble(cell); }
+            catch (Exception error) when (error is FormatException or InvalidCastException or OverflowException)
+            {
+                if (evaluated || skipped) Observe(stepRunId, Observations.Error);
+                if (!hasSkips) throw; // Retain existing handling of malformed legacy tables.
+                if (!skipped) continue;
+                value = double.NaN;
+            }
+            if (skipped && double.IsInfinity(value)) Observe(stepRunId, Observations.Error);
             var name = nameCol is null || i >= nameCol.Data.Length
                 ? "Scalar"
                 : Convert.ToString(nameCol.Data.GetValue(i)) ?? "Scalar";
@@ -524,14 +558,20 @@ internal sealed partial class ProgressResultListener : ResultListener
                 stored.MetricKey = string.IsNullOrWhiteSpace(hints?.ChannelKey) ? name : $"{hints.ChannelKey} · {name}";
                 stored.HistoryEnabled = false;
             }
-            if (evaluated)
+            if (evaluated || hasSkips)
             {
                 stored.MetricKey = ReadText(nameCol, i) ?? string.Empty;
                 stored.DisplayRole = "passband";
-                stored.RowVerdict = ReadText(verdictCol, i);
+                stored.RowVerdict = skipped ? ObservationVerdict.Skipped : verdict;
                 stored.MetricDisplayName = ReadText(displayNameCol, i) is { Length: > 0 } title ? title : null;
             }
-
+            if (skipped)
+            {
+                stored.Value = double.NaN;
+                stored.LimitLow = stored.LimitHigh = null;
+                stored.SkipReason = ReadText(reasonCol, i)?.Trim();
+            }
+            ObserveRow(stepRunId, stored, evaluated || hasSkips);
             StampExecution(stored, stepRunId);
             _samples.Add(stored);
 
@@ -552,6 +592,8 @@ internal sealed partial class ProgressResultListener : ResultListener
                 OverallPercent = OverallPercent,
             });
         }
+        if (_completedSteps.TryGetValue(stepRunId, out var stepResult))
+            ApplyObservations(stepRunId, stepResult, _observations.GetValueOrDefault(stepRunId));
     }
 
     private void PublishEvents(ResultTable result, Guid stepRunId)
@@ -696,6 +738,7 @@ internal sealed partial class ProgressResultListener : ResultListener
 
     private static string FormatSampleKey(StoredSample sample)
     {
+        if (sample.IsSkipped) return sample.SkipDescription;
         var key = sample.EffectiveMetricKey;
         var role = string.IsNullOrWhiteSpace(sample.DisplayRole) ? null : sample.DisplayRole;
         var unit = string.IsNullOrWhiteSpace(sample.Unit) ? null : sample.Unit;

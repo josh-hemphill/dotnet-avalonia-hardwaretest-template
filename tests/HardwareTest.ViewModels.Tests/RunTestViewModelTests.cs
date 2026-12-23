@@ -128,6 +128,109 @@ public sealed class RunTestViewModelTests
             $"reload={reload}, enabled before={before}, at admission={dispatched}, initial={provisional}, terminal={final.ExecutionScope}");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Diagnostic_list_keeps_skip_reasons_across_metadata_edit_report_and_reopen(bool scripted)
+    {
+        var root = Directory.CreateTempSubdirectory("skipped-list-");
+        try
+        {
+            var settings = new AppSettings
+            {
+                DataDirectory = root.FullName,
+                UseMockVisa = true,
+                IsEngineerDebugMode = true,
+                ReportTypedPlotCap = 2,
+                NativeGpibSimulation = scripted ? new("scenario.json", new string('c', 64)) : null,
+            };
+            var path = RunSimulationEvidence.RunsDirectory(root.FullName, scripted);
+            var store = new FileRunStore(path, scriptedRuns: scripted);
+            using var reports = new TypstReportService(store, settings);
+            var tap = new FakeOpenTapSession(preloadSample: false) { SampleTreeFactory = DiagnosticTree };
+            var vm = new RunTestViewModel(tap, tap, tap, new OperatorSession(), new FakeRunControl(),
+                reports, store, settings)
+            { IsEngineerDebugMode = true, UiScheduler = action => action() };
+            await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+            await ConfirmReadyAsync(vm);
+            var leaves = tap.Tree[0].Children.Take(2).Select(group => group.Children.Single()).ToArray();
+            foreach (var leaf in leaves.Reverse())
+            {
+                vm.ApplySelectionFromInspect(leaf.Path);
+                await vm.AddDiagnosticCommand.ExecuteAsync();
+            }
+            Assert.True(vm.CanStartDiagnostics, vm.DiagnosticRunTip);
+            var selection = (await tap.PrepareDiagnosticAsync(vm.DiagnosticPaths, default)).Evidence;
+            Assert.Equal(leaves.Select(leaf => leaf.Path), selection.Roots!.Paths());
+            Assert.Empty(selection.ChangedStepIds);
+            var executionId = Guid.NewGuid();
+            TestRunRecord? provisional = null;
+            tap.RunResponse = id =>
+            {
+                provisional = store.LoadAsync(id).GetAwaiter().GetResult()!;
+                var skipped = new StoredSample
+                {
+                    StepPath = leaves[1].Path,
+                    StepRunId = executionId,
+                    MetricKey = "12.4",
+                    MetricDisplayName = "Erase",
+                    RowVerdict = "Skipped",
+                    SkipReason = "Refurbished unit",
+                    Value = double.NaN,
+                };
+                return new OpenTapRunSummary
+                {
+                    RunId = id,
+                    PlanName = "Diagnostic list",
+                    Result = RunResult.Passed,
+                    Verdict = "Pass",
+                    StartedAt = provisional.StartedAt,
+                    CompletedAt = provisional.StartedAt.AddSeconds(1),
+                    Simulation = provisional.Simulation is { } mode ? mode with { Scenario = "training" } : null,
+                    Steps =
+                    [
+                        new() { StepId = leaves[0].Id, StepPath = leaves[0].Path, Passed = true, Message = "Pass" },
+                        new() { StepId = leaves[1].Id, StepPath = leaves[1].Path, Message = "Skipped", OutcomeDetail = skipped.SkipDescription },
+                    ],
+                    Samples = [new() { StepPath = leaves[0].Path, MetricKey = "12.3", RowVerdict = "Pass", Value = 4 }, skipped],
+                };
+            };
+            await vm.Run.RunDiagnosticsCommand.ExecuteAsync();
+            Assert.Equal(1, tap.RunCount);
+            Assert.Equal(selection, provisional?.Selection);
+            var saved = Assert.IsType<TestRunRecord>(await store.LoadAsync(vm.LastRunId!));
+            Assert.Equal(RunResult.Passed, saved.Result);
+            Assert.Equal(selection, saved.Selection);
+            Assert.Equal(scripted, saved.Simulation is not null);
+            Assert.Equal(ReportKinds.Status, Assert.Single(saved.Reports).Kind);
+            Assert.Equal(1, Assert.Single(saved.StepAttempts, item => item.StepPath == leaves[1].Path).SkippedCount);
+            saved.OperatorName = "Second review";
+            await store.SaveAsync(saved);
+            _ = await reports.GenerateReportsAsync(saved, [ReportKinds.Status]);
+
+            var fresh = new FileRunStore(path, scriptedRuns: scripted);
+            var summary = Assert.Single(await fresh.ListAsync());
+            Assert.Same(summary, Assert.Single(await fresh.ListAsync()));
+            Assert.Equal(RunExecutionScopes.DiagnosticSelection, summary.ExecutionScope);
+            var results = new Features.Results.ResultsViewModel(fresh, reports, settings: settings) { UiScheduler = action => action() };
+            await results.OpenRunByIdAsync(summary.RunId);
+            var reopened = Assert.IsType<TestRunRecord>(results.OpenedRun);
+            Assert.Equal("Second review", reopened.OperatorName);
+            Assert.Equal(selection, reopened.Selection);
+            Assert.Null(reopened.SelectedStepPath);
+            Assert.Equal(provisional!.InitialPlotPolicy, Assert.Single(reopened.Reports).PlotPolicy);
+            Assert.Equal(executionId, Assert.Single(reopened.Samples, sample => sample.IsSkipped).StepRunId);
+            foreach (var leaf in leaves) Assert.Contains(leaf.Path, results.RunIdentityText);
+            results.EvaluatedSearch = "refurbished";
+            var row = Assert.Single(results.EvaluatedRows);
+            Assert.Equal("12.4 · Erase", row.Name);
+            Assert.Equal("Refurbished unit", row.Reason);
+            Assert.Equal("—", row.Value);
+            Assert.False(row.HasLimits);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
     [Fact]
     public async Task Diagnostic_list_edits_are_independent_of_focus_and_cleared_when_mode_or_program_changes()
     {
@@ -3157,6 +3260,92 @@ public sealed class RunTestViewModelTests
             Assert.Empty(saved.StepAttempts);
             Assert.Equal(steps ? 1 : 0, saved.Steps.Count);
         }
+    }
+
+    [Theory]
+    [InlineData(RunResult.Skipped, true, false)]
+    [InlineData(RunResult.Skipped, false, false)]
+    [InlineData(RunResult.Skipped, true, true)]
+    [InlineData(RunResult.Unknown, true, false)]
+    public async Task Skipped_observation_after_a_pass_preserves_only_completed_attempts(RunResult result, bool step, bool lost)
+    {
+        using var store = new FakeRunStore();
+        var tap = new FakeOpenTapSession();
+        var reports = new FakeReportService();
+        var settings = new AppSettings { UseMockVisa = true };
+        var vm = CreateVm(tap, reports, settings, store: store);
+        vm.UiScheduler = action => action();
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm);
+        await vm.Run.RunCommand.ExecuteAsync();
+        var first = Assert.IsType<TestRunRecord>(await store.LoadAsync(vm.LastRunId!));
+        var prior = first.Steps.First();
+        Assert.True(prior.Passed);
+        settings.RequireDutConfirmEveryRun = true;
+        var skip = new StoredSample
+        {
+            StepPath = prior.StepPath,
+            MetricKey = "12.4",
+            RowVerdict = "Skipped",
+            SkipReason = "No connector",
+            Value = 123456,
+            LimitHigh = 5,
+        };
+        var completed = prior.CompletedAt.AddMinutes(2);
+        tap.TerminalDeliveryFailure = lost ? new IOException("retirement failed") : null;
+        tap.RunResponse = id => new OpenTapRunSummary
+        {
+            RunId = id,
+            PlanName = first.PlanName,
+            StartedAt = completed.AddMinutes(-1),
+            CompletedAt = completed,
+            Result = result,
+            Verdict = result == RunResult.Unknown ? "Inconclusive" : "Skipped",
+            Samples = [skip],
+            Steps = step ? [new()
+            {
+                StepId = prior.StepId, StepPath = prior.StepPath, Message = "Skipped",
+                OutcomeDetail = skip.SkipDescription, CompletedAt = completed,
+            }] : [],
+        };
+        await vm.Run.RunCommand.ExecuteAsync();
+        var saved = Assert.IsType<TestRunRecord>(await store.LoadAsync(vm.LastRunId!));
+        RunExecutionScopes.RequireConsistentEvidence(saved);
+        Assert.Equal(result, saved.Result);
+        Assert.True(vm.SessionPanel.SessionBlocked);
+        Assert.Equal(lost ? result : null, saved.WorkerDeliveryResult);
+        Assert.Equal(step && !lost ? 2 : 1, vm.Run.FindAttempt(prior.StepPath)?.AttemptCount);
+        if (step && !lost)
+        {
+            var ledger = Assert.Single(saved.StepAttempts, a => a.StepPath == prior.StepPath);
+            Assert.Null(ledger.LatestPassed);
+            Assert.Equal("2 (0F/1P/1S)", ledger.Display);
+        }
+        else
+        {
+            Assert.Empty(saved.StepAttempts);
+        }
+        if (step)
+        {
+            Assert.Equal("Skipped", Assert.Single(saved.Steps, s => s.StepPath == prior.StepPath).OutcomeLabel);
+            Assert.Equal("Skipped", Flatten(vm.StepTree.Hierarchy).Single(s => s.Path == prior.StepPath).ChipText);
+        }
+        else
+        {
+            Assert.Empty(saved.Steps);
+            Assert.Contains("No step attempts recorded", vm.Status);
+            Assert.Equal("Pending", vm.HeroChipText);
+            Assert.Equal("Pending", vm.StepDetail.DetailChipText);
+            Assert.All(Flatten(vm.StepTree.Hierarchy), item => Assert.Equal("Pending", item.ChipText));
+            Assert.Empty(vm.StepDetail.AttemptSummaryChip);
+        }
+        var results = new Features.Results.ResultsViewModel(store, reports) { UiScheduler = action => action() };
+        await results.OpenRunByIdAsync(saved.RunId);
+        var row = Assert.Single(results.EvaluatedRows);
+        Assert.Equal("Skipped", row.Verdict);
+        Assert.Equal("—", row.Value);
+        Assert.False(row.HasLimits);
+        Assert.Empty(results.MeasurementTiles);
     }
 
     [Fact]

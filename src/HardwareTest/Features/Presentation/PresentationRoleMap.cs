@@ -21,6 +21,7 @@ public static class PresentationRoleMap
     /// True when the live sample should append to the chronological Run plot.
     public static bool IsTimeseriesPlotSample(MeasurementSampleEvent sample)
     {
+        if (sample.IsSkipped) return false;
         var kind = TryMapRole(sample.DisplayRole);
         if (kind == PresentationTileKind.Timeseries)
         {
@@ -33,7 +34,7 @@ public static class PresentationRoleMap
 
     /// True when the live sample should upsert a Run gauge tile (scalar/passband only).
     public static bool IsRunGaugeSample(MeasurementSampleEvent sample)
-        => TryMapRole(sample.DisplayRole) is PresentationTileKind.Scalar or PresentationTileKind.Passband;
+        => !sample.IsSkipped && TryMapRole(sample.DisplayRole) is PresentationTileKind.Scalar or PresentationTileKind.Passband;
 
     /// Creates or updates a Run gauge tile from a scalar/passband sample. Returns null when not a gauge role.
     public static PresentationTileViewModel? UpsertRunGauge(
@@ -71,7 +72,7 @@ public static class PresentationRoleMap
     public static IReadOnlyList<PresentationTileViewModel> BuildFromStoredSamples(
         IEnumerable<StoredSample> samples)
     {
-        var tiles = samples
+        var tiles = samples.Where(sample => !sample.IsSkipped)
             .GroupBy(sample => sample.StepPath ?? string.Empty, StringComparer.OrdinalIgnoreCase)
             .SelectMany(step => step.GroupBy(sample => sample.EffectiveMetricKey, StringComparer.OrdinalIgnoreCase))
             .SelectMany(GroupByAcquisition)

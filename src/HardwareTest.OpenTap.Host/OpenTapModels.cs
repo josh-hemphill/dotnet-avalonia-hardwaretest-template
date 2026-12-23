@@ -126,6 +126,10 @@ public sealed record MeasurementSampleEvent(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool TimestampIsHostReceipt { get; init; }
     public string? InstrumentValueText { get; init; }
+    public string? RowVerdict { get; init; }
+    public string? MetricDisplayName { get; init; }
+    public string? SkipReason { get; init; }
+    [JsonIgnore] public bool IsSkipped => ObservationVerdict.IsSkipped(RowVerdict);
     public WorkflowObservationProvenance? WorkflowObservation { get; init; }
     public string? AuthoredLogicalSlot { get; init; }
     public string? ActualOwnerSlot { get; init; }
@@ -160,6 +164,9 @@ public sealed record MeasurementSampleEvent(
         CaptureMaximum = sample.CaptureMaximum,
         TimestampIsHostReceipt = sample.TimestampIsHostReceipt,
         InstrumentValueText = sample.FormatInstrumentValue(),
+        RowVerdict = sample.RowVerdict,
+        MetricDisplayName = sample.MetricDisplayName,
+        SkipReason = sample.SkipReason,
         WorkflowObservation = sample.WorkflowObservation,
         AuthoredLogicalSlot = sample.AuthoredLogicalSlot,
         ActualOwnerSlot = sample.ActualOwnerSlot,

@@ -272,7 +272,9 @@ internal static class DeploymentSmokeCommand
     {
         var store = new FileRunStore(RunSimulationEvidence.RunsDirectory(settings.DataDirectory, smoke.UseApprovedNativeGpibSimulation),
             smoke.UseApprovedNativeGpibSimulation);
-        var kinds = run.Simulation is not null && smoke.Reports.Length > 0 ? [ReportKinds.Status] : smoke.Reports;
+        var statusOnly = run.Simulation is not null || run.ExecutionScope == RunExecutionScopes.DiagnosticSelection
+            || run.Result == RunResult.Skipped;
+        var kinds = statusOnly && smoke.Reports.Length > 0 ? [ReportKinds.Status] : smoke.Reports;
         var record = new TestRunRecord
         {
             RunId = run.RunId,
@@ -290,7 +292,7 @@ internal static class DeploymentSmokeCommand
             SessionFields = new(dut.SessionFields, StringComparer.OrdinalIgnoreCase),
             RequestedReportKinds = [.. kinds],
             InitialPlotPolicy = ReportPlotPolicy.FromSettings(reportSettings, program.ReportPlotPolicy),
-            DefaultReportKind = run.Simulation is null ? program.DefaultReportKind : ReportKinds.Status,
+            DefaultReportKind = statusOnly ? ReportKinds.Status : program.DefaultReportKind,
             Simulation = run.Simulation,
             ReportTemplates = run.WorkerLoss is not null ? [] : ReportTemplateSnapshot.Capture(store.GetRunDirectory(run.RunId), kinds,
                 program.ReportTemplates, program.Path, reportSettings, token),
@@ -323,7 +325,8 @@ internal static class DeploymentSmokeCommand
         var artifacts = record.HasWorkerLoss || kinds.Length == 0
             ? [] : await reports.GenerateReportsAsync(record, kinds, cancellationToken: token).ConfigureAwait(false);
         var receipt = new StationSmokeReceipt(record.RunId, record.Result.ToString(), record.Samples.Count,
-            record.Samples.Count(sample => sample.RowVerdict is not null), [.. artifacts.Select(artifact => Path.GetRelativePath(settings.DataDirectory, artifact.PdfPath))]);
+            record.Samples.Count(sample => !string.IsNullOrWhiteSpace(sample.RowVerdict) && !sample.IsSkipped),
+            [.. artifacts.Select(artifact => Path.GetRelativePath(settings.DataDirectory, artifact.PdfPath))]);
         using var output = File.Open(Path.Combine(settings.DataDirectory, "smoke-receipt.json"), FileMode.CreateNew, FileAccess.Write);
         await JsonSerializer.SerializeAsync(output, receipt, StationDeploymentJson.Default.StationSmokeReceipt, token).ConfigureAwait(false);
         return receipt;

@@ -127,6 +127,7 @@ public partial class StepTreeViewModel : ReactiveObject
                     this.RaisePropertyChanged(nameof(IsFilterAttention));
                     this.RaisePropertyChanged(nameof(IsFilterError));
                     this.RaisePropertyChanged(nameof(IsFilterCancelled));
+                    this.RaisePropertyChanged(nameof(IsFilterSkipped));
                     this.RaisePropertyChanged(nameof(IsFilterRunning));
                     this.RaisePropertyChanged(nameof(IsFilterPending));
                 }
@@ -194,6 +195,7 @@ public partial class StepTreeViewModel : ReactiveObject
     [Reactive] private int _suitePendingCount;
     [Reactive] private int _suiteErrorCount;
     [Reactive] private int _suiteCancelledCount;
+    [Reactive] private int _suiteSkippedCount;
 
     /// True when the step list is currently narrowed to failed steps only (set automatically after a suite fail).
     public bool IsFilteredToFail => string.Equals(_stepStatusFilter, StepFilter.Fail, StringComparison.Ordinal);
@@ -207,6 +209,7 @@ public partial class StepTreeViewModel : ReactiveObject
         StepFilter.Attention => "Showing steps needing attention",
         StepFilter.Error => "Showing errors",
         StepFilter.Cancelled => "Showing cancelled steps",
+        StepFilter.Skipped => "Showing skipped steps",
         _ => string.Empty,
     };
     public bool IsFilterAll => string.Equals(_stepStatusFilter, StepFilter.All, StringComparison.Ordinal);
@@ -215,6 +218,7 @@ public partial class StepTreeViewModel : ReactiveObject
     public bool IsFilterAttention => _stepStatusFilter == StepFilter.Attention;
     public bool IsFilterError => _stepStatusFilter == StepFilter.Error;
     public bool IsFilterCancelled => _stepStatusFilter == StepFilter.Cancelled;
+    public bool IsFilterSkipped => _stepStatusFilter == StepFilter.Skipped;
     public bool IsFilterRunning => string.Equals(_stepStatusFilter, StepFilter.Running, StringComparison.Ordinal);
     public bool IsFilterPending => string.Equals(_stepStatusFilter, StepFilter.Pending, StringComparison.Ordinal);
     public bool HasFailedLeaves => SuiteFailedCount > 0;

@@ -70,7 +70,7 @@ public static class BenchReferenceEvidence
                 _ = text.AppendLine($"Input: {rule.ReferenceKey}; metric {rule.MetricKey}; producer {rule.ProducerStepId:D}; unit {rule.Unit}");
                 if (covered is not null)
                 {
-                    var count = covered.Count(sample => sample.ProducerStepId == rule.ProducerStepId
+                    var count = covered.Count(sample => !sample.IsSkipped && sample.ProducerStepId == rule.ProducerStepId
                         && string.Equals(sample.EffectiveMetricKey, rule.MetricKey, StringComparison.OrdinalIgnoreCase));
                     _ = text.AppendLine($"Observed current-scope samples: {count.ToString(CultureInfo.InvariantCulture)} (capture qualification is checked separately).");
                 }

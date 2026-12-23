@@ -131,6 +131,38 @@ public sealed class DutHistoryServiceTests
         Assert.Equal(DutHistorySeverity.Normal, report.OverallSeverity);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Previous_and_trend_baselines_ignore_an_attempt_that_finishes_skipped(bool listedBeforeCompletion)
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        await store.SaveAsync(HistoryRun("prior", 0));
+        var attempt = HistoryRun("attempt", 1);
+        attempt.Result = RunResult.Unknown;
+        attempt.IsInProgress = true;
+        attempt.CompletedAt = null;
+        attempt.Samples.Clear();
+        await store.SaveAsync(attempt);
+        var current = HistoryRun("current", 2);
+        await store.SaveAsync(current);
+        var listed = await store.ListAsync();
+        Assert.Equal(RunResult.Unknown, Assert.Single(listed, row => row.RunId == attempt.RunId).Result);
+
+        attempt.Result = RunResult.Skipped;
+        attempt.IsInProgress = false;
+        attempt.CompletedAt = attempt.StartedAt.AddSeconds(30);
+        attempt.Samples.Add(new() { Channel = "VDC", Value = double.NaN, RowVerdict = "Skipped", SkipReason = "No adapter" });
+        await store.SaveAsync(attempt);
+        var reader = new StaleRunList(store, listedBeforeCompletion ? listed : await store.ListAsync());
+        var trend = await new DutHistoryService(reader, priorLimit: 1).AnalyzeAsync(current);
+        Assert.Equal(10, Assert.Single(trend.Metrics).PriorMean);
+        var comparison = await new RunComparisonService(reader).CompareToPreviousAsync(current);
+        Assert.Equal("prior", comparison.PreviousRunId);
+        Assert.Equal(10, Assert.Single(comparison.Metrics).PreviousMean);
+    }
+
     private sealed class StaleRunList(IRunStore store, IReadOnlyList<TestRunSummary> summaries) : IRunStore
     {
         public Task<IReadOnlyList<TestRunSummary>> ListAsync(CancellationToken cancellationToken) => Task.FromResult(summaries);

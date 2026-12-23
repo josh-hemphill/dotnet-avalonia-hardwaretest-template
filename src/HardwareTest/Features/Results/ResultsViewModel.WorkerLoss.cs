@@ -47,6 +47,13 @@ public partial class ResultsViewModel
 
     private static void AppendSample(StringBuilder text, RecoveredSample sample)
     {
+        if (sample.Skipped)
+        {
+            var reason = string.IsNullOrWhiteSpace(sample.SkipReason) ? "Reason not supplied" : sample.SkipReason;
+            var name = string.IsNullOrWhiteSpace(sample.MetricDisplayName) ? "" : $" · {sample.MetricDisplayName}";
+            _ = text.AppendLine($"  {sample.MetricKey ?? sample.Channel}{name} — Skipped ({reason})");
+            return;
+        }
         var value = sample.InstrumentValueText ?? sample.Value.ToString("R", CultureInfo.InvariantCulture);
         var coordinate = sample.CaptureCoordinate is { } x
             ? $" @ {x.ToString("R", CultureInfo.InvariantCulture)} {sample.CaptureCoordinateUnit}" : "";

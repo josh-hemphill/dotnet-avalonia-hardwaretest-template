@@ -82,10 +82,39 @@ public sealed class ProgramPlotRenderingTests
         }
     }
 
+    [Fact]
+    public async Task A_skipped_placeholder_is_printed_but_never_consumes_the_stored_plot_limit()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var skipped = Sample(0, 50, 7654321);
+        skipped.RowVerdict = "Skipped";
+        skipped.SkipReason = "Missing adapter";
+        skipped.MetricKey = "12.4";
+        var run = new TestRunRecord
+        {
+            RunId = "mixed",
+            Result = RunResult.Passed,
+            ExecutionScope = RunExecutionScopes.FullSuite,
+            InitialPlotPolicy = new(true, 1, true, false),
+            Samples = [skipped, Sample(1, 20, -10), Sample(1, 80, -12),
+                new() { MetricKey = "12.5", RowVerdict = "Pass", Value = 2 }],
+        };
+        await store.SaveAsync(run);
+        using var service = new TypstReportService(store, new AppSettings { ReportTypedPlotCap = 0 });
+        var saved = Assert.IsType<TestRunRecord>(await store.LoadAsync(run.RunId));
+        Assert.Null(SamplePlotExporter.ExportChannelPng(saved, "12.4", temp.Path));
+        var text = ReadText(await service.CompileReportAsync(saved, ReportKinds.Certification));
+        Assert.Contains("Rendered 1 of 1 eligible plots.", text);
+        Assert.Contains("Missing adapter", text);
+        Assert.DoesNotContain("7654321", text);
+    }
+
     [Theory]
     [InlineData(5)]
     [InlineData(6)]
     [InlineData(7)]
+    [InlineData(8)]
     public async Task Older_working_revisions_retain_distinct_policies_by_kind(int version)
     {
         using var temp = new TempDataDirectory();

@@ -1,0 +1,57 @@
+using HardwareTest.Core.Serialization;
+
+namespace HardwareTest.Core.Runs;
+
+/// An observation is skipped only by an explicit producer verdict. A missing reading is never a verdict.
+public static class ObservationVerdict
+{
+    public const string Skipped = "Skipped";
+
+    public static bool IsSkipped(string? verdict)
+    {
+        if (verdict is null) return false;
+        var text = verdict.Trim();
+        return string.Equals(text, "NA", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(text, "N/A", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(text, Skipped, StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static void RequireConsistentEvidence(TestRunRecord run)
+    {
+        if (run.Samples is null) throw new InvalidDataException("Run samples are missing.");
+        // Older files can contain arbitrary verdict text. Preserve their original
+        // schema, but never allow the new disposition or reasons under that header.
+        var legacy = run.SchemaVersion < SchemaVersions.SkippedObservations;
+        if (legacy && (run.Result == RunResult.Skipped || run.ReferenceBackendResult == RunResult.Skipped))
+            throw new InvalidDataException("Skipped runs require run schema 9 or later.");
+
+        var hasSkipped = false;
+        foreach (var row in run.Samples)
+        {
+            if (row is null) throw new InvalidDataException("Run samples contain a null entry.");
+            if (legacy && row.SkipReason is not null)
+                throw new InvalidDataException("Skip reasons require run schema 9 or later.");
+            if (!row.IsSkipped)
+            {
+                if (row.SkipReason is not null) throw new InvalidDataException("A skip reason requires a skipped observation.");
+                continue;
+            }
+            hasSkipped = true;
+            if (!legacy && run.Result == RunResult.Passed && (string.IsNullOrWhiteSpace(row.SkipReason)
+                || string.IsNullOrWhiteSpace(row.EffectiveMetricKey)))
+            {
+                throw new InvalidDataException("A passing run requires an identity and reason for each skipped observation.");
+            }
+        }
+
+        if (legacy) return;
+        if (!hasSkipped && run.Result == RunResult.Skipped)
+            throw new InvalidDataException("A skipped run requires an explicit skipped observation.");
+        if (hasSkipped && run.Result == RunResult.Passed
+            && !run.Samples.Any(row => row.RowVerdict == "Pass" && double.IsFinite(row.Value))
+            && run.Steps?.Any(step => step is { Passed: true, Message: "Pass" }) != true)
+        {
+            throw new InvalidDataException("Skipped observations alone cannot establish a passing run.");
+        }
+    }
+}
