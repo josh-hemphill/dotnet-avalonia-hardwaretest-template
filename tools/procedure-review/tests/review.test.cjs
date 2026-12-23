@@ -10,6 +10,7 @@ const build = require("../build.cjs");
 const validate = require("../validate.js");
 const schema = require("../review.schema.json");
 const M = require("../src/model.js")(validate, schema);
+const files = require("../src/files.js");
 const fixtures = path.join(__dirname, "../fixtures");
 const plan = () => structuredClone(require("../example.plan.json"));
 const packet = () => JSON.parse(extract(plan(), fixtures));
@@ -227,4 +228,34 @@ test("omitted concerns retain the last cited file and revision when excerpt IDs 
     assert.match(M.concern(q), /latest · 2024\/analog.py @ py-24.3 L4–6/);
     assert.doesNotMatch(M.concern(q), /py-25/);
     assert.match(M.handoff(copy), /first · 2012\/load.bas @ station-12.1 L5–5/);
+});
+test("opening a file identifies drafts and backups and explains the usual mistakes", (t) => {
+    const bytes = (text, encoding = "utf8") => new Uint8Array(Buffer.from(text, encoding));
+    const text = JSON.stringify(packet());
+    for (const input of [bytes(text), bytes("\ufeff" + text), bytes("\ufeff" + text, "utf16le")])
+        assert.deepEqual(files.open(input), { kind: "draft", data: packet() });
+    const backup = M.record(sample());
+    assert.deepEqual(files.open(bytes(JSON.stringify(backup))), { kind: "backup", data: backup });
+    for (const [input, message] of [
+        ["", /empty/],
+        [JSON.stringify(plan()), /This is a plan.*extract\.cjs/],
+        ["```json\n" + text + "\n```", /Remove the ```/],
+        ["def measure():\n    pass", /not a review file/],
+        [text.slice(0, 200), /incomplete or invalid JSON/],
+        ["{}", /not a draft or project backup/],
+        ["null", /not a draft or project backup/],
+    ])
+        assert.throws(() => files.open(bytes(input)), message);
+    assert.throws(() => files.open(new Uint8Array([0x7b, 0xc3, 0x28])), /not readable text/);
+    // The extractor accepts the same encodings for a saved review.
+    const file = path.join(tmp(t), "review.json");
+    fs.writeFileSync(file, Buffer.from("\ufeff" + text, "utf16le"));
+    const verified = spawnSync(process.execPath, [
+        path.join(__dirname, "../extract.cjs"),
+        path.join(__dirname, "../example.plan.json"),
+        fixtures,
+        "--verify",
+        file,
+    ]);
+    assert.equal(verified.status, 0, verified.stderr.toString());
 });

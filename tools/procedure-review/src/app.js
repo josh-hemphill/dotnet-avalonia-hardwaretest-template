@@ -48,8 +48,9 @@ function navigate(id = 0) {
     jump = null;
     render();
 }
+const exampleName = "Fixture acceptance · Example";
 function demo() {
-    const p = M.project("Fixture acceptance · Example");
+    const p = M.project(exampleName);
     M.apply(p, { type: "import", data: example });
     M.apply(p, { type: "add", group: "Station setup", names: ["Initialize switch matrix"] });
     M.apply(p, {
@@ -127,13 +128,34 @@ async function newProject(p) {
     const id = crypto.randomUUID();
     const data = M.record(p);
     if (M.size(data) > M.maxBytes) throw Error("Backup too large to restore.");
-    const v = offline ? 0 : await store.put(id, 0, data);
+    let v = 0;
+    try {
+        if (!offline) v = await store.put(id, 0, data);
+    } catch (err) {
+        if (project) throw err;
+        // Nothing else is open, so let the reviewer work and export instead.
+        offline = true;
+        notice("Local save failed. Use Export before leaving. " + err.message);
+    }
     install(id, v, p);
 }
 async function loadProject(id) {
     const saved = await store.read(id);
     if (!saved) throw Error("Project unavailable. Choose another project or restore a backup.");
     install(id, saved.version, M.replay(saved.data), store.recall(id));
+}
+async function welcome() {
+    // No project is open here. Nothing is stored until the reviewer picks one.
+    const saved = offline ? [] : await store.read();
+    dirty = false;
+    project = projectId = view = undefined;
+    if (!offline) store.remember("last", null);
+    if (dialog.open) dialog.close();
+    startPage(saved.length);
+    document.title = "Procedure Review";
+    const heading = main.querySelector("h1");
+    heading.tabIndex = -1;
+    heading.focus({ preventScroll: true });
 }
 async function start() {
     try {
@@ -153,13 +175,7 @@ async function start() {
             }
         }
     }
-    try {
-        await newProject(demo());
-    } catch (e) {
-        offline = true;
-        notice("Local save failed. Use Export before leaving. " + e.message);
-        install("temporary", 0, demo());
-    }
+    await welcome();
 }
 async function commit(cmd, after = "stay") {
     // Work on a detached copy. Publish the new state only after the transaction commits.
@@ -226,8 +242,10 @@ function act(action, arg) {
             );
         case "example":
             return newProject(demo());
-        case "restore":
-            return importDialog(true);
+        case "openfile":
+            return openDialog();
+        case "delete":
+            return deleteDialog(arg);
         case "export":
             return exportDialog();
         case "handoff":

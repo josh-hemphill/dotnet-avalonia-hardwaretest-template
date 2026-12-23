@@ -38,11 +38,39 @@ const store = (() => {
                 reject(
                     conflict
                         ? new Error(
-                              "Another tab saved this project. Reopen it from Projects before editing.",
+                              "Another tab saved or deleted this project. Reopen it from Projects before editing.",
                           )
                         : tx.error || new Error("Unable to save the project."),
                 );
             tx.oncomplete = () => resolve(expected + 1);
+        });
+    }
+    function remove(id, expected) {
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction("projects", "readwrite");
+            const projects = tx.objectStore("projects");
+            const request = projects.get(id);
+            let conflict = false;
+            request.onsuccess = () => {
+                if (request.result && request.result.version !== expected) {
+                    conflict = true;
+                    tx.abort();
+                } else projects.delete(id);
+            };
+            tx.onabort = () =>
+                reject(
+                    conflict
+                        ? new Error("Another tab changed this project. Reopen Projects before deleting it.")
+                        : tx.error || new Error("Unable to delete the project."),
+                );
+            tx.oncomplete = () => {
+                try {
+                    localStorage.removeItem("procedure-review." + id);
+                } catch {
+                    /* Navigation alone is best effort. */
+                }
+                resolve();
+            };
         });
     }
     function remember(key, value) {
@@ -59,5 +87,5 @@ const store = (() => {
             return null;
         }
     }
-    return { open, read, put, remember, recall };
+    return { open, read, put, remove, remember, recall };
 })();

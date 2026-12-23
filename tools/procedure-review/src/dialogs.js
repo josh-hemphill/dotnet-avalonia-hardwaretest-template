@@ -189,30 +189,76 @@ function refDialog(id) {
         () => commit({ type: "primary", id: t.id, ref: id }),
     );
 }
-function importDialog(backup = false) {
-    const title = backup ? "Restore trusted backup" : "Import agent draft";
-    const copy = backup
-        ? "Only open a project from a trusted reviewer. A backup includes recorded human decisions. It will open as a separate copy."
-        : "Choose a procedure-review/1 JSON file. Matching project and test IDs update existing drafts. Changed tests and dependents reopen. Tests absent from this import stay in the project.";
+function chosenFile() {
+    return '<label>JSON file<input name="file" type="file" accept=".json,application/json" required></label>';
+}
+async function readChosen(file) {
+    if (file.size > M.maxBytes) throw Error("File too large. Limit is 24 MiB.");
+    return reviewFiles.open(new Uint8Array(await file.arrayBuffer()));
+}
+async function openDraft(data, name = "") {
+    const p = M.project(name.trim() || data.project || "Imported draft");
+    M.apply(p, { type: "import", data });
+    await newProject(p);
+    toast("Opened as a new project");
+}
+function openDialog() {
     modal(
-        title,
-        `<p>${copy}</p><label>JSON file<input name="file" type="file" accept=".json,application/json" required></label>`,
-        backup ? "Restore as copy" : "Import draft",
-        async ({ file }) => {
-            if (file.size > (backup ? M.maxBytes : 4194304))
-                throw Error("File too large. Limit is " + (backup ? "24" : "4") + " MiB.");
-            const data = JSON.parse(
-                new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer()),
-            );
-            if (backup) {
-                const restored = M.replay(data);
-                restored.name = restored.name.slice(0, 170) + " (copy)";
-                await newProject(restored);
-            } else {
-                if (data.format !== "procedure-review/1")
-                    throw Error("Select an agent draft. Use Projects to restore a trusted backup.");
-                await commit({ type: "import", data }, "list");
-            }
+        "Open a review file",
+        `<p>Choose an agent draft or a project backup. It opens as its own project.</p>${chosenFile()}
+ ${input("name", "Project name for a draft (optional)", "", 'maxlength="170"')}`,
+        "Open",
+        async ({ file, name }) => {
+            const { kind, data } = await readChosen(file);
+            if (kind === "backup") restoreDialog(data);
+            else await openDraft(data, name);
+        },
+    );
+}
+function restoreDialog(data) {
+    // A backup carries human approvals. Opening one always needs its own confirmation.
+    const restored = M.replay(data);
+    const reviewed = count(restored.tests);
+    modal(
+        "Restore trusted backup",
+        `<p><b>${esc(restored.name)}</b> · ${reviewed} of ${restored.tests.length} reviewed</p>
+ <p>This backup includes recorded human decisions. Only restore it if you trust who sent it. It opens as a separate copy.</p>`,
+        "Restore as copy",
+        async () => {
+            restored.name = restored.name.slice(0, 170) + " (copy)";
+            await newProject(restored);
+        },
+    );
+}
+function importDialog() {
+    // Keep someone's own tests out of the example unless they ask for that.
+    const into = isExample() && !view.id ? "new" : "current";
+    modal(
+        "Import agent draft",
+        `<p>Adding to this project updates tests with matching project and test IDs. Changed tests and their dependents reopen. Tests absent from the draft stay.</p>
+ ${chosenFile()}<label>Open in<select name="into">${option("current", "This project · " + project.name, into)}${option("new", "A new project", into)}</select></label>`,
+        "Import draft",
+        async ({ file, into }) => {
+            const { kind, data } = await readChosen(file);
+            if (kind === "backup") restoreDialog(data);
+            else if (into === "new") await openDraft(data);
+            else await commit({ type: "import", data }, "list");
+        },
+    );
+}
+async function deleteDialog(id) {
+    const saved = offline ? { data: project } : await store.read(id);
+    if (!saved) throw Error("Project unavailable. Reopen Projects to see the current list.");
+    modal(
+        "Delete project?",
+        `<p><b>${esc(saved.data.name)}</b></p>
+ <p>This removes its tests, code and review decisions from this browser. It cannot be undone. To keep a copy, cancel and use Export while the project is open.</p>`,
+        "Delete project",
+        async () => {
+            if (!offline) await store.remove(id, saved.version);
+            if (id === projectId) await welcome();
+            else await projectMenu();
+            toast("Project deleted");
         },
     );
 }
@@ -230,13 +276,16 @@ async function projectMenu() {
     modal(
         "Projects",
         item("create", "New project") +
-            item("restore", "Restore trusted backup") +
+            item("openfile", "Open a draft or backup") +
             item("example", "Open a new example") +
             (saved.length ? '<p class="sub">Stored in this browser</p>' : "") +
             saved
                 .sort((a, b) => b.updated.localeCompare(a.updated))
                 .map((x) =>
-                    item("switch", x.data.name + " · " + new Date(x.updated).toLocaleString(), x.id),
+                        '<div class="saved">' +
+                        item("switch", x.data.name + " · " + new Date(x.updated).toLocaleString(), x.id) +
+                        glyph("delete", "trash", "Delete " + esc(x.data.name), x.id) +
+                        "</div>",
                 )
                 .join("") +
             '<p class="sub">Back up projects before clearing site data, switching browsers or moving this app.</p>',
