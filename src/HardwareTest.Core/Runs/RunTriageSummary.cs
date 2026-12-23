@@ -5,6 +5,7 @@ public sealed class RunTriageSummary
 {
     public StepResultRecord? FirstFail { get; init; }
     public int PathPassCount { get; init; }
+    public int PathSkippedCount { get; init; }
     public int PathFailCount { get; init; }
     public int TotalAttempts { get; init; }
     public string OperatorSummary { get; init; } = string.Empty;
@@ -29,7 +30,7 @@ public sealed class RunTriageSummary
             .ThenBy(a => a.AttemptNumber)
             .ThenBy(a => a.StepPath, StringComparer.OrdinalIgnoreCase)
             .ToList();
-        var firstFail = chronology.FirstOrDefault(a => !a.Passed);
+        var firstFail = chronology.FirstOrDefault(a => !a.Passed && a.OutcomeLabel != ObservationVerdict.Skipped);
         var latest = ledgers
             .Select(LatestAttempt)
             .Where(a => a is not null)
@@ -38,7 +39,8 @@ public sealed class RunTriageSummary
         var pathFail = latest.Count(a => a.OutcomeLabel == "Fail");
         var pathError = latest.Count(a => a.OutcomeLabel == "Error");
         var pathCancelled = latest.Count(a => a.OutcomeLabel == "Cancelled");
-        var pathPass = latest.Count(a => a.Passed);
+        var pathPass = latest.Count(a => a.Passed && a.OutcomeLabel != ObservationVerdict.Skipped);
+        var pathSkipped = latest.Count(a => a.OutcomeLabel == ObservationVerdict.Skipped);
         var totalAttempts = ledgers.Sum(l => l.AttemptCount > 0 ? l.AttemptCount : l.Attempts.Count);
 
         return new RunTriageSummary
@@ -46,9 +48,11 @@ public sealed class RunTriageSummary
             FirstFail = firstFail,
             PathPassCount = pathPass,
             PathFailCount = pathFail,
+            PathSkippedCount = pathSkipped,
             TotalAttempts = totalAttempts,
             Ledgers = ledgers,
-            OperatorSummary = FormatSummary(firstFail, pathFail, pathPass, pathError, pathCancelled),
+            OperatorSummary = FormatSummary(firstFail, pathFail, pathPass, pathError, pathCancelled)
+                + (pathSkipped > 0 ? $" {pathSkipped} skipped path(s)." : ""),
         };
     }
 
@@ -92,7 +96,11 @@ public sealed class RunTriageSummary
 
         var path = string.IsNullOrWhiteSpace(firstFail.StepPath) ? firstFail.StepId : firstFail.StepPath;
         if (pathFail + pathError + pathCancelled == 0 && firstFail.OutcomeLabel == "Fail")
-            return $"Earlier attempt failed: {path} — {firstFail.Message}. Latest results passed on {pathPass} path(s).";
+        {
+            return $"Earlier attempt failed: {path} — {firstFail.Message}."
+                + (pathPass > 0 ? $" Latest results passed on {pathPass} path(s)." : "");
+        }
+
         var counts = pathError + pathCancelled > 0 ? $"{pathFail} failed / {pathError} error / {pathCancelled} cancelled path(s)" : $"{pathFail} failed path(s)";
         return $"First nonpassing attempt in session: {path} — {firstFail.Message} ({counts})";
     }

@@ -68,6 +68,9 @@
         <ToggleButton Classes="filter-chip" Content="{Binding StepTree.SuiteCancelledCount, StringFormat=Cancelled {0}}"
                       IsChecked="{Binding StepTree.IsFilterCancelled, Mode=OneWay}" Command="{Binding StepTree.SetSuiteFilterCommand}"
                       CommandParameter="{x:Static vm:StepStatusFilter.Cancelled}" AutomationProperties.Name="Cancelled steps" Margin="0,0,4,4" />
+        <ToggleButton Classes="filter-chip" Content="{Binding StepTree.SuiteSkippedCount, StringFormat=Skipped {0}}"
+                      IsChecked="{Binding StepTree.IsFilterSkipped, Mode=OneWay}" Command="{Binding StepTree.SetSuiteFilterCommand}"
+                      CommandParameter="{x:Static vm:StepStatusFilter.Skipped}" AutomationProperties.Name="Skipped steps" Margin="0,0,4,4" />
       </WrapPanel>
       <TextBlock Text="Stages" FontWeight="SemiBold" Margin="0,4,0,0" />
     </StackPanel>

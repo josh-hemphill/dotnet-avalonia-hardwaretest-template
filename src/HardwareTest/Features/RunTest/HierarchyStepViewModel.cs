@@ -24,6 +24,7 @@ public partial class HierarchyStepViewModel : ReactiveObject
     }
 
     public OpenTapStepNode Node { get; }
+    internal string? CompletedGroupFailure { get; set; }
     public string Id { get; }
     public string Name { get; }
     public string Path { get; }

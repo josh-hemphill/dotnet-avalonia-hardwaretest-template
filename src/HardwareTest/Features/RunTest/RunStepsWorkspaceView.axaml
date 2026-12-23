@@ -141,6 +141,7 @@
                       CommandParameter="{x:Static vm:StepStatusFilter.Pending}" />
             <MenuItem Header="Show errors" Command="{Binding StepTree.SetStepFilterCommand}" CommandParameter="{x:Static vm:StepStatusFilter.Error}" />
             <MenuItem Header="Show cancelled steps" Command="{Binding StepTree.SetStepFilterCommand}" CommandParameter="{x:Static vm:StepStatusFilter.Cancelled}" />
+            <MenuItem Header="Show skipped steps" Command="{Binding StepTree.SetStepFilterCommand}" CommandParameter="{x:Static vm:StepStatusFilter.Skipped}" />
             <MenuItem Header="Search steps" Command="{Binding StepTree.FocusStepSearchCommand}" />
           </MenuFlyout>
         </Button.Flyout>

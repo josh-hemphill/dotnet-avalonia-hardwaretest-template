@@ -81,9 +81,26 @@
   }
 }
 
+// Use the same rows as Results. Skips remain visible but have their own count.
+#let verdict-rows(run) = run.at("samples", default: ()).filter(row => {
+  let verdict = row.at("rowVerdict", default: none)
+  verdict != none and verdict.trim() != ""
+})
+
+#let observation-summary(run) = {
+  let rows = verdict-rows(run)
+  let skipped = rows.filter(projection.skipped).len()
+  if skipped > 0 {
+    let evaluated = rows.len() - skipped
+    block(stroke: 0.6pt, inset: 7pt, width: 100%)[
+      *#evaluated evaluated rows / #skipped steps marked N/A (Skipped)*
+    ]
+  }
+}
+
 // Evaluated rows carry their own producer timestamps and verdicts.
 #let evaluated-results(run) = {
-  let rows = run.at("samples", default: ()).filter(row => row.at("rowVerdict", default: none) != none)
+  let rows = verdict-rows(run)
   if rows.len() > 0 [
     == Evaluated results
     #text(size: 8pt, table(
@@ -91,7 +108,8 @@
       inset: 4pt,
       table.header([Result], [Value], [Low], [High], [Unit], [Verdict], [Timestamp (UTC)]),
       ..rows.map(row => {
-        let number(key) = report-number(row.at(key, default: none))
+        let skipped = projection.skipped(row)
+        let number(key) = if skipped { "—" } else { report-number(row.at(key, default: none)) }
         let timestamp = row.at("timestamp", default: "").split("T")
         let time = timestamp.at(1, default: "").trim("+00:00", at: end)
         (
@@ -103,9 +121,18 @@
           number("value"),
           number("limitLow"),
           number("limitHigh"),
-          row.at("unit", default: ""),
-          row.at("rowVerdict"),
+          if skipped { "—" } else { row.at("unit", default: "") },
+          if skipped { "Skipped" } else { row.at("rowVerdict") },
           [#timestamp.at(0) #linebreak() #time],
+          ..if skipped {
+            let reason = row.at("skipReason", default: "")
+            let path = row.at("stepPath", default: "")
+            let execution = row.at("stepRunId", default: "")
+            (table.cell(colspan: 7)[
+              *N/A (Skipped)* · #if reason == "" [Reason not supplied] else { reason }
+              #if path != "" or execution != "" [#linebreak() #path · #execution]
+            ],)
+          } else { () },
         )
       }).flatten(),
     ))
@@ -120,7 +147,7 @@
       // Count each capture once instead of rescanning the whole run for each route.
       #let captures = (:)
       #for point in run.at("samples", default: ()) {
-        if point.at("sampleIndex", default: none) != none {
+        if not projection.skipped(point) and point.at("sampleIndex", default: none) != none {
           let key = repr(point.at("stepRunId", default: ""))
           captures.insert(key, captures.at(key, default: 0) + 1)
         }

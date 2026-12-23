@@ -435,6 +435,8 @@ public static class BenchReferenceEvaluator
         var matching = candidates.Where(sample => sample.ProducerStepId == rule.ProducerStepId).ToArray();
         if (matching.Length == 0)
             throw new InvalidOperationException("This acquisition has no samples for the declared metric and producer.");
+        if (matching.Any(sample => sample.IsSkipped))
+            throw new InvalidOperationException("A required reference observation was skipped.");
         if (matching.Any(sample => !double.IsFinite(sample.Value)))
             throw new InvalidOperationException("Measurement contains a nonfinite sample.");
         if (matching.Any(sample => sample.Unit is null || !string.Equals(sample.Unit, rule.Unit, StringComparison.Ordinal)))

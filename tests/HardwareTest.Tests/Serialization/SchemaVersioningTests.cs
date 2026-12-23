@@ -275,6 +275,7 @@ public sealed class SchemaVersioningTests
     [InlineData(5)]
     [InlineData(6)]
     [InlineData(7)]
+    [InlineData(8)]
     [InlineData(SchemaVersions.TestRunRecord)]
     public void Run_v4_remains_read_only_for_supported_readers(int current)
     {

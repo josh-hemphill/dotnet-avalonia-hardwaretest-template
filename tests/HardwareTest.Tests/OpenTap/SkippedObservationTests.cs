@@ -1,0 +1,405 @@
+using System.Text.Json;
+using HardwareTest.Core.Reporting;
+using HardwareTest.Core.Runs;
+using HardwareTest.Core.Serialization;
+using HardwareTest.Core.Settings;
+using HardwareTest.OpenTap.Host;
+using HardwareTest.OpenTap.Host.Worker;
+using HardwareTest.Tests.Fixtures;
+using HardwareTest.Tests.Time;
+using MiPdf;
+using MiPdf.Text;
+using OpenTap;
+using Xunit;
+
+namespace HardwareTest.Tests.OpenTap;
+
+[Collection("OpenTapSerial")]
+public sealed class SkippedObservationTests
+{
+    private sealed class Publisher(Action<ResultSource> publish, Verdict terminal = Verdict.Pass) : TestStep
+    {
+        public override void Run()
+        {
+            publish(Results);
+            UpgradeVerdict(terminal);
+        }
+    }
+
+    [AllowAnyChild]
+    private sealed class Container : TestStep
+    {
+        public override void Run()
+        {
+            _ = RunChildSteps();
+            UpgradeVerdict(Verdict.Pass);
+        }
+    }
+
+    private sealed class Frames : IProgress<OpenTapProgress>
+    {
+        public List<OpenTapProgress> Items { get; } = [];
+        public void Report(OpenTapProgress value) => Items.Add(value);
+    }
+
+    private static async Task<OpenTapRunSummary> Execute(TempDataDirectory temp, Frames frames, params TestStep[] steps)
+    {
+        var plan = new TestPlan();
+        foreach (var step in steps) plan.ChildTestSteps.Add(step);
+        var settings = new AppSettings { DataDirectory = temp.Path, UseMockVisa = true, ExportOpenTapResults = true };
+        using var context = new OpenTapRunContext(settings, Serilog.Log.Logger);
+        return await context.ExecuteAsync(plan, "Acceptance", null, null, frames, CancellationToken.None, "skip-test",
+            (_, _, _, _, _) => { }, (_, name) => "Acceptance/" + name, null, null, null);
+    }
+
+    private static Publisher Skip(string alias = "NA", Verdict terminal = Verdict.Pass, string reason = "Operator declined erase")
+        => new(results => results.PublishTable("Evaluated", ["Name", "Verdict", "SkipReason"],
+            new[] { "12.4" }, new[] { alias }, new[] { reason }), terminal)
+        { Name = "12.4 Memory" };
+
+    private static TestRunRecord Record(OpenTapRunSummary summary) => new()
+    {
+        RunId = summary.RunId,
+        PlanName = summary.PlanName,
+        ExecutionScope = RunExecutionScopes.FullSuite,
+        Steps = summary.Steps,
+        Samples = summary.Samples,
+        Result = summary.Result,
+        StartedAt = summary.StartedAt,
+        CompletedAt = summary.CompletedAt,
+    };
+
+    [Fact]
+    public async Task Mixed_publications_survive_wire_csv_storage_and_rendered_certification()
+    {
+        using var temp = new TempDataDirectory();
+        var frames = new Frames();
+        var step = new Publisher(results => results.PublishTable("Evaluated",
+            ["Name", "DisplayName", "Verdict", "Value", "LimitLow", "LimitHigh", "Reason"],
+            new[] { "12.1", "12.2" }, new[] { "Voltage", "Programming" }, new[] { "Pass", " N/A " },
+            new[] { 1.0, double.NaN }, new[] { 0.0, 7654321 }, new[] { 2.0, 8765432 }, new[] { "", "Factory only, withheld" }))
+        { Name = "12 Device" };
+        var summary = await Execute(temp, frames, step, Skip("skipped"));
+        Assert.True(summary.Result == RunResult.Passed, summary.ErrorMessage);
+        Assert.Equal(["Pass", "Skipped"], summary.Steps.Select(record => record.OutcomeLabel));
+        Assert.Contains("12.2", summary.Steps[0].OutcomeDetail);
+        Assert.False(summary.Steps[1].Passed);
+        Assert.Contains("Operator declined erase", summary.Steps[1].OutcomeDetail);
+
+        var progress = Assert.Single(frames.Items, frame => frame.Sample?.MetricKey == "12.2");
+        var live = JsonSerializer.Deserialize(JsonSerializer.Serialize(progress, WorkerJsonContext.Default.OpenTapProgress),
+            WorkerJsonContext.Default.OpenTapProgress)!;
+        Assert.Equal("Factory only, withheld", live.Sample!.SkipReason);
+        Assert.True(live.Sample.IsSkipped);
+        Assert.Contains("12.2", live.KeyValue);
+        Assert.Contains("Skipped", live.KeyValue);
+        Assert.DoesNotContain("NaN", live.KeyValue);
+        Assert.Equal(live.Sample.SkipReason, OpenTapProgressFrameDto.From(live).ToProgress().Sample!.SkipReason);
+        var wire = JsonSerializer.Serialize(summary, WorkerJsonContext.Default.OpenTapRunSummary);
+        var record = Record(JsonSerializer.Deserialize(wire, WorkerJsonContext.Default.OpenTapRunSummary)!);
+        var store = new FileRunStore(temp.RunsDirectory);
+        await store.SaveAsync(record);
+        var saved = (await store.LoadAsync(record.RunId))!;
+        var row = Assert.Single(saved.Samples, sample => sample.MetricKey == "12.2");
+        Assert.Equal("Programming", row.MetricDisplayName);
+        Assert.Equal("Skipped", row.RowVerdict);
+        Assert.Equal("Factory only, withheld", row.SkipReason);
+        Assert.Equal(step.Id, row.ProducerStepId);
+        Assert.Equal(live.Sample.StepRunId, row.StepRunId);
+        Assert.Equal("Acceptance/12 Device", row.StepPath);
+        Assert.True(double.IsNaN(row.Value));
+        Assert.Null(row.LimitLow);
+        Assert.Null(row.LimitHigh);
+        Assert.DoesNotContain("NaN", row.ToDisplayLine());
+        var triage = RunTriageSummary.FromRecord(saved);
+        Assert.Null(triage.FirstFail);
+        Assert.Equal(1, triage.PathPassCount);
+        Assert.Equal(1, triage.PathSkippedCount);
+        Assert.Equal(0, triage.PathFailCount);
+
+        var directory = store.GetRunDirectory(record.RunId);
+        var csv = string.Join("\n", Directory.GetFiles(Path.Combine(directory, "opentap-results"), "Evaluated*.csv").Select(File.ReadAllText));
+        Assert.Contains($"{row.StepRunId:D},12.2,Programming,Skipped,—,—,—,\"Factory only, withheld\"", csv);
+        Assert.Contains("12.4,Skipped,Operator declined erase,—", csv);
+        Assert.DoesNotContain("NaN", csv);
+        var data = await File.ReadAllBytesAsync(Path.Combine(directory, "run.json"));
+        _ = Assert.Throws<SchemaReadOnlyException>(() => DocumentSchemaGate.RequireCurrentHeader(data, SchemaDocumentTypes.TestRunRecord, 8));
+        saved.SchemaVersion = 8;
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.SaveAsync(saved));
+        saved = (await store.LoadAsync(record.RunId))!;
+
+        using var service = new TypstReportService(store, new AppSettings { DataDirectory = temp.Path });
+        using var pdf = PdfDocument.Open(await service.CompileReportAsync(saved, ReportKinds.Certification));
+        var text = PdfTextExtractor.ExtractText(pdf).Replace("\u200b", "").Replace("\u00ad", "");
+        Assert.Contains("1 evaluated rows / 2 steps marked N/A (Skipped)", text);
+        Assert.Contains("FULL SUITE PASSED", text);
+        Assert.Contains("12.2", text);
+        Assert.Contains("12.4", text);
+        Assert.Contains("Programming", text);
+        Assert.Contains("N/A (Skipped) · Factory only, withheld", text);
+        Assert.Contains("N/A (Skipped) · Operator declined erase", text);
+        Assert.DoesNotContain("NaN", text);
+        Assert.DoesNotContain("7654321", text);
+    }
+
+    [Theory]
+    [InlineData(Verdict.Pass, RunResult.Skipped, "Skipped")]
+    [InlineData(Verdict.NotSet, RunResult.Skipped, "Skipped")]
+    [InlineData(Verdict.Fail, RunResult.Failed, "Fail")]
+    [InlineData(Verdict.Error, RunResult.Error, "Error")]
+    [InlineData(Verdict.Aborted, RunResult.Cancelled, "Cancelled")]
+    public async Task Only_skipped_observations_never_override_engine_failures(Verdict engine, RunResult result, string label)
+    {
+        using var temp = new TempDataDirectory();
+        var summary = await Execute(temp, new(), Skip(terminal: engine));
+        Assert.Equal(result, summary.Result);
+        var step = Assert.Single(summary.Steps);
+        Assert.Equal(label, step.OutcomeLabel);
+        Assert.False(step.Passed);
+        Assert.True(Assert.Single(summary.Samples).IsSkipped);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Replayed_diagnostic_skip_preserves_selection_plot_defaults_and_simulation_in_status_pdf(bool scripted, bool list)
+    {
+        using var temp = new TempDataDirectory();
+        var frames = new Frames();
+        var selection = new RunSelectionEvidence("", "", new string('a', 64), list ? "" : "-meter",
+            RunExecutionScopes.DiagnosticSelection, null, null, true)
+        {
+            Roots = list ? new([new("memory", "Acceptance/12.4 Memory"), new("rail", "Acceptance/13 Rail")]) : null,
+        };
+        var simulation = scripted ? new RunSimulationEvidence("native-gpib", "digest", "training") : null;
+        var summary = await Execute(temp, frames, Skip("N/A"));
+        OpenTapRunRecordingStore.WriteBeside(temp.Path, "demo", frames.Items.Select(OpenTapProgressFrameDto.From),
+            summary with { Selection = selection, Simulation = simulation });
+        var replay = OpenTapRunRecordingStore.LoadBeside(temp.Path, "demo").Summary.ToSummary();
+        Assert.Equal(simulation, replay.Simulation);
+        Assert.Equal(selection, replay.Selection);
+        var run = Record(replay);
+        run.Selection = replay.Selection;
+        run.ExecutionScope = replay.ExecutionScope;
+        run.Simulation = replay.Simulation;
+        run.InitialPlotPolicy = new(true, 3, true, false);
+        var store = new FileRunStore(temp.RunsDirectory, scriptedRuns: scripted);
+        await store.SaveAsync(run);
+        using var service = new TypstReportService(store, new AppSettings { DataDirectory = temp.Path, ReportTypedPlotCap = 1 });
+        var saved = Assert.IsType<TestRunRecord>(await store.LoadAsync(run.RunId));
+        Assert.Equal(RunResult.Skipped, saved.Result);
+        Assert.Equal(simulation, saved.Simulation);
+        Assert.Equal(selection, saved.Selection);
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => service.CompileReportAsync(saved, ReportKinds.Certification));
+        var artifact = Assert.Single(await service.GenerateReportsAsync(saved, [ReportKinds.Status]));
+        Assert.Equal(run.InitialPlotPolicy, artifact.PlotPolicy);
+        using var pdf = PdfDocument.Open(await File.ReadAllBytesAsync(artifact.PdfPath));
+        var text = PdfTextExtractor.ExtractText(pdf).Replace("\u200b", "").Replace("\u00ad", "");
+        Assert.Contains("0 evaluated rows / 1 steps marked N/A (Skipped)", text);
+        Assert.Contains("12.4", text);
+        Assert.Contains("Operator declined erase", text);
+        Assert.DoesNotContain("NaN", text);
+
+        var reopened = Assert.IsType<TestRunRecord>(await store.LoadAsync(run.RunId));
+        Assert.Equal(selection, reopened.Selection);
+        Assert.Equal("Operator declined erase", Assert.Single(reopened.Samples).SkipReason);
+        Assert.Equal(run.InitialPlotPolicy, Assert.Single(reopened.Reports).PlotPolicy);
+        if (!list) return;
+
+        // The owner projection does not read sample bodies. It must retain the
+        // exact root list while the full member keeps its observation evidence.
+        var suites = new FileSuiteRunStore(store, temp.RunsDirectory);
+        await suites.SaveAsync(new SuiteRunRecord { SuiteRunId = "union", PlanRuns = [reopened] });
+        var member = Assert.Single((await suites.LoadAsync("union"))!.PlanRuns);
+        Assert.Equal(selection, member.Selection);
+        Assert.Equal("Operator declined erase", Assert.Single(member.Samples).SkipReason);
+        Directory.Delete(store.GetRunDirectory(run.RunId), recursive: true);
+        member.Selection = selection with { Roots = new([selection.Roots!.Items[0]]) };
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveAsync(member));
+        member.Selection = selection;
+        await store.SaveAsync(member);
+        var restored = Assert.IsType<TestRunRecord>(await store.LoadAsync(run.RunId));
+        Assert.Equal(selection, restored.Selection);
+        Assert.Equal(RunResult.Skipped, restored.Result);
+        Assert.Equal("Operator declined erase", Assert.Single(restored.Samples).SkipReason);
+    }
+
+    [Fact]
+    public async Task Container_pass_cannot_qualify_a_skipped_group()
+    {
+        using var temp = new TempDataDirectory();
+        var group = new Container { Name = "12" };
+        group.ChildTestSteps.Add(Skip());
+        var summary = await Execute(temp, new(), group);
+        Assert.Equal(RunResult.Skipped, summary.Result);
+        Assert.Equal(2, summary.Steps.Count);
+        Assert.All(summary.Steps, step => Assert.Equal("Skipped", step.OutcomeLabel));
+        var store = new FileRunStore(temp.RunsDirectory);
+        await store.SaveAsync(Record(summary));
+        var saved = (await store.LoadAsync(summary.RunId))!;
+        Assert.Equal(RunResult.Skipped, saved.Result);
+        using var reports = new TypstReportService(store, new AppSettings { DataDirectory = temp.Path });
+        using var pdf = PdfDocument.Open(await reports.CompileReportAsync(saved, ReportKinds.Certification));
+        var text = PdfTextExtractor.ExtractText(pdf);
+        Assert.Contains("0 evaluated rows / 1 steps marked N/A (Skipped)", text);
+        Assert.Contains("NOT CERTIFIED", text);
+        Assert.DoesNotContain("FULL SUITE PASSED", text);
+        saved.Result = RunResult.Passed;
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.SaveAsync(saved));
+    }
+
+    [Theory]
+    [InlineData(true, Verdict.Pass, "SKIPPED")]
+    [InlineData(true, Verdict.Fail, "FAIL")]
+    [InlineData(false, Verdict.Pass, "PASS")]
+    [InlineData(false, Verdict.Fail, "FAIL")]
+    public async Task Full_suite_status_banner_distinguishes_skips_from_pass_and_failure(bool skipped, Verdict engine, string expected)
+    {
+        using var temp = new TempDataDirectory();
+        var step = skipped ? Skip(terminal: engine) : new Publisher(results => results.PublishTable("Evaluated",
+            ["Name", "Verdict", "Value"], new[] { "12.5" }, new[] { engine.ToString() }, new[] { 0.0 }), engine);
+        var run = Record(await Execute(temp, new(), step));
+        var store = new FileRunStore(temp.RunsDirectory);
+        await store.SaveAsync(run);
+        using var reports = new TypstReportService(store, new AppSettings { DataDirectory = temp.Path });
+        using var pdf = PdfDocument.Open(await reports.CompileReportAsync(run, ReportKinds.Status));
+        var text = PdfTextExtractor.ExtractText(pdf);
+        Assert.Equal(expected, Assert.Single(new[] { "PASS", "FAIL", "SKIPPED" }, label => text.Contains(label, StringComparison.Ordinal)));
+    }
+
+    [Theory]
+    [InlineData("", 1.0, RunResult.Error)]
+    [InlineData("NotSet", 1.0, RunResult.Error)]
+    [InlineData("N/A?", 1.0, RunResult.Error)]
+    [InlineData("Pass", double.NaN, RunResult.Error)]
+    [InlineData("Fail", 1.0, RunResult.Failed)]
+    [InlineData("Cancelled", 1.0, RunResult.Cancelled)]
+    [InlineData("Error", 1.0, RunResult.Error)]
+    public async Task A_skip_does_not_hide_malformed_or_negative_rows(string verdict, double value, RunResult expected)
+    {
+        using var temp = new TempDataDirectory();
+        var summary = await Execute(temp, new(), new Publisher(results => results.PublishTable("Evaluated",
+            ["Name", "Value", "Verdict", "SkipReason"], new[] { "1", "2", "3" },
+            new[] { 1.0, value, 999.0 }, new[] { "Pass", verdict, "NA" }, new[] { "", "", "Refurbished" })));
+        Assert.Equal(expected, summary.Result);
+        var skipped = Assert.Single(summary.Samples, row => row.IsSkipped);
+        Assert.Equal("3", skipped.MetricKey);
+        Assert.True(double.IsNaN(skipped.Value));
+        Assert.False(Assert.Single(summary.Steps).Passed);
+    }
+
+    [Theory]
+    [InlineData("Pass", RunResult.Passed)]
+    [InlineData("Fail", RunResult.Failed)]
+    [InlineData("Cancelled", RunResult.Cancelled)]
+    [InlineData("Error", RunResult.Error)]
+    [InlineData("Pass", RunResult.Passed, "RowVerdict")]
+    [InlineData("Fail", RunResult.Failed, "RowVerdict")]
+    public async Task Mixed_siblings_include_a_negative_row_even_when_the_engine_says_pass(
+        string sibling, RunResult expected, string column = "Verdict")
+    {
+        using var temp = new TempDataDirectory();
+        var group = new Container { Name = "12" };
+        group.ChildTestSteps.Add(Skip());
+        group.ChildTestSteps.Add(new Publisher(results => results.PublishTable("Evaluated", ["Name", "Value", column],
+            new[] { "12.5" }, new[] { 1.0 }, new[] { sibling }))
+        { Name = "12.5 Rail" });
+        var summary = await Execute(temp, new(), group);
+        Assert.Equal(expected, summary.Result);
+        Assert.Equal("Skipped", summary.Steps[0].OutcomeLabel);
+        Assert.Equal(sibling, Assert.Single(summary.Samples, row => row.MetricKey == "12.5").RowVerdict);
+        Assert.Equal(sibling, summary.Steps[1].OutcomeLabel);
+        Assert.Equal(sibling, summary.Steps[2].OutcomeLabel);
+
+        var store = new FileRunStore(temp.RunsDirectory);
+        await store.SaveAsync(Record(summary));
+        var saved = Assert.IsType<TestRunRecord>(await store.LoadAsync(summary.RunId));
+        Assert.Equal(expected, saved.Result);
+        using var reports = new TypstReportService(store, new AppSettings { DataDirectory = temp.Path });
+        using var pdf = PdfDocument.Open(await reports.CompileReportAsync(saved, ReportKinds.Status));
+        var text = PdfTextExtractor.ExtractText(pdf).Replace("\u200b", "").Replace("\u00ad", "");
+        Assert.Contains("1 evaluated rows / 1 steps marked N/A (Skipped)", text);
+        Assert.Contains("N/A (Skipped) · Operator declined erase", text);
+        Assert.Contains("12.5", text);
+    }
+
+    [Fact]
+    public async Task Legacy_not_set_and_invalid_data_without_a_skip_keep_engine_semantics()
+    {
+        using var temp = new TempDataDirectory();
+        var summary = await Execute(temp, new(), new Publisher(results => results.PublishTable("Evaluated",
+            ["Name", "Value", "Verdict"], new[] { "12.3" }, new[] { double.NaN }, new[] { "NotSet" }), Verdict.NotSet));
+        Assert.Equal(RunResult.Unknown, summary.Result);
+        Assert.True(Assert.Single(summary.Steps).Passed);
+        Assert.False(Assert.Single(summary.Samples).IsSkipped);
+    }
+
+    [Fact]
+    public async Task Conflicting_verdict_columns_cannot_turn_a_skip_into_a_pass()
+    {
+        using var temp = new TempDataDirectory();
+        var summary = await Execute(temp, new(), new Publisher(results => results.PublishTable("Evaluated",
+            ["Name", "Value", "Verdict", "RowVerdict", "SkipReason"], new[] { "12.4" }, new[] { 1.0 },
+            new[] { "Pass" }, new[] { "Skipped" }, new[] { "No fixture" })));
+        Assert.Equal(RunResult.Error, summary.Result);
+        Assert.True(Assert.Single(summary.Samples).IsSkipped);
+    }
+
+    [Fact]
+    public async Task Blank_skip_reason_is_visible_but_cannot_be_accepted()
+    {
+        using var temp = new TempDataDirectory();
+        var summary = await Execute(temp, new(), Skip(reason: " "));
+        Assert.Equal(RunResult.Error, summary.Result);
+        Assert.True(Assert.Single(summary.Samples).IsSkipped);
+    }
+
+    [Fact]
+    public void A_late_skip_is_bound_to_the_original_execution_during_a_repeat()
+    {
+        var samples = new List<StoredSample>();
+        var steps = new List<StepResultRecord>();
+        var plan = new TestPlan();
+        var publisher = Skip();
+        plan.ChildTestSteps.Add(publisher);
+        var listener = new ProgressResultListener(null, samples, [], steps, [], (_, _, _, _, _) => { },
+            (_, _) => "12.4", plan, new FakeClock(DateTimeOffset.UtcNow));
+        var parent = Guid.NewGuid();
+        var first = new TestStepRun(publisher, parent, []);
+        listener.OnTestStepRunStart(first);
+        first.UpgradeVerdict(Verdict.Pass);
+        listener.OnTestStepRunCompleted(first);
+        var second = new TestStepRun(publisher, parent, []);
+        listener.OnTestStepRunStart(second);
+        listener.OnResultPublished(first.Id, new ResultTable("Evaluated",
+            [new("Name", new[] { "12.4" }), new("Verdict", new[] { "N/A" }), new("Reason", new[] { "No fixture" })]));
+        listener.OnResultPublished(second.Id, new ResultTable("Evaluated",
+            [new("Name", new[] { "12.4" }), new("Verdict", new[] { "Pass" }), new("Value", new[] { 1.0 })]));
+        second.UpgradeVerdict(Verdict.Pass);
+        listener.OnTestStepRunCompleted(second);
+        Assert.Equal(first.Id, samples[0].StepRunId);
+        Assert.Equal(second.Id, samples[1].StepRunId);
+        Assert.Equal("Skipped", steps[0].OutcomeLabel);
+        Assert.Contains("No fixture", steps[0].OutcomeDetail);
+        Assert.Equal("Pass", steps[1].OutcomeLabel);
+        Assert.Null(steps[1].OutcomeDetail);
+    }
+
+    [Fact]
+    public void Null_or_missing_cells_do_not_infer_a_skip()
+    {
+        var samples = new List<StoredSample>();
+        var listener = new ProgressResultListener(null, samples, [], [], [], (_, _, _, _, _) => { }, (_, _) => null,
+            new TestPlan(), new FakeClock(DateTimeOffset.UtcNow));
+        listener.OnResultPublished(Guid.NewGuid(), new ResultTable("Evaluated",
+            [new("Name", new[] { "A", "B", "C" }), new("Value", new object?[] { null, DBNull.Value, double.NaN }),
+                new("RowVerdict", new[] { "NA", "Pass", "" }), new("Reason", new[] { "Omitted", "", "" })]));
+        Assert.Equal([true, false, false], samples.Select(row => row.IsSkipped));
+        Assert.All(samples, row => Assert.True(double.IsNaN(row.Value)));
+        listener.OnResultPublished(Guid.NewGuid(), new ResultTable("Evaluated",
+            [new("Name", new[] { "D" }), new("Verdict", new[] { "Pass" })]));
+        Assert.Equal(3, samples.Count);
+    }
+}

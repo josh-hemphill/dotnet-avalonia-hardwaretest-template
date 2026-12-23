@@ -47,13 +47,17 @@ public sealed partial class RunExecutionViewModel
         };
     }
 
+    private static bool SkippedWithoutSteps(OpenTapRunSummary summary)
+        => summary.Result == RunResult.Skipped && summary.Steps.Count == 0;
+
     private void PublishRunOutcome(
         bool selectionOnly,
         string? selectionPath,
         string? selectionName,
         OpenTapRunSummary summary)
     {
-        _host.SyncHierarchyLive();
+        if (SkippedWithoutSteps(summary)) _stepTree.ClearRunState();
+        else _host.SyncHierarchyLive();
         _stepTree.ApplyStepResults(summary.Steps);
         _stepTree.ApplyAttemptTexts();
         if (summary.Result == RunResult.Passed && !_stepTree.HasFailedLeaves && _stepTree.IsFilteredToFail)
@@ -81,7 +85,7 @@ public sealed partial class RunExecutionViewModel
         if (_host is RunTestViewModel completedBoard) completedBoard.SetRunCompletionBanner(completionSeverity, _host.Status);
         else _host.SetBanner(completionSeverity, _host.Status);
         _stepDetail.AttemptSummaryChip = string.Empty;
-        if (!summary.DeliveryFailed && summary.WorkerLoss is null && selectionOnly
+        if (!summary.DeliveryFailed && summary.WorkerLoss is null && selectionOnly && !SkippedWithoutSteps(summary)
             && !string.IsNullOrWhiteSpace(selectionPath)
             && _attemptLedger.TryGetValue(selectionPath, out var ledger))
         {
@@ -163,7 +167,11 @@ public sealed partial class RunExecutionViewModel
         if (summary.DeliveryFailed)
             return WithDeliveryWarning((summary.Simulation is null ? "" : "Simulation · ") + $"Attempt ended with {summary.Result}.", summary);
         string status;
-        if (selectionOnly && !string.IsNullOrWhiteSpace(selectionPath))
+        if (SkippedWithoutSteps(summary))
+        {
+            status = $"Skipped. No step attempts recorded. Results entry {ShortId.Display(summary.RunId)}.";
+        }
+        else if (selectionOnly && !string.IsNullOrWhiteSpace(selectionPath))
         {
             _ = _attemptLedger.TryGetValue(selectionPath, out var ledger);
             var attemptNo = ledger?.AttemptCount ?? 1;
@@ -252,7 +260,7 @@ public sealed partial class RunExecutionViewModel
                 ledger.FailedCount++;
             }
 
-            ledger.LatestPassed = step.Passed;
+            ledger.LatestPassed = step.OutcomeLabel == ObservationVerdict.Skipped ? null : step.Passed;
             ledger.LatestMessage = step.Message;
             ledger.StepName = step.StepType;
         }

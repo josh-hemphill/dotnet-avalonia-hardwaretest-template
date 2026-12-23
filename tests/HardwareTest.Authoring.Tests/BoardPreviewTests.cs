@@ -337,6 +337,45 @@ public sealed class BoardPreviewTests : IDisposable
     }
 
     [Fact]
+    public void Recording_import_allows_a_named_NaN_only_for_an_explicit_skip_and_keeps_the_original_bytes()
+    {
+        var root = Temp();
+        File.WriteAllText(Path.Combine(root, "authoring.json"), """{"schemaVersion":2,"plansDirectory":"."}""");
+        var workspace = AuthoringWorkspaceLoader.Load(root);
+        var source = Path.Combine(Temp(), "run.json");
+        var skip = new StoredSample { MetricKey = "12.4", RowVerdict = "Skipped", SkipReason = "No adapter", Value = double.NaN };
+        var run = new TestRunRecord
+        {
+            PlanId = "board",
+            Samples = [new() { MetricKey = "VDC", Value = 2, RowVerdict = "Pass" }, skip],
+        };
+        void Write()
+        {
+            File.WriteAllText(source, JsonSerializer.Serialize(run, AppJsonContext.Default.TestRunRecord));
+        }
+
+        Write();
+        var imported = RunDatasetCatalog.Import(workspace, source, "mixed", "board");
+        Assert.Equal(File.ReadAllBytes(source), File.ReadAllBytes(imported.Path));
+        Assert.Equal("No adapter", imported.Run.Samples[1].SkipReason);
+        Assert.Equal("VDC", Assert.Single(RunDatasetBinder.SeriesByMetric(imported.Run)).Key);
+        skip.Value = double.PositiveInfinity;
+        Write();
+        _ = Assert.Throws<AuthoringWorkspaceException>(() => RunDatasetCatalog.Import(workspace, source, "infinite", "board"));
+        skip.Value = double.NaN;
+        skip.SkipReason = null;
+        Write();
+        _ = Assert.Throws<AuthoringWorkspaceException>(() => RunDatasetCatalog.Import(workspace, source, "no-reason", "board"));
+        skip.RowVerdict = "Pass";
+        Write();
+        _ = Assert.Throws<AuthoringWorkspaceException>(() => RunDatasetCatalog.Import(workspace, source, "absent", "board"));
+        skip.RowVerdict = "NA";
+        run.SchemaVersion = 8;
+        Write();
+        _ = Assert.Throws<AuthoringWorkspaceException>(() => RunDatasetCatalog.Import(workspace, source, "older", "board"));
+    }
+
+    [Fact]
     public void Import_is_atomic_contained_and_failure_preserves_selected_dataset()
     {
         var root = Temp();

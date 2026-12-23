@@ -232,8 +232,9 @@ public sealed partial class RunExecutionViewModel
 
         // A completed worker reply consumes the confirmed DUT even when its verdict was inconclusive.
         var terminal = summary.CompletedAt != default || summary.Result is RunResult.Passed or RunResult.Failed
-            or RunResult.Error or RunResult.Cancelled;
+            or RunResult.Error or RunResult.Cancelled or RunResult.Skipped;
         var interrupted = summary.DeliveryFailed || summary.WorkerLoss is not null || !terminal
+            || SkippedWithoutSteps(summary)
             || (summary.Steps.Count == 0 && summary.Result is RunResult.Unknown or RunResult.Cancelled or RunResult.Error);
         UpdateAttempts(admission.Evidence, interrupted ? [] : summary.Steps);
 

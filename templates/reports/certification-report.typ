@@ -1,4 +1,4 @@
-#import "lib/sample-chart.typ": evaluated-results, instrument-results
+#import "lib/sample-chart.typ": evaluated-results, instrument-results, observation-summary
 #import "lib/plot/report-plots.typ": report-plots
 #import "lib/spectrum-acceptance.typ": spectrum-acceptance
 
@@ -21,6 +21,8 @@
 - *Completed:* #sys.inputs.completedAt
 - *Sample count:* #sys.inputs.sampleCount
 - *Software:* #sys.inputs.appVersion (#sys.inputs.appCommit)
+
+#observation-summary(json("run.json"))
 
 == Notes
 #sys.inputs.notes

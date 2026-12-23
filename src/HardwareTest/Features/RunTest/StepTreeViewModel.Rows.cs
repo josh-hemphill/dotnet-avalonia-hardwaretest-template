@@ -256,6 +256,7 @@ public partial class StepTreeViewModel
     public void ApplyStepResults(IEnumerable<StepResultRecord> steps)
     {
         var finished = steps.ToArray();
+        var includesSkips = finished.Any(step => step.OutcomeLabel == ObservationVerdict.Skipped);
         ReplaceReferenceAcceptanceResults(finished.Where(step => step.StepType == "Bench reference acceptance"
             && step.StepId.StartsWith("reference:", StringComparison.Ordinal)).ToArray());
         var flat = StepHierarchy.Flatten(_fullHierarchy).ToList();
@@ -269,12 +270,17 @@ public partial class StepTreeViewModel
                 continue;
             }
 
-            var status = vm.IsReadOnlyEvidence ? step.Passed ? "Pass" : "Fail" : ResolveStatusText(step);
+            var status = vm.IsReadOnlyEvidence ? step.Passed ? "Pass" : "Fail"
+                : includesSkips && step.Message == "NotSet" ? "Pending" : ResolveStatusText(step);
             vm.StatusText = status;
             vm.Verdict = status;
             vm.Node.StatusText = status;
             vm.Node.Verdict = status;
             vm.ChipText = StatusChip.FromStatus(status);
+            if (vm.Children.Count > 0)
+                vm.CompletedGroupFailure = StatusChip.NeedsAttention(vm.ChipText) ? vm.ChipText : null;
+            if (status == ObservationVerdict.Skipped && step.OutcomeDetail is { } detail)
+                vm.KeyValue = vm.Node.KeyValue = vm.Extra = detail;
         }
 
         RollupParentStatuses();
@@ -314,6 +320,7 @@ public partial class StepTreeViewModel
 
         if (!string.IsNullOrWhiteSpace(statusText))
         {
+            if (statusText == "Running") vm.CompletedGroupFailure = null;
             vm.StatusText = statusText;
             vm.Node.StatusText = statusText;
         }
@@ -349,6 +356,7 @@ public partial class StepTreeViewModel
         ReplaceReferenceAcceptanceResults([]);
         foreach (var step in StepHierarchy.Flatten(_fullHierarchy))
         {
+            step.CompletedGroupFailure = null;
             step.Node.StatusText = "Pending";
             step.Node.Verdict = "NotSet";
             step.Node.KeyValue = null;
@@ -444,6 +452,7 @@ public partial class StepTreeViewModel
         SuiteFailedCount = chips.Count(c => c == "Fail");
         SuiteErrorCount = chips.Count(c => c == "Error");
         SuiteCancelledCount = chips.Count(c => c == "Cancelled");
+        SuiteSkippedCount = chips.Count(c => c == "Skipped");
         SuitePendingCount = chips.Count(c => !StatusChip.IsTerminal(c));
         this.RaisePropertyChanged(nameof(HasFailedLeaves));
     }

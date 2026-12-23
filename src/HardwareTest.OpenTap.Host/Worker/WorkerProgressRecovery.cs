@@ -159,7 +159,7 @@ internal sealed class WorkerProgressRecovery(string runId, long generation, long
             return Size(s.Channel) + Size(s.MetricKey) + Size(s.DisplayRole) + Size(s.Unit) + Size(s.StepPath)
                     + Size(s.LoopPath) + Size(s.CaptureId) + Size(s.CaptureCoordinateBasis) + Size(s.CaptureCoordinateUnit)
                     + Size(s.InstrumentValueText) + Size(s.AuthoredLogicalSlot) + Size(s.ActualOwnerSlot)
-                    + Size(s.WorkflowObservation?.TimingBasis);
+                    + Size(s.WorkflowObservation?.TimingBasis) + Size(s.SkipReason) + Size(s.MetricDisplayName);
         }
 
         return Size(frame.Message) + Size(frame.StepName) + Size(frame.StepPath) + Size(frame.StepId)
@@ -187,6 +187,11 @@ internal sealed class WorkerProgressRecovery(string runId, long generation, long
             s.LimitHigh, s.ElapsedMs, s.ProducerStepId, s.StepRunId, s.StepPath, s.LoopPath, s.IterationIndex,
             s.LoopRunId, s.IsCapture, s.SampleIndex, s.CaptureId, s.CaptureCoordinateBasis, s.CaptureCoordinate,
             s.CaptureCoordinateUnit, s.CaptureIntervalStart, s.CaptureCoordinateEnd, s.CaptureMaximum,
-            s.TimestampIsHostReceipt, s.InstrumentValueText, s.WorkflowObservation, s.AuthoredLogicalSlot, s.ActualOwnerSlot);
+            s.TimestampIsHostReceipt, s.InstrumentValueText, s.WorkflowObservation, s.AuthoredLogicalSlot, s.ActualOwnerSlot)
+        {
+            Skipped = s.IsSkipped,
+            SkipReason = s.SkipReason,
+            MetricDisplayName = s.IsSkipped ? s.MetricDisplayName : null,
+        };
     }
 }

@@ -95,7 +95,7 @@ Operator records the resolved policy as `initialPlotPolicy` at admission. Each w
 
 ### Upgrade and rollback
 
-Upgrade Authoring, deployment tools, Operator and the report library together before exporting defaults. New Authoring drafts use schema 5 and new runs use schema 8. The current release reads older drafts and retains writable run schemas 5, 6 and 7 without adding an initial policy.
+Upgrade Authoring, deployment tools, Operator and the report library together before exporting defaults. New Authoring drafts use schema 5 and new runs use schema 9. The current release reads older drafts and preserves writable run schemas 5 through 8. Versions 5 through 7 retain their original versions without an initial policy. Version 8 introduced that policy. Version 9 adds explicit skipped observations.
 
 For each report kind, regeneration uses the working copy’s saved settings, then the newest issued revision with recorded settings, then the run’s initial settings. Revision numbers determine which copy is newer, even if the list is out of order. Existing issued PDFs remain unchanged.
 

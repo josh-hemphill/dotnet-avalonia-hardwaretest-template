@@ -169,8 +169,8 @@ public static class RunDatasetCatalog
         RequireNoWorkerLoss(source.Run);
         RequireExpectedPlan(source.Run, expectedPlanId);
         if (!CanPreviewSamples(source.Run)) throw new AuthoringWorkspaceException("Unsupported recording schema cannot be imported.");
-        if (string.IsNullOrWhiteSpace(source.Run.PlanId) || source.Run.Samples.Any(sample => !double.IsFinite(sample.Value) || string.IsNullOrWhiteSpace(sample.EffectiveMetricKey)))
-            throw new AuthoringWorkspaceException("Recording requires a plan id and finite sample values.");
+        if (string.IsNullOrWhiteSpace(source.Run.PlanId) || !HasImportableSamples(source.Run))
+            throw new AuthoringWorkspaceException("Recording requires a plan id, named observations and finite values for all measurements.");
         if (string.IsNullOrWhiteSpace(destinationName) || destinationName.StartsWith(".import-", StringComparison.Ordinal) || destinationName != Path.GetFileName(destinationName)
             || destinationName is "." or ".." || destinationName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
         {
@@ -196,7 +196,7 @@ public static class RunDatasetCatalog
             RequireExpectedPlan(validated.Run, expectedPlanId);
             if (validated.Run.PlanId != source.Run.PlanId || !CanPreviewSamples(validated.Run)
                 || validated.RecordingSnapshot?.Json != source.RecordingSnapshot?.Json
-                || validated.Run.Samples.Any(sample => !double.IsFinite(sample.Value) || string.IsNullOrWhiteSpace(sample.EffectiveMetricKey)))
+                || !HasImportableSamples(validated.Run))
             {
                 throw new AuthoringWorkspaceException("Recording changed during import; retry.");
             }
@@ -209,6 +209,14 @@ public static class RunDatasetCatalog
             if (Directory.Exists(temporary)) Directory.Delete(temporary, true);
         }
     }
+
+    // Explicit skips carry a named NaN placeholder on disk. Keep the original
+    // bytes for replay while excluding those observations from formula inputs.
+    private static bool HasImportableSamples(TestRunRecord run) => run.Samples.All(sample =>
+        !string.IsNullOrWhiteSpace(sample.EffectiveMetricKey)
+        && (double.IsFinite(sample.Value)
+            || (run.SchemaVersion >= SchemaVersions.SkippedObservations && sample.IsSkipped
+                && !string.IsNullOrWhiteSpace(sample.SkipReason) && double.IsNaN(sample.Value))));
 
     private static void RequireExpectedPlan(TestRunRecord run, string expectedPlanId)
     {

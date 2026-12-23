@@ -11,7 +11,7 @@ public static class RunDatasetBinder
         RunDatasetCatalog.RequireNoWorkerLoss(run);
         var candidates = run.Samples.Where(sample => string.Equals(sample.EffectiveMetricKey, key, StringComparison.OrdinalIgnoreCase)).ToArray();
         if (candidates.Any(sample => sample.ProducerStepId is not null)) candidates = [.. candidates.Where(sample => sample.ProducerStepId == producer)];
-        return candidates.GroupBy(sample => (sample.ProducerStepId, sample.StepRunId, sample.StepPath, sample.LoopRunId, sample.LoopPath, sample.IterationIndex))
+        return candidates.Where(sample => !sample.IsSkipped).GroupBy(sample => (sample.ProducerStepId, sample.StepRunId, sample.StepPath, sample.LoopRunId, sample.LoopPath, sample.IterationIndex))
             .Select(group => (IReadOnlyList<StoredSample>)[.. group]).ToArray();
     }
 
@@ -21,7 +21,7 @@ public static class RunDatasetBinder
         ArgumentNullException.ThrowIfNull(run);
         RunDatasetCatalog.RequireNoWorkerLoss(run);
         return run.Samples
-            .Where(sample => !string.IsNullOrWhiteSpace(sample.EffectiveMetricKey))
+            .Where(sample => !sample.IsSkipped && !string.IsNullOrWhiteSpace(sample.EffectiveMetricKey))
             .GroupBy(sample => sample.EffectiveMetricKey, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(
                 group => group.Key,

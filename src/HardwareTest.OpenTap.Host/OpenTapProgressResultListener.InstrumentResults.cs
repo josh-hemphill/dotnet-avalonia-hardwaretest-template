@@ -98,6 +98,7 @@ internal sealed partial class ProgressResultListener
         }
 
         var reading = rows[0];
+        ObserveRow(stepRunId, reading, evaluated: false);
         var detail = reading.InstrumentStatus == "Overload"
             ? $"{reading.Channel} — Overload: no valid measurement ({reading.Unit}). Check the signal and configured range before retrying."
             : FormatSampleKey(reading);

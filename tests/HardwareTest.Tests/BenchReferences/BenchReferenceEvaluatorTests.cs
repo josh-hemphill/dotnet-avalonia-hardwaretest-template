@@ -61,6 +61,7 @@ public sealed class BenchReferenceEvaluatorTests
     [InlineData(5)]
     [InlineData(6)]
     [InlineData(7)]
+    [InlineData(8)]
     public void Diagnostic_runs_cannot_qualify_but_existing_reference_acquisitions_remain_eligible(int version)
     {
         var source = Source();

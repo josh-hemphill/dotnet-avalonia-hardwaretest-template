@@ -14,7 +14,7 @@ public sealed partial class ProcedureEditorSession
         if (caseId is null) return null;
         var bands = Index.ByTable["criteria"].Where(row => row.Parent?.Item.Name == caseId)
             .Where(row => selected?.Table != "criteria" || row.Item.Id == selected.Item.Id).ToArray();
-        var scores = recording.Run.Samples.Where(sample => sample.RowVerdict is not null
+        var scores = recording.Run.Samples.Where(sample => !sample.IsSkipped && sample.RowVerdict is not null
             && sample.EffectiveMetricKey.StartsWith(caseId + ".", StringComparison.Ordinal)).ToArray();
         var lines = new List<string>();
         foreach (var sample in scores)
