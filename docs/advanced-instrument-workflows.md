@@ -59,7 +59,7 @@ Set each transcript's `version` to 2. Its `scenario` must match the approval. Li
 
 Operator selects the program before starting its Worker. Changing the program or approved script starts a new Worker. A repeated run of the same program restarts its cursors. For a diagnostic such as `Native GPIB 'GPIB247::6::INSTR', operation 2: request byte mismatch.`, compare the second operation on that address against the driver's exact command including line termination. Review and approve any replacement bytes before rebuilding the station.
 
-Use the matching deployment tool, Operator and Worker (protocol 10). Older deployment tools reject the plural recipe or its receipt. A release must confirm each approved digest during validation. Roll back by stopping the Worker and restoring the matching earlier release, recipe, settings and scripts together in a separate installation. Retain training evidence separately.
+Use the matching deployment tool, Operator and Worker (protocol 11). Older deployment tools reject the plural recipe or its receipt. A release must confirm each approved digest during validation. Roll back by stopping the Worker and restoring the matching earlier release, recipe, settings and scripts together in a separate installation. Retain training evidence separately.
 
 ## Qualify native GPIB safety stop on a bench
 
@@ -81,7 +81,7 @@ Provision Operator with the approved supervisor certificate fingerprints as comm
 
 ## Diagnose an unresponsive Worker after a stop
 
-Deploy Operator and Worker together and restart Operator after updating them. Startup requires version 10 of the private Worker protocol (verified execution scope, station I/O timeouts, explicit skips, saved slot assignments on each plan load and native GPIB scenario acknowledgement) and confirmation of the isolated stop watchdog. If either check fails, verify that the deployed Worker executable and Operator came from the same build. For rollback, drain active runs and restore the previous pair and its [matching station configuration](station-transport-and-acceptance.md#set-a-transfer-timeout) together. Slot assignments use the existing plan and station file formats.
+Deploy Operator and Worker together and restart Operator after updating them. Startup requires version 11 of the private Worker protocol (verified execution scope, station I/O timeouts, explicit skips, saved slot assignments on each plan load, native GPIB scenario acknowledgement and a dedicated commissioning request) and confirmation of the isolated stop watchdog. If either check fails, verify that the deployed Worker executable and Operator came from the same build. For rollback, drain active runs and restore the previous pair and its [matching station configuration](station-transport-and-acceptance.md#set-a-transfer-timeout) together. Slot assignments use the existing plan and station file formats.
 
 See [electrical shutdown recovery](electrical-shutdown-recovery.md) for the inspection checklist and the limits of the worker shutdown simulation.
 

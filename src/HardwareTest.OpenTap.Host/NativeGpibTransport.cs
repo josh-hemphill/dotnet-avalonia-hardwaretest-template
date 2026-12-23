@@ -107,10 +107,13 @@ internal sealed class NativeGpibTransport
     public IScpiConnector RouteConnector(IVisaBroker managed, TimeSpan timeout)
         => new RoutingConnector(this, new BrokerDeviceConnector(managed, timeout), timeout);
 
-    private sealed class RoutingConnector(NativeGpibTransport native, IScpiConnector managed, TimeSpan timeout) : IScpiConnector
+    internal IScpiConnector IdentityConnector(TimeSpan timeout) => new RoutingConnector(this, null, timeout);
+
+    private sealed class RoutingConnector(NativeGpibTransport native, IScpiConnector? managed, TimeSpan timeout) : IScpiConnector
     {
         public IMessageIo Open(DriverOpenContext context) => native._routes.TryGetValue(HostBusOwnership.ResolveOpenAddress(context.Candidate.Endpoint.Address), out var route)
-            ? native.Open(context, route, timeout) : managed.Open(context);
+            ? native.Open(context, route, timeout) : managed?.Open(context)
+                ?? throw new InvalidOperationException("The selected native route is unavailable.");
     }
 
     // Keep compilation of this method behind the native route and adapter load.

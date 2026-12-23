@@ -302,15 +302,20 @@ public static class OpenTapWorkerServer
                     }
 
                 case WorkerProtocol.Run:
+                case WorkerProtocol.QueryStationIdentity:
                     {
                         var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerRunRequest)
                                   ?? new WorkerRunRequest();
+                        var identityRequest = method == WorkerProtocol.QueryStationIdentity;
+                        if (identityRequest != (req.IdentityTarget is not null))
+                            throw new InvalidOperationException("Identity requests require an explicit program slot and separate method.");
                         var progress = new SynchronousProgress<OpenTapProgress>(
                             p => writeEvent(envelope.Id, WorkerProtocol.Progress, p));
                         // The Worker owns this token before dispatch. Abort can cancel the attempt
                         // even if the OpenTAP execution context has yet to be created.
                         var summary = await requireSession()
                             .RunWorkerAsync(progress, admittedRunControl!, req.RunId,
+                                identity: req.IdentityTarget,
                                 expected: req.Admission ?? throw new InvalidOperationException("Missing execution scope. Load a plan and verify the current selection before running."))
                             .ConfigureAwait(false);
                         WriteRunOutcome(summary);
@@ -619,7 +624,7 @@ public static class OpenTapWorkerServer
         public async Task<WorkerEnvelope> InvokeAsync(WorkerEnvelope envelope)
         {
             WorkerEnvelope? response = null;
-            using var progressPump = envelope.Method is WorkerProtocol.Run or WorkerProtocol.RunSelection ? new ProgressPump(rpc) : null;
+            using var progressPump = envelope.Method is WorkerProtocol.Run or WorkerProtocol.RunSelection or WorkerProtocol.QueryStationIdentity ? new ProgressPump(rpc) : null;
             using var runCancellation = progressPump is null ? null : new CancellationTokenSource();
             using var admittedControl = progressPump is null ? null : new OpenTapRunControlState();
             AcceptedRun? ownedRun = null;

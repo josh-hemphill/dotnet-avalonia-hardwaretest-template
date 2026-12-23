@@ -1,0 +1,239 @@
+using System.Threading;
+using HardwareTest.Core.Hardware;
+using HardwareTest.Core.Settings;
+using HardwareTest.OpenTap.Host;
+using ReactiveUI;
+
+namespace HardwareTest.Features.Instruments;
+
+public partial class InstrumentsViewModel
+{
+    private static readonly TimeSpan IdnTimeout = TimeSpan.FromSeconds(5);
+
+    public string IdentityAction => _inventory?.NativeRoute(
+        SelectedVisa?.Resource ?? SelectedOpenTap?.Address ?? SelectedSlot?.EffectiveResource ?? string.Empty) is null
+        ? "Query *IDN?" : "Query identity";
+
+    private bool MatchesIdentity(StationIdnRecord record, ProgramCatalogEntry program, string address)
+    {
+        if (record.Resource != address || record.NativeRoute != _inventory?.NativeRoute(address)) return false;
+        return record.NativeRoute is null || (record.NativePlanSha256 == program.PlanSha256
+            && record.NativeSidecarSha256 == program.SidecarSha256
+            && record.SimulationDigest == _inventory?.SimulationDigest(program.Id));
+    }
+
+    private async Task QueryNativeIdentityAsync(StationSlotInventory inventory, NativeGpibEndpoint route)
+    {
+        const string manual = "Verify the model and asset label manually.";
+        const string changed = "The selected slot, program or station connection changed. Refresh slots and query again.";
+        var slot = SelectedSlot;
+        bool Unambiguous()
+        {
+            return SlotOverrides.Count(item =>
+                string.Equals(item.PlanId, slot?.PlanId, StringComparison.OrdinalIgnoreCase)
+                && (string.Equals(item.SlotName, slot?.SlotName, StringComparison.OrdinalIgnoreCase)
+                    || item.EffectiveResource == route.Address)) == 1;
+        }
+
+        if (_hostCatalog is not IOpenTapStationIdentity worker
+            || slot?.Program is not { LoadKind: ProgramLoadKind.TapPlanFile, PlanSha256: { } hash } program
+            || !Unambiguous() || slot.EffectiveResource != route.Address || slot.SupportsIdentityQuery != true)
+        {
+            Status = "Select one registered program slot with a supported native identity query. " + manual;
+            return;
+        }
+
+        var target = new StationIdentityTarget(program.Id, program.Path, new(hash, program.SidecarSha256),
+            slot.SlotName, slot.SavedOverride, slot.OverrideResource.Trim(), route, slot.UseMockVisa, inventory.SimulationDigest(program.Id));
+        var version = slot.BindingVersion;
+        var visa = SelectedVisa;
+        var openTap = SelectedOpenTap;
+        var session = _operatorSession;
+        var sessionId = session?.SessionId;
+        var dut = !slot.UseMockVisa ? session?.ToDutIdentity() : new DutIdentity("");
+        bool CurrentSession()
+        {
+            return slot.UseMockVisa || (session is { CanRun: true } && session.ProgramId == program.Id
+                && session.ProgramPath == program.Path && session.SessionId == sessionId && session.ToDutIdentity() == dut
+                && !string.IsNullOrWhiteSpace(dut?.Serial) && !string.IsNullOrWhiteSpace(dut.OperatorName));
+        }
+
+        if (dut is null || !CurrentSession())
+        {
+            Status = "Select this program in Run and confirm DUT serial, operator and required program inputs first. " + manual;
+            return;
+        }
+
+        void RequireCurrent()
+        {
+            var settings = _settingsStore.AppSettings;
+            if (!ReferenceEquals(inventory, _inventory) || !ReferenceEquals(SelectedSlot, slot) || !SlotOverrides.Contains(slot)
+                || !ReferenceEquals(visa, SelectedVisa) || !ReferenceEquals(openTap, SelectedOpenTap)
+                || slot.BindingVersion != version || slot.SupportsIdentityQuery != true || slot.EffectiveResource != route.Address
+                || !Unambiguous() || !CurrentSession() || (_visaModeController?.EffectiveUseMockVisa ?? settings.UseMockVisa) != slot.UseMockVisa)
+            {
+                throw new InvalidOperationException(changed);
+            }
+            target.RequireCurrent(settings);
+        }
+
+        try
+        {
+            IsBusy = true;
+            Status = $"Querying {slot.SlotName} through its native driver…";
+            RequireCurrent();
+            using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+            await worker.QueryStationIdentityAsync(target, dut, reply => RunOnUiAsync(() =>
+            {
+                deadline.Token.ThrowIfCancellationRequested();
+                RequireCurrent();
+                if (reply.Target != target) throw new InvalidOperationException(changed);
+                var (_, _, _, _, summary) = VisaResourceParser.FormatIdn(reply.Identity);
+                if (string.IsNullOrWhiteSpace(summary)) throw new InvalidOperationException("The instrument returned no identity.");
+                var recorded = PersistIdn(slot, route.Address, reply.Identity, summary, target);
+                Status = recorded ? $"Recorded {summary} for {slot.PlanDisplayName} / {slot.SlotName} at {route.Address}."
+                    : $"Identity {summary} at {route.Address}. No station record was saved.";
+                RefreshCommission();
+            }), deadline.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            await RunOnUiAsync(() => Status = $"Identity query stopped for {route.Address}. {manual}").ConfigureAwait(false);
+        }
+        catch (Exception error)
+        {
+            await RunOnUiAsync(() => Status = $"Identity query unavailable. {error.Message} {manual}").ConfigureAwait(false);
+        }
+        finally
+        {
+            await RunOnUiAsync(() => IsBusy = false).ConfigureAwait(false);
+        }
+    }
+
+    private async Task QuerySelectedIdnAsync()
+    {
+        var queriedVisa = SelectedVisa;
+        var queriedOpenTap = SelectedOpenTap;
+        var address = queriedVisa?.Resource ?? queriedOpenTap?.Address;
+        var supports = queriedVisa?.SupportsMessageQuery ?? queriedOpenTap?.SupportsMessageQuery ?? false;
+        if (string.IsNullOrWhiteSpace(address) && SelectedSlot is not null)
+        {
+            if (SelectedSlot.IsStationSerial)
+            {
+                Status = SelectedSlot.StationSerialHint;
+                return;
+            }
+            address = SelectedSlot.EffectiveResource;
+            supports = VisaResourceParser.Parse(address).SupportsMessageQuery;
+        }
+
+        if (string.IsNullOrWhiteSpace(address))
+        {
+            Status = "Select a VISA or OpenTAP resource, or a bound slot, to query.";
+            return;
+        }
+
+        if (!supports)
+        {
+            Status = $"Skipping *IDN? for '{address}' (interface not typically message-based). Verify the model and asset label manually.";
+            return;
+        }
+
+        // An explicitly selected matching slot identifies the diagnostic target.
+        // Discovery alone must account for every matching declaration, rather
+        // than depend on the display ordering of shared-address slots.
+        var inventory = _inventory;
+        var target = inventory?.ResolveManagedQueryAddress(address);
+        var boundSlots = SlotsForIdentityQuery(address, inventory?.NativeRoute(address)?.Address ?? target, out var queriedSlot);
+        if (boundSlots.Any(slot => !string.IsNullOrWhiteSpace(slot.ConfigurationIssue)
+            || !string.IsNullOrWhiteSpace(slot.ConfigurationWarning)))
+        {
+            Status = "Resolve device configuration and station commissioning for the matching plan slot(s) before querying identity: "
+                + string.Join(", ", boundSlots.Where(slot => !string.IsNullOrWhiteSpace(slot.ConfigurationIssue)
+                    || !string.IsNullOrWhiteSpace(slot.ConfigurationWarning)).Select(slot => slot.PlanId + "/" + slot.SlotName))
+                + ". Verify the model and asset label manually.";
+            return;
+        }
+        if (inventory?.NativeRoute(address) is { } route)
+        {
+            await QueryNativeIdentityAsync(inventory, route).ConfigureAwait(false);
+            return;
+        }
+
+        bool CurrentConnection()
+        {
+            return ReferenceEquals(_inventory, inventory)
+                && inventory?.StillAllowsManagedQuery(address, _settingsStore.AppSettings,
+                    _visaModeController?.EffectiveUseMockVisa ?? _settingsStore.AppSettings.UseMockVisa) == true;
+        }
+        if (target is null || boundSlots.Any(slot => slot.SupportsIdentityQuery == false) || !CurrentConnection())
+        {
+            Status = "Identity query is unavailable for this device on the station connection. Verify the model and asset label manually.";
+            return;
+        }
+
+        IDisposable? lease = null;
+        if (_bench is not null && !_bench.TryEnter(BenchOperation.IdQuery, out lease, out var busy))
+        {
+            Status = busy;
+            return;
+        }
+
+        try
+        {
+            Status = $"Querying *IDN? on {address}…";
+            using var cts = new CancellationTokenSource(IdnTimeout);
+            try
+            {
+                await RunOnUiAsync(() => IsBusy = true).ConfigureAwait(false);
+                await using var session = await _visaSessions.OpenAsync(target, cts.Token).ConfigureAwait(false);
+                var raw = await session.QueryAsync("*IDN?", cts.Token).ConfigureAwait(false);
+                var (_, _, _, _, summary) = VisaResourceParser.FormatIdn(raw);
+                await RunOnUiAsync(() =>
+                {
+                    if (!CurrentConnection())
+                    {
+                        Status = "The station connection changed. Refresh slots and query again.";
+                        return;
+                    }
+                    if (queriedVisa is not null)
+                    {
+                        queriedVisa.IdnRaw = raw;
+                        queriedVisa.IdnSummary = summary;
+                        queriedVisa.RaisePropertyChanged(nameof(DiscoveredResourceItem.HasIdn));
+                    }
+                    else if (queriedOpenTap is not null)
+                    {
+                        queriedOpenTap.IdnRaw = raw;
+                        queriedOpenTap.IdnSummary = summary;
+                        queriedOpenTap.RaisePropertyChanged(nameof(OpenTapDiscoveredResourceItem.HasIdn));
+                    }
+
+                    var recorded = PersistIdn(queriedSlot, target, raw, summary);
+                    Status = string.IsNullOrWhiteSpace(summary)
+                        ? $"*IDN? returned empty for {address}."
+                        : recorded
+                            ? $"IDN {address}: {summary}. Recorded for {queriedSlot!.PlanDisplayName} / {queriedSlot.SlotName}."
+                            : $"IDN {address}: {summary}. Not recorded to a program slot; select its bound slot and query again.";
+                    RefreshCommission();
+                }).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                await RunOnUiAsync(() => Status = $"*IDN? timed out for {address}.").ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                await RunOnUiAsync(() => Status = $"*IDN? failed for {address}: {ex.Message}").ConfigureAwait(false);
+            }
+            finally
+            {
+                await RunOnUiAsync(() => IsBusy = false).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            lease?.Dispose();
+        }
+    }
+}

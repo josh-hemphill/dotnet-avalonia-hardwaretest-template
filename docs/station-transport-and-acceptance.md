@@ -45,6 +45,12 @@ Operator displays a saved identity only when its exact resolved address and mock
 
 This inspection opens no equipment. Ordinary mock VISA ignores physical route defaults. An approved scripted native simulation uses its configured routes and mock serial mappings. A ready slot describes the installation settings only. Run still checks the selected steps and station policy. Changes to the station connection invalidate pending identity replies. Refresh the slots before trying again. Generic VISA identity queries are unavailable on native boards or for mock targets in physical mode. The resolved address must support message queries even when the discovery list shows a USB or other message-based alias. Verify the model and asset label manually using the device procedure.
 
+### Query a registered instrument
+
+For a physical connection, first select the program in **Run** and confirm the DUT serial, operator and required program inputs. In **Instruments**, select the matching program and slot, check its effective address and choose **Query identity**. A private Worker checks the program, station assignment and native capabilities. Under exclusive bench ownership it opens just that resource, calls the configured driver’s `QueryIdentity` and closes the resource. The selected Run plan stays loaded. This operation produces no test result.
+
+An approved simulation needs a script for that exact exchange, such as [the meter identity example](../starters/test-set/native-scenarios/meter-id.json). A script that expects additional operations cannot confirm a standalone identity query. Simulated identities are kept separate from physical commissioning. If multiple slots in the same program resolve to one address, select a unique binding before retrying. For an unsupported model, unresolved binding or unavailable Worker, verify the model and asset label manually using the device procedure.
+
 ### Set a transfer timeout
 
 For a slow scope acquisition or counter reading, enter the per-transfer **I/O timeout** under the endpoint in Operator or set `ioTimeoutMilliseconds` in the recipe or settings. Use 100 through 120000 whole milliseconds. The example allows 30 seconds on GPIB0 address 7. The plan can supply the driver even when the station declares only the address and timeout. Save and restart Operator after editing a route.
