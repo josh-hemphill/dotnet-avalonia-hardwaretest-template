@@ -2,6 +2,7 @@ using System.Text;
 using HardwareTest.Core.Runs;
 using HardwareTest.OpenTap.Host;
 using HardwareTest.OpenTap.Host.Worker;
+using HardwareTest.OpenTap.Plugins.Basic;
 using StreamJsonRpc;
 
 // Test-only peer. Exercise real callback admission, framing, watchdog, EOF and
@@ -14,7 +15,7 @@ internal sealed class WorkerLossFixture(JsonRpc rpc, Stream output, string scena
         PlanLoadId = Guid.NewGuid(),
         LoadedPlanName = "Worker loss fixture",
         LoadedPlanPath = SampleProgramFactory.EmbeddedName,
-        StepTree = scenario is "skipped" or "skipped-crash"
+        StepTree = scenario is "skipped" or "skipped-crash" or "guarded-crash"
             ? [new() { Id = "scope", Name = "Scope", Path = "Scope" }, new() { Id = "extra", Name = "Extra", Path = "Extra" }]
             : [new() { Id = "scope", Name = "Scope", Path = "Scope" }],
     };
@@ -107,6 +108,31 @@ internal sealed class WorkerLossFixture(JsonRpc rpc, Stream output, string scena
         }
         _previousId = request.Id;
         await Send(new() { Message = "starting", StepId = "scope", StepPath = "Scope", StatusText = "Running" });
+        if (scenario == "guarded-crash")
+        {
+            var prompt = OperatorInteractionRequest.ConfirmOnly("Check simulated alignment") with
+            {
+                Readout = new("Meter", "V") { Target = 1, LimitLow = 0.95, LimitHigh = 1.05, RequireInRange = true },
+            };
+            await Send(new()
+            {
+                Message = prompt.Message,
+                AwaitingOperator = true,
+                InteractionRequest = prompt,
+                OperatorPromptMessage = prompt.Message,
+                StatusText = "Awaiting operator",
+            });
+            await Send(new()
+            {
+                Message = "",
+                AwaitingOperator = true,
+                IsInteractionUpdate = true,
+                OperatorPromptMessage = prompt.Message,
+                KeyValue = "live voltage",
+                InteractionRequest = prompt with { Readout = prompt.Readout! with { Value = 1 }, ReadoutSequence = 1 },
+            });
+            Environment.Exit(42);
+        }
         if (scenario is "skipped" or "skipped-crash")
         {
             var skipped = new StoredSample

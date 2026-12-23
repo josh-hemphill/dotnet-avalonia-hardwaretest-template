@@ -748,6 +748,7 @@ public static class OpenTapWorkerServer
                         }
                         return await Task.Run(() =>
                         {
+                            bool? accepted = null;
                             if (idleAbort)
                             {
                                 RequireSession().Abort();
@@ -766,14 +767,16 @@ public static class OpenTapWorkerServer
                             else
                             {
                                 var request = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerResumeRequest);
-                                controlTarget!.Control.Resume(request?.Response, request?.TransportOnly == true);
+                                accepted = controlTarget!.Control.TryResume(request?.Response, request?.TransportOnly == true);
                             }
+                            var snapshot = RequireSnapshot();
+                            snapshot.OperatorResponseAccepted = accepted;
                             return new WorkerEnvelope
                             {
                                 Id = envelope.Id,
                                 Method = envelope.Method,
                                 Ok = true,
-                                Payload = WorkerProtocol.SerializePayload(RequireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot)
+                                Payload = WorkerProtocol.SerializePayload(snapshot, WorkerJsonContext.Default.WorkerSnapshot)
                             };
                         }).ConfigureAwait(false);
                     }

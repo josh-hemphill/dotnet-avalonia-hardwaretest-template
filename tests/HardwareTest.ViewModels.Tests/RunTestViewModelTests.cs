@@ -1582,6 +1582,67 @@ public sealed class RunTestViewModelTests
     }
 
     [Fact]
+    public async Task Guarded_readout_rejects_unseen_and_racing_samples_without_losing_entries()
+    {
+        var session = new FakeOpenTapSession();
+        var vm = CreateVm(session);
+        vm.UiScheduler = action => action();
+        var request = OperatorInteractionRequest.ConfirmOnly("Adjust") with
+        {
+            Readout = new("Meter", "V") { Target = 1, LimitLow = 0.995, LimitHigh = 1.005, Format = "F3", RequireInRange = true },
+            Fields = [new() { Id = "jumper", Label = "Jumper", Choices = ["In", "Out"], Required = true }],
+        };
+        void Publish(long sequence, double value)
+        {
+            Assert.True(session.UpdateReadout(request with { ReadoutSequence = sequence, Readout = request.Readout with { Value = value } }));
+        }
+
+        session.BeginInteraction(request);
+        vm.RevealWaitingOperatorRequest();
+        Assert.False(vm.Interaction.ReadoutReady);
+        Assert.Contains("unavailable", vm.Interaction.ReadoutText, StringComparison.Ordinal);
+        var field = Assert.Single(vm.Interaction.InteractionFields);
+        field.RadioChoices[1].Selected = true;
+        Publish(1, 1.005);
+        await vm.ContinueOperatorAttentionAsync();
+        Assert.Null(session.LastInteractionResponse);
+        Assert.Contains("Review", vm.Interaction.InteractionValidationError, StringComparison.Ordinal);
+        Assert.True(vm.Interaction.ReadoutReady);
+        Assert.Contains("Target 1.000 V", vm.Interaction.ReadoutText, StringComparison.Ordinal);
+        Assert.Equal("1.005 V", vm.Interaction.ReadoutGauge!.Value);
+        Assert.Equal("0.995 V", vm.Interaction.ReadoutGauge.Lower);
+
+        session.AcknowledgeOperatorResponse = submitted =>
+        {
+            Assert.Equal(1, submitted.ReadoutSequence);
+            Publish(2, 1.0050001);
+            return Task.FromResult(true);
+        };
+        await vm.ContinueOperatorAttentionAsync();
+        Assert.True(vm.Interaction.IsAwaitingOperator);
+        Assert.False(vm.Interaction.ReadoutReady);
+        Assert.NotEqual(vm.Interaction.ReadoutGauge!.Upper, vm.Interaction.ReadoutGauge.Value);
+        Assert.Contains("Out of range", vm.Interaction.ReadoutText, StringComparison.Ordinal);
+        Assert.Same(field, Assert.Single(vm.Interaction.InteractionFields));
+        Assert.True(field.RadioChoices[1].Selected);
+        Assert.Null(session.LastInteractionResponse);
+        Publish(3, 0.995);
+        vm.RevealWaitingOperatorRequest();
+        session.AcknowledgeOperatorResponse = _ => Task.FromResult(false);
+        await vm.ContinueOperatorAttentionAsync();
+        Assert.False(vm.Interaction.ReadoutReady);
+        Assert.Null(vm.Interaction.ReadoutGauge);
+        session.AcknowledgeOperatorResponse = null;
+        Publish(4, 0.995);
+        vm.RevealWaitingOperatorRequest();
+        await vm.ContinueOperatorAttentionAsync();
+        Assert.Equal(4, session.LastInteractionResponse!.ReadoutSequence);
+        Assert.Equal("Out", session.LastInteractionResponse.Values["jumper"]);
+        Assert.False(vm.Interaction.IsAwaitingOperator);
+        Assert.Null(vm.Interaction.ReadoutGauge);
+    }
+
+    [Fact]
     public async Task Footer_and_automation_reveal_safety_but_only_the_card_acknowledges_it()
     {
         var session = new FakeOpenTapSession();

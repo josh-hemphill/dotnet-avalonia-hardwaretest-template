@@ -1,0 +1,236 @@
+using System.Diagnostics;
+using System.Text.Json;
+using HardwareTest.Core.Settings;
+using HardwareTest.OpenTap.Host;
+using HardwareTest.OpenTap.Host.Worker;
+using HardwareTest.OpenTap.Plugins.Basic;
+using Xunit;
+
+namespace HardwareTest.Tests.OpenTap;
+
+[Collection("OpenTapSerial")]
+public sealed class GuardedReadoutTests
+{
+    private static OperatorInteractionRequest Prompt() => OperatorInteractionRequest.ConfirmOnly("Adjust") with
+    {
+        Readout = new("Meter", "V") { Target = 1, LimitLow = 0.995, LimitHigh = 1.005, Format = "F3", RequireInRange = true },
+    };
+
+    [Fact]
+    public async Task An_idle_direct_session_cannot_acknowledge_a_response_to_an_absent_prompt()
+    {
+        IOpenTapRunSession run = new OpenTapSession(new AppSettings { UseMockVisa = true });
+        Assert.False(await run.SubmitOperatorResponseAsync(OperatorInteractionResponse.Continue("expired", null, 2)));
+        Assert.False(await run.SubmitOperatorResponseAsync(OperatorInteractionResponse.Continue("expired")));
+    }
+
+    [Fact]
+    public void Unguarded_forms_keep_their_existing_payload_and_do_not_need_a_sequence()
+    {
+        var snapshot = JsonSerializer.Deserialize("""
+            {
+              "pendingInteraction":{
+                "id":"form", "message":"Choose a range", "readout":{"label":"Meter","unit":"V"},
+                "fields":[{"id":"range","label":"Range","choices":["A","B"]}]
+              }
+            }
+            """, WorkerJsonContext.Default.WorkerSnapshot)!;
+        var request = Assert.IsType<OperatorInteractionRequest>(snapshot.PendingInteraction);
+        Assert.Null(snapshot.OperatorResponseAccepted);
+        Assert.False(request.Readout!.RequireInRange);
+        Assert.Equal(0, request.ReadoutSequence);
+        Assert.True(request.CanContinueWithReadout());
+        Assert.Equal(["A", "B"], Assert.Single(request.Fields).Choices);
+        var reply = JsonSerializer.Deserialize("""
+            {"response":{"requestId":"form","values":{"range":"A"}}}
+            """, WorkerJsonContext.Default.WorkerResumeRequest)!.Response!;
+        Assert.Null(reply.ReadoutSequence);
+        using var control = new OpenTapRunControlState();
+        control.BeginRun(CancellationToken.None);
+        control.BeginPendingInteraction(request);
+        Assert.True(control.TryResume(reply, false));
+        Assert.Equal("A", control.WaitForInteractionResponse(request.Id).Values["range"]);
+        Assert.False(control.TryResume(reply, false));
+    }
+
+    [Fact]
+    public void Immediate_read_runs_serially_on_the_step_thread_and_waits_after_a_slow_call()
+    {
+        using var control = new OpenTapRunControlState();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        control.BeginRun(timeout.Token);
+        var request = Prompt();
+        control.BeginPendingInteraction(request);
+        var thread = Environment.CurrentManagedThreadId;
+        var calls = 0;
+        var watch = Stopwatch.StartNew();
+        var result = control.WaitForInteractionResponse(request.Id, () =>
+        {
+            Assert.Equal(thread, Environment.CurrentManagedThreadId);
+            if (Interlocked.Increment(ref calls) == 1)
+            {
+                Assert.True(watch.ElapsedMilliseconds < 200, $"First callback took {watch.ElapsedMilliseconds} ms.");
+                Assert.False(timeout.Token.WaitHandle.WaitOne(300));
+                Assert.Equal(1, calls);
+                watch.Restart();
+                return;
+            }
+            Assert.True(watch.ElapsedMilliseconds >= 230);
+            control.Resume(OperatorInteractionResponse.Cancel(request.Id));
+        });
+        Assert.True(result.Cancelled);
+        Assert.Equal(2, calls);
+
+        var done = Prompt();
+        control.BeginPendingInteraction(done);
+        control.Abort();
+        Assert.True(control.WaitForInteractionResponse(done.Id, () => Assert.Fail("Already cancelled.")).Cancelled);
+    }
+
+    [Theory]
+    [InlineData(0.995)]
+    [InlineData(1.005)]
+    public void Only_current_finite_inclusive_sample_can_release_guarded_prompt(double edge)
+    {
+        using var control = new OpenTapRunControlState();
+        control.BeginRun(default);
+        var request = Prompt() with { Severity = OperatorPromptSeverity.Safety };
+        control.BeginPendingInteraction(request);
+        OperatorInteractionResponse Reply(long sequence)
+        {
+            return OperatorInteractionResponse.Continue(request.Id, null, sequence);
+        }
+
+        void Publish(long sequence, double? value)
+        {
+            Assert.True(control.UpdatePendingReadout(request with
+            {
+                ReadoutSequence = sequence,
+                Readout = new("Other", "") { Value = value, LimitLow = -1e3 },
+                Severity = OperatorPromptSeverity.Normal,
+            }));
+            Assert.Equal(request.Readout! with { Value = value is { } v && double.IsFinite(v) ? v : null }, control.PendingInteraction!.Readout);
+        }
+
+        control.Resume(Reply(0));
+        var sequence = 0L;
+        foreach (var invalid in new double?[] { null, double.NaN, double.PositiveInfinity, double.NegativeInfinity, 0.994999, 1.005001 })
+        {
+            Publish(++sequence, invalid);
+            control.Resume(Reply(sequence));
+            Assert.True(control.IsAwaitingOperator);
+            Assert.False(control.WaitPauseGate(0));
+        }
+        Publish(++sequence, edge);
+        Assert.False(control.UpdatePendingReadout(request with { ReadoutSequence = sequence }));
+        Assert.False(control.UpdatePendingReadout(request with { ReadoutSequence = sequence - 1 }));
+        control.Resume();
+        control.Resume(transportOnly: true);
+        control.Resume(OperatorInteractionResponse.Continue("another", null, sequence));
+        control.Resume(OperatorInteractionResponse.Continue(request.Id));
+        control.Resume(Reply(sequence - 1));
+        control.Resume(Reply(sequence + 1));
+        Assert.True(control.IsAwaitingOperator);
+        Assert.Null(control.LastInteractionResponse);
+        Assert.True(control.TryResume(Reply(sequence), false));
+        Assert.False(control.TryResume(Reply(sequence), false));
+        Assert.Equal(sequence, control.WaitForInteractionResponse(request.Id).ReadoutSequence);
+        _ = Assert.Throws<InvalidOperationException>(() => control.BeginPendingInteraction(request with { Severity = OperatorPromptSeverity.Normal }));
+        _ = Assert.Throws<InvalidOperationException>(() => control.BeginPendingInteraction(OperatorInteractionRequest.ConfirmOnly("Different") with { Id = request.Id }));
+        _ = Assert.Throws<InvalidOperationException>(() => control.BeginPendingInteraction(request with { Id = " " }));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Pause_racing_a_guarded_prompt_blocks_the_last_value_and_preserves_deliberate_stop(bool continueOnly)
+    {
+        using var control = new OpenTapRunControlState();
+        control.BeginRun(default);
+        var request = Prompt() with { ContinueOnly = continueOnly, Severity = OperatorPromptSeverity.Safety };
+        control.BeginPendingInteraction(request);
+        Assert.True(control.UpdatePendingReadout(request with
+        {
+            Readout = request.Readout! with { Value = 1 },
+            ReadoutSequence = 1,
+        }));
+        control.Pause();
+        var prior = OperatorInteractionResponse.Continue(request.Id, null, 1);
+        Assert.False(control.TryResume(prior, false));
+        control.Resume(transportOnly: true);
+        Assert.Null(control.ReadPending(request.Id, _ => throw new InvalidOperationException("Polling while paused.")));
+        Assert.False(control.TryResume(prior, false));
+        Assert.True(control.IsAwaitingOperator);
+        Assert.False(control.WaitPauseGate(0));
+        Assert.Equal(!continueOnly, control.TryResume(OperatorInteractionResponse.Cancel(request.Id), false));
+        if (continueOnly)
+        {
+            Assert.True(control.IsAwaitingOperator);
+            control.Abort();
+        }
+        Assert.True(control.WaitForInteractionResponse(request.Id).Cancelled);
+        Assert.Null(control.PendingInteraction);
+        Assert.False(control.TryResume(prior, false));
+    }
+
+    [Fact]
+    public async Task Expiration_and_refresh_retire_the_last_good_sample_even_before_a_failure_is_published()
+    {
+        using var control = new OpenTapRunControlState();
+        control.BeginRun(default);
+        var request = Prompt();
+        control.BeginPendingInteraction(request);
+        var good = request with { Readout = request.Readout! with { Value = 1 }, ReadoutSequence = 1 };
+        Assert.True(control.UpdatePendingReadout(good));
+        await Task.Delay(1100);
+        Assert.False(control.TryResume(OperatorInteractionResponse.Continue(request.Id, null, 1), false));
+
+        Assert.True(control.UpdatePendingReadout(good with { ReadoutSequence = 2 }));
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var refreshing = Task.Run(() => control.ReadPending(request.Id, stop =>
+        {
+            entered.Set();
+            if (!release.Wait(TimeSpan.FromSeconds(5), stop)) throw new TimeoutException();
+            return null;
+        }));
+        try
+        {
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+            Assert.False(control.TryResume(OperatorInteractionResponse.Continue(request.Id, null, 2), false));
+            Assert.True(control.TryResume(OperatorInteractionResponse.Cancel(request.Id), false));
+        }
+        finally { release.Set(); }
+        Assert.Null(await refreshing);
+        Assert.False(control.UpdatePendingReadout(good with { ReadoutSequence = 3 }));
+        Assert.True(control.WaitForInteractionResponse(request.Id).Cancelled);
+    }
+
+    [Fact]
+    public void Invalid_contracts_fail_before_presentation_and_guard_requires_live_runtime()
+    {
+        var request = Prompt();
+        var valid = request.Readout!;
+        (valid with { LimitHigh = null, Format = "E17" }).Validate();
+        (valid with { LimitLow = null, Format = "g" }).Validate();
+        foreach (var invalid in new[]
+        {
+            valid with { LimitLow = double.NaN }, valid with { LimitHigh = double.PositiveInfinity },
+            valid with { Target = double.NaN }, valid with { Target = 2 }, valid with { LimitHigh = 0 },
+            valid with { LimitLow = null, LimitHigh = null },
+            valid with { Format = "F99999999" }, valid with { Format = "F18" }, valid with { Format = "G+" },
+            valid with { Format = "" }, valid with { Format = "'pass'" }, valid with { Format = "P2" },
+        })
+        {
+            _ = Assert.Throws<ArgumentException>(invalid.Validate);
+        }
+
+        using var context = new OpenTapRunContext(new AppSettings { UseMockVisa = true }, Serilog.Log.Logger);
+        context.BeginRun(default);
+        _ = Assert.Throws<ArgumentException>(() => context.RequestInteraction(request));
+        _ = Assert.Throws<ArgumentException>(() => context.RequestInteraction(request with { Readout = valid with { Format = "X" } }, _ => 1));
+        IStepRuntime fallback = NoOpStepRuntime.Instance;
+        _ = Assert.Throws<NotSupportedException>(() => fallback.RequestInteraction(request, _ => 1));
+        Assert.Null(context.PendingInteraction);
+    }
+}

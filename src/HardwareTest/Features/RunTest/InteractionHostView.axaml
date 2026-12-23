@@ -1,12 +1,13 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:HardwareTest.Features.RunTest"
+             xmlns:widgets="using:HardwareTest.Widgets.Presentation"
              xmlns:shell="using:HardwareTest.Features.Shell"
              x:Class="HardwareTest.Features.RunTest.InteractionHostView"
              x:Name="Root"
              x:DataType="vm:RunTestViewModel">
   <!-- Continue and Show this step stay docked outside the body scroller so required actions stay visible at 900×600. -->
-  <Border BorderBrush="{Binding Interaction.PromptBorder}"
+  <Border x:Name="PromptCard" BorderBrush="{Binding Interaction.PromptBorder}"
           BorderThickness="2"
           CornerRadius="4"
           Padding="8"
@@ -53,7 +54,7 @@
                 ToolTip.Tip="Jump to the stage and step waiting for input"
                 AutomationProperties.Name="Show this step" />
         <TextBlock x:Name="PromptTitle"
-                   Focusable="{Binding Interaction.RequiresDeliberateConfirmation}"
+                   Focusable="True"
                    Text="{Binding Interaction.InteractionTitle}"
                    FontWeight="Bold"
                    FontSize="13"
@@ -79,13 +80,20 @@
                      TextWrapping="Wrap" />
           <TextBlock Text="{Binding Interaction.SeverityLabel}" FontWeight="Bold" Foreground="{Binding Interaction.PromptBorder}"
                      IsVisible="{Binding Interaction.SeverityLabel, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
-          <Image Source="{Binding Interaction.Diagram}" MaxHeight="140" Stretch="Uniform" HorizontalAlignment="Left"
-                 AutomationProperties.Name="{Binding Interaction.DiagramDescription}"
-                 IsVisible="{Binding Interaction.Diagram, Converter={x:Static ObjectConverters.IsNotNull}}"/>
+          <Button x:Name="DiagramButton" Click="OpenDiagram" HorizontalAlignment="Left"
+                  MinHeight="{x:Static shell:OperatorTouchDensity.OperatorControlMinHeight}"
+                  AutomationProperties.Name="Enlarge diagram" AutomationProperties.HelpText="{Binding Interaction.DiagramDescription}"
+                  IsVisible="{Binding Interaction.Diagram, Converter={x:Static ObjectConverters.IsNotNull}}">
+            <StackPanel Spacing="2">
+              <Image Source="{Binding Interaction.Diagram}" MaxHeight="110" Stretch="Uniform" HorizontalAlignment="Left"/>
+              <TextBlock Text="Enlarge diagram" />
+            </StackPanel>
+          </Button>
           <TextBlock Text="{Binding Interaction.DiagramDescription}" TextWrapping="Wrap"
                      IsVisible="{Binding Interaction.DiagramDescription, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
           <TextBlock Text="{Binding Interaction.ReadoutText}" FontWeight="SemiBold" TextWrapping="Wrap"
                      IsVisible="{Binding Interaction.ReadoutText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+          <widgets:LimitReadoutView Reading="{Binding Interaction.ReadoutGauge}" />
           <ItemsControl x:Name="InteractionFieldsHost"
                         ItemsSource="{Binding Interaction.InteractionFields}"
                         IsVisible="{Binding Interaction.HasInteractionFields}">
@@ -104,10 +112,23 @@
                            AutomationProperties.HelpText="{Binding ValidationError}"
                            AutomationProperties.IsRequiredForForm="{Binding Required}"
                            KeyDown="OnInteractionFieldKeyDown" />
+                  <ItemsControl ItemsSource="{Binding RadioChoices}" IsVisible="{Binding ShowRadioChoices}">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:InteractionChoiceViewModel">
+                        <RadioButton GroupName="{Binding Group}" IsChecked="{Binding Selected, Mode=TwoWay}"
+                                     MinHeight="{x:Static shell:OperatorTouchDensity.OperatorControlMinHeight}"
+                                     AutomationProperties.Name="{Binding AutomationName}"
+                                     AutomationProperties.HelpText="{Binding Field.ValidationError}"
+                                     AutomationProperties.IsRequiredForForm="{Binding Field.Required}">
+                          <TextBlock Text="{Binding Choice}" TextWrapping="Wrap" />
+                        </RadioButton>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
                   <ComboBox ItemsSource="{Binding Choices}"
                             SelectedItem="{Binding SelectedChoice, Mode=TwoWay}"
                             PlaceholderText="Select an option"
-                            IsVisible="{Binding IsChoice}"
+                            IsVisible="{Binding ShowChoiceSelector}"
                             HorizontalAlignment="Stretch"
                             MinHeight="{x:Static shell:OperatorTouchDensity.OperatorControlMinHeight}"
                             AutomationProperties.Name="{Binding AutomationName}" />

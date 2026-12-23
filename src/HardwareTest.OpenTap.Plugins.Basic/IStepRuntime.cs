@@ -18,7 +18,9 @@ public interface IStepRuntime
     /// Samples on the owning OpenTAP plan thread while the prompt is pending.
     /// Keep each read bounded and honor the cancellation token.
     OperatorInteractionResponse RequestInteraction(OperatorInteractionRequest request, Func<CancellationToken, double?> read)
-        => RequestInteraction(request);
+        => request.Readout is { RequireInRange: true }
+            ? throw new NotSupportedException("This runtime does not support required live readings.")
+            : RequestInteraction(request);
 
     /// Confirm-only attention: builds a request with no fields and invokes RequestInteraction.
     void RequestOperatorAttention(string message)

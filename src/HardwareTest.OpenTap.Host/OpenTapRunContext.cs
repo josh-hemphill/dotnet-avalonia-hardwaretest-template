@@ -202,10 +202,16 @@ public sealed partial class OpenTapRunContext : IPhysicalInterventionRuntime, IO
         var granted = false;
         try
         {
+            request.Readout?.Validate();
             if (live)
             {
                 ArgumentNullException.ThrowIfNull(read);
                 if (request.Readout is null) throw new ArgumentException("A live prompt needs a readout label and unit.", nameof(request));
+                request = request with { ReadoutSequence = 0, Readout = request.Readout with { Value = null } };
+            }
+            else if (request.Readout is { RequireInRange: true })
+            {
+                throw new ArgumentException("RequireInRange needs a live measurement callback.", nameof(request));
             }
 
             var response = PresentPrompt(request, read);

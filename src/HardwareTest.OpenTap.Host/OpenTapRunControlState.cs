@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using HardwareTest.OpenTap.Plugins.Basic;
 using InstrumentComponents.Workflows;
 
@@ -9,7 +10,9 @@ public sealed class OpenTapRunControlState : IDisposable
 {
     private readonly object _sync = new();
     private readonly Dictionary<string, TaskCompletionSource<OperatorInteractionResponse>> _interactions = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _seenPrompts = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, bool> _seenPrompts = new(StringComparer.Ordinal);
+    private long? _readoutTimestamp;
+    private static readonly TimeSpan MaximumReadoutAge = TimeSpan.FromSeconds(1);
     private CancellationTokenSource? _cts;
     private bool _safetyStopLatched;
     private readonly Dictionary<CancellationTokenSource, int> _cancelLeases = [];
@@ -39,7 +42,11 @@ public sealed class OpenTapRunControlState : IDisposable
 
     public string? OperatorPromptMessage { get; set; }
 
-    public OperatorInteractionRequest? PendingInteraction { get; set; }
+    public OperatorInteractionRequest? PendingInteraction
+    {
+        get { lock (_sync) return field; }
+        private set;
+    }
 
     public OperatorInteractionResponse? LastInteractionResponse { get; set; }
 
@@ -123,18 +130,29 @@ public sealed class OpenTapRunControlState : IDisposable
     }
 
     public void Resume(OperatorInteractionResponse? response = null, bool transportOnly = false)
+        => _ = TryResume(response, transportOnly);
+
+    internal bool TryResume(OperatorInteractionResponse? response, bool transportOnly)
     {
         lock (_sync)
         {
-            if (transportOnly && PendingInteraction is not null) return;
-            if (response is null && PendingInteraction?.RequiresDeliberateConfirmation == true) return;
+            if (transportOnly && PendingInteraction is not null) return false;
+            if (response is null && PendingInteraction?.RequiresDeliberateConfirmation == true) return false;
             // A delayed or duplicate response must not complete a newer request.
-            if (response is not null && response.RequestId != PendingInteraction?.Id) return;
-            if (response is { Cancelled: true } && PendingInteraction is { ContinueOnly: true }) return;
-            if (PendingInteraction is not null)
+            if (response is not null && (PendingInteraction is null || response.RequestId != PendingInteraction.Id)) return false;
+            if (response is { Cancelled: true } && PendingInteraction is { ContinueOnly: true }) return false;
+            if (PendingInteraction is { } pending)
             {
+                if (response?.Cancelled != true && pending.Readout is { RequireInRange: true }
+                    && (_manualPause || _cts?.IsCancellationRequested == true
+                        || response?.ReadoutSequence != pending.ReadoutSequence || !pending.CanContinueWithReadout()
+                        || _readoutTimestamp is not { } timestamp || Stopwatch.GetElapsedTime(timestamp) > MaximumReadoutAge))
+                {
+                    return false;
+                }
+
                 LastInteractionResponse = response
-                    ?? OperatorInteractionResponse.Continue(PendingInteraction.Id);
+                    ?? OperatorInteractionResponse.Continue(pending.Id);
                 CompleteInteraction_NoLock(LastInteractionResponse);
             }
 
@@ -146,6 +164,7 @@ public sealed class OpenTapRunControlState : IDisposable
         }
 
         RaiseOperatorState();
+        return true;
     }
 
     internal Worker.WorkerStopWatchdog? StopWatchdog { get; set; }
@@ -253,7 +272,13 @@ public sealed class OpenTapRunControlState : IDisposable
         lock (_sync)
         {
             if (_manualPause || PendingInteraction?.Id != id || _cts is null || _cts.IsCancellationRequested
-                || !_interactions.TryGetValue(id, out var completion) || completion.Task.IsCompleted) return null;
+                || !_interactions.TryGetValue(id, out var completion) || completion.Task.IsCompleted)
+            {
+                return null;
+            }
+            // Retire the previous sample before leaving the lock. A slow or failed
+            // callback cannot authorize Continue using the previous good reading.
+            _readoutTimestamp = null;
             token = _cts.Token;
             _readout = new(this, id, completion);
         }
@@ -275,7 +300,11 @@ public sealed class OpenTapRunControlState : IDisposable
         {
             stop.ThrowIfCancellationRequested();
             if (_manualPause || scope.Completion.Task.IsCompleted || PendingInteraction?.Id != scope.Id
-                || _interactions.GetValueOrDefault(scope.Id) != scope.Completion) throw new ReadoutEndedException();
+                || _interactions.GetValueOrDefault(scope.Id) != scope.Completion)
+            {
+                throw new ReadoutEndedException();
+            }
+
             if (!measurement)
                 throw new InvalidOperationException("Live readouts require an approved 34401A DC voltage measurement. Finish the prompt before other operations or recovery.");
         }
@@ -285,13 +314,21 @@ public sealed class OpenTapRunControlState : IDisposable
 
     public void BeginPendingInteraction(OperatorInteractionRequest request)
     {
+        request.Readout?.Validate();
         lock (_sync)
         {
             // A delayed reply to an earlier prompt must never authorize a new intervention.
-            if (!_seenPrompts.Add(request.Id) && request.RequiresDeliberateConfirmation)
-                throw new InvalidOperationException("Each Safety decision requires a new interaction ID.");
+            var needsUniqueId = request.RequiresDeliberateConfirmation || request.Readout is { RequireInRange: true };
+            if ((needsUniqueId && string.IsNullOrWhiteSpace(request.Id))
+                || (_seenPrompts.TryGetValue(request.Id, out var reserved) && (reserved || needsUniqueId)))
+            {
+                throw new InvalidOperationException("Each Safety or range decision requires a new interaction ID.");
+            }
+
             if (!_interactions.TryAdd(request.Id, new(TaskCreationOptions.RunContinuationsAsynchronously)))
                 throw new InvalidOperationException("An operator interaction with this ID is already outstanding.");
+            _seenPrompts[request.Id] = needsUniqueId;
+            _readoutTimestamp = null;
             PendingInteraction = request;
             LastInteractionResponse = null;
             IsPaused = true;
@@ -309,9 +346,20 @@ public sealed class OpenTapRunControlState : IDisposable
     {
         lock (_sync)
         {
-            if (PendingInteraction?.Id != update.Id || _cts?.IsCancellationRequested == true) return false;
+            if (PendingInteraction is not { } pending || pending.Id != update.Id || _cts?.IsCancellationRequested == true
+                || update.ReadoutSequence <= pending.ReadoutSequence)
+            {
+                return false;
+            }
             // Readout refreshes cannot change the active prompt contract.
-            PendingInteraction = PendingInteraction with { Readout = update.Readout, ReadoutSequence = update.ReadoutSequence };
+            var value = update.Readout?.Value;
+            if (value is { } measured && !double.IsFinite(measured)) value = null;
+            PendingInteraction = pending with
+            {
+                Readout = pending.Readout is { } readout ? readout with { Value = value } : null,
+                ReadoutSequence = update.ReadoutSequence,
+            };
+            _readoutTimestamp = Stopwatch.GetTimestamp();
             return true;
         }
     }
@@ -329,7 +377,13 @@ public sealed class OpenTapRunControlState : IDisposable
         // request's waiter is returning. Consume only this request's completion.
         if (read is not null)
         {
-            while (!completion.Task.Wait(250)) read();
+            // One synchronous reader on the owning step thread. Start immediately,
+            // then wait a full interval after each callback, including slow reads.
+            while (!completion.Task.IsCompleted)
+            {
+                read();
+                if (completion.Task.Wait(250)) break;
+            }
         }
         var response = completion.Task.GetAwaiter().GetResult();
         var stateChanged = false;

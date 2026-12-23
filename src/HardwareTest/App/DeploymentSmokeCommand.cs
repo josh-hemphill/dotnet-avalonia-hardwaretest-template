@@ -244,30 +244,26 @@ internal static class DeploymentSmokeCommand
         return full;
     }
 
-    private static async Task<OpenTapRunSummary> RespondAsync(OpenTapWorkerClient worker, StationSmoke smoke, CancellationToken token)
+    internal static async Task<OpenTapRunSummary> RespondAsync(IOpenTapRunSession worker, StationSmoke smoke, CancellationToken token)
     {
         var run = worker.RunAsync(cancellationToken: token);
         var answered = new HashSet<string>(StringComparer.Ordinal);
         var next = 0;
         while (!run.IsCompleted)
         {
-            if (worker.PendingInteraction is { } request && answered.Add(request.Id))
+            if (worker.PendingInteraction is { } request && !answered.Contains(request.Id))
             {
-                if (CanAutoConfirm(request, smoke))
+                var auto = CanAutoConfirm(request, smoke);
+                if (!auto && (next >= smoke.Responses.Length || !Matches(request, smoke.Responses[next])))
+                    await RejectAsync($"Unexpected operator prompt from {request.ProducerStepName}: {request.Message}").ConfigureAwait(false);
+                if (request.CanContinueWithReadout())
                 {
-                    worker.Resume(OperatorInteractionResponse.Continue(request.Id));
-                }
-                else
-                {
-                    if (next >= smoke.Responses.Length || !Matches(request, smoke.Responses[next]))
-                    {
-                        // Continue-only prompts ignore Cancel. Abort the isolated run instead.
-                        worker.Abort();
-                        try { _ = await run.ConfigureAwait(false); }
-                        catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
-                        throw new InvalidDataException($"Unexpected operator prompt from {request.ProducerStepName}: {request.Message}");
-                    }
-                    worker.Resume(OperatorInteractionResponse.Continue(request.Id, smoke.Responses[next++].Values));
+                    var response = OperatorInteractionResponse.Continue(request.Id, auto ? null : smoke.Responses[next].Values,
+                        request.Readout is { RequireInRange: true } ? request.ReadoutSequence : null);
+                    if (!await worker.SubmitOperatorResponseAsync(response).ConfigureAwait(false))
+                        await RejectAsync($"Worker rejected the operator response for {request.ProducerStepName}.").ConfigureAwait(false);
+                    _ = answered.Add(request.Id);
+                    if (!auto) next++;
                 }
             }
             _ = await Task.WhenAny(run, Task.Delay(15, token)).ConfigureAwait(false);
@@ -277,10 +273,20 @@ internal static class DeploymentSmokeCommand
         if (result.Result == RunResult.Passed && next != smoke.Responses.Length)
             throw new InvalidDataException("The run passed before all configured prompt responses were used.");
         return result;
+
+        async Task RejectAsync(string message)
+        {
+            // Continue-only prompts ignore Cancel. Never retry an acknowledgement on a newer reading.
+            worker.Abort();
+            try { _ = await run.ConfigureAwait(false); }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
+            throw new InvalidDataException(message);
+        }
     }
 
     internal static bool CanAutoConfirm(OperatorInteractionRequest request, StationSmoke smoke)
-        => smoke.ConfirmPrompts && request.Fields.Count == 0 && !request.RequiresDeliberateConfirmation;
+        => smoke.ConfirmPrompts && request.Fields.Count == 0 && !request.RequiresDeliberateConfirmation
+            && request.Readout is not { RequireInRange: true };
 
     internal static bool Matches(OperatorInteractionRequest request, StationPromptResponse response)
         => request.Restoration is null && (request.RequiresDeliberateConfirmation
@@ -288,6 +294,7 @@ internal static class DeploymentSmokeCommand
                     && response.StepId is { } id && id != Guid.Empty && id == request.ProducerStepId
                     && response.AcknowledgeSeverity == request.Severity.ToString()
                 : response.AcknowledgeSeverity is null && (response.StepId is null || response.StepId == request.ProducerStepId))
+            && (request.Readout is not { RequireInRange: true } || (response.StepId is { } producer && producer != Guid.Empty && producer == request.ProducerStepId))
             && response.Values is not null
             && response.Values.Keys.All(key => request.Fields.Any(field => field.Id == key))
             && request.Fields.All(field => !field.Required || response.Values.ContainsKey(field.Id) || field.DefaultValue is not null);

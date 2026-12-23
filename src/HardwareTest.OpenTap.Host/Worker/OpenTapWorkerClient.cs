@@ -246,8 +246,11 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
         {
             _ = _pausedBeforeRun?.TrySetResult(); _pausedBeforeRun = null;
             version = _runVersion;
-            if (implicitContinue && response is null && PendingInteraction is { RequiresDeliberateConfirmation: false } current)
+            if (implicitContinue && response is null && PendingInteraction is { RequiresDeliberateConfirmation: false } current
+                && current.Readout is not { RequireInRange: true })
+            {
                 response = OperatorInteractionResponse.Continue(current.Id);
+            }
         }
         return SendRunControlAsync(WorkerProtocol.Resume, version, new WorkerResumeRequest { Response = response, TransportOnly = transportOnly || response is null });
     }
@@ -278,13 +281,16 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
                     ? _process.RequestGeneration(generation, method, new WorkerResumeRequest(), WorkerJsonContext.Default.WorkerResumeRequest, timeout.Token, runAttempt: attempt)
                     : _process.RequestGeneration(generation, method, resume, WorkerJsonContext.Default.WorkerResumeRequest, timeout.Token, runAttempt: attempt);
                 var envelope = await request.WaitAsync(timeout.Token).ConfigureAwait(false);
+                ThrowIfFailed(envelope);
+                var snapshot = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerSnapshot);
+                if (snapshot is null) return false;
                 if (IsExecuting && Volatile.Read(ref _runVersion) == version)
                 {
-                    ThrowIfFailed(envelope);
-                    ApplySnapshotEnvelope(envelope, interactionVersion, generation);
-                    return resume?.Response is not { } response || PendingInteraction?.Id != response.RequestId;
+                    ApplySnapshot(snapshot, interactionVersion, generation);
                 }
-                return false;
+                // A different prompt (or a terminal run) is not proof that this
+                // particular response was accepted by the Worker.
+                return resume?.Response is null || snapshot.OperatorResponseAccepted == true;
             }
             finally { _ = _runControlGate.Release(); }
         }
@@ -1150,6 +1156,15 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
                 return;
             }
 
+            // A control snapshot may already carry a newer reading by the time
+            // the original guarded prompt reaches the progress callback.
+            if (!progress.IsCompleted && progress.AwaitingOperator && progress.InteractionRequest is { } opened
+                && _pendingInteraction is { Readout.RequireInRange: true } current
+                && current.Id == opened.Id && current.ReadoutSequence > opened.ReadoutSequence)
+            {
+                return;
+            }
+
             IsAwaitingOperator = progress.AwaitingOperator;
             OperatorPromptMessage = progress.OperatorPromptMessage;
             if (progress.InteractionRequest is not null)
@@ -1302,15 +1317,6 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
         Raise(nameof(StepTree)); Raise(nameof(InstrumentSlots)); RaiseInteractionState();
     }
 
-    private void ApplySnapshotEnvelope(WorkerEnvelope envelope, int interactionVersion, long? expectedGeneration = null)
-    {
-        var snapshot = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerSnapshot);
-        if (snapshot is not null)
-        {
-            ApplySnapshot(snapshot, interactionVersion, expectedGeneration);
-        }
-    }
-
     internal void ApplySnapshot(WorkerSnapshot snapshot, int? interactionVersion = null, long? expectedGeneration = null)
     {
         if (UpdateSnapshot(snapshot, interactionVersion, expectedGeneration)) RaiseSnapshotProperties();
@@ -1340,7 +1346,12 @@ public sealed partial class OpenTapWorkerClient : IOpenTapSession, INotifyProper
             OperatorPromptMessage = snapshot.OperatorPromptMessage;
             if (_pendingInteraction?.Id != snapshot.PendingInteraction?.Id)
                 _interactionVersion++;
-            _pendingInteraction = snapshot.PendingInteraction;
+            // Live updates do not advance the prompt version and can overtake a control reply.
+            if (_pendingInteraction is not { } current || snapshot.PendingInteraction is not { } incoming
+                || incoming.Id != current.Id || incoming.ReadoutSequence >= current.ReadoutSequence)
+            {
+                _pendingInteraction = snapshot.PendingInteraction;
+            }
         }
 
         return true;
