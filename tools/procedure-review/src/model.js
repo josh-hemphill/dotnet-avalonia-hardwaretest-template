@@ -336,10 +336,17 @@ function createModel(validateReview, schema) {
                 break;
             case "evidence": {
                 requireValue(
-                    ["Mock", "Physical", "Document", "Unknown"].includes(cmd.kind),
+                    ["Mock", "Physical", "Document", "Unknown", "Finding"].includes(cmd.kind),
                     "Select an evidence basis.",
                 );
                 const text = field(cmd.text, 3000);
+                if (cmd.kind === "Finding") {
+                    // A finding documents something for the audit without blocking the test.
+                    const actor = single(cmd.actor);
+                    t.evidence.push({ kind: cmd.kind, text, actor, rev: t.rev, at });
+                    log(t, "Finding by " + actor + " · " + text);
+                    break;
+                }
                 t.evidence.push({ kind: cmd.kind, text, rev: t.rev, at });
                 log(t, cmd.kind + " evidence · " + text);
                 break;

@@ -17,6 +17,7 @@ const icons = {
     close: "m6 6 12 12M6 18 18 6",
     search: "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6",
     more: "M5 12h.1m6.9 0h.1m6.9 0h.1",
+    note: "M6 3h9l4 4v14H6zM9 11h7m-7 4h7",
     trash: "M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3",
     save: "M5 12l4 4L19 6",
     download: "M4 15v5h16v-5M12 3v12m-5-5 5 5 5-5",
@@ -117,14 +118,15 @@ function startPage(saved) {
  <div class="page"><div class="title"><h1>Start a review</h1></div>
  <div class="start">${[
      ["create", "New project", "Paste test names, then add the code for each one."],
-     ["openfile", "Open a draft or backup", "Load a JSON file from an agent or another reviewer."],
+     ["newcollection", "New collection", "Track progress across several test suites."],
+     ["openfile", "Open a file", "Load a collection, an agent draft or a backup."],
      ["example", "Explore the example", "See how a comparison works. You can delete it at any time."],
  ]
      .map(([action, label, text]) =>
          button(action, `<span><b>${label}</b><small>${text}</small></span>${icon("next")}`, "choice"),
      )
      .join("")}</div>
- ${saved ? button("projects", saved + (saved === 1 ? " saved project" : " saved projects") + icon("right"), "link") : ""}</div>`;
+ ${saved ? button("projects", "Open saved work (" + saved + ")" + icon("right"), "link") : ""}</div>`;
 }
 function checklist() {
     const all = project.tests,
@@ -137,7 +139,7 @@ function checklist() {
      isExample()
          ? `<div class="between sample"><span>This is a synthetic example. Your own work goes in a separate project.</span><div class="actions">${button("create", "New project")}${button("openfile", "Open a file")}${button("delete", "Delete example", "", projectId)}</div></div>`
          : ""
- }<div class="between title"><div><div class="caption">Migration checklist</div><h1>${esc(project.name)}</h1></div>
+ }<div class="between title"><div>${audit ? button("collection", icon("left") + esc(audit.data.name), "link", audit.data.id) : '<div class="caption">Migration checklist</div>'}<h1>${esc(suiteName())}</h1></div>
  <div class="actions">${button("import", icon("upload") + "Import agent draft")}${button("add", icon("add") + "Add tests", "primary")}</div></div>
  ${
      n
@@ -267,7 +269,7 @@ function reader() {
            "</details>"
          : ""
  }
- ${t.evidence.length ? button("evidence", t.evidence.length + " evidence references" + (t.evidence.some((e) => e.rev !== t.rev) ? " · check previous evidence" : ""), "link") : ""}
+ ${t.evidence.length ? button("evidence", plural(t.evidence.length, "finding or evidence entry", "findings and evidence entries") + (t.evidence.some((e) => e.rev !== t.rev) ? " · check earlier entries" : ""), "link") : ""}
  </div><footer class="between"><small>${esc(progress)} · r${t.rev}${open.length ? " · " + esc(open[0].owner) : t.review ? " · " + esc(t.review.actor) : ""}</small>${action}</footer>
  </div>`;
     for (const pre of main.querySelectorAll("pre")) {

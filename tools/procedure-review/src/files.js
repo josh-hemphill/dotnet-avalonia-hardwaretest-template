@@ -31,9 +31,10 @@ const reviewFiles = (() => {
             throw Error("This file contains incomplete or invalid JSON. " + err.message);
         }
         if (data?.format === "hardwaretest-review/1") return { kind: "backup", data };
+        if (data?.format === "hardwaretest-review-collection/1") return { kind: "collection", data };
         if (data?.format !== "procedure-review/1")
             throw Error(
-                'This JSON is not a draft or project backup. A draft has "format": "procedure-review/1".',
+                'This JSON is not a draft, project backup or collection. A draft has "format": "procedure-review/1".',
             );
         const excerpts = (Array.isArray(data.tests) ? data.tests : []).flatMap((t) =>
             Array.isArray(t?.excerpts) ? t.excerpts : [],

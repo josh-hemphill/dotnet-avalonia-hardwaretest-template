@@ -79,15 +79,177 @@ async function run(browser) {
         (await p.locator("details.group summary").allInnerTexts()).map((s) => s.split("\n")[0]);
     async function restore(data) {
         await click("Projects");
-        await inDialog("Open a draft or backup");
+        await inDialog("Open a file");
         await p.setInputFiles("[name=file]", pack(data));
         await inDialog("Open");
         await submit("Restore as copy");
     }
+    // A collection from names and drafts, through review and export, to a second
+    // import of its single file. Starts and ends on an empty start page.
+    async function collections() {
+        const heading = (name) => p.locator("h1", { hasText: name }).waitFor();
+        const suite = (id, change = () => {}) => {
+            const data = structuredClone(example);
+            data.project = id;
+            change(data);
+            return { ...pack(data), name: id + ".json" };
+        };
+        const table = async () =>
+            (await p.locator(".suites tbody tr").allInnerTexts()).map((s) => s.split(/\s*[\t\n]\s*/));
+        const load = async (...chosen) => {
+            await click("Import files");
+            await p.setInputFiles("[name=file]", chosen);
+            await inDialog("Import");
+        };
+        const results = async () => {
+            await p.locator("#dialogTitle", { hasText: "Import results" }).waitFor();
+            const text = await p.innerText("dialog");
+            await close();
+            return text;
+        };
+        const grab = async (name) => {
+            await click("Export");
+            const [dl] = await Promise.all([p.waitForEvent("download"), inDialog(name)]);
+            return { name: dl.suggestedFilename(), bytes: fs.readFileSync(await dl.path()) };
+        };
+        await p.locator("[data-action=newcollection]").click();
+        await fill("name", "Rack 4 audit");
+        await fill("auditor", "A. Auditor");
+        await fill("names", "Power Supply\nCalibration");
+        await submit("Create collection");
+        await load(
+            suite("power-supply"),
+            suite("signals"),
+            { ...pack({ format: "other" }), name: "wrong.json" },
+        );
+        await p.waitForSelector("dialog h3");
+        await shot("import-results");
+        assert.match(await results(), /2 new · 0 updated · 0 unchanged · 1 not loaded[^]*Calibration/);
+        assert.deepEqual(
+            (await table()).map((r) => r.slice(0, 2)),
+            [
+                ["Power Supply", "Not started"],
+                ["Calibration", "No draft yet"],
+                ["signals", "Not started"],
+            ],
+        );
+        await click("Resume review");
+        await heading("Check loaded output");
+        await click("Resolve question");
+        await fill("answer", "CR-1");
+        await submit("Save decision");
+        await click("Mark reviewed & next");
+        assert.equal(await p.inputValue("[name=actor]"), "A. Auditor");
+        await submit("Confirm review");
+        await row("Check loaded");
+        await action("Record a finding");
+        await fill("text", "Settling time was undocumented");
+        await submit("Save finding");
+        assert.equal(await p.locator("[data-action=reopen]").count(), 1);
+        await p.reload();
+        await p.waitForSelector(".reader");
+        await back();
+        await heading("Power Supply");
+        await shot("suite");
+        await click("Rack 4 audit");
+        await heading("Rack 4 audit");
+        assert.match((await table())[0].join("|"), /In progress\|1 of 2/);
+        await p.reload();
+        await p.waitForSelector(".suites");
+        await click("Notes and details");
+        await fill("summary", "Rack 4 only");
+        await submit("Save");
+        await shot("collection");
+        await p.selectOption("#suiteFilter", "No draft yet");
+        assert.equal((await table()).length, 1);
+        await click("Findings · 1");
+        assert.match(await p.innerText(".group"), /Settling time[^]*Power Supply/);
+        await click("Open questions · 3");
+        await shot("collection-questions");
+        await p.locator(".group .row").last().click();
+        await heading("Compare paired voltage results");
+        await back();
+        await click("Rack 4 audit");
+        // Refreshing drafts reopens only what changed.
+        await load(
+            suite("power-supply", (d) => (d.tests[0].configuration = "75 Ω")),
+            suite("signals"),
+        );
+        assert.match(await results(), /0 new · 1 updated · 1 unchanged[^]*1 review reopened/);
+        const book = await grab("Download Excel workbook");
+        assert.equal(book.name, "Rack_4_audit.review.xlsx");
+        assert.equal(book.bytes.toString("latin1", 0, 2), "PK");
+        fs.writeFileSync(path.join(output, book.name), book.bytes);
+        const whole = await grab("Download collection file · JSON");
+        assert.equal(whole.name, "Rack_4_audit.collection.json");
+        const file = { name: whole.name, mimeType: "application/json", buffer: whole.bytes };
+        const before = await table();
+        // Delete everything, then restore the whole collection from its one file.
+        await click("Notes and details");
+        await inDialog("Delete collection");
+        await p.check("[name=all]");
+        await submit("Delete collection");
+        await p.waitForSelector("button.choice");
+        assert.equal((await p.evaluate(() => store.read())).length, 0);
+        const openFile = async () => {
+            await p.locator("[data-action=openfile]").click();
+            await p.setInputFiles("[name=file]", file);
+            await inDialog("Open");
+        };
+        await openFile();
+        await inDialog("Load decisions");
+        assert.match(await results(), /2 new · 0 updated/);
+        assert.deepEqual(await table(), before);
+        assert.equal(await p.evaluate(() => audit.data.summary), "Rack 4 only");
+        // The same file again finds nothing to change, and can open as a copy.
+        await click("Projects");
+        await inDialog("Open a file");
+        await p.setInputFiles("[name=file]", file);
+        await inDialog("Open");
+        await inDialog("Continue");
+        await inDialog("Load decisions");
+        assert.match(await results(), /0 new · 0 updated · 2 unchanged/);
+        await p.setViewportSize({ width: 390, height: 844 });
+        await shot("collection-narrow");
+        await p.setViewportSize({ width: 1366, height: 900 });
+        // A failed save must leave every suite as it was.
+        const held = await p.evaluate(async () => JSON.stringify(await store.read()));
+        await p.evaluate(async () => {
+            const x = await store.read("collection:" + audit.data.id);
+            await store.save([{ id: x.id, expected: x.version, data: x.data, kind: x.kind }]);
+        });
+        await load(suite("power-supply"), suite("extra"));
+        await p.locator(".dialogError").filter({ hasText: "Another tab" }).waitFor();
+        await close();
+        assert.equal(
+            await p.evaluate(async () => (await store.read()).filter((x) => !x.kind).length),
+            JSON.parse(held).filter((x) => !x.kind).length,
+        );
+        await p.reload();
+        await p.waitForSelector(".suites");
+        await click("Actions for signals");
+        await inDialog("Remove from collection");
+        await submit("Remove");
+        await click("Projects");
+        await p.locator("dialog .saved").filter({ hasText: "signals" }).waitFor();
+        await close();
+        await click("Add suites");
+        await p.locator("dialog summary").click();
+        await p.check("[name=project]");
+        await inDialog("Add suites");
+        await p.locator("dialog").waitFor({ state: "hidden" });
+        assert.equal((await table()).length, 3);
+        await click("Notes and details");
+        await inDialog("Delete collection");
+        await p.check("[name=all]");
+        await submit("Delete collection");
+        await p.waitForSelector("button.choice");
+        assert.equal((await p.evaluate(() => store.read())).length, 0);
+    }
     // First launch offers a choice. Nothing is stored until the reviewer makes one.
     await p.goto(url);
     await p.waitForSelector("button.choice");
-    assert.equal(await p.locator("button.choice").count(), 3);
+    assert.equal(await p.locator("button.choice").count(), 4);
     assert.equal((await p.evaluate(() => store.read())).length, 0);
     await shot("start");
     const own = structuredClone(example);
@@ -141,6 +303,7 @@ async function run(browser) {
     }
     await p.waitForSelector("button.choice");
     assert.equal((await p.evaluate(() => store.read())).length, 0);
+    await collections();
     await p.reload();
     await p.waitForSelector("button.choice");
     await p.locator("[data-action=example]").click();
@@ -389,7 +552,7 @@ async function run(browser) {
     await p.keyboard.press("Escape");
     assert.deepEqual(errors, []);
     console.log(
-        "PASS · offline browser workflow, review persistence, refresh, filtered handoff, rollback, stale tab, keyboard",
+        "PASS · offline browser workflow, collections, review persistence, refresh, filtered handoff, rollback, stale tab, keyboard",
     );
 }
 (async () => {

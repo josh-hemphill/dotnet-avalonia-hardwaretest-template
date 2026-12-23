@@ -1,0 +1,498 @@
+// A collection lists test suites and points at one ordinary project per suite.
+// It never holds review decisions. Those stay in each project's own history.
+// One collection file carries everything. Each suite in it has a fresh draft, a
+// project with its history, or neither when the draft is still expected.
+function createCollections(M) {
+    const format = "hardwaretest-review-collection/1";
+    const maxSuites = 200;
+    const plain = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+    const line = (s, what, optional = false) => {
+        s = String(s ?? "").trim();
+        if ((!s && !optional) || s.length > 160 || /[\r\n\0]/.test(s))
+            throw Error("Enter " + what + " on one line, up to 160 characters.");
+        return s;
+    };
+    const token = (s, what) => {
+        if (typeof s !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/.test(s))
+            throw Error("Invalid " + what + " in the collection file.");
+        return s;
+    };
+    const suite = (name, id = crypto.randomUUID()) => ({
+        id,
+        name: line(name, "a suite name"),
+        key: null,
+        project: null,
+    });
+    function details(name, auditor = "", summary = "") {
+        if (typeof summary !== "string" || summary.length > 12000)
+            throw Error("Keep the scope and conclusions under 12,000 characters.");
+        return {
+            name: line(name, "a collection name"),
+            auditor: line(auditor, "the auditor", true),
+            summary: summary.trim(),
+        };
+    }
+    function create(name, auditor, summary, id = crypto.randomUUID(), edited = new Date().toISOString()) {
+        return { id, edited, ...details(name, auditor, summary), suites: [] };
+    }
+    // Expected suites keep missing drafts visible.
+    function expect(col, names) {
+        const next = structuredClone(col);
+        for (const name of names) {
+            if (next.suites.some((s) => plain(s.name) === plain(name))) continue;
+            next.suites.push(suite(name));
+        }
+        if (next.suites.length > maxSuites) throw Error("Split collections larger than 200 suites.");
+        return next;
+    }
+    const imports = (p) => p.events.filter((e) => e.cmd.type === "import").map((e) => e.cmd.data.project);
+    const keyOf = (p) => imports(p)[0] ?? null;
+    // Anything beyond loading a draft is work a person did.
+    const human = (p) => p.events.some((e) => e.cmd.type !== "import");
+    function stats(p) {
+        const counts = {};
+        const open = [],
+            findings = [],
+            reviewers = new Set();
+        let last = "";
+        for (const t of p.tests) {
+            const state = M.status(p, t);
+            counts[state] = (counts[state] || 0) + 1;
+            for (const q of t.questions) if (!q.answer) open.push({ test: t, question: q });
+            for (const e of t.evidence) if (e.kind === "Finding") findings.push({ test: t, finding: e });
+            if (t.review) reviewers.add(t.review.actor);
+        }
+        for (const e of p.events) if (e.at > last) last = e.at;
+        return {
+            tests: p.tests.length,
+            reviewed: p.tests.filter((t) => t.review).length,
+            counts,
+            open,
+            findings,
+            started: p.events.some((e) => ["review", "resolve", "flag", "evidence"].includes(e.cmd.type)),
+            reviewers: [...reviewers],
+            last,
+        };
+    }
+    const states = ["No draft yet", "Not started", "In progress", "Complete"];
+    const state = (x) =>
+        !x ? states[0] : !x.started ? states[1] : !x.tests || x.reviewed < x.tests ? states[2] : states[3];
+    const suiteName = (name) => line(name, "a suite name");
+    // Put an existing project into the collection.
+    function attach(col, projects, id, p) {
+        const next = structuredClone(col),
+            key = keyOf(p);
+        const clash = key && next.suites.find((s) => s.key === key && projects.has(s.project));
+        if (clash) throw Error("The suite “" + clash.name + "” already uses the project ID " + key + ".");
+        const waiting = next.suites.find(
+            (s) => !projects.has(s.project) && (s.key ? s.key === key : plain(s.name) === plain(p.name)),
+        );
+        const s = waiting ?? suite(p.name.slice(0, 160));
+        if (!waiting) next.suites.push(s);
+        if (next.suites.length > maxSuites) throw Error("Split collections larger than 200 suites.");
+        Object.assign(s, { key, project: id });
+        return next;
+    }
+    const startsWith = (long, short) =>
+        short.length <= long.length && short.every((e, i) => JSON.stringify(e) === JSON.stringify(long[i]));
+
+    // Work out what a set of chosen files would change. Nothing is stored here.
+    // `projects` maps a project ID to its current contents. `target` is the index
+    // of one suite when the reviewer loads a file for that suite specifically.
+    function plan(col, projects, chosen, target = null) {
+        const next = structuredClone(col);
+        const inputs = [];
+        for (const input of chosen) {
+            if (input.kind !== "collection") inputs.push(input);
+            else if (target !== null)
+                throw Error("This file holds a whole collection. Use Import on the collection page instead.");
+            else inputs.push(...unpack(next, input.data));
+        }
+        const changes = [],
+            problems = [],
+            touched = new Map();
+        const current = (s) => (s?.project ? projects.get(s.project) : undefined);
+        for (const { file, kind, data, id, name } of inputs) {
+            try {
+                const restored = kind === "backup" ? M.replay(data) : null;
+                const key = restored ? keyOf(restored) : data.project;
+                const names = [name, restored?.name, key, file.replace(/(\.\w+)+$/, "")]
+                    .filter(Boolean)
+                    .map(plain);
+                let s =
+                    next.suites.find((x) => id && x.id === id) ??
+                    next.suites.find((x) => key && x.key === key);
+                if (target !== null) {
+                    const wanted = next.suites[target];
+                    if (s && s !== wanted)
+                        throw Error("The suite “" + s.name + "” already uses the project ID " + key + ".");
+                    if (current(wanted) && wanted.key && wanted.key !== key)
+                        throw Error(
+                            "This file has the project ID " +
+                                (key ?? "(none)") +
+                                " but the suite uses " +
+                                wanted.key +
+                                ". Keep the same ID so earlier reviews carry over.",
+                        );
+                    s = wanted;
+                }
+                // An expected suite without a project takes the first file with its name.
+                s ??= next.suites.find((x) => !current(x) && names.includes(plain(x.name)));
+                if (!s && restored && !key)
+                    s = next.suites.find((x) => !x.key && plain(x.name) === plain(name ?? restored.name));
+                if (s && touched.has(s))
+                    throw Error(
+                        "Same suite as " + touched.get(s) + ". Give each suite's draft its own project ID.",
+                    );
+                const before = current(s);
+                const change = { file, kind, id: s?.project ?? null, action: "new", reopened: 0, absent: 0 };
+                let result;
+                if (restored) {
+                    result = restored;
+                    if (before) {
+                        if (startsWith(before.events, restored.events)) change.action = "unchanged";
+                        else if (startsWith(restored.events, before.events) || !human(before))
+                            change.action = "updated";
+                        else if (!human(restored)) change.action = "unchanged";
+                        else
+                            throw Error(
+                                "Both copies of “" +
+                                    s.name +
+                                    "” contain review work. The one here was kept. Open the backup as a separate project to compare them.",
+                            );
+                    }
+                    change.reviewed = restored.tests.filter((t) => t.review).length;
+                    change.reviewers = stats(restored).reviewers;
+                } else {
+                    result = before ? structuredClone(before) : M.project(s?.name ?? data.project);
+                    if (!M.apply(result, { type: "import", data })) change.action = "unchanged";
+                    else if (before) {
+                        change.action = "updated";
+                        change.added = result.tests.length - before.tests.length;
+                        change.reopened = before.tests.filter(
+                            (t) => t.review && !M.get(result, t.id).review,
+                        ).length;
+                    }
+                    const present = new Set(data.tests.map((t) => data.project + "/" + t.id));
+                    change.absent = result.tests.filter(
+                        (t) => t.key?.startsWith(data.project + "/") && !present.has(t.key),
+                    ).length;
+                }
+                if (!s) {
+                    s = suite(name ?? (restored?.name ?? data.project).slice(0, 160), id);
+                    next.suites.push(s);
+                    if (next.suites.length > maxSuites)
+                        throw (next.suites.pop(), Error("Split collections larger than 200 suites."));
+                }
+                s.key = key;
+                touched.set(s, file);
+                change.name = s.name;
+                change.suite = next.suites.indexOf(s);
+                if (change.action !== "unchanged") change.project = result;
+                changes.push(change);
+            } catch (err) {
+                problems.push({ file, message: err.message });
+            }
+        }
+        const without = next.suites.filter((s) => !touched.has(s) && !current(s)).map((s) => s.name);
+        return { next, changes, problems, without };
+    }
+    function record(col, projects) {
+        return {
+            format,
+            id: col.id,
+            edited: col.edited,
+            ...details(col.name, col.auditor, col.summary),
+            suites: col.suites.map((s) => {
+                const p = s.project && projects.get(s.project);
+                return { id: s.id, name: s.name, ...(p ? { project: M.record(p) } : {}) };
+            }),
+        };
+    }
+    // Check a collection file and return the empty collection it describes.
+    function read(data) {
+        if (data?.format !== format || !Array.isArray(data.suites) || data.suites.length > maxSuites)
+            throw Error("Invalid collection file.");
+        if (typeof data.edited !== "string" || Number.isNaN(Date.parse(data.edited)))
+            throw Error("Invalid edit time in the collection file.");
+        const ids = new Set();
+        for (const s of data.suites) {
+            token(s?.id, "suite ID");
+            line(s.name, "a suite name");
+            if (ids.has(s.id)) throw Error("The collection file repeats the suite ID " + s.id + ".");
+            if (s.project && s.draft) throw Error("“" + s.name + "” has both a draft and a project.");
+            ids.add(s.id);
+        }
+        return create(
+            data.name,
+            data.auditor,
+            data.summary,
+            token(data.id, "collection ID"),
+            new Date(data.edited).toISOString(),
+        );
+    }
+    // Merge names, auditor and conclusions, then queue each suite as its own file.
+    // The most recently edited description wins. Review work never merges here.
+    function unpack(next, data) {
+        const source = read(data);
+        const newer = source.id === next.id && source.edited > next.edited;
+        if (newer) {
+            const { name, auditor, summary, edited } = source;
+            Object.assign(next, { name, auditor, summary, edited });
+        }
+        const queued = [];
+        for (const s of data.suites) {
+            const packed = s.project ?? s.draft;
+            const key = s.project
+                ? s.project.events?.find?.((e) => e?.cmd?.type === "import")?.cmd.data?.project
+                : s.draft?.project;
+            const known =
+                next.suites.find((x) => x.id === s.id) ??
+                next.suites.find((x) => key && x.key === key) ??
+                next.suites.find(
+                    (x) => plain(x.name) === plain(s.name) && (!packed || !x.project || (!key && !x.key)),
+                );
+            if (known && newer) known.name = line(s.name, "a suite name");
+            // List every suite now. This keeps the file's order, and a suite whose
+            // contents cannot be loaded stays visible as missing.
+            if (!known) next.suites.push(suite(s.name, s.id));
+            if (packed)
+                queued.push({
+                    file: s.name,
+                    kind: s.project ? "backup" : "draft",
+                    data: packed,
+                    id: known?.id ?? s.id,
+                    name: s.name,
+                });
+        }
+        if (next.suites.length > maxSuites) throw Error("Split collections larger than 200 suites.");
+        return queued;
+    }
+    // True when a file carries approvals that somebody else recorded.
+    const trusted = ({ kind, data }) =>
+        kind === "backup" || (kind === "collection" && data.suites?.some((s) => s?.project));
+    // Combine opened drafts and backups into one collection file. Nobody has edited
+    // its names or notes, so its age never lets it replace an auditor's own.
+    function pack(name, inputs, at = new Date(0).toISOString()) {
+        const id =
+            name
+                .replace(/[^A-Za-z0-9]+/g, "-")
+                .slice(0, 80)
+                .replace(/^-|-$/g, "") || "collection";
+        const suites = inputs.map(({ kind, data }) => {
+            const key = kind === "backup" ? keyOf(M.replay(data)) : data.project;
+            if (!key) throw Error("“" + data.name + "” was created by hand. Add it in the app instead.");
+            return kind === "backup"
+                ? { id: key, name: data.name.slice(0, 160), project: data }
+                : { id: key, name: key, draft: data };
+        });
+        const file = { format, id, edited: at, ...details(name), suites };
+        const { problems } = plan(read(file), new Map(), [{ file: name, kind: "collection", data: file }]);
+        if (problems.length) throw Error(problems.map((p) => p.file + ": " + p.message).join("\n"));
+        return file;
+    }
+    const date = (at) => (at ? new Date(at) : "");
+    const where = (e) => (e ? e.file + " L" + e.from + "–" + e.to : "");
+    // `suites` is [{ name, project }]. A suite without a project has no draft yet.
+    function sheets(col, suites, at = new Date()) {
+        const loaded = suites.filter((s) => s.project).map((s) => ({ ...s, stats: stats(s.project) }));
+        const left = ["To review", "Recheck", "Blocked", "Awaiting code"];
+        const total = loaded.reduce((n, s) => n + s.stats.tests, 0),
+            reviewed = loaded.reduce((n, s) => n + s.stats.reviewed, 0),
+            missing = suites.length - loaded.length;
+        const summary = [
+            [{ title: col.name }],
+            ["Auditor", col.auditor || "Not recorded"],
+            ["Exported (UTC)", at],
+            ["Progress", reviewed + " of " + total + " listed tests reviewed"],
+            ["Suites", suites.length + (missing ? ", " + missing + " without a draft" : "")],
+            ["Scope and conclusions", col.summary || "Not recorded"],
+            [
+                "Basis",
+                "Manual code review. Reviewer names are self-reported. Evidence references do not establish bench qualification.",
+            ],
+            [],
+        ];
+        const head = summary.length;
+        summary.push([
+            "Suite",
+            "State",
+            "Tests",
+            "Reviewed",
+            "Progress",
+            ...left,
+            "Open questions",
+            "Findings",
+            "Reviewers",
+            "Last activity (UTC)",
+            "Draft project ID",
+        ]);
+        for (const s of suites) {
+            const x = loaded.find((l) => s.project && l.project === s.project)?.stats;
+            if (!x) {
+                summary.push([s.name, state()]);
+                continue;
+            }
+            summary.push([
+                s.name,
+                state(x),
+                x.tests,
+                x.reviewed,
+                x.tests ? { percent: x.reviewed / x.tests } : "",
+                ...left.map((k) => x.counts[k] || 0),
+                x.open.length,
+                x.findings.length,
+                x.reviewers.join(", "),
+                date(x.last),
+                keyOf(s.project),
+            ]);
+        }
+        const tests = [],
+            questions = [],
+            findings = [],
+            notes = [],
+            history = [];
+        for (const { name, project: p } of loaded)
+            for (const t of p.tests) {
+                const id = [name, t.id, t.name],
+                    left = M.primary(t),
+                    right = M.target(t);
+                tests.push([
+                    ...id,
+                    t.group,
+                    t.config,
+                    t.intent,
+                    M.status(p, t),
+                    t.review?.actor,
+                    date(t.review?.at),
+                    t.rev,
+                    t.review ? "" : M.obstacle(p, t) || t.reason,
+                    t.depends.map((d) => "#" + d + " " + M.get(p, d).name).join("\n"),
+                    left?.label,
+                    left?.revision,
+                    where(left),
+                    left?.sha256,
+                    right?.revision,
+                    where(right),
+                    right?.sha256,
+                ]);
+                for (const q of t.questions)
+                    questions.push([
+                        ...id,
+                        q.answer ? "Answered" : "Open",
+                        q.agent ? "Agent " + q.kind : "Reviewer",
+                        q.owner,
+                        q.text,
+                        q.agent ? q.explanation : "",
+                        q.answer,
+                    ]);
+                for (const e of t.evidence)
+                    findings.push([
+                        ...id,
+                        e.kind === "Finding" ? "Finding" : e.kind + " evidence",
+                        e.text,
+                        e.actor,
+                        date(e.at),
+                        e.rev === t.rev ? "Yes" : "No, recorded at r" + e.rev,
+                    ]);
+                for (const n of t.notes)
+                    notes.push([
+                        ...id,
+                        n.kind,
+                        n.title,
+                        n.explanation,
+                        n.impact,
+                        n.next,
+                        n.citations
+                            .map((c) => {
+                                const e = t.refs.find((r) => r.id === c.excerpt);
+                                return e.label + " · " + e.file + " L" + c.from + "–" + c.to;
+                            })
+                            .join("\n"),
+                        t.generator,
+                    ]);
+                for (const h of t.history) history.push([...id, date(h.at), h.rev, h.message]);
+            }
+        const id = ["Suite", "#", "Test"];
+        return [
+            {
+                name: "Summary",
+                head,
+                rows: summary,
+                widths: [30, 22, 9, 10, 10, 11, 10, 10, 15, 16, 10, 28, 20, 24],
+            },
+            {
+                name: "Tests",
+                rows: [
+                    [
+                        ...id,
+                        "Group",
+                        "Configuration",
+                        "Expected behavior",
+                        "Status",
+                        "Reviewed by",
+                        "Reviewed (UTC)",
+                        "Revision",
+                        "Blocked on or reason",
+                        "Required setup",
+                        "Legacy source",
+                        "Legacy revision",
+                        "Legacy lines",
+                        "Legacy file SHA-256",
+                        "Implementation revision",
+                        "Implementation lines",
+                        "Implementation file SHA-256",
+                    ],
+                    ...tests,
+                ],
+                widths: [24, 6, 34, 20, 30, 36, 14, 18, 18, 9, 40, 28, 18, 18, 30, 24, 18, 30, 24],
+            },
+            {
+                name: "Questions",
+                rows: [
+                    [...id, "State", "Raised by", "Owner", "Question", "Explanation", "Decision"],
+                    ...questions,
+                ],
+                widths: [24, 6, 34, 12, 18, 20, 50, 60, 50],
+            },
+            {
+                name: "Findings and evidence",
+                rows: [
+                    [...id, "Type", "Text", "Recorded by", "Recorded (UTC)", "For current revision"],
+                    ...findings,
+                ],
+                widths: [24, 6, 34, 20, 80, 18, 18, 22],
+            },
+            {
+                name: "Agent notes",
+                rows: [
+                    [...id, "Kind", "Title", "Explanation", "Impact", "Check next", "Cited lines", "Generator"],
+                    ...notes,
+                ],
+                widths: [24, 6, 34, 13, 40, 60, 40, 40, 44, 24],
+            },
+            {
+                name: "History",
+                rows: [[...id, "When (UTC)", "Revision", "Entry"], ...history],
+                widths: [24, 6, 34, 18, 9, 100],
+            },
+        ];
+    }
+    return {
+        create,
+        details,
+        suiteName,
+        expect,
+        attach,
+        stats,
+        states,
+        state,
+        plan,
+        read,
+        record,
+        trusted,
+        pack,
+        sheets,
+    };
+}
+if (typeof module !== "undefined") module.exports = createCollections;
