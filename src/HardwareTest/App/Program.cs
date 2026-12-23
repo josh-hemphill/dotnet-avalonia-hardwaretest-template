@@ -5,8 +5,8 @@ using HardwareTest.Core.Diagnostics;
 using HardwareTest.Core.Logging;
 using HardwareTest.Core.Settings;
 using HardwareTest.Crash;
-using HardwareTest.OpenTap.Host;
 using HardwareTest.MachinePolicy;
+using HardwareTest.OpenTap.Host;
 using ReactiveUI.Avalonia;
 using Serilog;
 
@@ -36,6 +36,11 @@ internal static class Program
                 if (inspection is ["--deployment-validate" or "--deployment-validate-native", _, ..]
                     && Path.GetFileName(image) == ".validator")
                 {
+                    if (inspection.Contains(VisaPreflightCommand.Option, StringComparer.Ordinal))
+                    {
+                        Console.Error.WriteLine("VISA verification unavailable during build inspection. Check the installed station.");
+                        return 2;
+                    }
                     var staged = Path.Combine(Path.GetDirectoryName(image)!, "app");
                     if (DeploymentSmokeCommand.TryRun(inspection, staged, out var validation)) return validation;
                 }
@@ -53,6 +58,8 @@ internal static class Program
             Console.Error.WriteLine("Protected station policy rejected this Operator: " + error.Message);
             return 1;
         }
+        if (args is [VisaPreflightCommand.Worker, var controllers])
+            return VisaPreflightCommand.RunWorker(AppContext.BaseDirectory, controllers, Console.Out);
         if (DeploymentSmokeCommand.TryRun(args, AppContext.BaseDirectory, out var smokeExitCode)) return smokeExitCode;
         try { args = OfflineBenchStartup.PrepareArguments(args, AppContext.BaseDirectory); }
         catch (Exception error)
