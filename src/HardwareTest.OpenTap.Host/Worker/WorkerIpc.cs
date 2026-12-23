@@ -11,7 +11,7 @@ public static class WorkerProtocol
 {
     // Both ends must preserve the optional station I/O timeout through Init and ApplySettings
     // and carry fresh saved slot overrides on explicit plan loads.
-    public const int SchemaVersion = 12;
+    public const int SchemaVersion = 13;
     internal const long MaxWatchdogTicks = (uint.MaxValue - 1L) * TimeSpan.TicksPerMillisecond;
 
     public const string Init = "init";
@@ -113,6 +113,8 @@ public sealed class WorkerSnapshot
     public bool IsAwaitingOperator { get; set; }
     public string? OperatorPromptMessage { get; set; }
     public OperatorInteractionRequest? PendingInteraction { get; set; }
+    /// Set only on a Resume response. Captured under the control lock before this snapshot.
+    public bool? OperatorResponseAccepted { get; set; }
 
     public static WorkerSnapshot Capture(OpenTapSession session)
         => new()

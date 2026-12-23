@@ -6,6 +6,10 @@ namespace HardwareTest.Widgets.Presentation;
 public sealed record LimitReadout(string Lower, string Value, string Upper, string Distance)
 {
     public static LimitReadout? Create(double value, double? lower, double? upper, string? unit, string? instrumentValue = null)
+        => Create(value, lower, upper, unit, instrumentValue, null);
+
+    public static LimitReadout? Create(double value, double? lower, double? upper, string? unit, string? instrumentValue,
+        string? numericFormat)
     {
         if (lower is null && upper is null)
         {
@@ -14,7 +18,8 @@ public sealed record LimitReadout(string Lower, string Value, string Upper, stri
 
         // Use extra precision when rounding would make a near miss look like an exact hit.
         var numbers = new double?[] { lower, value, upper }.OfType<double>().Distinct().ToArray();
-        var format = numbers.Select(number => Format(number, "G10")).Distinct().Count() == numbers.Length ? "G10" : "G";
+        var preferred = numericFormat ?? "G10";
+        var format = numbers.Select(number => Format(number, preferred)).Distinct().Count() == numbers.Length ? preferred : "G";
         var suffix = string.IsNullOrWhiteSpace(unit) ? string.Empty : $" {unit}";
         string Reading(double? number)
         {

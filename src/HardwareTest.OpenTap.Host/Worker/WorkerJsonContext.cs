@@ -63,6 +63,7 @@ namespace HardwareTest.OpenTap.Host.Worker;
 [JsonSerializable(typeof(OpenTapDiscoveredAddress))]
 [JsonSerializable(typeof(List<OpenTapDiscoveredAddress>))]
 [JsonSerializable(typeof(OperatorInteractionRequest))]
+[JsonSerializable(typeof(OperatorPromptReadout))]
 [JsonSerializable(typeof(OperatorInteractionResponse))]
 [JsonSerializable(typeof(OperatorInteractionField))]
 [JsonSerializable(typeof(List<OperatorInteractionField>))]

@@ -827,15 +827,20 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
 
     public void ResumeTransport() => Resume(null, transportOnly: true);
 
-    private void Resume(OperatorInteractionResponse? response, bool transportOnly)
+    Task<bool> IOpenTapRunSession.SubmitOperatorResponseAsync(OperatorInteractionResponse response)
+        => Task.FromResult(Resume(response, transportOnly: false));
+
+    private bool Resume(OperatorInteractionResponse? response, bool transportOnly)
     {
+        bool accepted;
         lock (_sync)
         {
             _pausedBeforeRun = false;
-            _activeContext?.Resume(response, transportOnly);
+            accepted = _activeContext?.Control.TryResume(response, transportOnly) == true;
         }
 
         RaiseOperatorState();
+        return accepted;
     }
 
     public void Abort(bool safetyStop = false)

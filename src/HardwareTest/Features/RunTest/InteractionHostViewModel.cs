@@ -7,6 +7,7 @@ using System.Linq;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using HardwareTest.OpenTap.Plugins.Basic;
+using HardwareTest.Widgets.Presentation;
 using ReactiveUI;
 using ReactiveUI.SourceGenerators;
 
@@ -28,8 +29,11 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null) : 
     [Reactive] private IBrush _promptBorder = NormalBrush;
     [Reactive] private string? _severityLabel;
     [Reactive] private Bitmap? _diagram;
+    internal bool IsDiagramExpanded { get; set; }
     [Reactive] private string? _diagramDescription;
     [Reactive] private string? _readoutText;
+    [Reactive] private LimitReadout? _readoutGauge;
+    [Reactive] private bool _readoutReady = true;
     private InteractionFieldViewModel? _invalidChoice;
 
     internal string? RequestId { get; private set; }
@@ -59,8 +63,7 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null) : 
         RequiresDeliberateConfirmation = request?.RequiresDeliberateConfirmation == true;
         ContinueLabel = RequiresDeliberateConfirmation ? "Acknowledge and continue" : "Continue";
         RequestId = request?.Id;
-        _readoutSequence = -1;
-        ReadoutText = null;
+        ResetReadout();
         if (request is not null) ApplyReadout(request);
         ContinueOnly = request?.ContinueOnly == true;
         PromptBorder = request?.Severity == OperatorPromptSeverity.Safety ? SafetyBrush : NormalBrush;
@@ -105,8 +108,7 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null) : 
         _severity = OperatorPromptSeverity.Normal;
         RequiresDeliberateConfirmation = false;
         ContinueLabel = "Continue";
-        _readoutSequence = -1;
-        ReadoutText = null;
+        ResetReadout();
         ContinueOnly = false;
         SeverityLabel = null;
         PromptBorder = NormalBrush;
@@ -122,13 +124,48 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null) : 
         InteractionValidationError = null;
     }
 
+    private void ResetReadout()
+    {
+        _readoutSequence = -1;
+        ReadoutText = null;
+        ReadoutGauge = null;
+        ReadoutReady = true;
+    }
+
     private void ApplyReadout(OperatorInteractionRequest request)
     {
         if (request.ReadoutSequence <= _readoutSequence || request.Readout is not { } readout) return;
+        readout.Validate();
         _readoutSequence = request.ReadoutSequence;
-        ReadoutText = readout.Value is { } value
-            ? $"{readout.Label} · {value.ToString("G6", CultureInfo.CurrentCulture)} {readout.Unit}".TrimEnd()
-            : $"{readout.Label} · unavailable";
+        ReadoutReady = request.CanContinueWithReadout();
+        var value = readout.Value ?? double.NaN;
+        ReadoutGauge = LimitReadout.Create(value, readout.LimitLow, readout.LimitHigh, readout.Unit,
+            instrumentValue: null, numericFormat: readout.Format);
+        var culture = ReadoutGauge is null ? CultureInfo.CurrentCulture : CultureInfo.InvariantCulture;
+        string Display(double number)
+        {
+            return $"{number.ToString(readout.Format ?? "G6", culture)} {readout.Unit}".TrimEnd();
+        }
+
+        var target = readout.Target is { } aim ? $" · Target {Display(aim)}" : string.Empty;
+        var status = !double.IsFinite(value) ? "unavailable"
+            : ReadoutGauge is null ? Display(value) : readout.IsInRange() ? "In range" : "Out of range";
+        ReadoutText = $"{readout.Label}{target} · {status}" + (ReadoutReady ? "" : " · Waiting for an in-range reading");
+    }
+
+    internal void RejectReading(OperatorInteractionRequest submitted)
+    {
+        // A refresh may already be displayed while the RPC is returning. Only
+        // retire the rejected value, never a newer reading or the field drafts.
+        if (submitted.Id != RequestId || submitted.ReadoutSequence != _readoutSequence
+            || submitted.Readout is not { RequireInRange: true } readout)
+        {
+            return;
+        }
+
+        ReadoutReady = false;
+        ReadoutText = $"{readout.Label} · Waiting for a new reading";
+        ReadoutGauge = null;
     }
 
     /// Validates fields and returns the values to send back to the host.
@@ -146,6 +183,14 @@ public partial class InteractionHostViewModel(Func<string?>? planPath = null) : 
                 Apply(request, fallbackMessage: null);
 
             InteractionValidationError = "The prompt changed. Review the current request before continuing.";
+            return false;
+        }
+
+        if (request?.Readout is { RequireInRange: true }
+            && (!ReadoutReady || _readoutSequence != request.ReadoutSequence || !request.CanContinueWithReadout()))
+        {
+            ApplyReadout(request);
+            InteractionValidationError = "Review the latest in-range reading before continuing.";
             return false;
         }
 

@@ -42,6 +42,63 @@ public sealed class WorkerLossTests
         return client;
     }
 
+    [Fact]
+    public async Task Lost_guarded_diagnostic_prompt_replays_as_ordered_observations_without_a_live_decision()
+    {
+        using var temp = new TempDataDirectory();
+        using var client = Client(temp, "guarded-crash", diagnostics: true);
+        await client.LoadSampleProgramAsync();
+        var admission = await client.PrepareDiagnosticAsync(["Extra", "Scope"], default);
+        var recorder = new OpenTapRunRecorder();
+        var outcome = await client.RunVerifiedAsync(admission, recorder, default, "guarded-crash")
+            .WaitAsync(TimeSpan.FromSeconds(45));
+        Assert.Equal(RunResult.Cancelled, outcome.Result);
+        Assert.Null(client.PendingInteraction);
+        Assert.False(client.IsAwaitingOperator);
+        recorder.WriteBeside(temp.Path, "guarded", outcome);
+        var recording = OpenTapRunRecorder.LoadBeside(temp.Path, "guarded");
+        var replay = recording.Summary.ToSummary();
+        Assert.Equal(admission.Evidence, replay.Selection);
+        Assert.Equal(new long?[] { null, 0, 1 }, recording.Progress.Select(frame => frame.GuardedReadoutSequence));
+        Assert.All(recording.Progress.Skip(1), frame =>
+        {
+            var item = frame.ToProgress();
+            Assert.Equal("Operator interaction", item.Message);
+            Assert.False(item.AwaitingOperator);
+            Assert.Null(item.InteractionRequest);
+            Assert.Null(item.OperatorPromptMessage);
+            Assert.Null(item.KeyValue);
+        });
+        var store = new FileRunStore(temp.RunsDirectory);
+        await store.SaveAsync(new TestRunRecord
+        {
+            RunId = replay.RunId,
+            Selection = replay.Selection,
+            ExecutionScope = replay.ExecutionScope,
+            StartedAt = replay.StartedAt,
+            CompletedAt = replay.CompletedAt,
+            Result = replay.Result,
+            WorkerLoss = replay.WorkerLoss,
+            InitialPlotPolicy = ReportPlotPolicy.Default,
+        });
+        var saved = Assert.IsType<TestRunRecord>(await store.LoadAsync(replay.RunId));
+        Assert.Equal(admission.Evidence, saved.Selection);
+        Assert.Empty(saved.Samples);
+        Assert.Empty(saved.Steps);
+        Assert.Empty(saved.Reports);
+        var loss = Assert.IsType<WorkerLossDiagnostics>(saved.WorkerLoss);
+        Assert.True(loss.MissingTerminalSummary);
+        Assert.Equal(0, loss.ReceivedSamples);
+        Assert.Equal(1, loss.ReadoutUpdates);
+        Assert.Equal(2, loss.ReceivedFrames);
+        Assert.Equal([1L, 2L], loss.Frames.Select(frame => frame.Sequence));
+        Assert.All(loss.Frames.Skip(1), frame =>
+        {
+            Assert.Equal("Operator interaction", frame.Message);
+            Assert.Null(frame.KeyValue);
+        });
+    }
+
     [Theory]
     [InlineData("skipped")]
     [InlineData("skipped-crash")]

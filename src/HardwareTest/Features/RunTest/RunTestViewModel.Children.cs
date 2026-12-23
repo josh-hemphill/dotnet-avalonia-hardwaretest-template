@@ -194,13 +194,13 @@ public partial class RunTestViewModel
     {
         return Observable.Create<bool>(observer =>
         {
-            observer.OnNext(interaction.IsAwaitingOperator);
+            observer.OnNext(interaction.IsAwaitingOperator && interaction.ReadoutReady);
             void Handler(object? sender, PropertyChangedEventArgs args)
             {
                 if (string.IsNullOrEmpty(args.PropertyName)
-                    || args.PropertyName == nameof(InteractionHostViewModel.IsAwaitingOperator))
+                    || args.PropertyName is nameof(InteractionHostViewModel.IsAwaitingOperator) or nameof(InteractionHostViewModel.ReadoutReady))
                 {
-                    observer.OnNext(interaction.IsAwaitingOperator);
+                    observer.OnNext(interaction.IsAwaitingOperator && interaction.ReadoutReady);
                 }
             }
 

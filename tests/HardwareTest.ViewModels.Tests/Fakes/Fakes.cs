@@ -75,11 +75,7 @@ public sealed class FakeOpenTapSession : IOpenTapSession, IOpenTapAdmissionSessi
         get => _runControl.OperatorPromptMessage;
         set => _runControl.OperatorPromptMessage = value;
     }
-    public OperatorInteractionRequest? PendingInteraction
-    {
-        get => _runControl.PendingInteraction;
-        private set => _runControl.PendingInteraction = value;
-    }
+    public OperatorInteractionRequest? PendingInteraction => _runControl.PendingInteraction;
     public OperatorInteractionResponse? LastInteractionResponse => _runControl.LastInteractionResponse;
     public Queue<OperatorInteractionResponse> InteractionResponses { get; } = new();
     public Dictionary<string, string> ParameterValues { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -91,6 +87,7 @@ public sealed class FakeOpenTapSession : IOpenTapSession, IOpenTapAdmissionSessi
     public bool ThrowOnLoad { get; set; }
     /// When true, <see cref="RunAsync"/> raises one confirm interaction and waits for Resume.
     public bool EmitOperatorInteractionDuringRun { get; set; }
+    public OperatorInteractionRequest? RunInteraction { get; set; }
     public RunResult CompletionResult { get; set; } = RunResult.Passed;
     public Func<string, OpenTapRunSummary>? RunResponse { get; set; }
     public Exception? TerminalDeliveryFailure { get; set; }
@@ -1174,13 +1171,15 @@ public sealed class FakeOpenTapSession : IOpenTapSession, IOpenTapAdmissionSessi
         }
 
         _runControl.Resume(response);
-        if (response is null || response.RequestId == requestId)
+        if (_runControl.PendingInteraction?.Id != requestId)
             ConsumeSimulatedInteraction(requestId);
     }
 
     public void ResumeTransport() => _runControl.Resume(transportOnly: true);
 
     public Func<OperatorInteractionResponse, Task<bool>>? AcknowledgeOperatorResponse { get; set; }
+
+    public bool UpdateReadout(OperatorInteractionRequest update) => _runControl.UpdatePendingReadout(update);
 
     public async Task<bool> SubmitOperatorResponseAsync(OperatorInteractionResponse response)
     {
@@ -1252,7 +1251,7 @@ public sealed class FakeOpenTapSession : IOpenTapSession, IOpenTapAdmissionSessi
         IProgress<OpenTapProgress>? progress,
         CancellationToken cancellationToken)
     {
-        var request = OperatorInteractionRequest.ConfirmOnly("Contract operator confirm");
+        var request = RunInteraction ?? OperatorInteractionRequest.ConfirmOnly("Contract operator confirm");
         _runControl.BeginPendingInteraction(request);
         progress?.Report(new OpenTapProgress
         {

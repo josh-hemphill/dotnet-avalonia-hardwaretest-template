@@ -2,6 +2,7 @@ using HardwareTest.Deployment;
 using HardwareTest.Features.RunTest;
 using HardwareTest.Features.Shell;
 using HardwareTest.OpenTap.Plugins.Basic;
+using HardwareTest.ViewModels.Tests.Fakes;
 using Xunit;
 
 namespace HardwareTest.ViewModels.Tests;
@@ -9,6 +10,57 @@ namespace HardwareTest.ViewModels.Tests;
 /// Operator prompt layout contracts and interaction/session keyboard-wedge helpers.
 public sealed class OperatorPromptChromeTests
 {
+    [Fact]
+    public async Task Smoke_aborts_on_stale_acknowledgement_without_replaying_a_scripted_decision()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var step = Guid.NewGuid();
+        var initial = OperatorInteractionRequest.ConfirmOnly("Check voltage") with
+        {
+            ProducerStepId = step,
+            Severity = OperatorPromptSeverity.Safety,
+            Readout = new("Voltage", "V") { LimitHigh = 1, RequireInRange = true },
+        };
+        var worker = new FakeOpenTapSession { EmitOperatorInteractionDuringRun = true, RunInteraction = initial };
+        var smoke = new StationSmoke { Responses = [new([], step, "Safety")] };
+        var attempts = 0;
+        var sample = initial with { ReadoutSequence = 1, Readout = initial.Readout with { Value = 1 } };
+        worker.AcknowledgeOperatorResponse = response =>
+        {
+            attempts++;
+            Assert.Equal(1, response.ReadoutSequence);
+            Assert.True(worker.UpdateReadout(sample with { ReadoutSequence = 2 }));
+            return Task.FromResult(true);
+        };
+        var run = DeploymentSmokeCommand.RespondAsync(worker, smoke, timeout.Token);
+        Assert.True(worker.UpdateReadout(sample));
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => run);
+        Assert.Contains("rejected", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(1, attempts);
+        Assert.Equal(1, worker.AbortCount);
+    }
+
+    [Fact]
+    public void Advisory_limits_do_not_block_and_required_readouts_need_explicit_smoke_step()
+    {
+        var step = Guid.NewGuid();
+        var request = OperatorInteractionRequest.ConfirmOnly("Align") with
+        {
+            ProducerStepId = step,
+            Readout = new("Output", "V", 4.0) { LimitLow = 5.0 },
+        };
+        var host = new InteractionHostViewModel();
+        host.Apply(request, null);
+        Assert.True(host.TryCollectResponse(request, out _));
+        Assert.Contains("Out of range", host.ReadoutText, StringComparison.Ordinal);
+        Assert.Equal("—", host.ReadoutGauge?.Upper);
+        var guarded = request with { Readout = request.Readout with { RequireInRange = true } };
+        Assert.False(DeploymentSmokeCommand.CanAutoConfirm(guarded, new() { ConfirmPrompts = true }));
+        Assert.False(DeploymentSmokeCommand.Matches(guarded, new([])));
+        Assert.False(DeploymentSmokeCommand.Matches(guarded, new([], Guid.NewGuid())));
+        Assert.True(DeploymentSmokeCommand.Matches(guarded, new([], step)));
+    }
+
     [Fact]
     public void Deployment_smoke_requires_a_step_and_severity_for_safety_even_without_fields()
     {

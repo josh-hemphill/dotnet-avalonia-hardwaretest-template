@@ -57,7 +57,12 @@ public partial class RunTestViewModel
 
     private async Task ContinueOperatorAsync()
     {
-        if (_submittingOperatorResponse || (!Interaction.IsAwaitingOperator && !_runSession.IsAwaitingOperator)) return;
+        if (_submittingOperatorResponse || Interaction.IsDiagramExpanded
+            || (!Interaction.IsAwaitingOperator && !_runSession.IsAwaitingOperator))
+        {
+            return;
+        }
+
         var request = _runSession.PendingInteraction;
         if (!Interaction.TryCollectResponse(request, out var values))
         {
@@ -82,7 +87,8 @@ public partial class RunTestViewModel
         try
         {
             acknowledged = await _runSession.SubmitOperatorResponseAsync(
-                OperatorInteractionResponse.Continue(request.Id, values)).ConfigureAwait(false);
+                OperatorInteractionResponse.Continue(request.Id, values,
+                    request.Readout is { RequireInRange: true } ? request.ReadoutSequence : null)).ConfigureAwait(false);
         }
         finally
         {
@@ -90,14 +96,19 @@ public partial class RunTestViewModel
             {
                 _submittingOperatorResponse = false;
                 if (!Interaction.IsAwaitingOperator || Interaction.RequestId != request.Id) return;
-                if (_runSession.PendingInteraction is { } pending && pending.Id != request.Id)
+                var pending = _runSession.PendingInteraction;
+                if (pending is not null && pending.Id != request.Id)
                 {
                     RevealWaitingOperatorRequest();
                     return;
                 }
-                if (!acknowledged && _runSession.PendingInteraction?.Id == request.Id)
+                if (!acknowledged && pending?.Id == request.Id)
                 {
-                    const string message = "Continue was not confirmed. Your entries are retained. Select Continue to retry.";
+                    Interaction.Apply(pending, fallbackMessage: null);
+                    Interaction.RejectReading(request);
+                    var message = request.Readout is { RequireInRange: true }
+                        ? "Continue was not confirmed. Review the latest reading and try again."
+                        : "Continue was not confirmed. Your entries are retained. Select Continue to retry.";
                     Interaction.InteractionValidationError = message;
                     Status = message;
                     return;

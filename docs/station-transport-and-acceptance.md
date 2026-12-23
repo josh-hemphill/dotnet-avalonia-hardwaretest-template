@@ -107,6 +107,40 @@ A `RuntimeAwareTestStep` can supply an `OperatorInteractionRequest` with the usu
 - `ContinueOnly` keeps the prompt open until the operator continues or uses the station's Stop control.
 - `Readout` supplies an operator-facing label and unit. Use the `RequestInteraction(request, read)` overload to supply a bounded, cancellation-aware measurement callback. It runs on the procedure thread while the prompt is open. Return a finite number or null for an unavailable measurement.
 
+For example, a custom step can guide a voltage adjustment. In this snippet, `ReadAlignmentVoltage` is the step's existing approved, bounded measurement callback. Keep the station's measurement permissions, deadlines, operation budgets and cancellation checks in force.
+
+```csharp
+var prompt = OperatorInteractionRequest.ConfirmOnly("Adjust the fixture to 1.000 V.") with
+{
+    Readout = new("Alignment", "V")
+    {
+        Target = 1.000,
+        LimitLow = 0.995,
+        LimitHigh = 1.005,
+        Format = "F3",
+        RequireInRange = true,
+    },
+};
+var reply = RequestInteraction(prompt, ReadAlignmentVoltage);
+if (reply.Cancelled)
+{
+    UpgradeVerdict(Verdict.Aborted);
+    return;
+}
+```
+
+The Worker starts the first read when the prompt becomes live, then waits 250 ms after each call before starting another on the same thread. It discards any initial value or sequence supplied by the step. The gauge shows inclusive limits and the distance to a boundary. Limits can be one-sided. A finite target must lie within any declared limits. Use `F`, `G` or `E` with optional precision 0–17. For example, `F3` shows three decimal places. The gauge adds precision when rounding would hide a difference. Decisions use the unrounded measurement.
+
+Limits are advisory by default. Set `RequireInRange` only with a live callback and at least one finite limit. Give each guarded or Safety prompt a new ID. The Worker checks the ID and exact displayed sequence when it accepts Continue. It retires the previous reading when the next call starts and expires a published reading after one second on the Worker clock. Missing, failed, nonfinite, expired and out-of-range readings block Continue. If a new sample arrives during submission, review it and try again. Entries are retained. Cancel and Stop keep their usual behavior. A live reading guides setup only. Keep the procedure's downstream measurement and acceptance checks.
+
+Tap **Enlarge diagram** or focus it and press Space or Enter. Scroll the original image with the scroll bars, arrow keys or Page Up and Page Down. Escape or **Close diagram** returns focus to the thumbnail. Two or three choices appear as separate radio buttons for each field. Select with a tap, Space or the arrow keys. Longer lists use a selector. For Safety, verify the setup and explicitly select **Acknowledge and continue** or focus it and press Space. Enter, scanner suffixes and the transport bar cannot acknowledge Safety.
+
+### Migration and rollback
+
+Existing label and unit prompts, field IDs, choice strings and response dictionaries need no changes. Update custom clients for guarded prompts to send `OperatorInteractionResponse.Continue(request.Id, values, request.ReadoutSequence)` using the reviewed snapshot and wait for `SubmitOperatorResponseAsync` to return true. A deployment smoke run needs an explicit matching `stepId` in `responses` for a guarded prompt, plus `acknowledgeSeverity: "Safety"` for Safety. `confirmPrompts` alone cannot approve one. Smoke waits within its timeout for an eligible sample and stops on rejection. Restoration prompts still require interactive operation. Offline recordings show guarded prompts as informational progress and retain the sequence for ordering. Worker-loss diagnostics retain the ordered interaction markers only. Neither can release a live prompt.
+
+Deploy the Operator, Worker, Basic plugin and program as a matched set. Startup requires Worker protocol 13 for the readout metadata, response sequence and Worker acceptance flag. Older builds cannot enforce the new contract. Before rollback, drain the Worker and secure the equipment. Restore the previous verified application, plugins, settings and compatible program together. Preserve runs, signatures, fences and outstanding restoration duties. Resolve pending duties and requalify the station before resuming.
+
 The [Advanced Procedure](../examples/AdvancedProcedure/README.md) provides a packaged wiring diagram, a safety handoff, a changing alignment readout and a three-band `dBV` envelope. After entering the job order number and completing the handoffs, open the stored spectrum in Results and the status PDF to review the limits and scores.
 
 [Program schema](../plans/opentap/program.schema.json) · [Advanced Procedure configuration](../examples/AdvancedProcedure/Program/advanced-procedure.program.json)
