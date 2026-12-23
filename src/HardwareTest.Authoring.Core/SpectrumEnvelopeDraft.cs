@@ -20,6 +20,8 @@ public sealed class SpectrumEnvelopeDraft(SpectrumEnvelope? source, bool writabl
         (source?.Bands ?? []).Where(row => row is not null).Select(FormatBand));
 
     public string FrequencyPreviewValue { get; set; } = string.Empty;
+    public IReadOnlyList<string> FrequencyModes { get; } = [SpectrumFrequencyBinding.Offset, SpectrumFrequencyBinding.Proportional];
+    public string FrequencyMode { get; set; } = source?.FrequencyBinding?.Mode ?? SpectrumFrequencyBinding.Offset;
     public string FrequencyKey { get; set; } = source?.FrequencyBinding?.Key ?? string.Empty;
     public IReadOnlyList<string> FrequencyUnits { get; } = ["Hz", "kHz", "MHz", "GHz"];
     public string FrequencyUnit { get; set; } = source?.FrequencyBinding?.Unit ?? "Hz";
@@ -65,18 +67,24 @@ public sealed class SpectrumEnvelopeDraft(SpectrumEnvelope? source, bool writabl
         };
     }
 
-    internal string PreviewFrequency(SpectrumEnvelope envelope)
+    internal string PreviewFrequency(SpectrumEnvelope envelope, double? confirmed = null)
     {
-        var resolved = SpectrumEnvelopeEvaluator.PreviewFrequency(envelope, Number(FrequencyPreviewValue));
+        var resolved = SpectrumEnvelopeEvaluator.PreviewFrequency(envelope, confirmed ?? Number(FrequencyPreviewValue));
         return string.Join(Environment.NewLine, resolved.Bands.Select(band =>
-            FormattableString.Invariant($"{band.Name}: {band.StartHz:G9}–{band.EndHz:G9} Hz")));
+            FormattableString.Invariant($"{band.Name}: {band.StartHz:G9}–{band.EndHz:G9} Hz")
+                + (resolved.Mode == SpectrumFrequencyBinding.Proportional
+                    ? FormattableString.Invariant($" · maximum gap {band.MaximumGapHz:G9} Hz") : string.Empty)));
     }
 
     private SpectrumFrequencyBinding? ParseFrequencyBinding()
     {
         var key = Clean(FrequencyKey);
         var producer = Clean(FrequencyProducer);
-        if (key.Length == 0 && producer.Length == 0) return null;
+        if (key.Length == 0 && producer.Length == 0)
+        {
+            if (FrequencyMode == SpectrumFrequencyBinding.Offset) return null;
+            throw new AuthoringWorkspaceException("Enter an input key for proportional frequency scaling.");
+        }
 
         if (producer.Length != 0 && !Guid.TryParse(producer, out _))
             throw new AuthoringWorkspaceException("Enter a valid producer step ID or leave it blank for a session field.");
@@ -87,6 +95,8 @@ public sealed class SpectrumEnvelopeDraft(SpectrumEnvelope? source, bool writabl
                 Number(FrequencyAnchor), Number(FrequencyScale), producer.Length == 0 ? null : Guid.Parse(producer))
             {
                 ReferenceMultiplier = OptionalNumber(FrequencyReferenceMultiplier),
+                Mode = FrequencyMode == SpectrumFrequencyBinding.Offset && source?.FrequencyBinding?.Mode is null
+                    ? null : FrequencyMode,
             };
         }
         catch (FormatException)

@@ -53,8 +53,19 @@ public sealed record SpectrumFrequencyBinding(string Key, string Unit, double Mi
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public double? ReferenceMultiplier { get; init; }
+
+    public const string Offset = "offset";
+    public const string Proportional = "proportional";
+
+    // Absence means offset. Keep it absent so existing accepted revision hashes remain stable.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Mode { get; init; }
 }
 
 public sealed record SpectrumResolvedFrequency(double InputValue, double ReferenceHz,
     Guid? SourceStepRunId, Guid? SourceLoopRunId, DateTimeOffset? SourceTimestamp, SpectrumKnot[] Knots, SpectrumBand[] Bands,
-    int? SourceIterationIndex = null);
+    int? SourceIterationIndex = null)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Mode { get; init; }
+}

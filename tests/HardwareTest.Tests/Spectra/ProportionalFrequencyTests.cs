@@ -1,0 +1,269 @@
+using System.Text.Json;
+using HardwareTest.Core.Runs;
+using HardwareTest.Core.Serialization;
+using HardwareTest.Core.Spectra;
+using HardwareTest.OpenTap.Host;
+using HardwareTest.OpenTap.Host.Worker;
+using HardwareTest.Tests.Fixtures;
+using Xunit;
+
+namespace HardwareTest.Tests.Spectra;
+
+public sealed class ProportionalFrequencyTests
+{
+    private static SpectrumFrequencyBinding Binding => new("f_ref", "Hz", 0, 500, 100) { Mode = "proportional" };
+
+    private static SpectrumEnvelope Profile => new("harmonic", 1, "trace", "dBV", "Bench engineering",
+        DateTimeOffset.UnixEpoch, "Track the second harmonic",
+        [new(196, 0, -1, 1), new(200, 2, 1, 3)], [new("Second", 196, 200, 1, 2)])
+    { FrequencyBinding = Binding };
+
+    private static StoredSample[] Capture(double end, double gap, string basis = "PointSamples")
+    {
+        var execution = Guid.NewGuid();
+        return [Point(end - (2 * gap), 0), Point(end - gap, 1), Point(end, 2)];
+
+        StoredSample Point(double hz, double value)
+        {
+            return new()
+            {
+                IsCapture = true,
+                CaptureId = "trace",
+                StepRunId = execution,
+                CaptureCoordinateUnit = "Hz",
+                CaptureCoordinateBasis = basis,
+                CaptureCoordinate = hz,
+                MetricKey = "trace",
+                Unit = "dBV",
+                Value = value,
+            };
+        }
+    }
+
+    [Theory]
+    [InlineData(50, 100, 1, false)]
+    [InlineData(300, 600, 6, false)]
+    [InlineData(50, 100, 1, true)]
+    [InlineData(300, 600, 6, true)]
+    public void Harmonic_limits_and_maximum_gap_follow_reference_in_physical_hz(int input, int end, int gap, bool peaks)
+    {
+        var profile = Profile with { ScoringBasis = peaks ? SpectrumEnvelope.PublishedPeakBins : null };
+        var samples = Capture(end, gap, peaks ? "PeakBins" : "PointSamples");
+        var fields = new Dictionary<string, JsonElement> { ["F_REF"] = JsonSerializer.SerializeToElement(input) };
+        var result = SpectrumEnvelopeEvaluator.Evaluate(profile, samples, fields);
+        Assert.Equal("Pass", result.Verdict);
+        var resolved = Assert.IsType<SpectrumResolvedFrequency>(result.ResolvedFrequency);
+        Assert.Equal("proportional", resolved.Mode);
+        Assert.Equal(input, resolved.ReferenceHz);
+        Assert.Equal(end, resolved.Knots[^1].Hz);
+        var band = Assert.Single(resolved.Bands);
+        Assert.Equal(end - (2 * gap), band.StartHz);
+        Assert.Equal(end, band.EndHz);
+        Assert.Equal(gap, band.MaximumGapHz);
+        Assert.Equal(0, samples[1].LimitLow);
+        Assert.Equal(2, samples[1].LimitHigh);
+        Assert.Equal(2, profile.Bands[0].MaximumGapHz);
+        Assert.Equal(200, profile.Knots[^1].Hz);
+
+        samples[1].CaptureCoordinate = Math.BitIncrement(end - gap);
+        Assert.Equal("Error", SpectrumEnvelopeEvaluator.Evaluate(profile, samples, fields).Verdict);
+        Assert.Equal("Error", SpectrumEnvelopeEvaluator.Evaluate(profile, samples, null).Verdict);
+    }
+
+    [Fact]
+    public void Measured_khz_input_requires_the_earlier_execution_in_the_same_iteration()
+    {
+        var producer = new StoredSample
+        {
+            ProducerStepId = Guid.NewGuid(),
+            StepRunId = Guid.NewGuid(),
+            MetricKey = "f_ref",
+            DisplayRole = "scalar",
+            Unit = "kHz",
+            Value = 0.3,
+            Timestamp = DateTimeOffset.UnixEpoch,
+            LoopRunId = Guid.NewGuid(),
+            IterationIndex = 2,
+        };
+        var profile = Profile with { FrequencyBinding = Binding with { ProducerStepId = producer.ProducerStepId, Unit = "kHz" } };
+        var samples = Capture(600, 6);
+        foreach (var row in samples)
+        {
+            row.LoopRunId = producer.LoopRunId;
+            row.IterationIndex = 2;
+            row.Timestamp = producer.Timestamp.AddSeconds(1);
+        }
+        SpectrumEnvelopeResult Evaluate()
+        {
+            return SpectrumEnvelopeEvaluator.Evaluate(profile, [producer, .. samples]);
+        }
+
+        var result = Evaluate();
+        Assert.Equal("Pass", result.Verdict);
+        var resolved = Assert.IsType<SpectrumResolvedFrequency>(result.ResolvedFrequency);
+        Assert.Equal(producer.StepRunId, resolved.SourceStepRunId);
+        Assert.Equal(producer.LoopRunId, resolved.SourceLoopRunId);
+        Assert.Equal(2, resolved.SourceIterationIndex);
+        Assert.Equal(300, resolved.ReferenceHz);
+        Assert.Equal(600, resolved.Knots[^1].Hz);
+        var run = new TestRunRecord
+        {
+            Samples = [producer, .. samples],
+            SpectrumEnvelopes = [new("plan", profile, "digest", DateTimeOffset.UnixEpoch)],
+            SpectrumEnvelopeResults = [result],
+        };
+        RunExecutionScopes.RequireConsistentEvidence(run);
+        run.SpectrumEnvelopeResults = [result with { CaptureId = "missing" }];
+        _ = Assert.Throws<InvalidDataException>(() => RunExecutionScopes.RequireConsistentEvidence(run));
+        run.SpectrumEnvelopeResults = [result with { StepRunId = Guid.NewGuid() }];
+        _ = Assert.Throws<InvalidDataException>(() => RunExecutionScopes.RequireConsistentEvidence(run));
+        run.SpectrumEnvelopeResults = [result];
+        Assert.Equal("Error", SpectrumEnvelopeEvaluator.Evaluate(profile, samples).Verdict);
+        Assert.Equal("Error", SpectrumEnvelopeEvaluator.Evaluate(profile, [.. samples, producer]).Verdict);
+        Assert.Equal("Error", SpectrumEnvelopeEvaluator.Evaluate(profile, [producer, producer, .. samples]).Verdict);
+        producer.IterationIndex = 3;
+        _ = Assert.Throws<InvalidDataException>(() => RunExecutionScopes.RequireConsistentEvidence(run));
+        Assert.Equal("Error", Evaluate().Verdict);
+        producer.IterationIndex = 2;
+        producer.Unit = "MHz";
+        Assert.Equal("Error", Evaluate().Verdict);
+        producer.Unit = "kHz";
+        producer.Value = 0;
+        Assert.Equal("Error", Evaluate().Verdict);
+        producer.Value = 0.3;
+        producer.StepRunId = samples[0].StepRunId;
+        Assert.Equal("Error", Evaluate().Verdict);
+    }
+
+    [Fact]
+    public void Incompatible_modes_units_bounds_and_numbers_cannot_resolve()
+    {
+        foreach (var binding in new[]
+        {
+            Binding with { Mode = "Proportional" }, Binding with { Mode = "unknown" }, Binding with { Unit = "kHz/s" },
+            Binding with { AnchorHz = 0 }, Binding with { AnchorHz = double.NaN }, Binding with { Maximum = 0 },
+            Binding with { Scale = 2 }, Binding with { ReferenceMultiplier = 0.5 }, Binding with { ProducerStepId = Guid.Empty },
+            Binding with { Maximum = double.MaxValue, Unit = "GHz" },
+        })
+        {
+            Assert.NotNull(SpectrumEnvelopeEvaluator.DeclarationError([Profile with { FrequencyBinding = binding }]));
+        }
+
+        foreach (var input in new[] { 0, -1, double.NaN, double.PositiveInfinity, double.Epsilon, 501 })
+            _ = Assert.Throws<InvalidDataException>(() => SpectrumEnvelopeEvaluator.PreviewFrequency(Profile, input));
+        Assert.Null(SpectrumEnvelopeEvaluator.DeclarationError([Profile with { FrequencyBinding = Binding with { ReferenceMultiplier = 1 } }]));
+        var quoted = new Dictionary<string, JsonElement> { ["f_ref"] = JsonSerializer.SerializeToElement("50") };
+        Assert.NotNull(SpectrumEnvelopeEvaluator.SessionFrequencyError(Profile, quoted));
+        Assert.NotNull(ProgramSidecar.SpectrumDeclarationError([Profile], [new("f_ref", "Reference", "string")]));
+        Assert.NotNull(ProgramSidecar.SpectrumDeclarationError([Profile], [new("f_ref", "Reference", "integer") { Unit = "MHz" }]));
+    }
+
+    [Fact]
+    public void A_valid_dc_knot_stays_at_zero_but_underflow_overflow_and_collapsing_positions_are_rejected()
+    {
+        var dc = Profile with { Knots = [new(0, 0, -1, 1), .. Profile.Knots] };
+        Assert.Equal(0, SpectrumEnvelopeEvaluator.PreviewFrequency(dc, 50).Knots[0].Hz);
+        void Invalid(SpectrumEnvelope profile, double input)
+        {
+            Assert.Null(SpectrumEnvelopeEvaluator.DeclarationError([profile]));
+            _ = Assert.Throws<InvalidDataException>(() => SpectrumEnvelopeEvaluator.PreviewFrequency(profile, input));
+        }
+        Invalid(Profile with { FrequencyBinding = Binding with { AnchorHz = double.Epsilon } }, 50);
+        Invalid(Profile with { FrequencyBinding = Binding with { AnchorHz = double.MaxValue } }, double.Epsilon);
+        Invalid(Profile with { Knots = [new(double.Epsilon, 0, -1, 1), .. Profile.Knots] }, 50);
+        Invalid(Profile with { Knots = [.. Profile.Knots, new(double.MaxValue, 0, -1, 1)] }, 300);
+        Invalid(Profile with { Bands = [Profile.Bands[0] with { MaximumGapHz = double.MaxValue }] }, 300);
+        Invalid(Profile with { Bands = [Profile.Bands[0] with { MaximumGapHz = double.Epsilon }] }, 50);
+        // At x3 these two adjacent doubles round to the same physical coordinate.
+        var lower = Math.BitIncrement(Math.BitIncrement(1.5));
+        var upper = Math.BitIncrement(lower);
+        Assert.Equal(lower * 3, upper * 3);
+        Invalid(dc with { Knots = [dc.Knots[0], new(lower, 0, -1, 1), new(upper, 0, -1, 1), .. Profile.Knots] }, 300);
+        Invalid(dc with
+        {
+            Knots = [dc.Knots[0], new(lower, 0, -1, 1), .. Profile.Knots],
+            Bands = [Profile.Bands[0] with { StartHz = upper }]
+        }, 300);
+    }
+
+    [Fact]
+    public async Task Worker_and_saved_run_preserve_the_audited_mode_and_reject_downgrade_or_inconsistent_geometry()
+    {
+        using var temp = new TempDataDirectory();
+        var store = new FileRunStore(temp.RunsDirectory);
+        var profile = Profile;
+        var uses = await SpectrumEnvelopeAudit.FreezeAsync(temp.Path, "plan", [profile], DateTimeOffset.UnixEpoch, default);
+        var fields = new Dictionary<string, JsonElement> { ["f_ref"] = JsonSerializer.SerializeToElement(300) };
+        var samples = Capture(600, 6);
+        var summary = new OpenTapRunSummary
+        {
+            RunId = "run",
+            PlanName = "plan",
+            Result = RunResult.Passed,
+            SpectrumEnvelopes = uses,
+            SpectrumEnvelopeResults = [SpectrumEnvelopeEvaluator.Evaluate(profile, samples, fields)],
+            Samples = [.. samples],
+        };
+        var wire = WorkerProtocol.SerializePayload(new WorkerRunResult { Summary = summary }, WorkerJsonContext.Default.WorkerRunResult);
+        var received = WorkerProtocol.ReadPayload(new WorkerEnvelope { Payload = wire }, WorkerJsonContext.Default.WorkerRunResult)!.Summary;
+        var run = new TestRunRecord
+        {
+            RunId = received.RunId,
+            PlanId = received.PlanName,
+            Result = received.Result,
+            Samples = received.Samples,
+            SpectrumEnvelopes = received.SpectrumEnvelopes,
+            SpectrumEnvelopeResults = received.SpectrumEnvelopeResults,
+            SessionFields = fields,
+        };
+        await store.SaveAsync(run);
+        var loaded = (await store.LoadAsync(run.RunId))!;
+        Assert.Equal("proportional", Assert.Single(loaded.SpectrumEnvelopes).Envelope.FrequencyBinding?.Mode);
+        var resolved = Assert.Single(loaded.SpectrumEnvelopeResults).ResolvedFrequency!;
+        Assert.Equal("proportional", resolved.Mode);
+        Assert.Equal(6, resolved.Bands[0].MaximumGapHz);
+        Assert.Equal(600, resolved.Knots[^1].Hz);
+        var path = Path.Combine(store.GetRunDirectory(run.RunId), "run.json");
+        var data = await File.ReadAllBytesAsync(path);
+        foreach (var version in new[] { 5, 6, 7, 8, 9 })
+        {
+            _ = Assert.Throws<SchemaReadOnlyException>(() => DocumentSchemaGate.RequireCurrentHeader(data, SchemaDocumentTypes.TestRunRecord, version));
+            run.SchemaVersion = version;
+            _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.SaveAsync(run));
+            Assert.Equal(data, await File.ReadAllBytesAsync(path));
+        }
+        foreach (var sample in loaded.Samples) sample.MetricKey = "other";
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.SaveAsync(loaded));
+        foreach (var sample in loaded.Samples) sample.MetricKey = profile.MetricKey;
+        loaded.SessionFields["f_ref"] = JsonSerializer.SerializeToElement(50);
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.SaveAsync(loaded));
+        loaded.SessionFields["f_ref"] = JsonSerializer.SerializeToElement(300);
+        resolved.Bands[0] = resolved.Bands[0] with { MaximumGapHz = 2 };
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => store.SaveAsync(loaded));
+        Assert.Equal(data, await File.ReadAllBytesAsync(path));
+    }
+
+    [Fact]
+    public async Task Unspecified_mode_keeps_the_offset_contract_and_accepted_revision_identity()
+    {
+        using var temp = new TempDataDirectory();
+        var binding = Binding with { Mode = null, Scale = 2, ReferenceMultiplier = 0.8 };
+        var legacy = Profile with { FrequencyBinding = binding };
+        var json = JsonSerializer.Serialize(legacy, AppJsonContext.Default.SpectrumEnvelope);
+        Assert.DoesNotContain("\"mode\"", json);
+        // Serialized by the previous reader, with line endings normalized for Windows.
+        Assert.Equal("fd0c6671ef73b80e178b919366e3a0f26477eba834376feaca062c61e2a0cfa6",
+            BenchProgramHandoff.Hash(System.Text.Encoding.UTF8.GetBytes(json.ReplaceLineEndings("\n"))));
+        var original = SpectrumEnvelopeEvaluator.PreviewFrequency(legacy, 300);
+        var explicitOffset = SpectrumEnvelopeEvaluator.PreviewFrequency(legacy with
+        { FrequencyBinding = binding with { Mode = "offset" } }, 300);
+        Assert.Equal(original.Knots, explicitOffset.Knots);
+        Assert.Equal(original.Bands, explicitOffset.Bands);
+        Assert.Equal(440, original.Knots[^1].Hz);
+        Assert.Equal(2, original.Bands[0].MaximumGapHz);
+        var unscaled = Profile with { FrequencyBinding = Binding with { Mode = null } };
+        _ = await SpectrumEnvelopeAudit.FreezeAsync(temp.Path, "plan", [unscaled], DateTimeOffset.UnixEpoch, default);
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            SpectrumEnvelopeAudit.FreezeAsync(temp.Path, "plan", [Profile], DateTimeOffset.UnixEpoch, default));
+    }
+}

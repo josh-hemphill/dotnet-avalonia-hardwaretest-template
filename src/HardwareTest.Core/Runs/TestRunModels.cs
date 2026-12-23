@@ -52,6 +52,7 @@ public static class RunExecutionScopes
             throw new InvalidDataException("An initial plot policy requires run schema 8 or later and a plot limit from 0 to 64.");
         }
 
+        SpectrumEnvelopeEvaluator.RequireConsistentFrequencyEvidence(run);
         if (run.Selection is { } mask && (run.SchemaVersion <= SchemaVersions.PreDiagnosticTestRunRecord
             || mask.ExecutionScope is not (FullSuite or SelectedStep or DiagnosticSelection or ReferenceAcquisition)
             || mask.ExecutionScope != run.ExecutionScope || mask.StepPath != run.SelectedStepPath

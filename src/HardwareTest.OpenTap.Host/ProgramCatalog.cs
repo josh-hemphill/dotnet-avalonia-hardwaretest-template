@@ -82,7 +82,8 @@ public sealed class ProgramSidecar
 
     [JsonIgnore]
     public string RequiredOperatorCapability => ProgramReportContract.Capability(
-        ReferenceRules is { Count: > 0 }, ReportPlotPolicy is not null, SessionFields?.Any(input => input.RequiresVersion2()) == true);
+        ReferenceRules is { Count: > 0 }, ReportPlotPolicy is not null, SessionFields?.Any(input => input.RequiresVersion2()) == true,
+        SpectrumEnvelopes?.Any(envelope => envelope.FrequencyBinding?.Mode is not null) == true);
 
     public Dictionary<string, string>? ReportTemplates { get; set; }
     /// When false, Run Selected excludes SafeShutdownStep (suite-scoped cleanup only). Default true.

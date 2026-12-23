@@ -9,22 +9,23 @@ internal static class ProgramReportContract
     internal const int MaximumTypedCap = 64;
     internal const string References = "bench-references-v1";
     internal const string Plots = "report-plots-v1";
-    internal const string Both = References + "+" + Plots;
 
-    internal const string PlotsAndFields = Plots + "+" + ProgramSessionFormat.Extended;
-    internal const string All = References + "+" + PlotsAndFields;
-
-    internal static string Capability(bool references, bool plots, bool extended = false)
+    internal static string Capability(bool references, bool plots, bool extended = false, bool frequency = false)
     {
-        var features = (references, plots) switch
-        {
-            (true, true) => Both,
-            (true, false) => References,
-            (false, true) => Plots,
-            _ => string.Empty,
-        };
-        if (!extended) return features;
-        return features.Length == 0 ? ProgramSessionFormat.Extended : features + "+" + ProgramSessionFormat.Extended;
+        List<string> features = [];
+        if (references) features.Add(References);
+        if (plots) features.Add(Plots);
+        if (extended) features.Add(ProgramSessionFormat.Extended);
+        if (frequency) features.Add(ProgramSessionFormat.Frequency);
+        return string.Join('+', features);
+    }
+
+    internal static bool IsSupported(string? token)
+    {
+        if (token is null) return false;
+        var parts = token.Split('+');
+        return token == Capability(parts.Contains(References), parts.Contains(Plots),
+            parts.Contains(ProgramSessionFormat.Extended), parts.Contains(ProgramSessionFormat.Frequency));
     }
 
     internal static string RequiredCapability(JsonElement root)
@@ -58,7 +59,7 @@ internal static class ProgramReportContract
             if (seen.Count == 0)
                 throw new InvalidDataException("Supply at least one reportPlotPolicy setting or omit the object.");
         }
-        var fields = ProgramSessionFormat.Capability(root);
-        return Capability(references, plots, fields is ProgramSessionFormat.Extended or ProgramSessionFormat.Both);
+        var (extended, frequency) = ProgramSessionFormat.Requirements(root);
+        return Capability(references, plots, extended, frequency);
     }
 }

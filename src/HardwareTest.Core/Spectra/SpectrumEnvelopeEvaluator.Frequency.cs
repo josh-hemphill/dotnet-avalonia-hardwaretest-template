@@ -1,10 +1,69 @@
 using System.Text.Json;
 using HardwareTest.Core.Runs;
+using HardwareTest.Core.Serialization;
 
 namespace HardwareTest.Core.Spectra;
 
 public static partial class SpectrumEnvelopeEvaluator
 {
+    internal static void RequireConsistentFrequencyEvidence(TestRunRecord run)
+    {
+        if (run.SchemaVersion > SchemaVersions.TestRunRecord) return; // Future evidence is read-only.
+        var uses = run.SpectrumEnvelopes ?? [];
+        var results = run.SpectrumEnvelopeResults ?? [];
+        if (!uses.Any(use => use?.Envelope?.FrequencyBinding?.Mode is not null)
+            && !results.Any(result => result?.ResolvedFrequency?.Mode is not null))
+        {
+            return;
+        }
+
+        if (run.SchemaVersion <= SchemaVersions.PreFrequencyModeTestRunRecord)
+            throw new InvalidDataException("Explicit spectrum frequency modes require run schema 10 or later.");
+
+        var declarations = new Dictionary<(string Id, int Revision), SpectrumEnvelope>();
+        foreach (var use in uses)
+        {
+            if (use?.Envelope?.FrequencyBinding?.Mode is null) continue;
+            var envelope = use.Envelope;
+            if (DeclarationError([envelope]) is { } error) throw new InvalidDataException(error);
+            if (!declarations.TryAdd((envelope.Id, envelope.Revision), envelope))
+                throw new InvalidDataException("Duplicate spectrum frequency declaration.");
+        }
+        foreach (var result in results)
+        {
+            if (result is null) throw new InvalidDataException("Missing spectrum acceptance result.");
+            var resolved = result.ResolvedFrequency;
+            _ = declarations.TryGetValue((result.EnvelopeId, result.Revision), out var envelope);
+            if (envelope is null && resolved?.Mode is null) continue;
+            if (resolved is null && result.Verdict == "Error") continue; // Resolution itself can fail.
+            if (envelope is null || resolved is null || resolved.Mode != envelope.FrequencyBinding!.Mode
+                || result.MetricKey != envelope.MetricKey || result.Unit != envelope.Unit)
+            {
+                throw new InvalidDataException("The resolved spectrum mode does not match the frozen envelope revision.");
+            }
+
+            if (resolved.Mode != SpectrumFrequencyBinding.Proportional) continue;
+            // Recomputing the geometry alone cannot show that the referenced capture still exists.
+            if (string.IsNullOrWhiteSpace(result.CaptureId) || result.StepRunId is null || run.Samples is null
+                || !run.Samples.Any(row => row is not null && row.CaptureId == result.CaptureId
+                    && row.StepRunId == result.StepRunId && row.EffectiveMetricKey == envelope.MetricKey
+                    && IsExpectedCapture(envelope, row)))
+            {
+                throw new InvalidDataException("The proportional spectrum result has no matching capture in this run.");
+            }
+
+            var (expected, _) = ResolveFrequency(envelope, run.SessionFields, run.Samples, result.CaptureId, result.StepRunId);
+            if (expected is null || resolved.InputValue != expected.InputValue || resolved.ReferenceHz != expected.ReferenceHz
+                || resolved.SourceStepRunId != expected.SourceStepRunId || resolved.SourceLoopRunId != expected.SourceLoopRunId
+                || resolved.SourceIterationIndex != expected.SourceIterationIndex || resolved.SourceTimestamp != expected.SourceTimestamp
+                || resolved.Knots is null || resolved.Bands is null
+                || !expected.Knots.SequenceEqual(resolved.Knots) || !expected.Bands.SequenceEqual(resolved.Bands))
+            {
+                throw new InvalidDataException("The proportional spectrum geometry does not match the frozen input and envelope.");
+            }
+        }
+    }
+
     private static double UnitScale(string? unit) => unit switch
     {
         "Hz" => 1,
@@ -27,6 +86,7 @@ public static partial class SpectrumEnvelopeEvaluator
     public static string? SessionFrequencyError(SpectrumEnvelope envelope, IReadOnlyDictionary<string, JsonElement>? fields)
     {
         if (envelope.FrequencyBinding is not { ProducerStepId: null }) return null;
+        if (DeclarationError([envelope]) is { } error) return error;
 
         return ResolveFrequency(envelope, fields, [], null, null).Error;
     }
@@ -115,16 +175,41 @@ public static partial class SpectrumEnvelopeEvaluator
             return (null, $"The '{binding.Key}' input is outside its declared range in {binding.Unit}.");
 
         var referenceHz = value * UnitScale(binding.Unit);
-        var anchor = referenceHz * (binding.ReferenceMultiplier ?? 1);
+        var proportional = binding.Mode == SpectrumFrequencyBinding.Proportional;
+        var ratio = proportional ? referenceHz / binding.AnchorHz : 1;
+        if (proportional && (referenceHz <= 0 || !double.IsFinite(referenceHz) || !double.IsNormal(ratio)))
+            return (null, $"The '{binding.Key}' input must give a positive finite reference in Hz and a representable ratio.");
+
+        // Two distinct physical positions must never become the same double, even across
+        // different bands or between a band edge and a knot. A real DC position is valid.
+        Dictionary<double, double>? positions = proportional ? new() : null;
         double Resolve(double hz)
         {
-            return anchor + ((hz - binding.AnchorHz) * binding.Scale);
+            if (positions is null)
+                return (referenceHz * (binding.ReferenceMultiplier ?? 1)) + ((hz - binding.AnchorHz) * binding.Scale);
+            var result = hz * ratio;
+            if ((hz != 0 && !double.IsNormal(result)) || (positions.TryGetValue(result, out var prior) && prior != hz))
+                return double.NaN;
+            positions[result] = hz;
+            return result;
         }
         var knots = envelope.Knots.Select(knot => knot with { Hz = Resolve(knot.Hz) }).ToArray();
-        var bands = envelope.Bands.Select(band => band with { StartHz = Resolve(band.StartHz), EndHz = Resolve(band.EndHz) }).ToArray();
+        var bands = envelope.Bands.Select(band => band with
+        {
+            StartHz = Resolve(band.StartHz),
+            EndHz = Resolve(band.EndHz),
+            MaximumGapHz = proportional ? ScaleGap(band.MaximumGapHz, ratio) : band.MaximumGapHz,
+        }).ToArray();
         if (!ValidKnots(knots) || !ValidBands(bands, knots))
             return (null, $"Envelope '{envelope.Id}' resolved to invalid or unordered frequencies.");
 
-        return (new(value, referenceHz, source?.StepRunId, source?.LoopRunId, source?.Timestamp, knots, bands, source?.IterationIndex), null);
+        return (new(value, referenceHz, source?.StepRunId, source?.LoopRunId, source?.Timestamp, knots, bands, source?.IterationIndex)
+        { Mode = binding.Mode }, null);
+    }
+
+    private static double ScaleGap(double gap, double ratio)
+    {
+        var scaled = gap * ratio;
+        return double.IsNormal(scaled) ? scaled : double.NaN;
     }
 }

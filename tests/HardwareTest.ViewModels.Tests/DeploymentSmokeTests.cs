@@ -113,6 +113,35 @@ public sealed class DeploymentSmokeTests : IDisposable
     }
 
     [Fact]
+    public void Proportional_smoke_requires_the_matching_reader_and_confirms_the_reference_before_execution()
+    {
+        const string json = """
+            {"sessionFields":{"version":2,"fields":[{"id":"f_ref","label":"Reference","kind":"integer","unit":"Hz","required":true}]},
+             "spectrumEnvelopes":[{"id":"harmonic","metricKey":"trace","unit":"dBV","revision":1,
+               "editedAt":"2026-01-01T00:00:00Z","editedBy":"Engineering","changeReason":"Track the DUT reference",
+               "frequencyBinding":{"key":"f_ref","unit":"Hz","minimum":0,"maximum":300,"anchorHz":100,"mode":"proportional"},
+               "knots":[{"hz":100,"golden":0,"lower":-1,"upper":1},{"hz":200,"golden":0,"lower":-1,"upper":1}],
+               "bands":[{"name":"Band","startHz":100,"endHz":200,"maximumGapHz":2,"maximumDeviationDb":1}]}]}
+            """;
+        var path = WriteProgram(json, "session-fields-v2");
+        var missing = Assert.Throws<InvalidDataException>(() => DeploymentSmokeCommand.ResolveInstalledProgram(_app.FullName, path));
+        Assert.Contains("does not declare the required Operator features", missing.Message, StringComparison.Ordinal);
+        path = WriteProgram(json, "session-fields-v2+spectrum-frequency-v2");
+        var entry = DeploymentSmokeCommand.ResolveInstalledProgram(_app.FullName, path);
+        var smoke = new StationSmoke { DutSerial = "DUT-7", SessionFields = new() { ["f_ref"] = "300" } };
+        Assert.Equal(300, DeploymentSmokeCommand.ConfirmSmokeSession(entry, smoke).SessionFields["f_ref"].GetInt32());
+        foreach (var invalid in new[] { "", "0", "-1", "300.5", "301" })
+        {
+            smoke.SessionFields["f_ref"] = invalid;
+            var session = new OperatorSession();
+            Assert.False(session.TryConfirm(entry.Requirements.WithDutHints(false, false), "DUT-7", null, null, "Kim",
+                entry.DutFamily, smoke.SessionFields, out var expected, out var id));
+            Assert.Equal("f_ref", id);
+            Assert.Equal(expected, Assert.Throws<InvalidDataException>(() => DeploymentSmokeCommand.ConfirmSmokeSession(entry, smoke)).Message);
+        }
+    }
+
+    [Fact]
     public void Required_scanner_values_use_the_same_suffix_handling_as_operator()
     {
         var plan = WriteProgram("""{"requiredFields":["serial","partNumber","revision"]}""");

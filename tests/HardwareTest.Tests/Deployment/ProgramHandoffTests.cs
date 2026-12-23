@@ -105,13 +105,20 @@ public sealed class ProgramHandoffTests
     [InlineData(true, false, "bench-references-v1+session-fields-v2")]
     [InlineData(false, true, "report-plots-v1+session-fields-v2")]
     [InlineData(true, true, "bench-references-v1+report-plots-v1+session-fields-v2")]
-    public async Task Extended_session_declarations_require_matching_receipts_and_retain_reference_checks(bool references, bool plots, string expected)
+    [InlineData(false, false, "session-fields-v2+spectrum-frequency-v2", true)]
+    [InlineData(true, false, "bench-references-v1+session-fields-v2+spectrum-frequency-v2", true)]
+    [InlineData(false, true, "report-plots-v1+session-fields-v2+spectrum-frequency-v2", true)]
+    [InlineData(true, true, "bench-references-v1+report-plots-v1+session-fields-v2+spectrum-frequency-v2", true)]
+    public async Task Extended_session_declarations_require_matching_receipts_and_retain_reference_checks(bool references, bool plots, string expected,
+        bool proportional = false)
     {
         using var temp = new TempDataDirectory();
         var source = WriteProgram(temp.Path);
         var fields = """
             "sessionFields":{"version":2,"fields":[{"id":"variant","label":"Variant","kind":"string","choices":["A","B"]}]}
             """;
+        if (proportional)
+            fields += ""","spectrumEnvelopes":[{"frequencyBinding":{"mode":"proportional"}}]""";
         File.WriteAllText(Path.Combine(source, Settings), "{" + (references ? "\"referenceRules\":[{}]," : "") + (plots ? "\"reportPlotPolicy\":{\"typedCap\":8}," : "") + fields + "}");
         var app = Path.Combine(temp.Path, "app");
         StationDeployment.StageProgram(Recipe, temp.Path, app);
@@ -128,6 +135,29 @@ public sealed class ProgramHandoffTests
             BenchHandoffJsonContext.Default.BenchProgramReceipt));
         _ = Assert.Throws<InvalidOperationException>(() => BenchProgramHandoff.ValidateProgram(plan));
         _ = await Assert.ThrowsAsync<InvalidDataException>(() => StationDeployment.PrepareProgramAsync(app, Id, default));
+    }
+
+    [Theory]
+    [InlineData(null, "")]
+    [InlineData("offset", "spectrum-frequency-v2")]
+    [InlineData("proportional", "spectrum-frequency-v2")]
+    public async Task Measured_references_only_need_the_new_capability_for_explicit_modes(string? mode, string expected)
+    {
+        using var temp = new TempDataDirectory();
+        var source = WriteProgram(temp.Path);
+        var settings = new ProgramSidecar
+        {
+            SpectrumEnvelopes = [new("harmonic", 1, "trace", "dBV", "Test", DateTimeOffset.UnixEpoch, "Track a measured reference",
+                [new(100, 0, -1, 1), new(200, 0, -1, 1)], [new("Band", 100, 200, 1, 2)])
+            {
+                FrequencyBinding = new("ref", "Hz", 1, 500, 100, ProducerStepId: Guid.NewGuid()) { Mode = mode },
+            }],
+        };
+        File.WriteAllText(Path.Combine(source, Settings), JsonSerializer.Serialize(settings, ProgramCatalogJsonContext.Default.ProgramSidecar));
+        var app = Path.Combine(temp.Path, "app");
+        StationDeployment.StageProgram(Recipe, temp.Path, app);
+        var plan = await StationDeployment.PrepareProgramAsync(app, Id, default);
+        Assert.Equal(expected, BenchProgramHandoff.ValidateProgram(plan)!.RequiredOperatorCapability);
     }
 
     [Theory]

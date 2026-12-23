@@ -24,9 +24,18 @@ public static partial class SpectrumEnvelopeEvaluator
             {
                 return $"Spectrum envelope '{envelope.Id}' needs a supported scoring basis and a nonempty capture producer step ID when specified.";
             }
-            if (envelope.FrequencyBinding is { } binding && !ValidFrequencyBinding(binding))
+            if (envelope.FrequencyBinding is { } binding)
             {
-                return $"Spectrum envelope '{envelope.Id}' needs a named frequency input, Hz/kHz/MHz/GHz units, finite ordered bounds, a positive finite reference multiplier, a nonnegative anchor and positive scale.";
+                if (binding.Mode is not (null or SpectrumFrequencyBinding.Offset or SpectrumFrequencyBinding.Proportional))
+                    return $"Spectrum envelope '{envelope.Id}' needs frequency mode offset or proportional.";
+                if (binding.Mode == SpectrumFrequencyBinding.Proportional
+                    && (!(binding.AnchorHz > 0) || !(binding.Maximum > 0) || binding.Scale != 1 || (binding.ReferenceMultiplier ?? 1) != 1))
+                {
+                    return $"Spectrum envelope '{envelope.Id}' in proportional mode needs a positive anchor and input, with scale and reference multiplier both 1.";
+                }
+
+                if (!ValidFrequencyBinding(binding))
+                    return $"Spectrum envelope '{envelope.Id}' needs a named frequency input, Hz/kHz/MHz/GHz units, finite ordered bounds, a positive finite reference multiplier, a nonnegative anchor and positive scale.";
             }
             if (envelope.Knots is not { Length: >= 2 and <= 4096 } knots || !ValidKnots(knots))
             {
@@ -88,6 +97,10 @@ public static partial class SpectrumEnvelopeEvaluator
     public static SpectrumEnvelopeResult Evaluate(SpectrumEnvelope envelope, IReadOnlyList<StoredSample> samples)
         => Evaluate(envelope, samples, null);
 
+    private static bool IsExpectedCapture(SpectrumEnvelope envelope, StoredSample row)
+        => row.IsCapture && row.Unit == envelope.Unit
+            && (envelope.CaptureProducerStepId is null || row.ProducerStepId == envelope.CaptureProducerStepId);
+
     internal static IEnumerable<IGrouping<(string MetricKey, string? CaptureId, Guid? StepRunId), StoredSample>> FrequencyPublications(
         IEnumerable<StoredSample> samples)
         => samples.GroupBy(row => (row.EffectiveMetricKey, row.CaptureId, row.StepRunId))
@@ -101,8 +114,7 @@ public static partial class SpectrumEnvelopeEvaluator
         var candidates = samples.Where(row => row.EffectiveMetricKey == envelope.MetricKey).ToArray();
         bool Expected(StoredSample row)
         {
-            return row.IsCapture && row.Unit == envelope.Unit
-                && (envelope.CaptureProducerStepId is null || row.ProducerStepId == envelope.CaptureProducerStepId);
+            return IsExpectedCapture(envelope, row);
         }
         if (candidates.Any(row => Expected(row) && CaptureCoordinateContract.IsFrequencyEvidence(row)
             && (string.IsNullOrWhiteSpace(row.CaptureId) || row.StepRunId is null)))
