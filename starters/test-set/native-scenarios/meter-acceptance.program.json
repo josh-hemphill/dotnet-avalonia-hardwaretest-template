@@ -1,0 +1,12 @@
+{
+  "displayName": "Check DC voltage",
+  "programKind": "dut",
+  "requireSerial": true,
+  "requireOperator": true,
+  "selectionIncludesCleanup": false,
+  "nativeGpibSimulationScenario": "measure-voltage",
+  "reportKinds": [
+    "status"
+  ],
+  "defaultReportKind": "status"
+}

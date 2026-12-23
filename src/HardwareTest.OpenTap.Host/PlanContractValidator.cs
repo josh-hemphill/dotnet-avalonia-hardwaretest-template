@@ -219,6 +219,15 @@ public static class PlanContractValidator
                     return new PlanContractReport { TargetPath = tapPlanPath, Findings = findings };
                 }
             }
+            if (options.ValidateNativeInventory && options.Settings is { NativeGpibSimulation.IsMapped: true } scripted)
+            {
+                var profile = scripted.NativeGpibSimulation;
+                var selected = profile.Select(Path.GetFileNameWithoutExtension(tapPlanPath));
+                if (selected.Scenario != sidecar?.NativeGpibSimulationScenario)
+                    throw new InvalidDataException($"Program '{selected.ProgramId}' must declare native GPIB scenario '{selected.Scenario}'.");
+                _ = OpenTapHostCatalog.LoadSimulation(scripted, profile with { Scenarios = [selected] },
+                    Worker.WorkerStartupConfiguration.CanonicalRoutes(scripted.NativeGpibEndpoints));
+            }
             // Load-only: do not Register a VISA broker. Typed instrument XML deserializes
             // without Open(); registering would leak into the serial OpenTapSerial suite.
             var catalog = new OpenTapHostCatalog(
@@ -574,8 +583,8 @@ public static class PlanContractValidator
             }
             foreach (var instrument in devices)
             {
-                var state = order.GetValueOrDefault(instrument, (LastOperation: -1, LastShutdown: -1));
-                order[instrument] = shutdown ? (state.LastOperation, index) : (index, state.LastShutdown);
+                var (LastOperation, LastShutdown) = order.GetValueOrDefault(instrument, (LastOperation: -1, LastShutdown: -1));
+                order[instrument] = shutdown ? (LastOperation, index) : (index, LastShutdown);
             }
         }
 

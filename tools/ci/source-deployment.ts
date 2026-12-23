@@ -1,3 +1,4 @@
+import { type ScenarioApproval, verifyScenarioSmoke } from "./release-native-gpib.ts";
 import * as fs from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { advancedProductAssemblies, productNamePattern, productPinFile, reservedProductName, scaffoldPinnedProduct, validProductNamespace } from "./advanced-test-set.ts";
@@ -643,9 +644,10 @@ export async function station(
         await run([deploy, "install", payload, installed]);
         await run([deploy, "verify", installed]);
         // The source may have changed since assembly. Use the same installation we just verified.
-        const receipt = await readStationDocument<{ schemaVersion: 1 | 2; smoke?: unknown }>(
-            join(installed, "station-receipt.json"), "receipt",
-        );
+        const receipt = await readStationDocument<
+            { schemaVersion: 1; smoke?: unknown } |
+            { schemaVersion: 2; programs: { id: string; simulation?: ScenarioApproval }[] }
+        >(join(installed, "station-receipt.json"), "receipt");
         if (receipt.schemaVersion === 2 || receipt.smoke) {
             await run([
                 deploy,
@@ -653,6 +655,13 @@ export async function station(
                 prepareSmoke ? await prepareSmoke(installed) : installed,
                 join(directory, "evidence"),
             ]);
+        }
+        if (receipt.schemaVersion === 2 && receipt.programs.some(program => program.simulation)) {
+            const approvals = receipt.programs.map(({ id, simulation }) => {
+                if (!simulation || simulation.programId !== id) throw new Error(`Missing native GPIB approval for ${id}.`);
+                return simulation;
+            });
+            await verifyScenarioSmoke(join(directory, "evidence"), approvals);
         }
         console.log(`Station ready in ${installed}`);
     });

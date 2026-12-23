@@ -49,6 +49,7 @@ public sealed class ProgramCatalogEntry
     public string? SessionFieldDeclarationError { get; init; }
     public string? PlanSha256 { get; init; }
     public string? SidecarSha256 { get; init; }
+    public string? NativeGpibSimulationScenario { get; init; }
 }
 
 /// Optional sidecar beside a .TapPlan: `{planId}.program.json`.
@@ -431,6 +432,7 @@ public static class ProgramCatalog
             SessionFieldDeclarationError = ProgramSessionField.DeclarationError(sidecar?.SessionFields),
             PlanSha256 = planHash,
             SidecarSha256 = sidecarHash,
+            NativeGpibSimulationScenario = sidecar?.NativeGpibSimulationScenario,
         };
     }
 

@@ -152,6 +152,7 @@ public static class OpenTapWorkerServer
                         // state keeps every other nontrivial method out until its reply is ready.
                         setSettings(settings); setVisa(visa); setSession(session);
                         var snapshot = requireSnapshot();
+                        snapshot.EffectiveNativeGpibSimulationScenario = session.NativeGpibSimulationScenario;
                         snapshot.EffectiveNativeGpibSimulationDigest = session.NativeGpibSimulationDigest;
                         snapshot.EffectiveNativeGpibInterfaceClear = session.NativeGpibInterfaceClearEnabled;
                         snapshot.MachinePolicyDigest = policy?.Digest;

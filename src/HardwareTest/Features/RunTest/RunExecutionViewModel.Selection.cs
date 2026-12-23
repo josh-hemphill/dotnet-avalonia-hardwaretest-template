@@ -92,7 +92,8 @@ public sealed partial class RunExecutionViewModel
             throw new InvalidOperationException("Diagnostic selections require Engineer/Debug mode. Reload the program to run the authored suite.");
     }
 
-    private async Task<OpenTapRunSummary> ExecuteVerifiedAsync(OpenTapRunAdmission admission, string runId, CancellationToken token)
+    private async Task<OpenTapRunSummary> ExecuteVerifiedAsync(OpenTapRunAdmission admission, string runId,
+        RunSimulationEvidence? expectedSimulation, CancellationToken token)
     {
         RequireDiagnosticMode(admission.Evidence);
         OpenTapRunSummary summary;
@@ -113,13 +114,14 @@ public sealed partial class RunExecutionViewModel
         bool MatchesAttempt(OpenTapRunSummary candidate)
         {
             return candidate.RunId == runId && candidate.Selection == admission.Evidence
-                        && candidate.CompletedAt != default && Enum.IsDefined(candidate.Result)
-                        && (candidate.WorkerLoss is null || (candidate.WorkerLoss.RunId == runId
-                            && candidate.Result is RunResult.Cancelled or RunResult.Error))
-                        && (_settings.NativeGpibSimulation is not { } profile
-                            || (candidate.Simulation is { Mode: "native-gpib" } simulation
-                                && string.Equals(profile.Sha256, simulation.Digest, StringComparison.OrdinalIgnoreCase)
-                                && (candidate.WorkerLoss is not null || !string.IsNullOrWhiteSpace(simulation.Scenario))));
+                && candidate.CompletedAt != default && Enum.IsDefined(candidate.Result)
+                && (candidate.WorkerLoss is null || (candidate.WorkerLoss.RunId == runId
+                    && candidate.Result is RunResult.Cancelled or RunResult.Error))
+                && (expectedSimulation is null
+                    || (candidate.Simulation is { Mode: "native-gpib" } simulation
+                        && string.Equals(expectedSimulation.Digest, simulation.Digest, StringComparison.OrdinalIgnoreCase)
+                        && (expectedSimulation.Scenario is null || simulation.Scenario == expectedSimulation.Scenario)
+                        && (candidate.WorkerLoss is not null || !string.IsNullOrWhiteSpace(simulation.Scenario))));
         }
     }
 }

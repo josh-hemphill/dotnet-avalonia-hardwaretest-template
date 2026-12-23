@@ -191,13 +191,20 @@ public sealed partial class StationDeployment
             && !entry.FullName.StartsWith("Packages/", StringComparison.OrdinalIgnoreCase)).Select(entry => entry.FullName)];
     }
 
-    private static async Task ValidatePlanAsync(string app, string plan, string[] plugins, bool inspectNative, string? buildDigest, CancellationToken token)
+    private static async Task ValidatePlanAsync(string app, string plan, string[] plugins, bool inspectNative, string? buildDigest, StationScenario? approval, CancellationToken token)
     {
         if (!File.Exists(Path.ChangeExtension(plan, ".program.json"))) throw new InvalidDataException("The program is missing its settings sidecar.");
         var seed = Path.Combine(Path.GetDirectoryName(app)!, "seed");
         var folders = plugins.Select(path => DeploymentFiles.Under(seed, path));
         string[] prefix = buildDigest is null ? [] : ["--inspect-workspace-build", buildDigest];
-        _ = await DeploymentProcess.RunAsync(Executable(app, "HardwareTest"), [.. prefix, inspectNative ? "--deployment-validate-native" : "--deployment-validate", plan, .. folders],
+        var output = await DeploymentProcess.RunAsync(Executable(app, "HardwareTest"), [.. prefix, inspectNative ? "--deployment-validate-native" : "--deployment-validate", plan, .. folders],
             app, token).ConfigureAwait(false);
+        if (approval is not null) RequireScenarioSupport(output, approval);
+    }
+
+    internal static void RequireScenarioSupport(string output, StationScenario approval)
+    {
+        if (!output.Split(['\r', '\n']).Contains($"native-gpib-v2 {approval.ProgramId} {approval.Sha256}", StringComparer.Ordinal))
+            throw new InvalidDataException($"Install a matching Operator with native GPIB v2 support for '{approval.ProgramId}'.");
     }
 }

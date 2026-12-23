@@ -27,6 +27,12 @@ The SDK package is available as `HardwareTest.Deployment.<version>.nupkg` alongs
 
 Use `schemaVersion` 1 for the original single-program recipe or 2 for an ordered list of programs. `releaseLock` points at the `hardwaretest-release.json` supplied with the starter. Put the pinned release archive under `archiveDirectory`. Paths are relative to the recipe, and absolute input paths are also supported for CI.
 
+### Scripted native GPIB profiles
+
+To replay different scenarios on one mock station, use [the two-digest recipe](../../starters/test-set/native-scenarios/station.json). Schema 2 accepts either the legacy `nativeGpibSimulation` or `nativeGpibSimulations` with one unique program ID, scenario and digest per program. The plural form requires a relative source file inside the recipe directory and explicit scripted smoke for every program. Use a matched kit that confirms native GPIB v2 during validation and Worker protocol 10 during startup.
+
+Assembly writes a version 2 map under the existing `nativeGpibSimulation` settings key and stores each transcript as `native-gpib-<lowercase sha256>.json` in the seed. The per-program receipt records `simulation.programId`, `scenario` and `sha256`. Verification checks the inventory and installed scripts. Smoke checks the installed settings against the seed and retains a copy of the selected input beside isolated training evidence. A failed program keeps its saved run ID and simulation details in the batch receipt only when its child receipt matches the approved program, scenario and digest. [Limits, idle routes and diagnostics](../../docs/advanced-instrument-workflows.md#use-a-different-script-for-each-program)
+
 ### Several programs in one installation
 
 Keep the UTF-8 recipe and the generated station receipt within 4 MiB each, including whitespace. A v2 inventory takes 1 to 4096 programs. Assembly prepares a fresh validation image for each workspace build and each inspection. Measure build time and scratch space on your actual program set before choosing a batch size. Leave room for plan paths, digests, file listings and smoke settings in the receipt. The installer and runtime enforce the receipt limit independently. If assembly exceeds it, trim the inputs or split the inventory, then assemble again into a new directory.

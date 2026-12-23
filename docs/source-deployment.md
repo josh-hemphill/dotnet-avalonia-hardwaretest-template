@@ -81,6 +81,16 @@ The generated starter includes [station-pair.json](../starters/test-set/station-
 
 The approved build host must cover the release, Authoring inputs and package pins. Provision the matching [machine policy](machine-policy-v1.md) on the installed station before smoke or launch. The combined `station` command reads the verified installation receipt and requests all v2 smoke tests automatically. Later edits to the source recipe apply only to the next assembly. For an external product retain its source pin, build receipt and `productPlugin` identity at station scope. Each program can have a different ID and input fields. [Run the paired example and qualify a profile](../starters/test-set/README.md#install-the-two-program-simulation)
 
+### Replay two scripted native GPIB scenarios
+
+Use the generated starter's [native-scenarios/station.json](../starters/test-set/native-scenarios/station.json) with the same kit and provisioning steps as the paired example. On a provisioned build and smoke host use the combined command.
+
+```text
+node tools/ci/source-deployment.ts station ../hardwaretest-kit ../my-test-set/native-scenarios/station.json ../simulation-output
+```
+
+The source tool checks each scenario and digest in the batch receipt against the verified installation receipt and the matching `evidence/<program>/training-runs/<run-id>/run.json`. Both scripts must pass. Only diagnostic status reports are allowed. See [script limits and migration](advanced-instrument-workflows.md#use-a-different-script-for-each-program).
+
 ### Start an advanced product test set
 
 From an approved HardwareTest checkout, run `node tools/ci/advanced-test-set.ts SignalBoard` to create `examples/SignalBoard`. The generated guide walks through the Plugin, Runner and Program builds, signed-limit editing in Authoring, the measured/golden comparison and the nested Typst report. Use the same checkout-relative layout for locked builds and pass the generated Plugin project to `station --build-project`. Keep the full Advanced Procedure as the scale reference. [Advanced Procedure](../examples/AdvancedProcedure/README.md#start-a-product-test-set)

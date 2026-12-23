@@ -11,7 +11,7 @@ public static class WorkerProtocol
 {
     // Both ends must preserve the optional station I/O timeout through Init and ApplySettings
     // and carry fresh saved slot overrides on explicit plan loads.
-    public const int SchemaVersion = 9;
+    public const int SchemaVersion = 10;
     internal const long MaxWatchdogTicks = (uint.MaxValue - 1L) * TimeSpan.TicksPerMillisecond;
 
     public const string Init = "init";
@@ -97,6 +97,7 @@ public sealed class WorkerSnapshot
     public bool ReferenceAcquisition { get; set; }
     public int? IsolatedWatchdogVersion { get; set; }
     public bool? EffectiveUseMockVisa { get; set; }
+    public string? EffectiveNativeGpibSimulationScenario { get; set; }
     public string? EffectiveNativeGpibSimulationDigest { get; set; }
     public bool? EffectiveNativeGpibInterfaceClear { get; set; }
     public string? MachinePolicyDigest { get; set; }

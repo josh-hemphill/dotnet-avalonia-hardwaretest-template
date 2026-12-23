@@ -38,6 +38,18 @@ internal sealed class WorkerLossFixture(JsonRpc rpc, Stream output, string scena
         switch (request.Method)
         {
             case WorkerProtocol.Init:
+                var settings = WorkerProtocol.ReadPayload(request, WorkerJsonContext.Default.WorkerInitRequest)!.Settings;
+                if (settings.NativeGpibSimulation?.Scenarios is [{ } selected])
+                {
+                    _snapshot.EffectiveUseMockVisa = true;
+                    _snapshot.EffectiveNativeGpibInterfaceClear = false;
+                    _snapshot.EffectiveNativeGpibSimulationScenario = selected.Scenario;
+                    _snapshot.EffectiveNativeGpibSimulationDigest = selected.Sha256;
+                }
+                goto case WorkerProtocol.LoadSample;
+            case WorkerProtocol.LoadPlan:
+                _snapshot.LoadedPlanPath = WorkerProtocol.ReadPayload(request, WorkerJsonContext.Default.WorkerPlanLoadRequest)!.Path;
+                goto case WorkerProtocol.LoadSample;
             case WorkerProtocol.LoadSample:
             case WorkerProtocol.LoadBoardDemo:
             case WorkerProtocol.ApplyStationAndDut:
@@ -124,6 +136,8 @@ internal sealed class WorkerLossFixture(JsonRpc rpc, Stream output, string scena
                     StartedAt = instant,
                     CompletedAt = instant.AddMinutes(1),
                     Samples = [skipped],
+                    Simulation = _snapshot.EffectiveNativeGpibSimulationDigest is { } digest
+                        ? new("native-gpib", digest, _snapshot.EffectiveNativeGpibSimulationScenario) : null,
                 },
             }, WorkerJsonContext.Default.WorkerRunResult);
             return response;

@@ -1,4 +1,4 @@
-import { verifyNativeGpibInstaller } from "./release-native-gpib.ts";
+import { verifyNativeGpibInstaller, verifyNativeGpibScenarios } from "./release-native-gpib.ts";
 import { hostedRelease, releaseFixture, smokeStation } from "./release-fixture.ts";
 import { verifyAdvancedTestSet } from "./release-advanced.ts";
 import { createHash } from "node:crypto";
@@ -862,6 +862,7 @@ async function verifyExtracted(
         );
     }
     const nativeGpibInstaller = await verifyNativeGpibInstaller(root, scratch, rid, deploy, recipe.releaseLock);
+    await verifyNativeGpibScenarios(root, scratch, deploy, recipe.releaseLock);
     await verifyAdvancedTestSet({
         root,
         scratch,

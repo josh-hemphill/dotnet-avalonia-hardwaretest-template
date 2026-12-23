@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { verifyScenarioSmoke } from "./release-native-gpib.ts";
 import { strict as assert } from "node:assert";
 import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -275,7 +277,75 @@ switch (command) {
     await check("multi", pair, legacy, true);
     await check("legacy", legacy, pair, false);
     await check("legacy-smoke", { ...legacy, smoke: {} }, legacy, true);
+    const approval = { programId: "health", scenario: "check", sha256: "a".repeat(64) };
+    await check("changed-source", pair, { ...pair, nativeGpibSimulations: [approval] }, true);
+    const mapped = { schemaVersion: 2, programs: [{ id: "health", simulation: approval }] };
+    await fs.writeFile(recipe, JSON.stringify(mapped));
+    await fs.writeFile(join(parent, "replacement.json"), JSON.stringify(legacy));
+    const failed = await runCapture([process.execPath, tool, "station", kit, recipe, join(parent, "mapped")]);
+    assert.notEqual(failed.code, 0);
+    assert.match(failed.stderr, /smoke-receipt.json/);
   } finally {
     await fs.rm(parent, { recursive: true, force: true });
+  }
+});
+
+test("source scenarios pin both scripts and require matching isolated smoke evidence", async () => {
+  const source = join(repoRoot(), "starters", "test-set", "native-scenarios");
+  const recipe = JSON.parse(await fs.readFile(join(source, "station.json"), "utf8"));
+  assert.equal(recipe.schemaVersion, 2);
+  assert.equal(recipe.nativeGpibEndpoints.length, 8);
+  const approvals = recipe.nativeGpibSimulations;
+  assert.equal(approvals.length, 2);
+  const evidence = await fs.mkdtemp(join(tmpdir(), "ht-scenarios-"));
+  try {
+    const programs = [];
+    for (const [i, approval] of approvals.entries()) {
+      const { programId, scenario, sha256 } = approval;
+      assert.equal(programId, recipe.programs[i].id);
+      assert.equal(recipe.programs[i].smoke.useApprovedNativeGpibSimulation, true);
+      const script = await fs.readFile(join(source, approval.source));
+      assert.equal(createHash("sha256").update(script).digest("hex"), sha256);
+      const doc = JSON.parse(script.toString());
+      assert.equal(doc.version, 2);
+      assert.equal(doc.scenario, scenario);
+      assert.equal(doc.routes.length, 8);
+      assert.ok(doc.routes.some((route: { unused: boolean }) => route.unused));
+      const sidecar = JSON.parse(await fs.readFile(join(source, programId + ".program.json"), "utf8"));
+      assert.equal(sidecar.nativeGpibSimulationScenario, scenario);
+      const runId = String(i).repeat(32);
+      programs.push({ id: programId, result: "Passed", runId, simulation: { programId, scenario, sha256 } });
+      const folder = join(evidence, programId, "training-runs", runId);
+      await fs.mkdir(folder, { recursive: true });
+      await fs.writeFile(join(folder, "run.json"), JSON.stringify({
+        planId: programId, runId, simulation: { mode: "native-gpib", scenario, digest: sha256 },
+        result: "Passed", defaultReportKind: "status", reports: [{ kind: "status" }],
+        executionScope: "full-suite", selection: { executionScope: "full-suite", changedStepIds: "" },
+      }));
+    }
+    const batch = { schemaVersion: 2, batchId: "f".repeat(32), complete: true, result: "Passed", programs };
+    const save = (edits = {}) => fs.writeFile(join(evidence, "smoke-receipt.json"), JSON.stringify({ ...batch, ...edits }));
+    await save();
+    await verifyScenarioSmoke(evidence, approvals);
+    for (const invalid of [{ complete: false }, { schemaVersion: 1 }, { batchId: "" }, { runId: null }, { simulation: null }]) {
+      await save(invalid);
+      await assert.rejects(verifyScenarioSmoke(evidence, approvals), /Incomplete/);
+    }
+    programs[1].simulation.scenario = programs[0].simulation.scenario;
+    await save();
+    await assert.rejects(verifyScenarioSmoke(evidence, approvals), /Unverified/);
+    programs[1].simulation.scenario = approvals[1].scenario;
+    await save();
+    const path = join(evidence, programs[1].id, "training-runs", programs[1].runId, "run.json");
+    const record = JSON.parse(await fs.readFile(path, "utf8"));
+    await fs.writeFile(path, JSON.stringify({ ...record, selection: undefined }));
+    await assert.rejects(verifyScenarioSmoke(evidence, approvals), /Incorrect/);
+    await fs.writeFile(path, JSON.stringify({ ...record, executionScope: "diagnostic-selection" }));
+    await assert.rejects(verifyScenarioSmoke(evidence, approvals), /Incorrect/);
+    record.simulation.digest = approvals[0].sha256;
+    await fs.writeFile(path, JSON.stringify(record));
+    await assert.rejects(verifyScenarioSmoke(evidence, approvals), /Incorrect/);
+  } finally {
+    await fs.rm(evidence, { recursive: true, force: true });
   }
 });

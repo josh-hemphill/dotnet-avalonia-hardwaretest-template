@@ -941,12 +941,21 @@ public sealed class RunTestViewModelTests
         }
     }
 
-    [Fact]
-    public async Task Scripted_run_automatically_renders_diagnostics_and_preserves_production_station_health()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Scripted_run_automatically_renders_diagnostics_and_preserves_production_station_health(bool mapped)
     {
         using var store = new FakeRunStore();
         var health = new FakeStationHealthStore();
-        var settings = new AppSettings { UseMockVisa = true, NativeGpibSimulation = new("script.json", new string('c', 64)) };
+        var digest = new string('c', 64);
+        var settings = new AppSettings
+        {
+            UseMockVisa = true,
+            NativeGpibSimulation = mapped
+                ? new() { Version = 2, Scenarios = [new("other", "other", new string('d', 64)), new("training", "training", digest)] }
+                : new("script.json", digest)
+        };
         using var reports = new TypstReportService(store, settings);
         var tap = new FakeOpenTapSession
         {
@@ -955,7 +964,7 @@ public sealed class RunTestViewModelTests
                 RunId = id,
                 PlanName = "Training bench",
                 Result = RunResult.Passed,
-                Simulation = new("native-gpib", settings.NativeGpibSimulation.Sha256, "training"),
+                Simulation = new("native-gpib", digest, "training"),
                 Samples =
                 [
                     new() { MetricKey = StationHealthRecorder.OffsetMetric, Unit = "V", Value = 0.025 },

@@ -86,11 +86,11 @@ public sealed partial class StationDeployment(string recipePath)
             foreach (var entry in programs)
                 plans.Add(await PrepareProgramAsync(app, entry.ProgramId, cancellationToken).ConfigureAwait(false));
             var inspectNative = ValidateStagedNativeGpibRoutes(stage);
-            foreach (var plan in plans)
+            foreach (var (entry, plan) in programs.Zip(plans))
             {
                 Task InspectAsync(string image)
                 {
-                    return ValidatePlanAsync(image, plan, plugins, inspectNative, buildDigest, cancellationToken);
+                    return ValidatePlanAsync(image, plan, plugins, inspectNative, buildDigest, entry.SimulationApproval, cancellationToken);
                 }
 
                 if (buildDigest is null) await InspectAsync(app).ConfigureAwait(false);
@@ -104,7 +104,8 @@ public sealed partial class StationDeployment(string recipePath)
 
             var files = await InventoryAsync(stage, cancellationToken).ConfigureAwait(false);
             var entries = programs.Select((program, index) => PinProgram(program.ProgramId, program.Smoke,
-                DeploymentFiles.Relative(stage, plans[index]), files)).ToArray();
+                DeploymentFiles.Relative(stage, plans[index]), files) with
+            { Simulation = program.SimulationApproval }).ToArray();
             var first = entries[0];
             var receipt = new StationReceipt(version, rid, release.AppVersion, asset.Sha256.ToLowerInvariant(),
                 first.Plan, plugins, first.Smoke, first.Program, files);
@@ -134,6 +135,7 @@ public sealed partial class StationDeployment(string recipePath)
             var data = Directory.CreateDirectory(Path.Combine(staging, "data")).FullName;
             var seed = Path.Combine(staging, "seed");
             if (Directory.Exists(seed)) DeploymentFiles.CopyTree(seed, data, cancellationToken);
+            await VerifyScenariosAsync(staging, receipt, cancellationToken).ConfigureAwait(false);
             return receipt;
         }, cancellationToken);
     }
@@ -153,6 +155,7 @@ public sealed partial class StationDeployment(string recipePath)
         if (!actual.SequenceEqual(receipt.Files)) throw new InvalidDataException("Staged application or seed files differ from the station receipt.");
         _ = ValidateStagedNativeGpibRoutes(payload);
         await VerifyProgramsAsync(payload, receipt, cancellationToken).ConfigureAwait(false);
+        await VerifyScenariosAsync(payload, receipt, cancellationToken).ConfigureAwait(false);
         var data = Path.Combine(payload, "data");
         foreach (var plugin in receipt.PluginDirectories)
         {
@@ -227,7 +230,13 @@ public sealed partial class StationDeployment(string recipePath)
         {
             throw new InvalidDataException(policyError);
         }
-        if (recipe.Smoke is { UseApprovedNativeGpibSimulation: true } && recipe.NativeGpibSimulation is null)
+        if (recipe.ScenarioSources is { } scenarios && (recipe.Smoke is not { UseApprovedNativeGpibSimulation: true }
+            || !scenarios.Any(item => item.ProgramId == recipe.ProgramId) || recipe.NativeGpibEndpoints is not { Length: > 0 }
+            || recipe.NativeGpibEndpoints.Any(route => route.EnableInterfaceClearOnSafetyStop)))
+        {
+            throw new InvalidDataException($"Program '{recipe.ProgramId}' needs an approved scenario, scripted smoke and routes without interface clear.");
+        }
+        if (recipe.Smoke is { UseApprovedNativeGpibSimulation: true } && recipe.NativeGpibSimulation is null && recipe.ScenarioSources is null)
             throw new InvalidDataException("Stage an approved native GPIB transcript before opting into scripted station smoke.");
         if (recipe.Smoke is { TimeoutSeconds: < 1 or > 1800 }) throw new InvalidDataException("Smoke timeout must be between 1 and 1800 seconds.");
     }

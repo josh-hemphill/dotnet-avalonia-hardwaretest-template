@@ -241,6 +241,11 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
                 throw new InvalidOperationException("OPERATOR_REFERENCE_GUARD_MISSING: This program declares reference acceptance but its compiled plan has no operator capability guard. Recompile with the current authoring app and prepare the complete program again.");
             }
         }
+        if (_settings.NativeGpibSimulation?.Scenarios is [{ } selected]
+            && (selected.ProgramId != Path.GetFileNameWithoutExtension(tapPlanPath) || selected.Scenario != simulationScenario))
+        {
+            throw new InvalidDataException("The program and its native GPIB scenario differ from the approved Worker selection.");
+        }
         _bindFixtureDevices?.Invoke(plan);
         var admission = PlanExecutionAdmission.ForFile(tapPlanPath, source, sidecarSource, sidecar, plan);
         BindAdmittedPlan(plan, tapPlanPath, string.IsNullOrWhiteSpace(plan.Name) ? Path.GetFileNameWithoutExtension(tapPlanPath) : plan.Name,
@@ -250,6 +255,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
 
     private IReadOnlyList<SpectrumEnvelope> _spectrumEnvelopes = [];
     private string? _simulationScenario;
+    internal string? NativeGpibSimulationScenario => _catalog.Simulation?.Scenario;
     internal string? NativeGpibSimulationDigest => _catalog.Simulation?.Digest;
     private readonly FrozenDictionary<string, StationSerialEndpoint> _serialEndpoints;
     private readonly string _serialDataDirectory;

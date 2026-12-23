@@ -126,7 +126,9 @@ public sealed partial class RunExecutionViewModel
             ?? throw new IOException("Could not reserve this run's evidence directory.");
         var training = Training;
         var scripted = training && _settings.NativeGpibSimulation is { };
-        var simulation = scripted ? new RunSimulationEvidence("native-gpib", _settings.NativeGpibSimulation!.Sha256) : null;
+        var selected = scripted && _settings.NativeGpibSimulation is { IsMapped: true } map ? map.Select(program.Id) : null;
+        var simulation = scripted ? new RunSimulationEvidence("native-gpib",
+            selected?.Sha256 ?? _settings.NativeGpibSimulation!.Sha256, selected?.Scenario) : null;
         List<string> reportKinds = scripted || diagnostic ? [ReportKinds.Status] : [.. program.ReportKinds];
         var defaultReportKind = scripted || diagnostic ? ReportKinds.Status : program.DefaultReportKind;
         var plotPolicy = ReportPlotPolicy.FromSettings(_settings, program.ReportPlotPolicy);
@@ -179,7 +181,7 @@ public sealed partial class RunExecutionViewModel
         try
         {
             VerifyAdmission(program, gate);
-            summary = await ExecuteVerifiedAsync(admission, runId, cancellationToken).ConfigureAwait(false);
+            summary = await ExecuteVerifiedAsync(admission, runId, simulation, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception error)
         {

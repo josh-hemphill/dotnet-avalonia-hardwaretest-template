@@ -37,6 +37,7 @@ internal static class DeploymentSmokeCommand
                 if (verify) plugins = plugins[..^1];
                 var settings = new AppSettings
                 {
+                    DataDirectory = seed,
                     UseMockVisa = true,
                     OpenTapPluginDirectories = [.. plugins.Select(path => RequireInside(Path.Combine(seed, "plugins"), path))],
                     SerialEndpoints = staged.SerialEndpoints,
@@ -44,7 +45,8 @@ internal static class DeploymentSmokeCommand
                     PlanSlotOverrides = native ? staged.PlanSlotOverrides : [],
                     NativeGpibSimulation = staged.UseMockVisa ? staged.NativeGpibSimulation : null,
                 };
-                exitCode = PlanContractCli.Run([ResolveInstalledProgram(app, plan).Path], output,
+                var program = ResolveInstalledProgram(app, plan);
+                exitCode = PlanContractCli.Run([program.Path], output,
                     new PlanContractOptions
                     {
                         Settings = settings,
@@ -62,6 +64,11 @@ internal static class DeploymentSmokeCommand
                         ?? VisaPreflightCommand.FromInstalledSettings(app, preflight);
                     output.WriteLine($"VISA preflight [{result.Status}] {result.Message}");
                     exitCode = VisaPreflightCommand.ExitCode(result);
+                }
+                if (exitCode == 0 && native && settings.NativeGpibSimulation is { IsMapped: true } profile)
+                {
+                    var selection = profile.Select(program.Id);
+                    output.WriteLine($"native-gpib-v2 {selection.ProgramId} {selection.Sha256}");
                 }
                 return true;
             }
@@ -146,9 +153,28 @@ internal static class DeploymentSmokeCommand
         // Validate the same installed mapping contract as Worker startup before executing a mock-only smoke run.
         var serial = StationSerialEndpoint.Canonicalize(reportSettings.SerialEndpoints,
             allowMock: reportSettings.UseMockVisa && reportSettings.NativeGpibSimulation is not null);
+        if (reportSettings.NativeGpibSimulation is { IsMapped: true } map)
+        {
+            var selected = map.Select(program.Id);
+            if (!request.Smoke.UseApprovedNativeGpibSimulation || !reportSettings.UseMockVisa
+                || serial.Any(item => !StationSerialEndpoint.IsMockAddress(item.Address))
+                || program.NativeGpibSimulationScenario != selected.Scenario
+                || request.Simulation != new StationScenario(program.Id, selected.Scenario, selected.Sha256))
+            {
+                throw new InvalidDataException("The installed native GPIB scenario differs from the approved smoke request.");
+            }
+            // The smoke Worker owns only the isolated evidence root and its selected script.
+            var source = selected.TranscriptPath(installedData);
+            File.Copy(source, Path.Combine(evidence, Path.GetFileName(source)));
+            settings.NativeGpibSimulation = map with { Scenarios = [selected] };
+        }
+        else if (request.Simulation is not null)
+        {
+            throw new InvalidDataException("The station has no approved native GPIB scenario map.");
+        }
         if (request.Smoke.UseApprovedNativeGpibSimulation)
         {
-            settings.NativeGpibSimulation = reportSettings.NativeGpibSimulation?.Resolve(installedData)
+            settings.NativeGpibSimulation ??= reportSettings.NativeGpibSimulation?.Resolve(installedData)
                 ?? throw new InvalidDataException("The station has no approved native GPIB simulation profile.");
             settings.NativeGpibEndpoints = [.. reportSettings.NativeGpibEndpoints];
             settings.SerialEndpoints = [.. serial.Where(endpoint => StationSerialEndpoint.IsMockAddress(endpoint.Address))];
@@ -275,6 +301,24 @@ internal static class DeploymentSmokeCommand
         var statusOnly = run.Simulation is not null || run.ExecutionScope == RunExecutionScopes.DiagnosticSelection
             || run.Result == RunResult.Skipped;
         var kinds = statusOnly && smoke.Reports.Length > 0 ? [ReportKinds.Status] : smoke.Reports;
+        StationScenario? mappedEvidence = null;
+        if (settings.NativeGpibSimulation is { IsMapped: true } map)
+        {
+            var selected = map.Select(program.Id);
+            if (run.Selection is not { ExecutionScope: RunExecutionScopes.FullSuite })
+                throw new InvalidDataException("Mapped station smoke requires the complete authored plan.");
+            if (!smoke.UseApprovedNativeGpibSimulation || run.Simulation is not { Mode: "native-gpib" } simulation
+                || simulation.Scenario != selected.Scenario
+                || !string.Equals(simulation.Digest, selected.Sha256, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidDataException("Mapped station smoke requires the selected native GPIB scenario and digest.");
+            }
+
+            mappedEvidence = new StationScenario(program.Id, selected.Scenario, selected.Sha256);
+        }
+        var buildInfo = smoke.UseApprovedNativeGpibSimulation
+            ? Core.Diagnostics.BuildInfo.FromAssembly(typeof(DeploymentSmokeCommand).Assembly)
+            : null;
         var record = new TestRunRecord
         {
             RunId = run.RunId,
@@ -297,6 +341,8 @@ internal static class DeploymentSmokeCommand
             ReportTemplates = run.WorkerLoss is not null ? [] : ReportTemplateSnapshot.Capture(store.GetRunDirectory(run.RunId), kinds,
                 program.ReportTemplates, program.Path, reportSettings, token),
             OperatorName = "Deployment smoke test",
+            AppVersion = buildInfo?.InformationalVersion,
+            AppCommitSha = buildInfo?.CommitSha,
             StartedAt = run.StartedAt,
             CompletedAt = run.CompletedAt,
             Result = run.Result,
@@ -326,7 +372,10 @@ internal static class DeploymentSmokeCommand
             ? [] : await reports.GenerateReportsAsync(record, kinds, cancellationToken: token).ConfigureAwait(false);
         var receipt = new StationSmokeReceipt(record.RunId, record.Result.ToString(), record.Samples.Count,
             record.Samples.Count(sample => !string.IsNullOrWhiteSpace(sample.RowVerdict) && !sample.IsSkipped),
-            [.. artifacts.Select(artifact => Path.GetRelativePath(settings.DataDirectory, artifact.PdfPath))]);
+            [.. artifacts.Select(artifact => Path.GetRelativePath(settings.DataDirectory, artifact.PdfPath))])
+        {
+            Simulation = mappedEvidence,
+        };
         using var output = File.Open(Path.Combine(settings.DataDirectory, "smoke-receipt.json"), FileMode.CreateNew, FileAccess.Write);
         await JsonSerializer.SerializeAsync(output, receipt, StationDeploymentJson.Default.StationSmokeReceipt, token).ConfigureAwait(false);
         return receipt;

@@ -43,6 +43,51 @@ public sealed class WorkerLossTests
     }
 
     [Theory]
+    [InlineData("skipped")]
+    [InlineData("skipped-crash")]
+    public async Task Mapped_attempt_keeps_the_acknowledged_scenario_and_selection_after_skipped_progress(string scenario)
+    {
+        using var temp = new TempDataDirectory();
+        var plan = Path.Combine(temp.Path, "meter.TapPlan");
+        File.WriteAllText(plan, "fixture");
+        File.WriteAllText(Path.ChangeExtension(plan, ".program.json"), """{"nativeGpibSimulationScenario":"meter-id"}""");
+        var source = Path.Combine(AppContext.BaseDirectory, "native-scenarios", "meter-id.json");
+        var digest = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(source)));
+        var selected = new NativeGpibScenario("meter", "meter-id", digest);
+        File.Copy(source, Path.Combine(temp.Path, $"native-gpib-{digest}.json"));
+        var settings = new AppSettings
+        {
+            DataDirectory = temp.Path,
+            UseMockVisa = true,
+            IsEngineerDebugMode = true,
+            NativeGpibEndpoints = [new("GPIB247::6::INSTR")],
+            NativeGpibSimulation = new() { Version = 2, Scenarios = [selected, new("other", "other-id", new string('a', 64))] },
+        };
+        var path = Path.Combine(AppContext.BaseDirectory,
+            "HardwareTest.OpenTap.WorkerFixture" + (OperatingSystem.IsWindows() ? ".exe" : ""));
+        using var client = new OpenTapWorkerClient(settings, executablePath: path);
+        client.SetExecutableArguments("--worker-loss", scenario);
+        await client.LoadPlanAsync(plan);
+        var admission = await client.PrepareDiagnosticAsync(["Scope", "Extra"], default);
+        var outcome = await client.RunVerifiedAsync(admission, new Sink(_ => settings.NativeGpibSimulation = null),
+            default, scenario).WaitAsync(TimeSpan.FromSeconds(45));
+        Assert.Equal(admission.Evidence, outcome.Selection);
+        Assert.Equal(new RunSimulationEvidence("native-gpib", selected.Sha256, selected.Scenario), outcome.Simulation);
+        if (scenario == "skipped")
+        {
+            Assert.Equal(RunResult.Skipped, outcome.Result);
+            Assert.True(Assert.Single(outcome.Samples).IsSkipped);
+            Assert.Null(outcome.WorkerLoss);
+        }
+        else
+        {
+            Assert.Equal(RunResult.Cancelled, outcome.Result);
+            Assert.Empty(outcome.Samples);
+            Assert.True(Assert.Single(outcome.WorkerLoss!.Frames, item => item.Sample is not null).Sample!.Skipped);
+        }
+    }
+
+    [Theory]
     [InlineData("skipped", false)]
     [InlineData("skipped-crash", false)]
     [InlineData("skipped", true)]

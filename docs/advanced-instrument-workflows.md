@@ -47,6 +47,20 @@ A version 1 transcript has one script per configured address. The operations inc
 
 Run the procedure through the normal Worker. The transcript starts over for each attempt and checks the exact bytes and operation order. A missing script, mismatched command or unconsumed operation stops acceptance. A scripted query can set `waitForSafetyStop` to exercise a blocked simulated transfer. Scripted runs carry the scenario and digest and produce a labeled diagnostic Status report. Operator stores this evidence under `training-runs` so production Operators and older releases continue to read `runs`. Scripted results cannot populate production station health, DUT history, or bench references. An approved simulation profile locks mock VISA and its native routes in Operator Settings. Update the profile and routes together in the station deployment. Custom hardware plugins still require their own simulation and station isolation.
 
+### Use a different script for each program
+
+The [scripted station](../starters/test-set/native-scenarios/station.json) runs a meter identity check and a voltage acceptance test on one inventory of eight GPIB addresses. Each program has its own file, scenario and SHA-256. The [identity script](../starters/test-set/native-scenarios/meter-id.json) uses one meter. The [voltage script](../starters/test-set/native-scenarios/measure-voltage.json) uses two.
+
+For an existing single script, keep `nativeGpibSimulation` and transcript version 1. The limit remains 2,000,000 bytes with 1–10,000 operations on **each** of up to 256 routes. There is no overall operation count limit for v1.
+
+To migrate, use recipe schema 2 and remove `nativeGpibSimulation`. Add a `nativeGpibSimulations` entry for every program. Set `programId` to the exact program ID and `scenario` to the exact `nativeGpibSimulationScenario` in its sidecar. Set `source` to a regular file under the recipe directory and `sha256` to its independently approved SHA-256. Each ID and scenario must be unique even when compared without regard to case. Set `smoke.useApprovedNativeGpibSimulation` to true in each program. Use mock VISA, only mock serial mappings and no physical interface clear. Keep the data directory local to this installation.
+
+Set each transcript's `version` to 2. Its `scenario` must match the approval. List each commissioned address exactly once. Mark idle routes explicitly, for example `{"address":"GPIB247::1::INSTR","unused":true,"operations":[]}`. Any access to that address fails the run. An active route needs a nonempty sequence with all replies consumed and sessions closed. V2 allows 32 MiB (33,554,432 bytes) and 100,000 operations **per file** across up to 256 routes. One route may consume the entire operation budget.
+
+Operator selects the program before starting its Worker. Changing the program or approved script starts a new Worker. A repeated run of the same program restarts its cursors. For a diagnostic such as `Native GPIB 'GPIB247::6::INSTR', operation 2: request byte mismatch.`, compare the second operation on that address against the driver's exact command including line termination. Review and approve any replacement bytes before rebuilding the station.
+
+Use the matching deployment tool, Operator and Worker (protocol 10). Older deployment tools reject the plural recipe or its receipt. A release must confirm each approved digest during validation. Roll back by stopping the Worker and restoring the matching earlier release, recipe, settings and scripts together in a separate installation. Retain training evidence separately.
+
 ## Qualify native GPIB safety stop on a bench
 
 Use a dedicated, station-controlled GPIB board for this qualification. Interface clear affects the whole board. In the station recipe or station settings seed, set `enableInterfaceClearOnSafetyStop: true` for every route on that board and `useMockVisa: false` in the seed. Deploy the matching Operator and Worker and restart Operator. The Worker acknowledges the enabled feature at startup.
@@ -67,7 +81,7 @@ Provision Operator with the approved supervisor certificate fingerprints as comm
 
 ## Diagnose an unresponsive Worker after a stop
 
-Deploy Operator and Worker together and restart Operator after updating them. Startup requires version 9 of the private Worker protocol (verified execution scope, station I/O timeouts, saved slot assignments on each plan load and explicit skips) and confirmation of the isolated stop watchdog. If either check fails, verify that the deployed Worker executable and Operator came from the same build. For rollback, drain active runs and restore the previous pair and its [matching station configuration](station-transport-and-acceptance.md#set-a-transfer-timeout) together. Slot assignments use the existing plan and station file formats.
+Deploy Operator and Worker together and restart Operator after updating them. Startup requires version 10 of the private Worker protocol (verified execution scope, station I/O timeouts, explicit skips, saved slot assignments on each plan load and native GPIB scenario acknowledgement) and confirmation of the isolated stop watchdog. If either check fails, verify that the deployed Worker executable and Operator came from the same build. For rollback, drain active runs and restore the previous pair and its [matching station configuration](station-transport-and-acceptance.md#set-a-transfer-timeout) together. Slot assignments use the existing plan and station file formats.
 
 See [electrical shutdown recovery](electrical-shutdown-recovery.md) for the inspection checklist and the limits of the worker shutdown simulation.
 
