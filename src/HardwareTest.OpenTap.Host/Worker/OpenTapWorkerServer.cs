@@ -223,74 +223,38 @@ public static class OpenTapWorkerServer
                     }
 
                 case WorkerProtocol.LoadPlan:
-                    {
-                        var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerPathRequest)
-                                  ?? throw new InvalidOperationException("loadPlan requires a path.");
-                        await requireSession().LoadPlanAsync(req.Path).ConfigureAwait(false);
-                        writeOk(
-                            envelope.Id,
-                            method,
-                            WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
-                        return;
-                    }
-
                 case WorkerProtocol.LoadSample:
-                    await requireSession().LoadSampleProgramAsync().ConfigureAwait(false);
-                    writeOk(
-                        envelope.Id,
-                        method,
-                        WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
-                    return;
-
                 case WorkerProtocol.LoadBoardDemo:
-                    await requireSession().LoadBoardDemoProgramAsync().ConfigureAwait(false);
-                    writeOk(
-                        envelope.Id,
-                        method,
-                        WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
-                    return;
-
                 case WorkerProtocol.LoadSweepDemo:
-                    await requireSession().LoadSweepDemoProgramAsync().ConfigureAwait(false);
-                    writeOk(
-                        envelope.Id,
-                        method,
-                        WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
-                    return;
-
                 case WorkerProtocol.LoadTimingDemo:
-                    await requireSession().LoadTimingDemoProgramAsync().ConfigureAwait(false);
-                    writeOk(
-                        envelope.Id,
-                        method,
-                        WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
-                    return;
-
                 case WorkerProtocol.LoadEnvelopeSweepDemo:
-                    await requireSession().LoadEnvelopeSweepDemoProgramAsync().ConfigureAwait(false);
-                    writeOk(
-                        envelope.Id,
-                        method,
-                        WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
-                    return;
-
                 case WorkerProtocol.LoadStationHealthDemo:
-                    await requireSession().LoadStationHealthDemoProgramAsync().ConfigureAwait(false);
-                    writeOk(
-                        envelope.Id,
-                        method,
-                        WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
-                    return;
-
                 case WorkerProtocol.LoadPlanShape:
                     {
-                        var req = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerFixtureRequest)
-                                  ?? throw new InvalidOperationException("loadPlanShape requires a fixture name.");
-                        await requireSession().LoadPlanShapeAsync(req.FixtureFileName).ConfigureAwait(false);
-                        writeOk(
-                            envelope.Id,
-                            method,
-                            WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
+                        var request = WorkerProtocol.ReadPayload(envelope, WorkerJsonContext.Default.WorkerPlanLoadRequest);
+                        var session = requireSession();
+                        // The mutation gate excludes settings changes, edits and runs. Scope
+                        // incoming declarations to this load, including when the load fails.
+                        var settings = getSettings();
+                        var previous = settings.PlanSlotOverrides;
+                        try
+                        {
+                            settings.PlanSlotOverrides = request?.PlanSlotOverrides ?? previous;
+                            await (method switch
+                            {
+                                WorkerProtocol.LoadPlan => session.LoadPlanAsync(request?.Path ?? throw new InvalidOperationException("loadPlan requires a path.")),
+                                WorkerProtocol.LoadSample => session.LoadSampleProgramAsync(),
+                                WorkerProtocol.LoadBoardDemo => session.LoadBoardDemoProgramAsync(),
+                                WorkerProtocol.LoadSweepDemo => session.LoadSweepDemoProgramAsync(),
+                                WorkerProtocol.LoadTimingDemo => session.LoadTimingDemoProgramAsync(),
+                                WorkerProtocol.LoadEnvelopeSweepDemo => session.LoadEnvelopeSweepDemoProgramAsync(),
+                                WorkerProtocol.LoadStationHealthDemo => session.LoadStationHealthDemoProgramAsync(),
+                                WorkerProtocol.LoadPlanShape => session.LoadPlanShapeAsync(request?.FixtureFileName ?? throw new InvalidOperationException("loadPlanShape requires a fixture name.")),
+                                _ => throw new InvalidOperationException("Unknown plan load method."),
+                            }).ConfigureAwait(false);
+                        }
+                        finally { settings.PlanSlotOverrides = previous; }
+                        writeOk(envelope.Id, method, WorkerProtocol.SerializePayload(requireSnapshot(), WorkerJsonContext.Default.WorkerSnapshot));
                         return;
                     }
 

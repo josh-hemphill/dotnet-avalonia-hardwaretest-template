@@ -22,7 +22,9 @@ public sealed class PublishedDmmBrokerTests
     [InlineData(30_000, 30_000, true)]
     [InlineData(30_000, 5000, false)]
     [InlineData(1, 100, true)]
+    [InlineData(1, 5000, false)]
     [InlineData(130_000, 120_000, true)]
+    [InlineData(130_000, 5000, false)]
     public void Installed_preflight_matches_the_published_timeout_without_opening_a_device(int? authored, int station, bool valid)
     {
         using var root = new TempDataDirectory();
@@ -52,6 +54,16 @@ public sealed class PublishedDmmBrokerTests
             var report = PlanContractValidator.ValidateFile(path, new() { Settings = settings, ValidateNativeInventory = true });
             var context = StationDeviceContext.ForDeployment("published", settings);
             var slot = Assert.Single(InstrumentSlotCollector.FromPlan(plan, context, "published"));
+            var inventory = new StationSlotInventory(settings, useMockVisa: false);
+            var saved = Assert.Single(inventory.Describe(plan, "published", settings.PlanSlotOverrides));
+            Assert.Equal(slot.ConfigurationIssue, saved.Effective.ConfigurationIssue);
+            var cleared = saved.Preview("");
+            Assert.Equal("MOCK::INSTR0", cleared.ResourceName);
+            Assert.Empty(cleared.ConfigurationIssue);
+            var authoredSlot = Assert.Single(inventory.Describe(plan, "published", []));
+            var edited = authoredSlot.Preview("GPIB246::7::INSTR");
+            Assert.Equal("GPIB246::7::INSTR", edited.ResourceName);
+            Assert.Equal(slot.ConfigurationIssue, edited.ConfigurationIssue);
             if (valid)
             {
                 Assert.False(report.HasErrors, string.Join(" / ", report.Findings.Select(f => f.Message)));

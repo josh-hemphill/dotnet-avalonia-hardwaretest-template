@@ -9,8 +9,9 @@ namespace HardwareTest.OpenTap.Host.Worker;
 /// Worker method names and source-generated payload serialization.
 public static class WorkerProtocol
 {
-    // Both ends must preserve the optional station I/O timeout through Init and ApplySettings.
-    public const int SchemaVersion = 7;
+    // Both ends must preserve the optional station I/O timeout through Init and ApplySettings
+    // and carry fresh saved slot overrides on explicit plan loads.
+    public const int SchemaVersion = 8;
     internal const long MaxWatchdogTicks = (uint.MaxValue - 1L) * TimeSpan.TicksPerMillisecond;
 
     public const string Init = "init";
@@ -139,6 +140,7 @@ public sealed class WorkerSnapshot
             Enabled = node.Enabled,
             AuthoredEnabled = node.AuthoredEnabled,
             Guard = node.Guard,
+            IsSafeShutdown = node.IsSafeShutdown,
             Verdict = node.Verdict,
             StatusText = node.StatusText,
             KeyValue = node.KeyValue,
@@ -155,7 +157,9 @@ public sealed class WorkerSnapshot
             TypeName = slot.TypeName,
             RoleHint = slot.RoleHint,
             ResourceName = slot.ResourceName,
+            ProjectedOverride = slot.ProjectedOverride,
             ConfigurationIssue = slot.ConfigurationIssue,
+            StationIssueStepIds = slot.StationIssueStepIds?.ToArray(),
             ConfigurationWarning = slot.ConfigurationWarning,
             SupportsIdentityQuery = slot.SupportsIdentityQuery,
             StationSerialSlot = slot.StationSerialSlot,
@@ -171,6 +175,15 @@ public sealed class WorkerInitRequest
     public string? MachinePolicyDigest { get; set; }
     public long? MachinePolicyGeneration { get; set; }
     public string? MachineStationId { get; set; }
+}
+
+// Existing path, fixture and empty built-in load requests remain valid. Only
+// explicit loads carry fresh saved overrides, never idle reads or run controls.
+public sealed class WorkerPlanLoadRequest
+{
+    public string? Path { get; init; }
+    public string? FixtureFileName { get; init; }
+    public List<PlanSlotOverride>? PlanSlotOverrides { get; init; }
 }
 
 public sealed class WorkerPathRequest

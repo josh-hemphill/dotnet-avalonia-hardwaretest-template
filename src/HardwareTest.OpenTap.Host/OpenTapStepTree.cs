@@ -161,6 +161,7 @@ internal static class OpenTapStepTree
                         Id = node.Id,
                         AuthoredEnabled = node.AuthoredEnabled,
                         Guard = node.Guard,
+                        IsSafeShutdown = node.IsSafeShutdown,
                         Name = step.Name,
                         Path = StepPath(parentPath, step.Name),
                         IsStage = node.IsStage,
@@ -188,6 +189,7 @@ internal static class OpenTapStepTree
         OpenTapStepNode Map(ITestStep step, string parentPath)
         {
             var path = StepPath(parentPath, step.Name);
+            var shutdown = OpenTapStepKinds.IsSafeShutdown(step);
             var node = new OpenTapStepNode
             {
                 Id = step.Id.ToString(),
@@ -195,7 +197,8 @@ internal static class OpenTapStepTree
                 Path = path,
                 // Preserve single-selection shutdown and reference support.
                 // A physical run must never activate disabled shutdown equipment.
-                Guard = step is RequireOperatorReferenceAcceptanceStep || (!physical && OpenTapStepKinds.IsSafeShutdown(step))
+                IsSafeShutdown = shutdown,
+                Guard = step is RequireOperatorReferenceAcceptanceStep || (!physical && shutdown)
                     ? DiagnosticGuard.Required : OpenTapStepKinds.IsRunGuard(step) ? DiagnosticGuard.IfEnabled : DiagnosticGuard.None,
                 AuthoredEnabled = authored?[step] ?? step.Enabled,
                 RequiresFullPath = history?.RequiresFullPath(step.Name) ?? false,

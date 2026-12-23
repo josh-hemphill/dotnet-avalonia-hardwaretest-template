@@ -1009,6 +1009,73 @@ public sealed class RunTestViewModelTests
         Assert.Equal(record.ExecutionScopeText, listed.ExecutionScopeText);
     }
 
+    [Theory]
+    [InlineData("full", false, false, true)]
+    [InlineData("full", true, false, false)]
+    [InlineData("selected", true, false, true)]
+    [InlineData("selected", true, true, false)]
+    [InlineData("diagnostic", true, false, false)]
+    public async Task Station_timeout_issue_blocks_only_runs_using_the_second_meter(
+        string scope, bool enabled, bool shutdown, bool canRun)
+    {
+        var tap = new FakeOpenTapSession(preloadSample: false)
+        {
+            SampleTreeFactory = () =>
+            {
+                var tree = DiagnosticTree();
+                var second = tree.Children[1];
+                second.Enabled = enabled;
+                second.Children[0] = new OpenTapStepNode
+                {
+                    Id = "meter-b",
+                    Name = "Identity",
+                    Path = second.Path + "/Identity",
+                    Guard = DiagnosticGuard.IfEnabled,
+                    IsSafeShutdown = shutdown,
+                };
+                return tree;
+            },
+        };
+        const string conflict = "Station and plan explicitly disagree about I/O timeout.";
+        tap.Slots.Add(new()
+        {
+            Name = "Meter B",
+            TypeName = "DMM",
+            RoleHint = "dmm",
+            ResourceName = "GPIB235::1::INSTR",
+            ConfigurationIssue = conflict,
+            StationIssueStepIds = ["meter-b"],
+        });
+        using var store = new FakeRunStore();
+        var vm = CreateVm(tap, settings: new AppSettings { IsEngineerDebugMode = true, UseMockVisa = true }, store: store);
+        vm.UiScheduler = action => action();
+        await vm.ProgramSelection.RefreshProgramsCommand.ExecuteAsync();
+        await ConfirmReadyAsync(vm);
+        vm.ApplySelectionFromInspect(tap.Tree[0].Children[0].Children[0].Path);
+        if (scope == "diagnostic")
+        {
+            await vm.AddDiagnosticCommand.ExecuteAsync();
+            await vm.Run.RunDiagnosticsCommand.ExecuteAsync();
+        }
+        else if (scope == "selected")
+        {
+            await vm.Run.RunSelectedCommand.ExecuteAsync();
+        }
+        else
+        {
+            await vm.Run.RunCommand.ExecuteAsync();
+        }
+
+        Assert.Equal(canRun ? 1 : 0, tap.RunCount + tap.SelectionRunCount);
+        Assert.Equal(conflict, Assert.Single(tap.Slots).ConfigurationIssue);
+        if (!canRun)
+        {
+            Assert.Contains(conflict, vm.Status, StringComparison.Ordinal);
+            Assert.Null(tap.LastStation);
+            Assert.Empty(await store.ListAsync());
+        }
+    }
+
     public sealed class ReadOnlyAddress : global::OpenTap.Instrument
     {
         public string VisaAddress => "MOCK::RAW";

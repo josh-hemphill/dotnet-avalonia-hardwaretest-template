@@ -1,6 +1,7 @@
 using System.Collections.Frozen;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Runs;
 using HardwareTest.Core.Spectra;
 using HardwareTest.OpenTap.Plugins.Basic;
@@ -23,6 +24,20 @@ public sealed record StationProfile
         => SlotToResource = new Dictionary<string, string>(slotToResource, StringComparer.OrdinalIgnoreCase);
 
     public IReadOnlyDictionary<string, string> SlotToResource { get; }
+    // The Worker has already resolved the saved spelling through its own
+    // alias snapshot. A new overlay or a custom session may still supply raw slots.
+    public string EffectiveResource(OpenTapInstrumentSlot slot)
+    {
+        if (!string.IsNullOrWhiteSpace(slot.StationSerialSlot)
+            || !SlotToResource.TryGetValue(slot.Name, out var assigned) || string.IsNullOrWhiteSpace(assigned)
+            || string.Equals(assigned, slot.ProjectedOverride, StringComparison.Ordinal))
+        {
+            return slot.ResourceName?.Trim() ?? string.Empty;
+        }
+
+        return HostBusOwnership.CanonicalEndpoint(assigned.Trim());
+    }
+
     /// Per-application/run preparation, never an authored plan parameter.
     public bool ReferenceAcceptancePrepared { get; init; }
     public bool ReferenceAcquisition { get; init; }
@@ -34,8 +49,22 @@ public sealed class OpenTapInstrumentSlot
     public required string TypeName { get; init; }
     public required string RoleHint { get; init; }
     public string ResourceName { get; set; } = string.Empty;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ProjectedOverride { get; init; }
     public string ConfigurationIssue { get; init; } = string.Empty;
-    public string ConfigurationWarning { get; init; } = string.Empty;
+    // Only station-derived issues can be scoped to the steps consuming a slot.
+    // Missing metadata keeps admission conservative for authored errors and custom sessions.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? StationIssueStepIds { get; init; }
+    // Passive comparison inputs are local. The Worker sends the resulting warning.
+    internal DeviceSharingKey? SharingKey { get; init; }
+    internal string SharedDeviceWarning { get; set; } = string.Empty;
+    public string ConfigurationWarning
+    {
+        get => SharedDeviceWarning.Length == 0 ? field
+            : string.IsNullOrEmpty(field) ? SharedDeviceWarning : $"{field} {SharedDeviceWarning}";
+        init;
+    } = string.Empty;
     public bool? SupportsIdentityQuery { get; init; }
     public string? StationSerialSlot { get; init; }
 }
@@ -200,6 +229,8 @@ public sealed class OpenTapStepNode
     public required string Path { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public DiagnosticGuard Guard { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsSafeShutdown { get; init; }
     public bool AuthoredEnabled { get; init; } = true;
     public bool Enabled { get; set; } = true;
     public string Verdict { get; set; } = "NotSet";

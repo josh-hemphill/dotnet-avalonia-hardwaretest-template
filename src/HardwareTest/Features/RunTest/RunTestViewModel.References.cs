@@ -82,10 +82,7 @@ public partial class RunTestViewModel
             if (string.IsNullOrWhiteSpace(group.Key))
                 throw new ReferenceConfigurationException("An instrument slot has no stable name. Correct the authored hardware definition, compile and reload the complete program.");
             var effective = group.Select(slot =>
-            {
-                var resource = station.SlotToResource.TryGetValue(slot.Name, out var replacement) ? replacement : slot.ResourceName;
-                return (Type: slot.TypeName?.Trim() ?? string.Empty, Resource: resource?.Trim() ?? string.Empty);
-            }).Distinct().ToArray();
+                (Type: slot.TypeName?.Trim() ?? string.Empty, Resource: station.EffectiveResource(slot))).Distinct().ToArray();
             if (effective.Length != 1)
                 throw new ReferenceConfigurationException($"Instrument slot '{group.Key}' has conflicting types or effective resources across the program. Correct the authored slot or apply one consistent bench binding, then reload the program.");
             // OpenTAP serializes the same logical resource beside identity,

@@ -9,6 +9,36 @@ public sealed partial class RunExecutionViewModel
     private IOpenTapAdmissionSession VerifiedSession => _runSession as IOpenTapAdmissionSession
         ?? throw new InvalidOperationException("Install matching Operator and Worker versions to verify the execution scope. Custom sessions must implement IOpenTapAdmissionSession.");
 
+    // Passive readiness only. The Worker verifies the selection and applies
+    // the actual mask before composing the run's device bindings.
+    private IReadOnlySet<string> StationParticipants(SelectionTarget? target, bool includeCleanup, RunSelectionEvidence? list)
+    {
+        if (list?.Roots is { } roots)
+            return OpenTapDiagnosticSelection.Resolve(_plan.StepTree, roots.Paths()).EnabledIds;
+
+        var participants = new HashSet<string>(StringComparer.Ordinal);
+        bool Visit(OpenTapStepNode step, bool parentEnabled, bool selected)
+        {
+            var enabled = parentEnabled && step.Enabled;
+            selected |= step.Id == target?.Id;
+            var include = enabled && selected;
+            if (target is not null)
+            {
+                // Physical shutdown is mandatory when enabled. Mock shutdown
+                // follows the cleanup request. Reference guards always run.
+                include |= step.IsSafeShutdown
+                    ? step.Guard == DiagnosticGuard.Required ? includeCleanup : enabled
+                    : step.Guard == DiagnosticGuard.Required;
+            }
+            foreach (var child in step.Children) include |= Visit(child, enabled, selected);
+            if (include) _ = participants.Add(step.Id);
+            return include;
+        }
+
+        foreach (var root in _plan.StepTree) _ = Visit(root, true, target is null);
+        return participants;
+    }
+
     private RunSelectionEvidence CaptureDiagnosticList()
     {
         if (_host is not RunTestViewModel { IsEngineerDebugMode: true, DiagnosticList: { } roots } board)

@@ -54,26 +54,44 @@ public sealed partial class RunExecutionViewModel
         var station = PrepareStation(target, overlay);
         if (station is null) return;
 
+        var dut = _session.ToDutIdentity();
+        var sessionId = _session.SessionId;
+        var operatorName = _session.OperatorName;
+
+        // A previous debug selection can leave a temporary binding on a reused
+        // plan. Restore the requested addresses and their diagnostics together
+        // before evaluating readiness, without reloading other live step edits.
+        bool HasStaleBinding()
+        {
+            return _station.InstrumentSlots.Any(slot => slot.ProjectedOverride is { } previous
+                && previous != station.SlotToResource.GetValueOrDefault(slot.Name));
+        }
+        var resetBindings = HasStaleBinding();
+        if (resetBindings)
+        {
+            await _station.ApplyStationAndDutAsync(station, dut, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (HasStaleBinding())
+            {
+                throw new InvalidOperationException("A temporary station binding is still active. Reload the program before running.");
+            }
+        }
+
+        var participants = StationParticipants(target, program.SelectionIncludesCleanup, listRequest);
         var snapshots = _station.InstrumentSlots.Where(s => !selectionOnly || string.IsNullOrEmpty(s.StationSerialSlot)).Select(s =>
         {
-            var resource = s.ResourceName?.Trim() ?? string.Empty;
-            if (station.SlotToResource.TryGetValue(s.Name, out var byName)
-                && !string.IsNullOrWhiteSpace(byName))
-            {
-                resource = byName.Trim();
-            }
-
             return new StationSlotSnapshot
             {
                 SlotName = s.Name,
                 PlanId = program.Id,
                 RoleHint = s.RoleHint,
                 TypeName = s.TypeName,
-                ConfigurationIssue = s.ConfigurationIssue,
+                ConfigurationIssue = s.StationIssueStepIds is { Length: > 0 } ids && !ids.Any(participants.Contains)
+                    ? string.Empty : s.ConfigurationIssue,
                 // A raw plan may defer commissioning to station inventory. Do not
                 // promote its advisory warning into a pre-composition Run blocker.
                 // The Worker validates effective bindings for actual participants.
-                EffectiveResource = resource,
+                EffectiveResource = station.EffectiveResource(s),
             };
         }).ToList();
         var readiness = StationReadinessEvaluator.Evaluate(
@@ -92,10 +110,10 @@ public sealed partial class RunExecutionViewModel
             ? await referenceBoard.FreezeBenchReferencesAsync(program, selectionOnly, listRequest?.Roots).ConfigureAwait(false) : null;
         if (references is not null)
             station = station with { ReferenceAcceptancePrepared = true, ReferenceAcquisition = references.IsAcquisition };
-        var dut = _session.ToDutIdentity();
-        var sessionId = _session.SessionId;
-        var operatorName = _session.OperatorName;
-        await _station.ApplyStationAndDutAsync(station, dut, cancellationToken).ConfigureAwait(false);
+        if (!resetBindings || references is not null)
+        {
+            await _station.ApplyStationAndDutAsync(station, dut, cancellationToken).ConfigureAwait(false);
+        }
         cancellationToken.ThrowIfCancellationRequested();
         _session.TouchActivity();
 

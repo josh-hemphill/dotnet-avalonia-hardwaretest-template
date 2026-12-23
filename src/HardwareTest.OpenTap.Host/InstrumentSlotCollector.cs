@@ -14,32 +14,83 @@ public static class InstrumentSlotCollector
     {
         ArgumentNullException.ThrowIfNull(plan);
         if (stationContext is not null) ArgumentException.ThrowIfNullOrWhiteSpace(planId);
-        var enabledSerial = serialEndpoints is null ? null : InstrumentResourceAccess.CollectFromSteps(
-            OpenTapStepTree.Flatten(plan).Where(PlanDeviceOverlay.IsEnabled)).OfType<IStationSerialResource>().ToHashSet(ReferenceEqualityComparer.Instance);
-        var resources = new List<Instrument>(); var named = new Dictionary<string, Plugins.Instruments.RegisteredInstrument>(StringComparer.OrdinalIgnoreCase);
-        foreach (var resource in InstrumentResourceAccess.CollectFromPlan(plan))
+        var consumers = new Dictionary<Instrument, List<string>>(ReferenceEqualityComparer.Instance);
+        var resources = Collect(plan, serialEndpoints is not null, out var enabled, consumers);
+        var slots = resources.Select(resource =>
+            Describe(resource, stationContext, planId, serialEndpoints, scriptedNativeGpib, enabled.Contains(resource), consumers[resource])).ToArray();
+        UpdateSharedDeviceWarnings(slots);
+        return slots;
+    }
+
+    // Compare resolved declarations for one program. A selected run may use just one
+    // of these slots, so only the execution overlay can reject the selection.
+    public static void UpdateSharedDeviceWarnings(IEnumerable<OpenTapInstrumentSlot> slots)
+    {
+        foreach (var group in slots.Where(slot => slot.SharingKey.HasValue)
+            .GroupBy(slot => slot.ResourceName, StringComparer.Ordinal))
         {
-            if (enabledSerial is not null && resource is IStationSerialResource serial && !enabledSerial.Contains(serial)) continue;
-            if (resource is Plugins.Instruments.RegisteredInstrument registered)
+            var warning = SharedDeviceWarning(group.First(), group);
+            foreach (var slot in group) slot.SharedDeviceWarning = warning;
+        }
+    }
+
+    internal static string SharedDeviceWarning(OpenTapInstrumentSlot slot, IEnumerable<OpenTapInstrumentSlot> peers)
+    {
+        if (slot.SharingKey is not { } key) return string.Empty;
+        var conflict = false;
+        foreach (var peer in peers)
+        {
+            if (peer.ResourceName != slot.ResourceName || peer.SharingKey is not { } other) continue;
+            if (key.Binding.TimeoutMilliseconds != other.Binding.TimeoutMilliseconds)
+                return $"Registered slots sharing {slot.ResourceName} have different I/O timeouts. Match the timeouts or assign separate devices.";
+            conflict |= key != other;
+        }
+        return conflict
+            ? $"Registered slots sharing {slot.ResourceName} have incompatible device declarations. Match the device settings and execution policy or assign separate devices."
+            : string.Empty;
+    }
+
+    internal static IReadOnlyList<Instrument> Collect(TestPlan plan, bool enabledSerialOnly, out HashSet<Instrument> enabled,
+        Dictionary<Instrument, List<string>>? consumers = null)
+    {
+        enabled = new(ReferenceEqualityComparer.Instance);
+        var seen = new HashSet<Instrument>(ReferenceEqualityComparer.Instance);
+        var resources = new List<Instrument>();
+        var named = new Dictionary<string, Plugins.Instruments.RegisteredInstrument>(StringComparer.OrdinalIgnoreCase);
+        foreach (var step in OpenTapStepTree.Flatten(plan))
+        {
+            var active = PlanDeviceOverlay.IsEnabled(step);
+            foreach (var resource in InstrumentResourceAccess.CollectFromStep(step))
             {
-                if (named.TryGetValue(resource.Name, out var previous))
+                if (enabledSerialOnly && resource is IStationSerialResource && !active) continue;
+                var slot = resource;
+                if (resource is Plugins.Instruments.RegisteredInstrument registered && !named.TryAdd(resource.Name, registered))
                 {
+                    var previous = named[resource.Name];
                     if (previous.Binding != registered.Binding || previous.ExecutionPolicy != registered.ExecutionPolicy)
                         throw new InvalidOperationException($"Instrument slot '{resource.Name}' has conflicting saved declarations.");
-                    continue;
+                    slot = previous;
                 }
-                named.Add(resource.Name, registered);
+                if (active) _ = enabled.Add(slot);
+                if (seen.Add(slot)) resources.Add(slot);
+                if (consumers is null) continue;
+                if (!consumers.TryGetValue(slot, out var ids)) consumers.Add(slot, ids = []);
+                ids.Add(step.Id.ToString());
             }
-            resources.Add(resource);
         }
-        return resources.Select(resource => Describe(resource, stationContext, planId, serialEndpoints, scriptedNativeGpib)).ToArray();
+        return resources;
     }
-    private static OpenTapInstrumentSlot Describe(Instrument resource, StationDeviceContext? context, string? planId,
-        IReadOnlyDictionary<string, StationSerialEndpoint>? serialEndpoints, bool scriptedNativeGpib)
+
+    internal static OpenTapInstrumentSlot Describe(Instrument resource, StationDeviceContext? context, string? planId,
+        IReadOnlyDictionary<string, StationSerialEndpoint>? serialEndpoints, bool scriptedNativeGpib, bool enabled,
+        List<string>? consumers = null)
     {
+        DeviceSharingKey? sharingKey = null;
         var name = string.IsNullOrWhiteSpace(resource.Name) ? resource.GetType().Name : resource.Name;
         var issue = string.Empty; var warning = string.Empty; bool? identity = null;
-        var address = InstrumentResourceAccess.GetResource(resource); var driver = (resource as Plugins.Instruments.RegisteredInstrument)?.DriverId;
+        var rawAddress = InstrumentResourceAccess.GetResource(resource);
+        var address = context?.ResolveIndependentAddress(name, rawAddress) ?? rawAddress;
+        var driver = (resource as Plugins.Instruments.RegisteredInstrument)?.DriverId;
         if (resource is Plugins.Instruments.RegisteredInstrument registered)
         {
             try
@@ -53,10 +104,13 @@ public static class InstrumentSlotCollector
                 }
                 else
                 {
-                    identity = (context?.Capabilities(binding.Address) is { } capabilities
-                    ? Plugins.Instruments.DeviceDriverCatalog.TransportOperations(binding, capabilities)
-                    : Plugins.Instruments.DeviceDriverCatalog.ManagedTextOperations(binding))?.Contains("QueryIdentity", StringComparer.Ordinal);
+                    var operations = context?.Capabilities(binding.Address) is { } capabilities
+                        ? Plugins.Instruments.DeviceDriverCatalog.TransportOperations(binding, capabilities)
+                        : Plugins.Instruments.DeviceDriverCatalog.ManagedTextOperations(binding);
+                    identity = !string.IsNullOrWhiteSpace(address) && operations?.Contains("QueryIdentity", StringComparer.Ordinal) == true;
                 }
+                if (enabled && context is not null && !string.IsNullOrWhiteSpace(address))
+                    sharingKey = new(binding, registered.ExecutionPolicy);
             }
             catch (Exception error) when (error is ArgumentException or FormatException or OverflowException or InstrumentComponents.Drivers.DriverException)
             { issue = error.Message; }
@@ -78,9 +132,9 @@ public static class InstrumentSlotCollector
         {
             try
             {
-                address = InstrumentResourceAccess.UsesVisaAddress(resource)
-                    ? context.ResolveVisaAddress(planId!, name, resource, address) : context.ResolveIndependentAddress(name, address);
-                if (address != InstrumentResourceAccess.GetResource(resource) && !InstrumentResourceAccess.HasWritableResourceProperty(resource))
+                if (InstrumentResourceAccess.UsesVisaAddress(resource) && !string.IsNullOrWhiteSpace(address))
+                    address = context.ResolveVisaAddress(planId!, name, resource, rawAddress);
+                if (address != rawAddress && !InstrumentResourceAccess.HasWritableResourceProperty(resource))
                     issue = "The selected address is read-only and cannot be rebound safely.";
             }
             catch (ArgumentException error) { issue = error.Message; }
@@ -92,8 +146,14 @@ public static class InstrumentSlotCollector
             TypeName = driver is null ? resource.GetType().Name : (model?.Summary ?? driver) + " · " + PublishedInstrumentComponents.BundledVersion,
             RoleHint = model?.Families ?? GuessRole(name),
             ResourceName = address,
+            ProjectedOverride = context?.IndependentAddressOverride(name),
             ConfigurationIssue = issue,
+            StationIssueStepIds = consumers is not null && issue.Length != 0 && context is not null
+                && resource is not IStationSerialResource
+                && Describe(resource, null, null, null, false, enabled).ConfigurationIssue.Length == 0
+                ? [.. consumers] : null,
             ConfigurationWarning = warning,
+            SharingKey = sharingKey,
             SupportsIdentityQuery = resource is IStationSerialResource ? false : identity,
             StationSerialSlot = (resource as IStationSerialResource)?.StationSerialSlot
         };

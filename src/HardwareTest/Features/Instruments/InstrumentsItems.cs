@@ -83,7 +83,9 @@ public partial class OpenTapDiscoveredResourceItem : ReactiveObject
 
 public partial class SlotOverrideItemViewModel : ReactiveObject
 {
-    private readonly string _configurationIssue;
+    private readonly Func<string, OpenTapInstrumentSlot>? _preview;
+    private OpenTapInstrumentSlot _slot;
+    private string? _editIssue;
 
     public SlotOverrideItemViewModel(
         string planId,
@@ -91,17 +93,16 @@ public partial class SlotOverrideItemViewModel : ReactiveObject
         OpenTapInstrumentSlot slot,
         string? overrideResource,
         bool useMockVisa,
-        string? lastIdnSummary = null)
+        string? lastIdnSummary = null,
+        string? planDefaultResource = null,
+        Func<string, OpenTapInstrumentSlot>? preview = null)
     {
         PlanId = planId;
         PlanDisplayName = planDisplayName;
         SlotName = slot.Name;
-        TypeName = slot.TypeName;
-        _configurationIssue = slot.ConfigurationIssue;
-        ConfigurationWarning = slot.ConfigurationWarning;
-        SupportsIdentityQuery = slot.SupportsIdentityQuery;
-        RoleHint = slot.RoleHint;
-        PlanDefaultResource = slot.ResourceName;
+        _slot = slot;
+        _preview = preview;
+        PlanDefaultResource = planDefaultResource ?? slot.ResourceName;
         StationSerialSlot = slot.StationSerialSlot;
         UseMockVisa = useMockVisa;
         LastIdnSummary = lastIdnSummary ?? string.Empty;
@@ -110,7 +111,20 @@ public partial class SlotOverrideItemViewModel : ReactiveObject
         {
             if (args.PropertyName == nameof(OverrideResource))
             {
+                if (_preview is not null)
+                {
+                    try
+                    {
+                        _slot = _preview(OverrideResource);
+                        _editIssue = null;
+                    }
+                    catch (ArgumentException error) { _editIssue = error.Message; }
+                }
                 LastIdnSummary = string.Empty;
+                this.RaisePropertyChanged(nameof(TypeName));
+                this.RaisePropertyChanged(nameof(RoleHint));
+                this.RaisePropertyChanged(nameof(ConfigurationWarning));
+                this.RaisePropertyChanged(nameof(SupportsIdentityQuery));
                 this.RaisePropertyChanged(nameof(EffectiveResource));
                 this.RaisePropertyChanged(nameof(ConfigurationIssue));
                 this.RaisePropertyChanged(nameof(StatusText));
@@ -126,18 +140,31 @@ public partial class SlotOverrideItemViewModel : ReactiveObject
         };
     }
 
+    internal static void UpdateSharedDeviceWarnings(IEnumerable<SlotOverrideItemViewModel> program)
+    {
+        var rows = program.Where(item => item._editIssue is null).Select(item => (Item: item, item.ConfigurationWarning)).ToArray();
+        InstrumentSlotCollector.UpdateSharedDeviceWarnings(rows.Select(row => row.Item._slot));
+        foreach (var (item, previous) in rows)
+        {
+            if (item.ConfigurationWarning == previous) continue;
+            item.RaisePropertyChanged(nameof(ConfigurationWarning));
+            item.RaisePropertyChanged(nameof(StatusText));
+            item.RaisePropertyChanged(nameof(Readiness));
+        }
+    }
+
     public string PlanId { get; }
     public string PlanDisplayName { get; }
     public string SlotName { get; }
-    public string TypeName { get; }
+    public string TypeName => _slot.TypeName;
     public string ConfigurationIssue => IsStationSerial && IsOverridden
-        && !string.Equals(PlanDefaultResource, OverrideResource.Trim(), PlanDefaultResource.StartsWith("/dev/", StringComparison.Ordinal)
+        && !string.Equals(_slot.ResourceName, OverrideResource.Trim(), _slot.ResourceName.StartsWith("/dev/", StringComparison.Ordinal)
             ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase)
         ? "Clear the saved plan override and save changes to use the station serial mapping."
-        : _configurationIssue;
-    public string ConfigurationWarning { get; }
-    public bool? SupportsIdentityQuery { get; }
-    public string RoleHint { get; }
+        : _editIssue ?? _slot.ConfigurationIssue;
+    public string ConfigurationWarning => _editIssue is null ? _slot.ConfigurationWarning : string.Empty;
+    public bool? SupportsIdentityQuery => _editIssue is null ? _slot.SupportsIdentityQuery : false;
+    public string RoleHint => _slot.RoleHint;
     public string PlanDefaultResource { get; }
     public string? StationSerialSlot { get; }
     public bool IsStationSerial => !string.IsNullOrEmpty(StationSerialSlot);
@@ -150,7 +177,8 @@ public partial class SlotOverrideItemViewModel : ReactiveObject
     public bool IsOverridden => !string.IsNullOrWhiteSpace(OverrideResource);
 
     public string EffectiveResource =>
-        IsStationSerial || string.IsNullOrWhiteSpace(OverrideResource) ? PlanDefaultResource : OverrideResource.Trim();
+        IsStationSerial || (_preview is not null && _editIssue is null) ? _slot.ResourceName
+        : IsOverridden ? OverrideResource.Trim() : PlanDefaultResource;
 
     public StationSlotReadiness Readiness => StationReadinessEvaluator.EvaluateSlot(
         new StationSlotSnapshot
