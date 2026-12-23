@@ -104,6 +104,8 @@
               </ComboBox>
               <Button Content="Query *IDN?" Command="{Binding QuerySelectedIdnCommand}" IsEnabled="{Binding !IsBusy}" Classes="operator" HorizontalAlignment="Left"
                       AutomationProperties.Name="Query selected instrument identity" ToolTip.Tip="Explicitly queries *IDN? where the saved configuration supports identity. Opens a transport briefly."/>
+              <Button Content="Check VISA runtime" Command="{Binding CheckVisaRuntimeCommand}" IsEnabled="{Binding !IsBusy}" Classes="operator" HorizontalAlignment="Left"
+                      AutomationProperties.Name="Check VISA runtime" ToolTip.Tip="Optional Windows x64 check for an enabled provider and configured GPIB controllers. No instrument is opened."/>
               <TextBlock Text="{Binding SelectedVisa.IdnSummary}" IsVisible="{Binding SelectedVisa.HasIdn}" TextWrapping="Wrap"/>
               <TextBlock Text="{Binding SelectedOpenTap.IdnSummary}" IsVisible="{Binding SelectedOpenTap.HasIdn}" TextWrapping="Wrap"/>
             </StackPanel>

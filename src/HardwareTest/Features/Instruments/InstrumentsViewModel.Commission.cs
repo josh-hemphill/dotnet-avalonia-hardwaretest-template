@@ -18,6 +18,7 @@ public partial class InstrumentsViewModel
     /// Applies a Run-board deep link (plan + first blocking slot).
     public void FocusProgram(string planId, string? slotName = null)
     {
+        _programFocusVersion++;
         var programSlots = SlotOverrides.Where(slot =>
             string.Equals(slot.PlanId, planId, StringComparison.OrdinalIgnoreCase)).ToList();
         PlanFilter = programSlots.Count == 0 ? AllPlanFilter : PlanFilterLabel(programSlots[0]);

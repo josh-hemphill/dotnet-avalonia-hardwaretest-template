@@ -9,6 +9,7 @@ public enum BenchOperation
     DeviceTransfer,
     SerialRecovery,
     Restoration,
+    VisaPreflight,
 }
 
 /// Fail-closed lock. TryEnter returns immediately when another operation holds the bench.
@@ -71,6 +72,7 @@ public sealed class BenchOperationCoordinator : IBenchOperationCoordinator
             BenchOperation.DeviceTransfer => "a device transfer",
             BenchOperation.SerialRecovery => "serial fence recovery",
             BenchOperation.Restoration => "physical restoration",
+            BenchOperation.VisaPreflight => "a VISA runtime check",
             _ => "another bench operation",
         };
 
