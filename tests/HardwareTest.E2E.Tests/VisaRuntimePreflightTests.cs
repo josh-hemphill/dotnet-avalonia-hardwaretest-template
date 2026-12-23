@@ -209,6 +209,42 @@ public sealed class VisaRuntimePreflightTests : IDisposable
         }
     }
 
+    [AvaloniaFact]
+    public async Task Program_navigation_during_a_check_keeps_its_guidance()
+    {
+        var app = E2EHarness.RequireApp();
+        var store = new SettingsStore(_root.FullName);
+        store.AppSettings.UseMockVisa = false;
+        store.AppSettings.NativeGpibEndpoints = Station().NativeGpibEndpoints;
+        var guard = new NoIo();
+        using var started = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var vm = new InstrumentsViewModel(store, guard, app.Services.GetRequiredService<IOpenTapHostCatalog>(), guard,
+            visaModeController: guard, bench: new BenchOperationCoordinator())
+        {
+            CheckRuntime = expected =>
+            {
+                started.Set();
+                Assert.True(release.Wait(TimeSpan.FromSeconds(10)));
+                return new(VisaRuntimeInventory.Inspect(expected, () => true, _ => expected));
+            },
+        };
+
+        var check = vm.CheckVisaRuntimeCommand.ExecuteAsync();
+        await E2EHarness.WaitUntilAsync(() => started.IsSet);
+        vm.FocusProgram("missing");
+        var guidance = vm.Status;
+        Assert.Contains("was not found", guidance, StringComparison.Ordinal);
+        release.Set();
+        await check.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(guidance, vm.Status);
+        Assert.False(vm.IsBusy);
+
+        await vm.CheckVisaRuntimeCommand.ExecuteAsync();
+        Assert.Contains("VISA lists", vm.Status, StringComparison.Ordinal);
+        Assert.Equal(0, guard.Calls);
+    }
+
     [AvaloniaTheory]
     [InlineData("kill-failed")]
     [InlineData("exit-delayed")]

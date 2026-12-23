@@ -9,6 +9,7 @@ public partial class InstrumentsViewModel
 {
     private bool _waitingForInventoryExit;
     private string[]? _displayedControllers;
+    private int _programFocusVersion;
 
     public ReactiveCommand<RxVoid, RxVoid> CheckVisaRuntimeCommand { get; }
     internal Func<string[], VisaInventoryAttempt> CheckRuntime { get; init; } = VisaPreflightCommand.StartInventory;
@@ -55,6 +56,7 @@ public partial class InstrumentsViewModel
             var controllers = VisaRuntimeInventory.Controllers(settings);
             IsBusy = true;
             Status = "Checking the Windows x64 VISA runtime…";
+            var focus = _programFocusVersion;
             try
             {
                 var attempt = await Task.Run(() => CheckRuntime(controllers)).ConfigureAwait(false);
@@ -81,6 +83,8 @@ public partial class InstrumentsViewModel
 
                 await RunOnUiAsync(() =>
                 {
+                    // A Run link opened during the check has newer binding guidance.
+                    if (focus != _programFocusVersion) return;
                     if (!IsCurrentInventory(controllers))
                     {
                         Status = InventoryChanged;
