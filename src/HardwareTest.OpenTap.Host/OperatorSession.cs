@@ -282,7 +282,8 @@ public sealed class OperatorSession(IClock? clock = null) : INotifyPropertyChang
             Raise(nameof(CanRun));
         }
 
-        if (!string.Equals(ProgramId, id, StringComparison.OrdinalIgnoreCase))
+        // Open file can select plans from different directories with the same catalog ID.
+        if (!string.Equals(ProgramId, id, StringComparison.OrdinalIgnoreCase) || ProgramPath != path)
         {
             ClearSessionFields();
             Raise(nameof(CanRun));

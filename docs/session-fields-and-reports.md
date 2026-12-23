@@ -4,7 +4,7 @@ A program can collect typed values during Operator session confirmation and regi
 
 ## Collect a value before Run
 
-Add field definitions to the `<plan-id>.program.json` sidecar beside the saved TapPlan.
+In Authoring, select a program, open **Instruments → Session fields** and choose **Add field**. Enter the ID, label and type. Select **Required** only when this program needs an answer. Use **Check example** to see the JSON value Operator would save. Choose **Apply field**, then **Save all**. The example stays in the editor. To edit a compiled program by hand, put the definitions in its `<plan-id>.program.json` sidecar beside the saved TapPlan.
 
 ```json
 {
@@ -24,6 +24,51 @@ Add field definitions to the `<plan-id>.program.json` sidecar beside the saved T
 Field IDs are case-insensitively unique and cannot reuse `serial`, `partNumber`, `revision`, or `operator`. Enter numbers with a decimal point. Boolean entries allow either true or false. Blank optional fields are omitted. Use strings for identifiers such as an FT number or job order number to preserve leading zeros. The legacy `requiredFields` list still controls the built-in fields. Authoring preserves the custom definitions when saving the sidecar.
 
 The values are frozen when the operator confirms the session. A new session or program selection clears the prior program's confirmed entries. A procedure step can read `IStepRuntime.SessionFields` or the protected `SessionFields` property on `RuntimeAwareTestStep`. With a bound `HardwareDut`, the same values are available through `HardwareDut.SessionFields`. These dictionaries contain JSON scalar values, so a step can use `GetString()`, `GetDecimal()`, or `GetBoolean()` as appropriate. The application persists the values as `sessionFields` in `run.json`. For input collected at a particular execution step, use `IStepRuntime.RequestInteraction`.
+
+## Keep the station, fixture and DUT separate
+
+Use program-defined fields for the details a procedure needs. For example, a board acceptance program can collect the bench and fixture IDs independently of a lot number and the DUT's own serial. Each of the first three entries below can be left blank. A maintenance program can declare only the fixture entry, and a program that needs none of them can omit them all.
+
+```json
+{
+  "sessionFields": {
+    "version": 2,
+    "fields": [
+      { "id": "stationId", "label": "Station ID", "kind": "string", "choices": ["Bench A", "Bench B"] },
+      { "id": "fixtureId", "label": "Fixture ID", "kind": "string", "pattern": "FX-[0-9]{3}", "hint": "Example FX-007" },
+      { "id": "dutLot", "label": "DUT lot", "kind": "string" },
+      { "id": "workOrder", "label": "Work order", "kind": "string", "pattern": "WO-[0-9]{5}", "required": true },
+      { "id": "f_ref", "label": "Reference frequency", "kind": "integer", "minimum": 50, "maximum": 500, "unit": "Hz", "required": true }
+    ]
+  }
+}
+```
+
+For DUT serial `DUT-42`, the saved record can contain the following values.
+
+```json
+{
+  "dutSerial": "DUT-42",
+  "sessionFields": {
+    "stationId": "Bench B",
+    "fixtureId": "FX-007",
+    "dutLot": "0042",
+    "workOrder": "WO-00042",
+    "f_ref": 250
+  }
+}
+```
+
+DUT history continues to use DUT identity and the plan. Changing the fixture leaves that history together. Two DUTs tested on the same fixture keep separate histories. Enter only the real DUT serial, part number and revision in the built-in DUT fields. Station and fixture entries cannot satisfy identity requirements, configure instrument routes or change the station health profile. External physical programs still require the DUT serial and operator, including external station health programs. Serial-free station health smoke remains available when the mock program permits it.
+
+## Choose constraints and migrate existing programs
+
+- `integer` accepts an optional sign and digits. For the example above, 50 and 500 pass, while 49, 501 and 100.5 fail. `number` accepts invariant decimal input. Limits are inclusive, use decimal precision and may be one-sided. Integer limits must be whole numbers. `unit` is a numeric display label of up to 32 characters. Enter just the value in Operator.
+- `string` permits either a list of 1–64 distinct, case-sensitive choices (up to 120 characters each, one per line in Authoring) or a pattern. Patterns use the .NET non-backtracking engine with a 100 ms match timeout. Match the entire trimmed value, using at most 256 pattern characters. Lookarounds and backreferences are unsupported. For example, `WO-00042` matches the work order above and `WO-00042X` fails.
+- All kinds accept a printable `hint` of up to 240 characters. Values are trimmed and limited to 1,024 printable characters. Optional blanks are omitted, including a cleared selection. Each confirmation freezes JSON strings, numbers and booleans for this run. The same checks apply to smoke input and direct launch.
+- To bind a spectrum envelope by session value, use a `number` or `integer` field such as `f_ref`. Match the frequency unit and use **Preview resolved bands**. A string containing digits is ineligible. The existing [offset calculation](advanced-instrument-workflows.md#frequency-dependent-spectrum-acceptance) is unchanged.
+
+Existing arrays of basic fields need no migration. Authoring writes the version 2 object when an integer or any new attribute is present. When editing by hand, move the **whole** array into `sessionFields.fields` and set `sessionFields.version` to 2. Leave the smoke input map and saved run format unchanged. Older array readers reject the object. Use matching Authoring, Deployment, Operator and Worker builds and replace the complete prepared folder. Its receipt declares `session-fields-v2`, or `bench-references-v1+session-fields-v2` when golden references are also required. For rollback, restore the prior matched release and its complete program and receipt together.
 
 ## Bind a report kind to a template
 
@@ -169,3 +214,7 @@ HT_ADVANCED_DEMO_REVIEW_DIRECTORY="$stage" \
   dotnet test tests/HardwareTest.E2E.Tests -c Release -r linux-x64 \
   --filter FullyQualifiedName~AdvancedDemoSessionReportTests
 ```
+
+### Programs with several required features
+
+A bench receipt lists the required features in a single value. The order is golden-reference acceptance, report plot defaults, then constrained fields. For example, a program with both a plot policy and constrained fields needs `report-plots-v1+session-fields-v2`. Adding reference rules changes that requirement to `bench-references-v1+report-plots-v1+session-fields-v2`. Keep the matching Operator and Authoring release together. Programs using a single feature keep their existing receipt value.

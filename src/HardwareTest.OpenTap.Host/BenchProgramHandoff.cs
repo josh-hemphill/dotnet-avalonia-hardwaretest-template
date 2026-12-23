@@ -25,6 +25,13 @@ public static class BenchProgramHandoff
 
     public static string Hash(ReadOnlySpan<byte> bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 
+    internal static string RequiredCapability(byte[] settings)
+    {
+        using var reader = new StreamReader(new MemoryStream(settings), new System.Text.UTF8Encoding(false, true));
+        using var document = JsonDocument.Parse(reader.ReadToEnd());
+        return ProgramReportContract.RequiredCapability(document.RootElement);
+    }
+
     public static void RequireCustomPlanId(string id)
     {
         if (string.IsNullOrWhiteSpace(id) || id != Path.GetFileName(id) || id is "." or ".."
@@ -85,8 +92,13 @@ public static class BenchProgramHandoff
             ?? throw new InvalidOperationException("The bench handoff receipt is empty. Prepare and copy the complete program again.");
         if (receipt.SchemaVersion != 1)
             throw new InvalidOperationException("This bench handoff receipt uses an unsupported version. Prepare the program with a supported authoring app.");
-        if (receipt.RequiredOperatorCapability is not ("" or ProgramReportContract.References or ProgramReportContract.Plots or ProgramReportContract.Both))
+        if (receipt.RequiredOperatorCapability is not ("" or ProgramReportContract.References or ProgramReportContract.Plots
+            or ProgramReportContract.Both or ProgramSessionFormat.Extended or ProgramSessionFormat.Both
+            or ProgramReportContract.PlotsAndFields or ProgramReportContract.All))
+        {
             throw new InvalidOperationException("This program requires operator features that this app does not support. Use the matching operator app and authoring build.");
+        }
+
         RequireCustomPlanId(receipt.PlanId);
         if (receipt.PlanId != Path.GetFileNameWithoutExtension(planPath)
             || string.IsNullOrWhiteSpace(receipt.ExportId))
@@ -110,12 +122,11 @@ public static class BenchProgramHandoff
             throw new InvalidOperationException("The compiled plan and operator settings do not match their bench receipt. Prepare and copy the complete program folder again.");
         }
 
-        using var reader = new StreamReader(new MemoryStream(sidecarBytes), new System.Text.UTF8Encoding(false, true));
-        using var document = JsonDocument.Parse(reader.ReadToEnd());
-        if (ProgramReportContract.RequiredCapability(document.RootElement) != receipt.RequiredOperatorCapability)
+        if (RequiredCapability(sidecarBytes) != receipt.RequiredOperatorCapability)
             throw new InvalidOperationException("The bench receipt does not declare the required Operator features. Prepare the complete program again.");
 
-        if (receipt.RequiredOperatorCapability is ProgramReportContract.References or ProgramReportContract.Both)
+        if (receipt.RequiredOperatorCapability is ProgramReportContract.References or ProgramReportContract.Both
+            or ProgramSessionFormat.Both or ProgramReportContract.All)
         {
             var guard = typeof(Plugins.Basic.RequireOperatorReferenceAcceptanceStep).FullName;
             var hasGuard = XDocument.Load(planPath).Descendants().Attributes()
@@ -132,6 +143,10 @@ public static class BenchProgramHandoff
         ProgramReportContract.References => "Golden-reference acceptance",
         ProgramReportContract.Plots => "Program report plot defaults",
         ProgramReportContract.Both => "Golden-reference acceptance and program report plot defaults",
+        ProgramSessionFormat.Extended => "Constrained session fields (v2)",
+        ProgramSessionFormat.Both => "Golden-reference acceptance and constrained session fields (v2)",
+        ProgramReportContract.PlotsAndFields => "Program report plot defaults and constrained session fields (v2)",
+        ProgramReportContract.All => "Golden-reference acceptance, program report plot defaults and constrained session fields (v2)",
         "" => "Standard program execution",
         _ => "Unsupported Operator feature",
     };

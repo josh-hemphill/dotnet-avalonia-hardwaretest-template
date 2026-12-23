@@ -101,6 +101,36 @@ public sealed class ProgramHandoffTests
     }
 
     [Theory]
+    [InlineData(false, false, "session-fields-v2")]
+    [InlineData(true, false, "bench-references-v1+session-fields-v2")]
+    [InlineData(false, true, "report-plots-v1+session-fields-v2")]
+    [InlineData(true, true, "bench-references-v1+report-plots-v1+session-fields-v2")]
+    public async Task Extended_session_declarations_require_matching_receipts_and_retain_reference_checks(bool references, bool plots, string expected)
+    {
+        using var temp = new TempDataDirectory();
+        var source = WriteProgram(temp.Path);
+        var fields = """
+            "sessionFields":{"version":2,"fields":[{"id":"variant","label":"Variant","kind":"string","choices":["A","B"]}]}
+            """;
+        File.WriteAllText(Path.Combine(source, Settings), "{" + (references ? "\"referenceRules\":[{}]," : "") + (plots ? "\"reportPlotPolicy\":{\"typedCap\":8}," : "") + fields + "}");
+        var app = Path.Combine(temp.Path, "app");
+        StationDeployment.StageProgram(Recipe, temp.Path, app);
+        var plan = await StationDeployment.PrepareProgramAsync(app, Id, default);
+        var path = Path.Combine(Path.GetDirectoryName(plan)!, Receipt);
+        var receipt = JsonSerializer.Deserialize(File.ReadAllText(path), BenchHandoffJsonContext.Default.BenchProgramReceipt)!;
+        Assert.Equal(expected, receipt.RequiredOperatorCapability);
+        if (references)
+            Assert.Contains("guard", Assert.Throws<InvalidOperationException>(() => BenchProgramHandoff.ValidateProgram(plan)).Message);
+        else
+            Assert.Equal(receipt, BenchProgramHandoff.ValidateProgram(plan));
+
+        File.WriteAllText(path, JsonSerializer.Serialize(receipt with { RequiredOperatorCapability = "" },
+            BenchHandoffJsonContext.Default.BenchProgramReceipt));
+        _ = Assert.Throws<InvalidOperationException>(() => BenchProgramHandoff.ValidateProgram(plan));
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => StationDeployment.PrepareProgramAsync(app, Id, default));
+    }
+
+    [Theory]
     [InlineData("""{"referenceRules":[{}]}""", "bench-references-v1")]
     [InlineData("""{"referenceRules":[{}],"reportPlotPolicy":{"typedCap":8}}""", "bench-references-v1+report-plots-v1")]
     public async Task References_require_both_the_declared_capability_and_the_runtime_guard(string json, string capability)

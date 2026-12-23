@@ -698,6 +698,10 @@ public sealed class InstrumentsStationBindingsTests
     [InlineData("physical-session-required")]
     [InlineData("physical-session-stale")]
     [InlineData("physical-session-confirmed")]
+    [InlineData("physical-inputs")]
+    [InlineData("scripted-inputs")]
+    [InlineData("scripted-inputs-missing")]
+    [InlineData("scripted-inputs-stale")]
     public async Task Native_identity_is_explicit_and_is_published_only_for_the_same_binding(string change)
     {
         var id = "identity-" + Guid.NewGuid().ToString("N");
@@ -730,7 +734,24 @@ public sealed class InstrumentsStationBindingsTests
             var records = new FileStationIdnStore(folder.FullName);
             var worker = new IdentityWorker();
             var session = new OperatorSession();
-            if (change is "physical-session-confirmed" or "physical-session-stale")
+            if (change.Contains("-inputs", StringComparison.Ordinal))
+            {
+                File.WriteAllText(Path.ChangeExtension(path, ".program.json"), """
+                    {"sessionFields":{"version":2,"fields":[
+                      {"id":"workOrder","label":"Work order","kind":"integer","required":true,"minimum":1},
+                      {"id":"fixtureId","label":"Fixture","kind":"string"},
+                      {"id":"stationId","label":"Station","kind":"string"}
+                    ]}}
+                    """);
+                if (change != "scripted-inputs-missing")
+                {
+                    var values = new Dictionary<string, string> { ["workOrder"] = "17", ["fixtureId"] = "FX-01", ["stationId"] = "ST-01" };
+                    session.SelectProgram(id, path, "Meter");
+                    Assert.True(session.TryConfirm(ProgramCatalog.FromFile(path).Requirements, "TEST-DUT", null, null,
+                        "Test operator", "generic", values, out var error, out _), error);
+                }
+            }
+            else if (change is "physical-session-confirmed" or "physical-session-stale")
             {
                 session.SelectProgram(id, path, "Meter");
                 Assert.True(session.TryConfirm(ProgramRequirements.Sample, "TEST-DUT", null, null, "Test operator", "generic", out var error), error);
@@ -752,6 +773,7 @@ public sealed class InstrumentsStationBindingsTests
                 {
                     case "edit": meter.OverrideResource = string.Empty; meter.OverrideResource = Alias; break;
                     case "mode": settings.UseMockVisa = false; break;
+                    case "scripted-inputs-stale":
                     case "physical-session-stale": session.MarkStale(); break;
                     case "route": settings.NativeGpibEndpoints = [settings.NativeGpibEndpoints[0] with { AppendLineFeed = true }]; break;
                     case "plan": File.AppendAllText(path, " "); break;
@@ -761,18 +783,25 @@ public sealed class InstrumentsStationBindingsTests
             };
             await vm.QuerySelectedIdnCommand.ExecuteAsync();
             Assert.Equal(0, sessions.Opens);
-            Assert.Equal(change is "ambiguous" or "physical-session-required" ? 0 : 1, worker.Queries);
-            if (change is "valid" or "physical-session-confirmed")
+            Assert.Equal(change is "ambiguous" or "physical-session-required" or "scripted-inputs-missing" ? 0 : 1, worker.Queries);
+            if (change is "valid" or "physical-session-confirmed" or "scripted-inputs" or "physical-inputs")
             {
                 Assert.True(meter.HasLastIdn, vm.Status);
                 var record = Assert.Single(records.List());
                 Assert.Equal("Meter", record.SlotName);
                 Assert.Equal(Canonical, record.Resource);
                 Assert.Equal(settings.NativeGpibSimulation?.Sha256, record.SimulationDigest);
-                if (change == "physical-session-confirmed")
+                if (change is "physical-session-confirmed" or "scripted-inputs" or "physical-inputs")
                 {
-                    Assert.Equal("Test operator", worker.Dut?.OperatorName);
-                    Assert.Equal("TEST-DUT", worker.Dut?.Serial);
+                    var dut = Assert.IsType<DutIdentity>(worker.Dut);
+                    Assert.Equal("Test operator", dut.OperatorName);
+                    Assert.Equal("TEST-DUT", dut.Serial);
+                    if (change is "scripted-inputs" or "physical-inputs")
+                    {
+                        Assert.Equal(17, dut.SessionFields["workOrder"].GetInt32());
+                        Assert.Equal("FX-01", dut.SessionFields["fixtureId"].GetString());
+                        Assert.Equal("ST-01", dut.SessionFields["stationId"].GetString());
+                    }
                     return;
                 }
                 await vm.SaveCommand.ExecuteAsync();
@@ -790,7 +819,7 @@ public sealed class InstrumentsStationBindingsTests
                 Assert.Contains("manually", vm.Status, StringComparison.Ordinal);
             }
         }
-        finally { File.Delete(path); folder.Delete(recursive: true); }
+        finally { File.Delete(path); File.Delete(Path.ChangeExtension(path, ".program.json")); folder.Delete(recursive: true); }
     }
 
     [Fact]

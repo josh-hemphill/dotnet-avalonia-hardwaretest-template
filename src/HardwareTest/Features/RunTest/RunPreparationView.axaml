@@ -98,6 +98,7 @@
               <DataTemplate x:DataType="vm:InteractionFieldViewModel">
                 <StackPanel Margin="0,0,0,12" Spacing="4">
                   <TextBlock x:Name="FieldLabel" Text="{Binding DisplayLabel}" TextWrapping="Wrap"/>
+                  <TextBlock Text="{Binding ValidationHint}" IsVisible="{Binding !!ValidationHint}" TextWrapping="Wrap"/>
                   <TextBox Tag="{Binding Id}" Text="{Binding Value, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                            IsVisible="{Binding IsTextOrNumber}" KeyDown="OnSessionFieldKeyDown"
                            MinHeight="{x:Static shell:OperatorTouchDensity.OperatorControlMinHeight}"
@@ -107,7 +108,11 @@
                             IsVisible="{Binding IsChoice}" HorizontalAlignment="Stretch"
                             MinHeight="{x:Static shell:OperatorTouchDensity.OperatorControlMinHeight}"
                             AutomationProperties.Name="{Binding Label}" AutomationProperties.LabeledBy="{Binding #FieldLabel}"
-                            AutomationProperties.IsRequiredForForm="{Binding Required}"/>
+                            AutomationProperties.IsRequiredForForm="{Binding Required}" AutomationProperties.HelpText="{Binding ValidationHint}"/>
+                  <Panel IsVisible="{Binding IsChoice}">
+                    <Button Content="Clear selection" IsVisible="{Binding !Required}" HorizontalAlignment="Left"
+                            Click="OnClearSessionChoice" AutomationProperties.LabeledBy="{Binding #FieldLabel}"/>
+                  </Panel>
                   <TextBlock Text="{Binding ValidationError}" IsVisible="{Binding !!ValidationError}"
                              Foreground="{DynamicResource OperatorErrorText}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Assertive"/>
                 </StackPanel>

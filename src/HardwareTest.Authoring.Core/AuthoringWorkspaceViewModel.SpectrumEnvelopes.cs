@@ -56,6 +56,14 @@ public sealed partial class AuthoringWorkspaceViewModel
         try
         {
             var envelope = draft.ToEnvelope(DateTimeOffset.UtcNow);
+            if (envelope.FrequencyBinding is { ProducerStepId: null } binding)
+            {
+                if (ProgramSidecar.SpectrumDeclarationError([envelope], SessionFields) is { } issue)
+                    throw new AuthoringWorkspaceException(issue);
+                var field = SessionFields.Single(entry => entry.Id.Equals(binding.Key, StringComparison.OrdinalIgnoreCase));
+                if (!field.TryParse(draft.FrequencyPreviewValue, out _, out var error))
+                    throw new AuthoringWorkspaceException(error!);
+            }
             var preview = draft.PreviewFrequency(envelope);
             SpectrumEnvelopeFeedback = ProducerError([envelope]) ?? preview;
         }

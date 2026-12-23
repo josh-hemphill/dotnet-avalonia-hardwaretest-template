@@ -30,6 +30,7 @@ public static class BenchProgramExporter
         var sidecarBytes = File.ReadAllBytes(sidecarPath);
         var sidecar = JsonSerializer.Deserialize(sidecarBytes, ProgramCatalogJsonContext.Default.ProgramSidecar)
             ?? throw new AuthoringWorkspaceException("The selected program's operator settings are empty. Save and compile them before preparing bench files.");
+        if (sidecar.SessionDeclarationError() is { } sessionError) throw new AuthoringWorkspaceException(sessionError);
         using var checks = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
         if (PlanContractCli.Run([sourcePath], checks, new PlanContractOptions { Strict = true, EnablePhysicalExecution = false }) != 0)
             throw new AuthoringWorkspaceException("Resolve the selected program's validation issues before preparing bench files.\n" + checks);
@@ -42,7 +43,7 @@ public static class BenchProgramExporter
             SourceRevision = source.Document?.Revision,
             PlanSha256 = BenchProgramHandoff.Hash(planBytes),
             SidecarSha256 = BenchProgramHandoff.Hash(sidecarBytes),
-            RequiredOperatorCapability = sidecar.RequiredOperatorCapability,
+            RequiredOperatorCapability = BenchProgramHandoff.RequiredCapability(sidecarBytes),
         };
         var root = Path.GetFullPath(destinationRoot);
         var destination = Path.Combine(root, planId);

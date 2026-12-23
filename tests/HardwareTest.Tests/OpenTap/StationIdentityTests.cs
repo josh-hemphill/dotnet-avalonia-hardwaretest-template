@@ -16,9 +16,10 @@ public sealed class StationIdentityTests
     public StationIdentityTests() => _ = PublishedLibraryMetadataFixture.Assembly;
 
     [Theory]
-    [InlineData("LegacySeparateCalls")]
-    [InlineData("OwnedWorkflows")]
-    public async Task Explicit_query_is_worker_only_holds_bench_and_does_not_execute_or_replace_the_loaded_plan(string policy)
+    [InlineData("LegacySeparateCalls", false)]
+    [InlineData("OwnedWorkflows", false)]
+    [InlineData("OwnedWorkflows", true)]
+    public async Task Explicit_query_is_worker_only_holds_bench_and_does_not_execute_or_replace_the_loaded_plan(string policy, bool withInputs)
     {
         using var temp = new TempDataDirectory();
         var source = Path.Combine(AppContext.BaseDirectory, "native-scenarios");
@@ -35,6 +36,22 @@ public sealed class StationIdentityTests
             .Replace("GPIB247::6", "GPIB247::1", StringComparison.Ordinal)
             .Replace("<DriverId>", $"<ExecutionPolicy>{policy}</ExecutionPolicy><DriverId>", StringComparison.Ordinal));
         File.Copy(Path.Combine(source, programs[0].ProgramId + ".program.json"), Path.ChangeExtension(path, ".program.json"));
+        var dut = new DutIdentity("");
+        if (withInputs)
+        {
+            var sidecarPath = Path.ChangeExtension(path, ".program.json");
+            var program = JsonSerializer.Deserialize(File.ReadAllText(sidecarPath), ProgramCatalogJsonContext.Default.ProgramSidecar)!;
+            program.SessionFields =
+            [
+                new("workOrder", "Work order", "integer", true) { Minimum = 1 },
+                new("fixtureId", "Fixture", "string"), new("stationId", "Station", "string"),
+            ];
+            File.WriteAllText(sidecarPath, JsonSerializer.Serialize(program, ProgramCatalogJsonContext.Default.ProgramSidecar));
+            var session = new OperatorSession();
+            Assert.True(session.TryConfirm(ProgramCatalog.FromFile(path).Requirements, "TEST-DUT", null, null, "Test operator",
+                "generic", new Dictionary<string, string> { ["workOrder"] = "7", ["fixtureId"] = "FX-03" }, out var error, out _), error);
+            dut = session.ToDutIdentity();
+        }
         var plan = ProgramCatalog.FromFile(path);
         var route = settings.NativeGpibEndpoints.Single(item => item.Address == "GPIB247::6::INSTR");
         var target = new StationIdentityTarget(plan.Id, plan.Path, new(plan.PlanSha256!, plan.SidecarSha256),
@@ -47,7 +64,7 @@ public sealed class StationIdentityTests
         var replies = new List<StationIdentityReply>();
         Task Query(StationIdentityTarget request, CancellationToken token = default)
         {
-            return worker.QueryStationIdentityAsync(request, new DutIdentity(""), reply =>
+            return worker.QueryStationIdentityAsync(request, dut, reply =>
             {
                 Assert.Equal(BenchOperation.IdQuery, bench.Current);
                 Assert.False(bench.TryEnter(BenchOperation.Run, out _, out _));

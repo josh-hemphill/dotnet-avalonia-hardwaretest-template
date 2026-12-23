@@ -227,7 +227,7 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
                 ?? throw new InvalidOperationException("The program's operator settings are empty. Prepare the complete program again.");
             spectrumEnvelopes = sidecar.SpectrumEnvelopes ?? [];
             simulationScenario = sidecar.NativeGpibSimulationScenario;
-            if ((ProgramSidecar.SpectrumDeclarationError(spectrumEnvelopes, sidecar.SessionFields)
+            if ((sidecar.SessionDeclarationError()
                  ?? ProgramSpectrumDeclarations.ProducerError(spectrumEnvelopes, plan)) is { } spectrumError)
             {
                 throw new InvalidOperationException(spectrumError);
@@ -351,6 +351,9 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             InvalidateRunChallenge();
             admission.BindGeneration(plan, _planGeneration);
             _plan = plan; _executionAdmission = admission; _bindingRestoreFailure = null;
+            // Prior program inputs cannot supply a newly loaded plan's session evidence.
+            if (_dutIdentity is { SessionFields.Count: > 0 } prior)
+                _dutIdentity = prior with { SessionFields = FrozenDictionary<string, JsonElement>.Empty };
             _authored = authored;
             PlanLoadId = Guid.NewGuid();
             _stationSlotAddresses = addresses;
@@ -388,7 +391,11 @@ public sealed partial class OpenTapSession : IOpenTapSession, INotifyPropertyCha
             // changing the live projection or DUT fields.
             var addresses = station.SlotToResource.Where(pair => !string.IsNullOrWhiteSpace(pair.Value))
                 .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase).ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
-            var identity = dut with { SessionFields = dut.SessionFields.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase).ToFrozenDictionary(StringComparer.OrdinalIgnoreCase) };
+            var identity = dut with
+            {
+                SessionFields = dut.SessionFields.ToDictionary(pair => pair.Key, pair => pair.Value.Clone(), StringComparer.OrdinalIgnoreCase)
+                    .ToFrozenDictionary(StringComparer.OrdinalIgnoreCase),
+            };
             var slots = DescribeStationSlots_NoLock(addresses);
             if (_dut is not null)
             {

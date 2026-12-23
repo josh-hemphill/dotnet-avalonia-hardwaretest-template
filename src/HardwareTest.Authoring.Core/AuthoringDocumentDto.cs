@@ -80,6 +80,7 @@ public sealed record AuthoringDocumentDto
             throw new InvalidDataException("Instrument source configuration is incomplete.");
         if (SchemaVersion < 5 && Sidecar.ReportPlotPolicy is not null)
             throw new InvalidDataException("Program report plot defaults require draft schema 5 or later.");
+        if (ProgramSessionField.DeclarationError(Sidecar.SessionFields) is { } error) throw new InvalidDataException(error);
         if (Sidecar.ReferenceRules?.Any(rule => rule is null) == true)
             throw new InvalidDataException("The reference criteria contain an empty declaration.");
         var draft = new ProgramDraft(PlanId, Sidecar, Instruments, Setup.Select(s => s.ToAction()).ToArray(),

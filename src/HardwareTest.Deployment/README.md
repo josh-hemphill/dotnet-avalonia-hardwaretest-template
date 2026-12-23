@@ -133,6 +133,10 @@ The `smoke` object uses the selected program's Operator session rules. Supply re
 }
 ```
 
+For a program with [version 2 session fields](../../docs/session-fields-and-reports.md#keep-the-station-fixture-and-dut-separate), keep the same string map in the smoke recipe. For example, use `"sessionFields": { "fixtureId": "FX-007", "workOrder": "WO-00042", "f_ref": "250" }`. Omit optional station and lot values when they do not apply. The real DUT serial belongs in `dutSerial`. Smoke confirmation converts the integer to a JSON number and rejects out-of-range or incorrectly formatted entries before execution.
+
+Use matching Deployment, Authoring and Operator/Worker builds for version 2. A receipt with `session-fields-v2` (or `bench-references-v1+session-fields-v2` for a reference program) is required for the staged pair. An existing receipt with a different capability stops assembly. Prepare the program again to upgrade. Existing basic arrays and their receipts remain valid.
+
 ### Approved OpenTAP dependencies
 
 Generate a lock with `HardwareTest.Authoring --lock-packages`, then add the path for each platform you build. Keep each lock beside its generated `packages/` directory. Deployment selects the lock for the build host's RID, verifies the package names, versions, and archive checksums, and imports the packages into a fresh offline Authoring home. [Prepare an OpenTAP package lock](../../docs/source-deployment.md#prepare-an-opentap-package-lock)
