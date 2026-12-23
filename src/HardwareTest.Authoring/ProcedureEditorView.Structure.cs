@@ -152,6 +152,7 @@ public partial class ProcedureEditorView
         ConfirmStructure.IsEnabled = true;
         SelectedFields.IsVisible = false;
         StructureForm.IsVisible = true;
+        UpdateTableVisibility();
     }
 
     private void SetChoices(object[] choices, string name)
@@ -175,6 +176,7 @@ public partial class ProcedureEditorView
     private void CloseStructureForm()
     {
         StructureForm.IsVisible = false;
+        UpdateTableVisibility();
         SelectedFields.IsVisible = true;
         ResumeRow.IsVisible = false;
         StructureError.IsVisible = false;
@@ -204,6 +206,7 @@ public partial class ProcedureEditorView
             return;
         }
         StructureForm.IsVisible = item?.Id == _rowFormAnchor;
+        UpdateTableVisibility();
         SelectedFields.IsVisible = !StructureForm.IsVisible;
         ResumeRow.IsVisible = !StructureForm.IsVisible;
     }

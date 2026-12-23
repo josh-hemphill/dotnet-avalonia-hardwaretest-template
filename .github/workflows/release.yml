@@ -2,6 +2,8 @@ name: HardwareTest release
 
 on:
   pull_request:
+    branches: [latest, staging, main, master]
+    types: [opened, synchronize, reopened, labeled]
     paths:
       - '.github/actions/restore-nuget/**'
       - '.github/workflows/release.yml'
@@ -41,6 +43,10 @@ concurrency:
 
 jobs:
   native:
+    if: >-
+      github.event_name != 'pull_request' ||
+      ((github.base_ref != 'staging' || contains(github.event.pull_request.labels.*.name, 'ci-full')) &&
+       (github.event.action != 'labeled' || github.event.label.name == 'ci-full'))
     strategy:
       fail-fast: false
       matrix:

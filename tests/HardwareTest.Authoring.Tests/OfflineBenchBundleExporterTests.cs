@@ -114,13 +114,23 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
         var sentinel = Path.Combine(home, "prior.txt");
         File.WriteAllText(sentinel, "retained");
         var parses = 0;
-        OpenTapHome Bootstrap(AuthoringArchiveLimits limits) => new OpenTapHomeBootstrapper
+        OpenTapHome Bootstrap(AuthoringArchiveLimits limits)
         {
-            ArchiveLimits = limits, ApprovalPolicy = policy, BeforeParseImportedPackage = _ => parses++,
-        }.Bootstrap(workspace, new BootstrapOptions { Offline = true, HomeDirectory = home, LocalPackages = [device] });
+            return new OpenTapHomeBootstrapper
+            {
+                ArchiveLimits = limits,
+                ApprovalPolicy = policy,
+                BeforeParseImportedPackage = _ => parses++,
+            }.Bootstrap(workspace, new BootstrapOptions { Offline = true, HomeDirectory = home, LocalPackages = [device] });
+        }
+
         var destination = Path.Combine(_output, "locked");
-        string CreateLock(AuthoringArchiveLimits limits) => AuthoringPackageLock.Create(
+        string CreateLock(AuthoringArchiveLimits limits)
+        {
+            return AuthoringPackageLock.Create(
             root, destination, _archives, null, null, policy, limits, _ => parses++);
+        }
+
         _ = Assert.Throws<AuthoringWorkspaceException>(() => Bootstrap(over));
         _ = Assert.Throws<AuthoringWorkspaceException>(() => CreateLock(over));
         Assert.Equal(0, parses);
@@ -141,18 +151,23 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
         var lockedHome = Path.Combine(_output, "from-lock");
         var staging = Path.Combine(_output, "copies");
         var unapproved = AuthoringMachinePolicyFixture.ApprovePackages(root);
-        await Assert.ThrowsAsync<InvalidDataException>(() => StationWorkspacePackages.StageLockedAsync(
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() => StationWorkspacePackages.StageLockedAsync(
             locked, staging, StationDeployment.CurrentRid, default, unapproved));
         Assert.False(Directory.Exists(staging));
         var staged = await StationWorkspacePackages.StageLockedAsync(locked, staging, StationDeployment.CurrentRid, default, policy);
         parses = 0;
         var bootstrapper = new OpenTapHomeBootstrapper
         {
-            ArchiveLimits = over, ApprovalPolicy = policy, BeforeParseImportedPackage = _ => parses++,
+            ArchiveLimits = over,
+            ApprovalPolicy = policy,
+            BeforeParseImportedPackage = _ => parses++,
         };
-        Assert.Throws<AuthoringWorkspaceException>(() => bootstrapper.Bootstrap(workspace, new BootstrapOptions
+        _ = Assert.Throws<AuthoringWorkspaceException>(() => bootstrapper.Bootstrap(workspace, new BootstrapOptions
         {
-            Offline = true, HomeDirectory = lockedHome, LocalPackages = staged, RequireFreshHome = true,
+            Offline = true,
+            HomeDirectory = lockedHome,
+            LocalPackages = staged,
+            RequireFreshHome = true,
         }));
         Assert.Equal(0, parses);
         Assert.False(Directory.Exists(lockedHome));
@@ -646,11 +661,24 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
     private static AuthoringManifest Manifest(params (string Name, string Range)[] requirements)
         => new() { Dependencies = [.. requirements.Select(requirement => new AuthoringPackageDependency { Package = requirement.Name, Version = requirement.Range })] };
 
-    private AuthoringWorkspace SavedProgram(bool includeEmbeddedArchives = true)
+    [Fact]
+    public void Offline_export_preserves_the_plot_policy_requirement()
+    {
+        var workspace = SavedProgram(plots: true);
+        _ = Archive("Device", "1.0.0");
+        var result = ExportApproved(workspace, "offline-device", _output, Linux with { PackageDirectory = _archives });
+        var manifest = OfflineBenchBundle.ValidateForExport(result.Directory, "Linux", "x64");
+        var path = Path.Combine(result.Directory, OfflineBenchBundle.ProgramDirectory(manifest.PlanId), manifest.PlanId + ".TapPlan");
+        Assert.Equal("report-plots-v1", BenchProgramHandoff.ValidateProgram(path)!.RequiredOperatorCapability);
+        Assert.Equal(8, ProgramCatalog.FromFile(path).ReportPlotPolicy?.TypedCap);
+    }
+
+    private AuthoringWorkspace SavedProgram(bool includeEmbeddedArchives = true, bool plots = false)
     {
         var root = AuthoringBuildSnapshotTests.Workspace();
         var path = Path.Combine(root, "offline-device.TapPlan");
         var draft = AuthoringRecipeCatalog.Apply(MockDmmDraftFixture.Create("offline-device"), AuthoringRecipeIds.Acquire);
+        if (plots) draft.Sidecar.ReportPlotPolicy = new(TypedCap: 8);
         new PlanCompiler().Save(draft, path);
         // This fixture tests closure from a compiled requirement absent from the
         // workspace manifest. OpenTAP's ambient plugin search depends on test order.
@@ -691,8 +719,5 @@ public sealed class OfflineBenchBundleExporterTests : IDisposable
         return AuthoringWorkspaceLoader.Load(root);
     }
 
-    public void Dispose()
-    {
-        AuthoringBuildSnapshotTests.CleanupOwnedFixtures();
-    }
+    public void Dispose() => AuthoringBuildSnapshotTests.CleanupOwnedFixtures();
 }

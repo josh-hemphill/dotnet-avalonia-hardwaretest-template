@@ -43,6 +43,18 @@
       "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$" },
       "description": "Typst PDFs to generate after a run. Custom kinds need a program or station template mapping."
     },
+    "reportPlotPolicy": {
+      "type": "object",
+      "description": "Program plot defaults for report-plots-v1. Each explicit station setting takes precedence.",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "embedPlots": { "type": "boolean" },
+        "typedCap": { "type": "integer", "minimum": 0, "maximum": 64 },
+        "logFrequency": { "type": "boolean" },
+        "prioritizeAcceptance": { "type": "boolean" }
+      }
+    },
     "reportTemplates": {
       "type": "object",
       "description": "Kind to plan-relative Typst template. Declare the template and its library files in programAssets when packaging.",

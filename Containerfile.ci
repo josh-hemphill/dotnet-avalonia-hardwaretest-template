@@ -20,8 +20,10 @@ RUN apt-get update \
         curl \
         fontconfig \
         fonts-dejavu-core \
+        gcc \
         git \
         jq \
+        libc6-dev \
         libfontconfig1 \
         libfreetype6 \
         libice6 \
@@ -33,6 +35,8 @@ RUN apt-get update \
         libxinerama1 \
         libxrandr2 \
         libxrender1 \
+        libssl-dev \
+        python3 \
         xz-utils \
     && rm -rf /var/lib/apt/lists/*
 

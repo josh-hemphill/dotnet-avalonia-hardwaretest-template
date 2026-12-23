@@ -39,7 +39,7 @@ public sealed class AuthoringReferenceRuleTests : IDisposable
             vm.SaveProgram("sample");
             Assert.False(vm.HasUnsavedChanges);
             var source = new AuthoringDocumentStore(root).Load("sample").Document!;
-            Assert.Equal(4, source.SchemaVersion);
+            Assert.Equal(AuthoringDocumentDto.CurrentSchemaVersion, source.SchemaVersion);
             Assert.Equal(rule, Assert.Single(source.Sidecar.ReferenceRules!));
             var compiled = new PlanCompiler().Load(Path.Combine(root, "sample.TapPlan"));
             Assert.Equal(rule, Assert.Single(compiled.Sidecar.ReferenceRules!));

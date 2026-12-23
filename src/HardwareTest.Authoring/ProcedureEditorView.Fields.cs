@@ -21,14 +21,7 @@ public partial class ProcedureEditorView
         }
         else if (field.Definition.Kind == ProcedureFieldKind.Instrument || (field.Definition.ReferenceTable is not null && field.Definition.Kind == ProcedureFieldKind.Text))
         {
-            var options = field.Choices.Append(field.Value).Distinct(StringComparer.Ordinal).Select(value => new FieldChoice(value, field.Definition.Kind == ProcedureFieldKind.Instrument ? _session.ChoiceLabel(field, value) : value.Length == 0 ? "None" : value)).ToArray();
-            var select = new ComboBox
-            {
-                ItemsSource = options,
-                SelectedItem = options.FirstOrDefault(option => option.Value == field.Value),
-                IsEnabled = editable,
-                HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch
-            };
+            var select = CreatePicker(field, editable);
             AutomationProperties.SetName(select, field.Definition.Label);
             row.Children.Add(select);
             inputs[field.Definition.Key] = () => (select.SelectedItem as FieldChoice)?.Value ?? field.Value;
@@ -71,8 +64,36 @@ public partial class ProcedureEditorView
             AutomationProperties.SetName(box, field.Definition.Label);
             row.Children.Add(box);
             if (field.Definition.Kind is ProcedureFieldKind.TextList or ProcedureFieldKind.NumberList)
-                row.Children.Add(new TextBlock { Text = field.Choices.Count == 0 ? "Separate values with commas." : $"Enter IDs in input order. Available: {string.Join(", ", field.Choices)}", TextWrapping = Avalonia.Media.TextWrapping.Wrap });
+                row.Children.Add(new TextBlock { Text = field.Choices.Count == 0 ? "Separate values with commas." : ReferenceListHint(field.Choices), TextWrapping = Avalonia.Media.TextWrapping.Wrap });
             inputs[field.Definition.Key] = () => box.Text ?? "";
+        }
+    }
+
+    private ComboBox CreatePicker(ProcedureEditorField field, bool editable, bool allowClear = false)
+    {
+        var values = field.Choices.Append(field.Value);
+        if (allowClear && field.Definition.Kind == ProcedureFieldKind.Text) values = values.Append("");
+        var distinct = values.Distinct(StringComparer.Ordinal).ToArray();
+        var clearLabel = allowClear ? "(Clear — none)" : "(Unset)";
+        while (distinct.Contains(clearLabel, StringComparer.Ordinal))
+            clearLabel = $"({clearLabel.Trim('(', ')')} · empty)";
+        var options = distinct.Select(value => new FieldChoice(value,
+            field.Definition.Kind == ProcedureFieldKind.Instrument ? _session.ChoiceLabel(field, value)
+                : value.Length == 0 ? clearLabel
+                : FormatPickerChoice(value))).ToArray();
+        return new ComboBox
+        {
+            ItemsSource = options,
+            SelectedItem = options.First(option => option.Value == field.Value),
+            IsEnabled = editable,
+            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch
+        };
+
+        static string FormatPickerChoice(string value)
+        {
+            return value.Length != value.Trim().Length || value.Contains('\'', StringComparison.Ordinal)
+                ? $"'{value.Replace("'", "''", StringComparison.Ordinal)}'"
+                : value;
         }
     }
 

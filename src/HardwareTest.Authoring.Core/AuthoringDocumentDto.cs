@@ -22,7 +22,7 @@ public sealed class AuthoringDocumentState
 /// Durable source document; deliberately contains no OpenTAP runtime instances.
 public sealed record AuthoringDocumentDto
 {
-    public const int CurrentSchemaVersion = 4;
+    public const int CurrentSchemaVersion = 5;
     public int SchemaVersion { get; set; } = CurrentSchemaVersion;
     public required string PlanId { get; set; }
     /// Missing in legacy source. Once true, intentionally empty or ungrouped layouts stay ungrouped.
@@ -78,6 +78,8 @@ public sealed record AuthoringDocumentDto
 
         if (Instruments.Any(instrument => instrument is null || instrument.Settings is null))
             throw new InvalidDataException("Instrument source configuration is incomplete.");
+        if (SchemaVersion < 5 && Sidecar.ReportPlotPolicy is not null)
+            throw new InvalidDataException("Program report plot defaults require draft schema 5 or later.");
         if (Sidecar.ReferenceRules?.Any(rule => rule is null) == true)
             throw new InvalidDataException("The reference criteria contain an empty declaration.");
         var draft = new ProgramDraft(PlanId, Sidecar, Instruments, Setup.Select(s => s.ToAction()).ToArray(),

@@ -9,6 +9,7 @@ using HardwareTest.Core.Diagnostics;
 using HardwareTest.Core.Hardware;
 using HardwareTest.Core.Reporting;
 using HardwareTest.Core.Runs;
+using HardwareTest.Core.Settings;
 using HardwareTest.Core.StationHealth;
 using HardwareTest.Core.Storage;
 using HardwareTest.Core.Text;
@@ -128,6 +129,7 @@ public sealed partial class RunExecutionViewModel
         var simulation = scripted ? new RunSimulationEvidence("native-gpib", _settings.NativeGpibSimulation!.Sha256) : null;
         List<string> reportKinds = scripted || diagnostic ? [ReportKinds.Status] : [.. program.ReportKinds];
         var defaultReportKind = scripted || diagnostic ? ReportKinds.Status : program.DefaultReportKind;
+        var plotPolicy = ReportPlotPolicy.FromSettings(_settings, program.ReportPlotPolicy);
         var reportTemplates = scripted || diagnostic ? [] : ReportTemplateSnapshot.Capture(runDirectory, reportKinds,
             program.ReportTemplates, program.Path, _settings, cancellationToken);
         VerifyAdmission(program, gate);
@@ -159,6 +161,7 @@ public sealed partial class RunExecutionViewModel
             DefaultReportKind = defaultReportKind,
             Simulation = simulation,
             ReportTemplates = reportTemplates,
+            InitialPlotPolicy = plotPolicy,
             OperatorName = operatorName,
             StartedAt = startedAt,
             Result = RunResult.Unknown,
@@ -304,6 +307,7 @@ public sealed partial class RunExecutionViewModel
             DefaultReportKind = defaultReportKind,
             Simulation = summary.Simulation ?? simulation,
             ReportTemplates = reportTemplates,
+            InitialPlotPolicy = plotPolicy,
             OperatorName = operatorName,
             StartedAt = summary.StartedAt,
             CompletedAt = summary.CompletedAt,

@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using HardwareTest.Core.BenchReferences;
+using HardwareTest.Core.Settings;
 using HardwareTest.Core.StationHealth;
 using HardwareTest.OpenTap.Host;
 using ReactiveUI;
@@ -27,6 +28,7 @@ public partial class ProgramItemViewModel : ReactiveObject
     public IReadOnlyList<string> ReportKinds { get; init; } = [HardwareTest.Core.Runs.ReportKinds.Status];
     public string DefaultReportKind { get; init; } = HardwareTest.Core.Runs.ReportKinds.Status;
     public IReadOnlyDictionary<string, string> ReportTemplates { get; init; } = new Dictionary<string, string>();
+    public ReportPlotDefaults? ReportPlotPolicy { get; init; }
     public string? ReportDeclarationError { get; init; }
     /// When true (default), Run Selected keeps SafeShutdown enabled.
     public bool SelectionIncludesCleanup { get; init; } = true;

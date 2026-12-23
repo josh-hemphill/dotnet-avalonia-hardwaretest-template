@@ -131,7 +131,10 @@ public sealed partial class ProcedureEditorSession
             var value = values.GetValueOrDefault(field.Definition.Key) ?? field.Value;
             var identity = schema.IdentityFields.Contains(field.Definition.Key);
             if (value.Length == 0 && field.Definition.Optional && field.Definition.Kind != ProcedureFieldKind.Text && !identity) continue;
-            node[field.Definition.Key] = Parse(field.Definition, identity ? value.Trim() : value);
+            var raw = identity && field.Definition.ReferenceTable is null ? value.Trim() : value;
+            var parsed = Parse(field.Definition, raw);
+            EnsureLosslessReferenceChoices(field, parsed);
+            node[field.Definition.Key] = parsed;
         }
         foreach (var child in schema.Children ?? []) node[child.Key] = new JsonArray();
         var stored = entry.Node[schema.Key];

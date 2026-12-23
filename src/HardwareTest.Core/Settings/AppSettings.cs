@@ -1,3 +1,6 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
 namespace HardwareTest.Core.Settings;
 
 /// Application preferences persisted to settings.json.
@@ -18,10 +21,68 @@ public sealed class AppSettings
     public int PlotRefreshHz { get; set; } = 20;
     /// System, Light, or Dark.
     public string ThemePreference { get; set; } = "System";
-    public bool EmbedPlotsInReport { get; set; } = true;
-    public int ReportTypedPlotCap { get; set; } = ReportPlotPolicy.DefaultTypedCap;
-    public bool ReportLogFrequency { get; set; }
-    public bool PrioritizeAcceptanceReportPlots { get; set; }
+
+    // Only configured keys go on disk. An omitted key inherits, while a supplied
+    // value (including true, false or 4) is an explicit station choice.
+    [JsonIgnore]
+    public ReportPlotDefaults PlotOverrides { get; set; } = new();
+
+    [JsonInclude, JsonPropertyName("embedPlotsInReport")]
+    internal bool? ConfiguredEmbedPlots
+    {
+        get => PlotOverrides.EmbedPlots;
+        set => EmbedPlotsInReport = value ?? throw new JsonException("embedPlotsInReport cannot be null.");
+    }
+
+    [JsonIgnore]
+    public bool EmbedPlotsInReport
+    {
+        get => PlotOverrides.EmbedPlots ?? ReportPlotPolicy.Default.EmbedPlots;
+        set => PlotOverrides = PlotOverrides with { EmbedPlots = value };
+    }
+
+    [JsonInclude, JsonPropertyName("reportTypedPlotCap")]
+    internal int? ConfiguredTypedCap
+    {
+        get => PlotOverrides.TypedCap;
+        set => ReportTypedPlotCap = value ?? throw new JsonException("reportTypedPlotCap cannot be null.");
+    }
+
+    [JsonIgnore]
+    public int ReportTypedPlotCap
+    {
+        get => PlotOverrides.TypedCap ?? ReportPlotPolicy.Default.TypedCap;
+        set => PlotOverrides = PlotOverrides with { TypedCap = value };
+    }
+
+    [JsonInclude, JsonPropertyName("reportLogFrequency")]
+    internal bool? ConfiguredLogFrequency
+    {
+        get => PlotOverrides.LogFrequency;
+        set => ReportLogFrequency = value ?? throw new JsonException("reportLogFrequency cannot be null.");
+    }
+
+    [JsonIgnore]
+    public bool ReportLogFrequency
+    {
+        get => PlotOverrides.LogFrequency ?? ReportPlotPolicy.Default.LogFrequency;
+        set => PlotOverrides = PlotOverrides with { LogFrequency = value };
+    }
+
+    [JsonInclude, JsonPropertyName("prioritizeAcceptanceReportPlots")]
+    internal bool? ConfiguredPrioritizeAcceptance
+    {
+        get => PlotOverrides.PrioritizeAcceptance;
+        set => PrioritizeAcceptanceReportPlots = value ?? throw new JsonException("prioritizeAcceptanceReportPlots cannot be null.");
+    }
+
+    [JsonIgnore]
+    public bool PrioritizeAcceptanceReportPlots
+    {
+        get => PlotOverrides.PrioritizeAcceptance ?? ReportPlotPolicy.Default.PrioritizeAcceptance;
+        set => PlotOverrides = PlotOverrides with { PrioritizeAcceptance = value };
+    }
+
     /// When true, attach a ResultListener that writes OpenTAP tables as CSV under runs/{runId}/opentap-results/.
     public bool ExportOpenTapResults { get; set; }
     /// When true, show DUT history summary on the Run board after Pass/Fail (default off; use Results).
@@ -81,14 +142,14 @@ public sealed class AppSettings
     /// When true, chip/tap uses the in-process mock (CI / no reader).
     public bool UseMockOperatorCredential { get; set; } = true;
     /// Read-only projection of machine policy; never accepted from settings, CLI, or environment.
-    [System.Text.Json.Serialization.JsonIgnore]
+    [JsonIgnore]
     public string Pkcs11LibraryPath { get; set; } = string.Empty;
     /// Machine-policy SHA-256 identity for the configured PKCS#11 module; never persisted.
     internal string Pkcs11LibrarySha256 { get; set; } = string.Empty;
     internal string MachinePolicyIdentity { get; set; } = string.Empty;
     internal long MachinePolicyGeneration { get; set; }
     internal string MachinePolicyInstallationPath { get; set; } = string.Empty;
-    [System.Text.Json.Serialization.JsonIgnore]
+    [JsonIgnore]
     public PhysicalSigningBackend PhysicalSigningBackend { get; set; } = PhysicalSigningBackend.Disabled;
     /// When true, confirming a session that requires an operator also requires a chip or tap.
     public bool RequireCredentialForOperator { get; set; }
@@ -97,9 +158,9 @@ public sealed class AppSettings
     public bool RequireAttestationBeforeExport { get; set; }
     /// Station-managed PIV 9C certificate thumbprints allowed to certify report PDFs.
     /// Keep this policy outside run directories; an empty list rejects embedded signatures.
-    [System.Text.Json.Serialization.JsonIgnore]
+    [JsonIgnore]
     public IReadOnlyList<string> ApprovedReportSignerThumbprints { get; internal set; } = [];
-    [System.Text.Json.Serialization.JsonIgnore]
+    [JsonIgnore]
     internal Func<MachinePolicy.EffectiveMachinePolicy?> ReadSigningPolicy { get; set; } = MachineSigningPolicyProjection.TryLoadCurrent;
     /// When true, a presence stamp is accepted only as a site-policy fallback if on-card signing cannot be used.
     public bool AllowPresenceInLieuOfSigning { get; set; } = true;

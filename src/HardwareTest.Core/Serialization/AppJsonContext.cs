@@ -20,6 +20,7 @@ namespace HardwareTest.Core.Serialization;
 [JsonSerializable(typeof(ShutdownObservation))]
 [JsonSerializable(typeof(ElectricalInspection))]
 [JsonSerializable(typeof(AppSettings))]
+[JsonSerializable(typeof(ReportPlotDefaults))]
 [JsonSerializable(typeof(PhysicalSigningBackend))]
 [JsonSerializable(typeof(UiState))]
 [JsonSerializable(typeof(PlanSlotOverride))]
