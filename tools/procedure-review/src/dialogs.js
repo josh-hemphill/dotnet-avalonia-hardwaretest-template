@@ -87,6 +87,7 @@ function testMenu() {
                   ? item("older", "Add earlier rewrite")
                   : "") +
             item("flag", "Flag a question") +
+            item("finding", "Record a finding") +
             item("evidence", "Record or inspect evidence") +
             item("history", "Sources and decision history") +
             '<p class="sub">Manual code review and physical qualification are separate. Flag unavailable code or an unexplained difference before accepting a test.</p>',
@@ -141,13 +142,23 @@ function humanAction(action) {
                 () => commit({ type: "reopen", id: t.id }),
             );
             break;
+        case "finding":
+            modal(
+                "Record a finding",
+                '<p>Document something for the audit. A finding does not block the test. Flag a question instead when someone must decide.</p>' +
+                    actor() +
+                    area("text", "Finding"),
+                "Save finding",
+                (d) => commit({ type: "evidence", kind: "Finding", id: t.id, ...d }),
+            );
+            break;
         case "evidence":
             modal(
-                "Evidence references",
+                "Findings and evidence",
                 t.evidence
                     .map(
                         (e) =>
-                            `<p><b>${e.rev === t.rev ? "" : "Previous · "}${esc(e.kind)} · r${e.rev}</b><br>${esc(e.text)}</p>`,
+                            `<p><b>${e.rev === t.rev ? "" : "Previous · "}${esc(e.kind)}${e.actor ? " by " + esc(e.actor) : ""} · r${e.rev}</b><br>${esc(e.text)}</p>`,
                     )
                     .join("") +
                     '<p class="sub">Record a run ID, artifact path or document reference. Raise a question separately for discrepancies. Evidence alone never marks a test reviewed.</p>' +
@@ -193,7 +204,8 @@ function chosenFile() {
     return '<label>JSON file<input name="file" type="file" accept=".json,application/json" required></label>';
 }
 async function readChosen(file) {
-    if (file.size > M.maxBytes) throw Error("File too large. Limit is 24 MiB.");
+    // Each project is still held to its own 24 MiB limit when it is loaded.
+    if (file.size > 200 * 1024 * 1024) throw Error("File too large. Limit is 200 MiB.");
     return reviewFiles.open(new Uint8Array(await file.arrayBuffer()));
 }
 async function openDraft(data, name = "") {
@@ -205,12 +217,13 @@ async function openDraft(data, name = "") {
 function openDialog() {
     modal(
         "Open a review file",
-        `<p>Choose an agent draft or a project backup. It opens as its own project.</p>${chosenFile()}
+        `<p>Choose a collection file, an agent draft or a project backup.</p>${chosenFile()}
  ${input("name", "Project name for a draft (optional)", "", 'maxlength="170"')}`,
         "Open",
         async ({ file, name }) => {
             const { kind, data } = await readChosen(file);
-            if (kind === "backup") restoreDialog(data);
+            if (kind === "collection") await openCollectionFile(file.name, data);
+            else if (kind === "backup") restoreDialog(data);
             else await openDraft(data, name);
         },
     );
@@ -240,7 +253,8 @@ function importDialog() {
         "Import draft",
         async ({ file, into }) => {
             const { kind, data } = await readChosen(file);
-            if (kind === "backup") restoreDialog(data);
+            if (kind === "collection") await openCollectionFile(file.name, data);
+            else if (kind === "backup") restoreDialog(data);
             else if (into === "new") await openDraft(data);
             else await commit({ type: "import", data }, "list");
         },
@@ -255,8 +269,12 @@ async function deleteDialog(id) {
  <p>This removes its tests, code and review decisions from this browser. It cannot be undone. To keep a copy, cancel and use Export while the project is open.</p>`,
         "Delete project",
         async () => {
-            if (!offline) await store.remove(id, saved.version);
-            if (id === projectId) await welcome();
+            if (!offline) {
+                await store.save([{ id, expected: saved.version, data: null }]);
+                store.forget(id);
+            }
+            if (id === projectId && audit) await openCollection(audit.data.id);
+            else if (id === projectId) await welcome();
             else await projectMenu();
             toast("Project deleted");
         },
@@ -267,18 +285,32 @@ function exportDialog() {
         "Export project",
         `<p>Backup includes source excerpts, review history and evidence notes. Keep it in an approved location.</p>
  ${item("backup", "Download project backup · JSON")}
+ ${item("workbook", "Download Excel workbook")}
  ${item("handoff", "Download full checklist handoff · Text")}
  <p class="sub">Handoff includes all tests, questions and references, including hidden rows. It omits code excerpts.</p>`,
     );
 }
 async function projectMenu() {
-    const saved = offline ? [] : await store.read();
+    const saved = offline ? [] : await loose();
+    const groups = offline ? [] : (await store.read()).filter((x) => x.kind);
     modal(
         "Projects",
         item("create", "New project") +
-            item("openfile", "Open a draft or backup") +
+            item("newcollection", "New collection") +
+            item("openfile", "Open a file") +
             item("example", "Open a new example") +
-            (saved.length ? '<p class="sub">Stored in this browser</p>' : "") +
+            (groups.length ? '<p class="sub">Collections in this browser</p>' : "") +
+            groups
+                .sort((a, b) => b.updated.localeCompare(a.updated))
+                .map((x) =>
+                    item(
+                        "collection",
+                        x.data.name + " · " + plural(x.data.suites.length, "suite"),
+                        x.data.id,
+                    ),
+                )
+                .join("") +
+            (saved.length ? '<p class="sub">Projects in this browser</p>' : "") +
             saved
                 .sort((a, b) => b.updated.localeCompare(a.updated))
                 .map((x) =>

@@ -1,0 +1,439 @@
+// Collection screens. `audit` is the open collection. It stays set while one of
+// its suites is open, so the reviewer can return to the overview.
+const C = createCollections(M);
+const recordId = (id) => "collection:" + id;
+const tabs = { suites: "Suites", questions: "Open questions", findings: "Findings" };
+let audit,
+    auditTab = "suites",
+    auditFilter = "";
+const plural = (n, one, many = one + "s") => n + " " + (n === 1 ? one : many);
+const day = (at) => (at ? new Date(at).toLocaleDateString() : "");
+const suiteName = () => audit?.data.suites.find((s) => s.project === projectId)?.name ?? project.name;
+
+async function readCollection(id) {
+    const saved = await store.read(recordId(id));
+    if (!saved) throw Error("Collection unavailable. Choose another from Projects.");
+    const projects = new Map(),
+        versions = new Map();
+    for (const s of saved.data.suites) {
+        const found = s.project && (await store.read(s.project));
+        if (!found) continue;
+        // Replaying is the slow part. Reuse it while the stored version is unchanged.
+        const known = audit?.versions.get(s.project) === found.version && audit.projects.get(s.project);
+        projects.set(s.project, known || M.replay(found.data));
+        versions.set(s.project, found.version);
+    }
+    return { data: saved.data, version: saved.version, projects, versions };
+}
+async function openCollection(id) {
+    audit = await readCollection(id);
+    dirty = false;
+    project = projectId = view = undefined;
+    store.remember("last", null);
+    store.remember("collection", id);
+    if (dialog.open) dialog.close();
+    auditPage();
+    window.scrollTo(0, 0);
+    focusHeading();
+}
+function leaveCollection() {
+    audit = undefined;
+    auditTab = "suites";
+    auditFilter = "";
+    if (!offline) store.remember("collection", null);
+}
+async function saveCollection(data, records = [], base = audit) {
+    await store.save([
+        ...records,
+        { id: recordId(data.id), expected: base.version, data, kind: "collection" },
+    ]);
+}
+function needStorage() {
+    if (offline)
+        throw Error("Collections need browser storage, which is unavailable here. Open this app in another browser.");
+}
+const edited = (change) => ({ ...structuredClone(audit.data), ...change, edited: new Date().toISOString() });
+const listNames = (text) =>
+    text
+        .split("\n")
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+function auditPage() {
+    const col = audit.data;
+    const suites = col.suites.map((s, index) => {
+        const p = audit.projects.get(s.project);
+        return { ...s, index, stats: p && C.stats(p) };
+    });
+    const sum = (pick) => suites.reduce((n, s) => n + (s.stats ? pick(s.stats) : 0), 0);
+    const total = sum((x) => x.tests),
+        done = sum((x) => x.reviewed),
+        waiting = suites.filter((s) => !s.stats).length;
+    const counts = {
+        suites: suites.length,
+        questions: sum((x) => x.open.length),
+        findings: sum((x) => x.findings.length),
+    };
+    const more = [
+        waiting && plural(waiting, "suite") + " without a draft",
+        counts.questions && plural(counts.questions, "open question"),
+        sum((x) => x.counts.Recheck || 0) && plural(sum((x) => x.counts.Recheck || 0), "test") + " to recheck",
+    ].filter(Boolean);
+    main.innerHTML = `<header class="mast"><div class="between"><div class="brand flex">${brand}Procedure Review</div>
+ <div class="actions"><small>${icon("save")}Saved locally</small>
+ ${button("projects", "Projects" + icon("down"), "quiet")}${button("export", icon("download") + "Export", "quiet")}</div></div></header>
+ <div class="page"><div class="between title"><div><div class="caption">Audit collection</div><h1>${esc(col.name)}</h1>
+ ${col.auditor ? "<small>Auditor · " + esc(col.auditor) + "</small>" : ""}</div>
+ <div class="actions">${button("describe", "Notes and details")}${button("expect", icon("add") + "Add suites")}${button("loadsuites", icon("upload") + "Import files", "primary")}</div></div>
+ ${
+     suites.length
+         ? `<div class="between metrics"><div class="flex"><b>${done} of ${total} tests reviewed</b>${more.map((x) => "<span>· " + x + "</span>").join("")}</div>${
+               done < total ? button("nextsuite", "Resume review " + icon("right"), "link") : ""
+           }</div>
+ <div class="meter"><span style="width:${total ? (100 * done) / total : 0}%"></span></div>
+ <div class="between filters"><div class="flex">${Object.entries(tabs)
+     .map(([id, label]) =>
+         button("tab", `${label} · ${counts[id]}`, "tab", id, `aria-pressed="${id === auditTab}"`),
+     )
+     .join("")}</div>${
+     auditTab === "suites"
+         ? `<select id="suiteFilter" aria-label="Suite state">${option("", "All suites", auditFilter)}${C.states.map((s) => option(s, s, auditFilter)).join("")}</select>`
+         : ""
+ }</div>${auditTab === "suites" ? suiteTable(suites) : auditList(suites)}`
+         : `<div class="empty"><h2>Import your drafts</h2><p>Choose one collection file, or select many drafts and backups together. Each becomes a suite. Add suite names first if you want missing drafts to show.</p>
+ <div class="flex center">${button("loadsuites", "Import files", "primary")}${button("expect", "Add suites")}</div></div>`
+ }
+ <small>Progress counts human decisions for listed tests. Verify station behavior separately.</small></div>`;
+}
+function suiteTable(suites) {
+    const shown = suites.filter((s) => !auditFilter || C.state(s.stats) === auditFilter);
+    if (!shown.length) return `<div class="empty"><h2>No matching suites</h2></div>`;
+    return `<div class="scroll"><table class="suites"><thead><tr><th>Suite</th><th>State</th><th>Reviewed</th><th>Open questions</th><th>Recheck</th><th>Findings</th><th>Last activity</th><th><span class="hidden">Actions</span></th></tr></thead><tbody>${shown
+        .map(({ name, index, project: id, stats: x }) => {
+            const state = C.state(x);
+            const style = { Complete: "done", "No draft yet": "block", "In progress": "again" }[state] || "";
+            const cells = x
+                ? `<td><span class="meter small"><span style="width:${x.tests ? (100 * x.reviewed) / x.tests : 0}%"></span></span>${x.reviewed} of ${x.tests}</td><td>${x.open.length || "–"}</td><td>${x.counts.Recheck || "–"}</td><td>${x.findings.length || "–"}</td><td>${esc(day(x.last))}<small>${esc(x.reviewers.join(", "))}</small></td>`
+                : `<td colspan="5">${button("suitefile", "Load its draft", "link", index)}</td>`;
+            return `<tr><th scope="row">${x ? button("opensuite", esc(name), "link", id) : esc(name)}</th><td><span class="tag ${style}">${state}</span></td>${cells}<td>${glyph("suitemenu", "more", "Actions for " + esc(name), index)}</td></tr>`;
+        })
+        .join("")}</tbody></table></div>`;
+}
+function auditList(suites) {
+    const questions = auditTab === "questions";
+    const items = suites.flatMap((s) =>
+        (s.stats ? (questions ? s.stats.open : s.stats.findings) : []).map((x) => ({ s, ...x })),
+    );
+    if (!items.length)
+        return `<div class="empty"><h2>${questions ? "No open questions" : "No findings recorded"}</h2><p>${questions ? "Questions raised by reviewers or agents appear here until someone records a decision." : "Open a test and choose Record a finding from its menu."}</p></div>`;
+    return `<div class="group">${items
+        .map(({ s, test, question, finding }) =>
+            button(
+                "opensuite",
+                `<span class="mark">${icon(questions ? "block" : "note")}</span><span>${esc(questions ? question.text : finding.text)}<small>${esc(s.name)} / ${esc(test.name)}</small></span><span class="tag">${esc(questions ? question.owner : finding.actor)}</span>${icon("next")}`,
+                "row",
+                s.project + " " + test.id,
+            ),
+        )
+        .join("")}</div>`;
+}
+
+const manyFiles = (multiple = true) =>
+    `<label>${multiple ? "JSON files" : "JSON file"}<input name="file" type="file" accept=".json,application/json" ${multiple ? "multiple" : ""} required></label>`;
+async function openAll(chosen) {
+    const inputs = [],
+        problems = [];
+    for (const file of chosen)
+        try {
+            inputs.push({ file: file.name, ...(await readChosen(file)) });
+        } catch (err) {
+            problems.push({ file: file.name, message: err.message });
+        }
+    return { inputs, problems };
+}
+// Backups carry approvals, so confirm the source before any of them is loaded.
+async function confirmLoad(base, { inputs, problems }, target = null) {
+    const backups = inputs.filter(C.trusted);
+    if (!backups.length) return load(base, inputs, problems, target);
+    modal(
+        "Load recorded decisions?",
+        `<p>These files include review decisions made by people. Only load them if you trust who sent them.</p>${backups.map((x) => `<div class="card">${esc(x.file)}</div>`).join("")}`,
+        "Load decisions",
+        () => load(base, inputs, problems, target),
+    );
+}
+async function load(base, inputs, problems, target) {
+    const result = C.plan(base.data, base.projects, inputs, target);
+    const records = [];
+    for (const change of result.changes) {
+        if (!change.project) continue;
+        const data = M.record(change.project);
+        if (data.events.length > 20000 || M.size(data) > M.maxBytes)
+            throw Error("“" + change.name + "” exceeds the project limit. Nothing was loaded.");
+        const id = change.id ?? crypto.randomUUID();
+        records.push({ id, expected: base.versions.get(id) ?? 0, data });
+        result.next.suites[change.suite].project = id;
+    }
+    if (records.length || JSON.stringify(result.next) !== JSON.stringify(base.data) || !base.version)
+        await saveCollection(result.next, records, base);
+    auditTab = "suites";
+    auditFilter = "";
+    await openCollection(result.next.id);
+    report(result, [...problems, ...result.problems]);
+}
+function report({ changes, without }, problems) {
+    const of = (action) => changes.filter((c) => c.action === action);
+    const describe = (c) =>
+        [
+            c.added && plural(c.added, "test") + " added",
+            c.reopened && plural(c.reopened, "review") + " reopened",
+            c.absent && plural(c.absent, "test") + " no longer in the draft, kept here",
+            c.kind === "backup" && c.reviewed + " reviewed",
+        ]
+            .filter(Boolean)
+            .join(" · ");
+    const section = (title, rows) =>
+        rows.length
+            ? `<h3>${title}</h3>${rows.map(([name, text]) => `<div class="card"><b>${esc(name)}</b>${text ? "<small>" + esc(text) + "</small>" : ""}</div>`).join("")}`
+            : "";
+    const list = (action) => of(action).map((c) => [c.name, describe(c)]);
+    modal(
+        "Import results",
+        `<p>${of("new").length} new · ${of("updated").length} updated · ${of("unchanged").length} unchanged${problems.length ? " · " + problems.length + " not loaded" : ""}</p>
+ ${section(
+     "Not loaded",
+     problems.map((p) => [p.file, p.message]),
+ )}${section("Updated", list("updated"))}${section("New", list("new"))}${section(
+     "Still without a draft",
+     without.map((name) => [name, ""]),
+ )}`,
+    );
+}
+async function openCollectionFile(file, data) {
+    needStorage();
+    const fresh = C.read(data);
+    const existing = await store.read(recordId(fresh.id));
+    const start = (col) => ({ data: col, version: 0, projects: new Map(), versions: new Map() });
+    const inputs = [{ file, kind: "collection", data }];
+    if (!existing) return confirmLoad(start(fresh), { inputs, problems: [] });
+    modal(
+        "Collection already here",
+        `<p><b>${esc(existing.data.name)}</b> is already stored in this browser.</p>
+ <label>Open in<select name="into">${option("update", "Update it, keeping review work here", "update")}${option("copy", "Open as a separate copy", "update")}</select></label>`,
+        "Continue",
+        async ({ into }) => {
+            if (into === "update")
+                return confirmLoad(await readCollection(fresh.id), { inputs, problems: [] });
+            const name = fresh.name.slice(0, 150) + " (copy)";
+            return confirmLoad(start({ ...fresh, id: crypto.randomUUID(), name }), { inputs, problems: [] });
+        },
+    );
+}
+const expected = (attrs = "") => area("names", "One suite name per line", "", attrs, 6);
+function newCollection() {
+    needStorage();
+    modal(
+        "New collection",
+        input("name", "Collection name", "", 'required maxlength="160"') +
+            input("auditor", "Auditor (optional)", "", 'maxlength="160"') +
+            "<p>List the suites you expect, so missing drafts are visible. You can also add them later.</p>" +
+            expected(),
+        "Create collection",
+        async ({ name, auditor, names }) => {
+            const data = C.expect(C.create(name, auditor, ""), listNames(names));
+            await saveCollection(data, [], { version: 0 });
+            await openCollection(data.id);
+        },
+    );
+}
+async function addSuites() {
+    const saved = await loose();
+    modal(
+        "Add suites",
+        `<p>List suites whose drafts are still to come.</p>${expected()}
+ ${
+     saved.length
+         ? `<details><summary>Add saved projects (${saved.length})</summary>${saved
+               .map(
+                   (x) =>
+                       `<label class="tick"><input name="project" type="checkbox" value="${esc(x.id)}">${esc(x.data.name)}</label>`,
+               )
+               .join("")}</details>`
+         : ""
+ }`,
+        "Add suites",
+        async ({ names }, form) => {
+            let data = C.expect(audit.data, listNames(names));
+            for (const id of form.getAll("project"))
+                data = C.attach(data, audit.projects, id, M.replay(saved.find((x) => x.id === id).data));
+            await saveCollection(data);
+            await openCollection(data.id);
+        },
+    );
+}
+// Projects that belong to no collection. Suites are listed under theirs.
+async function loose() {
+    const all = await store.read();
+    const used = new Set(
+        all.filter((x) => x.kind).flatMap((x) => x.data.suites.map((s) => s.project)),
+    );
+    return all.filter((x) => !x.kind && !used.has(x.id));
+}
+function suiteMenu(index) {
+    const s = audit.data.suites[index];
+    modal(
+        s.name,
+        item("suitefile", audit.projects.has(s.project) ? "Load a newer draft or backup" : "Load its draft", index) +
+            item("suiterename", "Rename", index) +
+            item("suiteremove", "Remove from collection", index),
+    );
+}
+function suiteAction(action, index) {
+    const s = audit.data.suites[index];
+    const changed = async (change) => {
+        const data = edited();
+        change(data.suites);
+        await saveCollection(data);
+        await openCollection(data.id);
+    };
+    if (action === "suitefile")
+        return modal(
+            "Load " + s.name,
+            `<p>Choose an agent draft or a project backup for this suite. Reviews carry over where the draft is unchanged.</p>${manyFiles(false)}`,
+            "Load",
+            async (_, form) => confirmLoad(audit, await openAll(form.getAll("file")), index),
+        );
+    if (action === "suiterename")
+        return modal(
+            "Rename suite",
+            input("name", "Suite name", s.name, 'required maxlength="160"'),
+            "Rename",
+            ({ name }) => changed((suites) => (suites[index].name = C.suiteName(name))),
+        );
+    return modal(
+        "Remove suite?",
+        `<p><b>${esc(s.name)}</b> leaves this collection.${audit.projects.has(s.project) ? " Its review stays under Projects." : ""}</p>`,
+        "Remove",
+        () => changed((suites) => suites.splice(index, 1)),
+    );
+}
+function describeCollection() {
+    const { name, auditor, summary } = audit.data;
+    modal(
+        "Notes and details",
+        input("name", "Collection name", name, 'required maxlength="160"') +
+            input("auditor", "Auditor", auditor, 'maxlength="160"') +
+            area("summary", "Scope and conclusions", summary, 'maxlength="12000"', 9) +
+            '<p class="sub">These appear on the first sheet of the Excel workbook.</p>' +
+            `<div class="actions">${button("deletecollection", "Delete collection", "link")}</div>`,
+        "Save",
+        async (d) => {
+            const data = edited(C.details(d.name, d.auditor, d.summary.replaceAll("\r\n", "\n")));
+            await saveCollection(data);
+            await openCollection(data.id);
+        },
+    );
+}
+function deleteCollection() {
+    const n = audit.projects.size;
+    modal(
+        "Delete collection?",
+        `<p><b>${esc(audit.data.name)}</b></p><p>This cannot be undone. Export the collection file first to keep a copy.</p>
+ ${n ? `<label class="tick"><input name="all" type="checkbox">Also delete the reviews for ${plural(n, "suite")}</label><p class="sub">Leave this clear to keep them under Projects.</p>` : ""}`,
+        "Delete collection",
+        async ({ all }) => {
+            const others = new Set(
+                (await store.read())
+                    .filter((x) => x.kind && x.id !== recordId(audit.data.id))
+                    .flatMap((x) => x.data.suites.map((s) => s.project)),
+            );
+            const gone = all ? [...audit.versions].filter(([id]) => !others.has(id)) : [];
+            await store.save([
+                { id: recordId(audit.data.id), expected: audit.version, data: null },
+                ...gone.map(([id, expected]) => ({ id, expected, data: null })),
+            ]);
+            for (const [id] of gone) store.forget(id);
+            await welcome();
+            toast("Collection deleted");
+        },
+    );
+}
+function exportCollection() {
+    modal(
+        "Export collection",
+        item("workbook", "Download Excel workbook") +
+            item("collectionfile", "Download collection file · JSON") +
+            '<p class="sub">The workbook has sheets for the summary, tests, questions, findings, agent notes and history. It leaves out code excerpts. The collection file holds every suite with its code and decisions, and opens the whole collection elsewhere. Keep both in an approved location.</p>',
+    );
+}
+function downloadWorkbook() {
+    const col = audit?.data ?? { name: project.name, auditor: "", summary: "" };
+    const suites =
+        audit && !project
+            ? audit.data.suites.map((s) => ({ name: s.name, project: audit.projects.get(s.project) }))
+            : [{ name: suiteName(), project }];
+    saveFile(
+        (project ? suiteName() : col.name) + ".review.xlsx",
+        workbook.build(C.sheets(project ? { ...col, name: suiteName() } : col, suites)),
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    );
+}
+async function auditAction(action, arg) {
+    switch (action) {
+        case "newcollection":
+            return newCollection();
+        case "collection":
+            return openCollection(arg);
+        case "tab":
+            auditTab = arg;
+            auditPage();
+            return focusControl(`[data-action=tab][data-arg=${arg}]`);
+        case "loadsuites":
+            return modal(
+                "Import files",
+                `<p>Choose one collection file, or several drafts and backups together. Matching suites are updated. Reviews carry over where nothing changed.</p>${manyFiles()}`,
+                "Import",
+                async (_, form) => confirmLoad(audit, await openAll(form.getAll("file"))),
+            );
+        case "expect":
+            return addSuites();
+        case "describe":
+            return describeCollection();
+        case "deletecollection":
+            return deleteCollection();
+        case "opensuite": {
+            const [id, test] = arg.split(" ");
+            await loadProject(id);
+            return navigate(Number(test) || 0);
+        }
+        case "nextsuite": {
+            const open = audit.data.suites.filter((s) => {
+                const p = audit.projects.get(s.project);
+                return p?.tests.some((t) => !t.review);
+            });
+            const ready = open.find((s) => {
+                const p = audit.projects.get(s.project);
+                return p.tests.some((t) => !t.review && !M.obstacle(p, t));
+            });
+            await loadProject((ready ?? open[0]).project);
+            view = fresh();
+            return act("resume");
+        }
+        case "suitemenu":
+            return suiteMenu(Number(arg));
+        case "suitefile":
+        case "suiterename":
+        case "suiteremove":
+            return suiteAction(action, Number(arg));
+        case "workbook":
+            return downloadWorkbook();
+        case "collectionfile":
+            return saveFile(
+                audit.data.name + ".collection.json",
+                JSON.stringify(C.record(audit.data, audit.projects)),
+                "application/json",
+            );
+        default:
+            return humanAction(action);
+    }
+}

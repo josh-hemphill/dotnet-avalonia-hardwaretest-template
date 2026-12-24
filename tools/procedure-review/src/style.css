@@ -380,6 +380,58 @@ svg {
     padding: 10px 14px;
     margin-bottom: 26px;
 }
+.center {
+    justify-content: center;
+}
+.tab {
+    border-color: transparent;
+    background: transparent;
+    color: var(--sub);
+}
+.tab[aria-pressed="true"] {
+    background: var(--soft);
+    color: var(--ink);
+}
+.scroll {
+    position: relative;
+    overflow-x: auto;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: white;
+    margin-bottom: 16px;
+}
+.suites {
+    border-collapse: collapse;
+    width: 100%;
+    min-width: 900px;
+    font-size: 14px;
+}
+.suites th,
+.suites td {
+    text-align: left;
+    padding: 10px 14px;
+    border-top: 1px solid var(--line);
+    vertical-align: middle;
+}
+.suites thead th {
+    border-top: 0;
+    background: var(--soft);
+    font-weight: 600;
+}
+.suites small {
+    display: block;
+}
+.meter.small {
+    width: 90px;
+    margin: 0 0 5px;
+}
+.hidden {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+}
 .start {
     display: grid;
     gap: 12px;
@@ -594,6 +646,12 @@ dialog .actions {
 dialog .card {
     padding: 12px 0;
     border-bottom: 1px solid var(--line);
+}
+dialog .card small {
+    display: block;
+}
+dialog .card + h3 {
+    margin-top: 20px;
 }
 dialog .card p {
     margin: 4px 0;

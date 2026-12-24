@@ -16,9 +16,12 @@ function build(dir) {
         "validate.js",
         "src/model.js",
         "src/files.js",
+        "src/collection.js",
+        "src/xlsx.js",
         "src/storage.js",
         "src/view.js",
         "src/dialogs.js",
+        "src/audit.js",
         "src/app.js",
     ];
     const body = "\n'use strict';\n" + prelude + "\n" + scripts.map(read).join("\n;\n") + "\n";

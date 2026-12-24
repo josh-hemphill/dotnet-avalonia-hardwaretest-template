@@ -32,7 +32,7 @@ function render() {
     if (dialog.open) dialog.close();
     if (view.id) reader();
     else checklist();
-    document.title = (view.id ? selected().name : project.name) + " · Procedure Review";
+    document.title = (view.id ? selected().name : suiteName()) + " · Procedure Review";
     remember();
     window.scrollTo(0, view.id ? 0 : view.scroll);
     const heading = main.querySelector("h1");
@@ -106,9 +106,16 @@ function demo() {
     });
     return p;
 }
+function focusHeading() {
+    const heading = main.querySelector("h1");
+    heading.tabIndex = -1;
+    heading.focus({ preventScroll: true });
+    document.title = (project ? suiteName() : (audit?.data.name ?? "Start")) + " · Procedure Review";
+}
 function install(id, v, p, cursor) {
+    if (!audit?.data.suites.some((s) => s.project === id)) leaveCollection();
     dirty = false;
-    reviewer = "";
+    reviewer = audit?.data.auditor ?? "";
     project = p;
     projectId = id;
     version = v;
@@ -132,7 +139,7 @@ async function newProject(p) {
     try {
         if (!offline) v = await store.put(id, 0, data);
     } catch (err) {
-        if (project) throw err;
+        if (project || audit) throw err;
         // Nothing else is open, so let the reviewer work and export instead.
         offline = true;
         notice("Local save failed. Use Export before leaving. " + err.message);
@@ -151,11 +158,9 @@ async function welcome() {
     project = projectId = view = undefined;
     if (!offline) store.remember("last", null);
     if (dialog.open) dialog.close();
+    leaveCollection();
     startPage(saved.length);
-    document.title = "Procedure Review";
-    const heading = main.querySelector("h1");
-    heading.tabIndex = -1;
-    heading.focus({ preventScroll: true });
+    focusHeading();
 }
 async function start() {
     try {
@@ -165,7 +170,16 @@ async function start() {
         notice("Browser storage unavailable. Export a backup before leaving this page.");
     }
     if (!offline) {
-        const id = store.recall("last");
+        const id = store.recall("last"),
+            group = store.recall("collection");
+        if (group) {
+            try {
+                if (!id) return await openCollection(group);
+                audit = await readCollection(group);
+            } catch (err) {
+                notice("Could not reopen the last collection. " + err.message);
+            }
+        }
         if (id) {
             try {
                 await loadProject(id);
@@ -208,14 +222,15 @@ async function commit(cmd, after = "stay") {
     toast(offline ? "Updated in memory · export before closing" : "Saved locally");
 }
 function download(backup) {
-    const blob = new Blob([backup ? JSON.stringify(M.record(project)) : M.handoff(project)], {
-        type: backup ? "application/json" : "text/plain;charset=utf-8",
-    });
+    if (backup)
+        saveFile(suiteName() + ".project.json", JSON.stringify(M.record(project)), "application/json");
+    else saveFile(suiteName() + ".handoff.txt", M.handoff(project), "text/plain;charset=utf-8");
+}
+function saveFile(name, content, type) {
     const link = document.createElement("a");
-    link.href = URL.createObjectURL(blob);
-    link.download =
-        project.name.replace(/[^a-z0-9_-]/gi, "_").slice(0, 90) +
-        (backup ? ".project.json" : ".handoff.txt");
+    link.href = URL.createObjectURL(new Blob([content], { type }));
+    const [, base, ending] = name.match(/^(.*?)((?:\.\w+){2})$/s);
+    link.download = base.replace(/[^a-z0-9_-]/gi, "_").slice(0, 90) + ending;
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 30000);
     dialog.close();
@@ -247,7 +262,7 @@ function act(action, arg) {
         case "delete":
             return deleteDialog(arg);
         case "export":
-            return exportDialog();
+            return project ? exportDialog() : exportCollection();
         case "handoff":
         case "backup":
             return download(action === "backup");
@@ -315,7 +330,7 @@ function act(action, arg) {
             break;
         }
         default:
-            return humanAction(action);
+            return auditAction(action, arg);
     }
 }
 async function run(fn) {
@@ -354,6 +369,11 @@ main.addEventListener("input", (event) => {
     }
 });
 main.addEventListener("change", (event) => {
+    if (event.target.id === "suiteFilter") {
+        auditFilter = event.target.value;
+        auditPage();
+        focusControl("#suiteFilter");
+    }
     if (event.target.id === "compare") {
         peek = event.target.value;
         jump = null;

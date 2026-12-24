@@ -20,58 +20,49 @@ const store = (() => {
             request.onsuccess = () => resolve(request.result);
         });
     }
-    function put(id, expected, data) {
+    // Check every version first, then write or delete everything in one transaction.
+    // Collections share the store so a batch can never be half saved. A null `data`
+    // deletes the record.
+    function save(records) {
         return new Promise((resolve, reject) => {
             const tx = db.transaction("projects", "readwrite");
             const projects = tx.objectStore("projects");
-            const request = projects.get(id);
+            const updated = new Date().toISOString();
             let conflict = false;
-            request.onsuccess = () => {
-                if ((request.result?.version ?? 0) !== expected) {
-                    conflict = true;
-                    tx.abort();
-                    return;
-                }
-                projects.put({ id, version: expected + 1, updated: new Date().toISOString(), data });
-            };
+            for (const { id, expected, data, kind } of records) {
+                const request = projects.get(id);
+                request.onsuccess = () => {
+                    if (conflict) return;
+                    const found = request.result?.version ?? 0;
+                    if (found !== expected && (data || found)) {
+                        conflict = true;
+                        tx.abort();
+                    } else if (data)
+                        projects.put({ id, version: expected + 1, updated, data, ...(kind ? { kind } : {}) });
+                    else projects.delete(id);
+                };
+            }
             tx.onabort = () =>
                 reject(
                     conflict
                         ? new Error(
-                              "Another tab saved or deleted this project. Reopen it from Projects before editing.",
+                              "Another tab saved or deleted this work. Reopen it from Projects and try again.",
                           )
                         : tx.error || new Error("Unable to save the project."),
                 );
-            tx.oncomplete = () => resolve(expected + 1);
+            tx.oncomplete = () => resolve();
         });
     }
-    function remove(id, expected) {
-        return new Promise((resolve, reject) => {
-            const tx = db.transaction("projects", "readwrite");
-            const projects = tx.objectStore("projects");
-            const request = projects.get(id);
-            let conflict = false;
-            request.onsuccess = () => {
-                if (request.result && request.result.version !== expected) {
-                    conflict = true;
-                    tx.abort();
-                } else projects.delete(id);
-            };
-            tx.onabort = () =>
-                reject(
-                    conflict
-                        ? new Error("Another tab changed this project. Reopen Projects before deleting it.")
-                        : tx.error || new Error("Unable to delete the project."),
-                );
-            tx.oncomplete = () => {
-                try {
-                    localStorage.removeItem("procedure-review." + id);
-                } catch {
-                    /* Navigation alone is best effort. */
-                }
-                resolve();
-            };
-        });
+    async function put(id, expected, data) {
+        await save([{ id, expected, data }]);
+        return expected + 1;
+    }
+    function forget(id) {
+        try {
+            localStorage.removeItem("procedure-review." + id);
+        } catch {
+            /* Navigation alone is best effort. */
+        }
     }
     function remember(key, value) {
         try {
@@ -87,5 +78,5 @@ const store = (() => {
             return null;
         }
     }
-    return { open, read, put, remove, remember, recall };
+    return { open, read, save, put, forget, remember, recall };
 })();

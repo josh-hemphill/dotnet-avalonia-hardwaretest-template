@@ -242,8 +242,8 @@ test("opening a file identifies drafts and backups and explains the usual mistak
         ["```json\n" + text + "\n```", /Remove the ```/],
         ["def measure():\n    pass", /not a review file/],
         [text.slice(0, 200), /incomplete or invalid JSON/],
-        ["{}", /not a draft or project backup/],
-        ["null", /not a draft or project backup/],
+        ["{}", /not a draft, project backup or collection/],
+        ["null", /not a draft, project backup or collection/],
     ])
         assert.throws(() => files.open(bytes(input)), message);
     assert.throws(() => files.open(new Uint8Array([0x7b, 0xc3, 0x28])), /not readable text/);
