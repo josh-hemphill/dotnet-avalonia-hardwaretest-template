@@ -248,14 +248,14 @@ function excerpt(t, v, e, note, shown) {
             );
         })
         .join("");
-    return `<section data-ref="${esc(e.id)}"><div class="between filehead"><div class="flex">
+    return `<section data-ref="${esc(e.id)}" ${cited.length ? "data-cited" : ""}><div class="between filehead"><div class="flex">
  ${several ? button("fold", icon("down"), "square", e.id, `aria-expanded="${open}" aria-label="Code from ${esc(e.file + " " + M.where(e))}" title="${open ? "Hide" : "Show"} code"`) : ""}
  ${button("ref", esc(e.file) + " <small>" + (e.symbol ? esc(e.symbol) + " · " : "") + M.where(e) + "</small>", "quiet file", e.id, 'title="' + esc(M.short(e)) + '"')}</div>
  ${several && directed && !cited.length ? "<small>Not in this note</small>" : ""}</div>${open ? `<pre>${lines}</pre>` : ""}</section>`;
 }
 function versionPane(t, v, note, shown, title, controls = "") {
     return `<article data-version="${esc(v.key)}"><header>${title}<div class="flex">${v.refs.length > 1 ? "<small>" + v.refs.length + " excerpts</small>" : ""}${controls}</div></header>
- <div class="code" tabindex="0" role="group" aria-label="${esc(v.label)} code">${v.refs.map((e) => excerpt(t, v, e, note, shown)).join("")}</div></article>`;
+ <div class="codeframe"><div class="code" tabindex="0" role="group" aria-label="${esc(v.label)} code">${v.refs.map((e) => excerpt(t, v, e, note, shown)).join("")}</div><div class="rail" aria-hidden="true" hidden></div></div></article>`;
 }
 function layout(t) {
     // Two versions by default. The primary stays beside another one only on request.
@@ -321,6 +321,56 @@ function explain(t, n) {
          "",
      )}</div><small>${esc(t.generator)} · Verify against the full implementation.</small></details>`;
 }
+// Marks beside the scroll bar show where the cited lines are in the whole pane.
+// Pages cannot draw inside the browser's own scroll bar. The marks repeat the
+// citation links for the mouse, so they stay out of the tab order.
+function drawRail(code) {
+    const rail = code.nextElementSibling;
+    rail.hidden = code.scrollHeight <= code.clientHeight + 1;
+    if (rail.hidden) return;
+    // Showing the strip narrows the code, which can wrap more lines.
+    const whole = code.scrollHeight;
+    rail.style.right = code.offsetWidth - code.clientWidth + "px";
+    const marks = [];
+    for (const section of code.querySelectorAll("[data-ref]")) {
+        const ref = section.dataset.ref;
+        if (!section.querySelector("pre")) {
+            // A folded file keeps one mark where its header is.
+            if ("cited" in section.dataset)
+                marks.push({ ref, kind: "lit", from: "", top: section.offsetTop, end: section.offsetTop + 40 });
+            continue;
+        }
+        let last;
+        for (const line of section.querySelectorAll(".line")) {
+            const kind = ["chosen", "lit", "other"].find((k) => line.classList.contains(k));
+            const number = Number(line.dataset.line),
+                end = line.offsetTop + line.offsetHeight;
+            if (kind && last?.kind === kind && last.to === number - 1 && last.title === line.title)
+                Object.assign(last, { to: number, end });
+            else if (kind)
+                marks.push({ ref, kind, from: number, to: number, top: line.offsetTop, end, title: line.title });
+            last = kind && marks.at(-1);
+        }
+    }
+    rail.innerHTML = marks
+        .map((m) =>
+            button(
+                "spot",
+                "",
+                "mark-" + m.kind,
+                m.ref + " " + m.from,
+                `tabindex="-1" title="${m.from ? "Go to " + M.where(m) : "Go to this file"}${m.title ? " · " + m.title : ""}"`,
+            ),
+        )
+        .join("");
+    [...rail.children].forEach((el, i) => {
+        el.style.top = (100 * marks[i].top) / whole + "%";
+        el.style.height = (100 * (marks[i].end - marks[i].top)) / whole + "%";
+    });
+}
+const railWatch = new ResizeObserver((entries) => {
+    for (const { target } of entries) if (target.isConnected) drawRail(target);
+});
 function showHit(code, always = true) {
     const hit = code.querySelector(".chosen") || code.querySelector(".lit");
     if (!hit) return;
@@ -394,6 +444,11 @@ function reader() {
  ${t.evidence.length ? button("evidence", plural(t.evidence.length, "finding or evidence entry", "findings and evidence entries") + (t.evidence.some((e) => e.rev !== t.rev) ? " · check earlier entries" : ""), "link") : ""}
  </div><footer class="between"><small>${esc(progress)} · r${t.rev}${open.length ? " · " + esc(open[0].owner) : t.review ? " · " + esc(t.review.actor) : ""}</small>${action}</footer>
  </div>`;
-    for (const code of main.querySelectorAll(".code")) showHit(code);
+    railWatch.disconnect();
+    for (const code of main.querySelectorAll(".code")) {
+        showHit(code);
+        drawRail(code);
+        railWatch.observe(code);
+    }
     if (jump) main.querySelector(".chosen")?.scrollIntoView({ block: "center" });
 }

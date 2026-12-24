@@ -660,6 +660,42 @@ pre {
     max-height: 60vh;
     position: relative;
 }
+.codeframe {
+    position: relative;
+}
+.rail {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 12px;
+    z-index: 2;
+    background: var(--bar);
+    border-left: 1px solid var(--line);
+}
+.rail button {
+    position: absolute;
+    left: 0;
+    width: 100%;
+    min-height: 5px;
+    padding: 0;
+    border: 0;
+    border-radius: 1px;
+    background: var(--lit-edge);
+}
+.rail button:hover {
+    background: var(--accent);
+}
+.rail .mark-other {
+    left: 3px;
+    width: 5px;
+    opacity: 0.55;
+}
+.rail .mark-chosen {
+    background: var(--chosen-edge);
+}
+.codeframe:has(.rail:not([hidden])) :is(.line, .remark, .filehead) {
+    padding-right: 22px;
+}
 .code:focus-visible {
     outline-offset: -3px;
 }
@@ -865,6 +901,19 @@ dialog .cols {
     font-weight: 450;
     margin: 8px 0;
     overflow-wrap: anywhere;
+}
+dialog fieldset {
+    border: 0;
+    padding: 0;
+    margin: 18px 0 0;
+}
+dialog fieldset .tick:first-of-type {
+    font-weight: 600;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--line);
+}
+.tick small {
+    display: block;
 }
 .tick input {
     width: auto;

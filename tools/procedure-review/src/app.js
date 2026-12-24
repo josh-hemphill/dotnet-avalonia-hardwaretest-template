@@ -302,6 +302,8 @@ function act(action, arg) {
             return openDialog();
         case "delete":
             return deleteDialog(arg);
+        case "clean":
+            return cleanDialog();
         case "rename":
             return renameDialog(arg);
         case "export":
@@ -373,6 +375,14 @@ function act(action, arg) {
                 if (el.querySelector("pre")) folds.set(el.dataset.ref, true);
             return redrawReader('[data-action="' + action + '"]', { note: true });
         }
+        case "spot": {
+            const [ref, number] = arg.split(" ");
+            const section = main.querySelector('[data-ref="' + ref + '"]'),
+                code = section.closest(".code");
+            const line = number && section.querySelector('[data-line="' + number + '"]');
+            code.scrollTop = line ? line.offsetTop - 84 : section.offsetTop;
+            return code.focus({ preventScroll: true });
+        }
         case "cite": {
             const t = selected();
             jump = t.notes[noteIndex].citations[Number(arg)];
@@ -410,6 +420,15 @@ document.addEventListener("click", (event) => {
 });
 dialog.addEventListener("cancel", (event) => {
     if (busy) event.preventDefault();
+});
+dialog.addEventListener("change", (event) => {
+    // A group's own checkbox selects or clears everything in it.
+    const group = event.target.closest("fieldset");
+    if (!group) return;
+    const all = group.querySelector("[data-all]"),
+        boxes = [...group.querySelectorAll("input[name]")];
+    if (event.target === all) for (const box of boxes) box.checked = all.checked;
+    all.checked = boxes.every((box) => box.checked);
 });
 dialog.addEventListener("submit", (event) => {
     event.preventDefault();
