@@ -52,6 +52,7 @@ function validateReview(data, schema, packed) {
         lines = new Map();
     index(data.tests, "tests");
     check(data.sources.filter((x) => x.role === "target").length <= 1, "Only one target is supported");
+    const misquoted = [];
     for (const t of data.tests) {
         const excerpts = index(t.excerpts, t.id);
         for (const e of t.excerpts) {
@@ -102,9 +103,39 @@ function validateReview(data, schema, packed) {
                     e && e.from <= c.from && c.from <= c.to && c.to <= e.to,
                     t.id + " · unresolved or out-of-range citation " + c.excerpt,
                 );
+                if (packed && c.quote) {
+                    const error = misquote(e, c);
+                    if (error) misquoted.push(t.id + " · " + n.title + " · " + e.file + " · " + error);
+                }
             }
         }
     }
+    // Report them together, since one miscounted excerpt usually breaks several citations.
+    check(
+        !misquoted.length,
+        misquoted.slice(0, 20).join("\n") +
+            (misquoted.length > 20 ? "\n" + (misquoted.length - 20) + " more" : ""),
+    );
     return data;
+}
+// An agent can miscount lines. A quote proves the citation points at the code it means.
+function misquote(e, c) {
+    const plain = (text) => text.replace(/\s+/g, "");
+    const lines = e.text.split("\n");
+    const range = (from, to) => "L" + from + (to > from ? "–" + to : "");
+    const quote = plain(c.quote);
+    if (plain(lines.slice(c.from - e.from, c.to - e.from + 1).join("\n")).includes(quote)) return "";
+    const span = c.to - c.from;
+    const found = lines
+        .map((_, i) => i)
+        .filter((i) => plain(lines[i]).includes(quote))
+        .map((i) => range(e.from + i, e.from + i));
+    for (let i = 0; !found.length && i + span < lines.length; i++)
+        if (plain(lines.slice(i, i + span + 1).join("\n")).includes(quote))
+            found.push(range(e.from + i, e.from + i + span));
+    return (
+        "“" + c.quote + "” is not on " + range(c.from, c.to) +
+        (found.length ? ". Found on " + found.slice(0, 5).join(", ") : " or elsewhere in the excerpt")
+    );
 }
 if (typeof module !== "undefined") module.exports = validateReview;

@@ -123,17 +123,30 @@ function humanAction(action) {
             );
             break;
         }
-        case "review":
+        case "review": {
+            const signed = [M.primary, M.target].map((side) => M.covered(t, side));
             modal(
                 "Confirm code review",
                 `<p><b>${esc(t.name)}</b> · r${t.rev}</p>
-   <p>${esc(M.short(M.primary(t)))}<br>→ ${esc(M.short(M.target(t)))}</p>
+   ${signed
+       .map(
+           (refs) =>
+               `<p><b>${esc(refs[0].label)}</b> @ ${esc(refs[0].revision)}</p><ul class="signed">${refs
+                   .map((e) => `<li>${esc([e.file, e.symbol, M.where(e)].filter(Boolean).join(" · "))}</li>`)
+                   .join("")}</ul>`,
+       )
+       .join("")}
    <p>I reviewed the implementation, configuration, failure behavior and required outputs for this test.</p>` +
                     actor(),
                 "Confirm review",
-                (d) => commit({ type: "review", id: t.id, ...d }, "advance"),
+                (d) =>
+                    commit(
+                        { type: "review", id: t.id, excerpts: signed.flat().map((e) => e.id), ...d },
+                        "advance",
+                    ),
             );
             break;
+        }
         case "reopen":
             modal(
                 "Reopen review?",
