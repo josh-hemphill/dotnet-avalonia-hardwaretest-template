@@ -213,6 +213,18 @@ test("the collect command builds one file and rebuilding it keeps the audit note
     assert.equal(C.stats(w.project("Signal paths")).reviewed, 1);
     fs.writeFileSync(path.join(input, "3.json"), JSON.stringify(draft("signals")));
     assert.match(run("c.json", ...source).stderr.toString(), /repeats the suite ID signals/);
+    // A draft kept beside its plan counts once. The plan wins when it can be extracted.
+    fs.rmSync(path.join(input, "3.json"));
+    const stale = { ...draft("fixture-demo"), generator: "Old extraction" };
+    fs.writeFileSync(path.join(input, "4.json"), JSON.stringify(stale));
+    const suites = (out) => files.open(fs.readFileSync(path.join(dir, out))).data.suites;
+    assert.match(run("d.json", ...source).stdout.toString(), /Skipped .*4\.json · extracted again/);
+    assert.deepEqual(suites("d.json"), again.suites);
+    assert.match(run("e.json").stdout.toString(), /Skipped .*1\.json · its draft is here too/);
+    assert.deepEqual(
+        suites("e.json").map((s) => s.draft.generator === "Old extraction"),
+        [false, true],
+    );
 });
 test("a finding is attributed, replays and leaves the test reviewable", () => {
     const p = M.project("Bench");

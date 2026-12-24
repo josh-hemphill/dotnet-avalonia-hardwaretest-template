@@ -7,7 +7,8 @@ const extract = require("./extract.cjs");
 const M = require("./src/model.js")(require("./validate.js"), schema);
 const C = require("./src/collection.js")(M);
 const usage = 'Usage: node collect.cjs "NAME" FILE_OR_FOLDER... [--source SOURCE_ROOT] --out COLLECTION.json';
-function collect(name, inputs, source) {
+function collect(name, inputs, source, skipped = () => {}) {
+    const skip = (file, why) => void skipped(file, why);
     const list = inputs.flatMap((input) =>
         fs.statSync(input).isDirectory()
             ? fs
@@ -18,6 +19,14 @@ function collect(name, inputs, source) {
             : [input],
     );
     if (!list.length) throw Error("No JSON files found.");
+    const drafted = new Set();
+    for (const file of list)
+        try {
+            const { kind, data } = files.open(fs.readFileSync(file));
+            if (kind === "draft") drafted.add(data.project);
+        } catch {
+            /* Reported below with its file name. */
+        }
     const opened = list.map((file) => {
         try {
             const bytes = fs.readFileSync(file);
@@ -25,7 +34,8 @@ function collect(name, inputs, source) {
             const isPlan =
                 data?.format === "procedure-review/1" &&
                 data.tests?.every((t) => t?.excerpts?.every((e) => e && !("text" in e)));
-            if (isPlan && source) return { file, kind: "draft", data: JSON.parse(extract(data, source)) };
+            if (isPlan && source) return { file, plan: true, kind: "draft", data: JSON.parse(extract(data, source)) };
+            if (isPlan && drafted.has(data.project)) return skip(file, "its draft is here too");
             if (isPlan) throw Error("This is a plan. Add --source with the folder that holds its code.");
             const review = files.open(bytes);
             if (review.kind === "collection") throw Error("This is already a collection.");
@@ -34,7 +44,19 @@ function collect(name, inputs, source) {
             throw Error(file + " · " + err.message);
         }
     });
-    return C.pack(name, opened);
+    // A plan extracted just now is never older than the draft beside it.
+    const planned = new Set(opened.filter((x) => x?.plan).map((x) => x.data.project));
+    return C.pack(
+        name,
+        opened.filter(
+            (x) =>
+                x &&
+                (x.plan ||
+                    x.kind !== "draft" ||
+                    !planned.has(x.data.project) ||
+                    skip(x.file, "extracted again from its plan")),
+        ),
+    );
 }
 module.exports = collect;
 if (require.main === module)
@@ -48,7 +70,9 @@ if (require.main === module)
             out = take("--out");
         const [name, ...inputs] = args;
         if (!out || !inputs.length || args.some((a) => a.startsWith("--"))) throw Error(usage);
-        const data = collect(name, inputs, source);
+        const data = collect(name, inputs, source, (file, why) =>
+            console.log("Skipped " + file + " · " + why),
+        );
         fs.writeFileSync(out, JSON.stringify(data), { flag: "wx" });
         console.log(out + " · " + data.suites.length + (data.suites.length === 1 ? " suite" : " suites"));
     } catch (e) {

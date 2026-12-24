@@ -36,7 +36,7 @@ function faint() {
     }
     return [...failures];
 }
-async function run(browser) {
+async function run(browser, part) {
     const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, offline: true });
     const p = await ctx.newPage();
     const url = "http://localhost:4228/";
@@ -219,17 +219,62 @@ async function run(browser) {
         const file = { name: whole.name, mimeType: "application/json", buffer: whole.bytes };
         const before = await table();
         // Delete everything, then restore the whole collection from its one file.
-        await click("Notes and details");
-        await inDialog("Delete collection");
-        await p.check("[name=all]");
-        await submit("Delete collection");
-        await p.waitForSelector("button.choice");
-        assert.equal((await p.evaluate(() => store.read())).length, 0);
-        const openFile = async () => {
+        const remove = async () => {
+            await click("Collection actions");
+            await inDialog("Delete collection");
+            await p.check("[name=all]");
+            await submit("Delete collection");
+            await p.waitForSelector("button.choice");
+            assert.equal((await p.evaluate(() => store.read())).length, 0);
+        };
+        await remove();
+        const openFile = async (chosen = file) => {
             await p.locator("[data-action=openfile]").click();
-            await p.setInputFiles("[name=file]", file);
+            await p.setInputFiles("[name=file]", chosen);
             await inDialog("Open");
         };
+        // A file with names only says so and leads to importing a folder of drafts.
+        const bare = JSON.parse(whole.bytes);
+        for (const s of bare.suites) delete s.project;
+        await openFile(pack(bare));
+        await p.locator("dialog", { hasText: "It has no drafts inside" }).waitFor();
+        await shot("names-only");
+        const folder = path.join(output, "drafts");
+        fs.rmSync(folder, { recursive: true, force: true });
+        fs.mkdirSync(path.join(folder, "more"), { recursive: true });
+        const put = (name, data) => fs.writeFileSync(path.join(folder, name), JSON.stringify(data));
+        const planOf = (id) => {
+            const data = { ...structuredClone(example), project: id };
+            for (const e of data.tests.flatMap((t) => t.excerpts)) {
+                delete e.text;
+                delete e.sha256;
+            }
+            return data;
+        };
+        put("a.json", { ...example, project: "power-supply" });
+        put("a.plan.json", planOf("power-supply"));
+        put("more/b.json", { ...example, project: "signals" });
+        put("more/c.plan.json", planOf("calibration"));
+        put("package.json", { name: "unrelated" });
+        await inDialog("Import drafts");
+        await inDialog("Import");
+        await p.locator(".dialogError", { hasText: "Choose files or a folder" }).waitFor();
+        await shot("import-files");
+        await p.setInputFiles("[name=folder]", folder);
+        await inDialog("Import");
+        assert.match(
+            await results(),
+            /2 new · 0 updated · 0 unchanged · 1 not loaded · 2 other files ignored[^]*c\.plan\.json[^]*Calibration/,
+        );
+        assert.deepEqual(
+            (await table()).map((r) => r.slice(0, 2)),
+            [
+                ["Power Supply", "Not started"],
+                ["Calibration", "No draft yet"],
+                ["signals", "Not started"],
+            ],
+        );
+        await remove();
         await openFile();
         await inDialog("Load decisions");
         assert.match(await results(), /2 new · 0 updated/);
@@ -273,12 +318,84 @@ async function run(browser) {
         await inDialog("Add suites");
         await p.locator("dialog").waitFor({ state: "hidden" });
         assert.equal((await table()).length, 3);
-        await click("Notes and details");
-        await inDialog("Delete collection");
+        // Rename the open collection, then manage others from the Projects list.
+        const idle = () => p.waitForFunction(() => !busy);
+        const rename = async (name) => {
+            await fill("name", name);
+            await inDialog("Rename");
+            await idle();
+        };
+        const names = async () =>
+            (await p.locator("dialog .saved .item").allInnerTexts()).map((s) => s.split(" · ")[0]).sort();
+        await click("Collection actions");
+        await inDialog("Rename collection");
+        await rename("Rack 4 final");
+        await heading("Rack 4 final");
+        assert.equal(await p.evaluate(() => audit.data.summary), "Rack 4 only");
+        // A second collection lists one of the same reviews and has one of its own.
+        await p.evaluate(async () => {
+            const [first] = audit.data.suites;
+            const id = crypto.randomUUID();
+            const copy = (await store.read(first.project)).data;
+            const data = C.create("Broken", "", "", "broken");
+            data.suites.push({ ...first }, { ...first, id: "own", name: "Own", key: null, project: id });
+            // This review cannot be replayed, so the collection cannot be opened.
+            await store.save([
+                { id, expected: 0, data: { ...copy, events: [{}] } },
+                { id: "collection:broken", expected: 0, data, kind: "collection" },
+            ]);
+        });
+        await p.locator("[data-action=opensuite]").first().click();
+        await heading("Power Supply");
+        await click("Projects");
+        await shot("saved-work");
+        await p.locator("dialog [data-action=collection]").filter({ hasText: "Broken" }).click();
+        await p.locator(".dialogError").filter({ hasText: /\S/ }).waitFor();
+        await inDialog("Rename Broken");
+        await rename("Still broken");
+        assert.deepEqual(await names(), ["Rack 4 final", "Still broken"]);
+        await inDialog("Rename Rack 4 final");
+        await rename("Rack 4");
+        assert.deepEqual(await names(), ["Rack 4", "Still broken"]);
+        assert.match(await p.locator("main").textContent(), /Rack 4Power Supply/);
+        // Only the review that no other collection lists can go with it.
+        await inDialog("Delete Still broken");
+        await p.locator("[name=all]").waitFor();
+        assert.match(await p.innerText("dialog"), /Also delete the reviews for 1 suite\n/);
         await p.check("[name=all]");
-        await submit("Delete collection");
+        await inDialog("Delete collection");
+        await idle();
+        assert.deepEqual(await names(), ["Rack 4"]);
+        assert.equal((await p.evaluate(() => store.read())).length, 3);
+        // Deleting the collection around an open suite leaves that suite open.
+        await inDialog("Delete Rack 4");
+        await inDialog("Delete collection");
+        await idle();
+        assert.equal((await names()).length, 2);
+        assert.equal(await p.evaluate(() => audit), undefined);
+        const current = await p.evaluate(() => projectId);
+        await p.locator('dialog [data-action=rename][data-arg="' + current + '"]').click();
+        await rename("Power Supply, kept");
+        assert.equal(await p.locator("h1").innerText(), "Power Supply, kept");
+        await close();
+        await p.reload();
+        await heading("Power Supply, kept");
+        await click("Projects");
+        for (const id of await p.evaluate(async () => (await store.read()).map((x) => x.id))) {
+            if (!(await p.locator("dialog[open]").count()))
+                await p.locator("[data-action=projects]").click();
+            await p.locator('dialog [data-action=delete][data-arg="' + id + '"]').click();
+            await inDialog("Delete project");
+            await idle();
+        }
         await p.waitForSelector("button.choice");
         assert.equal((await p.evaluate(() => store.read())).length, 0);
+    }
+    if (part === "collections") {
+        await p.goto(url);
+        await p.waitForSelector("button.choice");
+        await collections();
+        return assert.deepEqual(errors, []);
     }
     // First launch offers a choice. Nothing is stored until the reviewer makes one.
     await p.goto(url);
@@ -350,7 +467,6 @@ async function run(browser) {
     }
     await p.waitForSelector("button.choice");
     assert.equal((await p.evaluate(() => store.read())).length, 0);
-    await collections();
     await p.reload();
     await p.waitForSelector("button.choice");
     await p.locator("[data-action=example]").click();
@@ -760,14 +876,15 @@ async function run(browser) {
     await p.waitForSelector("dialog[open]");
     await p.keyboard.press("Escape");
     assert.deepEqual(errors, []);
-    console.log(
-        "PASS · offline browser workflow, collections, review persistence, refresh, filtered handoff, rollback, stale tab, keyboard",
-    );
 }
 (async () => {
     const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || undefined });
     try {
-        await run(browser);
+        // Each part has its own browser context and storage, so they can run together.
+        await Promise.all([run(browser, "collections"), run(browser, "projects")]);
+        console.log(
+            "PASS · offline browser workflow, collections, review persistence, refresh, filtered handoff, rollback, stale tab, keyboard",
+        );
     } finally {
         await browser.close();
     }

@@ -368,6 +368,22 @@ async function deleteDialog(id) {
         },
     );
 }
+async function renameDialog(id) {
+    const saved = await store.read(id);
+    if (!saved) throw Error("Project unavailable. Reopen Projects to see the current list.");
+    modal(
+        "Rename project",
+        input("name", "Project name", saved.data.name),
+        "Rename",
+        async ({ name }) => {
+            await store.put(id, saved.version, { ...saved.data, name: M.project(name).name });
+            // Load the stored copy, so an edit from another tab is never overwritten.
+            if (id === projectId) await loadProject(id);
+            await projectMenu();
+            toast("Project renamed");
+        },
+    );
+}
 function exportDialog() {
     modal(
         "Export project",
@@ -378,6 +394,8 @@ function exportDialog() {
  <p class="sub">Handoff includes all tests, questions and references, including hidden rows. It omits code excerpts.</p>`,
     );
 }
+const savedRow = (open, kind, name, id) =>
+    `<div class="saved">${open}${glyph("rename" + kind, "rename", "Rename " + esc(name), id)}${glyph("delete" + kind, "trash", "Delete " + esc(name), id)}</div>`;
 async function projectMenu() {
     const saved = offline ? [] : await loose();
     const groups = offline ? [] : (await store.read()).filter((x) => x.kind);
@@ -391,9 +409,10 @@ async function projectMenu() {
             groups
                 .sort((a, b) => b.updated.localeCompare(a.updated))
                 .map((x) =>
-                    item(
+                    savedRow(
+                        item("collection", x.data.name + " · " + plural(x.data.suites.length, "suite"), x.data.id),
                         "collection",
-                        x.data.name + " · " + plural(x.data.suites.length, "suite"),
+                        x.data.name,
                         x.data.id,
                     ),
                 )
@@ -402,10 +421,12 @@ async function projectMenu() {
             saved
                 .sort((a, b) => b.updated.localeCompare(a.updated))
                 .map((x) =>
-                        '<div class="saved">' +
-                        item("switch", x.data.name + " · " + new Date(x.updated).toLocaleString(), x.id) +
-                        glyph("delete", "trash", "Delete " + esc(x.data.name), x.id) +
-                        "</div>",
+                    savedRow(
+                        item("switch", x.data.name + " · " + new Date(x.updated).toLocaleString(), x.id),
+                        "",
+                        x.data.name,
+                        x.id,
+                    ),
                 )
                 .join("") +
             '<p class="sub">Back up projects before clearing site data, switching browsers or moving this app.</p>',

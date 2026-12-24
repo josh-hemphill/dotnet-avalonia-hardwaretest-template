@@ -33,15 +33,21 @@ const reviewFiles = (() => {
         if (data?.format === "hardwaretest-review/1") return { kind: "backup", data };
         if (data?.format === "hardwaretest-review-collection/1") return { kind: "collection", data };
         if (data?.format !== "procedure-review/1")
-            throw Error(
-                'This JSON is not a draft, project backup or collection. A draft has "format": "procedure-review/1".',
+            throw Object.assign(
+                Error(
+                    'This JSON is not a draft, project backup or collection. A draft has "format": "procedure-review/1".',
+                ),
+                { unrelated: true },
             );
         const excerpts = (Array.isArray(data.tests) ? data.tests : []).flatMap((t) =>
             Array.isArray(t?.excerpts) ? t.excerpts : [],
         );
         if (excerpts.length && excerpts.every((e) => e && !("text" in e) && !("sha256" in e)))
-            throw Error(
-                "This is a plan. It lists the code to review without including it. Run node extract.cjs PLAN.json SOURCE_FOLDER > draft.json, then open draft.json.",
+            throw Object.assign(
+                Error(
+                    "This is a plan. It lists the code to review without including it. Run node extract.cjs PLAN.json SOURCE_FOLDER > draft.json, then open draft.json.",
+                ),
+                { plan: data.project },
             );
         return { kind: "draft", data };
     }

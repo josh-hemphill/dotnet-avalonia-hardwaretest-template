@@ -302,6 +302,8 @@ function act(action, arg) {
             return openDialog();
         case "delete":
             return deleteDialog(arg);
+        case "rename":
+            return renameDialog(arg);
         case "export":
             return project ? exportDialog() : exportCollection();
         case "handoff":
