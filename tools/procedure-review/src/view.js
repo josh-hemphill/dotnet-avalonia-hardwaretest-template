@@ -341,7 +341,8 @@ function reader() {
         open = pending(t),
         progress = status(t);
     let action = button("review", "Mark reviewed & next", "primary");
-    if (t.review) action = button("reopen", "Reopen review");
+    if (t.review)
+        action = `<div class="actions">${button("saved", "Edit review")}${button("reopen", "Reopen review")}</div>`;
     else if (open.length)
         action = button(
             "resolve",
@@ -374,8 +375,17 @@ function reader() {
      t.questions.some((q) => q.answer)
          ? "<details><summary>Review decisions</summary>" +
            t.questions
-               .filter((q) => q.answer)
-               .map((q) => "<p><b>" + esc(M.concern(q)) + "</b><br>" + esc(q.answer) + "</p>")
+               .map((q, i) =>
+                   q.answer
+                       ? "<p><b>" +
+                         esc(M.concern(q)) +
+                         "</b><br>" +
+                         esc(q.answer) +
+                         (q.corrected ? " <small>· corrected by " + esc(q.corrected) + "</small>" : "") +
+                         "</p>" +
+                         button("amend", "Edit answer", "link", "answer:" + i)
+                       : "",
+               )
                .join("") +
            "</details>"
          : ""

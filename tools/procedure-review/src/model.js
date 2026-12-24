@@ -150,6 +150,57 @@ function createModel(validateReview, schema) {
     function record(p) {
         return { format, name: p.name, events: p.events };
     }
+    // Corrects what someone saved without changing the decision it belongs to, so a
+    // sign-off stands. The history keeps the earlier wording.
+    function amend(t, cmd, log) {
+        const by = single(cmd.actor);
+        const list = { answer: t.questions, question: t.questions, evidence: t.evidence }[cmd.item];
+        const x = cmd.item === "review" ? t.review : Number.isInteger(cmd.index) && list?.[cmd.index];
+        requireValue(x, "That entry no longer exists. Reopen the test and try again.");
+        let what, was, now, save;
+        if (cmd.item === "review") {
+            const name = single(cmd.name);
+            [what, was, now] = ["sign-off", x.actor, name];
+            save = () => (x.actor = name);
+        } else if (cmd.item === "answer") {
+            requireValue(x.answer, "That question is open again. Resolve it instead.");
+            const said = { name: single(cmd.name), answer: field(cmd.text, 3000) };
+            [what, was, now] = ["answer to " + concern(x), x.answer, said.name + " · " + said.answer];
+            save = () => {
+                x.said = said;
+                x.answer = now;
+                x.corrected = by;
+            };
+        } else if (cmd.item === "question") {
+            requireValue(!x.agent && !x.answer, "Only an open question raised by a reviewer can be edited.");
+            const next = { owner: single(cmd.name), text: field(cmd.text, 2000) };
+            [what, was, now] = ["question", x.owner + " · " + x.text, next.owner + " · " + next.text];
+            save = () => Object.assign(x, next);
+        } else {
+            const finding = x.kind === "Finding";
+            requireValue(
+                finding ? cmd.kind === undefined : ["Mock", "Physical", "Document", "Unknown"].includes(cmd.kind),
+                "Select an evidence basis.",
+            );
+            const next = { text: field(cmd.text, 3000), ...(finding ? { actor: single(cmd.name) } : { kind: cmd.kind }) };
+            const line = (e) => (finding ? e.actor : e.kind) + " · " + e.text;
+            [what, was, now] = [finding ? "finding" : "evidence", line(x), line(next)];
+            save = () => Object.assign(x, next, { corrected: by });
+        }
+        if (cmd.withdraw) {
+            requireValue(
+                ["question", "evidence"].includes(cmd.item),
+                "Reopen the review to withdraw a sign-off or an answer.",
+            );
+            list.splice(cmd.index, 1);
+            log(t, "Withdrawn by " + by + " · " + what + " · " + was);
+            return true;
+        }
+        if (was === now) return false;
+        save();
+        log(t, "Corrected by " + by + " · " + what + " · was: " + was + " · now: " + now);
+        return true;
+    }
     function apply(p, cmd, at = new Date().toISOString()) {
         requireValue(
             typeof at === "string" && new Date(at).toISOString() === at,
@@ -165,7 +216,11 @@ function createModel(validateReview, schema) {
             t.reason = t.past || t.questions.length || t.evidence.length ? reason : "";
             log(t, reason);
             // Prior answers are evidence for the old revision, not standing approvals.
-            for (const q of t.questions) q.answer = null;
+            // `said` keeps the last answer so nobody has to type it again.
+            for (const q of t.questions) {
+                q.answer = null;
+                delete q.corrected;
+            }
             for (const other of p.tests)
                 if (other.depends.includes(t.id)) mark(other, "Setup changed · " + t.name + " r" + t.rev);
         }
@@ -336,7 +391,8 @@ function createModel(validateReview, schema) {
                     Number.isInteger(cmd.index) && q && !q.answer,
                     "Select an unanswered question.",
                 );
-                q.answer = single(cmd.actor) + " · " + field(cmd.answer, 3000);
+                q.said = { name: single(cmd.actor), answer: field(cmd.answer, 3000) };
+                q.answer = q.said.name + " · " + q.said.answer;
                 log(t, "Resolved · " + concern(q) + " · " + q.answer);
                 break;
             }
@@ -375,6 +431,9 @@ function createModel(validateReview, schema) {
                 );
                 break;
             }
+            case "amend":
+                if (!amend(t, cmd, log)) return false;
+                break;
             case "reopen":
                 requireValue(t.review, "Review is already open.");
                 mark(t, "Review reopened");

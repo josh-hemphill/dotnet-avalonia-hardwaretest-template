@@ -811,6 +811,15 @@ dialog .card {
 dialog .card small {
     display: block;
 }
+dialog .between.card {
+    align-items: flex-start;
+    flex-wrap: nowrap;
+}
+dialog .item small {
+    display: block;
+    margin-top: 2px;
+    font-weight: 400;
+}
 dialog .card + h3 {
     margin-top: 20px;
 }
